@@ -40,11 +40,9 @@
  *          auto h = shrink_array::md::tiled_view_dyn(c, nx, ny);
  *          @endcode
  *
- *          The mdspan comes from <mdspan> (C++23, __cpp_lib_mdspan: libstdc++
- *          16, libc++ 17), else from the reference implementation
- *          (kokkos/mdspan, <mdspan/mdspan.hpp>) when it is on the include
- *          path. With neither, this header defines nothing but
- *          SHRINK_ARRAY_HAS_MDSPAN = 0.
+ *          The mdspan is the standard's: std::mdspan (C++23) and
+ *          std::submdspan (C++26), both in GCC 16's libstdc++, the compiler
+ *          this branch builds with.
  *
  * @warning The view does not own the array: it must not outlive it (as a
  *          std::span over a std::vector). After a resize, make a new view:
@@ -52,8 +50,7 @@
  *          through operator[]), but a tiled layout is only aligned on the
  *          chunks while the chunk size equals the tile size.
  *
- *          Sub-views: md::submdspan(f, slices...) (std::submdspan or
- *          Kokkos::submdspan). A row-major view takes any slices (the
+ *          Sub-views: md::submdspan(f, slices...) (std::submdspan). A row-major view takes any slices (the
  *          standard layouts' own submdspan_mapping); a tiled view takes
  *          rank-preserving slices aligned on its tiles -- each range starts
  *          on a tile and ends on a tile or at the view's extent -- and its
@@ -75,68 +72,27 @@
  *          compile (take a value: `double x = f[i, j];`).
  */
 
-#if __has_include(<mdspan>)
-    #include <mdspan> // std::mdspan, std::extents, std::layout_right (C++23)
+#include <mdspan> // std::mdspan, std::extents, std::layout_right, std::submdspan
+
+#if !defined(__cpp_lib_submdspan)
+    #error "chunk/mdspan.h needs std::mdspan and std::submdspan (C++26: GCC 16's libstdc++)"
 #endif
 
-#if defined(__cpp_lib_mdspan) && __cpp_lib_mdspan >= 202207L
-    #define SHRINK_ARRAY_HAS_MDSPAN 1
-    #define SHRINK_ARRAY_MDSPAN_NS std
-#elif __has_include(<mdspan/mdspan.hpp>)
-    #include <mdspan/mdspan.hpp> // Kokkos::mdspan, the reference implementation
-    #define SHRINK_ARRAY_HAS_MDSPAN 1
-    #define SHRINK_ARRAY_MDSPAN_NS MDSPAN_IMPL_STANDARD_NAMESPACE
-    #define SHRINK_ARRAY_HAS_SUBMDSPAN 1 // Kokkos::submdspan, in every version that has <mdspan/mdspan.hpp>
-#else
-    #define SHRINK_ARRAY_HAS_MDSPAN 0
-#endif
+#include <array>    // std::array (the tile extents, the tile strides)
+#include <concepts> // std::same_as (as_const)
+#include <cstddef>  // std::size_t
+#include <type_traits> // std::remove_const_t, std::is_const_v, std::conditional_t, std::make_unsigned_t, std::is_convertible_v
+#include <ranges>  // std::views::iota (the slices, one per dimension)
+#include <utility> // std::declval, std::pair
 
-// std::submdspan is C++26 (__cpp_lib_submdspan); the reference
-// implementation has it (above).
-#if !defined(SHRINK_ARRAY_HAS_SUBMDSPAN)
-    #if SHRINK_ARRAY_HAS_MDSPAN && defined(__cpp_lib_submdspan)
-        #define SHRINK_ARRAY_HAS_SUBMDSPAN 1
-    #else
-        #define SHRINK_ARRAY_HAS_SUBMDSPAN 0
-    #endif
-#endif
-
-#if SHRINK_ARRAY_HAS_MDSPAN
-
-    #include <array>    // std::array (the tile extents, the tile strides)
-    #include <concepts> // std::same_as (as_const)
-    #include <cstddef>  // std::size_t
-    #include <type_traits> // std::remove_const_t, std::is_const_v, std::conditional_t, std::make_unsigned_t, std::is_convertible_v
-    #include <string_view> // std::string_view (mdspan_source)
-    #include <utility>     // std::declval, std::index_sequence, std::pair
-
-    #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (a tiled submdspan off the tiles)
+#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (a tiled submdspan off the tiles)
+#include "chunk/internal/module_export.h"   // SHRINK_ARRAY_EXPORT
 
 namespace shrink_array::md
 {
 
-namespace mdns = SHRINK_ARRAY_MDSPAN_NS;
-
-/// @brief Where the mdspan in use comes from, and whether submdspan is there:
-///        "std::mdspan" or "kokkos/mdspan", then ", submdspan" or ", no
-///        submdspan". For a program or a harness to say which one it ran on.
-inline constexpr std::string_view mdspan_source =
-    #if defined(__cpp_lib_mdspan) && __cpp_lib_mdspan >= 202207L
-        #if SHRINK_ARRAY_HAS_SUBMDSPAN
-    "std::mdspan, submdspan";
-        #else
-    "std::mdspan, no submdspan";
-        #endif
-    #else
-        #if SHRINK_ARRAY_HAS_SUBMDSPAN
-    "kokkos/mdspan, submdspan";
-        #else
-    "kokkos/mdspan, no submdspan";
-        #endif
-    #endif
-
 /// @brief The index type of @p Array: the type of a.size() (as range_ops.h).
-template <typename Array>
+SHRINK_ARRAY_EXPORT template <typename Array>
 using index_of = decltype(std::declval<const std::remove_const_t<Array>&>().size());
 
 /**
@@ -144,7 +100,7 @@ using index_of = decltype(std::declval<const std::remove_const_t<Array>&>().size
  *        view's element at offset 0 (non-zero for a sub-view).
  * @details *h is the array, as when the handle was the array's address.
  */
-template <typename Array>
+SHRINK_ARRAY_EXPORT template <typename Array>
 struct handle
 {
     using index_type = index_of<Array>;
@@ -181,7 +137,7 @@ struct handle
  * @tparam Array The array type; `const Array` gives a read-only view whose
  *         reference is the value (T), like the array's const operator[].
  */
-template <typename Array>
+SHRINK_ARRAY_EXPORT template <typename Array>
 struct accessor
 {
     using array_type   = std::remove_const_t<Array>;
@@ -215,7 +171,6 @@ struct accessor
     }
 };
 
-    #if SHRINK_ARRAY_HAS_SUBMDSPAN
 namespace detail
 {
 /**
@@ -230,7 +185,7 @@ template <typename Index, typename Slice>
 constexpr void tiled_slice(const Slice& s, Index extent, Index& first, Index& size, Index& stride)
 {
     stride = 1;
-    if constexpr (std::is_convertible_v<Slice, mdns::full_extent_t>)
+    if constexpr (std::is_convertible_v<Slice, std::full_extent_t>)
     {
         first = 0;
         size  = extent;
@@ -269,7 +224,6 @@ constexpr void tiled_slice(const Slice& s, Index extent, Index& first, Index& si
     }
 }
 } // namespace detail
-    #endif
 
 namespace detail
 {
@@ -343,14 +297,12 @@ class TiledMappingBase
         tstride_ = g;
     }
 
-    #if SHRINK_ARRAY_HAS_SUBMDSPAN
     /// @brief A submdspan's sub-view: its extents and its offset. Every slice
     ///        keeps its dimension, with stride 1, and is aligned on the tiles
     ///        (it starts on a tile and ends on one or at the extent); a slice
     ///        off the tiles stops the program. @p who names the layout.
     template <typename... Slices>
     constexpr std::pair<grid_type, std::size_t> sub_view(this const Derived& self, const char* who, Slices... slices);
-    #endif
 
   private:
     extents_type ext_{};
@@ -375,7 +327,7 @@ class TiledMappingBase
  *          at run time.
  * @tparam Tile Tile extent in each dimension (rank = sizeof...(Tile)).
  */
-template <std::size_t... Tile>
+SHRINK_ARRAY_EXPORT template <std::size_t... Tile>
 struct layout_tiled
 {
     template <typename Extents>
@@ -425,7 +377,6 @@ struct layout_tiled
             return a.extents() == b.extents() && a.tile_strides() == b.tile_strides();
         }
 
-    #if SHRINK_ARRAY_HAS_SUBMDSPAN
         /**
          * @brief submdspan of a tiled view: a tiled view again, over the same
          *        tiles (each still one chunk), in its parent's tile grid.
@@ -441,12 +392,11 @@ struct layout_tiled
         template <typename... Slices>
         friend constexpr auto submdspan_mapping(const mapping& m, Slices... slices)
         {
-            using sub_extents         = mdns::dextents<index_type, Extents::rank()>;
+            using sub_extents         = std::dextents<index_type, Extents::rank()>;
             const auto [size, offset] = m.sub_view("md::layout_tiled", slices...);
-            return mdns::submdspan_mapping_result<mapping<sub_extents>>{
+            return std::submdspan_mapping_result<mapping<sub_extents>>{
                 mapping<sub_extents>(sub_extents(size), m.tile_strides()), offset};
         }
-    #endif
     };
 };
 
@@ -460,7 +410,7 @@ struct layout_tiled
  *          shifts).
  * @tparam Rank The rank.
  */
-template <std::size_t Rank>
+SHRINK_ARRAY_EXPORT template <std::size_t Rank>
 struct layout_tiled_dyn
 {
     template <typename Extents>
@@ -513,17 +463,15 @@ struct layout_tiled_dyn
             return a.extents() == b.extents() && a.tile() == b.tile() && a.tile_strides() == b.tile_strides();
         }
 
-    #if SHRINK_ARRAY_HAS_SUBMDSPAN
         /// @brief submdspan of a tiled view: see layout_tiled's.
         template <typename... Slices>
         friend constexpr auto submdspan_mapping(const mapping& m, Slices... slices)
         {
-            using sub_extents         = mdns::dextents<index_type, Rank>;
+            using sub_extents         = std::dextents<index_type, Rank>;
             const auto [size, offset] = m.sub_view("md::layout_tiled_dyn", slices...);
-            return mdns::submdspan_mapping_result<mapping<sub_extents>>{
+            return std::submdspan_mapping_result<mapping<sub_extents>>{
                 mapping<sub_extents>(sub_extents(size), m.tile(), m.tile_strides()), offset};
         }
-    #endif
 
       private:
         grid_type  tile_{};
@@ -532,25 +480,25 @@ struct layout_tiled_dyn
 };
 
 /// @brief The view type of view() and tiled_view().
-template <typename Array, typename Layout = mdns::layout_right, std::size_t Rank = 2>
-using view_type = mdns::
-    mdspan<typename accessor<Array>::element_type, mdns::dextents<index_of<Array>, Rank>, Layout, accessor<Array>>;
+SHRINK_ARRAY_EXPORT template <typename Array, typename Layout = std::layout_right, std::size_t Rank = 2>
+using view_type =
+    std::mdspan<typename accessor<Array>::element_type, std::dextents<index_of<Array>, Rank>, Layout, accessor<Array>>;
 
 /**
  * @brief Row-major view of @p a with extents @p ext... (their product must not
  *        exceed a.size()).
  * @return an mdspan whose f[i, j, ...] is a[i * e1 * ... + j * ... + ...].
  */
-template <typename Array, typename... Ext>
+SHRINK_ARRAY_EXPORT template <typename Array, typename... Ext>
 auto view(Array& a, Ext... ext)
 {
     using A  = std::remove_reference_t<Array>;
-    using VT = view_type<A, mdns::layout_right, sizeof...(Ext)>;
+    using VT = view_type<A, std::layout_right, sizeof...(Ext)>;
     return VT(handle<A>(&a), typename VT::mapping_type(typename VT::extents_type(ext...)), accessor<A>{});
 }
 
 /// @brief Elements a tiled view of extents @p ext... needs (padding included).
-template <std::size_t... Tile, typename... Ext>
+SHRINK_ARRAY_EXPORT template <std::size_t... Tile, typename... Ext>
 constexpr std::size_t tiled_size(Ext... ext) noexcept
 {
     static_assert(sizeof...(Tile) == sizeof...(Ext), "tiled_size: one tile extent per dimension");
@@ -558,14 +506,14 @@ constexpr std::size_t tiled_size(Ext... ext) noexcept
 }
 
 /// @brief The view type of tiled_view<Tile...>() over @p Array.
-template <typename Array, std::size_t... Tile>
+SHRINK_ARRAY_EXPORT template <typename Array, std::size_t... Tile>
 using tiled_view_type = view_type<Array, layout_tiled<Tile...>, sizeof...(Tile)>;
 
 /**
  * @brief Tiled view of @p a (layout_tiled<Tile...>) with extents @p ext...;
  *        @p a must hold at least tiled_size<Tile...>(ext...) elements.
  */
-template <std::size_t... Tile, typename Array, typename... Ext>
+SHRINK_ARRAY_EXPORT template <std::size_t... Tile, typename Array, typename... Ext>
 auto tiled_view(Array& a, Ext... ext)
 {
     static_assert(sizeof...(Tile) == sizeof...(Ext), "tiled_view: one tile extent per dimension");
@@ -584,7 +532,7 @@ auto tiled_view(Array& a, Ext... ext)
  *          product is exactly @p elems: tile k of a tiled view is chunk k.
  *          A prime @p elems has no better shape than 1 x elems.
  */
-template <std::size_t Rank, typename Index = std::size_t>
+SHRINK_ARRAY_EXPORT template <std::size_t Rank, typename Index = std::size_t>
 constexpr std::array<Index, Rank> tile_shape(std::size_t elems) noexcept
 {
     static_assert(Rank > 0, "tile_shape: rank 0 has no tile");
@@ -632,7 +580,7 @@ constexpr std::array<Index, Rank> tile_shape(std::size_t elems) noexcept
 
 /// @brief Elements a tiled view of extents @p ext needs with tile @p tile
 ///        (padding included): tiled_size() with the tile at run time.
-template <std::size_t Rank, typename Index>
+SHRINK_ARRAY_EXPORT template <std::size_t Rank, typename Index>
 constexpr std::size_t tiled_size_dyn(const std::array<Index, Rank>& tile, const std::array<Index, Rank>& ext) noexcept
 {
     std::size_t n = 1;
@@ -645,7 +593,7 @@ constexpr std::size_t tiled_size_dyn(const std::array<Index, Rank>& tile, const 
 }
 
 /// @brief The view type of tiled_view_dyn().
-template <typename Array, std::size_t Rank>
+SHRINK_ARRAY_EXPORT template <typename Array, std::size_t Rank>
 using tiled_dyn_view_type = view_type<Array, layout_tiled_dyn<Rank>, Rank>;
 
 /**
@@ -653,7 +601,7 @@ using tiled_dyn_view_type = view_type<Array, layout_tiled_dyn<Rank>, Rank>;
  *        (layout_tiled_dyn); @p a must hold at least
  *        tiled_size_dyn(tile, {ext...}) elements.
  */
-template <typename Array, typename I, std::size_t Rank, typename... Ext>
+SHRINK_ARRAY_EXPORT template <typename Array, typename I, std::size_t Rank, typename... Ext>
     requires(sizeof...(Ext) == Rank)
 auto tiled_view_dyn(Array& a, const std::array<I, Rank>& tile, Ext... ext)
 {
@@ -678,7 +626,7 @@ auto tiled_view_dyn(Array& a, const std::array<I, Rank>& tile, Ext... ext)
  *          (nothing moves), but a tile is no longer a chunk: make the view
  *          again only if the data is laid out for the new tile (a copy).
  */
-template <typename Array, typename... Ext>
+SHRINK_ARRAY_EXPORT template <typename Array, typename... Ext>
 auto tiled_view_dyn(Array& a, Ext... ext)
 {
     using Idx = index_of<std::remove_reference_t<Array>>;
@@ -708,7 +656,7 @@ concept view_of_array =
  * md::stencil_tiles_mt(md::as_const(f), g, 1, ...); // the source of a stencil
  * @endcode
  */
-template <detail::view_of_array View>
+SHRINK_ARRAY_EXPORT template <detail::view_of_array View>
 auto as_const(const View& f)
 {
     using A = typename View::accessor_type::array_type;
@@ -718,21 +666,17 @@ auto as_const(const View& f)
     }
     else
     {
-        return mdns::mdspan<const typename View::element_type, typename View::extents_type, typename View::layout_type,
-                            accessor<const A>>(f);
+        return std::mdspan<const typename View::element_type, typename View::extents_type, typename View::layout_type,
+                           accessor<const A>>(f);
     }
 }
 
-    #if SHRINK_ARRAY_HAS_SUBMDSPAN
-/// @brief submdspan and full_extent of the mdspan in use (std or Kokkos), so
-///        that md::submdspan(f, std::pair{0, 64}, md::full_extent) reads the
-///        same whichever it is.
-using mdns::full_extent;
-using mdns::submdspan;
-    #endif
+/// @brief std::submdspan and std::full_extent under md:: too:
+///        md::submdspan(f, std::pair{0, 64}, md::full_extent), the spelling
+///        from when the mdspan could be Kokkos's.
+SHRINK_ARRAY_EXPORT using std::full_extent;
+SHRINK_ARRAY_EXPORT using std::submdspan;
 
 } // namespace shrink_array::md
 
-    #include "chunk/internal/mdspan_inline.h" // the template bodies
-
-#endif // SHRINK_ARRAY_HAS_MDSPAN
+#include "chunk/internal/mdspan_inline.h" // the template bodies

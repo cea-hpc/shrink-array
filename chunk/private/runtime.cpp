@@ -30,8 +30,10 @@
 #include <algorithm> // std::max
 #include <chrono>    // steady_clock, the gate rates (CHUNK_STATS report only)
 #include <cstddef>   // std::size_t (CHUNK_STATS report only: the retention)
+#include <format>    // std::format (the CHUNK_STATS_JSON line)
 #include <mutex>     // std::scoped_lock (CHUNK_STATS report only: the size distribution)
 #include <print>     // std::println (the CHUNK_STATS report)
+#include <string>    // std::string (the CHUNK_STATS_JSON line)
 #include <utility>   // std::cmp_greater
 
 #include "chunk/config.h"                              // build_config::chunk_dynamic, threaded
@@ -39,6 +41,7 @@
 #include "chunk/internal/chunk_size_config.h"          // static_chunk_size
 #include "chunk/internal/chunk_size_policy.h"          // active_chunk_size
 #include "chunk/internal/chunk_stats.h"                // per-variant stats reduce/print
+#include "chunk/internal/reflect_fields.h"             // add_fields, append_json (CHUNK_STATS report only)
 #include "chunk/runtime.h"                             // the declarations defined here
 #include "chunk/internal/pmp_chunk.h"                  // CHUNK_PMP_MAX_THREADS
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::protocol_name (CHUNK_STATS report only)
@@ -175,42 +178,7 @@ void Runtime::chunk_stats()
     for (int v = 0; v < chunk_stats_n_variant; ++v)
     {
         const ChunkStatsThr stats = reduce_chunk_stats(v);
-        all.alloc += stats.alloc;
-        all.write += stats.write;
-        all.read += stats.read;
-        all.read_const += stats.read_const;
-        all.read_sync += stats.read_sync;
-        all.read_sync_cross += stats.read_sync_cross;
-        all.dirty_gate += stats.dirty_gate;
-        all.dirty_open += stats.dirty_open;
-        all.create += stats.create;
-        all.list += stats.list;
-        all.bytes_alloc += stats.bytes_alloc;
-        all.bytes_reused += stats.bytes_reused;
-        all.bytes_freed += stats.bytes_freed;
-        all.teardown_clear += stats.teardown_clear;
-        all.compress += stats.compress;
-        all.still_compressed_at_exit += stats.still_compressed_at_exit;
-        all.release_park += stats.release_park;
-        all.release_pool += stats.release_pool;
-        all.release_free += stats.release_free;
-        all.compress_attempt += stats.compress_attempt;
-        all.mark_ok += stats.mark_ok;
-        all.mark_refused += stats.mark_refused;
-        all.scan_read += stats.scan_read;
-        all.rechunk += stats.rechunk;
-        all.gate_start += stats.gate_start;
-        all.gate_start_flush_yield += stats.gate_start_flush_yield;
-        all.gate_start_yield_late += stats.gate_start_yield_late;
-        all.gate_start_deferred += stats.gate_start_deferred;
-        all.gate_flush += stats.gate_flush;
-        all.gate_driver += stats.gate_driver;
-        all.gate_deferred += stats.gate_deferred;
-        all.gate_wait += stats.gate_wait;
-        all.gate_wait_yields += stats.gate_wait_yields;
-        all.gate_mark_hit += stats.gate_mark_hit;
-        all.rechunk_rebuilt += stats.rechunk_rebuilt;
-        all.rechunk_skipped += stats.rechunk_skipped;
+        add_fields(all, stats); // every counter, named by the struct itself
     }
 
     std::print("\n===== CHUNK_STATS (instrumentation counters, -DCHUNK_STATS) =====\n");
@@ -297,12 +265,10 @@ void Runtime::chunk_stats()
     for (int v = 0; v < chunk_stats_n_variant; ++v)
     {
         const ChunkStatsThr stats = reduce_chunk_stats(v);
-        // Skip a variant with no activity at all.
-        const bool any = stats.alloc != 0 || stats.write != 0 || stats.read != 0 || stats.read_const != 0 ||
-                         stats.create != 0 || stats.list != 0 || stats.teardown_clear != 0 || stats.compress != 0 ||
-                         stats.compress_attempt != 0 || stats.rechunk != 0 || stats.read_sync != 0 ||
-                         stats.dirty_gate != 0 || stats.mark_ok != 0 || stats.mark_refused != 0 ||
-                         stats.gate_start != 0 || stats.gate_flush != 0 || stats.gate_driver != 0;
+        // Skip a variant with no activity at all: every counter zero (all of
+        // them -- a variant whose arrays were only born compressed and
+        // destroyed still has its block, and its `still compressed (at exit)`).
+        const bool any = !(stats == ChunkStatsThr{});
         if (!any)
         {
             continue;
@@ -410,10 +376,6 @@ void Runtime::chunk_stats()
         }
         // Scan yield and cost (scan_read is kept out of `read`, which counts the
         // application's own accesses).
-        if (stats.still_compressed_at_exit != 0)
-        {
-            std::println("  still compressed (at exit) = {}", stats.still_compressed_at_exit);
-        }
         if (stats.compress_attempt != 0)
         {
             std::println("    attempts     = {}  ({:.1f}% succeed)", stats.compress_attempt,
@@ -477,6 +439,14 @@ void Runtime::chunk_stats()
             }
         }
         std::println("-------------------------------------");
+        // The same counters, every one of them, as one JSON line for scripts
+        // (python/bench_runner/parsing.py): no regular expression per field,
+        // and a counter added to ChunkStatsThr appears here by itself.
+        {
+            std::string json;
+            append_json(json, stats, std::format("\"variant\": \"{}\", ", chunk_variant_name[v]));
+            std::println("CHUNK_STATS_JSON {}", json);
+        }
     }
 
     // ── Retention, not counted by any of the above ───────────────────────────

@@ -884,8 +884,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     const Proxy& operator=(const Proxy& from) noexcept;
     Proxy(const Proxy& other) = default;
 
-    T*       operator&()       = delete;
-    const T* operator&() const = delete;
+    T*       operator&()       = delete ("no stable address: the chunk may be compressed or moved");
+    const T* operator&() const = delete ("no stable address: the chunk may be compressed or moved");
 
     /**
      * @brief The owning array (the compression-metadata map key).

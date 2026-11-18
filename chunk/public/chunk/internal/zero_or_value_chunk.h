@@ -510,15 +510,16 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      * \brief Compress this chunk to a constant (serial/counter algorithm: eager, no queue).
      * \param const_index 0 for the first constant, non-zero for the second at `idx`.
      * \param idx Index of the second constant (unused when const_index == 0, and for bool).
+     * \pre The chunk is materialised (bool: one second value, no index).
      */
-    void clear_int_st(this Derived& self, int const_index, int idx);
+    void clear_int_st(this Derived& self, int const_index, int idx) pre(self.materialised_at(idx));
 
     /*!
      * \brief Compress this chunk to its first constant (serial/counter algorithm).
-     * \param idx Only for the debug_check_written(idx) sanity check; the target is
-     *            always the first constant.
+     * \param idx Only for the precondition; the target is always the first constant.
+     * \pre The chunk is materialised at @p idx.
      */
-    void clear_st(this Derived& self, int idx);
+    void clear_st(this Derived& self, int idx) pre(self.materialised_at(idx));
 
     /*!
      * \brief Compress this chunk to a constant (serial twin of the OpenMP
@@ -547,6 +548,12 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      */
     template <typename Init2ndFn>
     void create_value_serial_impl(this Derived& self, bool need_set_second_value, Init2ndFn&& init_2nd) noexcept;
+
+    /// @brief The precondition of clear_st() / clear_int_st(): the chunk is
+    ///        materialised -- written() for a bool chunk (one second value, no
+    ///        index), written(@p idx) otherwise. Each form static_asserts on
+    ///        the other kind of chunk, so the choice is made at compile time.
+    [[nodiscard]] bool materialised_at(this const Derived& self, int idx) noexcept;
 };
 
 /// @brief zero_or_value's batched candidate queue and block compression (fast-block builds).

@@ -40,11 +40,13 @@
 #include <map>         // std::map
 #include <mutex>       // std::mutex, std::scoped_lock
 #include <concepts>    // ChunkStatsZeroComparable
+#include <cstddef>     // std::size_t
 #include <string_view> // chunk_variant_name
 
-#include "chunk/internal/pmp_chunk.h"  // get_thr_rank_fast / CHUNK_PMP_MAX_THREADS
-#include "chunk/config.h"              // build_config::chunk_dynamic
-#include "chunk/internal/same_value.h" // same_value
+#include "chunk/internal/pmp_chunk.h"      // get_thr_rank_fast / CHUNK_PMP_MAX_THREADS
+#include "chunk/config.h"                  // build_config::chunk_dynamic
+#include "chunk/internal/reflect_fields.h" // add_fields (the counters, by reflection)
+#include "chunk/internal/same_value.h"     // same_value
 
 namespace shrink_array
 {
@@ -119,6 +121,9 @@ struct alignas(64) ChunkStatsThr
     long gate_mark_hit       = 0; ///< ... of which because ITS chunk was marked by a compressor's pass
     long gate_wait_yields    = 0; ///< ... yields spent there (one per 1000 pauses)
     long gate_driver         = 0; ///< run_slow_path() drivers (a writer sent to the slow path)
+
+    /// Every counter equal: `stats == ChunkStatsThr{}` is "no activity at all".
+    bool operator==(const ChunkStatsThr&) const = default;
 };
 
 /// @brief Program start, for the per-second rates Runtime::chunk_stats() shows
@@ -476,43 +481,7 @@ inline ChunkStatsThr reduce_chunk_stats(int variant) noexcept
     for (int t = 0; t < nthr; ++t)
     {
         const ChunkStatsThr& slot = g_chunk_stats[variant][t];
-        acc.alloc += slot.alloc;
-        acc.write += slot.write;
-        acc.read += slot.read;
-        acc.read_const += slot.read_const;
-        acc.read_sync += slot.read_sync;
-        acc.read_sync_cross += slot.read_sync_cross;
-        acc.dirty_gate += slot.dirty_gate;
-        acc.dirty_open += slot.dirty_open;
-        acc.create += slot.create;
-        acc.list += slot.list;
-        acc.bytes_alloc += slot.bytes_alloc;
-        acc.bytes_reused += slot.bytes_reused;
-        acc.bytes_freed += slot.bytes_freed;
-        acc.teardown_clear += slot.teardown_clear;
-        acc.released += slot.released;
-        acc.still_compressed_at_exit += slot.still_compressed_at_exit;
-        acc.compress += slot.compress;
-        acc.release_park += slot.release_park;
-        acc.release_pool += slot.release_pool;
-        acc.release_free += slot.release_free;
-        acc.compress_attempt += slot.compress_attempt;
-        acc.mark_ok += slot.mark_ok;
-        acc.mark_refused += slot.mark_refused;
-        acc.scan_read += slot.scan_read;
-        acc.rechunk += slot.rechunk;
-        acc.rechunk_rebuilt += slot.rechunk_rebuilt;
-        acc.rechunk_skipped += slot.rechunk_skipped;
-        acc.gate_start += slot.gate_start;
-        acc.gate_start_flush_yield += slot.gate_start_flush_yield;
-        acc.gate_start_yield_late += slot.gate_start_yield_late;
-        acc.gate_start_deferred += slot.gate_start_deferred;
-        acc.gate_flush += slot.gate_flush;
-        acc.gate_driver += slot.gate_driver;
-        acc.gate_deferred += slot.gate_deferred;
-        acc.gate_wait += slot.gate_wait;
-        acc.gate_wait_yields += slot.gate_wait_yields;
-        acc.gate_mark_hit += slot.gate_mark_hit;
+        add_fields(acc, slot); // every counter, named by the struct itself
     }
     return acc;
 }

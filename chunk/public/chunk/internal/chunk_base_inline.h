@@ -1179,30 +1179,6 @@ void ChunkBase<T, Derived>::sweep_every_rank(InRegion&& in_region, Sweep&& sweep
 }
 
 template <typename T, typename Derived>
-void ChunkBase<T, Derived>::debug_check_written(this const Derived& self, int offset) noexcept
-{
-    if constexpr (build_config::any_check)
-    {
-        if (!self.is_written_at(offset))
-        {
-            CHUNK_INVARIANT_FAILED("trying to clear a chunk that is not written (offset {})", offset);
-        }
-    }
-}
-
-template <typename T, typename Derived>
-void ChunkBase<T, Derived>::debug_check_written(this const Derived& self) noexcept
-{
-    if constexpr (build_config::any_check)
-    {
-        if (!self.written())
-        {
-            CHUNK_INVARIANT_FAILED("trying to clear a chunk that is not written");
-        }
-    }
-}
-
-template <typename T, typename Derived>
 [[nodiscard]] bool ChunkBase<T, Derived>::is_written_at(this const Derived& self, int offset) noexcept
 {
     if constexpr (requires { self.written(offset); })

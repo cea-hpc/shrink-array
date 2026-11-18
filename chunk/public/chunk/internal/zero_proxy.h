@@ -775,8 +775,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
 
     // No address, and do not add operator T&(): `arr[nc] = val` would route
     // through it and materialise blocks for nothing. Hence foo(T&) rejects a[i].
-    T*       operator&()       = delete;
-    const T* operator&() const = delete;
+    T*       operator&()       = delete ("no stable address: the chunk may be compressed or moved");
+    const T* operator&() const = delete ("no stable address: the chunk may be compressed or moved");
 
     /**
      * @brief The table number of array @p ptr.

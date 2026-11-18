@@ -50,11 +50,14 @@ struct TypeStateDynInterface<true>
 {
     TypeStateDynInterface()          = default;
     virtual ~TypeStateDynInterface() = default;
-    // An interface: never copied or moved (no slicing).
-    TypeStateDynInterface(const TypeStateDynInterface&)            = delete;
-    TypeStateDynInterface& operator=(const TypeStateDynInterface&) = delete;
-    TypeStateDynInterface(TypeStateDynInterface&&)                 = delete;
-    TypeStateDynInterface& operator=(TypeStateDynInterface&&)      = delete;
+    TypeStateDynInterface(const TypeStateDynInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateDynInterface& operator=(const TypeStateDynInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateDynInterface(TypeStateDynInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateDynInterface& operator=(TypeStateDynInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
 
     /// @brief Declare a runtime chunk geometry to this type's allocators.
     virtual void register_chunk_size(unsigned int size, int block_size) = 0;
@@ -66,11 +69,14 @@ struct TypeStateDynInterface<false>
 {
     TypeStateDynInterface()          = default;
     virtual ~TypeStateDynInterface() = default;
-    // An interface: never copied or moved (no slicing).
-    TypeStateDynInterface(const TypeStateDynInterface&)            = delete;
-    TypeStateDynInterface& operator=(const TypeStateDynInterface&) = delete;
-    TypeStateDynInterface(TypeStateDynInterface&&)                 = delete;
-    TypeStateDynInterface& operator=(TypeStateDynInterface&&)      = delete;
+    TypeStateDynInterface(const TypeStateDynInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateDynInterface& operator=(const TypeStateDynInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateDynInterface(TypeStateDynInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateDynInterface& operator=(TypeStateDynInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
 };
 
 /**
@@ -91,11 +97,14 @@ struct TypeStateParallelInterface<true>
 {
     TypeStateParallelInterface()          = default;
     virtual ~TypeStateParallelInterface() = default;
-    // An interface: never copied or moved (no slicing).
-    TypeStateParallelInterface(const TypeStateParallelInterface&)            = delete;
-    TypeStateParallelInterface& operator=(const TypeStateParallelInterface&) = delete;
-    TypeStateParallelInterface(TypeStateParallelInterface&&)                 = delete;
-    TypeStateParallelInterface& operator=(TypeStateParallelInterface&&)      = delete;
+    TypeStateParallelInterface(const TypeStateParallelInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateParallelInterface& operator=(const TypeStateParallelInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateParallelInterface(TypeStateParallelInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateParallelInterface& operator=(TypeStateParallelInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
 
     // --- per-thread allocator and free-list surface ---
     /// @brief Set every rank's allocator geometry, from the calling thread:
@@ -158,11 +167,14 @@ struct TypeStateParallelInterface<false>
 {
     TypeStateParallelInterface()          = default;
     virtual ~TypeStateParallelInterface() = default;
-    // An interface: never copied or moved (no slicing).
-    TypeStateParallelInterface(const TypeStateParallelInterface&)            = delete;
-    TypeStateParallelInterface& operator=(const TypeStateParallelInterface&) = delete;
-    TypeStateParallelInterface(TypeStateParallelInterface&&)                 = delete;
-    TypeStateParallelInterface& operator=(TypeStateParallelInterface&&)      = delete;
+    TypeStateParallelInterface(const TypeStateParallelInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateParallelInterface& operator=(const TypeStateParallelInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateParallelInterface(TypeStateParallelInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateParallelInterface& operator=(TypeStateParallelInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
 
     /// @brief Set the single allocator's geometry.
     virtual void init_allocator(int block_size) const = 0;
@@ -182,11 +194,14 @@ struct TypeStateInterface : public virtual TypeStateDynInterface<>, public virtu
 {
     TypeStateInterface()           = default;
     ~TypeStateInterface() override = default;
-    // An interface: never copied or moved (no slicing).
-    TypeStateInterface(const TypeStateInterface&)            = delete;
-    TypeStateInterface& operator=(const TypeStateInterface&) = delete;
-    TypeStateInterface(TypeStateInterface&&)                 = delete;
-    TypeStateInterface& operator=(TypeStateInterface&&)      = delete;
+    TypeStateInterface(const TypeStateInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateInterface& operator=(const TypeStateInterface&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateInterface(TypeStateInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
+    TypeStateInterface& operator=(TypeStateInterface&&) =
+        delete ("an abstract interface of the managers: a copy through it would slice the manager");
 
     // --- present in every build ---
     /// @brief Release this type's allocation blocks.

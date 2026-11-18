@@ -1057,13 +1057,11 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::create_value_bool(this
  * @brief Compresses this chunk to first_value without testing `written()` (serial build).
  *
  * For callers that have already established the chunk is materialised; the test
- * survives as a debug-only assertion.
+ * survives as the precondition.
  */
 template <typename T, typename Derived>
 void zero_or_value::ChunkThreadPolicy<T, Derived, false>::clear_st(this Derived& self, int idx)
 {
-    self.Base::debug_check_written(idx);
-
     self.Base::free_values(self.values_);
     self.init_values_const_val1();
 
@@ -1153,22 +1151,11 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st_bool(th
  * copies of the statistics and, unlike the parallel path, resets the per-chunk
  * element counter of the constant being adopted.
  *
- * @pre The chunk is materialised (debug-only assertion).
+ * @pre The chunk is materialised (the declaration's precondition).
  */
 template <typename T, typename Derived>
 void zero_or_value::ChunkThreadPolicy<T, Derived, false>::clear_int_st(this Derived& self, int const_index, int idx)
 {
-    // Debug-only check. Bool chunks share a single second value with no index:
-    // no-arg written check and the bool-specific reinit; non-bool is indexed.
-    if constexpr (is_bool)
-    {
-        self.Base::debug_check_written();
-    }
-    else
-    {
-        self.Base::debug_check_written(idx);
-    }
-
     // CHUNK_STATS: counted here, since this path (compress_int's sweep via
     // clear_st(const_index, idx)) bypasses block_clear. No if constexpr
     // needed: both are no-op overloads when CHUNK_STATS is off (chunk_stats.h).
@@ -1716,6 +1703,24 @@ template <typename T>
     else
     {
         return Base::is_const_val1() || BaseSpec::is_const_val2(values_);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// shrink_array::ChunkThreadPolicy<T, Derived, false>
+// ---------------------------------------------------------------------------
+
+template <typename T, typename Derived>
+[[nodiscard]] bool zero_or_value::ChunkThreadPolicy<T, Derived, false>::materialised_at(this const Derived& self,
+                                                                                        int idx) noexcept
+{
+    if constexpr (is_bool_like_v<T>)
+    {
+        return self.written();
+    }
+    else
+    {
+        return self.written(idx);
     }
 }
 

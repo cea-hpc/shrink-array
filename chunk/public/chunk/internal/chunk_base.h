@@ -977,17 +977,6 @@ class ChunkBase : public DeferredReadGate<Derived>,
 
     constexpr static T zero{};
 
-    /// @brief Debug-only assertion: abort if offset j is not currently
-    ///        written (a clear on an unwritten offset is a bug). Compiled
-    ///        out entirely when build_config::any_check is off.
-    /// @param offset Element offset expected to be written.
-    void debug_check_written(this const Derived& self, int offset) noexcept;
-
-    /// @brief Debug-only assertion: abort if this chunk is not currently
-    ///        written. Compiled out entirely when build_config::any_check is
-    ///        off.
-    void debug_check_written(this const Derived& self) noexcept;
-
     /// @brief Check if chunk does not point to the first constant value
     /// @return true if chunk is not compressed to first constant value
     [[nodiscard]] bool is_not_const_val1() const noexcept
@@ -1149,6 +1138,7 @@ class ChunkBase : public DeferredReadGate<Derived>,
     ///          slot); ignored otherwise (falls back to derived().written()).
     /// @return true if the chunk (or @p offset) holds real, materialised data.
     [[nodiscard]] bool is_written_at(this const Derived& self, int offset) noexcept;
+
 
     /**
      * @brief The element at @p offset, whatever the chunk's state.

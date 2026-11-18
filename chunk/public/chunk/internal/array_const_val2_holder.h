@@ -76,6 +76,7 @@
 #include "chunk/internal/chunk_size_policy.h"    // const_buffer_size
 #include "chunk/internal/env_parse.h"            // env_number (CHUNK_CONST_VAL2_ID_LIMIT)
 #include "chunk/internal/in_t.h"                 // InT<T>: the value parameters
+#include "chunk/internal/value_hash.h"           // value_hash (index_hash)
 #include "chunk/config.h"                        // build_config::use_mm_protect
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
@@ -194,11 +195,11 @@ struct Sentinel
     {
         GlobalVecHolder<T>::cleanup_all();
     }
-    // One per type, a function-local static: neither copied nor moved.
-    Sentinel(const Sentinel&)            = delete;
-    Sentinel& operator=(const Sentinel&) = delete;
-    Sentinel(Sentinel&&)                 = delete;
-    Sentinel& operator=(Sentinel&&)      = delete;
+    Sentinel(const Sentinel&) = delete ("one per type, a function-local static that frees the registry at exit");
+    Sentinel&
+    operator=(const Sentinel&)      = delete ("one per type, a function-local static that frees the registry at exit");
+    Sentinel(Sentinel&&)            = delete ("one per type, a function-local static that frees the registry at exit");
+    Sentinel& operator=(Sentinel&&) = delete ("one per type, a function-local static that frees the registry at exit");
 };
 
 /**
@@ -441,10 +442,14 @@ class GlobalVecHolder
                 my_in_flight().fetch_sub(1, std::memory_order_acq_rel);
             }
         }
-        LookupGuard(const LookupGuard&)            = delete;
-        LookupGuard& operator=(const LookupGuard&) = delete;
-        LookupGuard(LookupGuard&&)                 = delete;
-        LookupGuard& operator=(LookupGuard&&)      = delete;
+        LookupGuard(const LookupGuard&) =
+            delete ("a scope guard: counts one lookup in flight, up to the record of its result");
+        LookupGuard& operator=(const LookupGuard&) =
+            delete ("a scope guard: counts one lookup in flight, up to the record of its result");
+        LookupGuard(LookupGuard&&) =
+            delete ("a scope guard: counts one lookup in flight, up to the record of its result");
+        LookupGuard& operator=(LookupGuard&&) =
+            delete ("a scope guard: counts one lookup in flight, up to the record of its result");
     };
 
     /// @brief Brackets a whole reclaim, mark included. No-op in release.
@@ -466,10 +471,13 @@ class GlobalVecHolder
                 reclaims_running.fetch_sub(1, std::memory_order_release);
             }
         }
-        ReclaimScope(const ReclaimScope&)            = delete;
-        ReclaimScope& operator=(const ReclaimScope&) = delete;
-        ReclaimScope(ReclaimScope&&)                 = delete;
-        ReclaimScope& operator=(ReclaimScope&&)      = delete;
+        ReclaimScope(const ReclaimScope&) =
+            delete ("a scope guard: brackets one reclaim, checked when it starts and ends");
+        ReclaimScope& operator=(const ReclaimScope&) =
+            delete ("a scope guard: brackets one reclaim, checked when it starts and ends");
+        ReclaimScope(ReclaimScope&&) = delete ("a scope guard: brackets one reclaim, checked when it starts and ends");
+        ReclaimScope&
+        operator=(ReclaimScope&&) = delete ("a scope guard: brackets one reclaim, checked when it starts and ends");
 
         /// @brief Fail if a lookup or registration is in flight.
         static void check_no_lookup(const char* when) noexcept;
@@ -773,9 +781,14 @@ class GlobalVecHolder
     /// @brief Give the carved pages back and start over. Last clear only.
     static void region_reset() noexcept;
 
-    /// @brief Value hash (a 64-bit finaliser over the object's bytes).
-    /// @note Hashes the REPRESENTATION, so two values that compare equal but
-    ///       differ bitwise would land in different slots.
+    /// @brief Value hash: value_hash() (internal/value_hash.h), over the whole
+    ///        value and consistent with operator==.
+    /// @details A scalar of at most 8 bytes keeps the former formula (a 64-bit
+    ///          finaliser over its bits, a floating zero normalised). A wider
+    ///          type was hashed on its first 8 bytes only: values that differ
+    ///          past them -- a Point {x, y, z} with one x, a {int mat; double
+    ///          rho} -- all landed on one slot and degraded the index. Member
+    ///          by member with C++26 reflection, so padding is not read.
     static size_t index_hash(InT<T> value) noexcept;
 
     /**

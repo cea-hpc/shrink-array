@@ -123,20 +123,18 @@ class RssPeakSampler
             thread_.join();
         }
     }
-    // Owns the sampling thread, which captured `this`: neither copied nor moved.
-    RssPeakSampler(const RssPeakSampler&)            = delete;
-    RssPeakSampler& operator=(const RssPeakSampler&) = delete;
-    RssPeakSampler(RssPeakSampler&&)                 = delete;
-    RssPeakSampler& operator=(RssPeakSampler&&)      = delete;
+    RssPeakSampler(const RssPeakSampler&) =
+        delete ("owns a sampling thread that captured this: neither copied nor moved");
+    RssPeakSampler&
+    operator=(const RssPeakSampler&) = delete ("owns a sampling thread that captured this: neither copied nor moved");
+    RssPeakSampler(RssPeakSampler&&) = delete ("owns a sampling thread that captured this: neither copied nor moved");
+    RssPeakSampler&
+    operator=(RssPeakSampler&&) = delete ("owns a sampling thread that captured this: neither copied nor moved");
 
     /// @brief Fold in a sample taken elsewhere.
     void note(long kib) noexcept
     {
-        long cur = peak_.load(std::memory_order_relaxed);
-        while (kib > cur && !peak_.compare_exchange_weak(cur, kib, std::memory_order_relaxed))
-        {
-            // a failed compare_exchange_weak reloaded cur: retry
-        }
+        peak_.fetch_max(kib, std::memory_order_relaxed);
     }
     /// @brief Largest sample so far, in KiB (0 before the first one).
     [[nodiscard]] long peak_kib() const noexcept

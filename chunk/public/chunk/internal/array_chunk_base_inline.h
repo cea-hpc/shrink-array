@@ -34,7 +34,7 @@
 #include "chunk/config.h"                            // build_config::chunk_dynamic, chunk_config::CheckNaN
 #include "chunk/internal/chunk_size_policy.h" // chunk_size_error, register_runtime_chunk_size / set_thread_chunk_size
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_IN_PARALLEL_REGION, pmp::parallel_sum, pmp::current_team
-#include "chunk/phases.h"                     // parallel_phase -- write_range_by_chunks
+#include "chunk/internal/phase_hooks.h"       // phase_detail::parallel_phase_impl -- write_range_by_chunks
 #include "chunk/internal/parallel_storage_init.h" // use_own_team -- write_range_by_chunks
 #include "chunk/internal/cold_path_lock.h"        // ColdPathLock: construction, teardown, resize
 #include "chunk/internal/array_users.h"           // ArrayUsers: a row per array
@@ -233,8 +233,9 @@ void ArrayChunkBase<Derived>::write_range_by_chunks(this Derived& self,
     {
         if (parallel_storage_init::use_own_team(static_cast<long>(c_last) - c_first))
         {
-            // The team parallel_phase opens is the calling thread's current one.
-            parallel_phase([&] { pmp::current_team().for_static<int>(c_first, c_last, [&](int c) { span(c); }); });
+            // The team parallel_phase_impl opens is the calling thread's current one.
+            phase_detail::parallel_phase_impl(
+                0, [&] { pmp::current_team().for_static<int>(c_first, c_last, [&](int c) { span(c); }); });
             return;
         }
     }
@@ -265,7 +266,7 @@ void ArrayChunkBase<Derived>::assign(this Derived& self, It first, It last)
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::reserve(this Derived& self, IndexType new_capacity)
+void ArrayChunkBase<Derived>::reserve(this Derived& self, const IndexType new_capacity)
 {
     self.check_length(new_capacity, "reserve");
     if (static_cast<size_type>(new_capacity) <= self.capacity())
@@ -433,27 +434,12 @@ void ArrayChunkBase<Derived>::const_iterator::enter_chunk() noexcept
     }
 }
 
-template <typename Derived>
-void ArrayChunkBase<Derived>::const_iterator::check_same_owner([[maybe_unused]] const const_iterator& lhs,
-                                                               [[maybe_unused]] const const_iterator& rhs) noexcept
-{
-    if constexpr (build_config::any_check)
-    {
-        if (lhs.owner_ != rhs.owner_) [[unlikely]]
-        {
-            CHUNK_INVARIANT_FAILED("ArrayChunkBase::const_iterator: iterators of two different arrays compared "
-                                   "or subtracted ({} vs {})",
-                                   lhs.owner_, rhs.owner_);
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // shrink_array::ArrayChunkBase<Derived>
 // ---------------------------------------------------------------------------
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::resize(this Derived& self, IndexType newsz, InT<T> val)
+void ArrayChunkBase<Derived>::resize(this Derived& self, const IndexType newsz, InT<T> val)
 {
     const IndexType old_size = self.m_size_;
     const T         value    = val; // before resize(): val may be a(i) (see push_back)
@@ -617,15 +603,7 @@ template <typename Derived>
 void ArrayChunkBase<Derived>::swap(this Derived& self, Derived& other) noexcept
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
-    if constexpr (build_config::any_check)
-    {
-        if (self.size_policy_.size() != other.size_policy_.size())
-        {
-            CHUNK_INVARIANT_FAILED("zero::Array::swap: mismatched chunk geometry ({} vs {})", self.size_policy_.size(),
-                                   other.size_policy_.size());
-        }
-    }
-    self.swap_storage_and_identity(other);
+    self.swap_storage_and_identity(other); // the geometry: the declaration's precondition
 }
 
 template <typename Derived>

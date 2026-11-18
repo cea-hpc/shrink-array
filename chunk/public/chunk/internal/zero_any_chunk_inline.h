@@ -1072,8 +1072,6 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_st(this Derived&     
                                                               ConstSlot*        ptr_type_const,
                                                               SecondValueRef<T> ptr_second_value)
 {
-    self.SecondValueChunkBase<T, Derived>::debug_check_written();
-
     self.SecondValueChunkBase<T, Derived>::free_values(self.values_);
 
     ptr_second_value.reset();

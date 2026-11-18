@@ -32,6 +32,7 @@
 |---|---|---|
 | `CHUNK_OPENMP` | `OFF` | construire avec OpenMP |
 | `CHUNK_THREADS` | vide | backend de threads de la bibliothèque : `openmp`, `std` (des workers `std::jthread` à elle, sans OpenMP) ou `serial` ; vide : `openmp` avec `CHUNK_OPENMP=ON`, `serial` sinon. Renseigné, il fixe `CHUNK_OPENMP` en conséquence |
+| `CHUNK_MODULES` | `OFF` | expérimental : construit aussi le module C++ `shrink_array` (`import shrink_array;`), installé sous `shrink_array::<variante>_module` ; demande CMake 4.2, le générateur Ninja et GCC 16 (`import std`). docs/reglages_developpeur_fr.md, section 6 |
 | `CHUNK_STATIC_SIZES` | `auto` | tailles de chunk statiques construites (cibles `_<taille>`) ; `auto` : `256;1024`, `256` seule dans un build Debug ou sanitizer |
 | `CHUNK_BUILD_DYN` | `ON` | construire aussi une bibliothèque à géométrie dynamique (`_dyn`) par variante |
 | `SHRINK_ARRAY_BUILD_EXAMPLES` | `ON` au niveau racine | construire les exemples, le banc et les tests de validation ; `OFF` par défaut quand le projet est inclus dans un autre (`add_subdirectory`, `FetchContent`) |

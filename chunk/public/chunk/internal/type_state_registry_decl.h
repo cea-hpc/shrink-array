@@ -260,12 +260,15 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      */
     TypeStateRegistry();
 
-    /// Non-copyable: the registry owns the managers and is a singleton.
-    TypeStateRegistry(const TypeStateRegistry&)            = delete;
-    TypeStateRegistry& operator=(const TypeStateRegistry&) = delete;
-    TypeStateRegistry(TypeStateRegistry&&)                 = delete;
-    TypeStateRegistry& operator=(TypeStateRegistry&&)      = delete;
-    virtual ~TypeStateRegistry()                           = default;
+    TypeStateRegistry(const TypeStateRegistry&) =
+        delete ("the managers' registry is a singleton: use SingletonChk<TypeStateRegistry>::get_ref()");
+    TypeStateRegistry& operator=(const TypeStateRegistry&) =
+        delete ("the managers' registry is a singleton: use SingletonChk<TypeStateRegistry>::get_ref()");
+    TypeStateRegistry(TypeStateRegistry&&) =
+        delete ("the managers' registry is a singleton: use SingletonChk<TypeStateRegistry>::get_ref()");
+    TypeStateRegistry& operator=(TypeStateRegistry&&) =
+        delete ("the managers' registry is a singleton: use SingletonChk<TypeStateRegistry>::get_ref()");
+    virtual ~TypeStateRegistry() = default;
 
     /// @brief Runtime::init() has set the block size: managers may
     ///        now be registered. Records the block size they are built with.

@@ -286,7 +286,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      *       freed serially, parked in the geometry's reuse list under OpenMP);
      *       chunk_list_ keeps its capacity.
      */
-    void resize(IntType newsz);
+    void resize(const IntType newsz) post(this->size() == newsz);
 
   private:
     /// @brief Release the buffers of chunks [@p first, @p last) -- the chunks
@@ -302,7 +302,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      * @details clear_core() plus the pre-drain compression stats.
      * @see clear_core
      */
-    void clear()
+    void clear() post(this->empty())
     {
         // clear() and clear_core() are currently the same teardown; the split exists so
         // rechunk_to() can release its temporary array through clear_core() without

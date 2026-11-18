@@ -86,13 +86,16 @@ logging::configure logging::set_sink
 [chunk/mdspan.h]
 md::view md::view_type md::tiled_view md::tiled_view_type md::tiled_view_dyn
 md::tiled_size md::tiled_size_dyn md::tile_shape md::layout_tiled md::layout_tiled_dyn
-md::handle md::accessor md::as_const md::submdspan md::full_extent md::mdspan_source
+md::handle md::accessor md::as_const md::submdspan md::full_extent
 
 [chunk/mdspan_tile_ops.h]
 md::for_each_tile md::for_each_tile_mt md::tile_count md::fill_box md::fill_box_mt
 md::copy_box_in md::copy_box_in_mt md::copy_box_out md::copy_box_out_mt
 md::update_tiles md::update_tiles_mt md::stencil_tiles md::stencil_tiles_mt
 md::halo_block md::clamp_boundary md::constant_boundary
+
+[chunk/soa_array.h]
+SoaArray soa::column soa::plain soa::split SoaDefaultColumn
 
 [chunk/print.h]
 print println

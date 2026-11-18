@@ -537,8 +537,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     /**
      * @brief Address-of operator is disabled to prevent unsafe access.
      */
-    T*       operator&()       = delete;
-    const T* operator&() const = delete;
+    T*       operator&()       = delete ("no stable address: the chunk may be compressed or moved");
+    const T* operator&() const = delete ("no stable address: the chunk may be compressed or moved");
 
     /**
      * @brief Compute and store array_id using array_registry and ptr_on_array.

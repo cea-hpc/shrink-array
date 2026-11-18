@@ -654,6 +654,22 @@ if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE})
   endif()
 endif()
 
+# --- contracts_validation: the library's preconditions and postconditions
+# reach the program's violation handler. Enforce for this source whatever
+# CHUNK_CONTRACTS is (a source's options come after the libraries' PUBLIC ones).
+if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE})
+  set(_tgt contracts_validation)
+  add_executable(${_tgt} contracts_validation.cpp)
+  target_link_libraries(${_tgt} PRIVATE chunk_zero_any_${CHUNK_DEFAULT_SIZE})
+  validation_variant_defs(${_tgt} CHUNK_VARIANT_ZERO_ANY ${CHUNK_DEFAULT_SIZE})
+  validation_setup_target(${_tgt})
+  set_source_files_properties(contracts_validation.cpp PROPERTIES COMPILE_OPTIONS -fcontract-evaluation-semantic=enforce)
+  foreach(_case in_bounds read write negative proxy resize reserve iterators)
+    add_test(NAME ${_tgt}_${_case} COMMAND ${_tgt} ${_case})
+    set_property(TEST ${_tgt}_${_case} PROPERTY LABELS validation)
+  endforeach()
+endif()
+
 # --- fill_range_mt_zero_and_zero_or_value_validation: the two-variant library (CHUNK_VARIANT_ZERO=1;CHUNK_VARIANT_ZERO_OR_VALUE=1,
 # default static size, no OMPT tool -- the harness defines the switch and makes
 # the phase calls, as multi_mat does), zero::Array and zero_or_value::Array in one
@@ -882,7 +898,7 @@ endif()
 
 # --- mdspan_validation_<variant>: the mdspan view of chunk/mdspan.h (row-major
 # and tiled layouts, writes through the view, linear read-back), default static
-# size. Exits 77 -- skipped -- without <mdspan> or kokkos/mdspan.
+# size.
 foreach(_vi RANGE ${_rt_nvar_last})
   list(GET _rt_variant_names   ${_vi} _vname)
   list(GET _rt_variant_libbase ${_vi} _libbase)
@@ -895,15 +911,13 @@ foreach(_vi RANGE ${_rt_nvar_last})
     validation_setup_target(${_tgt})
     add_test(NAME ${_tgt} COMMAND ${_tgt})
     set_property(TEST ${_tgt} PROPERTY LABELS validation)
-    set_property(TEST ${_tgt} PROPERTY SKIP_RETURN_CODE 77)
   endif()
 endforeach()
 
 # --- mdspan_submdspan_validation_<variant>: md::submdspan of a row-major and of
 # a tiled view (chunk/mdspan.h), the tile operations on a tiled sub-view, at 1
 # and 8 threads. mdspan_submdspan_misaligned: a tiled slice off the tiles must
-# stop the program. Exits 77 -- skipped -- without a submdspan (kokkos/mdspan,
-# or a C++26 <mdspan>).
+# stop the program.
 foreach(_vi RANGE ${_rt_nvar_last})
   list(GET _rt_variant_names   ${_vi} _vname)
   list(GET _rt_variant_libbase ${_vi} _libbase)
@@ -915,15 +929,11 @@ foreach(_vi RANGE ${_rt_nvar_last})
     validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
     validation_setup_target(${_tgt})
     validation_add_test(${_tgt} ${_tgt} "" "1;8")
-    foreach(_nthr 1 8)
-      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
-    endforeach()
     if (_vname STREQUAL "zero_any")
       add_test(NAME mdspan_submdspan_misaligned
                COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=misaligned
                        "-DEXPECT=a tiled sub-view takes ranges" -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_stop.cmake)
-      set_tests_properties(mdspan_submdspan_misaligned PROPERTIES LABELS validation
-                           SKIP_REGULAR_EXPRESSION "expect_stop: skipped \\(exit 77\\)")
+      set_tests_properties(mdspan_submdspan_misaligned PROPERTIES LABELS validation)
     endif()
   endif()
 endforeach()
@@ -931,7 +941,7 @@ endforeach()
 # --- mdspan_tiled_dyn_validation_<variant>[_dyn]: md::layout_tiled_dyn (the tile
 # at run time) against layout_tiled, tiled_view_dyn's tile per chunk, the tile
 # operations on it; at the default static size, and at dyn for the variants
-# built there (a re-chunk under the view). Exits 77 without an mdspan.
+# built there (a re-chunk under the view).
 # This harness and mdspan_tile_ops_validation share their loops out with
 # `omp for` (dynamic and static,1 schedules), `omp atomic` and `omp single`:
 # at 8 threads in OpenMP builds only. Elsewhere the pragmas are ignored, and
@@ -958,9 +968,6 @@ foreach(_vi RANGE ${_rt_nvar_last})
       validation_variant_defs(${_tgt} ${_vmacro} ${_geom})
       validation_setup_target(${_tgt})
       validation_add_test(${_tgt} ${_tgt} "" "${_md_omp_threads}")
-      foreach(_nthr IN LISTS _md_omp_threads)
-        set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
-      endforeach()
     endif()
   endforeach()
 endforeach()
@@ -982,9 +989,6 @@ foreach(_vi RANGE ${_rt_nvar_last})
     validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
     validation_setup_target(${_tgt})
     validation_add_test(${_tgt} ${_tgt} "" "${_md_omp_threads}")
-    foreach(_nthr IN LISTS _md_omp_threads)
-      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
-    endforeach()
     if (CHUNK_OPENMP AND _vname STREQUAL "zero_any" AND CHUNK_DEFAULT_SIZE GREATER 64)
       add_test(NAME mdspan_tile_ops_misaligned
                COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=misaligned
@@ -1009,9 +1013,6 @@ foreach(_vi RANGE ${_rt_nvar_last})
     validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
     validation_setup_target(${_tgt})
     validation_add_test(${_tgt} ${_tgt} "" "1;8")
-    foreach(_nthr 1 8)
-      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
-    endforeach()
   endif()
 endforeach()
 
@@ -1031,9 +1032,6 @@ foreach(_vi RANGE ${_rt_nvar_last})
     validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
     validation_setup_target(${_tgt})
     validation_add_test(${_tgt} ${_tgt} "" "1;8")
-    foreach(_nthr 1 8)
-      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
-    endforeach()
     if (_vname STREQUAL "zero_any")
       add_test(NAME mdspan_stencil_alias
                COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=alias

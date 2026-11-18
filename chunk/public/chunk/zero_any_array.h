@@ -209,10 +209,11 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
     // Never copied or moved as such: the final class's copy and move operations
     // build an empty array and then copy the elements or exchange the storage.
-    ArrayImpl(const ArrayImpl&)            = delete;
-    ArrayImpl(ArrayImpl&&)                 = delete;
-    ArrayImpl& operator=(const ArrayImpl&) = delete;
-    ArrayImpl& operator=(ArrayImpl&&)      = delete;
+    ArrayImpl(const ArrayImpl&) = delete ("the implementation base: copy or move the zero_any::Array itself");
+    ArrayImpl(ArrayImpl&&)      = delete ("the implementation base: copy or move the zero_any::Array itself");
+    ArrayImpl&
+    operator=(const ArrayImpl&)       = delete ("the implementation base: copy or move the zero_any::Array itself");
+    ArrayImpl& operator=(ArrayImpl&&) = delete ("the implementation base: copy or move the zero_any::Array itself");
 
   protected:
     // ── What the final class's constructors and destructor are built on ──────
@@ -265,7 +266,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *       freed serially, parked in the geometry's reuse list under OpenMP);
      *       chunk_list_ keeps its capacity.
      */
-    void resize(this Derived& self, IntType newsz);
+    void resize(this Derived& self, const IntType newsz) post(self.size() == newsz);
 
   private:
     /// @brief Release the buffers of chunks [@p first, @p last) (a shrinking resize()). Same
@@ -308,7 +309,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *          size predictor).
      * @see clear_core
      */
-    void clear();
+    void clear() post(this->empty());
 
     /// @brief Run a compression pass over this array's chunks, shared over
     ///        @p team (the one compress() opens, or the caller's region).

@@ -33,6 +33,7 @@
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 #include "chunk/config.h"                        // build_config::threaded (get_tid)
+#include "chunk/internal/enum_name.h"            // upper_name_of (event_name)
 #include "chunk/internal/pmp_chunk.h"            // chunk_pmp_team_rank (get_tid)
 #include "chunk/internal/ring_log_debug.h"       // the declarations defined here
 #include "chunk/log.h"                           // CHUNK_LOG
@@ -183,49 +184,10 @@ const char* event_color(EventCode ev)
     }
 }
 
+// The event's name: its enumerator, upper-cased ("STORE_VALUE").
 const char* event_name(EventCode ev)
 {
-    switch (ev)
-    {
-        case EventCode::begin_slow_path:
-            return "BEGIN_SLOW_PATH";
-        case EventCode::end_slow_path:
-            return "EV_END_SLOW_PATH";
-        case EventCode::begin_fast_path:
-            return "EV_BEGIN_FAST_PATH";
-        case EventCode::end_fast_path:
-            return "EV_END_FAST_PATH";
-        case EventCode::compress_attempt:
-            return "COMPRESS_ATTEMPT";
-        case EventCode::compress_started:
-            return "COMPRESS_STARTED";
-        case EventCode::compress_aborted:
-            return "COMPRESS_ABORTED";
-        case EventCode::compress_finished:
-            return "COMPRESS_FINISHED";
-        case EventCode::policy_begin_write:
-            return "POLICY_BEGIN_WRITE";
-        case EventCode::policy_end_write:
-            return "POLICY_END_WRITE";
-        case EventCode::mark_thread_has_ops:
-            return "MARK_THREAD_HAS_OPS";
-        case EventCode::clear_thread_has_ops:
-            return "CLEAR_THREAD_HAS_OPS";
-        case EventCode::op_alloc:
-            return "OP_ALLOC";
-        case EventCode::op_enqueue:
-            return "OP_ENQUEUE";
-        case EventCode::op_free:
-            return "OP_FREE";
-        case EventCode::op_flush_one:
-            return "OP_FLUSH_ONE";
-        case EventCode::value_alloc:
-            return "VALUE_ALLOC";
-        case EventCode::value_free:
-            return "VALUE_FREE";
-        default:
-            return "UNKNOWN";
-    }
+    return upper_name_of(ev, "UNKNOWN");
 }
 
 void dump_ring()

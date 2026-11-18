@@ -59,6 +59,10 @@
     #error "the chunk library was built without OpenMP: compile this file without OpenMP, or link a library built with it"
 #endif
 
+#if !defined(__cpp_impl_reflection)
+    #error "the chunk library uses C++26 static reflection: compile this file with it as well (-std=c++26 -freflection, GCC 16 or later)"
+#endif
+
 #if CHUNK_OPT_STD_THREADS && !(defined(FAST_ALLOC_PMP_STD) && FAST_ALLOC_PMP_STD)
     #error "the chunk library was built with the std backend (CHUNK_THREADS=std): compile this file with -DFAST_ALLOC_PMP_STD=1 (the chunk:: targets add it)"
 #elif !CHUNK_OPT_STD_THREADS && defined(FAST_ALLOC_PMP_STD) && FAST_ALLOC_PMP_STD

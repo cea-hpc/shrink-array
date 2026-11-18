@@ -539,7 +539,7 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
                 // Deferred replay: pin the frozen per-op geometry so create_value
                 // below materialises at proxy.chunk_size(), not the flushing thread's
                 // ambient thread_chunk_size(). Restored on scope exit. Dynamic only.
-                [[maybe_unused]] const DynChunkSizeGuard sz_guard{proxy.chunk_size()};
+                const DynChunkSizeGuard _{proxy.chunk_size()}; // P2169: unnamed, alive to the end of the scope
 
                 const bool is_const1 = proxy.is_const_val1();
                 if (const bool is_const2 = proxy.is_const_val2(); is_const1 || is_const2)

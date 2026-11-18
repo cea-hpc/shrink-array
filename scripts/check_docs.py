@@ -137,6 +137,7 @@ ALLOWED = {
     # French names in English (CHANGELOG.md, Unreleased, Changed); the released entries cite them
     "factor_div_somme_chunk_buffer_reuse", "freq_conso_mem", "ind_", "IndType", "IndT",
     "cst_buffer_size", "CstVal1Type", "cst2_reclaim_validation", "CHUNK_CST_VAL2_MAX_IDS", "free_elt_pow2", "CalcType", "VectZeroOrValue", "VectCom", "VectChunk", "Vect", "num_compress_value",
+    "cst2_hash_validation", "examples/cst2_hash/cst2_hash_validation", "examples/cst2_hash",
     # removed with the deducing-this variant of develop (CHANGELOG.md, Unreleased, Removed)
     "CHUNK_CRTP_USE_DEDUCING_THIS", "CHUNK_CRTP_FORCE_DEDUCING_THIS",
     # tab -> array (CHANGELOG.md, Unreleased, Changed); the released entries cite them
@@ -178,6 +179,14 @@ ALLOWED = {
     # former class names the CHANGELOG cites (now SecondValue*Base, zero_any::ChunkThreadPolicy, ...)
     "Chunk2Base", "Proxy2Base", "ArrayChunk2Base", "Chunk2AOmpPolicy", "RechunkHooks2", "Chunk2Def",
     "ChunkOmpPolicy", "CompressionManagerOmpPolicy",
+    # a former ring-log event name the CHANGELOG cites (ring_log_debug.cpp prints END_SLOW_PATH now)
+    "EV_END_SLOW_PATH",
+    # removed on cpp26 (std::mdspan only), which CHANGELOG.md records
+    "md::mdspan_source", "SHRINK_ARRAY_HAS_MDSPAN", "SHRINK_ARRAY_HAS_SUBMDSPAN",
+    # removed on cpp26 (reflection required), which CHANGELOG.md records
+    "CHUNK_REFLECTION", "CHUNK_OPT_REFLECTION", "build_config::has_reflection", "SHRINK_ARRAY_HAS_ENUM_NAME",
+    "SHRINK_ARRAY_HAS_REFLECT_FIELDS", "SHRINK_ARRAY_HAS_SOA_ARRAY", "SHRINK_ARRAY_HAS_VALUE_HASH_MEMBERWISE",
+    "event_name_table", "table_matches", "field_count", "sched_names", "names_match",
     # internal names with an old variant label, renamed 2026-11 (CHANGELOG.md, Unreleased)
     "TChunkComp", "TChunk2Comp", "MapTypeChunk2P", "TChunk2AComp", "IsChunk2", "IsChunk2OrZeroAnyFamily",
     "Base2",

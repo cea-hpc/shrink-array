@@ -21,13 +21,17 @@
 #include "chunk/config.h"                         // build_config::any_check, build_config::threaded
 #include "fast_allocators/internal/pmp_loops.h"   // fast_alloc::pmp: the loops and teams re-exported below
 #include "fast_allocators/internal/pmp_runtime.h" // fast_alloc::pmp: the runtime queries, FAST_ALLOC_PMP_THREADED
+#include "chunk/internal/module_export.h"         // SHRINK_ARRAY_EXPORT (pmp)
 
 /// @brief The library's threading backend (docs/threading_backends.md): the
 ///        data-parallel loops (use B), the teams (use C) and the runtime
 ///        queries (use A). One implementation, in fast_allocators/internal/
 ///        pmp_loops.h and pmp_runtime.h, shared with the allocator. The
-///        CHUNK_PMP_* macros below are the library's names for the queries.
-namespace shrink_array::pmp
+///        CHUNK_PMP_* macros below are the library's names for the queries;
+///        max_threads(), team_size() and thread_rank() (chunk/threads.h) are
+///        theirs for a program that imports the module (macros do not cross
+///        an import).
+SHRINK_ARRAY_EXPORT namespace shrink_array::pmp
 {
 using ::fast_alloc::pmp::active_level;
 using ::fast_alloc::pmp::backend;
@@ -36,6 +40,7 @@ using ::fast_alloc::pmp::current_team;
 using ::fast_alloc::pmp::enter_application_phase;
 using ::fast_alloc::pmp::in_application_phase;
 using ::fast_alloc::pmp::leave_application_phase;
+using ::fast_alloc::pmp::max_threads;
 using ::fast_alloc::pmp::nowait;
 using ::fast_alloc::pmp::Options;
 using ::fast_alloc::pmp::parallel_for;
@@ -47,6 +52,7 @@ using ::fast_alloc::pmp::set_team_launcher;
 using ::fast_alloc::pmp::team;
 using ::fast_alloc::pmp::Team;
 using ::fast_alloc::pmp::team_any;
+using ::fast_alloc::pmp::team_size;
 using ::fast_alloc::pmp::team_sum;
 using ::fast_alloc::pmp::thread_rank;
 using ::fast_alloc::pmp::threaded;
@@ -161,8 +167,8 @@ inline std::atomic<int> g_rank_high_water{0};
  * @brief Validate a rank against the capacity and record it; returns it.
  * @details Called where a rank is obtained or cached (begin_parallel_phase,
  *          the fallback of get_thr_rank_fast, chunk_pmp_thread_rank), not on
- *          every access. The high-water update is a CAS only when a rank grows
- *          past every rank seen so far.
+ *          every access. The high-water mark is written (fetch_max) only when
+ *          a rank grows past every rank seen so far: a load otherwise.
  */
 inline int chunk_pmp_checked_rank(int rank) noexcept
 {
@@ -175,10 +181,9 @@ inline int chunk_pmp_checked_rank(int rank) noexcept
             "CHUNK_THREAD_CAPACITY.",
             rank, chunk_thread_capacity());
     }
-    int seen = internal::g_rank_high_water.load(std::memory_order_relaxed);
-    while (rank >= seen &&
-           !internal::g_rank_high_water.compare_exchange_weak(seen, rank + 1, std::memory_order_seq_cst))
+    if (rank >= internal::g_rank_high_water.load(std::memory_order_relaxed))
     {
+        internal::g_rank_high_water.fetch_max(rank + 1, std::memory_order_seq_cst);
     }
     return rank;
 }

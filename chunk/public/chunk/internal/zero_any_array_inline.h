@@ -738,7 +738,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
 }
 
 template <typename Derived>
-void zero_any::ArrayImpl<Derived>::resize(this Derived& self, IntType newsz)
+void zero_any::ArrayImpl<Derived>::resize(this Derived& self, const IntType newsz)
 {
     self.check_length(newsz, "resize");
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());

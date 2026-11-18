@@ -18,11 +18,14 @@
 /// @brief The value census and filling-rate report. See bench_phases.h.
 
 #include <algorithm>   // std::max (name_padding)
-#include <array>       // std::array (the checksums' names)
 #include <complex>     // operator== on ComplexDouble
 #include <cstddef>     // std::size_t
+#include <cstdint>     // std::uint8_t (ChecksumGroup)
+#include <meta>        // std::meta (the arrays of BenchArrays, print_checksums)
 #include <string>      // std::string
+#include <string_view> // std::string_view (the arrays' names)
 #include <type_traits> // std::is_same_v
+#include <vector>      // std::vector (consteval only: the array members)
 #include <cstdio>      // std::fflush
 #include <print>       // std::println, std::print
 
@@ -284,11 +287,54 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
 namespace
 {
 
-template <typename... Tabs>
-void print_checksums(const char* const* names, const Tabs&... tabs)
+/// The array members of BenchArrays (its references), in declaration order.
+consteval std::vector<std::meta::info> bench_array_members()
 {
-    std::size_t index = 0;
-    (std::print("\n{} check_sum = {:x}", names[index++], calculate_checksum(tabs)), ...);
+    std::vector<std::meta::info> members;
+    for (std::meta::info member :
+         std::meta::nonstatic_data_members_of(^^BenchArrays, std::meta::access_context::unchecked()))
+    {
+        if (std::meta::is_reference_type(std::meta::type_of(member)))
+        {
+            members.push_back(member);
+        }
+    }
+    return members;
+}
+
+/// The checksum groups, printed in this order, each under its own switch.
+enum class ChecksumGroup : std::uint8_t
+{
+    plain,   ///< every array but the two below
+    structs, ///< array_point, array_cell: the aggregate elements (--no_struct leaves them out)
+    conn,    ///< array_conn: the mesh connectivity (--no_conn leaves it out)
+};
+
+/// The group of the array member named @p name.
+constexpr ChecksumGroup checksum_group(std::string_view name)
+{
+    if (name == "array_point" || name == "array_cell")
+    {
+        return ChecksumGroup::structs;
+    }
+    return name == "array_conn" ? ChecksumGroup::conn : ChecksumGroup::plain;
+}
+
+/// `name check_sum = <hex>` for every array member of @p bench_arr in
+/// @p group, under its identifier; then a newline. array_mask is not summed.
+void print_checksums(const BenchArrays& bench_arr, ChecksumGroup group)
+{
+    template for (constexpr std::meta::info member : std::define_static_array(bench_array_members()))
+    {
+        constexpr std::string_view name = std::define_static_string(std::meta::identifier_of(member));
+        if constexpr (name != "array_mask")
+        {
+            if (checksum_group(name) == group)
+            {
+                std::print("\n{} check_sum = {:x}", name, calculate_checksum(bench_arr.[:member:]));
+            }
+        }
+    }
     std::println("");
 }
 
@@ -296,52 +342,22 @@ void print_checksums(const char* const* names, const Tabs&... tabs)
 
 void bench_print_checksums(BenchArrays& bench_arr, bool check_sum)
 {
-    // Short local names for the arrays (see bench_phase_fill.cpp).
-    auto& arr1 = bench_arr.arr1;
-    auto& arr2 = bench_arr.arr2;
-    auto& arr3 = bench_arr.arr3;
-    auto& arr4 = bench_arr.arr4;
-    auto& arr5 = bench_arr.arr5;
-
-    auto& array_int       = bench_arr.array_int;
-    auto& array_bool      = bench_arr.array_bool;
-    auto& array_bool_bits = bench_arr.array_bool_bits;
-    auto& array_complex   = bench_arr.array_complex;
-    auto& array_float     = bench_arr.array_float;
-    auto& array_short     = bench_arr.array_short;
-    auto& array_char      = bench_arr.array_char;
-    auto& array_long      = bench_arr.array_long;
-    auto& array_ulong     = bench_arr.array_ulong;
-    auto& array_quant     = bench_arr.array_quant;
-    auto& array_point     = bench_arr.array_point;
-    auto& array_cell      = bench_arr.array_cell;
-    auto& array_conn      = bench_arr.array_conn;
-
-    const auto lbd_check_sum = [&]
+    if CONSTEXPR (check_sum)
     {
-        if CONSTEXPR (check_sum)
+        // Every array of BenchArrays under its member's name, in declaration
+        // order (reflection: an array added there is summed here); array_point
+        // and array_cell after the others, only with the structs, then array_conn,
+        // only with it.
+        // array_bool_bits' checksum equals array_bool's: a Bit is one byte
+        // holding 0 or 1, as a bool.
+        print_checksums(bench_arr, ChecksumGroup::plain);
+        if (bench_arr.with_struct) // --no_struct
         {
-            static constexpr std::array<const char*, 17> names{
-                "arr1",          "arr2",        "arr3",        "arr4",
-                "arr5",          "array_int",   "array_bool",  "array_bool_bits",
-                "array_complex", "array_float", "array_short", "array_char",
-                "array_long",    "array_ulong", "array_quant", "array_point",
-                "array_cell"};
-            // array_bool_bits' checksum equals array_bool's: a Bit is one byte
-            // holding 0 or 1, as a bool.
-            print_checksums(names.data(), arr1, arr2, arr3, arr4, arr5, array_int, array_bool, array_bool_bits,
-                            array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant);
-            if (bench_arr.with_struct) // --no_struct
-            {
-                print_checksums(names.data() + 15, array_point, array_cell);
-            }
-            if (bench_arr.with_conn) // --no_conn
-            {
-                static constexpr std::array<const char*, 1> conn_name{"array_conn"};
-                print_checksums(conn_name.data(), array_conn);
-            }
+            print_checksums(bench_arr, ChecksumGroup::structs);
         }
-    };
-
-    lbd_check_sum();
+        if (bench_arr.with_conn) // --no_conn
+        {
+            print_checksums(bench_arr, ChecksumGroup::conn);
+        }
+    }
 }

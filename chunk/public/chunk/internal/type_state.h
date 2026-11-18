@@ -148,10 +148,13 @@ class TypeState final : public virtual TypeStateInterface,
         (void)ChunkT<T>::get_manager(); // built now, outside any parallel region of the type
     }
 
-    TypeState(const TypeState&)            = delete;
-    TypeState& operator=(const TypeState&) = delete;
-    TypeState(TypeState&&)                 = delete;
-    TypeState& operator=(TypeState&&)      = delete;
+    TypeState(const TypeState&) =
+        delete ("one manager per (variant, type), owned by the registry: never copied or moved");
+    TypeState& operator=(const TypeState&) =
+        delete ("one manager per (variant, type), owned by the registry: never copied or moved");
+    TypeState(TypeState&&) = delete ("one manager per (variant, type), owned by the registry: never copied or moved");
+    TypeState&
+    operator=(TypeState&&) = delete ("one manager per (variant, type), owned by the registry: never copied or moved");
 
     /// @brief CompressCandidates::resize_lists().
     void resize_chunk_to_compress_potentially() const override

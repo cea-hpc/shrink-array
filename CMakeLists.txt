@@ -7,6 +7,16 @@ cmake_minimum_required(VERSION 3.20)
 if(POLICY CMP0126)
     cmake_policy(SET CMP0126 NEW)
 endif()
+# The shrink_array C++ module (experimental, chunk/CMakeLists.txt): its
+# programs `import std;`, which CMake supports behind an experimental gate set
+# before project() (project() looks for the standard library's modules). The
+# value is CMake 4.2's: it changes with CMake's version (chunk/CMakeLists.txt
+# stops when import std is not found). Off, the module, its programs and the
+# examples' import form are not built: the examples include the headers.
+option(CHUNK_MODULES "Build the shrink_array C++ module, and the examples through import (experimental: CMake 4.2, Ninja, GCC 16)" OFF)
+if(CHUNK_MODULES)
+    set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+endif()
 project(shrink_array VERSION 0.3.0 LANGUAGES CXX)
 
 # Built on its own, or consumed by another project (add_subdirectory,
@@ -775,36 +785,139 @@ elseif(CMAKE_CXX_COMPILER_LAUNCHER)
     message(STATUS "Compiler cache: the caller's launcher (${CMAKE_CXX_COMPILER_LAUNCHER})")
 endif()
 
-# ── C++ standard: C++23, required ────────────────────────────────────────────
-# The code uses C++23 unconditionally (deducing this in the CRTP bases,
-# [[assume]], std::unreachable), so every target is built with it; a compiler
-# without it -- nvc++, AOCC 5 (LLVM 17 with libstdc++ 15) -- cannot build the
-# library.
+# ── C++ standard: C++26 (cpp26 branch) ──────────────────────────────────────
+# The cpp26 branch builds every target as C++26. The code itself needs C++23
+# (deducing this in the CRTP bases, [[assume]], std::unreachable) and uses the
+# C++26 features behind their feature-test macros, so GCC 14 and Clang 18 still
+# build it (their -std=gnu++26 is partial); a compiler without C++23 -- nvc++,
+# AOCC 5 -- cannot.
 #
-# The portable request (target_compile_features cxx_std_23) needs CMake to know
-# that feature for this compiler. An older CMake may not list it for a newer
-# compiler (IntelLLVM 2026.0 with CMake 3.20), and NVHPC is never in its table:
-# then the -std flag is passed directly. Defined before the first
-# add_subdirectory(), so it is visible in chunk/ and examples/. fast_allocators
-# keeps its own inline equivalent because it is installable standalone (own
-# project()) and must not depend on this umbrella-level helper.
-# CHUNK_CXX_STANDARD (a 20-or-23 switch for a few days) is gone: drop a stale
-# cache entry so it does not suggest it still does something.
+# The portable request (target_compile_features cxx_std_26) needs CMake to know
+# that feature for this compiler (CMake 3.25 and later, for a compiler it
+# knows). Otherwise -- an older CMake, a newer compiler, NVHPC -- the -std flag
+# is passed directly. Defined before the first add_subdirectory(), so it is
+# visible in chunk/ and examples/. fast_allocators stays C++23 (its own
+# project(), installable standalone): nothing there needs C++26.
 unset(CHUNK_CXX_STANDARD CACHE)
-if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC" OR NOT "cxx_std_23" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
-  set(CHUNK_CXX_STD_FLAG "-std=gnu++23")
-  message(STATUS "C++ standard: C++23 via ${CHUNK_CXX_STD_FLAG} (CMake ${CMAKE_VERSION} has no cxx_std_23 entry "
+if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC" OR NOT "cxx_std_26" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+  set(CHUNK_CXX_STD_FLAG "-std=gnu++26")
+  message(STATUS "C++ standard: C++26 via ${CHUNK_CXX_STD_FLAG} (CMake ${CMAKE_VERSION} has no cxx_std_26 entry "
                  "for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION})")
 else()
   set(CHUNK_CXX_STD_FLAG "")
-  message(STATUS "C++ standard: C++23")
+  message(STATUS "C++ standard: C++26")
 endif()
+
+# ── Static reflection (C++26, P2996) ─────────────────────────────────────────
+# The library uses it (enum names, SoaArray, the member-wise value hash, the
+# stats counters): required. Today only GCC 16 has it (-freflection,
+# experimental). The flag is PUBLIC on the libraries (a consumer must parse
+# the same headers); chunk/build_options.h refuses a consumer compiled
+# without it.
+include(CheckCXXSourceCompiles)
+set(_chunk_refl_std "${CHUNK_CXX_STD_FLAG}")
+if (NOT _chunk_refl_std)
+  set(_chunk_refl_std "-std=gnu++26")
+endif()
+set(_chunk_refl_src [=[
+#include <meta>
+struct S { int a; double b; };
+static_assert(std::meta::nonstatic_data_members_of(^^S, std::meta::access_context::unchecked()).size() == 2);
+#if !defined(__cpp_impl_reflection) || !defined(__cpp_lib_reflection)
+#error no reflection
+#endif
+int main() { return 0; }
+]=])
+set(CHUNK_REFLECTION_FLAG "")
+set(CMAKE_REQUIRED_QUIET ON)
+set(CMAKE_REQUIRED_FLAGS "${_chunk_refl_std} -freflection")
+check_cxx_source_compiles("${_chunk_refl_src}" CHUNK_REFLECTION_WITH_FLAG)
+if (CHUNK_REFLECTION_WITH_FLAG)
+  set(CHUNK_REFLECTION_FLAG "-freflection")
+else()
+  # A compiler that turns it on with C++26 alone.
+  set(CMAKE_REQUIRED_FLAGS "${_chunk_refl_std}")
+  check_cxx_source_compiles("${_chunk_refl_src}" CHUNK_REFLECTION_BUILTIN)
+  if (NOT CHUNK_REFLECTION_BUILTIN)
+    message(FATAL_ERROR "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} has no C++26 static reflection, "
+                        "which this branch uses: GCC 16 or later (-freflection)")
+  endif()
+endif()
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_QUIET)
+message(STATUS "C++26 static reflection: ${CHUNK_REFLECTION_FLAG}")
+
+# ── Contracts (C++26, P2900) ─────────────────────────────────────────────────
+# The library states its preconditions and postconditions with pre / post /
+# contract_assert, written as such: this branch needs a compiler with
+# contracts -- GCC 16 (on with C++26). Clang 23 has none: refused here.
+#
+# CHUNK_CONTRACTS is the evaluation semantic, PUBLIC on the libraries
+# (-fcontract-evaluation-semantic=): a contract of an inline function
+# (operator[]) is checked with the semantic of the consumer's translation
+# unit. AUTO (default): enforce in a check build (Debug, CHECK_OPTIM), ignore
+# otherwise; or ignore, observe, enforce, quick_enforce. Measured on
+# operator[]'s precondition (-O3, a serial loop over 16 M doubles): ignore
+# costs nothing, enforce +35 % on a read and +4 % on a write, quick_enforce
+# five times the read (GCC 16.2 calls a terminate wrapper, it does not trap).
+#
+# A violation goes to the program's ::handle_contract_violation, or to the
+# default one, libstdc++exp's (a weak symbol; chunk_stacktrace links that
+# archive): the function, file:line and predicate, then std::terminate under
+# enforce. The library defines none.
+#
+# GCC 16.2 stops with an internal compiler error on two forms: a pre or post
+# reading a parameter of a function template whose return type is deduced
+# (auto, decltype(auto)) -- spell the return type -- and a pre or post on a
+# hidden friend of a class template (the iterators' operators) -- use
+# contract_assert in the body.
+set(CHUNK_CONTRACTS "AUTO" CACHE STRING "Evaluation semantic of the contracts: AUTO, ignore, observe, enforce, quick_enforce")
+set_property(CACHE CHUNK_CONTRACTS PROPERTY STRINGS AUTO ignore observe enforce quick_enforce)
+include(CheckCXXSourceCompiles)
+set(_chunk_contracts_std "${CHUNK_CXX_STD_FLAG}")
+if (NOT _chunk_contracts_std)
+  set(_chunk_contracts_std "-std=gnu++26")
+endif()
+# Compiled, not linked: the default violation handler lives in libstdc++exp.
+set(CMAKE_REQUIRED_QUIET ON)
+set(CMAKE_REQUIRED_FLAGS "${_chunk_contracts_std}")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+check_cxx_source_compiles([=[
+#if !defined(__cpp_contracts)
+#error no contracts
+#endif
+int f(const int x) pre(x > 0) post(r : r == x);
+int g(const int x) { contract_assert(x != 0); return x; }
+]=] CHUNK_CONTRACTS_COMPILE)
+unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_QUIET)
+if (NOT CHUNK_CONTRACTS_COMPILE)
+  message(FATAL_ERROR "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} has no C++26 contracts (pre, post, "
+                      "contract_assert), which this branch uses: GCC 16 or later")
+endif()
+set(_chunk_contracts_semantic "${CHUNK_CONTRACTS}")
+if (_chunk_contracts_semantic STREQUAL "AUTO")
+  if (CHUNK_DEBUG OR CHUNK_CHECK_OPTIM)
+    set(_chunk_contracts_semantic "enforce")
+  else()
+    set(_chunk_contracts_semantic "ignore")
+  endif()
+endif()
+set(CHUNK_CONTRACTS_FLAG "-fcontract-evaluation-semantic=${_chunk_contracts_semantic}")
+message(STATUS "C++26 contracts: ${_chunk_contracts_semantic} (CHUNK_CONTRACTS=${CHUNK_CONTRACTS})")
 
 function(chunk_require_cxx_std target scope)
   if (CHUNK_CXX_STD_FLAG)
     target_compile_options(${target} ${scope} ${CHUNK_CXX_STD_FLAG})
   else()
-    target_compile_features(${target} ${scope} cxx_std_23)
+    target_compile_features(${target} ${scope} cxx_std_26)
+  endif()
+  if (CHUNK_REFLECTION_FLAG)
+    target_compile_options(${target} ${scope} ${CHUNK_REFLECTION_FLAG})
+  endif()
+  if (CHUNK_CONTRACTS_FLAG)
+    target_compile_options(${target} ${scope} ${CHUNK_CONTRACTS_FLAG})
   endif()
 endfunction()
 
@@ -1081,6 +1194,11 @@ if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME check_includes
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_includes.py ${PROJECT_SOURCE_DIR})
     set_property(TEST check_includes PROPERTY LABELS validation)
+    # The module unit's global module fragment includes every external header
+    # of the library's headers (scripts/check_module_deps.py).
+    add_test(NAME check_module_deps
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_module_deps.py ${PROJECT_SOURCE_DIR})
+    set_property(TEST check_module_deps PROPERTY LABELS validation)
     # Constants are snake_case; UPPER_CASE is for macros, and no k-prefix
     # (scripts/check_naming.py).
     add_test(NAME check_naming
