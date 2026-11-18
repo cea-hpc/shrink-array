@@ -1,0 +1,274 @@
+# Aperçu de l'API
+
+> English version: [api.md](api.md).
+
+> Novembre 2026. Ce qu'un programme appelle, sur une seule page, regroupé par tâche. Les détails (paramètres, préconditions, complexité) sont dans la référence Doxygen
+> (`cmake --build build --target doc`), où l'on peut chercher ces noms. L'utilisation en situation :
+> [getting_started_fr.md](getting_started_fr.md).
+
+***
+
+Tous les noms sont dans l'espace de noms `shrink_array`, `build_config` et `chunk_config` compris ; ceux de la bibliothèque d'allocation sont dans `fast_alloc`. Les macros commencent par CHUNK (CHUNK_, CHUNK2A_) ou FAST_ALLOC_.
+
+## 1. Démarrer et arrêter la bibliothèque
+
+| appel | en-tête | quand |
+|---|---|---|
+| `Runtime::init(true)` | `chunk/runtime.h` | facultatif, une fois, avant le premier tableau, pour choisir les blocs (`true` : gros blocs d'allocation) ; sans lui, le premier tableau lance `init(true)` |
+| `release_chunk_pools()` | `chunk/runtime.h` | facultatif, une fois, à la fin ; tant qu'un tableau vit encore (global ou `static`), il ne fait que vider les listes libres |
+| `Runtime::shutdown()` | `chunk/runtime.h` | facultatif, juste après `release_chunk_pools()` ; sans effet tant qu'un tableau vit |
+| `Runtime::force_compression()` | `chunk/runtime.h` | pour compresser maintenant tous les candidats en attente, pour une mesure ou un point de reprise |
+| `Runtime::chunk_stats()` | `chunk/runtime.h` | affiche les compteurs `CHUNK_STATS` (sans effet dans les autres builds) |
+
+## 2. Les conteneurs
+
+| classe | en-tête | compresse les chunks uniformes à… |
+|---|---|---|
+| `zero::Array<T, IntType = int>` | `chunk/zero_array.h` | `T{}` |
+| `zero_or_value::Array<T, IntType = int>` | `chunk/zero_or_value_array.h` | `T{}` ou la seconde valeur du tableau |
+| `zero_any::Array<T, IntType = int>` | `chunk/zero_any_array.h` | `T{}` ou n'importe quelle valeur, chunk par chunk |
+| `BitArray` | `chunk/bit_array.h` | `bool`, stocké sur un bit par élément (builds `zero_or_value`) |
+
+`IntType` est le type d'indice : `long` pour plus de 2³¹ éléments. La variante compilée est
+celle de la bibliothèque liée (`shrink_array::zero_any`, ...) ; `chunk_config::use_zero`,
+`chunk_config::use_zero_or_value` et `chunk_config::use_zero_any` indiquent laquelle, à la compilation.
+
+## 3. Opérations du conteneur
+
+Les opérations d'un `std::vector`, avec les différences importantes. **(S)** marque un point
+séquentiel : à appeler hors de toute région parallèle, ou dans une région depuis un seul thread
+pendant que les autres laissent les tableaux en paix ([prise en main, §5](getting_started_fr.md)) ;
+il invalide les proxys du tableau.
+
+| opération | membres | remarques |
+|---|---|---|
+| construction | `(n)`, `(first, last)`, `{a, b, c}`, copie (profonde), déplacement | un nouveau tableau lit `T{}` et n'alloue rien |
+| taille | `size()`, `empty()`, `capacity()` | |
+| lecture | `operator[](i) const`, `at(i) const`, `front()`, `back()`, `operator()(i) const` | renvoient un `T` |
+| écriture | `operator[](i)`, `at(i)` | renvoient un proxy d'écriture (§4) |
+| référence brute | `operator()(i)` (non const) | un `T&` dans le tampon : **seulement sur un chunk matérialisé**, contourne la bibliothèque |
+| agrandir, réduire **(S)** | `resize(n)`, `reserve(n)`, `clear()`, `shrink_to_fit()` | `shrink_to_fit()` replie aussi chaque chunk devenu constant ; un `n` négatif (ici et au constructeur) lève `std::length_error`, comme `std::vector` |
+| ajout | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** seulement quand il faut un nouveau chunk |
+| remplacement **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
+| itération | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | itérateurs const à accès aléatoire, par valeur |
+| compression **(S)** | `compress()` | une passe de compression complète, immédiate (`zero::Array`, `zero_or_value::Array`, `zero_any::Array`) |
+| libérer les secondes valeurs **(S)** | `reclaim_second_values()` (statique) | libère les secondes valeurs qu'aucun chunk d'aucun `zero_any::Array<T>` n'utilise plus, pour que leurs identifiants soient réutilisés ; renvoie leur nombre (`zero_any::Array`) ; un point séquentiel sur **tous** les tableaux du type, voir plus bas |
+| statistiques | `stats()`, `written_chunk_count()` | pourcentage et nombre de chunks qui détiennent un tampon (chaque tableau imprime aussi une ligne à sa destruction) |
+| géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) |
+
+`zero_or_value` seulement : `set_second_value(v)` **(S)**, avant les écritures, et `second_value()`.
+
+**`reclaim_second_values()` : une précondition sur tout le type.** Les autres opérations **(S)**
+concernent un tableau ; celle-ci est statique et libère les secondes valeurs de tous les
+`zero_any::Array<T>` du programme, quel que soit leur type d'index. Pendant qu'elle s'exécute,
+**aucun thread ne doit écrire dans un `zero_any::Array<T>` ni le compresser**, pas seulement dans
+les tableaux de l'appelant : dans un code où plusieurs modules ont leurs propres
+`zero_any::Array<double>`, le point séquentiel doit valoir pour tous.
+
+- *Hors contrat, l'erreur est silencieuse* : un chunk compressé pendant la libération peut
+  garder un identifiant qu'elle libère puis attribue à une autre valeur ; ce chunk lit alors
+  l'autre valeur, sans plantage ni message.
+- *Ce qui est refusé, dans tous les builds* : un appel dans une région parallèle du thread
+  appelant, pendant un re-chunk, ou quand l'index des secondes valeurs est dégradé (elle renvoie
+  0). Les threads que l'appel ne voit pas ne sont pas détectés : un pool `std::thread` ou TBB
+  hors du contrat de phase, ou une équipe OpenMP lancée par un autre thread hôte. Sous le
+  backend std, les threads de l'application sont vus entre `begin_parallel_phase()` et
+  `finalize_parallel_phase()` : l'appel y est refusé.
+- *Ce qui le détecte* : les builds de contrôle (Debug, `CHUNK_CHECK_OPTIM`) s'arrêtent sur toute
+  recherche ou tout enregistrement de seconde valeur qui chevauche une libération. Faites
+  tourner l'application une fois dans un build de contrôle avec ses appels de libération ; les
+  builds release ne paient rien et ne vérifient rien.
+- *Surveiller les identifiants* : `zero_any::Array<T>::second_value_stats()` (statique, à tout
+  moment, depuis tout thread) renvoie les identifiants en usage face à la capacité -- les épuiser
+  arrête le run --, les libres, les libérations faites et ce qu'elles ont libéré, les libérations
+  refusées par cause (un appel refusé renvoie 0 comme un appel qui n'a rien à libérer) et si
+  l'index est dégradé (toute libération est alors refusée et les identifiants ne font que
+  croître). Relevé aux points de contrôle de l'application, le rapport `in_use()` / `capacity` sert
+  d'alerte précoce.
+
+Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un tri en place.
+
+## 4. Le proxy d'écriture
+
+`operator[](i)` sur un tableau non const renvoie un proxy, pas un `T&` :
+
+| usage | effet |
+|---|---|
+| `T v = a[i];` | lit la valeur |
+| `a[i] = v;` | l'écrit (peut matérialiser le chunk, ou être différée tant qu'un compresseur le détient) |
+| `a[i] = b[j];` | copie la valeur : lit `b[j]`, puis écrit `a[i]` comme ci-dessus |
+| `a[i] += v;` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | opérations composées, pour les types qui les ont ; renvoient un proxy |
+| `++a[i]`, `--a[i]` | renvoient un proxy ; `a[i]++` renvoie l'ancienne valeur sous forme de `T` |
+| `a[i] == v`, `a[i] != v` | comparent la valeur courante ; les autres comparaisons passent par la conversion en `T` |
+| `std::printf("%f", a[i])` | refusé : `...` recevrait le proxy, pas la valeur (GCC : `-Werror=conditionally-supported`, posé par la bibliothèque ; clang : toujours). Écrire `double(a[i])` |
+
+`auto x = a[i];` garde le proxy, qui suit l'élément. Un proxy ne doit pas survivre au
+stockage du tableau : toute opération **(S)** l'invalide. Dans tous les builds,
+`operator[]`, `at()`, `front()` et `back()` rendent le proxy enveloppé
+dans un `ElementRef` (`internal/element_ref.h`) que seul un temporaire peut utiliser :
+`auto x = a[i];` puis tout usage de `x` ne compile pas, avec un message. Un proxy gardé
+volontairement : `std::move(x) = v;`, ou `a.element_proxy(i)`. L'enveloppe ne coûte rien à
+l'exécution (inlinée de force). `-DCHUNK_LOOSE_ELEMENT_REF` désactive la vérification.
+
+## 5. Opérations sur des plages
+
+`chunk/range_ops.h`. Une décision par chunk au lieu d'une par élément.
+
+| appel | contexte |
+|---|---|
+| `fill_range(a, first, last, v)` | séquentiel : `[first, last)` mis à `v` |
+| `copy_range(a, first, last, src_first)` | séquentiel : `[first, last)` copié depuis un itérateur |
+| `fill_range_mt(a, first, last, v)` | appelable par plusieurs threads à la fois, sur des plages disjointes (un chunk peut être partagé) |
+| `copy_range_mt(a, first, last, src_first)` | `copy_range`, appelable comme `fill_range_mt` |
+| `transform_range_mt(a, first, last, src_first, op)` | l'élément `i` reçoit `op(*(src_first + (i - first)))`, appelable comme `fill_range_mt` ; `op` ne doit pas toucher `a` |
+| `for_each_value(a, first, last, f)` | lecture : `f(v)` sur chaque élément, une section de lecture par bloc |
+| `for_each_span(a, first, last, f)` | lecture : `f(std::span<const T>)` par bloc (une boucle vectorisable) ; un chunk compressé en `f(v, count)` quand `f` l'accepte. Un `std::vector` est un seul span |
+| `read_range(a, first, last, out)` | lecture : `[first, last)` copié vers `out` |
+
+### 5.1 États des chunks : export et import
+
+`chunk/chunk_exchange.h`. Un tableau lu et reconstruit chunk par chunk sans le décompresser --
+la base d'un transfert (hôte vers GPU) ou d'un checkpoint compressé. Un `ChunkState<T>` dit ce
+que contient un chunk : `first_value` ou `second_value` (`value`, sans tampon), `motif`
+(pattern : l'élément `k` vaut `data[k] + value`), ou `materialised` (`data`, ses
+`chunk_size()` éléments). Il ne dépend pas de la façon dont la bibliothèque code le chunk en
+interne.
+
+| appel | contexte |
+|---|---|
+| `export_chunk(a, c)` | séquentiel : l'état du chunk `c` ; `data` pointe dans `a`, valable jusqu'à la prochaine écriture de `a` |
+| `import_chunk(a, c, state)` | séquentiel : le chunk `c` prend `state`, une constante sans tampon ; `false` si le chunk a été écrit |
+| `export_array(a)` | séquentiel : la taille, `chunk_size()`, la seconde valeur de zero_or_value, l'état de chaque chunk |
+| `import_array(a, state)` | séquentiel : `a` devient le tableau que décrit `state`, quoi qu'il contînt ; `false` (et `a` inchangé) à une autre taille de chunk ; les chunks au-delà de la taille de `state` (un `reserve()`) ne sont pas importés |
+
+Toutes les variantes et tous les types d'élément sauf `Bit` (BitArray). À appeler après la
+phase, comme `fill_range`.
+
+## 6. Phases OpenMP
+
+`chunk/phases.h`. Nécessaires seulement quand `build_config::needs_explicit_phases` (libgomp de GCC) ; sans
+effet sinon, et dans les builds séquentiels.
+
+| appel | où |
+|---|---|
+| `begin_parallel_phase()` | dans une région parallèle, par chaque thread, avant son premier accès |
+| `finalize_parallel_phase()` | après la région, une fois |
+| `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | la même chose, en deux : la première dans la région (elle émet une barrière), la seconde après |
+| `finalize_barrier_phase()` | dans une région, après un `omp barrier` explicite : rend les écritures d'avant visibles après |
+| `parallel_phase([n,] body)` | à la place des deux premiers : une région parallèle (`n` threads, ou ceux du runtime) qui exécute `body` sur chaque thread, avec `begin_parallel_phase()` avant et `finalize_parallel_phase()` après la région ; le partage du travail (`omp for`) va dans `body` |
+| `tbb::parallel_for(...)` | un programme TBB, backend std ou série (`chunk/tbb_adaptor.h`) : les arguments de `oneapi::tbb::parallel_for`, avec `begin_parallel_phase()` avant chaque morceau et `finalize_parallel_phase()` après l'appel |
+
+Un `begin_parallel_phase()` sans `finalize_parallel_phase()` depuis la région précédente arrête
+le programme, dans tous les builds. Les builds de contrôle (Debug, `CHUNK_CHECK_OPTIM`) s'arrêtent
+aussi sur une écriture différée dans une région par un thread qui n'a pas appelé
+`begin_parallel_phase()`.
+
+Les threads créés par l'application (`std::thread`, TBB) demandent le backend std
+(`CHUNK_THREADS=std`) : chaque thread qui écrit appelle `begin_parallel_phase()` avant sa
+première écriture, et un seul thread appelle `finalize_parallel_phase()` une fois qu'ils se sont
+arrêtés. `shrink_array::tbb::parallel_for` fait les deux appels pour une boucle TBB ; l'en-tête
+est installé avec les autres, et le programme lie TBB lui-même (la bibliothèque, non). Son premier
+appel confie aussi les équipes de la bibliothèque (le vidage et la passe de compression de
+`finalize_parallel_phase()`, un rechunk, une initialisation parallèle) aux threads de TBB plutôt
+qu'au pool du backend std, pour que les deux ne se disputent pas les cœurs ; un programme TBB qui
+écrit les tableaux sans l'adaptateur appelle lui-même `shrink_array::tbb::use_tbb_for_library_teams()`,
+une fois. Ces équipes tournent dans l'arène du thread qui les ouvre, celle où tournent ses
+algorithmes TBB ; un programme dont les régions tournent dans une `task_arena` à lui alors qu'il
+appelle `finalize_parallel_phase()` en dehors passe cette arène :
+`use_tbb_for_library_teams(arena)`. Sinon les threads de TBB changent d'arène deux fois par région.
+
+Les threads, quel que soit le backend (`chunk/threads.h`) : dimensionner les données par thread et
+numéroter les threads avec eux plutôt qu'avec `omp_get_*`, pour que le programme compile avec
+tous les backends.
+
+| appel | OpenMP | backend std | série |
+|---|---|---|---|
+| `shrink_array::max_threads()` | `omp_get_max_threads()` | la taille d'équipe de la prochaine région | 1 |
+| `shrink_array::team_size()` | `omp_get_num_threads()` | la taille de l'équipe la plus interne | 1 |
+| `shrink_array::thread_rank()` | `omp_get_thread_num()` | le rang dans l'équipe la plus interne (le rang enregistré hors équipe) | 0 |
+
+## 7. Taille de chunk adaptative (bibliothèques `_dyn`)
+
+| appel | en-tête | ce qu'il fait |
+|---|---|---|
+| `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estime la mémoire du tableau à chaque taille candidate ; en lecture seule, à un point de repos |
+| `RechunkDecider` avec `RechunkPolicy` | `chunk/rechunk_decider.h` | décide, tick après tick, si un rechunk en vaut la peine |
+| `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)** |
+| `decider.print_rechunk_log()` | | la table des rechunks effectués |
+| `a.rechunk_to(n)` **(S)** | | rechunke un tableau à `n` éléments par chunk |
+| `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; sans effet dans un build statique |
+| `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille de chunk du processus, avant `Runtime::init()` : la première géométrie |
+| `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille vers laquelle sont aiguillées les prochaines allocations de chunk du thread appelant ; la bibliothèque la fixe avant chaque allocation. Pas la géométrie d'un nouveau tableau : les tableaux naissent à `set_active_chunk_size()`, `a.set_chunk_size(n)` fixe celle d'un tableau vide |
+| `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | les métadonnées d'un chunk, pour les options du conseiller |
+
+La politique, ses valeurs par défaut et les résultats mesurés : [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md).
+
+## 8. Configuration à la compilation
+
+| nom | signification |
+|---|---|
+| `build_config::use_openmp` | construit avec OpenMP |
+| `build_config::threaded` | la bibliothèque fait tourner des threads (`CHUNK_THREADS` `openmp` ou `std`) |
+| `build_config::has_ompt`, `build_config::needs_explicit_phases` | construit avec l'outil OMPT, ou non |
+| `build_config::chunk_dynamic` | géométrie dynamique (bibliothèque `_dyn`) |
+| `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | la variante |
+| `chunk_config::stats` | build `CHUNK_STATS` |
+
+Variables d'environnement et options de build : [variables_environnement_fr.md](variables_environnement_fr.md).
+
+## 9. Le journal
+
+Tous les messages des deux bibliothèques passent par un seul journal (`chunk/log.h`, espace de
+noms `shrink_array::logging`) : un niveau (`error`, `warn`, `info`, `debug`, `trace`) et un canal
+(`general`, `env`, `alloc`, `arena`, `pool`, `rechunk`, `drain`, `compress`, `recycle`, `ledger`,
+`ompt`, `affinity`, `advisor`, `memory`). Par défaut, les avertissements et les erreurs sont
+écrits, une ligne chacun, sur stderr :
+
+```
+[shrink_array][rechunk][W][12345] rechunk_to(48) refused: a chunk size must be a power of two or a multiple of 64
+```
+
+| appel ou variable | effet |
+|---|---|
+| `CHUNK_LOG=warn,rechunk=info` | les niveaux : un niveau seul pour tous les canaux, `canal=niveau` pour un seul, de gauche à droite ; `off` n'écrit que les échecs fatals |
+| `CHUNK_LOG_FILE=chemin` | le fichier où les lignes sont ajoutées au lieu de stderr (`%p` : le numéro du processus) |
+| `logging::configure("warn,rechunk=debug")` | la même spécification depuis le code, par-dessus `CHUNK_LOG` ; renvoie le nombre d'éléments non reconnus |
+| `logging::set_sink(fn, user)` | confie chaque enregistrement (niveau, canal, message, emplacement dans le source) à `fn` -- le logger du programme -- au lieu de stderr ; `nullptr` revient au défaut. Un enregistrement peut arriver pendant la sortie du programme : le sink doit lui survivre, ou être retiré avant |
+
+Ce qu'un programme demande explicitement -- `print_all_reuse_pool_breakdown()`,
+`gc_mark_report()` -- est écrit quel que soit `CHUNK_LOG`, par le même sink. Les rapports de la
+bibliothèque sont des niveaux de leur canal : `arena=info` (l'arène des tampons), `ledger=info` (le
+registre des blocs, à la sortie), `ompt=info` (les régions de synchronisation, à la sortie). Une violation d'invariant ou un échec fatal de l'allocateur arrête
+toujours le programme : un bloc sur stderr commençant par `[CRITICAL_FAILURE]`
+(`[DEBUG_INVARIANT_FAILURE]` dans un build debug), la backtrace, puis l'enregistrement (niveau
+fatal) vers le sink ou `CHUNK_LOG_FILE`. Le contenu des canaux :
+[reglages_developpeur_fr.md](reglages_developpeur_fr.md), section 2.
+
+## 10. Affichage
+
+`chunk/print.h` : `shrink_array::print` et `println`, les `std::print` / `std::println` de C++23
+dans tous les builds -- ceux de la bibliothèque standard quand elle les a, les mêmes signatures
+au-dessus de `std::format` sinon. `println("{} chunks", n)` vers stdout, `println(stderr, ...)`
+vers un flux. Les exemples affichent par eux.
+
+## Noms changés en 0.3
+
+Les anciens noms compilent encore, avec un avertissement d'obsolescence (les en-têtes : sans
+rien dire), et disparaissent à la version mineure suivante.
+
+| ancien nom | nom |
+|---|---|
+| `chunk/manage_ompt.h` | `chunk/phases.h` |
+| `chunk/param_chunk.h` | `chunk/runtime.h` |
+| `chunk/array_chunk_bits.h` | `chunk/bit_array.h` |
+| `chunk/array_chunk_range_ops.h` | `chunk/range_ops.h` |
+| `ParamChunk` | `Runtime` |
+| `ParamChunk::init_indexes()` | `Runtime::init()` |
+| `destroy_block_chunk()` | `Runtime::shutdown()` |
+| `build_config::has_not_ompt` | `build_config::needs_explicit_phases` |
+| `ArrayChunkBits<>` | `BitArray<>` |
+| `get_second_value()` | `second_value()` |
+| `get_nb_chunk_written()` | `written_chunk_count()` |
+| `pmp::max_threads()`, `pmp::team_size()`, `pmp::thread_rank()` | `max_threads()`, `team_size()`, `thread_rank()` |
+| `zero_one_value::Array`, `chunk/zero_one_value_array.h` | `zero_or_value::Array`, `chunk/zero_or_value_array.h` |
+| `chunk_config::use_zero_one_value`, `CHUNK_VARIANT_ZERO_ONE_VALUE` | `chunk_config::use_zero_or_value`, `CHUNK_VARIANT_ZERO_OR_VALUE` |

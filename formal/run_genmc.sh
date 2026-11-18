@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
+# formal/run_genmc.sh -- run the reduced models under GenMC and compare with the expected verdicts.
+#
+#   ./run_genmc.sh [genmc options]        e.g. ./run_genmc.sh --imm
+#
+# Needs `genmc` on the PATH (https://github.com/MPI-SWS/genmc, built against LLVM 19+) and
+# the clang GenMC was built with on the PATH too. Exit status: 0 if every verdict is as
+# expected, 1 otherwise. One line per case: EXPECTED / ACTUAL / status.
+
+set -u
+cd "$(dirname "$0")"
+GENMC=${GENMC:-genmc}
+EXTRA=("$@")
+fail=0
+
+# run <expected: ok|error> <label> <genmc flags...> -- <cflags...> <file>
+run() {
+    local expected=$1 label=$2; shift 2
+    local gflags=() cflags=()
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do gflags+=("$1"); shift; done
+    shift
+    cflags=("$@")
+    local out
+    out=$("$GENMC" --disable-estimation "${EXTRA[@]}" "${gflags[@]}" -- "${cflags[@]}" 2>&1)
+    local actual
+    if grep -q "No errors were detected" <<<"$out"; then
+        actual=ok
+    elif grep -qE "Error detected|Error:|violation|race|Assertion|assertion|use-after-free|freed memory|Liveness|liveness|Non-terminating|non-terminating" <<<"$out"; then
+        actual=error
+    else
+        actual=unknown
+    fi
+    local execs
+    execs=$(grep -oE "complete executions explored: [0-9]+" <<<"$out" | grep -oE "[0-9]+$")
+    local status=OK
+    if [ "$actual" != "$expected" ]; then status=MISMATCH; fail=1; fi
+    printf "%-58s expected %-5s actual %-7s (%s executions)  %s\n" "$label" "$expected" "$actual" "${execs:-?}" "$status"
+    if [ "$status" = MISMATCH ] || [ "$actual" = unknown ]; then
+        grep -E "Error|error|violation|Assertion|freed|WARNING|warning" <<<"$out" | head -5 | sed 's/^/        /'
+    fi
+}
+
+M=writer_compressor.c
+
+echo "== handshake 1: writer <-> compressor ($M) =="
+# The protocol as in the source, every configuration: must pass.
+run ok    "source, marks, buffer start"                      -- -DSHAPE_SYMMETRIC $M
+run ok    "source, marks, constant start"                    -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT $M
+run ok    "source, marks, 3 writers"                         -- -DSHAPE_SYMMETRIC -DNWRITERS=3 $M
+run ok    "source, marks, constant start, 3 writers"         -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT -DNWRITERS=3 $M
+# Liveness: with the marks, even an UNBOUNDED compressor wait terminates (F2).
+run ok    "source, liveness, unbounded compressor wait"      --check-liveness -- -DSHAPE_SYMMETRIC $M
+run ok    "source, liveness, constant start, unbounded wait" --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT $M
+run ok    "source, liveness, constant start, 3 writers"      --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT -DNWRITERS=3 $M
+run ok    "source, liveness, bounded wait (the library)"     --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT -DBOUNDED_COMPRESSOR_WAIT $M
+run ok    "source, liveness, 5 writers, buffer start"        --check-liveness -- -DSHAPE_SYMMETRIC -DNWRITERS=5 $M
+run ok    "source, liveness, 5 writers, constant start"      --check-liveness -- -DSHAPE_SYMMETRIC -DNWRITERS=5 -DINIT_CONSTANT $M
+
+echo "-- mutations: each must be refused --"
+run error "MUT_NO_CHECK2 (no look after the announce)"       -- -DSHAPE_SYMMETRIC -DMUT_NO_CHECK2 $M
+run error "SHAPE_ASYMMETRIC_NAKED (asymmetric, no membarrier)" -- -DSHAPE_ASYMMETRIC_NAKED $M
+run error "MUT_NO_FENCE_COMPRESSOR"                          -- -DSHAPE_SYMMETRIC -DMUT_NO_FENCE_COMPRESSOR $M
+run error "MUT_WAIT_ON_HARD (the triangle of 5.3)"            --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT -DMUT_WAIT_ON_HARD $M
+run error "MUT_RELAXED_MARK (section 5.3: acquire is load-bearing)" -- -DSHAPE_SYMMETRIC -DMUT_RELAXED_MARK $M
+echo "-- the behaviour the model changed in the source (docs/formal_models.md, F2) --"
+run error "MUT_MATERIALISE_WAIT_UNDER_FLAG (F2, before), unbounded wait" --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT -DMUT_MATERIALISE_WAIT_UNDER_FLAG $M
+run ok    "MUT_MATERIALISE_WAIT_UNDER_FLAG, bounded wait: safe, stalls only" --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT -DMUT_MATERIALISE_WAIT_UNDER_FLAG -DBOUNDED_COMPRESSOR_WAIT $M
+
+M2=compressor_flush.c
+echo "== handshake 2: compressor <-> deferred-write flush ($M2) =="
+run ok    "source, 1 writer (deferred then flushed)"         --check-liveness -- $M2
+run ok    "source, 2 writers"                                --check-liveness -- -DNWRITERS=2 $M2
+run ok    "source, 3 writers"                                --check-liveness -- -DNWRITERS=3 $M2
+echo "-- mutations: each must be refused --"
+run error "MUT_NO_SECOND_LOOK (section 5.4: the lost replay)" -- -DMUT_NO_SECOND_LOOK $M2
+run error "MUT_NO_SECOND_LOOK, 2 writers"                    -- -DMUT_NO_SECOND_LOOK -DNWRITERS=2 $M2
+run error "MUT_NO_SECOND_LOOK, race detection off: the lost write itself" --disable-race-detection -- -DMUT_NO_SECOND_LOOK $M2
+run error "MUT_NO_SECOND_LOOK + MUT_NO_POSTCHECK"            -- -DMUT_NO_SECOND_LOOK -DMUT_NO_POSTCHECK $M2
+run error "MUT_FLUSH_NO_DRAIN (replay without draining the stealers)" -- -DMUT_FLUSH_NO_DRAIN $M2
+echo "-- what the document says is NOT load-bearing: must still pass --"
+run ok    "MUT_NO_FIRST_LOOK (the early-out 'pairs with nothing')" -- -DMUT_NO_FIRST_LOOK $M2
+run ok    "MUT_NO_FIRST_LOOK, 2 writers"                     -- -DMUT_NO_FIRST_LOOK -DNWRITERS=2 $M2
+run ok    "MUT_NO_POSTCHECK (post-store confirmation: a second line)" -- -DMUT_NO_POSTCHECK $M2
+run ok    "MUT_NO_POSTCHECK, 2 writers"                      -- -DMUT_NO_POSTCHECK -DNWRITERS=2 $M2
+
+M3=reader_reclaim.c
+echo "== handshake 3: readers <-> buffer reclamation ($M3) =="
+run ok    "source, 2 readers, one read each"                 --check-liveness -- $M3
+run ok    "source, 3 readers"                                --check-liveness -- -DNREADERS=3 $M3
+run ok    "source, 2 reads per reader"                       --check-liveness -- -DNREADS=2 $M3
+run ok    "source, 3 reads per reader"                       --check-liveness -- -DNREADS=3 $M3
+run ok    "source, 3 readers x 2 reads"                      --check-liveness -- -DNREADERS=3 -DNREADS=2 $M3
+run ok    "source, overflow reader"                          --check-liveness -- -DOVERFLOW_READER $M3
+run ok    "source, overflow reader, 2 reads"                 --check-liveness -- -DOVERFLOW_READER -DNREADS=2 $M3
+echo "-- mutations: each must be refused --"
+run error "MUT_NO_GRACE (the hazard itself)"                 -- -DMUT_NO_GRACE $M3
+run error "MUT_NO_HEAVY_BARRIER"                             -- -DMUT_NO_HEAVY_BARRIER $M3
+run error "MUT_LEAVE_RELAXED (the even store must be release)" -- -DMUT_LEAVE_RELAXED $M3
+run error "SHAPE_ASYMMETRIC_NAKED (reader without its fence)" -- -DSHAPE_ASYMMETRIC_NAKED $M3
+echo "-- the two behaviours the model changed in the source (F3, F4) --"
+run error "MUT_ENTER_RELAXED, 2 reads (F3, before)"          -- -DNREADS=2 -DMUT_ENTER_RELAXED $M3
+run ok    "MUT_ENTER_RELAXED, 1 read: the hole needs back-to-back reads" -- -DMUT_ENTER_RELAXED $M3
+run ok    "MUT_WAIT_FOR_EVEN, 2 reads (the pass-side way out, not taken)" --check-liveness -- -DNREADS=2 -DMUT_WAIT_FOR_EVEN $M3
+run error "MUT_OVERFLOW_NO_FENCE (F4, before)"               -- -DOVERFLOW_READER -DMUT_OVERFLOW_NO_FENCE $M3
+
+M4=motif_offset.c
+echo "== handshake 4: motif readers <-> rewrites of the offset slot ($M4) =="
+run ok    "source, another motif"                            --check-liveness -- $M4
+run ok    "source, the same motif (ABA)"                     --check-liveness -- -DTARGET_SAME_MOTIF $M4
+run ok    "source, first constant"                           --check-liveness -- -DTARGET_CONST1 $M4
+run ok    "source, second constant"                          --check-liveness -- -DTARGET_CONST2 $M4
+run ok    "source, 3 reads"                                  --check-liveness -- -DNREADS=3 $M4
+run ok    "source, 2 readers x 2 reads"                      --check-liveness -- -DNREADERS=2 -DNREADS=2 $M4
+run ok    "source, 3 readers"                                --check-liveness -- -DNREADERS=3 $M4
+echo "-- mutations: each must be refused --"
+run error "MUT_SLOT_LOAD_RELAXED (the re-check needs acquire)" -- -DMUT_SLOT_LOAD_RELAXED $M4
+run error "MUT_SLOT_STORE_RELAXED (the pass's store must be release)" -- -DMUT_SLOT_STORE_RELAXED $M4
+run error "MUT_CAS_BEFORE_SLOT (algo_pattern.md section 6: the slot first)" -- -DMUT_CAS_BEFORE_SLOT $M4
+run error "MUT_NO_GRACE (calibration)"                       -- -DMUT_NO_GRACE $M4
+echo "-- the behaviours the model changed in the source (F5) --"
+run error "MUT_NO_RECHECK, another motif (F5, before)"       -- -DMUT_NO_RECHECK $M4
+run error "MUT_NO_RECHECK, first constant (F5, before)"      -- -DMUT_NO_RECHECK -DTARGET_CONST1 $M4
+run error "MUT_NO_RECHECK, second constant (F5, before)"     -- -DMUT_NO_RECHECK -DTARGET_CONST2 $M4
+run ok    "MUT_NO_RECHECK, the same motif: harmless"         -- -DMUT_NO_RECHECK -DTARGET_SAME_MOTIF $M4
+run error "MUT_SLOT_STORE_PLAIN, first constant (F5, before: reset())" -- -DMUT_SLOT_STORE_PLAIN -DTARGET_CONST1 $M4
+run error "MUT_SLOT_STORE_PLAIN, second constant (F5, before: set_from_array())" -- -DMUT_SLOT_STORE_PLAIN -DTARGET_CONST2 $M4
+
+M5=queue_handback.c
+
+echo "== the pass's hand-back <-> candidate marking ($M5) =="
+run ok    "source: the flag handed back (1 -> 2 -> 0/3)"        --check-liveness -- $M5
+run ok    "source, W2 too (exclusion)"                          --check-liveness -- -DWITH_W2 $M5
+echo "-- mutations: each must be refused --"
+run error "MUT_OLD_HANDBACK (F6, before: unmark, then reset)"   -- -DMUT_OLD_HANDBACK $M5
+run error "MUT_HANDBACK_AFTER_UNMARK (the window is back)"      -- -DMUT_HANDBACK_AFTER_UNMARK $M5
+run error "MUT_WRITER_IGNORES_2 (nobody notes the write)"       -- -DMUT_WRITER_IGNORES_2 $M5
+echo "-- two passes: the order of the hand-back (mark first, then flag) --"
+run ok    "source, two passes (W's pass B after its push)"      --check-liveness -- -DTWO_PASSES $M5
+run ok    "MUT_RELEASE_BEFORE_UNMARK, one pass: no claim to erase" -- -DMUT_RELEASE_BEFORE_UNMARK $M5
+run error "MUT_RELEASE_BEFORE_UNMARK, two passes (B's claim erased)" -- -DTWO_PASSES -DMUT_RELEASE_BEFORE_UNMARK $M5
+
+M6=range_edges.c
+
+echo "== fill_range_mt's queueing filter: two ends of one chunk ($M6) =="
+run ok    "source: a look, then fence and second look on a no"  -- $M6
+echo "-- mutations: each must be refused --"
+run error "MUT_ONE_LOOK (F7, before: store buffering)"          -- -DMUT_ONE_LOOK $M6
+run error "MUT_FENCE_ONE_SIDE (both sides need the fence)"      -- -DMUT_FENCE_ONE_SIDE $M6
+run error "MUT_RECHECK_NO_FENCE (the second look alone)"        -- -DMUT_RECHECK_NO_FENCE $M6
+
+exit $fail

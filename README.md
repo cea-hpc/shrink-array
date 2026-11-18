@@ -1,0 +1,478 @@
+# shrink-array: your `std::vector`, minus the repeated values
+
+> Version française : [README_fr.md](README_fr.md).
+
+[![CI](https://github.com/cea-hpc/shrink-array/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](docs/getting_started.md)
+[![Spack](https://img.shields.io/badge/Spack-package-0f6cbd.svg)](docs/getting_started.md)
+[![Checked with GenMC](https://img.shields.io/badge/checked%20with-GenMC-8a2be2.svg)](docs/formal_models.md)
+
+**shrink-array** gives C++ HPC codes arrays that read and write like a `std::vector` -- same
+`[]`, same loops, same OpenMP threads (or `std::thread`s, TBB) -- but stop paying for the parts that hold the same value.
+On the reference benchmark, a billion-element workload that needs **125.9 GB** with
+`std::vector` runs in **6 to 7.3 GB**: up to 20 times less memory, with no change to the loops.
+
+- **Drop-in**: `a[i] = v`, `a[i] += x`, `resize`, `push_back`, range-for. No new indexing, no
+  rebuild step, no loss: an element reads back the bits written, `-0.0` and NaN payloads
+  included.
+- **Compresses while the program runs**: a chunk that becomes uniform gives its buffer back;
+  one that is written again gets a new one.
+- **Any repeated value**, not only zero (`zero_any`), for any trivially copyable type: `double`,
+  `std::complex`, your own structures.
+- **Built for many threads**: no lock on the write path, arrays of 10⁹ elements, a few hundred
+  threads -- OpenMP's, or the program's own `std::thread`s and TBB tasks with the std backend
+  (`CHUNK_THREADS=std`, no OpenMP needed). C++20, Linux, CMake, Spack.
+
+*The project is `shrink-array` (repository, Spack package); the C++ namespace and the CMake
+package are `shrink_array` (`find_package(shrink_array)`, targets `shrink_array::…`).*
+
+## At a glance
+
+The loops of a code written for `std::vector` stay as they are; only the array type changes:
+
+```diff
+-#include <vector>
++#include "chunk/zero_any_array.h"
+
+-std::vector<double> a(n);
++shrink_array::zero_any::Array<double> a(n);
+
+ #pragma omp parallel for
+ for (int i = 0; i < n; ++i)
+     a[i] = field(i);
+```
+
+(The bare `#pragma omp parallel for` needs an OMPT build; with GCC's `libgomp`, open the
+region with `parallel_phase()`, see [A first program, parallel and multi-threaded](#a-first-program-parallel-and-multi-threaded).)
+
+![Process memory of the reference benchmark: std::vector 125.9 GB, zero 40.2 GB, zero_or_value 17.3 GB, zero_any 7.26 GB](docs/images/memory_bench.png)
+
+*Reference benchmark ([`shrink_bench`](examples/shrink_bench)): about 10⁹ elements of a dozen
+types, static chunks of 256, whole-process memory at the end. The price is access time, see
+[In numbers](#in-numbers).*
+
+## A first program, parallel and multi-threaded
+
+```cpp
+#include <cstdio>
+#include "chunk/zero_any_array.h"   // shrink_array::zero_any::Array
+#include "chunk/phases.h"     // parallel_phase
+#include "chunk/runtime.h"     // Runtime::init, release_chunk_pools, Runtime::shutdown
+
+namespace sa = shrink_array;
+
+int main()
+{
+    sa::Runtime::init(true);       // optional: the first array runs it otherwise
+    {
+        const int                n = 1 << 24;
+        sa::zero_any::Array<double> a(n);        // every element 0.0, no buffer yet
+
+        // parallel_phase opens the `omp parallel` region and runs the lambda in it, on every
+        // thread; the `omp for` shares the loop over that team (see below)
+        sa::parallel_phase([&] {
+#pragma omp for
+            for (int i = 0; i < n / 2; ++i)
+                a[i] = (i < n / 8) ? 1.0 + i % 7 : 3.5;   // the 3.5 run compresses
+        });
+
+        a.shrink_to_fit();                    // fold the chunks that became constant
+        std::printf("chunks holding a buffer: %.1f %%\n", a.stats());
+    }                                         // the array releases its chunks here
+    sa::release_chunk_pools();                // optional: give the pools back before the end
+    sa::Runtime::shutdown();
+}
+```
+
+`parallel_phase()` takes the body of the parallel region as a lambda. The `#pragma omp
+parallel` is inside it, so the `#pragma omp for` of the lambda is an orphaned worksharing
+directive: it binds to the team `parallel_phase()` opened. Around the region it also marks
+the phase boundaries the library defers its work to (the writes queued on compressed chunks,
+the compression of the chunks that became uniform). The example needs no OMPT: by default
+`parallel_phase()` makes those calls itself, and in an OMPT build (`CHUNK_OPT_OMPT`) the
+OpenMP runtime makes them and `parallel_phase()` is a plain parallel region. Written by hand,
+without OMPT, it is:
+
+```cpp
+#pragma omp parallel
+{
+    sa::begin_parallel_phase();      // every thread, before its first write
+#pragma omp for
+    for (int i = 0; i < n / 2; ++i)
+        a[i] = (i < n / 8) ? 1.0 + i % 7 : 3.5;
+}
+sa::finalize_parallel_phase();       // outside the region: flush the queued writes, compress
+```
+
+Without OpenMP the lambda simply runs once, serially.
+
+**Parallel multi-threaded loops with OMPT: no library calls around them.** In an OMPT build (Clang, oneAPI: the
+library carries an OMPT tool, `CHUNK_OPT_OMPT`), the OpenMP runtime tells the library where
+each region begins and ends, so the loop is written as for a `std::vector` -- the same
+function fills both:
+
+```cpp
+template <typename Array>
+void fill(Array& t, int n)
+{
+#pragma omp parallel for
+    for (int i = 0; i < n / 2; ++i)
+        t[i] = (i < n / 8) ? 1.0 + i % 7 : 3.5;
+}
+
+std::vector<double>      v(n);
+sa::zero_any::Array<double> a(n);
+fill(v, n);                          // the reference
+fill(a, n);                          // the same loop: no parallel_phase(), no phase calls
+```
+
+[examples/getting_started/getting_started_ompt.cpp](examples/getting_started/getting_started_ompt.cpp)
+is that program, which then compares the two arrays element by element. It needs an OMPT
+build: it does not compile against a library built with GCC's libgomp, where the phases would
+never be marked.
+
+**With TBB: `shrink_array::tbb::parallel_for`.** Built with the std backend
+(`-DCHUNK_THREADS=std`, Spack `threads=std`), the library takes writes from TBB's threads.
+`chunk/tbb_adaptor.h` is `oneapi::tbb::parallel_for` with the same arguments and the phase
+marked for you: `begin_parallel_phase()` before every piece a thread runs,
+`finalize_parallel_phase()` once every task is done (also when the body throws):
+
+```cpp
+#include <oneapi/tbb/blocked_range.h>
+#include "chunk/tbb_adaptor.h"       // shrink_array::tbb::parallel_for
+
+const long                  n = 1L << 24;
+sa::zero_any::Array<double> a(n);
+
+sa::tbb::parallel_for(oneapi::tbb::blocked_range<long>(0, n / 2),
+                      [&](const oneapi::tbb::blocked_range<long>& r) {
+                          for (long i = r.begin(); i != r.end(); ++i)
+                              a[i] = (i < n / 8) ? 1.0 + i % 7 : 3.5;
+                      });
+sa::tbb::parallel_for(n / 2, n, [&](long i) { a[i] = 2.0; });   // the index form
+
+a.shrink_to_fit();                   // the phase is closed: a serial point
+```
+
+Partitioners and `task_arena`s work as with TBB itself; an arena wider than the machine needs
+`CHUNK_THREAD_CAPACITY`. A `oneapi::tbb::parallel_for` nested in the body takes
+`sa::tbb::phase_body(inner)`. The header comes with the library, which does not depend on TBB:
+the program links it.
+
+```cmake
+find_package(shrink_array 0.3 REQUIRED)
+find_package(TBB REQUIRED)
+target_link_libraries(my_app PRIVATE shrink_array::zero_any TBB::tbb)
+```
+
+An OpenMP build refuses the adaptor at compile time: OpenMP numbers only its own threads.
+`std::thread`s and thread pools of your own:
+[docs/getting_started.md](docs/getting_started.md#5-threads-the-rules).
+
+Link it with `shrink_array::zero_any` (see [Install](#install)). The complete version, which checks
+what it reads back, is [examples/getting_started](examples/getting_started/getting_started.cpp);
+[docs/getting_started.md](docs/getting_started.md) walks through it, then through the rules
+below.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph arr["one zero_any::Array, cut into chunks"]
+        c0["chunk 0<br/>varied values<br/>own buffer"]
+        c1["chunk 1<br/>all 3.5"]
+        c2["chunk 2<br/>all 3.5"]
+        c3["chunk 3<br/>all 0.0"]
+        c4["chunk 4<br/>varied values<br/>own buffer"]
+    end
+    k35[("shared buffer<br/>of 3.5")]
+    k0[("shared buffer<br/>of 0.0")]
+    c1 --> k35
+    c2 --> k35
+    c3 --> k0
+```
+
+An array is cut into **chunks** of `S` consecutive elements (`S` a power of two or a multiple
+of 64). A chunk whose elements all hold one constant keeps no buffer: it points to a shared
+buffer of that constant and costs a few bytes of metadata. Three variants decide which
+constants count:
+
+| variant | class | a chunk is compressed when all its elements equal… |
+|---|---|---|
+| `zero` | `zero::Array<T>` | `T{}` (zero) only |
+| `zero_or_value` | `zero_or_value::Array<T>` | `T{}`, or **one** second value per array, declared with `set_second_value()` |
+| `zero_any` | `zero_any::Array<T>` | `T{}`, or **any** value, chunk by chunk, with nothing to declare -- **start here** |
+
+The variant and the chunk size (256, 1024, or dynamic and adaptive: `_dyn`) are chosen by the
+library you link: `shrink_array::zero_any_256`, `shrink_array::zero_any_dyn`, ...
+[docs/variants.md](docs/variants.md) says what each one costs;
+[docs/algo_zero_or_value.md](docs/algo_zero_or_value.md) how reads, writes and compression run side by side.
+
+**Integers that repeat with a shift: `pattern::Array`.** A mesh connectivity is never uniform,
+yet cell `c + 1` holds the node numbers of cell `c` plus one. `pattern::Array<T>`, for integer
+types, comes with the `zero_any` libraries: it does everything `zero_any::Array` does, and also
+compresses such a chunk to a **motif plus an offset**. Element `j` reads `motif[j] + offset`;
+the motif is shared by every chunk of that shape, and the offset sits in the chunk's metadata:
+
+```cpp
+#include "chunk/pattern_array.h"   // shrink_array::pattern::Array
+
+const int nx = 4096, ny = 1024;           // nx x ny quad cells, (nx + 1) x (ny + 1) nodes
+sa::pattern::Array<int> conn(4 * nx * ny);   // the 4 nodes of each cell, cell after cell
+
+for (int j = 0; j < ny; ++j)
+    for (int i = 0; i < nx; ++i)
+    {
+        const int c = j * nx + i;             // the cell
+        const int n = j * (nx + 1) + i;       // its first node
+        conn[4 * c + 0] = n;
+        conn[4 * c + 1] = n + 1;
+        conn[4 * c + 2] = n + nx + 2;
+        conn[4 * c + 3] = n + nx + 1;
+    }
+conn.shrink_to_fit();
+
+std::printf("chunks holding a buffer: %.1f %%\n", conn.stats());   // 0.0 %: one motif for 16.8 M ints
+```
+
+With chunks of 256 elements (64 cells, `nx` a multiple of 64), every chunk is the same motif
+with an offset of its own: one motif is registered for the whole array, and every chunk but one
+keeps no buffer (a motif is admitted the second time it is seen, by another chunk). A chunk is
+examined when its first or last element is written, so a connectivity filled in order
+compresses as it is written; a write into a motif chunk gives it a buffer again.
+[docs/algo_pattern.md](docs/algo_pattern.md) explains the motif registry, the compression and
+the reads.
+
+**Lock-free, and checked rather than only tested.** No thread ever takes a lock to read or
+write an element. Writers, the compression pass that takes a chunk's buffer back, the flush of
+deferred writes and the readers coordinate through atomics and fences only: Dekker-style
+handshakes ([docs/synchronisation_dekker.md](docs/synchronisation_dekker.md)). That is where
+the scaling comes from, and it is also where most of the library's complexity lies. Each
+handshake is correct only with the exact memory order of a handful of loads and stores. On a
+weakly ordered processor such as Grace, a wrong one shows up as a lost write or a
+use-after-free once in thousands of runs, and the library's history has several of those.
+Tests alone cannot settle that.
+
+The three handshakes -- element writers against the
+compression pass, the pass against the deferred-write flush, pure readers against buffer
+reclamation -- are model-checked: reduced models of them ([formal/](formal/)) are explored
+exhaustively by [GenMC](https://github.com/MPI-SWS/genmc) under the C11 memory model (RC11 and
+IMM), with no lost write, no use-after-free, no data race and no unbounded wait, and the models
+refuse twelve mutations, six of them the library as it once was. The `membarrier()` shape
+rests on the argument of [docs/synchronisation_dekker.md](docs/synchronisation_dekker.md)
+section 4.2; everything else is the checker's ([docs/formal_models.md](docs/formal_models.md)).
+What that covers, precisely: every execution the memory model allows, for small configurations
+(up to 5 writers or 3 readers, one chunk, one pass). It is not a proof for any number of
+threads, and a model is a hand-written reduction of the source, kept honest by the mutations it
+must refuse.
+
+## In numbers
+
+`shrink_bench` ([examples/shrink_bench](examples/shrink_bench), `--mode perf`): arrays of about
+10⁹ elements of a dozen types, mostly zero or a few repeated values, rewritten piece by piece
+over 2,000 iterations. Whole-process memory at the end, on Grace, 64 threads
+([how it is measured](docs/performance_measurement.md)):
+
+| | static chunks of 256 (`_256`) | dynamic chunks (`_dyn`) |
+|---|---|---|
+| `zero_any` | **7.26 GB** | **6.0 GB** |
+| `zero_or_value` | 17.3 GB | 16.3 GB |
+| `zero` | 40.2 GB | 40.3 GB |
+| `std::vector` | 125.9 GB | — |
+
+The price is access time. In loops that do nothing but access (the worst case,
+[examples/access_cost](examples/access_cost)), a read costs about 1.9 times a vector's, a
+rewrite 7 to 16 times depending on the variant; in a real code the computation around the
+accesses absorbs part of it.
+
+Thread scaling, at three times the size (`--multiply 3`, 3·10⁹ elements: the 64-bit index
+builds `shrink_bench_*_int64_*`), clang/libomp, Grace (288 cores), compute time relative to 1
+thread ([python/thread_speedup.py](python/thread_speedup.py)): every variant follows the ideal line
+up to 16 threads (a speedup of 14 there, 26 to 28 at 32), reaches 48 to 70 at 128 threads and
+stays between 43 and 66 up to 288, where `std::vector` drops to about 26.
+
+![OpenMP speedup of the int64 builds on Grace, omp-llvm, --multiply 3](docs/images/speedup_grace_omp-llvm_int64_x3.png)
+
+On x86, AMD EPYC 7763 (Milan, 2 sockets × 64 cores), Intel oneAPI with the std::thread backend
+(`CHUNK_THREADS=std`), at the reference size (`--multiply 1`): every variant stays close to
+the ideal line up to 16 threads (12 to 15 there) and reaches 29 to 46 at 128, while
+`std::vector`, below them from 4 threads on, peaks near 23 at 64 threads and drops to
+about 17 at 128.
+
+![Speedup of the std::thread backend on AMD EPYC 7763 (Milan, 2 × 64 cores), std-oneapi, --multiply 1](docs/images/speedup_milan_std-oneapi_x1.png)
+
+The same build with the bench's loops as TBB tasks (`shrink_bench_tbb_*`, linear scale): the
+arrays are written from TBB's threads, as a TBB program would write them through
+`shrink_array::tbb::parallel_for`. The variants follow the ideal line up to 16 threads, reach
+19 to 26 at 32 and 28 to 52 at 128 (the static sizes 256 and 1024 at 40 to 52, `_dyn` at 28
+to 37), while `std::vector` peaks near 22 at 64 threads and drops to about 12 at 128.
+
+![Speedup of the TBB bench on AMD EPYC 7763 (Milan, 2 × 64 cores), std-oneapi](docs/images/speedup_milan_std-oneapi_tbb.png)
+
+**A fair baseline.** The `std::vector` of these runs (`shrink_bench_<backend>_vector_*`) is a real
+`std::vector` whose zeroing is parallel
+([examples/shrink_bench/baseline_vector.h](examples/shrink_bench/baseline_vector.h)). A plain
+`std::vector<T> v(n)` value-initialises its `n` elements on the one thread that constructs it:
+the creation is serial, and on a multi-socket node every page lands on that thread's NUMA node
+(first touch), so every parallel loop afterwards reads remote memory. The chunked arrays
+allocate nothing at creation and pay neither cost. Against an unmodified `std::vector`, the
+OpenMP runs of `shrink_bench` would come out faster than the vector over runs of a few thousand
+iterations, for a reason that has nothing to do with compression. The baseline therefore
+allocates without writing and zeroes its elements in a parallel loop with the bench's static
+schedule, each page first touched by the thread that works on it; its elements read `T{}`
+exactly as a `std::vector`'s do. Only who writes the zeros changes.
+
+**Use it** on data that is mostly zero or made of runs of a few values: sparse fields, material
+masks, multi-material quantities, flags. **Don't** use it on data where every chunk holds varied
+values: there it costs a little more memory than a `std::vector`, and is slower. Sparse
+formats, hash tables, zfp / Blosc2 or OpenVDB may fit better:
+[docs/alternatives.md](docs/alternatives.md) compares them.
+
+## Install
+
+Requirements: **Linux** (x86-64 or aarch64), a **C++20** compiler (GCC 13 or 14 and Clang 18
+tested; oneAPI, AOCC and NVHPC built), **CMake 3.20**, and optionally **OpenMP**.
+
+```shell
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array
+cmake --build build
+ctest --test-dir build
+cmake --install build
+```
+
+Then, in your project:
+
+```cmake
+find_package(shrink_array 0.3 REQUIRED)            # -DCMAKE_PREFIX_PATH=<install prefix>
+target_link_libraries(my_app PRIVATE shrink_array::zero_any)
+```
+
+`add_subdirectory(shrink-array)` works too, and so does `FetchContent`, with nothing to
+install (libraries only, nothing written into your cache):
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(shrink_array
+  GIT_REPOSITORY https://github.com/cea-hpc/shrink-array.git
+  GIT_TAG        main)                 # or a commit, to pin the version
+set(CHUNK_OPENMP ON)                            # build the OpenMP libraries
+FetchContent_MakeAvailable(shrink_array)
+
+target_link_libraries(my_app PRIVATE shrink_array::zero_any)
+```
+
+With CMake 3.28 or later, add `EXCLUDE_FROM_ALL` to `FetchContent_Declare`: only the libraries
+you link are built, and your own `cmake --install` installs nothing of shrink-array.
+[`examples/fetch_content`](examples/fetch_content/CMakeLists.txt) is such a project, built by
+the CI.
+
+With Spack, the recipe is in the repository:
+
+```shell
+spack repo add <clone>/spack/spack_repo/shrink_array
+spack install shrink-array threads=openmp sizes=256,1024 %gcc@15   # threads=std: written from std::threads or TBB
+```
+
+The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK_VARIANTS`, `CHUNK_BUILD_DYN`,
+`CHUNK_STD_ALLOC`...) and the environment variables:
+[docs/environment_variables.md](docs/environment_variables.md).
+
+## Good to know
+
+- **`T v = a[i];`, not `auto`**: the non-const `[]` returns a write proxy, not a `T&`; pass
+  `double(a[i])` to `printf`, `std::format` or `std::max`.
+- **Threads**: different elements need no synchronisation, even in the same chunk; anything that
+  rebuilds the storage (`resize`, `shrink_to_fit`, `assign`, a re-chunk) is a sequential point.
+  Use the arrays from OpenMP threads; a team larger than both 256 threads and the core count needs
+  `CHUNK_THREAD_CAPACITY` set before the first array;
+  without OMPT (GCC's `libgomp`), open the regions with `parallel_phase()`.
+- **One per process**: the library's state -- type registries, allocators, per-thread
+  structures, the phase -- is the process's, shared by every part of the program that uses it:
+  one top-level team writing arrays at a time (nested regions are fine), the shutdown calls made once
+  at the end ([docs/getting_started.md](docs/getting_started.md), section 5).
+- **Not there, by construction**: `data()` (a compressed chunk has no buffer), `T&` and mutable
+  iterators, `insert` / `erase` in the middle.
+- **Faster bulk writes**: `fill_range`, `copy_range` and their `_mt` versions decide once per
+  chunk instead of once per element.
+- **Messages**: warnings and errors only, on stderr, one line each; `CHUNK_LOG=warn,rechunk=info`
+  shows more, `CHUNK_LOG_FILE` writes them to a file, `shrink_array::logging::set_sink()` hands
+  them to your own logger ([docs/api.md](docs/api.md), section 9).
+
+Every call, by task: [docs/api.md](docs/api.md).
+
+## In progress
+
+Two development branches, not in a release yet, and what comes next:
+
+- **`cpp23` -- C++23 and `mdspan`.** A multidimensional view on any array: `f[i, j]` goes
+  through the same write proxy, and a tiled layout (16 x 16 tiles for 256-element chunks) makes
+  a uniform 2D or 3D region compress regardless of its width. Needs GCC 14 or Clang 18.
+  [docs/mdspan.md](https://github.com/cea-hpc/shrink-array/blob/cpp23/docs/mdspan.md).
+
+- **`cpp26` -- trying out C++26.** Started from `cpp23`, to measure what the new standard
+  brings to the library: static reflection first, then contracts, perhaps modules. It compiles
+  with **GCC 16 only**: no other compiler has C++26 reflection yet (Clang 23 has none, and
+  oneAPI, AOCC and NVHPC follow Clang or lag behind it), and the branch uses nothing GCC 16
+  does not implement. `compile_all.sh` builds the gnu configurations only there
+  (`CHUNK_CXX_STANDARD=26`, or `--std=26`). An experiment: the codes the library is meant for
+  stay in C++20.
+
+- **GPU -- coming soon.** A backend for NVIDIA and AMD GPUs is being designed: phases rather
+  than handshakes, a device-side chunk format, a staged plan
+  ([docs/gpu_design.md](docs/gpu_design.md)).
+
+`develop` is merged into `cpp23` as it moves, and `cpp23` into `cpp26`; `cpp23` is also a
+Spack version (`spack install shrink-array@cpp23`).
+
+## Going further
+
+| I want to… | read |
+|---|---|
+| install, link, write a first program, follow the OpenMP rules | [docs/getting_started.md](docs/getting_started.md) |
+| find a call | [docs/api.md](docs/api.md) |
+| understand how it is built: parts, decisions, concurrency model | [docs/design.md](docs/design.md) |
+| choose a variant | [docs/variants.md](docs/variants.md) |
+| compare with sparse formats, compressors, sparse grids | [docs/alternatives.md](docs/alternatives.md) |
+| understand reads, writes, in-flight compression, deferred writes | [docs/algo_zero_or_value.md](docs/algo_zero_or_value.md) |
+| know why the write path needs no lock | [docs/synchronisation_dekker.md](docs/synchronisation_dekker.md) |
+| check a handshake with a model checker | [docs/formal_models.md](docs/formal_models.md) |
+| use dynamic chunk sizes | [docs/adaptive_rechunk.md](docs/adaptive_rechunk.md) |
+| compress a mesh connectivity (`pattern::Array`) | [docs/algo_pattern.md](docs/algo_pattern.md) |
+| measure memory and time reliably | [docs/performance_measurement.md](docs/performance_measurement.md) |
+| submit and follow runs on the cluster from a window | [docs/shrink_gui.md](docs/shrink_gui.md) |
+| contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+Examples: [simple_array](examples/simple_array) (the same computation on a `std::vector` and on
+an array), [multi_mat](examples/multi_mat) (multi-material fields, loops written once for both),
+[validation](examples/validation) (one harness per property, run by `ctest`). Every document
+exists in French ([docs/README.md](docs/README.md)); the changes from one version to the next:
+[CHANGELOG.md](CHANGELOG.md).
+
+## Status and contributing
+
+shrink-array is at version 0.3: before 1.0, a minor release may change the interface
+([versioning policy](CHANGELOG.md)). Every push runs the source checks, the GCC 14 builds
+(OpenMP, serial and std threads with oneTBB), the validation harnesses, the std backend under
+ThreadSanitizer and the GenMC models, the OpenMP build on x86-64 and on AArch64, a project that
+consumes the library with `FetchContent` ([CI](.github/workflows/ci.yml)); every night, the
+AArch64 builds too slow for a push -- the std backend under ThreadSanitizer, the `_dyn` build --
+and, on x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, the oldest compilers
+supported (GCC 13, Clang 18) and the Spack recipe installed from the checkout
+([nightly](.github/workflows/nightly.yml)).
+
+Trying it on your own data is the most useful feedback: if it saves memory in your code -- or
+does not -- [open an issue](https://github.com/cea-hpc/shrink-array/issues) with the type, the
+size and what the array holds. Bug reports and pull requests follow
+[CONTRIBUTING.md](CONTRIBUTING.md). If the library is useful to you, a star on the repository
+helps others find it.
+
+## Citing
+
+If shrink-array is part of work you publish, cite the repository and the release you used:
+[CITATION.cff](CITATION.cff) has the reference, which GitHub shows under "Cite this
+repository".
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). Copyright CEA.
