@@ -19,7 +19,7 @@
 #include <concepts>    // std::totally_ordered
 #include <cstring>     // std::memcmp
 #include <type_traits> // std::has_unique_object_representations_v
-#include <utility>     // std::unreachable, __cpp_lib_unreachable
+#include <utility>     // std::unreachable
 
 #include "chunk/internal/in_t.h"       // InT<T>: the compared values
 #include "chunk/internal/same_value.h" // identity_less, internal::has_identity_order
@@ -54,7 +54,7 @@ struct ValueLess
 {
     /// @brief Compare two values with the ordering selected for T (see above).
     /// @return true when @p lhs orders before @p rhs.
-    bool operator()(InT<T> lhs, InT<T> rhs) const noexcept
+    static bool operator()(InT<T> lhs, InT<T> rhs) noexcept
     {
         if constexpr (internal::has_identity_order<T>::value)
         {
@@ -75,14 +75,9 @@ struct ValueLess
                           "(a defaulted operator<=> will do), or no padding and no floating point");
         }
         // Unreachable (the static_assert fires). For nvc++ (EDG), which does not prune
-        // discarded `if constexpr` branches and warns "missing return statement".
-        // Keyed on the LIBRARY feature macro, not __cplusplus: -std=c++23 alone does not
-        // guarantee the library provides std::unreachable.
-#ifdef __cpp_lib_unreachable
+        // discarded `if constexpr` branches and warns "missing return statement";
+        // std::unreachable() is [[noreturn]], which ends the path for EDG.
         std::unreachable();
-#else
-        return false;
-#endif
     }
 };
 

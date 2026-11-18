@@ -23,9 +23,10 @@
 #include <array>     // std::array (the advisor table's title)
 #include <chrono>    // std::chrono::steady_clock (each re-chunk's wall time)
 #include <cstddef>   // std::size_t
-#include <cstdio>    // std::fprintf (print_rechunk_log)
+#include <cstdio>    // std::FILE (print_rechunk_log)
 #include <cstring>   // std::strcmp (the settled verdicts)
-#include <format>    // std::format_to_n (the advisor table's title)
+#include <format>    // std::format (the advisor table's title)
+#include <print>     // std::println (print_rechunk_log)
 #include <string>    // std::string
 
 #include "chunk/rechunk_decider.h"             // the declarations these bodies belong to
@@ -317,7 +318,13 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             {
                 CHUNK_LOG(info, rechunk, "force {}: {} -> {}", name, cur_sz, tgt);
                 const auto t0 = std::chrono::steady_clock::now();
-                arr.rechunk_to(tgt);
+                // CHUNK_FORCE_RECHUNK(_ALT) are the user's: a size the array refuses is said, not logged as done.
+                if (const auto done = arr.try_rechunk_to(tgt); !done)
+                {
+                    CHUNK_LOG(warn, rechunk, "force {}: {} -> {} refused: {}", name, cur_sz, tgt,
+                              to_string(done.error()));
+                    return false;
+                }
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 // Logged for print_rechunk_log(); mem figures 0 (not measured).
                 log_.emplace_back(RechunkEvent{iter, std::string(name), cur_sz, tgt, 0.0, 0.0, 0.0});
@@ -431,11 +438,7 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
         {
             if (traced && logging::enabled(logging::Channel::advisor, logging::Level::debug))
             {
-                std::array<char, 96> title{};
-                const auto           written =
-                    std::format_to_n(title.data(), title.size() - 1, "{} tick {} iter {}", name, tick, iter);
-                *written.out = '\0';
-                ChunkSizeAdvisor<T>::log(rep, title.data());
+                ChunkSizeAdvisor<T>::log(rep, std::format("{} tick {} iter {}", name, tick, iter).c_str());
             }
         }
 
@@ -495,8 +498,15 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             const unsigned old_sz   = cur_e.size;
             const unsigned new_sz   = best_e.size;
 
+            // The advisor proposes geometries only (is_valid_chunk_size), so a
+            // refusal is the ceiling (const_buffer_size): said, and no event.
             const auto t0 = std::chrono::steady_clock::now();
-            arr.rechunk_to(new_sz);
+            if (const auto done = arr.try_rechunk_to(new_sz); !done) [[unlikely]]
+            {
+                CHUNK_LOG(warn, rechunk, "decide {}: re-chunk S={} -> S'={} refused: {}", name, old_sz, new_sz,
+                          to_string(done.error()));
+                return false;
+            }
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
             // "after" is measured at the NEXT tick; seed it with the prediction
@@ -518,26 +528,26 @@ inline void RechunkDecider::print_rechunk_log(std::FILE* out) const
     {
         total_s += event.seconds > 0. ? event.seconds : 0.;
     }
-    std::fprintf(out, "Re-chunks performed: %zu (%.2f s)\n", log_.size(), total_s);
+    std::println(out, "Re-chunks performed: {} ({:.2f} s)", log_.size(), total_s);
     for (const RechunkEvent& event : log_)
     {
         const double d_meas = event.mem_before - event.mem_after;
         const double ms     = event.seconds >= 0. ? event.seconds * 1e3 : -1.;
         if (event.mem_after_old >= 0.)
         {
-            std::fprintf(out,
-                         "  iter %-6d %-12s S %5u -> %-5u   mem %7.1f -> %7.1f MB "
-                         "(freed %6.1f MB, %6.1f at unchanged data; advisor predicted %6.1f) in %5.0f ms\n",
-                         event.iter, event.name.c_str(), event.old_size, event.new_size, event.mem_before / 1e6,
+            std::println(out,
+                         "  iter {:<6} {:<12} S {:5} -> {:<5}   mem {:7.1f} -> {:7.1f} MB "
+                         "(freed {:6.1f} MB, {:6.1f} at unchanged data; advisor predicted {:6.1f}) in {:5.0f} ms",
+                         event.iter, event.name, event.old_size, event.new_size, event.mem_before / 1e6,
                          event.mem_after / 1e6, d_meas / 1e6, (event.mem_after_old - event.mem_after) / 1e6,
                          (event.mem_before - event.mem_pred) / 1e6, ms);
         }
         else
         {
-            std::fprintf(out,
-                         "  iter %-6d %-12s S %5u -> %-5u   mem %7.1f -> %7.1f MB "
-                         "(freed %6.1f MB; advisor predicted %6.1f) in %5.0f ms\n",
-                         event.iter, event.name.c_str(), event.old_size, event.new_size, event.mem_before / 1e6,
+            std::println(out,
+                         "  iter {:<6} {:<12} S {:5} -> {:<5}   mem {:7.1f} -> {:7.1f} MB "
+                         "(freed {:6.1f} MB; advisor predicted {:6.1f}) in {:5.0f} ms",
+                         event.iter, event.name, event.old_size, event.new_size, event.mem_before / 1e6,
                          event.mem_after / 1e6, d_meas / 1e6, (event.mem_before - event.mem_pred) / 1e6, ms);
         }
     }

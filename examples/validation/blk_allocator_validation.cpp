@@ -40,6 +40,7 @@
 
 #include <cstdint> // std::uintptr_t
 #include <cstdlib> // std::getenv (BLK_HUGE)
+#include <ranges>  // std::views::enumerate
 #include <vector>  // std::vector
 
 #include "fast_allocators/internal/static_const_array.h" // BlkAllocator, StaticConstArray
@@ -51,9 +52,8 @@ using shrink_array::println;
 namespace
 {
 
-constexpr std::size_t test_sizes[] = {
-    1,   3,   4,    5,    8,    16,    24,    63,    64,    65,     100,
-    512, 513, 1000, 4096, 4097, 32768, 65535, 65536, 65537, 100000, std::size_t{1} << 20};
+constexpr std::size_t test_sizes[] = {1,   3,   4,    5,    8,    16,    24,    63,    64,    65,     100,
+                                      512, 513, 1000, 4096, 4097, 32768, 65535, 65536, 65537, 100000, 1uz << 20};
 
 unsigned char pattern(std::size_t id, std::size_t offset)
 {
@@ -99,10 +99,9 @@ void check_sizes()
     bool ok_blk   = true;
     bool ok_array = true;
     bool aligned  = true;
-    for (std::size_t i = 0; i < std::size(test_sizes); ++i)
+    for (const auto& [i, size] : std::views::enumerate(test_sizes))
     {
-        const std::size_t size = test_sizes[i];
-        void*             ptr  = fast_alloc::BlkAllocator::alloc_block(size);
+        void* ptr = fast_alloc::BlkAllocator::alloc_block(size);
         if (ptr == nullptr)
         {
             ok_blk = false;
@@ -140,7 +139,7 @@ void check_huge()
         println("  [skip] sizes past 2 GiB / 4 GiB (set BLK_HUGE=1)");
         return;
     }
-    constexpr std::size_t gib     = std::size_t{1} << 30;
+    constexpr std::size_t gib     = 1uz << 30;
     constexpr std::size_t window  = 4096; // bytes checked at each end
     const std::size_t     sizes[] = {2 * gib - 64, 2 * gib + 64, 4 * gib + 64};
 

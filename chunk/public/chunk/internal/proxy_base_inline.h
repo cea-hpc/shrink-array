@@ -236,24 +236,24 @@ void ProxyBase<Derived, T, ChunkT>::add_to_compression_list([[maybe_unused]] aut
  *      `build_config::any_check`).
  */
 template <typename Derived, typename T, typename ChunkT>
-void ProxyBase<Derived, T, ChunkT>::add_to_compression_list() const
+void ProxyBase<Derived, T, ChunkT>::add_to_compression_list(this const Derived& self)
 {
     if constexpr (chunk_config::use_fast_block_compression)
     {
         if constexpr (build_config::any_check)
         {
-            if (ptr_is_inside_chunk_list_to_compress_ == nullptr) [[unlikely]]
+            if (self.ptr_is_inside_chunk_list_to_compress_ == nullptr) [[unlikely]]
             {
                 CHUNK_INVARIANT_FAILED("add_to_compression_list (fast-block): chunk={} elem_offset={} "
                                        "chunk_index={} array_id={} "
                                        "ptr_is_inside_chunk_list_to_compress is null "
                                        "(set_info_on_chunk not called on this write path?)",
-                                       &chunk_, elem_offset_, chunk_index_, array_id_);
+                                       &self.chunk_, self.elem_offset_, self.chunk_index_, self.array_id_);
             }
         }
         // CHUNK_STATS: see the vec_tuple overload for reading mark_refused / mark_ok.
         // The queue flag's protocol: queue_flag.h (a relaxed probe, then the CAS).
-        if (!queue_flag::try_queue(*ptr_is_inside_chunk_list_to_compress_))
+        if (!queue_flag::try_queue(*self.ptr_is_inside_chunk_list_to_compress_))
         {
             if constexpr (chunk_config::stats)
             {
@@ -268,25 +268,27 @@ void ProxyBase<Derived, T, ChunkT>::add_to_compression_list() const
                     inc_chunk_mark_ok<ChunkT>();
                 }
                 const int thr = get_thr_rank_fast();
-                auto&     vec = derived().get_vec_tuple_to_compress_potentially_thr(thr);
+                auto&     vec = self.get_vec_tuple_to_compress_potentially_thr(thr);
 
                 if constexpr (build_config::is_debug)
                 {
                     // Bounds of the flag table, not a fixed array_id ceiling: see above.
                     const auto& flags = FastCompPolicy::array_is_inside_chunk_list_to_compress;
-                    if (chunk_index_ < 0 || array_id_ < 0 || static_cast<std::size_t>(array_id_) >= flags.size() ||
-                        static_cast<std::size_t>(chunk_index_) >= flags[static_cast<std::size_t>(array_id_)].size())
-                        [[unlikely]]
+                    if (self.chunk_index_ < 0 || self.array_id_ < 0 ||
+                        static_cast<std::size_t>(self.array_id_) >= flags.size() ||
+                        static_cast<std::size_t>(self.chunk_index_) >=
+                            flags[static_cast<std::size_t>(self.array_id_)].size()) [[unlikely]]
                     {
                         CHUNK_INVARIANT_FAILED(
                             "add_to_compression_list: chunk_index={} array_id={} outside the flag table "
                             "({} tables)",
-                            chunk_index_, array_id_, flags.size());
+                            self.chunk_index_, self.array_id_, flags.size());
                     }
                 }
 
-                internal::ArrayUsers<ChunkT>::note(array_id_, thr);
-                push_to_compress_list(vec, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+                internal::ArrayUsers<ChunkT>::note(self.array_id_, thr);
+                push_to_compress_list(vec, &self.chunk_, self.chunk_index_, self.array_id_,
+                                      ChunkElems{self.chunk_size()});
                 if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
                 {
                     Derived::note_candidate_pushed(vec); // the threshold test (zero_or_value::Proxy trigger)
@@ -298,11 +300,12 @@ void ProxyBase<Derived, T, ChunkT>::add_to_compression_list() const
     {
         if constexpr (build_config::not_threaded)
         {
-            if (!(*ptr_is_inside_chunk_list_to_compress_))
+            if (!(*self.ptr_is_inside_chunk_list_to_compress_))
             {
-                *ptr_is_inside_chunk_list_to_compress_ = 1;
-                auto& vec                              = derived().get_vec_tuple_to_compress_potentially();
-                push_to_compress_list(vec, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+                *self.ptr_is_inside_chunk_list_to_compress_ = 1;
+                auto& vec                                   = self.get_vec_tuple_to_compress_potentially();
+                push_to_compress_list(vec, &self.chunk_, self.chunk_index_, self.array_id_,
+                                      ChunkElems{self.chunk_size()});
             }
         }
     }
@@ -379,15 +382,19 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
  * zero_or_value keeps its candidates in a context-dependent list, hence the
  * `IsZeroOrValue` branch on which per-thread list to push onto.
  *
+ * @param self The proxy, deduced (explicit object parameter).
  * @param ctx  Deferred-operation context being replayed.
  */
+// Deducing this: `self` replaces the CRTP down-cast. The class keeps its
+// Derived parameter; the calls go through the explicit object parameter.
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
-void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::add_to_compression_list_async(auto* ctx) const
+void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::add_to_compression_list_async(this const auto& self,
+                                                                                         auto*            ctx)
 {
     auto&     chunk       = ctx->chunk;
     const int elem_offset = ctx->elem_offset;
 
-    using ProxyType = std::remove_cvref_t<decltype(derived())>;
+    using ProxyType = std::remove_cvref_t<decltype(self)>;
 
     std::atomic<T*>& atomic_values = chunk.values;
     ProxyType        proxy(atomic_values, elem_offset, chunk);
@@ -405,16 +412,16 @@ void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::add_to_compression_li
         {
             if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
             {
-                return derived().get_vec_tuple_to_compress_potentially_async_thr(ctx, thr);
+                return self.get_vec_tuple_to_compress_potentially_async_thr(ctx, thr);
             }
             else
             {
-                return derived().get_vec_tuple_to_compress_potentially_thr(thr);
+                return self.get_vec_tuple_to_compress_potentially_thr(thr);
             }
         }();
 
         internal::ArrayUsers<ChunkT>::note(array_id, thr); // a replay queues on the replaying rank
-        push_to_compress_list(vec, &ctx->chunk, ctx->chunk_index, array_id, derived().chunk_size());
+        push_to_compress_list(vec, &ctx->chunk, ctx->chunk_index, array_id, self.chunk_size());
         if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
         {
             Derived::note_candidate_pushed(vec); // the threshold test (zero_or_value::Proxy trigger)
@@ -458,8 +465,9 @@ void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::add_to_compression_li
 template <typename Derived, typename T, typename ChunkT>
 template <typename WriteCallable, typename LbdInfo>
 [[nodiscard]] CHUNK_FORCE_INLINE bool
-ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&          write_body,
-                                                             [[maybe_unused]] LbdInfo lbd_info) noexcept
+ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl([[maybe_unused]] this Derived& self,
+                                                             WriteCallable&&                write_body,
+                                                             [[maybe_unused]] LbdInfo       lbd_info) noexcept
 {
     if constexpr (chunk_config::use_fast_block_compression)
     {
@@ -498,15 +506,15 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         [[maybe_unused]] bool entry_pending = false;
         if constexpr (build_config::threaded)
         {
-            entry_pending = chunk_.pending_any();
+            entry_pending = self.chunk_.pending_any();
             if (entry_pending) [[unlikely]]
             {
                 const int thr_entry = get_thr_rank_fast();
-                if (chunk_.foreign_pending(thr_entry, elem_offset_))
+                if (self.chunk_.foreign_pending(thr_entry, self.elem_offset_))
                 {
-                    chunk_.reader_sync(elem_offset_);
+                    self.chunk_.reader_sync(self.elem_offset_);
                 }
-                if (chunk_.pending_any()) // own ops remain queued: exclude their replay
+                if (self.chunk_.pending_any()) // own ops remain queued: exclude their replay
                 {
                     CompressionManagerType::enqueue_lock(thr_entry);
                     own_replay_excl_rank = thr_entry;
@@ -554,11 +562,11 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         // WRITES and drives its pass after end_write; only a compressor in
         // flight defers a write, after a bounded wait (no flag is held here,
         // so waiting shuts no window; see wait_out_compressor).
-        bool gate_closed = compression_mgr.must_defer_write(chunk_);
+        bool gate_closed = compression_mgr.must_defer_write(self.chunk_);
         if (gate_closed) [[unlikely]]
         {
-            compression_mgr.wait_out_compressor(chunk_);
-            gate_closed = compression_mgr.must_defer_write(chunk_);
+            compression_mgr.wait_out_compressor(self.chunk_);
+            gate_closed = compression_mgr.must_defer_write(self.chunk_);
         }
 
         // TEST KNOB (test_hooks.h, force_defer_every): one write in N takes the
@@ -577,7 +585,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             // handshake (the compressor's membarrier() does the rest), seq_cst
             // store + fence under the symmetric one. Both arguments live in
             // write_compress_sync_policy.h.
-            WriteCompressSyncPolicy<Derived>::announce_write(thr, &chunk_);
+            WriteCompressSyncPolicy<Derived>::announce_write(thr, &self.chunk_);
 
             // ─── Invariant: our flag must be observably set ─────────────────
             if constexpr (build_config::any_check)
@@ -595,7 +603,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             //     compressor's scan of per_thread_writing[thr] sees our flag
             //     and spins -- see announce_write() for why, in either
             //     handshake shape.
-            if (!force_defer_2 && !compression_mgr.must_defer_write(chunk_)) [[likely]]
+            if (!force_defer_2 && !compression_mgr.must_defer_write(self.chunk_)) [[likely]]
             {
                 // Dekker established: no compressor mutates chunk.values until
                 // end_write. Concurrent writers on the same chunk are handled by
@@ -624,9 +632,9 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 // appeared since the entry read found the chunk clear.
                 if constexpr (build_config::threaded)
                 {
-                    if (entry_pending && chunk_.pending_any()) [[unlikely]]
+                    if (entry_pending && self.chunk_.pending_any()) [[unlikely]]
                     {
-                        CompressionManagerType::erase_own_rank_op(thr, &chunk_, elem_offset_);
+                        CompressionManagerType::erase_own_rank_op(thr, &self.chunk_, self.elem_offset_);
                     }
                 }
 
@@ -655,7 +663,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 // writers away. One driver per threshold crossing.
                 if (compression_mgr.is_dangerous_list(thr)) [[unlikely]]
                 {
-                    compression_mgr.run_slow_path([&] { derived().perform_compression(); });
+                    compression_mgr.run_slow_path([&] { self.perform_compression(); });
                 }
                 else
                 {
@@ -675,7 +683,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                             }
                         }
                     }
-                    derived().trigger_compression_if_needed(thr);
+                    self.trigger_compression_if_needed(thr);
                 }
                 return false;
             }
@@ -697,7 +705,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 }
             }
 
-            drive_compression_if_dangerous(thr);
+            self.drive_compression_if_dangerous(thr);
             return true;
         }
 
@@ -714,7 +722,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             }
         }
 
-        drive_compression_if_dangerous(get_thr_rank_fast());
+        self.drive_compression_if_dangerous(get_thr_rank_fast());
         return true;
     }
     else
@@ -735,7 +743,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             // (slab free-list corruption). Mirrors the OMP path's early return.
             if (!compression_mgr.in_flush_replay)
             {
-                derived().perform_compression();
+                self.perform_compression();
             }
         }
         return false;
@@ -831,9 +839,12 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
  */
 template <typename Derived, typename T, typename ChunkT>
 template <typename U, typename Op, typename AsyncBody>
-void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(const U& operand, Op operation, AsyncBody&& async_body)
+void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(this Derived& self,
+                                                             const U&      operand,
+                                                             Op            operation,
+                                                             AsyncBody&&   async_body)
 {
-    using ProxyType = std::remove_reference_t<decltype(derived())>;
+    using ProxyType = Derived;
 
     using OperandT =
         std::conditional_t<std::is_integral_v<T> && std::is_integral_v<BaseT<U>>, std::common_type_t<T, BaseT<U>>, T>;
@@ -841,7 +852,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(const U& operand, O
         std::conditional_t<is_simple_proxy<ProxyType>::value, ArithmeticOperationProxyContext<T, Op, OperandT>,
                            ArithmeticOperationContext<T, Op, ChunkT, ProxyType, OperandT>>;
 
-    auto* ctx = pool_new_ctx<CtxType>(derived(), static_cast<OperandT>(operand), operation, ptr_on_array_);
+    auto* ctx = pool_new_ctx<CtxType>(self, static_cast<OperandT>(operand), operation, self.ptr_on_array_);
 
     auto op_async = [ctx, body = std::forward<AsyncBody>(async_body)]() mutable
     {
@@ -850,7 +861,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(const U& operand, O
         body(ctx, proxy);
     };
 
-    enqueue_deferred_write(ctx, std::move(op_async));
+    self.enqueue_deferred_write(ctx, std::move(op_async));
 }
 /**
  * @brief Tests a proxy's second-constant state, false for proxies that have none.
@@ -896,7 +907,7 @@ constexpr bool check_is_const_val2([[maybe_unused]] const P& proxy)
 template <typename Derived, typename T, typename ChunkT>
 template <typename U, typename Op>
     requires std::is_invocable_r_v<T, Op, T, U>
-void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& operand, InT<T> v_old)
+void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(this Derived& self, Op operation, const U& operand, InT<T> v_old)
 {
     if constexpr (chunk_config::stats)
     {
@@ -906,50 +917,50 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
     const auto compute_operation =
-        [this, operation, &operand, v_old] // operand: the call's parameter, alive for the call
+        [&self, operation, &operand, v_old] // operand: the call's parameter, alive for the call
     {
         std::ignore = v_old;
 
-        derived().execute_arithmetic_compound_operation(
+        self.execute_arithmetic_compound_operation(
             operation, static_cast<T>(operand),
-            [this, &operand,
+            [&self, &operand,
              operation](auto) // operation functor is used instead of the passed one to ensure consistency
             {
-                const InT<T>      current = load_value();
+                const InT<T>      current = self.load_value();
                 const ComputeType res = operation(static_cast<ComputeType>(current), static_cast<ComputeType>(operand));
 
                 // ─── Pre-store check: const_val should not be visible here under Dekker ───
                 if constexpr (build_config::any_check)
                 {
-                    if (derived().is_const_val1())
+                    if (self.is_const_val1())
                     {
                         CHUNK_INVARIANT_FAILED("apply_atomic_op SYNC: chunk={} elem_offset={} is_const_val1 BEFORE "
                                                "store_value (Dekker breach?)",
-                                               &chunk_, elem_offset_);
+                                               &self.chunk_, self.elem_offset_);
                     }
 
-                    if (check_is_const_val2(derived()))
+                    if (check_is_const_val2(self))
                     {
                         CHUNK_INVARIANT_FAILED("apply_atomic_op SYNC: chunk={} elem_offset={} is_const_val2 BEFORE "
                                                "store_value (Dekker breach?)",
-                                               &chunk_, elem_offset_);
+                                               &self.chunk_, self.elem_offset_);
                     }
                 }
 
-                const T* values_before = chunk_.values_load();
+                const T* values_before = self.chunk_.values_load();
 
-                store_value(static_cast<T>(res));
+                self.store_value(static_cast<T>(res));
 
                 // ─── Post-store check: values pointer should not have been CASed away ───
                 if constexpr (build_config::any_check)
                 {
-                    const T* values_after = chunk_.values_load();
+                    const T* values_after = self.chunk_.values_load();
                     if (values_after != values_before)
                     {
                         CHUNK_INVARIANT_FAILED(
                             "apply_atomic_op SYNC: chunk={} elem_offset={} values pointer CHANGED across store: "
                             "before={} after={} ; the store may have been LOST",
-                            &chunk_, elem_offset_, static_cast<const void*>(values_before),
+                            &self.chunk_, self.elem_offset_, static_cast<const void*>(values_before),
                             static_cast<const void*>(values_after));
                     }
                 }
@@ -957,15 +968,15 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
 
         if constexpr (chunk_config::use_fast_block_compression)
         {
-            derived().mark_for_compression_if_needed_with_value(v_old, read_values());
+            self.mark_for_compression_if_needed_with_value(v_old, self.read_values());
         }
     };
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        if (const bool need_async = write_with_optional_lock_info(compute_operation); need_async)
+        if (const bool need_async = self.write_with_optional_lock_info(compute_operation); need_async)
         {
-            enqueue_async_arithmetic(
+            self.enqueue_async_arithmetic(
                 operand, operation,
                 [v_old](auto* ctx, auto& proxy)
                 {
@@ -1045,9 +1056,9 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
 // is what makes v_old -- the input of the read-modify-write -- trustworthy.
 template <typename Derived, typename T, typename ChunkT>
 template <typename U, typename Op>
-void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operation) noexcept
+void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(this Derived& self, InT<U> operand, Op operation) noexcept
 {
-    check_not_stale();
+    self.check_not_stale();
     if constexpr (chunk_config::stats)
     {
         inc_chunk_write<ChunkT>(operand);
@@ -1058,35 +1069,35 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
     // queued on ANOTHER rank may be unmaterialised, and the RMW would clobber
     // it. Materialise HERE, BEFORE begin_write, so the drain is not re-entrant.
     // reader_sync is a no-op when nothing is pending.
-    chunk_.reader_sync(elem_offset_);
+    self.chunk_.reader_sync(self.elem_offset_);
 
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
-    const auto op_lambda = [this, &operand, operation] // operand: the call's parameter, alive for the call
+    const auto op_lambda = [&self, &operand, operation] // operand: the call's parameter, alive for the call
     {
-        execute_operation(
-            [this, &operand, operation]
+        self.execute_operation(
+            [&self, &operand, operation]
             {
-                const InT<T> current = load_value();
+                const InT<T> current = self.load_value();
                 // Compute in ComputeType, truncate back to T.
                 const ComputeType intermediate =
                     operation(static_cast<ComputeType>(current), static_cast<ComputeType>(operand));
 
                 const auto result = static_cast<T>(intermediate);
-                store_value(result);
+                self.store_value(result);
 
                 if constexpr (chunk_config::use_fast_block_compression)
                 {
-                    derived().mark_for_compression_if_needed_with_value(current, result);
+                    self.mark_for_compression_if_needed_with_value(current, result);
                 }
             });
     };
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        if (const bool need_async = write_with_optional_lock_info(op_lambda); need_async)
+        if (const bool need_async = self.write_with_optional_lock_info(op_lambda); need_async)
         {
-            enqueue_async_arithmetic(
+            self.enqueue_async_arithmetic(
                 operand, operation,
                 [&](auto* ctx, auto& proxy)
                 {
@@ -1187,10 +1198,10 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
 // nothing, so the whole operation can be deferred without anyone waiting.
 template <typename Derived, typename T, typename ChunkT>
 template <typename U, typename Op>
-void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation) noexcept
+void ProxyBase<Derived, T, ChunkT>::bitwise_assign(this Derived& self, InT<U> operand, Op operation) noexcept
     requires std::is_integral_v<T> && std::is_integral_v<U>
 {
-    check_not_stale();
+    self.check_not_stale();
     if constexpr (chunk_config::stats)
     {
         inc_chunk_write<ChunkT>(operand);
@@ -1200,13 +1211,13 @@ void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation)
     // reads val[elem_offset] in place, and a deferred write to THIS offset still queued
     // (possibly the refused plain `= operand` before this op) would resolve in the
     // wrong order.
-    chunk_.reader_sync(elem_offset_);
+    self.chunk_.reader_sync(self.elem_offset_);
 
     using ComputeType = std::common_type_t<T, U>;
 
-    const auto op_lambda = [this, &operand, operation] // operand: the call's parameter, alive for the call
+    const auto op_lambda = [&self, &operand, operation] // operand: the call's parameter, alive for the call
     {
-        derived().execute_inplace_operation(
+        self.execute_inplace_operation(
             [&operand, operation](T& elem)
             {
                 const ComputeType intermediate =
@@ -1217,24 +1228,24 @@ void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation)
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        if (const bool need_async = write_with_optional_lock_info(op_lambda); need_async)
+        if (const bool need_async = self.write_with_optional_lock_info(op_lambda); need_async)
         {
             // The replay body outlives this call: capture nothing of this
             // frame (a [&] capture of `operation` would dangle at replay). The
             // operation is read from the context, which holds its own copy.
-            enqueue_async_arithmetic(operand, operation,
-                                     [](auto* ctx, auto& proxy)
-                                     {
-                                         proxy.execute_inplace_operation_async(
-                                             ctx,
-                                             [ctx](T& elem)
-                                             {
-                                                 const ComputeType intermediate =
-                                                     ctx->operation(static_cast<ComputeType>(elem),
-                                                                    static_cast<ComputeType>(ctx->operand));
-                                                 elem = static_cast<T>(intermediate);
-                                             });
-                                     });
+            self.enqueue_async_arithmetic(operand, operation,
+                                          [](auto* ctx, auto& proxy)
+                                          {
+                                              proxy.execute_inplace_operation_async(
+                                                  ctx,
+                                                  [ctx](T& elem)
+                                                  {
+                                                      const ComputeType intermediate =
+                                                          ctx->operation(static_cast<ComputeType>(elem),
+                                                                         static_cast<ComputeType>(ctx->operand));
+                                                      elem = static_cast<T>(intermediate);
+                                                  });
+                                          });
         }
     }
     else
@@ -1251,25 +1262,27 @@ void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation)
 // zero_or_value::Proxy<T> / zero_any::Proxy<T>.
 template <typename Derived, typename T, typename ChunkT>
 template <typename SyncOp, typename AsyncOp>
-void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(SyncOp sync_op, [[maybe_unused]] AsyncOp async_op) noexcept
+void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(this Derived&            self,
+                                                            SyncOp                   sync_op,
+                                                            [[maybe_unused]] AsyncOp async_op) noexcept
 {
-    check_not_stale();
+    self.check_not_stale();
     // Cross-rank RMW materialisation, outside begin_write: see arithmetic_assign.
-    chunk_.reader_sync(elem_offset_);
+    self.chunk_.reader_sync(self.elem_offset_);
 
     // --- Synchronous fast‑path -------------------------------------------------
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        if (const bool need_async = write_with_optional_lock_info(sync_op); need_async)
+        if (const bool need_async = self.write_with_optional_lock_info(sync_op); need_async)
         {
-            using ProxyType = std::remove_reference_t<decltype(derived())>;
+            using ProxyType = Derived;
 
             using CtxType = std::conditional_t<is_simple_proxy<ProxyType>::value,
                                                ArithmeticProxyContext<T>,              // Proxy<T>
                                                ArithmeticContext<T, ChunkT, ProxyType> // the second-value proxies
                                                >;
-            auto* ctx     = pool_new_ctx<CtxType>(derived(), ptr_on_array_);
+            auto* ctx     = pool_new_ctx<CtxType>(self, self.ptr_on_array_);
 
             // Rebuild a fresh proxy at replay time.
             auto write_body = [ctx, op = std::move(async_op)]() mutable // async_op: by value
@@ -1279,7 +1292,7 @@ void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(SyncOp sync_op, [[ma
                 op(ctx, proxy);
             };
 
-            enqueue_deferred_write(ctx, std::move(write_body));
+            self.enqueue_deferred_write(ctx, std::move(write_body));
         }
     }
     else
@@ -1345,21 +1358,6 @@ template <typename Derived, typename T, typename ChunkT, bool Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT>
-void ProxyBase<Derived, T, ChunkT>::check_not_stale() const noexcept
-{
-    if constexpr (build_config::any_check)
-    {
-        if (stale_guard_.gen != nullptr && *stale_guard_.gen != stale_guard_.seen) [[unlikely]]
-        {
-            CHUNK_INVARIANT_FAILED("write proxy of array {} (chunk {}, offset {}) used after the array rebuilt its "
-                                   "storage (resize, reserve, shrink_to_fit, clear, assign, swap, an assignment or a "
-                                   "re-chunk): keep a value with `T v = a[i];`, not `auto v = a[i];`",
-                                   ptr_on_array_, chunk_index_, elem_offset_);
-        }
-    }
-}
-
-template <typename Derived, typename T, typename ChunkT>
 [[nodiscard]] T ProxyBase<Derived, T, ChunkT>::raw_elem() const noexcept
 {
     // Only the serial counter mode reads through this: no pass runs
@@ -1420,6 +1418,21 @@ template <typename Derived, typename T, typename ChunkT>
 }
 
 template <typename Derived, typename T, typename ChunkT>
+void ProxyBase<Derived, T, ChunkT>::check_not_stale() const noexcept
+{
+    if constexpr (build_config::any_check)
+    {
+        if (stale_guard_.gen != nullptr && *stale_guard_.gen != stale_guard_.seen) [[unlikely]]
+        {
+            CHUNK_INVARIANT_FAILED("write proxy of array {} (chunk {}, offset {}) used after the array rebuilt its "
+                                   "storage (resize, reserve, shrink_to_fit, clear, assign, swap, an assignment or a "
+                                   "re-chunk): keep a value with `T v = a[i];`, not `auto v = a[i];`",
+                                   ptr_on_array_, chunk_index_, elem_offset_);
+        }
+    }
+}
+
+template <typename Derived, typename T, typename ChunkT>
 [[nodiscard]] inline T ProxyBase<Derived, T, ChunkT>::read_values_at(const T* const vals) const noexcept
 {
     // TEST KNOB (test_hooks.h), as in ChunkBase::element_at: widens
@@ -1427,12 +1440,15 @@ template <typename Derived, typename T, typename ChunkT>
     test_hooks::maybe_read_delay();
     if constexpr (has_motif_state_v<ChunkT>)
     {
+        // motif_offset_slot() is the pattern proxy's; the callers are ProxyBase's own
+        // implicit-object members, so no `this const Derived&` here.
+        const auto& self = static_cast<const Derived&>(*this);
         // A motif chunk: motif[elem_offset] + the offset its second-value slot holds, if
         // the chunk still points at that motif; else the chunk as it is now (F5).
         if (ChunkT::is_motif_ptr(vals)) [[unlikely]]
         {
             T off{};
-            if (chunk_.motif_offset(vals, derived().motif_offset_slot(), off)) [[likely]]
+            if (chunk_.motif_offset(vals, self.motif_offset_slot(), off)) [[likely]]
             {
                 return ChunkT::motif_value(vals, elem_offset_, off);
             }
@@ -1449,7 +1465,10 @@ template <typename Derived, typename T, typename ChunkT>
     chunk_.reader_sync(elem_offset_);
     if constexpr (has_motif_state_v<ChunkT>)
     {
-        return chunk_.read_value(elem_offset_, derived().motif_offset_slot()); // a motif chunk's offset
+        // motif_offset_slot() is the pattern proxy's; the callers are ProxyBase's own
+        // implicit-object members, so no `this const Derived&` here.
+        const auto& self = static_cast<const Derived&>(*this);
+        return chunk_.read_value(elem_offset_, self.motif_offset_slot()); // a motif chunk's offset
     }
     else
     {
@@ -1459,27 +1478,27 @@ template <typename Derived, typename T, typename ChunkT>
 
 template <typename Derived, typename T, typename ChunkT>
 template <typename U>
-Derived ProxyBase<Derived, T, ChunkT>::operator^=(const U& operand) noexcept
+Derived ProxyBase<Derived, T, ChunkT>::operator^=(this auto&& self, const U& operand) noexcept
     requires is_packed_bit_v<T> && bit_operand_v<U>
 {
     if (static_cast<bool>(operand))
     {
-        const bool cur = static_cast<bool>(read_pure()); // synchronised read, as operator bool()
-        derived()      = !cur;
+        const bool cur = static_cast<bool>(self.read_pure()); // synchronised read, as operator bool()
+        self           = !cur;
     }
-    return derived();
+    return self;
 }
 
 template <typename Derived, typename T, typename ChunkT>
-Derived ProxyBase<Derived, T, ChunkT>::operator++() noexcept
+Derived ProxyBase<Derived, T, ChunkT>::operator++(this auto&& self) noexcept
     requires ElementIncrementable<T>
 {
-    const auto inc_operation = [this] { derived().execute_inplace_operation([](T& elem) { ++elem; }); };
+    const auto inc_operation = [&self] { self.execute_inplace_operation([](T& elem) { ++elem; }); };
 
     const auto inc_operation_async = [](auto* ctx, auto& proxy)
     { proxy.execute_inplace_operation_async(ctx, [](T& elem) { ++elem; }); };
 
-    apply_inplace_operation(inc_operation, inc_operation_async);
+    self.apply_inplace_operation(inc_operation, inc_operation_async);
 
     // Return the proxy, not a value. Never read `values[elem_offset]` here: `values`
     // is the ctor-time snapshot, and the call above may have materialised
@@ -1487,66 +1506,67 @@ Derived ProxyBase<Derived, T, ChunkT>::operator++() noexcept
     // op (cell not yet updated, another rank's replay may be writing it).
     // The returned proxy's operator T() is read_pure(): `y = ++a[i]` gets
     // the right value, and the synchronised read is only paid when used.
-    return derived();
+    return self;
 }
 
 template <typename Derived, typename T, typename ChunkT>
-Derived ProxyBase<Derived, T, ChunkT>::operator--() noexcept
+Derived ProxyBase<Derived, T, ChunkT>::operator--(this auto&& self) noexcept
     requires ElementIncrementable<T>
 {
-    const auto dec_operation = [this] { derived().execute_inplace_operation([](T& elem) { --elem; }); };
+    const auto dec_operation = [&self] { self.execute_inplace_operation([](T& elem) { --elem; }); };
 
     const auto dec_operation_async = [](auto* ctx, auto& proxy)
     { proxy.execute_inplace_operation_async(ctx, [](T& elem) { --elem; }); };
 
-    apply_inplace_operation(dec_operation, dec_operation_async);
+    self.apply_inplace_operation(dec_operation, dec_operation_async);
 
     // Return the proxy, not a value: see operator++().
-    return derived();
+    return self;
 }
 
 template <typename Derived, typename T, typename ChunkT>
-T ProxyBase<Derived, T, ChunkT>::operator++(int) noexcept
+T ProxyBase<Derived, T, ChunkT>::operator++(this auto&& self, int) noexcept
     requires ElementIncrementable<T>
 {
-    T temp(*this);
+    T temp(self);
 
-    const auto inc_operation = [this] { derived().execute_inplace_operation([](T& elem) { elem++; }); };
+    const auto inc_operation = [&self] { self.execute_inplace_operation([](T& elem) { elem++; }); };
 
     const auto inc_operation_async = [](auto* ctx, auto& proxy)
     { proxy.execute_inplace_operation_async(ctx, [](T& elem) { elem++; }); };
 
-    apply_inplace_operation(inc_operation, inc_operation_async);
+    self.apply_inplace_operation(inc_operation, inc_operation_async);
     return temp;
 }
 
 template <typename Derived, typename T, typename ChunkT>
-T ProxyBase<Derived, T, ChunkT>::operator--(int) noexcept
+T ProxyBase<Derived, T, ChunkT>::operator--(this auto&& self, int) noexcept
     requires ElementIncrementable<T>
 {
-    T          temp(*this);
-    const auto dec_operation = [this] { derived().execute_inplace_operation([](T& elem) { elem--; }); };
+    T          temp(self);
+    const auto dec_operation = [&self] { self.execute_inplace_operation([](T& elem) { elem--; }); };
 
     const auto dec_operation_async = [](auto* ctx, auto& proxy)
     { proxy.execute_inplace_operation_async(ctx, [](T& elem) { elem--; }); };
 
-    apply_inplace_operation(dec_operation, dec_operation_async);
+    self.apply_inplace_operation(dec_operation, dec_operation_async);
     return temp;
 }
 
 template <typename Derived, typename T, typename ChunkT>
 template <typename WriteFn>
-[[nodiscard]] CHUNK_FORCE_INLINE bool ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_info(WriteFn write_fn)
+[[nodiscard]] CHUNK_FORCE_INLINE bool ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_info(this Derived& self,
+                                                                                                   WriteFn write_fn)
 {
-    const auto lbd_info = [this]
+    const auto lbd_info = [&self]
     {
         if constexpr (chunk_config::use_fast_block_compression)
         {
-            derived().set_info_on_chunk();
+            self.set_info_on_chunk();
         }
     };
 
-    return write_with_optional_lock_impl([&] { write_fn(); }, lbd_info);
+    return self.write_with_optional_lock_impl([&] { write_fn(); }, lbd_info);
 }
 
 // ---------------------------------------------------------------------------

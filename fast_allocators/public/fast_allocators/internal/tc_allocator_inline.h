@@ -395,7 +395,7 @@ template <typename Derived, typename ElemT, typename Slab>
 
     auto* current_block = block;
 
-    auto* ptr = static_cast<ElementType*>(current_block->alloc());
+    auto* ptr = hand_out(current_block->alloc());
 
     if (current_block->is_full()) [[unlikely]]
     {
@@ -565,7 +565,7 @@ FAST_ALLOC_COLD TCSlabPool<Derived, ElemT, Slab>::ElementType* TCSlabPool<Derive
 template <typename Derived, typename ElemT, typename Slab>
 TCSlabPool<Derived, ElemT, Slab>::ElementType* TCSlabPool<Derived, ElemT, Slab>::alloc_and_file(Slab* slab)
 {
-    auto* ptr = static_cast<ElementType*>(slab->alloc());
+    auto* ptr = hand_out(slab->alloc());
     if (slab->is_full()) [[unlikely]]
     {
         remove(block, slab);
@@ -739,7 +739,7 @@ void* TCAllocatorEB<ElementBytes, BlockBytes>::alloc() noexcept
     if (first_free != -1)
     {
         elem_ptr   = data + (first_free * element_size);
-        first_free = *(T*)elem_ptr;
+        first_free = *fast_alloc::start_lifetime_as<T>(elem_ptr);
     }
     else
     {
@@ -754,13 +754,13 @@ void TCAllocatorEB<ElementBytes, BlockBytes>::free_block(int elem) noexcept
 {
     if (elem == (used_size - 1))
     {
-        *(T*)(data + (elem * element_size)) = -1;
+        *fast_alloc::start_lifetime_as<T>(data + (elem * element_size)) = -1;
         --used_size;
     }
     else
     {
-        *(T*)(data + (elem * element_size)) = first_free;
-        first_free                          = elem;
+        *fast_alloc::start_lifetime_as<T>(data + (elem * element_size)) = static_cast<T>(first_free);
+        first_free                                                      = elem;
     }
     --nn_ref;
 }

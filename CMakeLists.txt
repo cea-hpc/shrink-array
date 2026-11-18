@@ -775,21 +775,36 @@ elseif(CMAKE_CXX_COMPILER_LAUNCHER)
     message(STATUS "Compiler cache: the caller's launcher (${CMAKE_CXX_COMPILER_LAUNCHER})")
 endif()
 
-# ── C++20 requirement (portable, with NVHPC workaround) ───────────────────────
-# CMake's compile-feature table for nvc++ (NVHPC 26.x) doesn't advertise
-# cxx_std_20, so target_compile_features(<t> ... cxx_std_20) hard-errors with
-# "feature cxx_std_20 is not known to CXX compiler NVHPC" even though nvc++ fully
-# supports C++20. Centralise the requirement: pass the -std flag directly for
-# NVHPC, keep the portable feature request for every other compiler. Defined
-# before the first add_subdirectory(), so it is visible in chunk/ and examples/.
-# fast_allocators keeps its own inline equivalent because it is installable
-# standalone (own project()) and must not depend on this umbrella-level helper.
-# Drop the NVHPC branch once the baseline CMake knows nvc++'s C++20 support.
-function(chunk_require_cxx20 target scope)
-  if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
-    target_compile_options(${target} ${scope} -std=gnu++20)
+# ── C++ standard: C++23, required ────────────────────────────────────────────
+# The code uses C++23 unconditionally (deducing this in the CRTP bases,
+# [[assume]], std::unreachable), so every target is built with it; a compiler
+# without it -- nvc++, AOCC 5 (LLVM 17 with libstdc++ 15) -- cannot build the
+# library.
+#
+# The portable request (target_compile_features cxx_std_23) needs CMake to know
+# that feature for this compiler. An older CMake may not list it for a newer
+# compiler (IntelLLVM 2026.0 with CMake 3.20), and NVHPC is never in its table:
+# then the -std flag is passed directly. Defined before the first
+# add_subdirectory(), so it is visible in chunk/ and examples/. fast_allocators
+# keeps its own inline equivalent because it is installable standalone (own
+# project()) and must not depend on this umbrella-level helper.
+# CHUNK_CXX_STANDARD (a 20-or-23 switch for a few days) is gone: drop a stale
+# cache entry so it does not suggest it still does something.
+unset(CHUNK_CXX_STANDARD CACHE)
+if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC" OR NOT "cxx_std_23" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+  set(CHUNK_CXX_STD_FLAG "-std=gnu++23")
+  message(STATUS "C++ standard: C++23 via ${CHUNK_CXX_STD_FLAG} (CMake ${CMAKE_VERSION} has no cxx_std_23 entry "
+                 "for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION})")
+else()
+  set(CHUNK_CXX_STD_FLAG "")
+  message(STATUS "C++ standard: C++23")
+endif()
+
+function(chunk_require_cxx_std target scope)
+  if (CHUNK_CXX_STD_FLAG)
+    target_compile_options(${target} ${scope} ${CHUNK_CXX_STD_FLAG})
   else()
-    target_compile_features(${target} ${scope} cxx_std_20)
+    target_compile_features(${target} ${scope} cxx_std_23)
   endif()
 endfunction()
 
@@ -934,14 +949,12 @@ if(SHRINK_INTEL_LIBM AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
         # kept as a DIRECT dependency even under --as-needed: libimf needs it,
         # and the executable's RUNPATH only serves its direct dependencies.
         link_libraries("${SHRINK_LIBIMF}" "-Wl,--push-state,--no-as-needed" "${SHRINK_LIBINTLC}" "-Wl,--pop-state")
-        add_link_options("LINKER:-rpath,${_imf_dir}")
-        # And its -L, as a raw flag. CMake (3.28) writes libintlc as a bare
-        # -lintlc, without the directory, so the link only worked where
-        # LIBRARY_PATH held it -- a shell that had sourced oneAPI's setvars.sh,
-        # as compile_all.sh does -- and failed elsewhere with "library not
-        # found: intlc". link_directories() would be dropped too when the
-        # directory is among the compiler's implicit ones; a raw -L is not.
-        add_link_options("-L${_imf_dir}")
+        # -L too: oneAPI's libintlc.so is a linker script, INPUT (libintlc.so.5).
+        # GNU ld also looks next to the script; mold only searches the library
+        # path, so without -L the link worked only with the oneAPI environment
+        # loaded (LIBRARY_PATH) and failed with "library not found: intlc" on a
+        # workstation that merely has oneAPI installed.
+        add_link_options("-L${_imf_dir}" "LINKER:-rpath,${_imf_dir}")
     else()
         message(STATUS "Intel libm: not found -- glibc libm (set CHUNK_INTEL_LIBM_DIR, or load the oneAPI environment)")
     endif()
@@ -1100,6 +1113,12 @@ if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME check_docs
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_docs.py ${PROJECT_SOURCE_DIR})
     set_property(TEST check_docs PROPERTY LABELS "validation;docs")
+    # cpp23 branch only: a merge of develop brings back no C++20 idiom the
+    # branch has retired -- iostream output, derived(), an unexplained CRTP
+    # downcast -- nor an editor backup (scripts/check_cpp23_idioms.py).
+    add_test(NAME check_cpp23_idioms
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_cpp23_idioms.py ${PROJECT_SOURCE_DIR})
+    set_property(TEST check_cpp23_idioms PROPERTY LABELS validation)
     # Every C++ source as clang-format 23 leaves it (scripts/check_format.py),
     # where that version is installed: another one formats differently.
     find_program(CHUNK_CLANG_FORMAT_23 clang-format-23)

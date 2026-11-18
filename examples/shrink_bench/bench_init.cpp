@@ -17,8 +17,9 @@
 /// @file bench_init.cpp
 /// @brief Geometry validation and library start-up. See bench_phases.h.
 
-#include <cstdlib>  // std::abort
-#include <iostream> // std::cerr
+#include <cstdlib> // std::abort
+#include <cstdio>  // stderr
+#include <print>   // std::println, std::print
 
 #include "bench_phases.h" // bench_init_library (defined here)
 
@@ -37,20 +38,20 @@ void bench_init_library()
 
         if constexpr (chunk_size == 0)
         {
-            std::cerr << "The chunk size can't be null\n";
+            std::println(stderr, "The chunk size can't be null");
             std::abort();
         }
 
         if (!Runtime::check_chunk_size(chunk_size))
         {
-            std::cerr << "The chunk size must be a power of two or a multiple of 64";
+            std::print(stderr, "The chunk size must be a power of two or a multiple of 64");
             std::abort();
         }
 
         if constexpr (chunk_size < Runtime::size_min || chunk_size > Runtime::size_max)
         {
-            std::cerr << "The chunk size must must be superior or equal to " << Runtime::size_min
-                      << " and inferior or equal to " << Runtime::size_max << "\n";
+            std::println(stderr, "The chunk size must must be superior or equal to {} and inferior or equal to {}",
+                         Runtime::size_min, Runtime::size_max);
             std::abort();
         }
 

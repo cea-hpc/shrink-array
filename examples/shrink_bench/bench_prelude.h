@@ -248,11 +248,11 @@ inline BenchSched bench_sched_for(Int start, Int end) noexcept
 namespace build_config = shrink_array::build_config;
 namespace chunk_config = shrink_array::chunk_config;
 
-#if defined CHUNK_VARIANT_ZERO
-    #include "chunk/zero_array.h" // zero::Array (the CHUNK variant)
-#elif defined CHUNK_VARIANT_ZERO_OR_VALUE
+#ifdef CHUNK_VARIANT_ZERO
+    #include "chunk/zero_array.h" // zero::Array (the zero variant)
+#elifdef CHUNK_VARIANT_ZERO_OR_VALUE
     #include "chunk/zero_or_value_array.h" // zero_or_value::Array (the zero_or_value variant)
-#elif defined CHUNK_VARIANT_ZERO_ANY
+#elifdef CHUNK_VARIANT_ZERO_ANY
     #include "chunk/zero_or_value_array.h" // zero_or_value::Array (array_bool, see bench_array.h)
     #include "chunk/zero_any_array.h"      // zero_any::Array (the zero_any variant)
 #else

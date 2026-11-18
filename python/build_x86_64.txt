@@ -2,12 +2,12 @@
 # x86-64 cluster: every optimised (Release / RelWithDebInfo) threaded build that
 # compile_all.sh and compile_all_gnu.sh make there -- the fourteen of
 # build_arm.txt (GNU and LLVM, OpenMP and std backend; the TBB bench tbb_* runs
-# in the std builds that have it), plus the two x86-only compilers: oneapi
-# (icpx, Release) and aocc (AMD clang, RelWithDebInfo). nvhpc is left out on
-# purpose, as on ARM, and the -cs build only exists when asked for
-# (--llvm-cs=<size>). No debug, no sanitizer build: those have runners of
-# their own (bench_and_test.py --sanitizers). The serial builds are not in:
-# the random thread count is what this runner is for.
+# in the std builds that have it), plus the x86-only oneapi (icpx, Release).
+# aocc and nvhpc are not built by default (no C++23, which the library
+# requires), and the -cs build only exists when asked for (--llvm-cs=<size>).
+# No debug, no sanitizer build: those have runners of their own
+# (bench_and_test.py --sanitizers). The serial builds are not in: the random
+# thread count is what this runner is for.
 # The runs cycle through this list, in this order.
 omp-gnu
 omp-gnu-have-aggressive-compression
@@ -24,6 +24,4 @@ std-gnu-check
 std-llvm
 std-llvm-check
 omp-oneapi
-omp-aocc
 std-oneapi
-std-aocc

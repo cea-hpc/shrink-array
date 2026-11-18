@@ -250,7 +250,7 @@ static long run_nested(Array<int>& arr, std::vector<int>& ref, int rounds, Inner
     std::remove(log.c_str());
 
     const bool stopped = status != -1 && (!WIFEXITED(status) || WEXITSTATUS(status) != 0);
-    const bool message = out.find("nested ACTIVE") != std::string::npos;
+    const bool message = out.contains("nested ACTIVE");
     println("[nested-active] two active levels: {}, {}", stopped ? "stopped" : "RAN ON",
             message ? "invariant message printed" : "NO invariant message");
     if (!stopped || !message)

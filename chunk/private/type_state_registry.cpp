@@ -14,16 +14,17 @@
  * limitations under the License.
  */
 
-#include <algorithm> // std::ranges::find (the registered sizes), std::copy_n (the registry table),
-// std::ranges::any_of (the manager fan-outs)
-#include <cstddef>  // std::size_t (the reuse-pool byte counts)
-#include <mutex>    // std::mutex, std::scoped_lock
-#include <atomic>   // std::atomic_flag (the serial flush owner), memory_order_*
-#include <memory>   // for unique_ptr
-#include <optional> // SerialFlushOwnership
-#include <utility>  // std::move
-#include <vector>   // for vector
-#include <malloc.h> // malloc_trim, mallopt
+#include <algorithm> // std::ranges::contains (the registered sizes), std::copy_n (the registry table),
+                     // std::ranges::any_of (the manager fan-outs)
+#include <cstddef>   // std::size_t (the reuse-pool byte counts)
+#include <mutex>     // std::mutex, std::scoped_lock
+#include <atomic>    // std::atomic_flag (the serial flush owner), memory_order_*
+#include <memory>    // for unique_ptr
+#include <optional>  // SerialFlushOwnership
+#include <ranges>    // std::views::transform, std::ranges::to (clear_list_block_free's bucket counts)
+#include <utility>   // std::move
+#include <vector>    // for vector
+#include <malloc.h>  // malloc_trim, mallopt
 
 #include "chunk/config.h"                       // build_config::threaded / use_openmp, chunk_config
 #include "chunk/internal/singleton.h"           // SingletonChk
@@ -384,16 +385,16 @@ bool TypeStateRegistry::have_chunk_to_compress_potentially() const
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::destroy_after_flush(bool in_parallel) const
+void TypeStateRegistryParallelInterface<Derived, true>::destroy_after_flush(this const Derived& self, bool in_parallel)
 {
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->destroy_after_flush(in_parallel);
     }
 }
 
 template <typename Derived>
-bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool in_parallel)
+bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(this Derived& self, bool in_parallel)
 {
     bool have_flushed = false;
 
@@ -416,7 +417,7 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool 
         serial_ownership.emplace();
     }
 
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->flush_all_deferred(in_parallel, have_flushed);
     }
@@ -430,7 +431,7 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool 
 
     if (have_flushed && !in_parallel)
     {
-        destroy_after_flush(false);
+        self.destroy_after_flush(false);
     }
 
     //  #pragma omp barrier // dead lock with ompt
@@ -444,18 +445,18 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool 
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::load_balance_list_block_free() const
+void TypeStateRegistryParallelInterface<Derived, true>::load_balance_list_block_free(this const Derived& self)
 {
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->load_balance_list_block_free();
     }
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::resize_all_list_block_free_thr() const
+void TypeStateRegistryParallelInterface<Derived, true>::resize_all_list_block_free_thr(this const Derived& self)
 {
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->resize_all_list_block_free_thr();
     }
@@ -476,10 +477,10 @@ void TypeStateRegistryParallelInterface<Derived, true>::init_manager(TypeStateIn
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::alloc_chunk_allocator_thr() const
+void TypeStateRegistryParallelInterface<Derived, true>::alloc_chunk_allocator_thr(this const Derived& self)
 {
     // std-alloc: each manager's alloc_chunk_allocator_thr() is a no-op.
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->alloc_chunk_allocator_thr();
     }
@@ -529,7 +530,7 @@ void print_all_reuse_pool_breakdown(const char* label)
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_thr()
+void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_thr(this Derived& self)
 {
     // ONE region for all nine element types, four phases separated by
     // barriers -- see TypeStateParallelImpl::clear_list_block_free_* for
@@ -551,14 +552,13 @@ void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_th
     // to release through the one it came from.
     //
     // Called at teardown, outside any other parallel region.
-    const auto& types = static_cast<const Derived&>(*this).get_list_type_chunk();
+    const auto& types = self.get_list_type_chunk();
 
-    std::vector<std::size_t> n_buckets;
-    n_buckets.reserve(types.size());
-    for (const auto& elm : types)
-    {
-        n_buckets.push_back(elm->clear_list_block_free_prepare());
-    }
+    // One prepare per type, in list order (views::transform is lazy: ranges::to
+    // runs it once per element, front to back).
+    const auto n_buckets = types |
+                           std::views::transform([](const auto& elm) { return elm->clear_list_block_free_prepare(); }) |
+                           std::ranges::to<std::vector>();
 
     pmp::team(pmp::Options{},
               [&](pmp::Team& team)
@@ -592,18 +592,18 @@ void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_th
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::delete_list_block_chunk_free_itself() const
+void TypeStateRegistryParallelInterface<Derived, true>::delete_list_block_chunk_free_itself(this const Derived& self)
 {
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->delete_list_block_chunk_free_itself();
     }
 }
 
 template <typename Derived>
-bool TypeStateRegistryParallelInterface<Derived, true>::need_load_balance_list_block_free() const
+bool TypeStateRegistryParallelInterface<Derived, true>::need_load_balance_list_block_free(this const Derived& self)
 {
-    return std::ranges::any_of(static_cast<const Derived&>(*this).get_list_type_chunk(),
+    return std::ranges::any_of(self.get_list_type_chunk(),
                                [](const auto* elm) { return elm->need_load_balance_list_block_free(); });
 }
 
@@ -618,10 +618,10 @@ void TypeStateRegistryParallelInterface<Derived, false>::init_manager(const Type
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, false>::delete_chunk_allocator() const
+void TypeStateRegistryParallelInterface<Derived, false>::delete_chunk_allocator(this const Derived& self)
 {
     // std-alloc: each manager's delete_chunk_allocator() is a no-op.
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->delete_chunk_allocator();
     }
@@ -630,19 +630,20 @@ void TypeStateRegistryParallelInterface<Derived, false>::delete_chunk_allocator(
 // One definition for both threading modes: the interface is specialised on a
 // bool.
 template <typename Derived>
-void TypeStateRegistryDynInterface<Derived, true>::register_chunk_size(unsigned int size, int block_size)
+void TypeStateRegistryDynInterface<Derived, true>::register_chunk_size(this Derived& self,
+                                                                       unsigned int  size,
+                                                                       int           block_size)
 {
     // Remembered first, so that a manager registered from now on gets it
     // (register_manager replays the list); then declared to the managers that
     // exist. Both under the registry mutex: a first array of a new type may be
     // registering on another thread.
-    auto&                  reg = static_cast<Derived&>(*this);
-    const std::scoped_lock lock(reg.registry_mutex_);
-    if (std::ranges::find(reg.registered_sizes_, size) == reg.registered_sizes_.end())
+    const std::scoped_lock lock(self.registry_mutex_);
+    if (!std::ranges::contains(self.registered_sizes_, size))
     {
-        reg.registered_sizes_.push_back(size);
+        self.registered_sizes_.push_back(size);
     }
-    for (const auto& elm : reg.get_list_type_chunk())
+    for (const auto& elm : self.get_list_type_chunk())
     {
         elm->register_chunk_size(size, block_size);
     }

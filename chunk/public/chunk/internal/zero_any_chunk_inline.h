@@ -26,7 +26,6 @@
 
 #include "chunk/internal/in_t.h"            // InT<T>: the element snapshots
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (steal-mark check)
-#include "chunk/internal/dependent_false.h" // dependent_false_v (wrong-type branches)
 
 #include "chunk/internal/chunk_size_policy.h" // ChunkElems, set_thread_chunk_size
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_*, get_thr_rank_fast, pmp::team
@@ -123,14 +122,15 @@ template <typename T, typename Derived, bool Enabled>
  *       because `first_value` is 0 (an all-zero chunk is classified compact1).
  */
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::fill_list_to_compress(CandidateTuples&      ll_compt1,
+void zero_any::ChunkImpl<T, Derived>::fill_list_to_compress(this Derived&         self,
+                                                            CandidateTuples&      ll_compt1,
                                                             CandidateValueTuples& ll_compt2,
                                                             int                   chunk_index,
                                                             int                   array_id,
                                                             ChunkElems            size,
                                                             [[maybe_unused]] bool claimed)
 {
-    if (Base::is_not_const_val1())
+    if (self.is_not_const_val1())
     {
         // The chunk scanned must be claimed: make_block_compression() marks every entry
         // before start(), whose barrier publishes the marks to the writers. Asserted: an
@@ -140,7 +140,7 @@ void zero_any::ChunkImpl<T, Derived>::fill_list_to_compress(CandidateTuples&    
             // Only where a claim was made: the resize entry point
             // (make_block_compression(thr, nullptr)) runs outside any parallel region and
             // skips the claim loop by design.
-            if (claimed && !Base::steal_marked()) [[unlikely]]
+            if (claimed && !self.steal_marked()) [[unlikely]]
             {
                 CHUNK_INVARIANT_FAILED("fill_list_to_compress on an unclaimed chunk (chunk_index=%d array_id=%d)",
                                        chunk_index, array_id);
@@ -153,22 +153,22 @@ void zero_any::ChunkImpl<T, Derived>::fill_list_to_compress(CandidateTuples&    
         // Already at its second value (compress() ran over it while queued): do not scan.
         // `values` is a second-value slot that reads as all first_value; the chunk would go
         // on ll_compt1 and block_clear() would free the slot as a buffer.
-        if (this->is_const_val2())
+        if (self.is_const_val2())
         {
             return;
         }
 
         // The first element is the candidate second constant.
-        const InT<T> second_v = Base::read_value_scan(0);
-        const auto   scan     = Base::scan_constants(first_value, second_v, size.count());
+        const InT<T> second_v = self.read_value_scan(0);
+        const auto   scan     = self.scan_constants(first_value, second_v, size.count());
 
         if (scan.first)
         {
-            ll_compt1.emplace_back(std::make_tuple(static_cast<Derived*>(this), chunk_index, array_id, size));
+            ll_compt1.emplace_back(std::make_tuple(&self, chunk_index, array_id, size));
         }
         if (scan.second)
         {
-            ll_compt2.emplace_back(std::make_tuple(static_cast<Derived*>(this), second_v, chunk_index, array_id, size));
+            ll_compt2.emplace_back(std::make_tuple(&self, second_v, chunk_index, array_id, size));
         }
         if constexpr (has_motif_state_v<Derived>)
         {
@@ -176,7 +176,7 @@ void zero_any::ChunkImpl<T, Derived>::fill_list_to_compress(CandidateTuples&    
             // for its own commit, Derived::compress_motif_candidates().)
             if (!scan.first && !scan.second)
             {
-                static_cast<Derived*>(this)->classify_motif(chunk_index, array_id, size);
+                self.classify_motif(chunk_index, array_id, size);
             }
         }
     }
@@ -392,7 +392,8 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
  *       the rechunk fold calls on a chunk of its own, with apply = true.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
+void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
+                                               [[maybe_unused]] int  thr_rank,
                                                int                   chunk_index,
                                                int                   array_id,
                                                [[maybe_unused]] bool apply,
@@ -412,7 +413,7 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
     // Only a MATERIALISED chunk can be compressed: a queued entry can outlive the chunk's
     // materialisation. Do not test const_val1 alone: a chunk at const_val2 would be scanned and
     // its shared second-value block cleared a second time.
-    if (this->written())
+    if (self.written())
     {
         // CHUNK_STATS: one candidate scanned (compress/compress_attempt = scan yield).
         inc_chunk_compress_attempt<Derived>();
@@ -429,8 +430,8 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
             // value: a chunk uniform at another value is compressed to THAT value.
             const SecondValueRef<T> ptr_second_value =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
-            const InT<T> second_v = Base::read_value_scan(0);
-            const auto   scan     = Base::scan_constants(first_value, second_v, size.count());
+            const InT<T> second_v = self.read_value_scan(0);
+            const auto   scan     = self.scan_constants(first_value, second_v, size.count());
             compact1              = scan.first;
             compact2              = scan.second;
             if (compact2)
@@ -438,24 +439,24 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
                 if constexpr (has_motif_state_v<Derived>)
                 {
                     // A reader of the chunk's former motif may load the slot (F5).
-                    new_const_val2_ptr = Holder::find_or_set_idx_const_val2_release(second_v, ptr_second_value);
+                    new_const_val2_ptr = self.find_or_set_idx_const_val2_release(second_v, ptr_second_value);
                 }
                 else
                 {
-                    new_const_val2_ptr = Holder::find_or_set_idx_const_val2(second_v, ptr_second_value);
+                    new_const_val2_ptr = self.find_or_set_idx_const_val2(second_v, ptr_second_value);
                 }
             }
         }
         else
         {
-            const auto scan = Base::scan_constants(static_cast<T>(false), static_cast<T>(true), size.count());
+            const auto scan = self.scan_constants(static_cast<T>(false), static_cast<T>(true), size.count());
             compact1        = scan.first;
             compact2        = scan.second;
             // new_const_val2_ptr stays nullptr: clear_int_st() takes bool's one
             // shared array from Holder::find_const_val2_ptr().
         }
 
-        // Both modes go through the long clear_int_st(): the type-2 clear MUST commit
+        // Both modes go through the long self.clear_int_st(): the type-2 clear MUST commit
         // new_const_val2_ptr first, or init_values_const_val() points the chunk at a never
         // installed second-value slot (nullptr).
         if (apply)
@@ -465,14 +466,84 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
             ConstSlot* ptr_type_const = &ProxyType::array_type_const_val[array_id][chunk_index];
             if (compact1)
             {
-                clear_int_st(0, ptr_type_const, ptr_second_value, thr_rank);
+                self.clear_int_st(0, ptr_type_const, ptr_second_value, thr_rank);
             }
             if (compact2)
             {
-                clear_int_st(1, ptr_type_const, ptr_second_value, thr_rank, new_const_val2_ptr);
+                self.clear_int_st(1, ptr_type_const, ptr_second_value, thr_rank, new_const_val2_ptr);
             }
         }
     }
+}
+
+/**
+ * @brief Sets every element of this chunk to @p v through its state alone.
+ *
+ * @details A whole-chunk fill needs no buffer: the chunk ends up a constant.
+ *          - materialised: register @p v (unless it is the first value) and
+ *            run the compression's own clear (clear_int_st), which frees the
+ *            buffer and installs the constant -- what compress() does after a
+ *            scan, the scan being pointless here;
+ *          - compressed: switch the constant in place. The second-value slot
+ *            and the type are written first, then the values pointer: the
+ *            order clear_int_st keeps. No CAS, no buffer allocated, filled,
+ *            scanned and freed again. Model-checked against the compression pass
+ *            (formal/switch_mt.c, docs/formal_models.md 6.1): safe because the switch
+ *            only touches a chunk that is not a buffer, which the pass only ever
+ *            changes by a CAS; load-bearing is the caller's precondition, that nobody
+ *            else materialises this chunk (the span covers all of it): the pointer is
+ *            stored, not swapped.
+ *          The value the chunk held before stays registered; a chunk
+ *          records no reference to it (reclaim_second_values() frees what no
+ *          chunk points at any more).
+ *
+ * @param thr_rank  Rank whose pool takes a released buffer.
+ * @param chunk_index Index of this chunk in its array.
+ * @param array_id   Table number of the owning array.
+ * @param v         The value of every element.
+ */
+template <typename T, typename Derived>
+void zero_any::ChunkImpl<T, Derived>::fill_constant_st(this Derived& self,
+                                                       int           thr_rank,
+                                                       int           chunk_index,
+                                                       int           array_id,
+                                                       InT<T>        v)
+{
+    static_assert(Base::is_not_bool, "fill_constant_st: bool chunks are bit-packed, fill them element by element");
+
+    const SecondValueRef<T> ptr_second_value = Proxy<T>::BaseSpec::get_array_second_value(array_id, chunk_index);
+    ConstSlot*              ptr_type_const   = &Proxy<T>::array_type_const_val[array_id][chunk_index];
+    const bool              to_first         = same_value(v, static_cast<T>(first_value));
+
+    if (self.written())
+    {
+        // CHUNK_STATS: a compression reached without a scan, its attempt
+        // counted with it (as fill_range does on zero).
+        inc_chunk_compress_attempt<Derived>();
+        T* const2_ptr = to_first ? nullptr : self.find_or_set_idx_const_val2(v, ptr_second_value);
+        self.clear_int_st(to_first ? 0 : 1, ptr_type_const, ptr_second_value, thr_rank, const2_ptr);
+        return;
+    }
+
+    if (to_first)
+    {
+        if (self.is_const_val1())
+        {
+            return;
+        }
+        ptr_second_value.reset();
+        set_const_val_to_const_val1(ptr_type_const);
+        self.values_store(self.get_const_val1());
+        return;
+    }
+
+    T* const2_ptr = self.find_or_set_idx_const_val2(v, ptr_second_value);
+    if (self.values_load() == const2_ptr)
+    {
+        return; // already at v
+    }
+    set_const_val_to_const_val2(ptr_type_const);
+    self.values_store(const2_ptr);
 }
 
 /**
@@ -793,14 +864,15 @@ void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank)
  *          thread waits on the lock that flusher holds -- a deadlock.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool              need_set_second_value,
+void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(this Derived&     self,
+                                                                    bool              need_set_second_value,
                                                                     SecondValueRef<T> ptr_second_value,
                                                                     int               thr_rank)
 {
     if constexpr (is_not_bool)
     {
         // Exclude a concurrent steal of this chunk: see wait_before_materialise().
-        wait_before_materialise<T>(derived(), thr_rank);
+        wait_before_materialise<T>(self, thr_rank);
 
         if constexpr (has_motif_state_v<Derived>)
         {
@@ -808,7 +880,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
             // and publish against THAT motif pointer (a lost CAS recycles the
             // buffer, as below). The offset stays in the slot: a reader that
             // loaded the motif pointer may still be reading it.
-            T* const motif = Base::values_load();
+            T* const motif = self.SecondValueChunkBase<T, Derived>::values_load();
             if (Derived::is_motif_ptr(motif)) [[unlikely]]
             {
                 // The slot is stable: wait_before_materialise() keeps the pass away.
@@ -820,9 +892,10 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
                         ptr[j] = Derived::motif_value(motif, static_cast<int>(j), off);
                     }
                 };
-                T* const values_loc = Base::allocate_chunk_internal(thr_rank, fill);
-                Base::apply_cas_or_reclaim(values_loc, thr_rank, [this, motif](T* new_ptr)
-                                           { return this->compare_and_swap_gen(new_ptr, motif); });
+                T* const values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, fill);
+                self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(
+                    values_loc, thr_rank,
+                    [&self, motif](T* new_ptr) { return self.compare_and_swap_gen(new_ptr, motif); });
                 return;
             }
         }
@@ -840,20 +913,22 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
             }
         };
 
-        T* values_loc = Base::allocate_chunk_internal(thr_rank, init_func);
+        // SecondValueChunkBase spelled out, not Base: `self.Base::` looks Base up in Derived first,
+        // where zero_any::Chunk's alias is private (clang rejects it; gcc lets it through).
+        T* values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
 
-        Base::apply_cas_or_reclaim(values_loc, thr_rank,
-                                   [this, need_set_second_value](T* const_ptr)
-                                   {
-                                       // Single CAS against the specific constant pointer.
-                                       return this->compare_and_swap(const_ptr, need_set_second_value);
-                                   });
+        self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(values_loc, thr_rank,
+                                                                    [&self, need_set_second_value](T* const_ptr)
+                                                                    {
+                                                                        // One CAS on the specific constant pointer.
+                                                                        return self.compare_and_swap(
+                                                                            const_ptr, need_set_second_value);
+                                                                    });
     }
 
     else
     {
-        static_assert(dependent_false_v<T>,
-                      "create_value(..., second value) is for non-bool elements: use create_value_bool()");
+        static_assert(false, "create_value(..., second value) is for non-bool elements: use create_value_bool()");
     }
 }
 
@@ -866,13 +941,15 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
  * @note Same wait_before_materialise() as create_value(): bool chunks are stolen alike.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bool need_set_second_value, int thr_rank)
+void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(this Derived& self,
+                                                                         bool          need_set_second_value,
+                                                                         int           thr_rank)
 {
     if constexpr (is_bool)
     {
         // Same exclusion as create_value(): a bool chunk is CAS-stolen like any other (see
         // wait_before_materialise()).
-        wait_before_materialise<T>(derived(), thr_rank);
+        wait_before_materialise<T>(self, thr_rank);
 
         const auto init_func = [need_set_second_value](bool* ptr)
         {
@@ -880,15 +957,15 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bool ne
             std::fill_n(ptr, shrink_array::alloc_chunk_count(), need_set_second_value);
         };
 
-        T* values_loc = Base::allocate_chunk_internal(thr_rank, init_func);
+        T* values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
 
-        Base::apply_cas_or_reclaim(values_loc, thr_rank, [this, need_set_second_value](bool* const_ptr)
-                                   { return this->compare_and_swap(const_ptr, need_set_second_value); });
+        self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(
+            values_loc, thr_rank, [&self, need_set_second_value](bool* const_ptr)
+            { return self.compare_and_swap(const_ptr, need_set_second_value); });
     }
     else
     {
-        static_assert(dependent_false_v<T>,
-                      "create_value_bool() is for bool elements: use create_value(..., second value)");
+        static_assert(false, "create_value_bool() is for bool elements: use create_value(..., second value)");
     }
 }
 
@@ -903,13 +980,14 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bool ne
  * assigned to `values`.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool              need_set_second_value,
+void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(this Derived&     self,
+                                                                  bool              need_set_second_value,
                                                                   SecondValueRef<T> ptr_second_value)
 {
     if constexpr (has_motif_state_v<Derived>)
     {
         // A motif chunk: fill from its motif plus the offset its slot holds.
-        const T* const motif = values_;
+        const T* const motif = self.values_;
         if (Derived::is_motif_ptr(motif)) [[unlikely]]
         {
             const T    off  = *ptr_second_value.slot; // serial: no other thread
@@ -920,7 +998,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool          
                     ptr[j] = Derived::motif_value(motif, static_cast<int>(j), off);
                 }
             };
-            values_ = Base::allocate_chunk_internal(0, fill);
+            self.values_ = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(0, fill);
             return;
         }
     }
@@ -940,7 +1018,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool          
         }
     };
 
-    values_ = Base::allocate_chunk_internal(0, init_func);
+    self.values_ = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(0, init_func);
 }
 
 /**
@@ -948,12 +1026,12 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool          
  * @param need_set_second_value Fill value — true for the second constant, false for the first.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool need_set_second_value)
+void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value_bool(this Derived& self, bool need_set_second_value)
 {
     // bool's second value is always `true`: this IS create_value() at that value
     // (Base::init_block() is the `false` fill).
     static auto k_second_value = static_cast<T>(true); // a slot the handle can point at; never written
-    create_value(need_set_second_value, SecondValueRef<T>{&k_second_value});
+    self.create_value(need_set_second_value, SecondValueRef<T>{&k_second_value});
 }
 
 /**
@@ -966,16 +1044,17 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool need
  * @param ptr_second_value The chunk's second-value slot, reset to `T{}`.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(ConstSlot*        ptr_type_const,
+void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(this Derived&     self,
+                                                           ConstSlot*        ptr_type_const,
                                                            SecondValueRef<T> ptr_second_value)
 {
-    if (this->written())
+    if (self.written())
     {
-        Base::free_values(values_);
+        self.SecondValueChunkBase<T, Derived>::free_values(self.values_);
 
         ptr_second_value.reset();
         Derived::set_const_val_to_const_val1(ptr_type_const);
-        derived().init_values_const_val(ptr_type_const, ptr_second_value);
+        self.init_values_const_val(ptr_type_const, ptr_second_value);
     }
 }
 
@@ -989,20 +1068,22 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(ConstSlot*        ptr
  * @param ptr_second_value The chunk's second-value slot, reset to `T{}`.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_st(ConstSlot*        ptr_type_const,
+void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_st(this Derived&     self,
+                                                              ConstSlot*        ptr_type_const,
                                                               SecondValueRef<T> ptr_second_value)
 {
-    Base::debug_check_written();
+    self.SecondValueChunkBase<T, Derived>::debug_check_written();
 
-    Base::free_values(values_);
+    self.SecondValueChunkBase<T, Derived>::free_values(self.values_);
 
     ptr_second_value.reset();
     Derived::set_const_val_to_const_val1(ptr_type_const);
-    derived().init_values_const_val(ptr_type_const, ptr_second_value);
+    self.init_values_const_val(ptr_type_const, ptr_second_value);
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_st(ConstSlot*        ptr_type_const,
+void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_st(this Derived&     self,
+                                                                  ConstSlot*        ptr_type_const,
                                                                   SecondValueRef<T> ptr_second_value,
                                                                   int               thr_rank)
 {
@@ -1015,7 +1096,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_st(ConstSlot*    
         add_chunk_released<Derived>(1, static_cast<long>(sizeof(T)) *
                                            static_cast<long>(shrink_array::alloc_chunk_count()));
     }
-    Base::block_clear_common(0, 0, thr_rank, ptr_type_const, ptr_second_value, nullptr);
+    self.SecondValueChunkBase<T, Derived>::block_clear_common(0, 0, thr_rank, ptr_type_const, ptr_second_value,
+                                                              nullptr);
 }
 
 /**
@@ -1025,7 +1107,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_st(ConstSlot*    
  * the "block compressed" statistic is counted here and nowhere else.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int                  const_index,
+void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(this Derived&        self,
+                                                                   int                  const_index,
                                                                    ConstSlot*           ptr_type_const,
                                                                    SecondValueRef<T>    ptr_second_value,
                                                                    [[maybe_unused]] int thr_rank,
@@ -1035,7 +1118,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int          
     inc_chunk_compress<Derived>();
     // Bytes released, as zero_or_value counts them (with bytes_alloc/bytes_reused: live buffers).
     add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(shrink_array::alloc_chunk_count()));
-    Base::block_clear_common(const_index, 0, thr_rank, ptr_type_const, ptr_second_value, const2_ptr);
+    self.SecondValueChunkBase<T, Derived>::block_clear_common(const_index, 0, thr_rank, ptr_type_const,
+                                                              ptr_second_value, const2_ptr);
 }
 
 /**
@@ -1045,13 +1129,14 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int          
  * block_clear(), which installs it; otherwise it would pick up a stale one.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(int               const_index,
+void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(this Derived&     self,
+                                                                    int               const_index,
                                                                     ConstSlot*        ptr_type_const,
                                                                     SecondValueRef<T> ptr_second_value,
                                                                     int               thr_rank,
                                                                     T*                new_const_val2_ptr)
 {
-    Base::check_not_constant_before_clear(const_index, std::nullopt);
+    self.SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(const_index, std::nullopt);
 
     // Type-2 array: the caller's, or the one registered for the second value (bool path).
     if (const_index == 1 && new_const_val2_ptr == nullptr)
@@ -1059,7 +1144,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(int         
         new_const_val2_ptr = Derived::Holder::find_const_val2_ptr(ptr_second_value.get());
     }
 
-    block_clear(const_index, ptr_type_const, ptr_second_value, thr_rank, new_const_val2_ptr);
+    self.block_clear(const_index, ptr_type_const, ptr_second_value, thr_rank, new_const_val2_ptr);
 }
 
 /// @brief Serial block_clear(): frees the buffer outright instead of parking it
@@ -1070,7 +1155,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(int         
 /// @param const2_ptr           Second-value slot of the constant (type 2).
 /// @note The rank argument is unused: there is no rank pool serially.
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int               const_index,
+void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(this Derived&     self,
+                                                                 int               const_index,
                                                                  ConstSlot*        ptr_type_const,
                                                                  SecondValueRef<T> ptr_second_value,
                                                                  int /*thr_rank*/,
@@ -1079,23 +1165,23 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int            
     // As try_mark_const_and_get_old() on the OpenMP side: a chunk already at a constant has no
     // buffer; freeing that pointer corrupts the allocator (or faults). The type table already
     // describes the constant in place.
-    if (values_ == Base::get_const_val1() || Derived::Holder::is_const_val2_ptr(values_)) [[unlikely]]
+    if (self.values_ == Base::get_const_val1() || Derived::Holder::is_const_val2_ptr(self.values_)) [[unlikely]]
     {
         return;
     }
 
     inc_chunk_compress<Derived>();
-    Base::free_values(values_);
+    self.SecondValueChunkBase<T, Derived>::free_values(self.values_);
     Derived::set_const_val_to_const_val(const_index, ptr_type_const);
 
     // Serial: no CAS; the caller's array for a type 2, from the tables otherwise.
     if (const_index == 1 && const2_ptr != nullptr)
     {
-        values_ = const2_ptr;
+        self.values_ = const2_ptr;
     }
     else
     {
-        derived().init_values_const_val(ptr_type_const, ptr_second_value);
+        self.init_values_const_val(ptr_type_const, ptr_second_value);
     }
 }
 
@@ -1105,18 +1191,19 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int            
  * @copydetails zero_any::ChunkThreadPolicy::clear_int_st
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_int_st(int               const_index,
+void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_int_st(this Derived&     self,
+                                                                  int               const_index,
                                                                   ConstSlot*        ptr_type_const,
                                                                   SecondValueRef<T> ptr_second_value,
                                                                   int               thr_rank,
                                                                   T*                new_const_val2_ptr)
 {
-    Base::check_not_constant_before_clear(const_index, std::nullopt);
+    self.SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(const_index, std::nullopt);
     if (const_index == 1 && new_const_val2_ptr == nullptr)
     {
         new_const_val2_ptr = Derived::Holder::find_const_val2_ptr(ptr_second_value.get());
     }
-    block_clear(const_index, ptr_type_const, ptr_second_value, thr_rank, new_const_val2_ptr);
+    self.block_clear(const_index, ptr_type_const, ptr_second_value, thr_rank, new_const_val2_ptr);
 }
 
 // clear_st(const_index, ptr_type_const, ptr_second_value), which supplies the calling
@@ -1127,10 +1214,11 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_int_st(int           
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived>
-[[nodiscard]] T* zero_any::ChunkConcurrentOps<T, Derived>::try_mark_const_and_get_old(int const_index,
-                                                                                      T*  const2_ptr) noexcept
+[[nodiscard]] T* zero_any::ChunkConcurrentOps<T, Derived>::try_mark_const_and_get_old(this Derived& self,
+                                                                                      int           const_index,
+                                                                                      T*            const2_ptr) noexcept
 {
-    T* old = base()->values_load();
+    T* old = self.values_load();
     if (old == Base::get_const_val1() || Holder::is_const_val2_ptr(old))
     {
         return nullptr;
@@ -1141,20 +1229,19 @@ template <typename T, typename Derived>
 
     if constexpr (chunk_config::ring_log_debug)
     {
-        const uint32_t chunk_id = ring_chunk_id();
+        const uint32_t chunk_id = self.ring_chunk_id();
         const uint32_t info     = (chunk_id & 0x00FFFFFFu) | (static_cast<uint32_t>(const_index + 1) << 24U);
         ring_log(get_tid(), EventCode::compress_attempt, info);
     }
 
-    if (!self()->values_.compare_exchange_strong(expected, new_ptr, std::memory_order_acq_rel,
-                                                 std::memory_order_acquire))
+    if (!self.values_.compare_exchange_strong(expected, new_ptr, std::memory_order_acq_rel, std::memory_order_acquire))
     {
         return nullptr;
     }
 
     if constexpr (build_config::any_check)
     {
-        T* observed = base()->values_load();
+        T* observed = self.values_load();
         if (observed != new_ptr && observed != Base::get_const_val1() && !Holder::is_const_val2_ptr(observed))
         {
             invariant_failed(std::source_location::current(),
@@ -1167,7 +1254,7 @@ template <typename T, typename Derived>
 
     if constexpr (chunk_config::ring_log_debug)
     {
-        const uint32_t chunk_id = ring_chunk_id();
+        const uint32_t chunk_id = self.ring_chunk_id();
         const uint32_t info     = (chunk_id & 0x00FFFFFFu) | (static_cast<uint32_t>(const_index + 1) << 24U);
         ring_log(get_tid(), EventCode::cas_values_to_const, info);
     }
@@ -1175,7 +1262,8 @@ template <typename T, typename Derived>
 }
 
 template <typename T, typename Derived>
-[[nodiscard]] bool zero_any::ChunkConcurrentOps<T, Derived>::compare_and_swap(T*   values_loc,
+[[nodiscard]] bool zero_any::ChunkConcurrentOps<T, Derived>::compare_and_swap(this Derived& self,
+                                                                              T*            values_loc,
                                                                               bool expected_is_const_val2) noexcept
 {
     // A chunk's second constant IS its values pointer (no per-chunk copy). The CAS must
@@ -1189,7 +1277,7 @@ template <typename T, typename Derived>
     {
         if (expected_is_const_val2)
         {
-            expected = base()->values_load();
+            expected = self.values_load();
             if (!Holder::is_const_val2_ptr(expected))
             {
                 return true; // failed: someone else materialised it first
@@ -1205,13 +1293,15 @@ template <typename T, typename Derived>
         expected = expected_is_const_val2 ? Holder::m_ptr.data() : Base::get_const_val1();
     }
 
-    const bool failed = base()->compare_and_swap_gen(values_loc, expected);
+    // Spelled out, not self.Base::: name lookup in `self` finds zero_any::Chunk's own
+    // private Base alias first (clang rejects it).
+    const bool failed = self.SecondValueChunkBase<T, Derived>::compare_and_swap_gen(values_loc, expected);
 
     if constexpr (build_config::any_check)
     {
         if (!failed)
         {
-            T* current = base()->values_load();
+            T* current = self.values_load();
             if (current != values_loc && current != Base::get_const_val1() && !Holder::is_const_val2_ptr(current))
             {
                 invariant_failed(std::source_location::current(),
@@ -1224,7 +1314,7 @@ template <typename T, typename Derived>
     }
     if constexpr (chunk_config::ring_log_debug)
     {
-        const uint32_t chunk_id = ring_chunk_id();
+        const uint32_t chunk_id = self.ring_chunk_id();
         const uint32_t info = (chunk_id & 0x00FFFFFFu) | (static_cast<uint32_t>(expected_is_const_val2 ? 2 : 1) << 24U);
         ring_log(get_tid(), failed ? EventCode::cas_values_fail : EventCode::cas_values_from_const, info);
     }
@@ -1236,9 +1326,9 @@ template <typename T, typename Derived>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived>
-[[nodiscard]] bool zero_any::ChunkStateQueries<T, Derived>::is_const_val2() const noexcept
+[[nodiscard]] bool zero_any::ChunkStateQueries<T, Derived>::is_const_val2(this const Derived& self) noexcept
 {
-    const T* current_value = base()->values_load();
+    const T* current_value = self.values_load();
     if constexpr (has_motif_state_v<Derived>)
     {
         // A motif chunk is compressed too, to no second value: for the write
@@ -1258,7 +1348,7 @@ template <typename T, typename Derived>
 }
 
 template <typename T, typename Derived>
-[[nodiscard]] bool zero_any::ChunkStateQueries<T, Derived>::is_const_val2_ptr_of(const T* ptr) const noexcept
+[[nodiscard]] bool zero_any::ChunkStateQueries<T, Derived>::is_const_val2_ptr_of(const T* ptr) noexcept
 {
     if constexpr (is_not_bool)
     {
@@ -1271,7 +1361,7 @@ template <typename T, typename Derived>
 }
 
 template <typename T, typename Derived>
-[[nodiscard]] T zero_any::ChunkStateQueries<T, Derived>::second_value_from_ptr(const T* ptr) const noexcept
+[[nodiscard]] T zero_any::ChunkStateQueries<T, Derived>::second_value_from_ptr(const T* ptr) noexcept
 {
     if constexpr (is_not_bool)
     {
@@ -1347,26 +1437,28 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  pt
 }
 
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_value)
+void zero_any::ChunkImpl<T, Derived>::alloc_chunk(this Derived& self, SecondValueRef<T> ptr_second_value)
 {
-    if (this->is_const_val())
+    if (self.is_const_val())
     {
         // bool has its own materialiser (the second value is the flag).
         if constexpr (is_not_bool)
         {
-            create_value(false, ptr_second_value);
+            self.create_value(false, ptr_second_value);
         }
         else
         {
-            create_value_bool(false);
+            self.create_value_bool(false);
         }
     }
 }
 
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_value, [[maybe_unused]] int thr_rank)
+void zero_any::ChunkImpl<T, Derived>::alloc_chunk(this Derived&        self,
+                                                  SecondValueRef<T>    ptr_second_value,
+                                                  [[maybe_unused]] int thr_rank)
 {
-    if (this->is_const_val())
+    if (self.is_const_val())
     {
         if constexpr (chunk_config::stats)
         {
@@ -1377,22 +1469,22 @@ void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_v
         {
             if constexpr (is_not_bool)
             {
-                create_value(false, ptr_second_value, thr_rank);
+                self.create_value(false, ptr_second_value, thr_rank);
             }
             else
             {
-                create_value_bool(false, thr_rank);
+                self.create_value_bool(false, thr_rank);
             }
         }
         else
         {
             if constexpr (is_not_bool)
             {
-                create_value(false, ptr_second_value);
+                self.create_value(false, ptr_second_value);
             }
             else
             {
-                create_value_bool(false);
+                self.create_value_bool(false);
             }
         }
     }

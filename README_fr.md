@@ -23,7 +23,7 @@ moins de mémoire, sans toucher aux boucles.
   copiable : `double`, `std::complex`, vos structures.
 - **Fait pour beaucoup de threads** : aucun verrou à l'écriture, des tableaux de 10⁹ éléments,
   quelques centaines de threads -- ceux d'OpenMP, ou, avec le backend std, les `std::thread` et
-  les tâches TBB du programme lui-même (`CHUNK_THREADS=std`, sans OpenMP). C++20, Linux, CMake, Spack.
+  les tâches TBB du programme lui-même (`CHUNK_THREADS=std`, sans OpenMP). C++23, Linux, CMake, Spack.
 
 *Le projet s'appelle `shrink-array` (dépôt, paquet Spack) ; le namespace C++ et le paquet
 CMake sont `shrink_array` (`find_package(shrink_array)`, cibles `shrink_array::…`).*
@@ -342,8 +342,9 @@ peuvent mieux convenir : [docs/alternatives_fr.md](docs/alternatives_fr.md) les 
 
 ## Installer
 
-Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++20** (GCC 13 ou 14 et Clang 18
-testés ; oneAPI, AOCC et NVHPC compilés), **CMake 3.20**, et en option **OpenMP**.
+Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++23** (GCC 14 ou plus, Clang 18
+ou plus, oneAPI ; NVHPC et AOCC 5 n'ont pas de C++23 utilisable), **CMake 3.20**, et en option
+**OpenMP**.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array
@@ -453,6 +454,7 @@ aussi une version Spack (`spack install shrink-array@cpp23`).
 | savoir pourquoi l'écriture n'a besoin d'aucun verrou | [docs/synchronisation_dekker_fr.md](docs/synchronisation_dekker_fr.md) |
 | vérifier un protocole avec un vérificateur de modèles | [docs/formal_models_fr.md](docs/formal_models_fr.md) |
 | utiliser les tailles de chunk dynamiques | [docs/rechunk_adaptatif_fr.md](docs/rechunk_adaptatif_fr.md) |
+| indexer un tableau en 2D ou 3D (`mdspan`), en tuiles qui se compressent | [docs/mdspan_fr.md](docs/mdspan_fr.md) |
 | compresser une connectivité de maillage (`pattern::Array`) | [docs/algo_pattern_fr.md](docs/algo_pattern_fr.md) |
 | mesurer mémoire et temps sans se tromper | [docs/mesures_performance_fr.md](docs/mesures_performance_fr.md) |
 | soumettre et suivre des runs sur le calculateur depuis une fenêtre | [docs/shrink_gui_fr.md](docs/shrink_gui_fr.md) |
@@ -460,7 +462,7 @@ aussi une version Spack (`spack install shrink-array@cpp23`).
 
 Exemples : [simple_array](examples/simple_array) (le même calcul sur un `std::vector` et sur un
 tableau), [multi_mat](examples/multi_mat) (champs multi-matériaux, boucles écrites une fois pour
-les deux), [validation](examples/validation) (un test par propriété, lancé par `ctest`).
+les deux ; `multi_mat_md`, la même chose en 2D par `mdspan`), [validation](examples/validation) (un test par propriété, lancé par `ctest`).
 Chaque document existe en anglais et en français ([docs/README.md](docs/README.md)) ; ce qui a
 changé d'une version à l'autre : [CHANGELOG.md](CHANGELOG.md) (en anglais).
 

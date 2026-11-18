@@ -42,7 +42,6 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
 {
   public:
     using Base = ChunkBase<T, Derived>;
-    using Base::derived;
     using Base::first_value;
     using Base::is_bool;
     using Base::is_const_val1;
@@ -76,7 +75,8 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     /// @param const2_ptr The shared array to install for a type-2 compression
     ///        (zero_any only; the chunk keeps no copy of it)
     template <typename IndexT>
-    void block_clear_common(int                  const_index,
+    void block_clear_common(this Derived&        self,
+                            int                  const_index,
                             IndexT               index_opt,
                             [[maybe_unused]] int thr_rank,
                             ConstSlot*           ptr_type_const   = nullptr,
@@ -99,7 +99,8 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     /// @param const_index Index reported in the failure message.
     /// @param idx_opt zero_or_value's second-value slot index; empty for zero_any and
     ///        bool, whose second value is not table-indexed.
-    void check_not_constant_before_clear(int const_index, std::optional<int> idx_opt) const noexcept;
+    void
+    check_not_constant_before_clear(this const Derived& self, int const_index, std::optional<int> idx_opt) noexcept;
 
   private:
     static constexpr bool is_zero_any_family_derived = is_zero_any_family_v<Derived>;
@@ -112,7 +113,8 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     /// @param ptr_type_const Constant type pointer (zero_any only)
     /// @param ptr_second_value Second value pointer (zero_any only)
     template <typename IndexT>
-    void clear_impl(IndexT            index_opt,
+    void clear_impl(this Derived&     self,
+                    IndexT            index_opt,
                     int               thr_rank,
                     ConstSlot*        ptr_type_const   = nullptr,
                     SecondValueRef<T> ptr_second_value = {});
@@ -122,7 +124,8 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
      * @param target_ptr The pointer about to be used for a write operation.
      * @param loc        Call site, reported if the check fails.
      */
-    void assert_writable_buffer(const T*                   target_ptr,
+    void assert_writable_buffer(this Derived&              self,
+                                const T*                   target_ptr,
                                 const std::source_location loc = std::source_location::current()) noexcept;
 };
 

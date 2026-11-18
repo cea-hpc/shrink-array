@@ -254,7 +254,7 @@ inline std::size_t reclaim_page_size() noexcept
     static const std::size_t page = []
     {
         const long ps = ::sysconf(_SC_PAGESIZE);
-        return ps > 0 ? static_cast<std::size_t>(ps) : std::size_t{0};
+        return ps > 0 ? static_cast<std::size_t>(ps) : 0uz;
     }();
     return page;
 }
@@ -465,7 +465,7 @@ class SlabArena
      * @param reservation_chunk Size of each mmap reservation. A request larger
      *        than this gets its own region, rounded up to 2 MiB.
      */
-    explicit SlabArena(const char* name, std::size_t reservation_chunk = (static_cast<std::size_t>(256) << 20U))
+    explicit SlabArena(const char* name, std::size_t reservation_chunk = (256uz << 20U))
         : name_(name), reservation_chunk_(reservation_chunk)
     {
     }

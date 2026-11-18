@@ -51,7 +51,7 @@ inline constexpr bool chunk_dynamic = false;
 ///        whole slabs (madvise'd back). Below it the rank's shared pool is used (a small array
 ///        would pay one ~240 KB slab per rank for nothing). 0 disables affinity.
 #ifndef CHUNK_ALLOC_AFFINITY_MIN_BYTES
-    #define CHUNK_ALLOC_AFFINITY_MIN_BYTES (std::size_t(16) << 20U)
+    #define CHUNK_ALLOC_AFFINITY_MIN_BYTES (16uz << 20U)
 #endif
 inline constexpr std::size_t alloc_affinity_min_bytes =
     CHUNK_ALLOC_AFFINITY_MIN_BYTES; // -D to override (0 = off; tiny = every array, for tests)
@@ -126,9 +126,9 @@ inline constexpr bool do_check = CHUNK_OPT_DO_CHECK != 0;
 
 // Single source of the deferred op / ctx pool slab size, in bytes (deferred_op_pool.h;
 // CHUNK_DEFERRED_POOL_KB overrides it at run time). 64 KiB: 2 MiB slabs were a few percent
-// slower for the same peak RSS. std::size_t{64}: multiply in size_t
+// slower for the same peak RSS. 64uz: multiply in size_t
 // (bugprone-implicit-widening-of-multiplication-result).
-inline constexpr std::size_t deferred_pool_granularity = std::size_t{64} * 1024;
+inline constexpr std::size_t deferred_pool_granularity = 64uz * 1024;
 
 inline constexpr bool verbose = false;
 
@@ -365,7 +365,7 @@ inline constexpr bool use_fast_block_compression = threaded;
 // membarrier(), so such a build keeps the symmetric handshake below.
 #ifdef __SANITIZE_THREAD__
     #define CHUNK_TSAN_BUILD 1
-#elif defined(__has_feature)
+#elifdef __has_feature
     #if __has_feature(thread_sanitizer)
         #define CHUNK_TSAN_BUILD 1
     #endif

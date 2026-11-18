@@ -56,7 +56,6 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
     using Base::array_id_;
     using Base::chunk_;
     using Base::chunk_index_;
-    using Base::derived;
     using Base::elem_offset_;
     using Base::is_const_val1;
     using Base::is_not_const_val1;
@@ -71,27 +70,19 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
     using Base::ptr_is_inside_chunk_list_to_compress_;
 
     // ========================================================================
-    // CRTP: Access to derived class
+    // Constant-state queries. is_const_val2() itself is the derived proxy's:
+    // only it knows the index/idx for non-bool types. These reach it through
+    // self; the delegating is_const_val2() this class used to declare for them
+    // is gone.
     // ========================================================================
-
-    /**
-     * @brief Whether the owning chunk is currently compressed to its second
-     *        constant (delegates to the derived class, which knows the
-     *        index/idx for non-bool types).
-     * @return true if the chunk is compressed to the second constant.
-     */
-    [[nodiscard]] bool is_const_val2() const noexcept
-    {
-        return derived().is_const_val2();
-    }
 
     /**
      * @brief Negation of is_const_val().
      * @return true if the chunk is materialised (compressed to neither constant).
      */
-    [[nodiscard]] bool is_not_const_val() const noexcept
+    [[nodiscard]] bool is_not_const_val(this const Derived& self) noexcept
     {
-        return !is_const_val();
+        return !self.is_const_val();
     }
 
     /**
@@ -103,7 +94,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
     template <typename U>
         requires ElementMultipliable<T>
-    Derived operator*=(const U& operand) noexcept
+    Derived operator*=(this auto&& self, const U& operand) noexcept
     {
         // Early-out: multiplying by 1 writes nothing. Nothing to read either:
         // reading the returned proxy goes through operator T() -> read_pure()
@@ -111,11 +102,11 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
         // is a Proxy.
         if (operand == static_cast<BaseT<U>>(1))
         {
-            return derived();
+            return self;
         }
 
-        derived().template apply_compound_operation<U>(std::multiplies<>{}, operand);
-        return derived();
+        self.template apply_compound_operation<U>(std::multiplies<>{}, operand);
+        return self;
     }
 
     /**
@@ -128,7 +119,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
     template <typename U>
         requires ElementDivisible<T>
-    Derived operator/=(const U& operand) noexcept
+    Derived operator/=(this auto&& self, const U& operand) noexcept
     {
         internal::check_integer_divisor<T>(operand, "/=");
 
@@ -137,10 +128,10 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
         // operator T() -> read_pure() (see operator*=).
         if (operand == static_cast<BaseT<U>>(1))
         {
-            return derived();
+            return self;
         }
-        derived().template apply_compound_operation<U>(std::divides<>{}, operand);
-        return derived();
+        self.template apply_compound_operation<U>(std::divides<>{}, operand);
+        return self;
     }
 
     /**
@@ -153,7 +144,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
     template <typename U>
         requires ElementModulable<T>
-    Derived operator%=(const U& operand) noexcept
+    Derived operator%=(this auto&& self, const U& operand) noexcept
     {
         if constexpr (std::is_integral_v<T>)
         {
@@ -161,15 +152,15 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
             // A non-zero slot can land on zero (4 % 2): apply_compound_operation
             // counts a result equal to the first value, so the chunk can reach
             // "full first value" and fold.
-            derived().template apply_compound_operation<U>(typename Base::modulo{}, operand);
-            return derived();
+            self.template apply_compound_operation<U>(typename Base::modulo{}, operand);
+            return self;
         }
         else
         {
             CHUNK_LOG(error, general,
                       "operator not implemented (requires an integral type): the element is "
                       "left unchanged");
-            return derived();
+            return self;
         }
     }
 
@@ -189,18 +180,18 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @brief Negation of is_const_val2().
      * @return true if the chunk is NOT compressed to the second constant.
      */
-    [[nodiscard]] bool is_not_const_val2() const noexcept
+    [[nodiscard]] bool is_not_const_val2(this const Derived& self) noexcept
     {
-        return !is_const_val2();
+        return !self.is_const_val2();
     }
 
     /**
      * @brief Whether the chunk is compressed to EITHER constant (first or second).
      * @return true if the chunk is compressed.
      */
-    [[nodiscard]] bool is_const_val() const noexcept
+    [[nodiscard]] bool is_const_val(this const Derived& self) noexcept
     {
-        return is_const_val1() || is_const_val2();
+        return self.is_const_val1() || self.is_const_val2();
     }
 
     /**
@@ -237,7 +228,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param new_value The new boolean value
      * @note Uses false and true as constant values for comparison
      */
-    void mark_for_compression_if_needed(bool new_value) const;
+    void mark_for_compression_if_needed(this const Derived& self, bool new_value);
 
     /**
      * @brief Marks block for compression with custom constant values
@@ -245,10 +236,11 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param new_value The new value to be set
      * @param first_value The first constant value
      */
-    void mark_for_compression_if_needed(InT<T> second_val, InT<T> new_value, InT<T> first_value) const
+    void
+    mark_for_compression_if_needed(this const Derived& self, InT<T> second_val, InT<T> new_value, InT<T> first_value)
     {
-        const bool isv = passes_mark_pre_check(new_value, first_value, second_val);
-        mark_for_compression_impl(Base::read_values(), new_value, isv, second_val, first_value);
+        const bool isv = self.passes_mark_pre_check(new_value, first_value, second_val);
+        self.mark_for_compression_impl(self.Base::read_values(), new_value, isv, second_val, first_value);
     }
 
     /**
@@ -268,8 +260,11 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      *        write session: the old value and the race check read through it
      *        instead of reloading it (see zero_any::Proxy::handle_no_bool_assignment).
      */
-    void
-    mark_for_compression_before_store(InT<T> second_val, InT<T> new_value, InT<T> first_value, const T* vals) const;
+    void mark_for_compression_before_store(this const Derived& self,
+                                           InT<T>              second_val,
+                                           InT<T>              new_value,
+                                           InT<T>              first_value,
+                                           const T*            vals);
 
     /**
      * @brief Marks block for compression with an explicit old boolean value
@@ -278,10 +273,10 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param old_value The previous boolean value.
      * @param new_value The new boolean value.
      */
-    void mark_for_compression_if_needed(bool old_value, bool new_value) const
+    void mark_for_compression_if_needed(this const Derived& self, bool old_value, bool new_value)
     {
-        const bool isv = passes_mark_pre_check(new_value, false, true);
-        mark_for_compression_impl(old_value, new_value, isv, true, false);
+        const bool isv = self.passes_mark_pre_check(new_value, false, true);
+        self.mark_for_compression_impl(old_value, new_value, isv, true, false);
     }
 
     /**
@@ -291,10 +286,14 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param new_value The new value to be set
      * @param first_value The first constant value
      */
-    void mark_for_compression_if_needed(InT<T> second_val, InT<T> old_value, InT<T> new_value, InT<T> first_value) const
+    void mark_for_compression_if_needed(this const Derived& self,
+                                        InT<T>              second_val,
+                                        InT<T>              old_value,
+                                        InT<T>              new_value,
+                                        InT<T>              first_value)
     {
-        const bool isv = passes_mark_pre_check(new_value, first_value, second_val);
-        mark_for_compression_impl(old_value, new_value, isv, second_val, first_value);
+        const bool isv = self.passes_mark_pre_check(new_value, first_value, second_val);
+        self.mark_for_compression_impl(old_value, new_value, isv, second_val, first_value);
     }
 
     /**
@@ -307,7 +306,8 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      *          need array/chunk information before writing.
      */
     template <typename WriteFn>
-    [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_with_set_ptr(WriteFn write_fn) noexcept;
+    [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_with_set_ptr(this Derived& self,
+                                                                                WriteFn       write_fn) noexcept;
 
     /**
      * @brief Static entry point for async callers that only have a proxy
@@ -346,7 +346,8 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param second_val The second constant value to compare against.
      * @return true if the write is worth the marking path.
      */
-    [[nodiscard]] bool passes_mark_pre_check(InT<T> new_value, InT<T> first_value, InT<T> second_val) const noexcept;
+    [[nodiscard]] bool
+    passes_mark_pre_check(this const Derived& self, InT<T> new_value, InT<T> first_value, InT<T> second_val) noexcept;
 
     /**
      * @brief Default pre-check hook (zero_or_value behaviour).
@@ -367,7 +368,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
     /**
      * @brief Core unified logic for 2-value compression marking.
      * @details When `isv` is true, checks whether this write's transition
-     *          qualifies for compression (derived().should_mark_for_compression())
+     *          qualifies for compression (should_mark_for_compression())
      *          or whether the in-memory value no longer matches
      *          `expected_in_memory` (a race with a concurrent writer); either
      *          way, adds this element to the compression candidate list.
@@ -384,11 +385,12 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param compression_args Extra args forwarded to should_mark_for_compression().
      */
     template <typename... Args>
-    void mark_for_compression_core(InT<T> old_value,
-                                   InT<T> new_value,
-                                   InT<T> expected_in_memory,
-                                   bool   isv,
-                                   Args&&... compression_args) const;
+    void mark_for_compression_core(this const Derived& self,
+                                   InT<T>              old_value,
+                                   InT<T>              new_value,
+                                   InT<T>              expected_in_memory,
+                                   bool                isv,
+                                   Args&&... compression_args);
 
     /**
      * @brief Post-write wrapper around mark_for_compression_core(), passing
@@ -400,9 +402,10 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param args Extra args forwarded to mark_for_compression_core().
      */
     template <typename... Args>
-    void mark_for_compression_impl(InT<T> old_value, InT<T> new_value, bool isv, Args&&... args) const
+    void
+    mark_for_compression_impl(this const Derived& self, InT<T> old_value, InT<T> new_value, bool isv, Args&&... args)
     {
-        mark_for_compression_core(old_value, new_value, new_value, isv, std::forward<Args>(args)...);
+        self.mark_for_compression_core(old_value, new_value, new_value, isv, std::forward<Args>(args)...);
     }
 };
 

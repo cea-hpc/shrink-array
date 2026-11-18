@@ -29,8 +29,10 @@
 #include <atomic>        // TeamDrainScratch's rank flags
 #include <cstddef>       // std::size_t
 #include <cstdint>       // pool keys (drain_reuse_list_for_size, keyed lists)
+#include <functional>    // std::plus (parked_blocks)
 #include <map>           // std::map
 #include <memory>        // std::unique_ptr (the same flags)
+#include <ranges>        // fold_left, views::transform / values (parked_blocks)
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
@@ -265,6 +267,13 @@ class ReusePools
         teardown_repeats_storage_.value;
 
   public:
+    /// @brief Buffers parked in @p ranks, one reuse list per rank.
+    [[nodiscard]] static std::size_t parked_blocks(const std::vector<PerThreadFreeList>& ranks) noexcept
+    {
+        return std::ranges::fold_left(ranks | std::views::transform([](const auto& ptf) { return ptf.list.size(); }),
+                                      0uz, std::plus{});
+    }
+
     /// @brief Buffers parked for reuse, every rank, every geometry.
     [[nodiscard]] static std::size_t reuse_pool_blocks() noexcept;
 

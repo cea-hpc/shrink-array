@@ -302,6 +302,34 @@ int run(int /*argc*/, char** /*argv*/)
         other.clear();
     }
 
+    // D: second constant, plain, then a third and a fourth value everywhere.
+    {
+        Array<double> arr_d(count);
+        maybe_set_second_value(arr_d, 1.0);
+        phase(arr_d, count, [&](int i) { arr_d[i] = 1.0; });
+        fails += check("D", "second", arr_d, Kind::declared);
+        phase(arr_d, count, [&](int i) { arr_d[i] = plain(i); });
+        fails += check("D", "plain", arr_d, Kind::plain);
+        phase(arr_d, count, [&](int i) { arr_d[i] = 5.0; });
+        fails += check("D", "third", arr_d, Kind::other);
+        phase(arr_d, count, [&](int i) { arr_d[i] = 6.0; });
+        fails += check("D", "fourth", arr_d, Kind::other);
+
+        // Compressed at a value that is not the chunk's former second value:
+        // every element must read back that value.
+        long bad = 0;
+        for (int i = 0; i < count; ++i)
+        {
+            bad += (std::as_const(arr_d)[i] != 6.0);
+        }
+        if (bad)
+        {
+            println("[{}/D] FAIL: {} element(s) do not read back 6", variant_name(), bad);
+            ++fails;
+        }
+        arr_d.clear();
+    }
+
     // The library's own teardown, as in the other harnesses.
     release_chunk_pools();
     Runtime::shutdown();

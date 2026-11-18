@@ -77,7 +77,7 @@
  *
  * MUTATIONS, each must FAIL:
  *   -DMUT_OLD_HANDBACK           steal_unmark(), then the flag reset to 0 -- the source before
- *                                (F6, docs/formal_models.md section 8.7): between the two a writer
+ *                                (F6, docs/formal_models.md section 8.8): between the two a writer
  *                                writes directly (no mark), its CAS 0->1 meets the flag still up
  *                                and gives up, then the reset drops the chunk. Fails Q1.
  *   -DMUT_HANDBACK_AFTER_UNMARK  the flag goes 1 -> 2 after the mark is down: the window is back.

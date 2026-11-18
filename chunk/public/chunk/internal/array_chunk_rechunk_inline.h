@@ -18,7 +18,7 @@
 
 // Out-of-line bodies of the CHUNK_DYNAMIC re-chunk algorithm
 // (RechunkSupport<Derived, true>). Included at the end of array_chunk_base.h,
-// after the class, so the CRTP self() down-cast sees a complete Derived and so
+// after the class, so the explicit object parameter sees a complete Derived and so
 // the heavy includes below (compression manager, stats) stay out of the
 // container declaration itself. The refill is in array_chunk_rechunk_refill.h,
 // the traces in array_chunk_rechunk_trace.h.
@@ -28,7 +28,7 @@
 #include <utility>     // std::swap (the array swap)
 
 #include "chunk/internal/in_t.h"                       // InT<T>: the captured state
-#include "chunk/internal/array_chunk_base.h"           // ArrayChunkBase: self().set_chunk_size, invalidate_proxies
+#include "chunk/internal/array_chunk_base.h"           // ArrayChunkBase: self.set_chunk_size, invalidate_proxies
 #include "chunk/internal/array_chunk_core.h"           // alloc_affinity_detail::RechunkStorageScope
 #include "chunk/internal/array_chunk_rechunk.h"        // RechunkSupport, the class these bodies belong to
 #include "chunk/internal/array_chunk_rechunk_refill.h" // RechunkSupport::Refill (rechunk_refill)
@@ -45,38 +45,49 @@ namespace shrink_array
 {
 
 template <typename Derived>
-void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
+void RechunkSupport<Derived, true>::rechunk_to(this Derived& self, unsigned int new_size)
+{
+    // A refusal is a caller bug, on a cold path: a message in EVERY build.
+    if (const auto done = self.try_rechunk_to(new_size); !done) [[unlikely]]
+    {
+        warn_chunk_size_refused("rechunk_to", new_size, done.error());
+    }
+}
+
+template <typename Derived>
+std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_to(this Derived& self,
+                                                                                  unsigned int  new_size)
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
-    const unsigned int           old_size = self().size_policy_.size();
+    const unsigned int           old_size = self.size_policy_.size();
     // Captured before the swap below hands `self` tmp's key: the allocator set
     // holding the OLD geometry's blocks is (old_key, old_size), and it is the
     // one whose slabs must empty for the re-chunk to give memory back.
-    const unsigned int old_key = self().alloc_key();
-    if (new_size == old_size || new_size == 0)
+    const unsigned int old_key = self.alloc_key();
+    if (new_size == old_size)
     {
-        return;
+        return {};
     }
 
-    // A power of two or a multiple of 64, and at most const_buffer_size: the
-    // shared constant buffers (const_val1 / const_val2) are that wide, and a wider
-    // chunk would read them out of bounds (chunk_size_error). Refused, with a
-    // message in EVERY build: a caller bug, on a cold path.
-    if (const auto err = chunk_size_error(new_size)) [[unlikely]]
+    // A power of two or a multiple of 64 (is_valid_chunk_size; 0 refused),
+    // and at most const_buffer_size: the shared constant buffers (const_val1 /
+    // const_val2) are that wide (the dynamic-mode ceiling), and a wider chunk
+    // would read them out of bounds. Raise CHUNK_DYN_MAX_SIZE if a legitimate
+    // geometry needs to be larger.
+    if (const auto ok = check_chunk_size(new_size); !ok) [[unlikely]]
     {
-        warn_chunk_size_refused("rechunk_to", new_size, *err);
-        return;
+        return ok;
     }
 
     // Serial fast-alloc builds re-chunk too: the per-size allocator pool
     // (allocator_pool_serial_) routes each allocation to the right size, so the
     // old and new geometries coexist during the refill.
 
-    const IndexType total = self().m_size_;
+    const IndexType total = self.m_size_;
     if (total <= 0)
     {
-        self().set_chunk_size(new_size); // legal on an empty array
-        return;
+        self.set_chunk_size(new_size); // legal on an empty array (the size is checked above)
+        return {};
     }
 
     // A real geometry change is now committed: every no-op / refusal exit
@@ -91,7 +102,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 
     // Drain THIS array's deferred WRITE ops at the OLD geometry, before the
     // t_active switch.
-    self().flush_pending_deferred_ops();
+    self.flush_pending_deferred_ops();
     trace.mark(Mark::flushed);
 
     // Remove THIS array's pending compression CANDIDATES at the OLD geometry
@@ -99,13 +110,13 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     // (t_active == new_size) must not meet these OLD-size chunks (over-scan on
     // shrink, under-scan on grow). Content-neutral: the refill reads
     // materialised values.
-    self().rechunk_drop_candidates();
+    self.rechunk_drop_candidates();
 
     // No dense O(n) snapshot: the refill streams old -> new chunk by chunk.
 
     // Variant state captured BEFORE the geometry switch (zero_or_value's
     // array-level second_value; T{} / ignored for zero & zero_any).
-    const InT<T> state = self().rechunk_capture_state();
+    const InT<T> state = self.rechunk_capture_state();
 
     // 2) build the fresh array at S'. Set the active geometry around its
     //    construction + refill only, then restore. g_active is saved (only
@@ -118,7 +129,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 
     // Drain the S' reuse free-list BEFORE anything allocates at S' (a
     // buffer of a different geometry parked here would overflow init).
-    self().rechunk_drain_reuse_list(new_size);
+    self.rechunk_drain_reuse_list(new_size);
 
     {
         trace.mark(Mark::before_tmp);
@@ -145,7 +156,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         // (counted inside rebuild_one below).
         inc_chunk_rechunk<ChunkType>();
         trace.mark(Mark::refill_start);
-        self().rechunk_refill(tmp, old_size, new_size, old_key);
+        self.rechunk_refill(tmp, old_size, new_size, old_key);
         trace.mark(Mark::refill_end);
 
         tmp.flush_pending_deferred_ops(); // materialise tmp's deferred writes
@@ -177,26 +188,26 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         // be destroyed with tmp, and any_pending_ops() can read 0 while ops are
         // still queued -- left behind, they would be replayed against a
         // recycled, wrong-size chunk. Flush while the old geometry is in place.
-        self().flush_pending_deferred_ops(/*force=*/true);
+        self.flush_pending_deferred_ops(/*force=*/true);
 
         // 4) SWAP the common storage. array_count is static and NOT swapped.
         //    array_id + registry (+ any variant members) go through the
         //    identity hook: zero / zero_any swap the array_id member, zero_or_value
         //    resolves array_id from the registry and must NOT swap it.
         using std::swap;
-        swap(self().chunk_list_, tmp.chunk_list_);
+        swap(self.chunk_list_, tmp.chunk_list_);
         // The new storage was built under tmp's own affinity key (its slabs);
         // the key travels with the storage. self keeps tmp's key from here on,
         // tmp takes the old one and dies with it: its clear_core() drains that
         // key's lists and the old slabs empty.
-        swap(self().alloc_key_, tmp.alloc_key_);
-        self().swap_dirty_bitset(tmp);
-        swap(self().m_size_, tmp.m_size_);
-        swap(self().chunk_count_, tmp.chunk_count_);
-        swap(self().size_policy_, tmp.size_policy_);
-        self().invalidate_proxies();
+        swap(self.alloc_key_, tmp.alloc_key_);
+        self.swap_dirty_bitset(tmp);
+        swap(self.m_size_, tmp.m_size_);
+        swap(self.chunk_count_, tmp.chunk_count_);
+        swap(self.size_policy_, tmp.size_policy_);
+        self.invalidate_proxies();
 
-        const bool ok = self().rechunk_swap_identity(tmp);
+        const bool ok = self.rechunk_swap_identity(tmp);
         if constexpr (build_config::any_check)
         {
             if (!ok)
@@ -211,7 +222,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 
         // Variant finalisation after the swap (zero_or_value re-owns its
         // map_inf_array_ entry so it does not dangle when tmp dies).
-        self().rechunk_reown_after_swap(tmp, state);
+        self.rechunk_reown_after_swap(tmp, state);
 
         // Restore the active geometry BEFORE tmp is destroyed, so tmp (now
         // OLD geometry) frees its blocks into the OLD-size pool.
@@ -244,7 +255,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     // geometry change. Returns them to the OS under std-alloc (under fast
     // alloc, the slab sweep below does), and a later pop can never grab a
     // wrong-size block.
-    self().rechunk_drain_reuse_list(old_size);
+    self.rechunk_drain_reuse_list(old_size);
     trace.mark(Mark::drained);
     sweep_old_geometry(old_key, old_size);
     trace.mark(Mark::swept);
@@ -253,6 +264,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         log_old_pool_census(old_key, old_size);
     }
     trace.log(old_size, new_size);
+    return {};
 }
 
 template <typename Derived>
@@ -344,9 +356,13 @@ void RechunkSupport<Derived, true>::log_old_pool_census(unsigned int old_key, un
 }
 
 template <typename Derived>
-void RechunkSupport<Derived, true>::rechunk_refill(Derived& tmp, int old_size, int new_size, unsigned int old_key)
+void RechunkSupport<Derived, true>::rechunk_refill(this Derived& self,
+                                                   Derived&      tmp,
+                                                   int           old_size,
+                                                   int           new_size,
+                                                   unsigned int  old_key)
 {
-    Refill(self(), tmp, old_size, new_size, old_key).run();
+    Refill(self, tmp, old_size, new_size, old_key).run();
 }
 
 // ---------------------------------------------------------------------------

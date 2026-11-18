@@ -31,20 +31,6 @@ namespace shrink_array
 // ---------------------------------------------------------------------------
 
 template <typename T, bool Enabled>
-[[nodiscard]] std::vector<typename ZeroOrValueInfArrayPolicy<T, Enabled>::InfArrayT*>
-ZeroOrValueInfArrayPolicy<T, Enabled>::get_all_inf_array() const
-{
-    std::vector<InfArrayT*> values;
-
-    for (const auto& [key, v] : map_inf_array_)
-    {
-        values.push_back(v);
-    }
-
-    return values;
-}
-
-template <typename T, bool Enabled>
 [[nodiscard]] ZeroOrValueInfArrayPolicy<T, Enabled>::InfArrayT*
 ZeroOrValueInfArrayPolicy<T, Enabled>::find_inf_array(InT<T> key) const
 {
@@ -129,19 +115,6 @@ void zero_or_value::PointerMap<T>::replace_all_other_elm(Key key, InT<T> val, in
     report_key_not_found(key, "replace_all_other_elm");
     CHUNK_INVARIANT_FAILED("[share_info replace_all_other_elm] key NOT FOUND: this={} size={} key={}", this,
                            vec_.size(), key);
-}
-
-template <typename T>
-[[nodiscard]] std::vector<T> zero_or_value::PointerMap<T>::get_all_second_value() const
-{
-    std::vector<T> keys;
-
-    for (const auto& [key, v] : map_idx_const_val2_)
-    {
-        keys.push_back(key);
-    }
-
-    return keys;
 }
 
 template <typename T>

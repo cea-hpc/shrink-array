@@ -59,7 +59,7 @@ void ArrayChunkBase<Derived>::check_length(IndexType count, const char* who)
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::create(IndexType sz)
+void ArrayChunkBase<Derived>::create(this Derived& self, IndexType sz)
 {
     check_length(sz, "constructor");
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
@@ -67,55 +67,56 @@ void ArrayChunkBase<Derived>::create(IndexType sz)
     // later one pays a guard load. See TypeStateRegistry.
     TypeStateRegistry::ensure_manager<ManagerType>();
 
-    create_common();
+    self.create_common();
 
-    derived().rebuild_storage(sz);
+    self.rebuild_storage(sz);
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::create_common()
+void ArrayChunkBase<Derived>::create_common(this Derived& self)
 {
-    chunk_count_ = 0;
+    self.chunk_count_ = 0;
 
     chunk_config::CheckNaN<chunk_config::do_check>::update(true);
 
-    derived().pre_create_hook();
-    internal::ArrayUsers<ChunkType>::resize(array_count);
+    self.pre_create_hook();
+    internal::ArrayUsers<ChunkType>::resize(self.array_count);
 
     // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
     // its array_* containers (array_second_value, ...) even without OpenMP; for
-    // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
-    ProxyType::resize_array_is_int(array_count);
+    // Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
+    ProxyType::resize_array_is_int(self.array_count);
 }
 
 template <typename Derived>
-bool ArrayChunkBase<Derived>::is_written_at(int chunk_index) const noexcept
+bool ArrayChunkBase<Derived>::is_written_at(this const Derived& self, int chunk_index) noexcept
 {
     if constexpr (has_chunk_written_v<Derived>)
     {
         // zero_or_value::Array: zero_or_value::Chunk::written() needs the second-value index.
-        return derived().chunk_written(chunk_index);
+        return self.chunk_written(chunk_index);
     }
     else
     {
         // zero::Array and zero_any::Array: the chunk knows by itself.
-        return chunk_list_[chunk_index].written();
+        return self.chunk_list_[chunk_index].written();
     }
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_chunk_size) noexcept
+std::expected<void, ChunkSizeError>
+ArrayChunkBase<Derived>::try_set_chunk_size([[maybe_unused]] unsigned int new_chunk_size) noexcept
 {
     // Same rule as rechunk_to() (this is also its path on an empty array):
-    // chunk_size_error, a power of two or a multiple of 64 and at most
+    // check_chunk_size, a power of two or a multiple of 64 and at most
     // const_buffer_size -- a wider chunk reads the shared constant buffers out
-    // of bounds. Refused, geometry kept.
+    // of bounds. Refused, geometry kept. A static build has its compiled size only.
     if constexpr (build_config::chunk_dynamic)
     {
-        if (const auto err = chunk_size_error(new_chunk_size)) [[unlikely]]
+        // As try_set_active_chunk_size(): the size set only when accepted.
+        if (const auto valid = check_chunk_size(new_chunk_size); !valid) [[unlikely]]
         {
-            warn_chunk_size_refused("set_chunk_size", new_chunk_size, *err);
-            return;
+            return valid;
         }
         // An array that has chunks keeps its geometry: the new size would only
         // change how indices map onto chunks laid out at the old one (a[i]
@@ -124,34 +125,49 @@ void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_c
         // changes no mapping.
         if (chunk_count_ != 0 && new_chunk_size != size_policy_.size()) [[unlikely]]
         {
-            CHUNK_LOG(warn, rechunk,
-                      "set_chunk_size({}) refused: the array has {} chunk(s) at size {} (rechunk_to() "
-                      "moves the elements)",
-                      new_chunk_size, chunk_count_, size_policy_.size());
-            return;
+            return std::unexpected(ChunkSizeError::has_chunks);
         }
-    }
-    size_policy_.set_size(new_chunk_size); // no-op under StaticChunkSize
-    if constexpr (build_config::chunk_dynamic)
-    {
+        size_policy_.set_size(new_chunk_size);
         // Ensure the allocators for this size exist (sequential, idempotent) and
         // make it this thread's active size, so its allocations route there.
         register_runtime_chunk_size(new_chunk_size);
         set_thread_chunk_size(new_chunk_size);
+        return {};
+    }
+    else
+    {
+        if (new_chunk_size != static_chunk_size)
+        {
+            return std::unexpected(ChunkSizeError::fixed_geometry);
+        }
+        return {}; // the compiled size, already the array's (StaticChunkSize)
     }
 }
 
 template <typename Derived>
-int ArrayChunkBase<Derived>::written_chunk_count() const
+void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_chunk_size) noexcept
 {
-    int        n_written = 0;
-    const auto lbd       = [&](int chunk_index) { return static_cast<int>(is_written_at(chunk_index)); };
+    // A static build ignores the call, as it always has (no message): the
+    // geometry is the compiled one, whatever the caller asks.
+    if (const auto set = try_set_chunk_size(new_chunk_size); !set && set.error() != ChunkSizeError::fixed_geometry)
+        [[unlikely]]
+    {
+        warn_chunk_size_refused("set_chunk_size", new_chunk_size, set.error());
+    }
+}
+
+template <typename Derived>
+int ArrayChunkBase<Derived>::written_chunk_count(this const Derived& self)
+{
+    int        n_written   = 0;
+    const int  chunk_count = self.chunk_count_;
+    const auto lbd         = [&](int chunk_index) { return static_cast<int>(self.is_written_at(chunk_index)); };
 
     // Inside a region: the calling thread counts them all (an orphaned
     // `omp for` would give each caller a partial count).
     if (CHUNK_PMP_IN_PARALLEL_REGION)
     {
-        for (int j = 0; j < chunk_count_; ++j)
+        for (int j = 0; j < chunk_count; ++j)
         {
             n_written += lbd(j);
         }
@@ -159,45 +175,48 @@ int ArrayChunkBase<Derived>::written_chunk_count() const
     else
     {
         n_written =
-            pmp::parallel_sum<int, 1>(0, chunk_count_, pmp::Options{}, [&](int j, auto& acc) { acc[0] += lbd(j); })[0];
+            pmp::parallel_sum<int, 1>(0, chunk_count, pmp::Options{}, [&](int j, auto& acc) { acc[0] += lbd(j); })[0];
     }
     return n_written;
 }
 
 template <typename Derived>
-int ArrayChunkBase<Derived>::written_chunk_count_seq() const
+int ArrayChunkBase<Derived>::written_chunk_count_seq(this const Derived& self)
 {
     int written_count = 0;
-    for (int j = 0; j < chunk_count_; ++j)
+    for (int j = 0; j < self.chunk_count_; ++j)
     {
-        written_count += static_cast<int>(is_written_at(j));
+        written_count += static_cast<int>(self.is_written_at(j));
     }
     return written_count;
 }
 
 template <typename Derived>
-double ArrayChunkBase<Derived>::stats_seq() const
+double ArrayChunkBase<Derived>::stats_seq(this const Derived& self)
 {
-    if (chunk_count_ == 0)
+    if (self.chunk_count_ == 0)
     {
         return 0.0;
     }
-    const int written_count = written_chunk_count_seq();
-    return 100.0 * static_cast<double>(written_count) / chunk_count_;
+    const int written_count = self.written_chunk_count_seq();
+    return 100.0 * static_cast<double>(written_count) / self.chunk_count_;
 }
 
 template <typename Derived>
 template <typename ValueAt>
-void ArrayChunkBase<Derived>::write_range_by_chunks(IndexType first, IndexType last, ValueAt&& value_at)
+void ArrayChunkBase<Derived>::write_range_by_chunks(this Derived& self,
+                                                    IndexType     first,
+                                                    IndexType     last,
+                                                    ValueAt&&     value_at)
 {
     if (first >= last)
     {
         return;
     }
     // In long long: (c + 1) * chunk_size() may pass IndexType's range near its top.
-    const auto csz     = static_cast<long long>(chunk_size());
-    const int  c_first = chunk_index_of(first);
-    const int  c_last  = chunk_index_of(last - 1) + 1;
+    const auto csz     = static_cast<long long>(self.chunk_size());
+    const int  c_first = self.chunk_index_of(first);
+    const int  c_last  = self.chunk_index_of(last - 1) + 1;
     const auto span    = [&](int chunk_index)
     {
         const long long lo_ll = static_cast<long long>(chunk_index) * csz;
@@ -206,7 +225,7 @@ void ArrayChunkBase<Derived>::write_range_by_chunks(IndexType first, IndexType l
         const IndexType hi    = hi_ll < static_cast<long long>(last) ? static_cast<IndexType>(hi_ll) : last;
         for (IndexType i = lo; i < hi; ++i)
         {
-            (*this)[i] = value_at(i);
+            self[i] = value_at(i);
         }
     };
 
@@ -227,106 +246,106 @@ void ArrayChunkBase<Derived>::write_range_by_chunks(IndexType first, IndexType l
 
 template <typename Derived>
 template <std::forward_iterator It>
-void ArrayChunkBase<Derived>::assign(It first, It last)
+void ArrayChunkBase<Derived>::assign(this Derived& self, It first, It last)
 {
     const auto count = static_cast<IndexType>(std::distance(first, last));
-    derived().resize(count);
+    self.resize(count);
     if constexpr (std::random_access_iterator<It>)
     {
-        write_range_by_chunks(0, count, [&first](IndexType i) { return static_cast<T>(first[i]); });
+        self.write_range_by_chunks(0, count, [&first](IndexType i) { return static_cast<T>(first[i]); });
     }
     else
     {
         IndexType i = 0;
         for (; first != last; ++first)
         {
-            (*this)[i++] = static_cast<T>(*first);
+            self[i++] = static_cast<T>(*first);
         }
     }
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::reserve(IndexType new_capacity)
+void ArrayChunkBase<Derived>::reserve(this Derived& self, IndexType new_capacity)
 {
-    check_length(new_capacity, "reserve");
-    if (static_cast<size_type>(new_capacity) <= capacity())
+    self.check_length(new_capacity, "reserve");
+    if (static_cast<size_type>(new_capacity) <= self.capacity())
     {
         return;
     }
     // resize() builds the storage; reserve() then restores the size.
-    const IndexType keep = m_size_;
-    derived().resize(new_capacity);
-    m_size_ = keep;
+    const IndexType keep = self.m_size_;
+    self.resize(new_capacity);
+    self.m_size_ = keep;
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::copy_from(const Derived& from)
+void ArrayChunkBase<Derived>::copy_from(this Derived& self, const Derived& from)
 {
     const IndexType from_size = from.m_size_;
-    derived().resize(from_size);
+    self.resize(from_size);
     // Const reads of @p from (through its gate) from every thread of the team:
     // nothing writes it meanwhile.
-    write_range_by_chunks(0, from_size, [&from](IndexType i) { return std::as_const(from)[i]; });
+    self.write_range_by_chunks(0, from_size, [&from](IndexType i) { return std::as_const(from)[i]; });
 }
 
 template <typename Derived>
-ArrayChunkBase<Derived>::const_reference ArrayChunkBase<Derived>::at(IndexType index) const
+ArrayChunkBase<Derived>::const_reference ArrayChunkBase<Derived>::at(this const Derived& self, IndexType index)
 {
-    if (index < 0 || static_cast<size_type>(index) >= static_cast<size_type>(m_size_)) [[unlikely]]
+    if (index < 0 || static_cast<size_type>(index) >= static_cast<size_type>(self.m_size_)) [[unlikely]]
     {
         throw std::out_of_range("zero::Array::at: index out of range");
     }
-    return (*this)[index]; // const operator[] -> T (value)
+    return self[index]; // const operator[] -> T (value)
 }
 
 template <typename Derived>
-ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::at(IndexType index)
+ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::at(this Derived& self, IndexType index)
 {
-    if (index < 0 || static_cast<size_type>(index) >= static_cast<size_type>(m_size_)) [[unlikely]]
+    if (index < 0 || static_cast<size_type>(index) >= static_cast<size_type>(self.m_size_)) [[unlikely]]
     {
         throw std::out_of_range("zero::Array::at: index out of range");
     }
-    return (*this)[index]; // non-const operator[] -> ProxyType (write entry)
+    return self[index]; // non-const operator[] -> ProxyType (write entry)
 }
 
 template <typename Derived>
-ArrayChunkBase<Derived>::const_reference ArrayChunkBase<Derived>::front() const
+ArrayChunkBase<Derived>::const_reference ArrayChunkBase<Derived>::front(this const Derived& self)
 {
-    if (empty()) [[unlikely]]
+    if (self.empty()) [[unlikely]]
     {
         throw std::out_of_range("zero::Array::front: container is empty");
     }
-    return (*this)[0];
+    return self[0];
 }
 
 template <typename Derived>
-ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::front()
+ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::front(this Derived& self)
 {
-    if (empty()) [[unlikely]]
+    if (self.empty()) [[unlikely]]
     {
         throw std::out_of_range("zero::Array::front: container is empty");
     }
-    return (*this)[0];
+    return self[0];
 }
 
 template <typename Derived>
-ArrayChunkBase<Derived>::const_reference ArrayChunkBase<Derived>::back() const
+ArrayChunkBase<Derived>::const_reference ArrayChunkBase<Derived>::back(this const Derived& self)
 {
-    if (empty()) [[unlikely]]
+    if (self.empty()) [[unlikely]]
     {
         throw std::out_of_range("zero::Array::back: container is empty");
     }
-    return (*this)[m_size_ - 1];
+    return self[self.m_size_ - 1];
 }
 
 template <typename Derived>
-ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::back()
+ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::back(this Derived& self)
 {
-    if (empty()) [[unlikely]]
+    if (self.empty()) [[unlikely]]
     {
         throw std::out_of_range("zero::Array::back: container is empty");
     }
-    return (*this)[m_size_ - 1];
+    return self[self.m_size_ - 1];
 }
 
 // ---------------------------------------------------------------------------
@@ -434,24 +453,24 @@ void ArrayChunkBase<Derived>::const_iterator::check_same_owner([[maybe_unused]] 
 // ---------------------------------------------------------------------------
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::resize(IndexType newsz, InT<T> val)
+void ArrayChunkBase<Derived>::resize(this Derived& self, IndexType newsz, InT<T> val)
 {
-    const IndexType old_size = m_size_;
+    const IndexType old_size = self.m_size_;
     const T         value    = val; // before resize(): val may be a(i) (see push_back)
-    derived().resize(newsz);
+    self.resize(newsz);
 
     // A team of its own outside a region (the library's threshold, the
     // phase bracketed), the calling thread inside one.
-    write_range_by_chunks(old_size, newsz, [&value](IndexType) { return value; });
+    self.write_range_by_chunks(old_size, newsz, [&value](IndexType) { return value; });
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::push_back(InT<T> val)
+void ArrayChunkBase<Derived>::push_back(this Derived& self, InT<T> val)
 {
-    if (static_cast<size_type>(m_size_) < capacity()) [[likely]]
+    if (static_cast<size_type>(self.m_size_) < self.capacity()) [[likely]]
     {
-        ++m_size_;
-        (*this)[m_size_ - 1] = val;
+        ++self.m_size_;
+        self[self.m_size_ - 1] = val;
         return;
     }
     // Copied before resize(), as assign() takes its T by value: past 16 bytes
@@ -459,8 +478,8 @@ void ArrayChunkBase<Derived>::push_back(InT<T> val)
     // that resize()'s compression pass can release -- and the write below
     // re-use, filled with the constant, before val is read.
     const T value = val;
-    derived().resize(m_size_ + 1);
-    (*this)[m_size_ - 1] = value;
+    self.resize(self.m_size_ + 1);
+    self[self.m_size_ - 1] = value;
 }
 
 template <typename Derived>
@@ -499,8 +518,10 @@ void ArrayChunkBase<Derived>::for_each_value(IndexType first, IndexType last, F&
         {
             return;
         }
-        const const_iterator end_it = begin() + last;
-        for (const_iterator it = begin() + first; it != end_it; ++it)
+        // begin() takes `this const Derived&` (deducing this): not callable on the base.
+        const Derived&       d      = static_cast<const Derived&>(*this);
+        const const_iterator end_it = d.begin() + last;
+        for (const_iterator it = d.begin() + first; it != end_it; ++it)
         {
             func(*it);
         }
@@ -593,33 +614,33 @@ OutIt ArrayChunkBase<Derived>::read_range(IndexType first, IndexType last, OutIt
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::swap(Derived& other) noexcept
+void ArrayChunkBase<Derived>::swap(this Derived& self, Derived& other) noexcept
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     if constexpr (build_config::any_check)
     {
-        if (size_policy_.size() != other.size_policy_.size())
+        if (self.size_policy_.size() != other.size_policy_.size())
         {
-            CHUNK_INVARIANT_FAILED("zero::Array::swap: mismatched chunk geometry ({} vs {})", size_policy_.size(),
+            CHUNK_INVARIANT_FAILED("zero::Array::swap: mismatched chunk geometry ({} vs {})", self.size_policy_.size(),
                                    other.size_policy_.size());
         }
     }
-    swap_storage_and_identity(other);
+    self.swap_storage_and_identity(other);
 }
 
 template <typename Derived>
 CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
+ArrayChunkBase<Derived>::operator()(this const Derived& self, IndexType index) noexcept
 {
-    const int   chunk_index = chunk_index_of(index);
-    const int   elem_offset = offset_in_chunk(index);
-    const auto& chunk_t     = chunk_list_[chunk_index];
+    const int   chunk_index = self.chunk_index_of(index);
+    const int   elem_offset = self.offset_in_chunk(index);
+    const auto& chunk_t     = self.chunk_list_[chunk_index];
 
-    sync_chunk(chunk_t, chunk_index, elem_offset);
+    self.sync_chunk(chunk_t, chunk_index, elem_offset);
 
     if constexpr (has_motif_state_v<ChunkType>)
     {
-        return chunk_t.read_value(elem_offset, motif_offset_slot(chunk_index));
+        return chunk_t.read_value(elem_offset, self.motif_offset_slot(chunk_index));
     }
     else
     {
@@ -628,24 +649,41 @@ ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
+CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T&
+ArrayChunkBase<Derived>::operator()(this Derived& self, IndexType index) noexcept
 {
-    const int chunk_index = chunk_index_of(index);
-    const int elem_offset = offset_in_chunk(index);
+    const int chunk_index = self.chunk_index_of(index);
+    const int elem_offset = self.offset_in_chunk(index);
+    // As operator[] const: 0 <= chunk_index, 0 <= elem_offset <= modulo by construction.
+    [[maybe_unused]] const int chunk_mod = static_cast<int>(self.size_policy_.modulo());
+    CHUNK_ASSUME(chunk_index >= 0);
+    CHUNK_ASSUME(elem_offset >= 0 && elem_offset <= chunk_mod);
+    const auto& chunk_t = self.chunk_list_[chunk_index];
+
+    self.sync_chunk(chunk_t, chunk_index, elem_offset);
+
+    return chunk_t(elem_offset);
+}
+
+template <typename Derived>
+CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
+ArrayChunkBase<Derived>::operator[](this const Derived& self, IndexType index) noexcept
+{
+    const int chunk_index = self.chunk_index_of(index);
+    const int elem_offset = self.offset_in_chunk(index);
     // Lets the compiler drop bounds/sign checks (0 <= elem_offset <= modulo by construction).
     // modulo() is read into a local first: clang ignores an assumption that
     // calls a function it cannot prove side-effect free (-Wassume).
-    [[maybe_unused]] const int chunk_mod = static_cast<int>(size_policy_.modulo());
+    [[maybe_unused]] const int chunk_mod = static_cast<int>(self.size_policy_.modulo());
     CHUNK_ASSUME(chunk_index >= 0);
     CHUNK_ASSUME(elem_offset >= 0 && elem_offset <= chunk_mod);
-    const auto& chunk_t = chunk_list_[chunk_index];
+    const auto& chunk_t = self.chunk_list_[chunk_index];
 
-    sync_chunk(chunk_t, chunk_index, elem_offset);
+    self.sync_chunk(chunk_t, chunk_index, elem_offset);
 
     if constexpr (has_motif_state_v<ChunkType>)
     {
-        return chunk_t.read_value(elem_offset, motif_offset_slot(chunk_index));
+        return chunk_t.read_value(elem_offset, self.motif_offset_slot(chunk_index));
     }
     else
     {
@@ -655,25 +693,29 @@ ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
 
 template <typename Derived>
 CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::reference
-ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
+ArrayChunkBase<Derived>::operator[](this Derived& self, IndexType index) noexcept
 {
     if constexpr (build_config::strict_element_ref)
     {
-        return reference(element_ref_detail::from_array, *this, index);
+        return reference(element_ref_detail::from_array, self, index);
     }
     else
     {
-        return element_proxy(index);
+        return self.element_proxy(index);
     }
 }
 
 template <typename Derived>
 CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType
-ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
+ArrayChunkBase<Derived>::element_proxy(this Derived& self, IndexType index) noexcept
 {
-    const int chunk_index = chunk_index_of(index);
-    auto&     chunk_t     = chunk_list_[chunk_index];
-    const int elem_offset = offset_in_chunk(index);
+    const int chunk_index = self.chunk_index_of(index);
+    const int elem_offset = self.offset_in_chunk(index);
+    // As operator[] const: 0 <= chunk_index, 0 <= elem_offset <= modulo by construction.
+    [[maybe_unused]] const int chunk_mod = static_cast<int>(self.size_policy_.modulo());
+    CHUNK_ASSUME(chunk_index >= 0);
+    CHUNK_ASSUME(elem_offset >= 0 && elem_offset <= chunk_mod);
+    auto& chunk_t = self.chunk_list_[chunk_index];
     // Built here, returned by NRVO, so that a read through a[i] copies no proxy:
     // not every compiler folds the copies away, and on the stack they cost
     // (an unaligned store across a page, on the threads whose stack puts it there).
@@ -682,8 +724,8 @@ ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
     // Arm ptr_on_array / chunk_index in ALL modes, not only under fast block
     // compression: in non-OpenMP builds too, set_array_id() and
     // get_info_second_value() look ptr_on_array up in array_registry.
-    val.set_this_and_chunk_index(registry_key(), chunk_index, array_id_);
-    val.arm_storage_generation(&storage_generation_); // check builds only
+    val.set_this_and_chunk_index(self.registry_key(), chunk_index, self.array_id_);
+    val.arm_storage_generation(&self.storage_generation_); // check builds only
 
     // zero_or_value only: arm the proxy with this array's registry mirror, so the
     // write path copies (second_value, idx, array_id) instead of scanning
@@ -691,7 +733,7 @@ ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
     // a renamed member must fail to compile, not fall back silently.
     if constexpr (std::is_same_v<ProxyType, zero_or_value::Proxy<T>>)
     {
-        val.arm_inf_array(derived().registry_mirror());
+        val.arm_inf_array(self.registry_mirror());
     }
 
     // No sync on the write entry: the read entries pull visibility
@@ -705,25 +747,25 @@ ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
 }
 
 template <typename Derived>
-void ArrayChunkBase<Derived>::swap_storage_and_identity(Derived& other)
+void ArrayChunkBase<Derived>::swap_storage_and_identity(this Derived& self, Derived& other)
 {
-    if (&derived() == &other)
+    if (&self == &other)
     {
         return;
     }
-    derived().flush_pending_deferred_ops(/*force=*/true);
+    self.flush_pending_deferred_ops(/*force=*/true);
     other.flush_pending_deferred_ops(/*force=*/true);
-    invalidate_proxies();
+    self.invalidate_proxies();
     other.invalidate_proxies();
 
     using std::swap;
-    swap(chunk_list_, other.chunk_list_);
-    swap(alloc_key_, other.alloc_key_);
-    swap_dirty_bitset(other);
-    swap(m_size_, other.m_size_);
-    swap(chunk_count_, other.chunk_count_);
-    swap(size_policy_, other.size_policy_);
-    derived().swap_identity(other);
+    swap(self.chunk_list_, other.chunk_list_);
+    swap(self.alloc_key_, other.alloc_key_);
+    self.swap_dirty_bitset(other);
+    swap(self.m_size_, other.m_size_);
+    swap(self.chunk_count_, other.chunk_count_);
+    swap(self.size_policy_, other.size_policy_);
+    self.swap_identity(other);
 }
 
 template <typename Derived>
@@ -750,7 +792,8 @@ void ArrayChunkBase<Derived>::for_each_chunk_span(IndexType first, IndexType las
         const int        lo = c == c_first ? offset_in_chunk(first) : 0;
         const int        hi = c == c_last ? offset_in_chunk(last - 1) + 1 : full;
         const ChunkType& ch = chunk_list_[static_cast<std::size_t>(c)];
-        sync_chunk(ch, c, lo);
+        // sync_chunk takes the derived array (deducing this).
+        static_cast<const Derived&>(*this).sync_chunk(ch, c, lo);
         fn(ch, c, lo, hi);
     }
 }
@@ -805,8 +848,10 @@ void ArrayChunkBase<Derived>::check_no_write_during_bulk_read([[maybe_unused]] c
 }
 
 template <typename Derived>
-CHUNK_FORCE_INLINE void
-ArrayChunkBase<Derived>::sync_chunk(const ChunkType& chunk_t, int chunk_index, int offset) const noexcept
+CHUNK_FORCE_INLINE void ArrayChunkBase<Derived>::sync_chunk(this const Derived& self,
+                                                            const ChunkType&    chunk_t,
+                                                            int                 chunk_index,
+                                                            int                 offset) noexcept
 {
     if constexpr (build_config::threaded)
     {
@@ -816,7 +861,7 @@ ArrayChunkBase<Derived>::sync_chunk(const ChunkType& chunk_t, int chunk_index, i
         // keeps the hot read path cheap. The bit is sticky until
         // clear_dirty_bitset(); the authoritative gate is the chunk's own
         // pending counter, below.
-        if (derived().is_chunk_dirty(chunk_index)) [[unlikely]]
+        if (self.is_chunk_dirty(chunk_index)) [[unlikely]]
         {
             // precise per-chunk gate (DeferredReadGate, chunk_base.h).
             const bool should_wait = chunk_t.read_gate_should_wait(offset);

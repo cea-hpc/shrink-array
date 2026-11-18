@@ -78,7 +78,7 @@ class ChunkConcurrentOps
     /// @param const_index 0 for the first constant, 1 for the second.
     /// @param const2_ptr The shared array to install when @p const_index
     ///        is 1 (find_or_set_idx_const_val2's result); ignored for 0.
-    [[nodiscard]] T* try_mark_const_and_get_old(int const_index, T* const2_ptr) noexcept;
+    [[nodiscard]] T* try_mark_const_and_get_old(this Derived& self, int const_index, T* const2_ptr) noexcept;
 
   protected:
     /// @brief Publish @p values_loc as this chunk's buffer, expecting the
@@ -87,37 +87,17 @@ class ChunkConcurrentOps
     /// @return true when the swap FAILED (someone else materialised the chunk
     ///         first; the caller recycles @p values_loc), the convention of
     ///         ChunkBase::compare_and_swap_gen().
-    [[nodiscard]] bool compare_and_swap(T* values_loc, bool expected_is_const_val2) noexcept;
+    [[nodiscard]] bool compare_and_swap(this Derived& self, T* values_loc, bool expected_is_const_val2) noexcept;
 
   private:
     static constexpr bool is_not_bool = !std::is_same_v<T, bool>;
 
-    /// @brief `this` as a pointer to the derived class.
-    Derived* self() noexcept
-    {
-        return static_cast<Derived*>(this);
-    }
-    [[nodiscard]] const Derived* self() const noexcept
-    {
-        return static_cast<const Derived*>(this);
-    }
-    /// @brief `this` as a pointer to the SecondValueChunkBase base.
-    Base* base() noexcept
-    {
-        return static_cast<Base*>(self());
-    }
-    /// @brief `this` as a pointer to the ArrayConstVal2Holder base.
-    Holder* holder() noexcept
-    {
-        return static_cast<Holder*>(self());
-    }
-
     /// @brief Compact identity of this chunk for the ring log: its address past
     ///        the alignment bits. Callers mask it to 24 bits and pack a tag into
     ///        the top byte.
-    [[nodiscard]] uint32_t ring_chunk_id() const noexcept
+    [[nodiscard]] uint32_t ring_chunk_id(this const auto& obj) noexcept
     {
-        return static_cast<uint32_t>(::fast_alloc::address_bits(self()) >> 4U);
+        return static_cast<uint32_t>(::fast_alloc::address_bits(&obj) >> 4U);
     }
 };
 
@@ -133,14 +113,14 @@ class ChunkStateQueries
 
     /// @brief Is the chunk compressed to a second value (its values pointer
     ///        lies in the second-value region; for bool, IS the flag block)?
-    [[nodiscard]] bool is_const_val2() const noexcept;
+    [[nodiscard]] bool is_const_val2(this const Derived& self) noexcept;
 
     /// @brief is_const_val2() asked of a pointer the caller already loaded.
     /// @details element_at() must test and read the SAME load: asking the chunk
     ///          loads `values` a second time, and a compressor claiming it in
     ///          between swaps that pointer for a region identifier, which the
     ///          read then indexes as a buffer.
-    [[nodiscard]] bool is_const_val2_ptr_of(const T* ptr) const noexcept;
+    [[nodiscard]] static bool is_const_val2_ptr_of(const T* ptr) noexcept;
 
     /**
      * @brief The constant a chunk whose values pointer is @p ptr stands for,
@@ -151,7 +131,7 @@ class ChunkStateQueries
      *          an identifier, not a buffer): id_of_ptr() is arithmetic, value_of_id()
      *          one load of the value table.
      */
-    [[nodiscard]] T second_value_from_ptr(const T* ptr) const noexcept;
+    [[nodiscard]] static T second_value_from_ptr(const T* ptr) noexcept;
 
     /// @brief Is @p ptr one of the constant arrays (first or a second one)?
     /// @note For a values pointer the caller already loaded -- the pre-store
@@ -159,46 +139,33 @@ class ChunkStateQueries
     [[nodiscard]] static bool is_constant_ptr(const T* ptr) noexcept;
 
     /// @brief Materialised (owns a buffer, i.e. compressed to neither constant)?
-    [[nodiscard]] bool written() const noexcept
+    [[nodiscard]] bool written(this const Derived& self) noexcept
     {
-        return base()->values_load() != Base::get_const_val1() && is_not_const_val2();
+        return self.values_load() != Base::get_const_val1() && self.is_not_const_val2();
     }
 
     /// @brief written() reading the values member directly, without the
     ///        atomic load: for a sequential point (the array's stats), where no
     ///        writer or compressor can be publishing.
-    [[nodiscard]] bool written_test() const noexcept
+    [[nodiscard]] bool written_test(this const Derived& self) noexcept
     {
-        return self()->values_ != Base::get_const_val1() && is_not_const_val2();
+        return self.values_ != Base::get_const_val1() && self.is_not_const_val2();
     }
 
   protected:
     /// @brief Compressed to either constant?
-    [[nodiscard]] bool is_const_val() const noexcept
+    [[nodiscard]] bool is_const_val(this const Derived& self) noexcept
     {
-        return base()->is_const_val1() || is_const_val2();
+        return self.Base::is_const_val1() || self.is_const_val2();
     }
 
   private:
     static constexpr bool is_not_bool = !std::is_same_v<T, bool>;
 
-    [[nodiscard]] const Derived* self() const noexcept
-    {
-        return static_cast<const Derived*>(this);
-    }
-    [[nodiscard]] const Base* base() const noexcept
-    {
-        return static_cast<const Base*>(self());
-    }
-    [[nodiscard]] const Holder* holder() const noexcept
-    {
-        return static_cast<const Holder*>(self());
-    }
-
     /// @brief Complement of is_const_val2().
-    [[nodiscard]] bool is_not_const_val2() const noexcept
+    [[nodiscard]] bool is_not_const_val2(this const Derived& self) noexcept
     {
-        return !is_const_val2();
+        return !self.is_const_val2();
     }
 };
 
@@ -226,7 +193,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
     using Manager                = ChunkTraits<Derived>::ManagerType;
     using CompressionManagerType = CompressionManager<T, Derived>;
 
-    using Base::derived;
     using Base::is_bool;
     using Base::is_not_bool;
     using Base::values_;
@@ -247,25 +213,25 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      * \param ptr_second_value      The chunk's second value; read only when the flag is set.
      * \param thr_rank              Rank whose allocator provides the buffer.
      */
-    void create_value(bool need_set_second_value, SecondValueRef<T> ptr_second_value, int thr_rank);
+    void create_value(this Derived& self, bool need_set_second_value, SecondValueRef<T> ptr_second_value, int thr_rank);
 
     /*!
      * \brief Bool specialization of create_value().
      * \param need_set_second_value Fill value -- true for the second constant, false for the first.
      * \param thr_rank              Rank whose allocator provides the buffer.
      */
-    void create_value_bool(bool need_set_second_value, int thr_rank);
+    void create_value_bool(this Derived& self, bool need_set_second_value, int thr_rank);
 
     /// @brief create_value() on the calling thread's rank.
-    void create_value(bool need_set_second_value, SecondValueRef<T> ptr_second_value)
+    void create_value(this Derived& self, bool need_set_second_value, SecondValueRef<T> ptr_second_value)
     {
-        create_value(need_set_second_value, ptr_second_value, get_thr_rank_fast());
+        self.create_value(need_set_second_value, ptr_second_value, get_thr_rank_fast());
     }
 
     /// @brief create_value_bool() on the calling thread's rank.
-    void create_value_bool(bool need_set_second_value)
+    void create_value_bool(this Derived& self, bool need_set_second_value)
     {
-        create_value_bool(need_set_second_value, get_thr_rank_fast());
+        self.create_value_bool(need_set_second_value, get_thr_rank_fast());
     }
 
     /*!
@@ -274,9 +240,9 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      * \param ptr_second_value The chunk's second-value slot.
      * \param thr_rank         Rank whose pool receives the released buffer.
      */
-    void clear(ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value, int thr_rank)
+    void clear(this Derived& self, ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value, int thr_rank)
     {
-        Base::clear_impl(std::nullopt, thr_rank, ptr_type_const, ptr_second_value);
+        self.SecondValueChunkBase<T, Derived>::clear_impl(std::nullopt, thr_rank, ptr_type_const, ptr_second_value);
     }
 
     /*!
@@ -288,7 +254,8 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      * \param thr_rank           Rank whose pool receives the released buffer.
      * \param const2_ptr           Shared array of the second constant (type 2).
      */
-    void block_clear(int               const_index,
+    void block_clear(this Derived&     self,
+                     int               const_index,
                      ConstSlot*        ptr_type_const,
                      SecondValueRef<T> ptr_second_value,
                      int               thr_rank,
@@ -303,7 +270,8 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      * \param new_const_val2_ptr   Pointer returned by find_or_set_idx_const_val2();
      *                           required when @p const_index is 1.
      */
-    void clear_int_st(int               const_index,
+    void clear_int_st(this Derived&     self,
+                      int               const_index,
                       ConstSlot*        ptr_type_const,
                       SecondValueRef<T> ptr_second_value,
                       int               thr_rank,
@@ -315,9 +283,9 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      * \param ptr_type_const       Slot of the per-chunk type table to update.
      * \param ptr_second_value   The chunk's second-value slot.
      */
-    void clear_st(int const_index, ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value)
+    void clear_st(this Derived& self, int const_index, ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value)
     {
-        clear_int_st(const_index, ptr_type_const, ptr_second_value, CHUNK_PMP_THREAD_RANK);
+        self.clear_int_st(const_index, ptr_type_const, ptr_second_value, CHUNK_PMP_THREAD_RANK);
     }
 
     /*!
@@ -330,7 +298,7 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      * \pre The chunk is materialised (written()), and the array is quiescent (no
      *      writer, no pass, no reader): the refill's source.
      */
-    void release_st(ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value, int thr_rank);
+    void release_st(this Derived& self, ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value, int thr_rank);
 
   private:
     /// @brief Point @p count freshly allocated chunks at the first constant.
@@ -358,7 +326,6 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
     using Base    = SecondValueChunkBase<T, Derived>;
     using Manager = ChunkTraits<Derived>::ManagerType;
 
-    using Base::derived;
     using Base::is_bool;
     using Base::is_not_bool;
     using Base::values_;
@@ -374,17 +341,18 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      * \param need_set_second_value True to pre-fill with the second value, false for first_value.
      * \param ptr_second_value      The chunk's second value; read only when the flag is set.
      */
-    void create_value(bool need_set_second_value, SecondValueRef<T> ptr_second_value);
+    void create_value(this Derived& self, bool need_set_second_value, SecondValueRef<T> ptr_second_value);
 
     /// @brief Bool specialization of create_value().
-    void create_value_bool(bool need_set_second_value);
+    void create_value_bool(this Derived& self, bool need_set_second_value);
 
     /*!
      * \brief The full type-2 clear (find_or_set path), so the sequential
      *        compression can register a const_val2 exactly like the OpenMP path.
      *        thr_rank is 0 with OpenMP off.
      */
-    void clear_int_st(int               const_index,
+    void clear_int_st(this Derived&     self,
+                      int               const_index,
                       ConstSlot*        ptr_type_const,
                       SecondValueRef<T> ptr_second_value,
                       int               thr_rank,
@@ -392,13 +360,14 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
 
 
     /// @brief Compress to the FIRST constant and forget the second value, if materialised.
-    void clear(ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value);
+    void clear(this Derived& self, ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value);
 
     /// @brief Unconditional twin of clear(char*, T*): no written() test.
-    void clear_st(ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value);
+    void clear_st(this Derived& self, ConstSlot* ptr_type_const, SecondValueRef<T> ptr_second_value);
 
     /// @brief Release the buffer outright (no rank pool) and point at a constant.
-    void block_clear(int               const_index,
+    void block_clear(this Derived&     self,
+                     int               const_index,
                      ConstSlot*        ptr_type_const,
                      SecondValueRef<T> ptr_second_value,
                      int /*thr_rank*/,
@@ -544,15 +513,22 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     ///        constant; a no-op otherwise (already materialised).
     /// @param ptr_second_value The second value to fill from, when that is
     ///        the constant it holds.
-    void alloc_chunk(SecondValueRef<T> ptr_second_value);
+    void alloc_chunk(this Derived& self, SecondValueRef<T> ptr_second_value);
 
     /// @brief alloc_chunk(), per-thread variant.
     /// @param ptr_second_value The second value to fill from.
     /// @param thr_rank Calling thread's rank (OpenMP builds; ignored in serial
     ///        builds).
-    void alloc_chunk(SecondValueRef<T> ptr_second_value, [[maybe_unused]] int thr_rank);
+    void alloc_chunk(this Derived& self, SecondValueRef<T> ptr_second_value, [[maybe_unused]] int thr_rank);
 
-    void compress(int thr_rank, int chunk_index, int array_id, bool apply, ChunkElems size);
+    void compress(this Derived& self, int thr_rank, int chunk_index, int array_id, bool apply, ChunkElems size);
+
+    /// @brief Sets every element of this chunk to @p v by its state alone,
+    ///        with no buffer touched: a whole-chunk fill (fill_range, a
+    ///        uniform copy_range span). Non-bool T only.
+    /// @pre   Serial contract (no concurrent writer, reader or pass on the
+    ///        array); the array's deferred writes drained.
+    void fill_constant_st(this Derived& self, int thr_rank, int chunk_index, int array_id, InT<T> v);
 
     static void compress_chunk_to_compress(bool apply);
 
@@ -594,7 +570,8 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
                                                    CandidateValueTuples& ll_compt2,
                                                    bool                  claimed = false);
 
-    void fill_list_to_compress(CandidateTuples&      ll_compt1,
+    void fill_list_to_compress(this Derived&         self,
+                               CandidateTuples&      ll_compt1,
                                CandidateValueTuples& ll_compt2,
                                int                   chunk_index,
                                int                   array_id,

@@ -28,6 +28,7 @@
 | check the handshakes with a model checker: the reduced models, their calibration, the findings | [formal_models.md](formal_models.md) | vérifier les protocoles d'échange avec un vérificateur de modèles : les modèles réduits, leur calibration, les constats | [formal_models_fr.md](formal_models_fr.md) |
 | see what a GPU port would look like: phases instead of handshakes, device format, plan | [gpu_design.md](gpu_design.md) | voir ce que serait un portage GPU : des phases plutôt que des protocoles d'échange, format device, plan | [conception_gpu_fr.md](conception_gpu_fr.md) |
 | use dynamic geometry and adaptive re-chunking | [adaptive_rechunk.md](adaptive_rechunk.md) | utiliser la géométrie dynamique et le rechunk adaptatif | [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md) |
+| index an array in 2D or 3D, `f[i, j]`, and lay it out in tiles that compress | [mdspan.md](mdspan.md) | indexer un tableau en 2D ou 3D, `f[i, j]`, et le ranger en tuiles qui se compressent | [mdspan_fr.md](mdspan_fr.md) |
 | set up the library and its build | [environment_variables.md](environment_variables.md) | régler la bibliothèque et sa compilation | [variables_environnement_fr.md](variables_environnement_fr.md) |
 | tune the decider, the allocators, the benchmark, the traces, the build scripts | [developer_settings.md](developer_settings.md) | régler finement le décideur, les allocateurs, le banc, les traces, les scripts de compilation | [reglages_developpeur_fr.md](reglages_developpeur_fr.md) |
 | measure memory and time without fooling myself | [performance_measurement.md](performance_measurement.md) | mesurer mémoire et temps sans se tromper | [mesures_performance_fr.md](mesures_performance_fr.md) |
@@ -51,6 +52,7 @@
 | [formal_models.md](formal_models.md) / [formal_models_fr.md](formal_models_fr.md) | the reduced models of the handshakes under GenMC: how to run them, the mutation calibration, the findings F1 to F5, the limits |
 | [gpu_design.md](gpu_design.md) / [conception_gpu_fr.md](conception_gpu_fr.md) | first design document of the GPU backend (NVIDIA / AMD): what ports and what does not, one role per kernel, chunk descriptor with inline constant, warp-aggregated materialisation, end-of-phase compression, append-buffer, portability layer (HIP/CUDA core, Kokkos facade), staged plan and risks |
 | [adaptive_rechunk.md](adaptive_rechunk.md) / [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md) | advisor, decider, rebuild, per-array allocators, results and limits |
+| [mdspan.md](mdspan.md) / [mdspan_fr.md](mdspan_fr.md) | the `mdspan` view: `md::view`, the tiled layout, row-major against tiles on a 2D field, tile by tile (`md::for_each_tile`, `md::update_tiles`, `md::fill_box`), where `mdspan` comes from, limits |
 | [environment_variables.md](environment_variables.md) / [variables_environnement_fr.md](variables_environnement_fr.md) | the user settings: environment variables, CMake options, variant and geometry |
 | [developer_settings.md](developer_settings.md) / [reglages_developpeur_fr.md](reglages_developpeur_fr.md) | the developers' switches, with their removal dates: tuning, traces, forced rechunks, benchmark, macros, debugging options, build scripts |
 | [performance_measurement.md](performance_measurement.md) / [mesures_performance_fr.md](mesures_performance_fr.md) | measurement traps (`VmRSS`, timing noise), method, recipes |
@@ -61,11 +63,11 @@
 
 | directory | contents |
 |---|---|
-| `chunk/public/chunk/` | the API: `zero_array.h`, `zero_or_value_array.h`, `zero_any_array.h`, `pattern_array.h`, `runtime.h`, `config.h`, `threads.h` |
+| `chunk/public/chunk/` | the API: `zero_array.h`, `zero_or_value_array.h`, `zero_any_array.h`, `pattern_array.h`, `runtime.h`, `config.h`, `threads.h`, `mdspan.h`, `mdspan_tile_ops.h` |
 | `chunk/public/chunk/internal/` | the implementation: chunks, proxies, write engine, compression, re-chunk |
 | `chunk/private/` | the compiled parts of the library (type registry, OMPT tool, statistics, traces) |
 | `fast_allocators/` | the buffer allocators (arenas, slabs, reuse lists) |
-| `examples/` | `getting_started`, `fetch_content` (the library pulled in with `FetchContent`), `bool_arrays` (the two boolean containers), `simple_array`, `multi_mat`, the `shrink_bench` benchmark, the `validation` harnesses, `advisor_demo`, `variant_compare` |
+| `examples/` | `getting_started`, `fetch_content` (the library pulled in with `FetchContent`), `bool_arrays` (the two boolean containers), `simple_array`, `multi_mat`, the `shrink_bench` benchmark, the `validation` harnesses, `advisor_demo`, `variant_compare`, `mdspan_tiles` |
 | `scripts/` | `compile_all.sh` / `compile_all_gnu.sh`: the whole build matrix |
 | `python/` | `bench_and_test.py` (test and performance campaigns), `multi_launch_stress.py` (repeated runs at random thread counts), `shrink_gui/` (the GUI) |
 | `formal/` | the reduced models of the handshakes (`writer_compressor.c`, `compressor_flush.c`, `reader_reclaim.c`, ...), `run_genmc.sh`, `run_native.sh`, the `formal` ctest label |

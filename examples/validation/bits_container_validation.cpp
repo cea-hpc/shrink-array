@@ -105,7 +105,7 @@ bool varied(long index)
     return (index % 3) == 0 || (index % 7) == 2;
 }
 
-long compare(const BitArray<>& arr, const std::vector<bool>& ref, const char* step)
+long compare(const BitArray<>& arr, const std::vector<bool>& ref, std::string_view step)
 {
     long bad   = 0;
     long first = -1;
@@ -500,9 +500,7 @@ int advisor_and_rechunk(long count)
                 println("[bits] FAIL rechunk: geometry {}, expected {}", arr.chunk_size(), to);
                 ++fails;
             }
-            char step[48];
-            std::snprintf(step, sizeof step, "after rechunk_to(%u)", to);
-            fails += compare(arr, ref, step) != 0;
+            fails += compare(arr, ref, std::format("after rechunk_to({})", to)) != 0;
         }
     }
 

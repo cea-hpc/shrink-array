@@ -34,7 +34,7 @@
 
 #include <atomic>  // std::atomic
 #include <barrier> // std::barrier
-#include <cstdio>  // std::printf
+#include <print>   // std::println
 #include <thread>  // std::thread
 #include <vector>  // std::vector
 
@@ -50,7 +50,7 @@ void expect(bool ok, const char* what)
 {
     if (!ok)
     {
-        std::printf("FAIL: %s\n", what);
+        std::println("FAIL: {}", what);
         ++g_failures;
     }
 }
@@ -243,8 +243,8 @@ int main()
     check_concurrent_acquire();
     check_registered_rank();
     check_queries();
-    std::printf("rank_registry_validation: backend %s, %s\n",
-                pmp::backend == pmp::BackendKind::openmp ? "openmp" : "serial",
-                g_failures == 0 ? "all checks hold" : "FAILED");
+    std::println("rank_registry_validation: backend {}, {}",
+                 pmp::backend == pmp::BackendKind::openmp ? "openmp" : "serial",
+                 g_failures == 0 ? "all checks hold" : "FAILED");
     return g_failures == 0 ? 0 : 1;
 }

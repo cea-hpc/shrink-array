@@ -176,8 +176,7 @@ int run(int /*argc*/, char** /*argv*/)
 
     int fails = 0;
     // 1 and 5000 are the plain cases; 499 / 500 / 501 bracket the threshold.
-    for (const std::size_t count :
-         {std::size_t(1), std::size_t(499), std::size_t(500), std::size_t(501), std::size_t(5000)})
+    for (const std::size_t count : {1uz, 499uz, 500uz, 501uz, 5000uz})
     {
         fails += one_case(count, /*in_region=*/false);
         fails += one_case(count, /*in_region=*/true);

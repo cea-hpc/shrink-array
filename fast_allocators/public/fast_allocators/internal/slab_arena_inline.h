@@ -499,7 +499,7 @@ inline void SlabArena::grow(std::size_t min_bytes)
     std::size_t want = reservation_chunk_;
     if (min_bytes > want)
     {
-        want = align_up(min_bytes, static_cast<std::size_t>(1) << 21U); // round to 2 MiB
+        want = align_up(min_bytes, 1uz << 21U); // round to 2 MiB
     }
 
     void* base = ::mmap(nullptr, want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

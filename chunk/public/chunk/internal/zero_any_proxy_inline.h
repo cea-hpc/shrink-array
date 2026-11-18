@@ -173,19 +173,20 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::set_ptr_second_value() noexcept
 // variant below wherever the caller already knows it. bool carries no per-chunk
 // second value, so it routes to the plain ProxyBase form.
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(InT<T>                    new_value,
-                                                                             [[maybe_unused]] const T* vals) const
+void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(this const Derived&       self,
+                                                                             InT<T>                    new_value,
+                                                                             [[maybe_unused]] const T* vals)
 {
     if constexpr (is_not_bool)
     {
         // Called BEFORE the store (handle_no_bool_assignment): the memory check
         // must expect the old value -- see mark_for_compression_before_store.
-        SecondValueBase::mark_for_compression_before_store(BaseSpec::ptr_second_value_.get(), new_value,
-                                                           ChunkT::first_value, vals);
+        self.SecondValueBase::mark_for_compression_before_store(self.BaseSpec::ptr_second_value_.get(), new_value,
+                                                                ChunkT::first_value, vals);
     }
     else
     {
-        SecondValueBase::mark_for_compression_if_needed(new_value);
+        self.SecondValueBase::mark_for_compression_if_needed(new_value);
     }
 }
 
@@ -193,17 +194,18 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(InT
 // could race with another writer). bool routes to SecondValueProxyBase's (old, new) form;
 // this arm is not instantiated today, so a wrong qualifier would not be caught.
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_with_value(InT<T> old_value,
-                                                                                        InT<T> new_value) const
+void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_with_value(this const Derived& self,
+                                                                                        InT<T>              old_value,
+                                                                                        InT<T>              new_value)
 {
     if constexpr (is_not_bool)
     {
-        SecondValueBase::mark_for_compression_if_needed(BaseSpec::ptr_second_value_.get(), old_value, new_value,
-                                                        ChunkT::first_value);
+        self.SecondValueBase::mark_for_compression_if_needed(self.BaseSpec::ptr_second_value_.get(), old_value,
+                                                             new_value, ChunkT::first_value);
     }
     else
     {
-        SecondValueBase::mark_for_compression_if_needed(old_value, new_value);
+        self.SecondValueBase::mark_for_compression_if_needed(old_value, new_value);
     }
 }
 
@@ -564,7 +566,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_core_assignment(T* vals, I
  * @param value Value to assign.
  */
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_no_bool_assignment(InT<T> value)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_no_bool_assignment(this Derived& self, InT<T> value)
 {
     if constexpr (is_not_bool)
     {
@@ -572,28 +574,29 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_no_bool_assignment(InT<T> v
         // write session no compressor can change it, and no writer once it is
         // not a constant. A concurrent materialisation is what
         // perform_core_assignment() reloads after.
-        T* const vals = chunk_.values_load();
+        T* const vals = self.chunk_.values_load();
 
         // With fast block compression the engine already armed array_id and the
         // queued-flag pointer (write_with_optional_lock_with_set_ptr).
         if constexpr (!chunk_config::use_fast_block_compression)
         {
-            set_array_id();
-            Base::set_ptr_is_inside_chunk_list_to_compress();
+            self.set_array_id();
+            self.Base::set_ptr_is_inside_chunk_list_to_compress();
         }
-        set_ptr_second_value();
+        self.set_ptr_second_value();
 
         // Second value onto a const_val2 chunk: nothing to do.
-        if (chunk_.is_const_val2_ptr_of(vals) && same_value(value, static_cast<T>(BaseSpec::ptr_second_value_.get())))
+        if (self.chunk_.is_const_val2_ptr_of(vals) &&
+            same_value(value, static_cast<T>(self.BaseSpec::ptr_second_value_.get())))
         {
             return;
         }
 
-        ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
+        self.ptr_type_const_ = &array_type_const_val[self.array_id_][self.chunk_index_];
 
-        mark_for_compression_if_needed(value, vals);
+        self.mark_for_compression_if_needed(value, vals);
 
-        perform_core_assignment(vals, value);
+        self.perform_core_assignment(vals, value);
     }
 }
 
@@ -605,31 +608,31 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_no_bool_assignment(InT<T> v
  * @param value Value to assign.
  */
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_bool_assignment(InT<T> value)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_bool_assignment(this Derived& self, InT<T> value)
 {
     if constexpr (is_bool)
     {
         // One load of the values pointer, as in handle_no_bool_assignment().
-        T* const vals = chunk_.values_load();
+        T* const vals = self.chunk_.values_load();
 
         // Armed by the write engine with the fast block compression: see
         // handle_no_bool_assignment().
         if constexpr (!chunk_config::use_fast_block_compression)
         {
-            set_array_id();
-            Base::set_ptr_is_inside_chunk_list_to_compress();
+            self.set_array_id();
+            self.Base::set_ptr_is_inside_chunk_list_to_compress();
         }
 
-        if (chunk_.is_const_val2_ptr_of(vals) && value)
+        if (self.chunk_.is_const_val2_ptr_of(vals) && value)
         {
             return;
         }
 
-        ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
+        self.ptr_type_const_ = &array_type_const_val[self.array_id_][self.chunk_index_];
 
-        mark_for_compression_if_needed(value, vals);
+        self.mark_for_compression_if_needed(value, vals);
 
-        perform_core_assignment(vals, value);
+        self.perform_core_assignment(vals, value);
     }
 }
 
@@ -639,10 +642,10 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_bool_assignment(InT<T> valu
 // cached metadata, so it works off a fresh values pointer under the retry protocol.
 template <typename T, typename Derived, typename ChunkT>
 template <typename U>
-T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
+T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U> value) noexcept
 {
-    this->check_not_stale();
-    if (Base::is_const_val1_and_v_equal_first_value(value))
+    self.check_not_stale();
+    if (self.Base::is_const_val1_and_v_equal_first_value(value))
     {
         return value;
     }
@@ -652,15 +655,15 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
     if constexpr (is_not_bool)
     {
         // By reference: value outlives the synchronous call; the deferred path copies it.
-        const auto assignment_body = [this, &value] { handle_no_bool_assignment(value); };
+        const auto assignment_body = [&self, &value] { self.handle_no_bool_assignment(value); };
 
-        need_async = SecondValueBase::write_with_optional_lock_with_set_ptr(assignment_body);
+        need_async = self.SecondValueBase::write_with_optional_lock_with_set_ptr(assignment_body);
     }
     else
     {
-        const auto assignment_body_bool = [this, &value] { handle_bool_assignment(value); };
+        const auto assignment_body_bool = [&self, &value] { self.handle_bool_assignment(value); };
 
-        need_async = SecondValueBase::write_with_optional_lock_with_set_ptr(assignment_body_bool);
+        need_async = self.SecondValueBase::write_with_optional_lock_with_set_ptr(assignment_body_bool);
     }
 
     if constexpr (build_config::threaded)
@@ -671,7 +674,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
             // behind the large-operand operator='s `const U&`.
             using CtxType = ArithmeticAffectationContext<T, std::remove_cvref_t<U>, ChunkType, Derived>;
 
-            auto* ctx = pool_new_ctx<CtxType>(static_cast<Derived&>(*this), value, ptr_on_array_);
+            auto* ctx = pool_new_ctx<CtxType>(self, value, self.ptr_on_array_);
 
             auto lbd_equal_asynch = [ctx] // the operand lives in the context: no second copy in the closure
             {
@@ -810,7 +813,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
                     break;
                 }
             };
-            Base::enqueue_deferred_write(ctx, std::move(lbd_equal_asynch));
+            self.Base::enqueue_deferred_write(ctx, std::move(lbd_equal_asynch));
         }
     }
 
@@ -828,9 +831,9 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
  */
 template <typename T, typename Derived, typename ChunkT>
 template <typename ModifyFn>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_simple_operation(ModifyFn modify_fn)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_simple_operation(this Derived& self, ModifyFn modify_fn)
 {
-    ensure_writable_storage();
+    self.ensure_writable_storage();
 
     // Under fast block compression the body (arithmetic_assign's, the only
     // caller) marks from its own (old, new) pair, read in the same session:
@@ -842,11 +845,11 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_simple_operation(ModifyFn 
     }
     else
     {
-        const InT<T> v_old = read_values();
+        const InT<T> v_old = self.read_values();
 
         modify_fn();
 
-        mark_for_compression_if_needed_with_value(v_old, read_values());
+        self.mark_for_compression_if_needed_with_value(v_old, self.read_values());
     }
 }
 
@@ -862,15 +865,16 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_simple_operation(ModifyFn 
  */
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 template <typename Lambda>
-void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_operation_async(auto*  ctx,
-                                                                                                Lambda operation)
+void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_operation_async(this Derived& self,
+                                                                                                auto*         ctx,
+                                                                                                Lambda        operation)
 {
     int retry_count = 0;
 
     while (true)
     {
         const Derived proxy = Base::template make_proxy_with_info<Derived>(ctx);
-        derived().ensure_writable_storage_async(proxy);
+        self.ensure_writable_storage_async(proxy);
 
         const InT<T> v_old = Base::read_values_async(ctx);
 
@@ -892,7 +896,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_
             continue;
         }
 
-        SecondValueBase::mark_for_compression_if_needed_with_value_async(proxy, v_old, derived().read_values());
+        SecondValueBase::mark_for_compression_if_needed_with_value_async(proxy, v_old, self.read_values());
         break;
     }
 }
@@ -915,41 +919,42 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_
  */
 template <typename T, typename Derived, typename ChunkT>
 template <typename Op, typename ModifyFn, typename U>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operation(Op       op,
-                                                                                    const U& operand,
-                                                                                    ModifyFn modify_fn)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operation(this Derived& self,
+                                                                                    Op            op,
+                                                                                    const U&      operand,
+                                                                                    ModifyFn      modify_fn)
 {
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
     if constexpr (build_config::chunk_dynamic)
     {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
+        shrink_array::set_thread_chunk_size(self.chunk_size());
+        shrink_array::set_thread_alloc_key(self.alloc_key());
     }
 
-    const InT<T> v_old = read_values();
+    const InT<T> v_old = self.read_values();
 
     const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
     const auto        v_new_truncated = static_cast<T>(v_new_precise);
 
-    const bool const_val2 = is_const_val2();
+    const bool const_val2 = self.is_const_val2();
 
     if constexpr (is_not_bool)
     {
         const bool will_be_not_second_value =
-            !same_value(v_new_truncated, static_cast<T>(BaseSpec::ptr_second_value_.get())) && const_val2;
+            !same_value(v_new_truncated, static_cast<T>(self.BaseSpec::ptr_second_value_.get())) && const_val2;
 
         if (will_be_not_second_value)
         {
-            chunk_.create_value(true, BaseSpec::ptr_second_value_);
+            self.chunk_.create_value(true, self.BaseSpec::ptr_second_value_);
 
             modify_fn(op);
         }
-        else if (SecondValueBase::is_not_const_val2())
+        else if (self.SecondValueBase::is_not_const_val2())
         {
-            Base::store_value(v_new_truncated);
+            self.Base::store_value(v_new_truncated);
 
-            mark_for_compression_if_needed_with_value(v_old, v_new_truncated);
+            self.mark_for_compression_if_needed_with_value(v_old, v_new_truncated);
         }
     }
     else
@@ -959,15 +964,15 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
 
         if (will_be_not_second_value)
         {
-            chunk_.create_value_bool(true);
+            self.chunk_.create_value_bool(true);
             modify_fn(op);
         }
-        else if (Base::is_not_const_val2())
+        else if (self.Base::is_not_const_val2())
         {
-            chunk_.assert_writable_buffer(chunk_.values_load());
+            self.chunk_.assert_writable_buffer(self.chunk_.values_load());
 
-            Base::store_value(v_new_truncated);
-            mark_for_compression_if_needed_with_value(v_old, v_new_truncated);
+            self.Base::store_value(v_new_truncated);
+            self.mark_for_compression_if_needed_with_value(v_old, v_new_truncated);
         }
     }
 }
@@ -1171,23 +1176,25 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
  */
 template <typename T, typename Derived, typename ChunkT>
 template <typename ModifyFn>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_inplace_operation(ModifyFn modify_fn)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_inplace_operation(this Derived& self, ModifyFn modify_fn)
 {
-    const InT<T> v_old = read_values();
+    const InT<T> v_old = self.read_values();
 
-    ensure_writable_storage();
+    self.ensure_writable_storage();
 
-    internal::modify_element<ChunkT, T>(values_, elem_offset_, modify_fn);
+    internal::modify_element<ChunkT, T>(self.values_, self.elem_offset_, modify_fn);
 
-    mark_for_compression_if_needed_with_value(v_old, read_values());
+    self.mark_for_compression_if_needed_with_value(v_old, self.read_values());
 }
 
 // Replay twin of execute_inplace_operation(), under the retry protocol. Check
 // builds assert the chunk did not go back to a constant during the store.
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 template <typename Lambda>
-void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace_operation_async(auto*  ctx,
-                                                                                                 Lambda operation) const
+void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace_operation_async(
+    this const Derived& self,
+    auto*               ctx,
+    Lambda              operation)
 {
     int retry_count = 0;
 
@@ -1195,7 +1202,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
     {
         const Derived proxy = Base::template make_proxy_with_info<Derived>(ctx);
 
-        derived().ensure_writable_storage_async(proxy);
+        self.ensure_writable_storage_async(proxy);
 
         // After the materialisation, as execute_simple_operation_async: a motif
         // chunk (pattern) read raw would miss its offset. Best-effort; re-checked
@@ -1236,7 +1243,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
             }
         }
 
-        SecondValueBase::mark_for_compression_if_needed_with_value_async(proxy, v_old, derived().read_values());
+        SecondValueBase::mark_for_compression_if_needed_with_value_async(proxy, v_old, self.read_values());
         break;
     }
 }
@@ -1255,22 +1262,24 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
  */
 template <typename T, typename Derived, typename ChunkT>
 template <typename U, typename Op>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, InT<U> operand) noexcept
+void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(this Derived& self,
+                                                                       Op            op,
+                                                                       InT<U>        operand) noexcept
 {
-    this->check_not_stale();
+    self.check_not_stale();
     // No set_info_on_chunk() here: nothing before apply_atomic_op() reads the
     // cached pointers, and under fast block compression the engine arms them
     // (write_with_optional_lock_info's lbd_info). Arming here would do it twice.
 
     // Apply any foreign deferred write to this offset before reading v_old, so
     // the RMW cannot clobber it (see arithmetic_assign). Outside begin_write.
-    chunk_.reader_sync(elem_offset_);
+    self.chunk_.reader_sync(self.elem_offset_);
 
     // Outside the write session: read under a ReadSection, or a pass may release
     // (and a materialisation zero-fill) the buffer between the pointer and the
     // element loads, and the shortcut below would drop the operation
     // (read_reclaim_validation, mode `compound`).
-    const InT<T> v_old = Base::read_values_outside_session();
+    const InT<T> v_old = self.Base::read_values_outside_session();
 
     // first_value absorbs (0 * operand == 0) when the operation keeps it. Racy
     // but safe: a concurrent writer cannot make the "was first_value" branch
@@ -1286,7 +1295,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, In
         {
             if (!op_keeps_value(op, first, operand))
             {
-                static_cast<void>(assign_impl<T>(static_cast<T>(op(first, static_cast<T>(operand)))));
+                static_cast<void>(self.template assign_impl<T>(static_cast<T>(op(first, static_cast<T>(operand)))));
             }
         }
     }
@@ -1296,17 +1305,17 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, In
         // lbd_info, and the body reads ptr_second_value.
         if constexpr (!chunk_config::use_fast_block_compression)
         {
-            set_info_on_chunk();
+            self.set_info_on_chunk();
         }
         // An operand the operation cannot take as it is -- an integer for a
         // std::complex, whose operators are templates -- goes in as a T.
         if constexpr (std::is_invocable_r_v<T, Op, T, BaseT<U>>)
         {
-            Base::apply_atomic_op(op, operand, v_old);
+            self.Base::apply_atomic_op(op, operand, v_old);
         }
         else
         {
-            Base::apply_atomic_op(op, static_cast<T>(operand), v_old);
+            self.Base::apply_atomic_op(op, static_cast<T>(operand), v_old);
         }
     }
 }
@@ -1546,14 +1555,14 @@ void zero_any::ProxySpec<bool, Derived, ChunkT>::resize(int array_count, int chu
 
 template <typename T, typename Derived, typename ChunkT>
 const zero_any::ProxyImpl<T, Derived, ChunkT>&
-zero_any::ProxyImpl<T, Derived, ChunkT>::operator=(const ProxyImpl& from) noexcept
+zero_any::ProxyImpl<T, Derived, ChunkT>::operator=(this Derived& self, const ProxyImpl& from) noexcept
 {
-    if (std::addressof(from) != this) // operator& is deleted
+    if (std::addressof(from) != std::addressof(self)) // operator& is deleted
     {
         const InT<T> value = static_cast<T>(from); // complete before the write starts
-        assign_impl<T>(value);
+        self.template assign_impl<T>(value);
     }
-    return *this;
+    return self;
 }
 
 template <typename T, typename Derived, typename ChunkT>
@@ -1611,8 +1620,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> ptr
     }
     else
     {
-        static_assert(dependent_false_v<T>,
-                      "create_value(..., second value) is for non-bool elements: use create_value_bool()");
+        static_assert(false, "create_value(..., second value) is for non-bool elements: use create_value_bool()");
     }
 }
 
@@ -1630,8 +1638,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value_bool() const noexcept
     }
     else
     {
-        static_assert(dependent_false_v<T>,
-                      "create_value_bool() is for bool elements: use create_value(..., second value)");
+        static_assert(false, "create_value_bool() is for bool elements: use create_value(..., second value)");
     }
 }
 
@@ -1655,10 +1662,12 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::should_mark_for_compression(InT<T> old_
             return true;
         }
     }
+    // discover: a first second value; change: a chunk turning uniform at a third
+    // value -- the pass's scan tells.
     const bool discover = (same_value(second_value, first_value) && !same_value(new_value, first_value));
-    const bool leave    = (!same_value(second_value, first_value) && same_value(old_value, second_value) &&
-                           !same_value(new_value, second_value));
-    if (!discover && !leave)
+    const bool change   = (!same_value(second_value, first_value) && !same_value(new_value, second_value) &&
+                           !same_value(new_value, old_value));
+    if (!discover && !change)
     {
         return false;
     }

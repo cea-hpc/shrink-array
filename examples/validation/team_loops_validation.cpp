@@ -38,7 +38,7 @@
 //
 // Exit status 0 when every check passes.
 
-#include <cstdio>  // std::printf
+#include <print>   // std::println
 #include <vector>  // std::vector
 #include <utility> // std::pair, std::forward
 
@@ -59,7 +59,7 @@ void check(bool ok, const char* what, const char* loop, int nt, long long first,
     if (!ok)
     {
         ++g_fails;
-        std::printf("FAIL %s: %s, team %d, [%lld, %lld), chunk %d\n", what, loop, nt, first, first + count, chunk);
+        std::println("FAIL {}: {}, team {}, [{}, {}), chunk {}", what, loop, nt, first, first + count, chunk);
     }
 }
 
@@ -260,10 +260,10 @@ int main()
     const char* backend = pmp::backend == pmp::BackendKind::openmp        ? "openmp"
                           : pmp::backend == pmp::BackendKind::std_threads ? "std"
                                                                           : "serial";
-    std::printf("team_loops_validation: backend %s\n", backend);
+    std::println("team_loops_validation: backend {}", backend);
     check_all<int>();
     check_all<long long>();
-    std::printf("%d checks, %d failed\n", g_checks, g_fails);
-    std::printf("%s\n", g_fails == 0 ? "PASS" : "FAILED");
+    std::println("{} checks, {} failed", g_checks, g_fails);
+    std::println("{}", g_fails == 0 ? "PASS" : "FAILED");
     return g_fails == 0 ? 0 : 1;
 }

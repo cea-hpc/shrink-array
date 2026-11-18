@@ -69,7 +69,8 @@
 #include <cstddef>         // std::size_t (the TBB thread count)
 #include <cstdint>         // std::uint64_t (the TBB regions' construct numbers)
 #include <cstdlib>         // std::abort (a construct the TBB regions do not have)
-#include <cstdio>          // std::fputs (its message), std::snprintf (shared%)
+#include <cstdio>          // std::fputs (its message)
+#include <format>          // std::format (shared%)
 #include <memory>          // std::unique_ptr (the TBB regions' construct slots)
 #include <mutex>           // std::mutex (critical(), the TBB regions' slots)
 #include <unordered_map>   // std::unordered_map (the TBB regions' construct slots)
@@ -409,22 +410,16 @@ class Registry
                      "wall s", "max/mean", "busy%", "imbal%", "launch%", "tail%", "late ms", "max ms", "shared%");
         for (const Site* s : order)
         {
-            const double site_all = s->busy + s->imbalance + s->launch + s->tail;
-            const auto   sp       = [site_all](double x) { return site_all > 0 ? 100.0 * x / site_all : 0.0; };
-            const double calls    = s->calls > 0 ? static_cast<double>(s->calls) : 1.0;
-            char         shared[16];
-            if (finalize_apart)
-            {
-                std::snprintf(shared, sizeof shared, "%.1f", 100.0 * static_cast<double>(s->shared) / calls);
-            }
-            else
-            {
-                std::snprintf(shared, sizeof shared, "-");
-            }
+            const double      site_all = s->busy + s->imbalance + s->launch + s->tail;
+            const auto        sp       = [site_all](double x) { return site_all > 0 ? 100.0 * x / site_all : 0.0; };
+            const double      calls    = s->calls > 0 ? static_cast<double>(s->calls) : 1.0;
+            const std::string shared   = finalize_apart
+                                             ? std::format("{:.1f}", 100.0 * static_cast<double>(s->shared) / calls)
+                                             : std::string("-");
             std::fprintf(stderr, "[rank-timing] %-28s %8lld %10.3f %9.2f %8.1f %8.1f %8.1f %8.1f %8.3f %8.3f %8s\n",
                          s->name.c_str(), s->calls, s->wall, s->mean_busy > 0 ? s->max_busy / s->mean_busy : 0.0,
                          sp(s->busy), sp(s->imbalance), sp(s->launch), sp(s->tail), 1e3 * s->late / calls,
-                         1e3 * s->max_late, shared);
+                         1e3 * s->max_late, shared.c_str());
         }
         report_slots();
         report_arena();

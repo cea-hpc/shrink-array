@@ -34,11 +34,15 @@
 // The key -> value store is a LINEAR scan over a std::deque (PointerMapLinear; see
 // the storage note in zero_or_value::PointerMap). Only the value -> inf_array side is a std::map.
 
-#include <deque>   // std::deque: share_info storage, no realloc invalidation
-#include <map>     // std::map
-#include <utility> // std::pair
-#include <vector>  // std::vector
-#include <cstddef> // std::size_t
+#include <array>       // std::array (report_key_not_found)
+#include <cstddef>     // std::size_t
+#include <format>      // std::format_to_n (report_key_not_found)
+#include <string_view> // std::string_view (report_key_not_found)
+#include <deque>       // std::deque: share_info storage, no realloc invalidation
+#include <map>         // std::map
+#include <ranges>      // std::views::keys / values, std::ranges::to (get_all_*)
+#include <utility>     // std::pair
+#include <vector>      // std::vector
 
 #include "chunk/bit.h"                         // is_bool_like_v: bool and Bit share the bool path
 #include "chunk/internal/array_chunk_for.h"    // ArrayKey, zero_or_value::Chunk (the keys)
@@ -88,7 +92,10 @@ class ZeroOrValueInfArrayPolicy
      * @brief All registered inf_array pointers, in map order.
      * @return Vector of every second value's currently-registered pointer.
      */
-    [[nodiscard]] std::vector<InfArrayT*> get_all_inf_array() const;
+    [[nodiscard]] std::vector<InfArrayT*> get_all_inf_array() const
+    {
+        return map_inf_array_ | std::views::values | std::ranges::to<std::vector>();
+    }
 
     /**
      * @brief Look up the inf_array record pointer registered for a second value.
@@ -256,7 +263,10 @@ class PointerMap
     }
 
     /// @brief Every registered second value, in map order.
-    [[nodiscard]] std::vector<T> get_all_second_value() const;
+    [[nodiscard]] std::vector<T> get_all_second_value() const
+    {
+        return map_idx_const_val2_ | std::views::keys | std::ranges::to<std::vector>();
+    }
 
     /// @brief Index of second value @p key in the shared value table, or -1
     ///        when it is not registered (0 for bool, which has no table).

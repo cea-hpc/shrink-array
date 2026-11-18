@@ -145,28 +145,30 @@ T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
  * state (a concurrent write).
  */
 template <typename Derived, typename T, bool Enabled>
-void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(InT<T> old_value,
-                                                                               InT<T> new_value,
-                                                                               InT<T> expected_in_memory) const
+void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(this const Derived& self,
+                                                                               InT<T>              old_value,
+                                                                               InT<T>              new_value,
+                                                                               InT<T>              expected_in_memory)
 {
-    if (should_mark_for_compression(old_value, new_value) || !same_value(read_values(), expected_in_memory))
+    if (should_mark_for_compression(old_value, new_value) || !same_value(self.read_values(), expected_in_memory))
         [[unlikely]]
     {
-        Base::add_to_compression_list();
+        self.add_to_compression_list();
     }
 }
 
 template <typename Derived, typename T, bool Enabled>
-void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(InT<T>   old_value,
-                                                                               InT<T>   new_value,
-                                                                               InT<T>   expected_in_memory,
-                                                                               const T* vals) const
+void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(this const Derived& self,
+                                                                               InT<T>              old_value,
+                                                                               InT<T>              new_value,
+                                                                               InT<T>              expected_in_memory,
+                                                                               const T*            vals)
 {
     // Same test; the race check reads the element again, not the pointer.
-    if (should_mark_for_compression(old_value, new_value) || !same_value(read_values_at(vals), expected_in_memory))
+    if (should_mark_for_compression(old_value, new_value) || !same_value(self.read_values_at(vals), expected_in_memory))
         [[unlikely]]
     {
-        Base::add_to_compression_list();
+        self.add_to_compression_list();
     }
 }
 
@@ -755,7 +757,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::trigger_compression_if_need
     }
 }
 template <typename Derived, typename T, bool Enabled>
-void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const noexcept
+void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression(this const Derived& self) noexcept
 {
     // Runs inside a region, next to pure readers: the buffers this pass
     // releases wait for one grace period (read_reclaim.h).
@@ -776,7 +778,8 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const
 
         std::atomic_thread_fence(std::memory_order_seq_cst);
 
-        Chunk<T>::make_block_compression(thr_rank, this->self());
+        // std::addressof: the proxies delete operator&.
+        Chunk<T>::make_block_compression(thr_rank, std::addressof(self));
     }
     // Looked at, whether or not there was work: clear the flag. See
     // mark_list_dangerous_for_thread.

@@ -64,6 +64,7 @@
 #include <cstring>     // std::strerror
 #include <cstdint>     // uintptr_t
 #include <limits>      // std::numeric_limits: TCAllocatorEB's index range
+#include <new>         // std::launder (slab_from, addr_to_block)
 #include <type_traits> // std::conditional_t (FreeIndexT)
 #include <cassert>     // assert (FAST_ALLOC_DBG_ASSERT)
 #include <sys/mman.h>  // mmap, munmap
@@ -74,6 +75,7 @@
 
 #include "fast_allocators/internal/raw_memory.h"      // address_bits, load_from_bytes, store_to_bytes
 #include "fast_allocators/internal/alloc_config.h"    // alloc_config::use_std_alloc / is_debug / threaded
+#include "fast_allocators/internal/lifetime.h"        // fast_alloc::start_lifetime_as(_array)
 #include "fast_allocators/slab_arena.h"               // ArenaKind for op/ctx/value slab routing
 #include "fast_allocators/internal/fatal.h"           // FAST_ALLOC_FATAL
 #include "fast_allocators/internal/log_core.h"        // CHUNK_LOG, logging::enabled (the eviction trace)
@@ -964,6 +966,14 @@ class TCSlabPool
     ///        an element over half the slab) MUST move to #block_full, or the
     ///        next alloc() runs past its end.
     ElementType* alloc_and_file(Slab* slab);
+
+    /// @brief An element of a slab, as the element_size_ / sizeof(ElementType)
+    ///        objects the caller gets: their lifetime starts here, bytes kept
+    ///        (the storage is a slab's, or last held a free-list link).
+    [[nodiscard]] ElementType* hand_out(void* raw) const noexcept
+    {
+        return fast_alloc::start_lifetime_as_array<ElementType>(raw, element_size_ / sizeof(ElementType));
+    }
 
     /// @brief Re-file @p slab after a free. @see sl_manage_full_empty
     void manage_full_empty(Slab* slab) noexcept;

@@ -63,11 +63,11 @@ DEFAULT_CONFIGS = [
     "cmake-build-std-llvm",                            # release LLVM, std backend
     "cmake-build-std-gnu-check",                       # CHECK_OPTIM, std backend
     "cmake-build-std-llvm-check",
-    # x86-64 only: the other two OpenMP compilers compile_all.sh builds there
-    # (both OMPT builds). On ARM their directories do not exist and the
-    # absent-config step drops them with one note.
+    # x86-64 only: the other OpenMP compiler compile_all.sh builds there (an
+    # OMPT build). On ARM its directory does not exist and the absent-config
+    # step drops it with one note. AOCC is not built by default any more
+    # (AOCC 5 has no working C++23 with libstdc++ 15; compile_all.sh --with-aocc).
     "cmake-build-omp-oneapi",                          # release oneAPI (icpx)
-    "cmake-build-omp-aocc",                            # RelWithDebInfo AOCC (AMD clang)
     "cmake-build-std-oneapi",                          # oneAPI, std backend (+ TBB bench)
     "cmake-build-std-aocc",                            # AOCC, std backend (+ TBB bench)
     # ARM only, the counterpart: Arm Compiler for Linux (armclang++), when

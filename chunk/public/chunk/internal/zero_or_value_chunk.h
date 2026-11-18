@@ -27,7 +27,6 @@
 
 #include "chunk/internal/chunk_size_config.h"                  // static_chunk_size
 #include "chunk/internal/chunk_size_policy.h"                  // ChunkElems, DynamicChunkSize
-#include "chunk/internal/dependent_false.h"                    // dependent_false_v (wrong-type branches)
 #include "chunk/internal/in_t.h"                               // InT
 #include "chunk/internal/element_access.h"                     // Bit buffers: words of bits
 #include "chunk/internal/bit_words.h"                          // bits::fill_bits, bits::WordT
@@ -339,7 +338,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
     using Manager   = TypeState<Chunk, T>;
     using InfArrayT = SecondValueInfo<T>;
 
-    using Base::derived;
     using Base::first_value;
     using Base::is_bool;
     using Base::is_not_bool;
@@ -362,28 +360,30 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \param inf_array (second_value, index, ...) tuple of the owning array.
      * \param thr_rank Calling thread's rank (selects the allocator pool).
      */
-    void create_value(bool need_set_second_value, const InfArrayT& inf_array, int thr_rank) noexcept;
+    void
+    create_value(this Derived& self, bool need_set_second_value, const InfArrayT& inf_array, int thr_rank) noexcept;
 
     /*!
      * \brief Bool specialization of create_value().
      * \param need_set_second_value True to pre-fill with `true`, false for first_value.
      * \param thr_rank Calling thread's rank (selects the allocator pool).
      */
-    void create_value_bool(bool need_set_second_value, int thr_rank) noexcept;
+    void create_value_bool(this Derived& self, bool need_set_second_value, int thr_rank) noexcept;
 
     /*!
      * \brief create_value() with the calling thread's rank (get_thr_rank_fast()).
-     *        Non-bool only.
+     *        Non-bool only (a compile error otherwise).
      * \param need_set_second_value True to pre-fill with the second value, false for first_value.
      * \param inf_array (second_value, index, ...) tuple of the owning array.
      */
-    void create_value(bool need_set_second_value, const InfArrayT& inf_array) noexcept;
+    void create_value(this Derived& self, bool need_set_second_value, const InfArrayT& inf_array) noexcept;
 
     /*!
-     * \brief create_value_bool() with the calling thread's rank. Bool only.
+     * \brief create_value_bool() with the calling thread's rank. Bool only (a
+     *        compile error otherwise).
      * \param need_set_second_value True to pre-fill with `true`, false for first_value.
      */
-    void create_value_bool(bool need_set_second_value) noexcept;
+    void create_value_bool(this Derived& self, bool need_set_second_value) noexcept;
 
     /*!
      * \brief Install the constant and release the old buffer (every compression path).
@@ -391,7 +391,7 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \param idx Index of the second constant (unused when const_index == 0).
      * \param thr_rank Calling thread's rank (selects the allocator pool).
      */
-    void block_clear(int const_index, int idx, int thr_rank);
+    void block_clear(this Derived& self, int const_index, int idx, int thr_rank);
 
     /*!
      * \brief Compress this chunk to a constant, for a specific thread. Non-bool.
@@ -402,10 +402,10 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \pre The chunk is materialised -- compressing an already-constant chunk would
      *      release a shared constant block. Checked by check_not_constant_before_clear().
      */
-    void clear_int_st(int const_index, int idx, int thr_rank)
+    void clear_int_st(this Derived& self, int const_index, int idx, int thr_rank)
     {
-        Base::check_not_constant_before_clear(const_index, idx);
-        block_clear(const_index, idx, thr_rank);
+        self.Base::check_not_constant_before_clear(const_index, idx);
+        self.block_clear(const_index, idx, thr_rank);
     }
 
     /*!
@@ -413,16 +413,16 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \param const_index 0 for the first constant, non-zero for the second.
      * \param thr_rank Calling thread's rank.
      */
-    void clear_int_st_bool(int const_index, int thr_rank);
+    void clear_int_st_bool(this Derived& self, int const_index, int thr_rank);
 
     /*!
      * \brief Compress this chunk to a constant, with the calling thread's rank.
      * \param const_index 0 for the first constant, non-zero for the second at `idx`.
      * \param idx Index of the second constant (unused when const_index == 0).
      */
-    void clear_st(int const_index, int idx)
+    void clear_st(this Derived& self, int const_index, int idx)
     {
-        clear_int_st(const_index, idx, CHUNK_PMP_THREAD_RANK);
+        self.clear_int_st(const_index, idx, CHUNK_PMP_THREAD_RANK);
     }
 
     /*!
@@ -435,7 +435,7 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \pre The chunk owns a live buffer, and the array is quiescent (no writer, no
      *      pass): the refill's source.
      */
-    void release_st(int idx, int thr_rank);
+    void release_st(this Derived& self, int idx, int thr_rank);
 
   private:
     /// @brief Point @p count freshly allocated chunks at the first constant.
@@ -456,7 +456,11 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \tparam InitFn callable (T*) pre-filling the allocated block.
      */
     template <bool IsBoolCas, typename InitFn>
-    void create_value_impl(int thr_rank, InitFn&& init_func, int idx, bool need_set_second_value) noexcept;
+    void create_value_impl(this Derived& self,
+                           int           thr_rank,
+                           InitFn&&      init_func,
+                           int           idx,
+                           bool          need_set_second_value) noexcept;
 
     /*!
      * \brief Compress this chunk to its second constant at index `idx`
@@ -464,9 +468,9 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \param idx Index of the second constant to compress to.
      * \param thr_rank Calling thread's rank.
      */
-    void clear(int idx, int thr_rank)
+    void clear(this Derived& self, int idx, int thr_rank)
     {
-        Base::clear_impl(idx, thr_rank);
+        self.Base::clear_impl(idx, thr_rank);
     }
 };
 
@@ -483,7 +487,6 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
     using BaseSpec  = ChunkSpec<T>;
     using InfArrayT = SecondValueInfo<T>;
 
-    using Base::derived;
     using Base::first_value;
     using Base::is_bool;
     using Base::is_not_bool;
@@ -495,27 +498,27 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      * \param need_set_second_value True to pre-fill with the second value, false for first_value.
      * \param inf_array (second_value, index, ...) tuple of the owning array.
      */
-    void create_value(bool need_set_second_value, const InfArrayT& inf_array) noexcept;
+    void create_value(this Derived& self, bool need_set_second_value, const InfArrayT& inf_array) noexcept;
 
     /*!
      * \brief Bool specialization of create_value() (serial builds).
      * \param need_set_second_value True to pre-fill with `true`, false for first_value.
      */
-    void create_value_bool(bool need_set_second_value) noexcept;
+    void create_value_bool(this Derived& self, bool need_set_second_value) noexcept;
 
     /*!
      * \brief Compress this chunk to a constant (serial/counter algorithm: eager, no queue).
      * \param const_index 0 for the first constant, non-zero for the second at `idx`.
      * \param idx Index of the second constant (unused when const_index == 0, and for bool).
      */
-    void clear_int_st(int const_index, int idx);
+    void clear_int_st(this Derived& self, int const_index, int idx);
 
     /*!
      * \brief Compress this chunk to its first constant (serial/counter algorithm).
      * \param idx Only for the debug_check_written(idx) sanity check; the target is
      *            always the first constant.
      */
-    void clear_st(int idx);
+    void clear_st(this Derived& self, int idx);
 
     /*!
      * \brief Compress this chunk to a constant (serial twin of the OpenMP
@@ -523,9 +526,9 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      * \param const_index 0 for the first constant, non-zero for the second.
      * \param idx Index of the second constant (unused when const_index == 0).
      */
-    void clear_st(int const_index, int idx)
+    void clear_st(this Derived& self, int const_index, int idx)
     {
-        clear_int_st(const_index, idx);
+        self.clear_int_st(const_index, idx);
     }
 
     /*!
@@ -534,7 +537,7 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      * \param const_index 0 for the first constant, non-zero for the second.
      * \param idx Index of the second constant (unused when const_index == 0).
      */
-    void block_clear(int const_index, int idx, int /*thr_rank*/);
+    void block_clear(this Derived& self, int const_index, int idx, int /*thr_rank*/);
 
   private:
     /**
@@ -543,7 +546,7 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      * \tparam Init2ndFn callable (T*) filling the block with the second value.
      */
     template <typename Init2ndFn>
-    void create_value_serial_impl(bool need_set_second_value, Init2ndFn&& init_2nd) noexcept;
+    void create_value_serial_impl(this Derived& self, bool need_set_second_value, Init2ndFn&& init_2nd) noexcept;
 };
 
 /// @brief zero_or_value's batched candidate queue and block compression (fast-block builds).
@@ -555,7 +558,6 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     using Base     = SecondValueChunkBase<T, Derived>;
     using BaseSpec = ChunkSpec<T>;
 
-    using Base::derived;
     using Base::first_value;
     using Base::values_;
 
@@ -589,7 +591,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      *                             second constant (vs the first).
      * @return true on failure (caller owns values_loc), false on success.
      */
-    [[nodiscard]] bool compare_and_swap(T* values_loc, int idx, bool expected_is_const_val2) noexcept;
+    [[nodiscard]] bool
+    compare_and_swap(this Derived& self, T* values_loc, int idx, bool expected_is_const_val2) noexcept;
 
     /**
      * @brief Bool path of compare_and_swap() -- no idx (bool has a single shared array).
@@ -597,7 +600,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * @param expected_is_const_val2 Whether the expected current state is the second constant.
      * @return true on failure (caller owns values_loc), false on success.
      */
-    [[nodiscard]] bool compare_and_swap_bool(T* values_loc, bool expected_is_const_val2) noexcept;
+    [[nodiscard]] bool compare_and_swap_bool(this Derived& self, T* values_loc, bool expected_is_const_val2) noexcept;
 
     /**
      * @brief Compress every non-bool candidate chunk of (thr_rank, inf_array's second value).
@@ -659,7 +662,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param apply The scan always runs; compression only when true.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void compress(int thr_rank, const InfArrayT& inf_array, bool apply, unsigned int n_elems);
+    void compress(this Derived& self, int thr_rank, const InfArrayT& inf_array, bool apply, unsigned int n_elems);
 
   private:
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
@@ -738,7 +741,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param apply The scan always runs; compression only when true.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void compress_bool(int thr_rank, bool apply, unsigned int n_elems);
+    void compress_bool(this Derived& self, int thr_rank, bool apply, unsigned int n_elems);
 
     /**
      * \brief Shared body of compress() and compress_bool(): they differ only in
@@ -748,7 +751,11 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \tparam ClearFunc callable (int const_index).
      */
     template <typename SecondValueFunc, typename ClearFunc>
-    void compress_impl(bool apply, unsigned int n_elems, SecondValueFunc get_second_value, ClearFunc&& clear_one);
+    void compress_impl(this Derived&   self,
+                       bool            apply,
+                       unsigned int    n_elems,
+                       SecondValueFunc get_second_value,
+                       ClearFunc&&     clear_one);
 
     /**
      * \brief Shared body of the two fill_list_chunk_to_compress_in_par entry
@@ -796,7 +803,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
     template <typename SecondValueFunc>
-    void fill_list_to_compress_impl(CandidateTuples&  ll_compt1,
+    void fill_list_to_compress_impl(this Derived&     self,
+                                    CandidateTuples&  ll_compt1,
                                     CandidateTuples&  ll_compt2,
                                     int               chunk_index,
                                     int               array_id,
@@ -814,7 +822,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param array_id Which array this chunk belongs to.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void fill_list_to_compress(CandidateTuples& ll_compt1,
+    void fill_list_to_compress(this Derived&    self,
+                               CandidateTuples& ll_compt1,
                                CandidateTuples& ll_compt2,
                                const InfArrayT& inf_array,
                                int              chunk_index,
@@ -830,14 +839,15 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param array_id Which array this chunk belongs to.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void fill_list_to_compress_bool(CandidateTuples& ll_compt1,
+    void fill_list_to_compress_bool(this Derived&    self,
+                                    CandidateTuples& ll_compt1,
                                     CandidateTuples& ll_compt2,
                                     int              chunk_index,
                                     int              array_id,
                                     unsigned int     n_elems)
     {
-        fill_list_to_compress_impl(
-            ll_compt1, ll_compt2, chunk_index, array_id, [] { return true; }, derived().is_not_const_val2(), n_elems);
+        self.fill_list_to_compress_impl(
+            ll_compt1, ll_compt2, chunk_index, array_id, [] { return true; }, self.is_not_const_val2(), n_elems);
     }
 };
 
@@ -956,7 +966,7 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     /// @brief Get reference to the chunk manager (static access)
     /// @return Reference to the Manager static instance
     /// @details On the class, not on the threaded policy: ChunkBase::release_to_owner()
-    ///          names derived().get_manager() in every build (unreachable serially but
+    ///          names self.get_manager() in every build (unreachable serially but
     ///          must compile).
     ///
     ///          An `inline static` member, NOT a function-local static: the lazy guard's
@@ -1115,7 +1125,7 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
      *         won the race (caller must not free anything); otherwise the
      *         old pointer, which the caller now owns and must free/recycle.
      */
-    [[nodiscard]] T* try_mark_const_and_get_old(int const_index, int idx);
+    [[nodiscard]] T* try_mark_const_and_get_old(this auto& self, int const_index, int idx);
 
     /*!
      * \brief Bool-only: whether the chunk is currently compressed to EITHER

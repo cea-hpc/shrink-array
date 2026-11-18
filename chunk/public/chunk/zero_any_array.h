@@ -20,6 +20,7 @@
 #include <cstddef>          // std::size_t
 #include <cstdint>          // std::uint8_t, std::uint32_t (reclaim_second_values' mark)
 #include <iostream>         // for cout, ostream
+#include <expected>         // std::expected (try_reclaim_second_values)
 #include <utility>          // for move
 #include <vector>           // for vector, swap
 #include <unordered_set>    // for the const2 GC live set
@@ -47,6 +48,29 @@ namespace shrink_array
 
 template <template <typename> class ChunkT, typename T>
 class TypeState;
+
+/// @brief Why zero_any::Array<T>::try_reclaim_second_values() refuses to run.
+enum class ReclaimRefusal : std::uint8_t
+{
+    parallel_region,     ///< called inside a parallel region
+    rechunk_in_progress, ///< called while a re-chunk rebuilds an array
+    degraded_index,      ///< the type's second-value index is degraded: a value unfindable by value could be freed
+};
+
+/// @brief The reason @p r, in words.
+[[nodiscard]] constexpr const char* to_string(ReclaimRefusal r) noexcept
+{
+    switch (r)
+    {
+        case ReclaimRefusal::parallel_region:
+            return "inside a parallel region";
+        case ReclaimRefusal::rechunk_in_progress:
+            return "during a re-chunk rebuild";
+        case ReclaimRefusal::degraded_index:
+            return "the second-value index is degraded";
+    }
+    return "?";
+}
 
 namespace zero_any
 {
@@ -201,14 +225,14 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *        the current active geometry, and claim the array's identity.
      * @param sz initial element count
      */
-    void init_storage(IntType sz)
+    void init_storage(this Derived& self, IntType sz)
     {
         if constexpr (build_config::threaded)
         {
             WriteCompressSyncPolicy<ProxyType>::ensure_initialized();
         }
 
-        this->create(sz);
+        self.create(sz);
     }
 
     /**
@@ -241,7 +265,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *       freed serially, parked in the geometry's reuse list under OpenMP);
      *       chunk_list_ keeps its capacity.
      */
-    void resize(IntType newsz);
+    void resize(this Derived& self, IntType newsz);
 
   private:
     /// @brief Release the buffers of chunks [@p first, @p last) (a shrinking resize()). Same
@@ -268,14 +292,15 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @param other array to compare against
      * @return true if both arrays have the same size and the same values
      * @note Compares decompressed values, so two arrays that are equal but
-     *       compressed differently still compare equal. A const ArrayImpl&, not
-     *       the final type: C++20's reversed candidate would make `a == b`
-     *       ambiguous (one derived-to-base conversion each way). Chunk by chunk, on a
+     *       compressed differently still compare equal. Both operands the final
+     *       type, the object one explicit: an implicit `const ArrayImpl&` object
+     *       against a `const Derived&` operand would make C++20's reversed
+     *       candidate ambiguous (one derived-to-base conversion each way). Chunk by chunk, on a
      *       team of its own for a large array outside a region
      *       (parallel_storage_init::for_each_chunk); a difference found stops
      *       the chunks not yet started. Neither array may be written meanwhile.
      */
-    bool operator==(const ArrayImpl& other) const noexcept;
+    bool operator==(this const Derived& self, const Derived& other) noexcept;
 
     /**
      * @brief Release all storage and report end-of-life statistics.
@@ -334,10 +359,12 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *          (mark_second_values(), one per member, GlobalVecHolder::mark_all()), and
      *          frees the rest. O(chunks of every such array) + O(registered values).
      *
-     * @return How many identifiers were freed; 0 when refused: inside a parallel region,
-     *         during a re-chunk rebuild, or with a degraded index (the mark could miss a
-     *         value unfindable by value). A refusal is counted by cause in
-     *         second_value_stats(), which tells it from a call with nothing to free.
+     * @return How many identifiers were freed, or why the call was refused
+     *         (ReclaimRefusal): inside a parallel region, during a re-chunk
+     *         rebuild, or with a degraded index (the mark could miss a value
+     *         unfindable by value). A refusal is also counted by cause in
+     *         second_value_stats(). Writes no message: the caller decides
+     *         (reclaim_second_values() returns 0 and says a degraded index once).
      *
      * @pre   A sequential point over the whole TYPE, not one array: no thread
      *        writes to or compresses ANY zero_any::Array<T> of the program
@@ -358,6 +385,16 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *          invariant on any lookup or registration overlapping the reclaim
      *          (GlobalVecHolder's LookupGuard / ReclaimScope); release builds
      *          check nothing.
+     */
+    static std::expected<std::size_t, ReclaimRefusal> try_reclaim_second_values();
+
+    /**
+     * @brief try_reclaim_second_values(), 0 for a refusal (the counts of
+     *        second_value_stats() tell it from a call with nothing to free).
+     * @details A degraded index is written on the log once (channel compress,
+     *          warning): sticky until the last array of the type goes, the run
+     *          would otherwise end on the identifier exhaustion with no cause.
+     * @pre   As try_reclaim_second_values().
      */
     static std::size_t reclaim_second_values();
 

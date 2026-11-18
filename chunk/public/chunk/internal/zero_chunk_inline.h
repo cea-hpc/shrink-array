@@ -19,6 +19,8 @@
 #include <algorithm>       // std::fill_n (init_block)
 #include <atomic>          // std::atomic_thread_fence
 #include <cstddef>         // std::size_t
+#include <cstdio>          // stderr
+#include <print>           // std::println
 #include <source_location> // std::source_location
 #include <tuple>           // the candidate-list entries
 #include <type_traits>     // std::remove_cvref_t (the re-queued candidates)
@@ -89,35 +91,36 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::fill_list_chunk_to_compress
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkFastCompPolicy<T, Derived, Enabled>::fill_list_to_compress(CandidateTuples& ll_compt,
+void zero::ChunkFastCompPolicy<T, Derived, Enabled>::fill_list_to_compress(this Derived&    self,
+                                                                           CandidateTuples& ll_compt,
                                                                            int              chunk_index,
                                                                            int              array_id,
                                                                            unsigned int     n_elems)
 {
-    if (derived().written())
+    if (self.written())
     {
         // CHUNK_STATS: one candidate scanned (scan reads, not application reads).
         inc_chunk_compress_attempt<Derived>();
-        if (derived().is_constant_to(zero, n_elems))
+        if (self.is_constant_to(zero, n_elems))
         {
-            ll_compt.push_back(std::make_tuple(self(), chunk_index, array_id, ChunkElems{n_elems}));
+            ll_compt.push_back(std::make_tuple(std::addressof(self), chunk_index, array_id, ChunkElems{n_elems}));
         }
     }
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress(int thr_rank, unsigned int n_elems)
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress(this Derived& self, int thr_rank, unsigned int n_elems)
 {
     // Already compressed: nothing to do. Required: a chunk can be reached twice (its queued
     // candidate outlives a compression by another path, e.g. the re-chunk fold). On a const1
     // chunk `values` IS the shared zero sentinel: is_constant_to(0) would answer true and
     // clear_st() would park the SENTINEL into a reuse list, to be handed out as a buffer.
-    if (!derived().written())
+    if (!self.written())
     {
         return;
     }
 
-    Base::debug_check_written();
+    self.Base::debug_check_written();
 
     // CHUNK_STATS: counted here so the scan yield reflects what actually runs.
     if constexpr (chunk_config::stats)
@@ -125,9 +128,9 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress(int thr_rank, unsign
         inc_chunk_compress_attempt<ChunkType>();
     }
 
-    if (Base::is_constant_to(T{}, n_elems))
+    if (self.Base::is_constant_to(T{}, n_elems))
     {
-        this->clear_st(thr_rank, n_elems);
+        self.clear_st(thr_rank, n_elems);
     }
 }
 
@@ -217,18 +220,18 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::zero_fill_fresh(T* vals) noex
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::create_value(int thr_rank) noexcept
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::create_value(this Derived& self, int thr_rank) noexcept
 {
     // Reuse pool first, then a fresh allocation (ChunkAllocPolicy::allocate_chunk_internal,
     // shared with zero_or_value/zero_any). Initialisers differ from zero_or_value/zero_any: a zero::Chunk is
     // compressed only when all-zero, so a recycled buffer is already zero and needs no fill.
-    T* values_loc = Base::allocate_chunk_internal(
+    T* values_loc = self.Base::allocate_chunk_internal(
         thr_rank, [](T*) noexcept { /* recycled: already zero, see above */ },
         [](T* vals) noexcept { zero_fill_fresh(vals); });
 
-    if (compare_and_swap(values_loc))
+    if (self.compare_and_swap(values_loc))
     {
-        Base::reclaim_value(values_loc, thr_rank);
+        self.Base::reclaim_value(values_loc, thr_rank);
     }
 
     // Release fence: the caller's following stores cannot be reordered before the CAS (AArch64).
@@ -236,11 +239,11 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::create_value(int thr_rank) no
 }
 
 template <typename T, typename Derived>
-void zero::ChunkThreadPolicy<T, Derived, false>::create_value() noexcept
+void zero::ChunkThreadPolicy<T, Derived, false>::create_value(this Derived& self) noexcept
 {
     // Serially there is no reuse list: the first initialiser is ignored (serial
     // ChunkAllocPolicy).
-    values_ = Base::allocate_chunk_internal(
+    self.values_ = self.Base::allocate_chunk_internal(
         0, [](T*) noexcept {},
         [](T* vals) noexcept
         {
@@ -369,7 +372,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
 // path does not come here (clear_int_st releases the block itself and counts there): do not
 // count in both if this entry point is ever wired up.
 template <typename T>
-void zero::Chunk<T>::block_clear([[maybe_unused]] int thr_rank)
+void zero::Chunk<T>::block_clear(this auto& self, [[maybe_unused]] int thr_rank)
 {
     if constexpr (chunk_config::stats)
     {
@@ -388,19 +391,19 @@ void zero::Chunk<T>::block_clear([[maybe_unused]] int thr_rank)
 
     if constexpr (build_config::threaded)
     {
-        Base::free_block_to_pool(thr_rank, values_);
+        self.Base::free_block_to_pool(thr_rank, self.values_);
     }
     else
     {
-        Base::free_values();
-        derived().init_values_const_val();
+        self.Base::free_values();
+        self.init_values_const_val();
     }
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(int thr_rank)
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(this Derived& self, int thr_rank)
 {
-    T* old = try_mark_const_and_get_old();
+    T* old = self.try_mark_const_and_get_old();
     if (old)
     {
         if constexpr (chunk_config::stats)
@@ -410,13 +413,13 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(int thr_rank)
                                             static_cast<long>(shrink_array::alloc_chunk_count()));
             inc_chunk_release_pool<Chunk<T>>();
         }
-        Base::free_block_to_pool(thr_rank, old);
+        self.Base::free_block_to_pool(thr_rank, old);
     }
 }
 
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_st(int thr_rank, unsigned int n_elems)
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_st(this Derived& self, int thr_rank, unsigned int n_elems)
 {
     // CHUNK_STATS: a compression completing. Count here, not in init_values_const_val (also
     // reached from teardown/neutralisation, which are not compressions). The re-chunk
@@ -427,11 +430,14 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_st(int thr_rank, unsign
         add_chunk_bytes_freed<Chunk<T>>(static_cast<long>(sizeof(T)) * static_cast<long>(n_elems));
         inc_chunk_release_park<Chunk<T>>();
     }
-    release_st(thr_rank, n_elems, /*count_release=*/false);
+    self.release_st(thr_rank, n_elems, /*count_release=*/false);
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_st(int thr_rank, unsigned int n_elems, bool count_release)
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_st(this Derived& self,
+                                                              int           thr_rank,
+                                                              unsigned int  n_elems,
+                                                              bool          count_release)
 {
     // CHUNK_STATS: a release that is not a compression (re-chunk rebuild): bytes still
     // leave the live figure.
@@ -445,10 +451,10 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_st(int thr_rank, unsi
 
     if constexpr (build_config::any_check)
     {
-        if (!derived().written())
+        if (!self.written())
         {
             invariant_failed(std::source_location::current(), "trying to clear a chunk that is not written (chunk={})",
-                             this);
+                             &self);
         }
     }
 
@@ -458,15 +464,15 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_st(int thr_rank, unsi
     // and be popped for a 256-element chunk (overflow). The memset and the push must agree.
     auto& ll_block_free_thr = Manager::get_list_block_free_thr_for_size(thr_rank, n_elems);
 
-    Base::init_block(values_.load(), n_elems);
-    CHUNK_LEDGER_PARK(values_.load(), "clear_st.park"); // LIVE -> parked before it re-enters the pool
-    ll_block_free_thr.push_back(values_);
+    Base::init_block(self.values_.load(), n_elems);
+    CHUNK_LEDGER_PARK(self.values_.load(), "clear_st.park"); // LIVE -> parked before it re-enters the pool
+    ll_block_free_thr.push_back(self.values_);
 
-    derived().init_values_const_val();
+    self.init_values_const_val();
 }
 
 template <typename T, typename Derived>
-void zero::ChunkThreadPolicy<T, Derived, false>::clear_st()
+void zero::ChunkThreadPolicy<T, Derived, false>::clear_st(this Derived& self)
 {
     // CHUNK_STATS: serial twin of the OpenMP clear_st above.
     if constexpr (chunk_config::stats)
@@ -476,11 +482,11 @@ void zero::ChunkThreadPolicy<T, Derived, false>::clear_st()
                                         static_cast<long>(shrink_array::alloc_chunk_count()));
         inc_chunk_release_free<Chunk<T>>();
     }
-    release_st(/*count_release=*/false);
+    self.release_st(/*count_release=*/false);
 }
 
 template <typename T, typename Derived>
-void zero::ChunkThreadPolicy<T, Derived, false>::release_st(bool count_release)
+void zero::ChunkThreadPolicy<T, Derived, false>::release_st(this Derived& self, bool count_release)
 {
     if constexpr (chunk_config::stats)
     {
@@ -493,7 +499,7 @@ void zero::ChunkThreadPolicy<T, Derived, false>::release_st(bool count_release)
 
     if constexpr (build_config::is_debug)
     {
-        if (!derived().written())
+        if (!self.written())
         {
             // As ChunkBase::debug_check_written: clearing an unwritten chunk frees the shared
             // sentinel as a buffer.
@@ -501,9 +507,9 @@ void zero::ChunkThreadPolicy<T, Derived, false>::release_st(bool count_release)
         }
     }
 
-    Base::free_values();
+    self.Base::free_values();
 
-    derived().init_values_const_val();
+    self.init_values_const_val();
 }
 
 // ---------------------------------------------------------------------------
@@ -511,9 +517,9 @@ void zero::ChunkThreadPolicy<T, Derived, false>::release_st(bool count_release)
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
-T* zero::ChunkThreadPolicy<T, Derived, Enabled>::try_mark_const_and_get_old()
+T* zero::ChunkThreadPolicy<T, Derived, Enabled>::try_mark_const_and_get_old(this Derived& self)
 {
-    T* old = Base::values_load();
+    T* old = self.Base::values_load();
     if (old == Base::get_const_val1()) [[unlikely]]
     {
         return nullptr;
@@ -522,7 +528,7 @@ T* zero::ChunkThreadPolicy<T, Derived, Enabled>::try_mark_const_and_get_old()
     T* expected = old;
     T* new_ptr  = Base::get_const_val1();
 
-    if (!values_.compare_exchange_strong(expected, new_ptr, std::memory_order_acq_rel, std::memory_order_acquire))
+    if (!self.values_.compare_exchange_strong(expected, new_ptr, std::memory_order_acq_rel, std::memory_order_acquire))
         [[unlikely]]
     {
         return nullptr;
@@ -572,9 +578,9 @@ zero::Chunk<T>& zero::Chunk<T>::operator=(const Chunk<T>& other)
 }
 
 template <typename T>
-void zero::Chunk<T>::alloc_chunk([[maybe_unused]] int thr_rank)
+void zero::Chunk<T>::alloc_chunk(this auto& self, [[maybe_unused]] int thr_rank)
 {
-    if (is_const_val1())
+    if (self.is_const_val1())
     {
         if constexpr (chunk_config::stats)
         {
@@ -583,11 +589,11 @@ void zero::Chunk<T>::alloc_chunk([[maybe_unused]] int thr_rank)
 
         if constexpr (build_config::threaded)
         {
-            this->create_value(thr_rank);
+            self.create_value(thr_rank);
         }
         else
         {
-            this->create_value();
+            self.create_value();
         }
     }
 }

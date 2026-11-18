@@ -126,6 +126,27 @@
 #                           keeps its own per-rank structures afterwards; two
 #                           ACTIVE levels stop with an invariant failure
 #                           (re-run with --nested-active).
+#   fill_range_constant_validation  fill_range over whole chunks reads back
+#                           from every starting state (first value, second
+#                           value, materialised, partial range, one value per
+#                           chunk), and on zero_any leaves no covered chunk
+#                           materialised: it compresses each at once (zero
+#                           too, for a fill of first_value). A fill of the
+#                           constant the chunks hold, serial or from every
+#                           thread, materialises nothing.
+#   copy_range_constant_validation  copy_range over whole chunks reads back
+#                           its source from every starting state (uniform per
+#                           chunk, mixed, uniform but for one element the
+#                           three-element guess skips, partial range), and on
+#                           zero_any leaves no covered chunk with a uniform
+#                           source materialised: it compresses each at once.
+#   constant_switch_validation  a compressed chunk switched to another
+#                           constant by fill_range / copy_range reads back
+#                           after every switch (first -> second -> another
+#                           second -> first), a write into it materialises it
+#                           from its own constant, and on zero_any no switch
+#                           allocates a buffer and reclaim_second_values()
+#                           frees the constants no chunk holds any more.
 #   fill_range_mt_zero_and_zero_or_value_validation  the range ops in a TWO-variant build
 #                           (chunk_zero_and_zero_or_value): a zero::Array and a zero_or_value::Array side
 #                           by side, fill_range_mt of each compressible value.
@@ -203,7 +224,7 @@ function(validation_setup_target tgt)
     if (CHUNK_OPENMP)
         target_link_libraries(${tgt} PUBLIC OpenMP::OpenMP_CXX)
     endif ()
-    chunk_require_cxx20(${tgt} PRIVATE)
+    chunk_require_cxx_std(${tgt} PRIVATE)
     target_compile_definitions(${tgt} PRIVATE CHECK)
 endfunction()
 
@@ -268,8 +289,9 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         nested_region_validation concurrent_teams_validation iterator_validation
                         stale_proxy_validation
                         region_storage_validation compound_ops_validation bulk_write_team_validation
-                        shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
-                        no_init_release_validation nan_check_validation)
+                        fill_range_constant_validation copy_range_constant_validation
+                        constant_switch_validation shrink_to_fit_validation chunk_exchange_validation
+                        signed_zero_validation no_init_release_validation nan_check_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation)
 
 # Compile definitions of a variant at a geometry.
@@ -673,7 +695,7 @@ add_executable(bit_words_validation bit_words_validation.cpp)
 chunk_add_alloc_token_rt(bit_words_validation)
 target_include_directories(bit_words_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public)
 target_link_libraries(bit_words_validation PRIVATE Threads::Threads)
-chunk_require_cxx20(bit_words_validation PRIVATE)
+chunk_require_cxx_std(bit_words_validation PRIVATE)
 add_test(NAME bit_words_validation COMMAND bit_words_validation)
 set_property(TEST bit_words_validation PROPERTY LABELS validation)
 
@@ -685,7 +707,7 @@ chunk_add_alloc_token_rt(chunk_index_sample_validation)
 # fast_allocators/public: append_text.h, the noexcept integer writer it uses.
 target_include_directories(chunk_index_sample_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public
                                                                  ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-chunk_require_cxx20(chunk_index_sample_validation PRIVATE)
+chunk_require_cxx_std(chunk_index_sample_validation PRIVATE)
 add_test(NAME chunk_index_sample_validation COMMAND chunk_index_sample_validation)
 set_property(TEST chunk_index_sample_validation PROPERTY LABELS validation)
 
@@ -706,7 +728,7 @@ endif()
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   target_compile_definitions(env_parse_validation PRIVATE FAST_ALLOC_PMP_STD=1)
 endif()
-chunk_require_cxx20(env_parse_validation PRIVATE)
+chunk_require_cxx_std(env_parse_validation PRIVATE)
 add_test(NAME env_parse_validation COMMAND env_parse_validation)
 set_property(TEST env_parse_validation PROPERTY LABELS validation)
 
@@ -722,7 +744,7 @@ target_link_libraries(rank_registry_validation PRIVATE Threads::Threads)
 if (CHUNK_OPENMP)
   target_link_libraries(rank_registry_validation PRIVATE OpenMP::OpenMP_CXX)
 endif ()
-chunk_require_cxx20(rank_registry_validation PRIVATE)
+chunk_require_cxx_std(rank_registry_validation PRIVATE)
 add_test(NAME rank_registry_validation COMMAND rank_registry_validation)
 set_property(TEST rank_registry_validation PROPERTY LABELS validation)
 
@@ -746,7 +768,7 @@ endif()
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   target_compile_definitions(log_validation PRIVATE FAST_ALLOC_PMP_STD=1)
 endif()
-chunk_require_cxx20(log_validation PRIVATE)
+chunk_require_cxx_std(log_validation PRIVATE)
 add_test(NAME log_validation COMMAND log_validation)
 set_property(TEST log_validation PROPERTY LABELS validation)
 # ... and log_break_on_failure: its fatal child under gdb stops on SIGTRAP in
@@ -783,7 +805,7 @@ endif()
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   target_compile_definitions(team_loops_validation PRIVATE FAST_ALLOC_PMP_STD=1)
 endif()
-chunk_require_cxx20(team_loops_validation PRIVATE)
+chunk_require_cxx_std(team_loops_validation PRIVATE)
 add_test(NAME team_loops_validation COMMAND team_loops_validation)
 set_property(TEST team_loops_validation PROPERTY LABELS validation)
 
@@ -802,7 +824,7 @@ endif()
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   target_compile_definitions(team_sync_validation PRIVATE FAST_ALLOC_PMP_STD=1)
 endif()
-chunk_require_cxx20(team_sync_validation PRIVATE)
+chunk_require_cxx_std(team_sync_validation PRIVATE)
 add_test(NAME team_sync_validation COMMAND team_sync_validation)
 set_property(TEST team_sync_validation PROPERTY LABELS validation)
 
@@ -813,7 +835,7 @@ set_property(TEST team_sync_validation PROPERTY LABELS validation)
 add_executable(flat_address_set_validation flat_address_set_validation.cpp)
 chunk_add_alloc_token_rt(flat_address_set_validation)
 target_include_directories(flat_address_set_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-chunk_require_cxx20(flat_address_set_validation PRIVATE)
+chunk_require_cxx_std(flat_address_set_validation PRIVATE)
 add_test(NAME flat_address_set_validation COMMAND flat_address_set_validation)
 set_property(TEST flat_address_set_validation PROPERTY LABELS validation)
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
@@ -832,7 +854,7 @@ if (NOT CHUNK_STD_ALLOC)
     target_link_libraries(blk_allocator_validation PRIVATE OpenMP::OpenMP_CXX)
   endif ()
   chunk_add_alloc_token_rt(blk_allocator_validation)
-  chunk_require_cxx20(blk_allocator_validation PRIVATE)
+  chunk_require_cxx_std(blk_allocator_validation PRIVATE)
   # chunk/print.h (println), header-only: the include path, not the library.
   target_include_directories(blk_allocator_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public)
   foreach(_nthr 1 8)
@@ -851,13 +873,175 @@ if (CHUNK_OPENMP AND NOT CHUNK_STD_ALLOC)
   add_executable(slab_geometry_validation slab_geometry_validation.cpp)
   target_link_libraries(slab_geometry_validation PRIVATE fast_allocators OpenMP::OpenMP_CXX)
   chunk_add_alloc_token_rt(slab_geometry_validation)
-  chunk_require_cxx20(slab_geometry_validation PRIVATE)
+  chunk_require_cxx_std(slab_geometry_validation PRIVATE)
   # chunk/print.h (println), header-only: the include path, not the library.
   target_include_directories(slab_geometry_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public)
   add_test(NAME slab_geometry_validation COMMAND slab_geometry_validation)
   set_property(TEST slab_geometry_validation PROPERTY LABELS validation)
 endif()
 
+# --- mdspan_validation_<variant>: the mdspan view of chunk/mdspan.h (row-major
+# and tiled layouts, writes through the view, linear read-back), default static
+# size. Exits 77 -- skipped -- without <mdspan> or kokkos/mdspan.
+foreach(_vi RANGE ${_rt_nvar_last})
+  list(GET _rt_variant_names   ${_vi} _vname)
+  list(GET _rt_variant_libbase ${_vi} _libbase)
+  list(GET _rt_variant_macro   ${_vi} _vmacro)
+  if (TARGET ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    set(_tgt mdspan_validation_${_vname})
+    add_executable(${_tgt} mdspan_validation.cpp)
+    target_link_libraries(${_tgt} PRIVATE ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(${_tgt})
+    add_test(NAME ${_tgt} COMMAND ${_tgt})
+    set_property(TEST ${_tgt} PROPERTY LABELS validation)
+    set_property(TEST ${_tgt} PROPERTY SKIP_RETURN_CODE 77)
+  endif()
+endforeach()
+
+# --- mdspan_submdspan_validation_<variant>: md::submdspan of a row-major and of
+# a tiled view (chunk/mdspan.h), the tile operations on a tiled sub-view, at 1
+# and 8 threads. mdspan_submdspan_misaligned: a tiled slice off the tiles must
+# stop the program. Exits 77 -- skipped -- without a submdspan (kokkos/mdspan,
+# or a C++26 <mdspan>).
+foreach(_vi RANGE ${_rt_nvar_last})
+  list(GET _rt_variant_names   ${_vi} _vname)
+  list(GET _rt_variant_libbase ${_vi} _libbase)
+  list(GET _rt_variant_macro   ${_vi} _vmacro)
+  if (TARGET ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    set(_tgt mdspan_submdspan_validation_${_vname})
+    add_executable(${_tgt} mdspan_submdspan_validation.cpp)
+    target_link_libraries(${_tgt} PRIVATE ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(${_tgt})
+    validation_add_test(${_tgt} ${_tgt} "" "1;8")
+    foreach(_nthr 1 8)
+      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
+    endforeach()
+    if (_vname STREQUAL "zero_any")
+      add_test(NAME mdspan_submdspan_misaligned
+               COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=misaligned
+                       "-DEXPECT=a tiled sub-view takes ranges" -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_stop.cmake)
+      set_tests_properties(mdspan_submdspan_misaligned PROPERTIES LABELS validation
+                           SKIP_REGULAR_EXPRESSION "expect_stop: skipped \\(exit 77\\)")
+    endif()
+  endif()
+endforeach()
+
+# --- mdspan_tiled_dyn_validation_<variant>[_dyn]: md::layout_tiled_dyn (the tile
+# at run time) against layout_tiled, tiled_view_dyn's tile per chunk, the tile
+# operations on it; at the default static size, and at dyn for the variants
+# built there (a re-chunk under the view). Exits 77 without an mdspan.
+# This harness and mdspan_tile_ops_validation share their loops out with
+# `omp for` (dynamic and static,1 schedules), `omp atomic` and `omp single`:
+# at 8 threads in OpenMP builds only. Elsewhere the pragmas are ignored, and
+# every thread of the phase would run the whole loop (each tile negated 8
+# times: back to its start).
+if (CHUNK_OPENMP)
+  set(_md_omp_threads "1;8")
+else()
+  set(_md_omp_threads "1")
+endif()
+foreach(_vi RANGE ${_rt_nvar_last})
+  list(GET _rt_variant_names   ${_vi} _vname)
+  list(GET _rt_variant_libbase ${_vi} _libbase)
+  list(GET _rt_variant_macro   ${_vi} _vmacro)
+  foreach(_geom ${CHUNK_DEFAULT_SIZE} dyn)
+    if (TARGET ${_libbase}_${_geom})
+      if (_geom STREQUAL "dyn")
+        set(_tgt mdspan_tiled_dyn_validation_${_vname}_dyn)
+      else()
+        set(_tgt mdspan_tiled_dyn_validation_${_vname})
+      endif()
+      add_executable(${_tgt} mdspan_tiled_dyn_validation.cpp)
+      target_link_libraries(${_tgt} PRIVATE ${_libbase}_${_geom})
+      validation_variant_defs(${_tgt} ${_vmacro} ${_geom})
+      validation_setup_target(${_tgt})
+      validation_add_test(${_tgt} ${_tgt} "" "${_md_omp_threads}")
+      foreach(_nthr IN LISTS _md_omp_threads)
+        set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
+      endforeach()
+    endif()
+  endforeach()
+endforeach()
+
+# --- mdspan_tile_ops_validation_<variant>: md::for_each_tile / md::update_tiles
+# (chunk/mdspan_tile_ops.h) against the element path, at 1 and 8 threads (8:
+# OpenMP builds, see mdspan_tiled_dyn_validation above).
+# mdspan_tile_ops_misaligned: tiles smaller than a chunk inside a parallel
+# region must stop the program (OpenMP builds: a region is what is refused);
+# expect_stop.cmake, since ctest counts an abort as a failure.
+foreach(_vi RANGE ${_rt_nvar_last})
+  list(GET _rt_variant_names   ${_vi} _vname)
+  list(GET _rt_variant_libbase ${_vi} _libbase)
+  list(GET _rt_variant_macro   ${_vi} _vmacro)
+  if (TARGET ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    set(_tgt mdspan_tile_ops_validation_${_vname})
+    add_executable(${_tgt} mdspan_tile_ops_validation.cpp)
+    target_link_libraries(${_tgt} PRIVATE ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(${_tgt})
+    validation_add_test(${_tgt} ${_tgt} "" "${_md_omp_threads}")
+    foreach(_nthr IN LISTS _md_omp_threads)
+      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
+    endforeach()
+    if (CHUNK_OPENMP AND _vname STREQUAL "zero_any" AND CHUNK_DEFAULT_SIZE GREATER 64)
+      add_test(NAME mdspan_tile_ops_misaligned
+               COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=misaligned
+                       "-DEXPECT=two threads would share a chunk" -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_stop.cmake)
+      set_tests_properties(mdspan_tile_ops_misaligned PROPERTIES ENVIRONMENT OMP_NUM_THREADS=4 LABELS validation)
+    endif()
+  endif()
+endforeach()
+
+
+# --- mdspan_copy_box_validation_<variant>: md::copy_box_out / md::copy_box_in
+# (chunk/mdspan_tile_ops.h) against the element path, on tiled, row-major and
+# sub-views, serially and from every thread of a phase, at 1 and 8 threads.
+foreach(_vi RANGE ${_rt_nvar_last})
+  list(GET _rt_variant_names   ${_vi} _vname)
+  list(GET _rt_variant_libbase ${_vi} _libbase)
+  list(GET _rt_variant_macro   ${_vi} _vmacro)
+  if (TARGET ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    set(_tgt mdspan_copy_box_validation_${_vname})
+    add_executable(${_tgt} mdspan_copy_box_validation.cpp)
+    target_link_libraries(${_tgt} PRIVATE ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(${_tgt})
+    validation_add_test(${_tgt} ${_tgt} "" "1;8")
+    foreach(_nthr 1 8)
+      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
+    endforeach()
+  endif()
+endforeach()
+
+# --- mdspan_stencil_validation_<variant>: md::stencil_tiles / md::stencil_tiles_mt
+# (chunk/mdspan_tile_ops.h) against the stencil through f[i, j], serially, per
+# tile in an omp for and from every thread of a phase, at 1 and 8 threads.
+# mdspan_stencil_alias: a stencil from an array into itself must stop the
+# program (expect_stop.cmake).
+foreach(_vi RANGE ${_rt_nvar_last})
+  list(GET _rt_variant_names   ${_vi} _vname)
+  list(GET _rt_variant_libbase ${_vi} _libbase)
+  list(GET _rt_variant_macro   ${_vi} _vmacro)
+  if (TARGET ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    set(_tgt mdspan_stencil_validation_${_vname})
+    add_executable(${_tgt} mdspan_stencil_validation.cpp)
+    target_link_libraries(${_tgt} PRIVATE ${_libbase}_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(${_tgt})
+    validation_add_test(${_tgt} ${_tgt} "" "1;8")
+    foreach(_nthr 1 8)
+      set_property(TEST ${_tgt}_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
+    endforeach()
+    if (_vname STREQUAL "zero_any")
+      add_test(NAME mdspan_stencil_alias
+               COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=alias
+                       "-DEXPECT=the source and the destination are one array" -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_stop.cmake)
+      set_tests_properties(mdspan_stencil_alias PROPERTIES LABELS validation)
+    endif()
+  endif()
+endforeach()
 
 # shrink-build-stamp: every executable of this directory prints the build stamp
 # and is built by `check` (cmake/shrink_build_stamp.cmake).

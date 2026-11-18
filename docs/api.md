@@ -33,6 +33,11 @@ All names are in namespace `shrink_array`, `build_config` and `chunk_config` inc
 that of the linked library (`shrink_array::zero_any`, ...); `chunk_config::use_zero`,
 `chunk_config::use_zero_or_value` and `chunk_config::use_zero_any` tell which, at compile time.
 
+`chunk/mdspan.h` puts a multidimensional view, `f[i, j]`, on any of them (C++23 `mdspan`,
+row-major or in tiles aligned on the chunks), and `chunk/mdspan_tile_ops.h` reads and updates such
+a view tile by tile, a uniform tile in one call, and fills a box of it by runs: see
+[mdspan.md](mdspan.md).
+
 ## 3. Container operations
 
 What a `std::vector` has, with the differences that matter. **(S)** marks a sequential point:
@@ -51,9 +56,9 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | replace **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
 | iterate | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | const random-access iterators, by value |
 | compress **(S)** | `compress()` | a full compression pass now (`zero::Array`, `zero_or_value::Array`, `zero_any::Array`) |
-| free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` uses any more, so that their identifiers are reused; returns how many (`zero_any::Array`); a sequential point over **every** array of the type, see below |
+| free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` uses any more, so that their identifiers are reused; returns how many, 0 when refused (`zero_any::Array`); a sequential point over **every** array of the type, see below. `try_reclaim_second_values()` returns a `std::expected<std::size_t, ReclaimRefusal>`: how many, or why it was refused (`parallel_region`, `rechunk_in_progress`, `degraded_index`) |
 | statistics | `stats()`, `written_chunk_count()` | percentage and number of chunks holding a buffer (each array also prints one line when it is destroyed) |
-| geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones) |
+| geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones); a refused size is a warning of the log. `try_rechunk_to(n)`, `try_set_chunk_size(n)` and the free `try_set_active_chunk_size(n)` return a `std::expected<void, ChunkSizeError>` instead: nothing, or why (`not_pow2_or_x64`, `exceeds_buffer`, `fixed_geometry` in a static build), with no message |
 
 `zero_or_value` only: `set_second_value(v)` **(S)**, before the writes, and `second_value()`.
 
@@ -187,8 +192,8 @@ threads with these rather than with `omp_get_*`, so that the program builds with
 | `RechunkDecider` with `RechunkPolicy` | `chunk/rechunk_decider.h` | decides, tick after tick, whether a re-chunk is worth it |
 | `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)** |
 | `decider.print_rechunk_log()` | | the table of the re-chunks performed |
-| `a.rechunk_to(n)` **(S)** | | re-chunk one array to `n` elements per chunk |
-| `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a no-op in a static build |
+| `a.rechunk_to(n)` **(S)** | | re-chunk one array to `n` elements per chunk (`a.try_rechunk_to(n)`: says why a size is refused) |
+| `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a no-op in a static build (`a.try_set_chunk_size(n)`: says why a size is refused) |
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the process-wide chunk size, before `Runtime::init()`: the first geometry |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the size the calling thread's next chunk allocations are routed to; the library sets it before each allocation. Not a new array's geometry: arrays are born at `set_active_chunk_size()`, `a.set_chunk_size(n)` sets an empty one's |
 | `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | the metadata of one chunk, for the advisor's options |

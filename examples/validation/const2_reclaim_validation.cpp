@@ -57,6 +57,7 @@
 
 #include <cstdio>     // std::snprintf, std::remove, std::getline
 #include <cstdlib>    // std::system
+#include <format>     // std::format
 #include <fstream>    // the --rounds child's log
 #include <string>     // std::string, std::to_string, std::getline
 #include <sys/wait.h> // WIFEXITED, WEXITSTATUS
@@ -268,21 +269,21 @@ int run(int argc, char** argv)
         {
             const double base = 1000. * (r + 1);
             fill(arr, nch, chunk_sz, base);
-            char where[64];
-            std::snprintf(where, sizeof where, "round %d: entries before the reclaim", r);
-            expect_eq(where, entries(), r == 0 ? nch : 2 * nch);
-            std::snprintf(where, sizeof where, "round %d: freed", r);
+            std::string where;
+            where = std::format("round {}: entries before the reclaim", r);
+            expect_eq(where.c_str(), entries(), r == 0 ? nch : 2 * nch);
+            where            = std::format("round {}: freed", r);
             const long freed = reclaim();
             freed_a += freed;
-            expect_eq(where, freed, r == 0 ? 0 : nch);
-            std::snprintf(where, sizeof where, "round %d: entries after", r);
-            expect_eq(where, entries(), nch);
-            std::snprintf(where, sizeof where, "round %d: identifiers in use (stats)", r);
-            expect_eq(where, in_use(), entries());
-            std::snprintf(where, sizeof where, "round %d: identifiers handed out", r);
-            expect_le(where, handed_out(), 2 * nch);
-            std::snprintf(where, sizeof where, "round %d: values", r);
-            expect_values(where, arr, nch, chunk_sz, base, base);
+            expect_eq(where.c_str(), freed, r == 0 ? 0 : nch);
+            where = std::format("round {}: entries after", r);
+            expect_eq(where.c_str(), entries(), nch);
+            where = std::format("round {}: identifiers in use (stats)", r);
+            expect_eq(where.c_str(), in_use(), entries());
+            where = std::format("round {}: identifiers handed out", r);
+            expect_le(where.c_str(), handed_out(), 2 * nch);
+            where = std::format("round {}: values", r);
+            expect_values(where.c_str(), arr, nch, chunk_sz, base, base);
         }
         const SecondValueStats after_a = Arr::second_value_stats();
         expect_eq("stats: reclaims counted", static_cast<long>(after_a.reclaims - before_a.reclaims), 4);
@@ -348,13 +349,16 @@ int run(int argc, char** argv)
             fill(arr, nch, chunk_sz, 10000.);
             const std::size_t refused_before = Arr::second_value_stats().refused_parallel;
             long              in_region      = -1;
+            long              why            = -1; // the ReclaimRefusal, -1 for none
             int               team           = 0;
 #pragma omp parallel
             {
 #pragma omp masked
                 {
-                    team      = CHUNK_PMP_NUM_THREADS;
-                    in_region = reclaim();
+                    team             = CHUNK_PMP_NUM_THREADS;
+                    const auto tried = Arr::try_reclaim_second_values();
+                    in_region        = static_cast<long>(tried.value_or(0));
+                    why              = tried ? -1 : static_cast<long>(tried.error());
                 }
             }
             // A team of one is an inactive region: no other thread, the call
@@ -362,6 +366,8 @@ int run(int argc, char** argv)
             const bool active = team > 1;
             expect_eq(active ? "freed inside the (active) region" : "freed inside the (inactive) region", in_region,
                       active ? 0 : nch);
+            expect_eq("try_reclaim_second_values: the refusal says why", why,
+                      active ? static_cast<long>(ReclaimRefusal::parallel_region) : -1);
             // The refusal is counted: 0 freed, but not "nothing to free".
             expect_eq("stats: refused in a parallel region",
                       static_cast<long>(Arr::second_value_stats().refused_parallel - refused_before), active ? 1 : 0);
@@ -403,10 +409,14 @@ int run(int argc, char** argv)
             const std::size_t refused_before = Arr::second_value_stats().refused_rechunk;
             g_in_rechunk_rebuild.store(true, std::memory_order_release);
             const long during = reclaim();
+            const auto tried  = Arr::try_reclaim_second_values();
             g_in_rechunk_rebuild.store(false, std::memory_order_release);
             expect_eq("freed during a re-chunk rebuild", during, 0);
+            expect_eq("try_reclaim_second_values during a re-chunk: the refusal says why",
+                      tried ? -1L : static_cast<long>(tried.error()),
+                      static_cast<long>(ReclaimRefusal::rechunk_in_progress));
             expect_eq("stats: refused during a re-chunk",
-                      static_cast<long>(Arr::second_value_stats().refused_rechunk - refused_before), 1);
+                      static_cast<long>(Arr::second_value_stats().refused_rechunk - refused_before), 2);
             set_active_chunk_size(ambient);
             set_thread_chunk_size(ambient);
         }

@@ -82,18 +82,6 @@ class ParallelSupportCommon
      *       that mode queues deferred ops at all.
      */
     void flush_pending_deferred_ops(bool force = false, bool own_rank_only = false);
-
-  protected:
-    /** @brief CRTP down-cast: the concrete array this mixin is a base of. */
-    [[nodiscard]] Derived& self() noexcept
-    {
-        return static_cast<Derived&>(*this);
-    }
-    /** @copydoc self() */
-    [[nodiscard]] const Derived& self() const noexcept
-    {
-        return static_cast<const Derived&>(*this);
-    }
 };
 
 /**

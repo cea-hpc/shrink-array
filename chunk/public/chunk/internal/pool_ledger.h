@@ -303,7 +303,7 @@ inline void report_live_blocks() noexcept
         // any extra container dependency.
         struct Row
         {
-            int         state;
+            BState      state;
             const char* site;
             std::size_t count;
         };
@@ -326,7 +326,7 @@ inline void report_live_blocks() noexcept
             int i = 0;
             for (; i < n_rows; ++i)
             {
-                if (rows[i].state == static_cast<int>(rec.state) && rows[i].site == rec.last_site)
+                if (rows[i].state == rec.state && rows[i].site == rec.last_site)
                 {
                     break;
                 }
@@ -337,15 +337,14 @@ inline void report_live_blocks() noexcept
                 {
                     continue; // table full: still counted in the totals above
                 }
-                rows[n_rows++] = Row{.state = static_cast<int>(rec.state), .site = rec.last_site, .count = 0};
+                rows[n_rows++] = Row{.state = rec.state, .site = rec.last_site, .count = 0};
             }
             ++rows[i].count;
         }
         CHUNK_LOG_ALWAYS(ledger, "report: blocks still recorded at exit: {} LIVE, {} PARKED", n_live, n_parked);
         for (int i = 0; i < n_rows; ++i)
         {
-            CHUNK_LOG_ALWAYS(ledger, "report:   {:<7} {:8}  last site: {}",
-                             rows[i].state == static_cast<int>(BState::live) ? "LIVE" : "PARKED", rows[i].count,
+            CHUNK_LOG_ALWAYS(ledger, "report:   {:<7} {:8}  last site: {}", bstate_name(rows[i].state), rows[i].count,
                              rows[i].site);
         }
         if (n_live == 0 && n_parked == 0)

@@ -19,10 +19,11 @@
 #include <cstdlib>   // std::abort
 #include <exception> // std::exception (main's catch)
 #include <ctime>     // std::time
-#include <iostream>  // std::cout, std::cerr
 #include <random>    // std::mt19937, std::uniform_int_distribution, std::default_random_engine
 #include <array>     // std::array
 #include <fstream>   // std::ifstream, std::ofstream
+#include <cstdio>    // stderr, std::fprintf (main's catch)
+#include <print>     // std::println, std::print
 #include <algorithm> // For std::shuffle
 #include <string>    // std::string, std::to_string
 
@@ -31,7 +32,6 @@
 #include <type_traits> // std::is_same_v (the simd clauses)
 
 #include <vector> // std::vector
-#include <format> // std::format (the filling rates)
 
 
 #include "chunk/runtime.h"    // Runtime, Runtime::shutdown
@@ -58,7 +58,7 @@ double convert_memory(double memory_value)
     }
     else
     {
-        std::cerr << "Error: cannot open the file.\n";
+        std::println(stderr, "Error: cannot open the file.");
     }
 
     return megabytes;
@@ -67,7 +67,7 @@ double convert_memory(double memory_value)
 // Save seed to file
 void save_seed_to_file(unsigned seed, const std::string& filename)
 {
-    std::cout << "\nSave seed in file\n";
+    std::println("\nSave seed in file");
 
     if (std::ofstream file(filename); file.is_open())
     {
@@ -76,7 +76,7 @@ void save_seed_to_file(unsigned seed, const std::string& filename)
     }
     else
     {
-        std::cerr << "Unable to open file for saving seed." << '\n';
+        std::println(stderr, "Unable to open file for saving seed.");
     }
 }
 
@@ -91,9 +91,9 @@ unsigned load_seed_to_file(const std::string& filename)
     }
     else
     {
-        std::cerr << "Unable to open file for loading seed. --> create new one" << '\n';
+        std::println(stderr, "Unable to open file for loading seed. --> create new one");
     }
-    std::cout << "\nLoad seed in file\n";
+    std::println("\nLoad seed in file");
 
     return seed;
 }
@@ -198,12 +198,12 @@ try
 
     const int max_thr = shrink_array::max_threads();
 
-    std::cout << "Number of threads : " << max_thr << '\n';
+    std::println("Number of threads : {}", max_thr);
 
     auto start = std::chrono::steady_clock::now();
 
-    std::cout << "Initialisation ..." << '\n';
-    std::cout << "Creation of arrays ..." << '\n';
+    std::println("Initialisation ...");
+    std::println("Creation of arrays ...");
 
     zero::Array<double> array_chunk1(sz);
     zero::Array<double> array_chunk2(sz);
@@ -219,7 +219,7 @@ try
     auto                          end             = std::chrono::steady_clock::now();
     std::chrono::duration<double> elapsed_seconds = end - start;
     start                                         = end;
-    std::cout << "\nElapsed time creation : " << elapsed_seconds.count() << "s\n";
+    std::println("\nElapsed time creation : {:g}s", elapsed_seconds.count());
 
 #pragma omp parallel for default(shared)
     for (int i = 0; i < sz; ++i)
@@ -231,7 +231,7 @@ try
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
     start           = end;
-    std::cout << "\nElapsed time Initialisation to zero: " << elapsed_seconds.count() << "s\n";
+    std::println("\nElapsed time Initialisation to zero: {:g}s", elapsed_seconds.count());
 
     const int min = 1;
     const int max = sz;
@@ -248,7 +248,7 @@ try
     // Create a uniform distribution for the starting points of the intervals
     std::uniform_int_distribution start_distribution(min, max);
 
-    std::cout << "Iteration ..." << '\n';
+    std::println("Iteration ...");
 
     std::array<int, iter_max> array_size{};
     std::array<int, iter_max> array_start{};
@@ -271,7 +271,7 @@ try
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
     start           = end;
-    std::cout << "\nElapsed time distribution : " << elapsed_seconds.count() << "s\n";
+    std::println("\nElapsed time distribution : {:g}s", elapsed_seconds.count());
 
     const int progress_interval = iter_max / 10;
 
@@ -320,9 +320,7 @@ try
 
         if (k % freq_reset == 0)
         {
-            std::cout << "Interval "
-                      << ": [" << start0 << ", " << end0 << "]"
-                      << " size : " << size << "\n";
+            std::println("Interval : [{}, {}] size : {}", start0, end0, size);
 
             int i = start0;
 
@@ -371,12 +369,12 @@ try
         // Print the progress every 10%
         if (k % progress_interval == 0)
         {
-            std::cout << "Progression : " << std::format("{:.2f}", progress) << "%" << '\n';
+            std::println("Progression : {:.2f}%", progress);
         }
 
         if (k % freq_compress == 0)
         {
-            std::cout << "Compression\n";
+            std::println("Compression");
 
             array_chunk1.compress();
             array_chunk2.compress();
@@ -386,14 +384,16 @@ try
 
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
-    std::cout << "\nElapsed time computation : " << elapsed_seconds.count() << "s\n";
+    // {:.2f} for these three: the "Progression" line, printed at k == 0,
+    // always left std::fixed / setprecision(2) on std::cout before them.
+    std::println("\nElapsed time computation : {:.2f}s", elapsed_seconds.count());
 
-    std::cout << arr2[2] << '\n';
+    std::println("{:.2f}", static_cast<double>(arr2[2]));
 
     const auto lbd = [](const zero::Array<double>& arr)
     {
         const double sz0 = arr.stats();
-        std::cout << "Chunk filling rate : " << std::format("{:.2f}", sz0) << "%" << '\n';
+        std::println("Chunk filling rate : {:.2f}%", sz0);
     };
 
     lbd(array_chunk1);
@@ -409,11 +409,11 @@ try
     if (getrusage(RUSAGE_SELF, &usage) == 0)
     {
         const long rss = usage.ru_maxrss; // Resident Set Size in kilobytes
-        std::cout << "\nMemory consumption : " << convert_memory(static_cast<double>(rss * 1024)) << " Mo \n\n";
+        std::println("\nMemory consumption : {:.2f} Mo \n", convert_memory(static_cast<double>(rss * 1024)));
     }
     else
     {
-        std::cerr << "Unable to retrieve information from memory." << '\n';
+        std::println(stderr, "Unable to retrieve information from memory.");
     }
 
     arr1.clear();
@@ -427,6 +427,6 @@ try
 catch (const std::exception& e)
 {
     // A failed allocation or std::format: said, not std::terminate().
-    std::cerr << "vectorisation_demo: " << e.what() << '\n';
+    std::fprintf(stderr, "vectorisation_demo: %s\n", e.what());
     return 2;
 }

@@ -20,7 +20,7 @@
 #include <algorithm> // std::min
 #include <cmath>     // std::round, std::sin (array_quant)
 #include <chrono>    // std::chrono::steady_clock
-#include <iostream>  // std::cout
+#include <print>     // std::println
 
 #include "bench_phases.h" // bench_phase_fill (defined here), BenchArrays
 
@@ -124,7 +124,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                     end             = std::chrono::steady_clock::now();
                     elapsed_seconds = end - start;
                     start           = end;
-                    std::cout << "\nElapsed time init zero loops : " << elapsed_seconds.count() << "s\n";
+                    std::println("\nElapsed time init zero loops : {:.6f}s", elapsed_seconds.count());
                 },
                 bench_par::nowait);
 
@@ -195,7 +195,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                     end             = std::chrono::steady_clock::now();
                     elapsed_seconds = end - start;
                     start           = end;
-                    std::cout << "\nElapsed time init 2nd values loops : " << elapsed_seconds.count() << "s\n";
+                    std::println("\nElapsed time init 2nd values loops : {:.6f}s", elapsed_seconds.count());
                 },
                 bench_par::nowait);
 
@@ -285,7 +285,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                     end             = std::chrono::steady_clock::now();
                     elapsed_seconds = end - start;
                     start           = end;
-                    std::cout << "\nElapsed time other loops : " << elapsed_seconds.count() << "s\n";
+                    std::println("\nElapsed time other loops : {:.6f}s", elapsed_seconds.count());
                 },
                 bench_par::nowait);
 

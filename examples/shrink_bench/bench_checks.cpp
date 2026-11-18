@@ -17,9 +17,9 @@
 /// @file bench_checks.cpp
 /// @brief The reference-file verification pass. See bench_phases.h.
 
-#include <cstdint>  // std::uint64_t
-#include <iostream> // std::cout
-#include <string>   // std::string, std::to_string
+#include <cstdint> // std::uint64_t
+#include <string>  // std::string, std::to_string
+#include <print>   // std::println
 
 #include "bench_config.h" // the CONSTEXPR macro, empty since the check/perf merge
 #include "bench_phases.h" // bench_check_all (defined here), BenchIoFlags
@@ -137,7 +137,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
             // them: a fold helper taking its VectorChecksum arguments by value
             // would sum into copies and lose the per-thread sums.
 
-            std::cout << "\n";
+            std::println("");
 
             bench_par::region(
                 [&]([[maybe_unused]] bench_par::Team& team)
@@ -211,7 +211,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
             array_mask_ch  = ~array_mask_ch;
             array_conn_ch  = ~array_conn_ch;
 
-            std::cout << "\n";
+            std::println("");
 
             bench_par::region(
                 [&]([[maybe_unused]] bench_par::Team& team)

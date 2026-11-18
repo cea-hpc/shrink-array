@@ -20,9 +20,9 @@
  *        every iteration, drawn up front.
  */
 
-#include <cassert>  // assert
-#include <iostream> // std::cout
-#include <random>   // std::mt19937, std::uniform_int_distribution
+#include <cassert> // assert
+#include <random>  // std::mt19937, std::uniform_int_distribution
+#include <print>   // std::println
 
 #include "Containers.h" // dispatch
 #include "Simu.h"       // Simu::compute_distribution
@@ -46,14 +46,11 @@ void Simu::compute_distribution()
 
     ll.resize(n_materials);
 
-    array_size.resize(iter_max);
-    array_start.resize(iter_max);
+    array_size.resize(iter_max, n_materials);
+    array_start.resize(iter_max, n_materials);
 
     for (int it = 0; it < iter_max; ++it)
     {
-        array_size[it].resize(n_materials);
-        array_start[it].resize(n_materials);
-
         //  we store the distribution in tables this allows the parallelization of the next loops
 
         for (int mat = 0; mat < n_materials; ++mat)
@@ -73,15 +70,15 @@ void Simu::compute_distribution()
                 assert(size <= interval_vector);
             }
 
-            array_size[it][mat]  = size;
-            array_start[it][mat] = begin;
+            array_size[it, mat]  = size;
+            array_start[it, mat] = begin;
 
             if (is_verbose())
             {
                 const int end = begin + size;
 
-                std::cout << "Iteration : " << it << " : distribution material #" << mat << " start : " << begin
-                          << " end : " << end << " size : " << size << "\n";
+                std::println("Iteration : {} : distribution material #{} start : {} end : {} size : {}", it, mat, begin,
+                             end, size);
             }
         }
     }

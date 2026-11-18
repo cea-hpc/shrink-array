@@ -18,11 +18,10 @@
 
 #include <algorithm> // std::max
 #include <cstddef>   // std::size_t
-#include <iomanip>   // std::setw, std::setprecision
-#include <iostream>  // std::cout
 #include <map>       // std::map
-#include <sstream>   // std::ostringstream
 #include <string>    // std::string
+#include <format>    // std::format (format_memory)
+#include <print>     // std::println (print)
 
 #include "chunk/internal/term_color.h" // tc (TermColor)
 #include "chunk/internal/pmp_chunk.h"  // CHUNK_PMP_* macros — used HERE, not via includers
@@ -73,18 +72,20 @@ class GlobalStatsChunkList
         long double total_metadata_mem = 0;
         const int   n_threads          = CHUNK_PMP_MAX_THREADS;
 
-        std::cout << "\n" << tc.cyan << std::string(total_width, '=') << tc.reset << "\n";
-        std::cout << tc.bold << tc.cyan << std::string((total_width - 35) / 2, ' ')
-                  << "GLOBAL COMPRESSION LISTS MONITORING" << tc.reset << "\n";
-        std::cout << tc.white << " Configuration: " << tc.bold << n_threads << tc.reset << tc.white << " active threads"
-                  << tc.reset << "\n";
-        std::cout << tc.cyan << std::string(total_width, '=') << tc.reset << "\n";
+        const std::string rule_eq(total_width, '=');
+        const std::string rule_dash(total_width, '-');
 
-        std::cout << tc.bold << std::left << std::setw(col_type) << "Chunk Type Instance" << std::right
-                  << std::setw(col_data) << "Allocated Chunks" << std::right << std::setw(col_list)
-                  << "Op-List Capacity" << std::right << std::setw(col_mem) << "List Memory" << tc.reset << "\n";
+        std::println("\n{}{}{}", tc.cyan, rule_eq, tc.reset);
+        std::println("{}{}{:{}}GLOBAL COMPRESSION LISTS MONITORING{}", tc.bold, tc.cyan, "", (total_width - 35) / 2,
+                     tc.reset);
+        std::println("{} Configuration: {}{}{}{} active threads{}", tc.white, tc.bold, n_threads, tc.reset, tc.white,
+                     tc.reset);
+        std::println("{}{}{}", tc.cyan, rule_eq, tc.reset);
 
-        std::cout << std::string(total_width, '-') << "\n";
+        std::println("{}{:<{}}{:>{}}{:>{}}{:>{}}{}", tc.bold, "Chunk Type Instance", col_type, "Allocated Chunks",
+                     col_data, "Op-List Capacity", col_list, "List Memory", col_mem, tc.reset);
+
+        std::println("{}", rule_dash);
 
         for (const auto& [name, stats] : all_stats_)
         {
@@ -92,17 +93,16 @@ class GlobalStatsChunkList
             const long double type_list_bytes     = static_cast<long double>(total_list_capacity) * stats.element_size;
             total_metadata_mem += type_list_bytes;
 
-            std::cout << std::left << std::setw(col_type) << name << tc.green << std::right << std::setw(col_data)
-                      << stats.allocated_chunks << tc.reset << tc.yellow << std::right << std::setw(col_list)
-                      << total_list_capacity << tc.reset << tc.red << std::right << std::setw(col_mem)
-                      << format_memory(type_list_bytes) << tc.reset << "\n";
+            std::println("{:<{}}{}{:>{}}{}{}{:>{}}{}{}{:>{}}{}", name, col_type, tc.green, stats.allocated_chunks,
+                         col_data, tc.reset, tc.yellow, total_list_capacity, col_list, tc.reset, tc.red,
+                         format_memory(type_list_bytes), col_mem, tc.reset);
         }
 
-        std::cout << std::string(total_width, '-') << "\n";
-        std::cout << tc.bold << "AGGREGATED METADATA OVERHEAD:" << tc.reset << "\n";
-        std::cout << std::left << std::setw(40) << " Total footprint for tracking lists" << ": " << tc.bold << tc.green
-                  << format_memory(total_metadata_mem) << tc.reset << "\n";
-        std::cout << tc.cyan << std::string(total_width, '=') << tc.reset << "\n\n";
+        std::println("{}", rule_dash);
+        std::println("{}AGGREGATED METADATA OVERHEAD:{}", tc.bold, tc.reset);
+        std::println("{:<40}: {}{}{}{}", " Total footprint for tracking lists", tc.bold, tc.green,
+                     format_memory(total_metadata_mem), tc.reset);
+        std::println("{}{}{}\n", tc.cyan, rule_eq, tc.reset);
     }
 
   private:
@@ -113,27 +113,19 @@ class GlobalStatsChunkList
         const long double mib = kib / 1024.0L;
         const long double gib = mib / 1024.0L;
 
-        std::ostringstream oss;
-        oss << std::fixed << std::setprecision(2);
-
         if (gib >= 1.0L)
         {
-            oss << gib << " Go";
+            return std::format("{:.2f} Go", gib);
         }
-        else if (mib >= 1.0L)
+        if (mib >= 1.0L)
         {
-            oss << mib << " Mo";
+            return std::format("{:.2f} Mo", mib);
         }
-        else if (kib >= 1.0L)
+        if (kib >= 1.0L)
         {
-            oss << kib << " Ko";
+            return std::format("{:.2f} Ko", kib);
         }
-        else
-        {
-            oss << static_cast<long long>(bytes) << " bytes";
-        }
-
-        return oss.str();
+        return std::format("{} bytes", static_cast<long long>(bytes));
     }
 
     std::map<std::string, TypeStats> all_stats_;

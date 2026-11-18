@@ -48,9 +48,10 @@ namespace shrink_array
 // the proxy is not armed. Callers read the fields THROUGH this pointer: see the
 // note on set_info_on_chunk() below for why not through a returned copy.
 template <typename T, typename Derived>
-const zero_or_value::ProxySpec<T, Derived>::InfArrayT* zero_or_value::ProxySpec<T, Derived>::armed_inf_array() const
+const zero_or_value::ProxySpec<T, Derived>::InfArrayT*
+zero_or_value::ProxySpec<T, Derived>::armed_inf_array(this const Derived& self)
 {
-    if (inf_array_src_ != nullptr) [[likely]]
+    if (self.inf_array_src_ != nullptr) [[likely]]
     {
         if constexpr (build_config::any_check)
         {
@@ -58,9 +59,9 @@ const zero_or_value::ProxySpec<T, Derived>::InfArrayT* zero_or_value::ProxySpec<
             // value compare would raise a false alarm on a NaN second value.
             // Once per (array, idx, array_id) and registry generation, not per
             // write: see verify_once_per_generation().
-            const auto ptr      = get_ptr_on_array();
-            const int  idx      = inf_array_src_->idx;
-            const int  array_id = inf_array_src_->array_id;
+            const auto ptr      = self.get_ptr_on_array();
+            const int  idx      = self.inf_array_src_->idx;
+            const int  array_id = self.inf_array_src_->array_id;
             internal::verify_once_per_generation(
                 ptr, std::tuple{ptr, idx, array_id},
                 [ptr, idx, array_id]
@@ -68,33 +69,34 @@ const zero_or_value::ProxySpec<T, Derived>::InfArrayT* zero_or_value::ProxySpec<
                     const InfArrayT reg = Derived::get_info_second_value(ptr);
                     if (reg.idx != idx || reg.array_id != array_id)
                     {
-                        CHUNK_INVARIANT_FAILED(
-                            "zero_or_value::ProxySpec::load_inf_array: armed (index_value {}, array_id {}) "
-                            "differs from the registry's (index_value {}, array_id {}) for array {} -- a "
-                            "registry write without sync_registry_mirror()?",
-                            idx, array_id, reg.idx, reg.array_id, ptr);
+                        CHUNK_INVARIANT_FAILED("zero_or_value::ProxySpec::load_inf_array: armed (idx {}, array_id {}) "
+                                               "differs from the registry's (idx {}, array_id {}) for array {} -- a "
+                                               "registry write without sync_registry_mirror()?",
+                                               idx, array_id, reg.idx, reg.array_id, ptr);
                     }
                 });
         }
     }
-    return inf_array_src_;
+    return self.inf_array_src_;
 }
 
 template <typename T, typename Derived>
-zero_or_value::ProxySpec<T, Derived>::InfArrayT zero_or_value::ProxySpec<T, Derived>::load_inf_array() const
+zero_or_value::ProxySpec<T, Derived>::InfArrayT
+zero_or_value::ProxySpec<T, Derived>::load_inf_array(this const Derived& self)
 {
-    if (const InfArrayT* src = armed_inf_array()) [[likely]]
+    if (const InfArrayT* src = self.armed_inf_array()) [[likely]]
     {
         return *src;
     }
-    return Derived::get_info_second_value(get_ptr_on_array());
+    return Derived::get_info_second_value(self.get_ptr_on_array());
 }
 
 template <typename T, typename Derived>
     requires is_bool_like_v<T>
-const zero_or_value::ProxySpec<T, Derived>::InfArrayT* zero_or_value::ProxySpec<T, Derived>::armed_inf_array() const
+const zero_or_value::ProxySpec<T, Derived>::InfArrayT*
+zero_or_value::ProxySpec<T, Derived>::armed_inf_array(this const Derived& self)
 {
-    if (inf_array_src_ != nullptr) [[likely]]
+    if (self.inf_array_src_ != nullptr) [[likely]]
     {
         if constexpr (build_config::any_check)
         {
@@ -102,9 +104,9 @@ const zero_or_value::ProxySpec<T, Derived>::InfArrayT* zero_or_value::ProxySpec<
             // value compare would raise a false alarm on a NaN second value.
             // Once per (array, idx, array_id) and registry generation, not per
             // write: see verify_once_per_generation().
-            const auto ptr      = get_ptr_on_array();
-            const int  idx      = inf_array_src_->idx;
-            const int  array_id = inf_array_src_->array_id;
+            const auto ptr      = self.get_ptr_on_array();
+            const int  idx      = self.inf_array_src_->idx;
+            const int  array_id = self.inf_array_src_->array_id;
             internal::verify_once_per_generation(
                 ptr, std::tuple{ptr, idx, array_id},
                 [ptr, idx, array_id]
@@ -112,27 +114,27 @@ const zero_or_value::ProxySpec<T, Derived>::InfArrayT* zero_or_value::ProxySpec<
                     const InfArrayT reg = Derived::get_info_second_value(ptr);
                     if (reg.idx != idx || reg.array_id != array_id)
                     {
-                        CHUNK_INVARIANT_FAILED(
-                            "zero_or_value::ProxySpec::load_inf_array: armed (index_value {}, array_id {}) "
-                            "differs from the registry's (index_value {}, array_id {}) for array {} -- a "
-                            "registry write without sync_registry_mirror()?",
-                            idx, array_id, reg.idx, reg.array_id, ptr);
+                        CHUNK_INVARIANT_FAILED("zero_or_value::ProxySpec::load_inf_array: armed (idx {}, array_id {}) "
+                                               "differs from the registry's (idx {}, array_id {}) for array {} -- a "
+                                               "registry write without sync_registry_mirror()?",
+                                               idx, array_id, reg.idx, reg.array_id, ptr);
                     }
                 });
         }
     }
-    return inf_array_src_;
+    return self.inf_array_src_;
 }
 
 template <typename T, typename Derived>
     requires is_bool_like_v<T>
-zero_or_value::ProxySpec<T, Derived>::InfArrayT zero_or_value::ProxySpec<T, Derived>::load_inf_array() const
+zero_or_value::ProxySpec<T, Derived>::InfArrayT
+zero_or_value::ProxySpec<T, Derived>::load_inf_array(this const Derived& self)
 {
-    if (const InfArrayT* src = armed_inf_array()) [[likely]]
+    if (const InfArrayT* src = self.armed_inf_array()) [[likely]]
     {
         return *src;
     }
-    return Derived::get_info_second_value(get_ptr_on_array());
+    return Derived::get_info_second_value(self.get_ptr_on_array());
 }
 
 // Every write runs one of these. They take the fields from the armed mirror --
@@ -145,42 +147,42 @@ zero_or_value::ProxySpec<T, Derived>::InfArrayT zero_or_value::ProxySpec<T, Deri
 // (replay, *_from_key) keep the registry path: rare, and a registry lookup
 // costs more than the stall anyway.
 template <typename T, typename Derived>
-void zero_or_value::ProxySpec<T, Derived>::set_info_on_chunk()
+void zero_or_value::ProxySpec<T, Derived>::set_info_on_chunk(this Derived& self)
 {
-    if (const InfArrayT* src = armed_inf_array()) [[likely]]
+    if (const InfArrayT* src = self.armed_inf_array()) [[likely]]
     {
-        inf_array_    = *src;
-        second_value_ = src->second_value;
-        idx_          = src->idx;
-        derived().set_array_id(src->array_id); // what set_array_id() would read back from inf_array
+        static_cast<ProxySpec&>(self).inf_array_ = *src;
+        self.second_value_                       = src->second_value;
+        self.idx_                                = src->idx;
+        self.set_array_id(src->array_id); // what set_array_id() would read back from inf_array_
     }
     else
     {
-        inf_array_    = Derived::get_info_second_value(get_ptr_on_array());
-        second_value_ = inf_array_.second_value;
-        idx_          = inf_array_.idx;
-        derived().set_array_id();
+        static_cast<ProxySpec&>(self).inf_array_ = Derived::get_info_second_value(self.get_ptr_on_array());
+        self.second_value_                       = static_cast<ProxySpec&>(self).inf_array_.second_value;
+        self.idx_                                = static_cast<ProxySpec&>(self).inf_array_.idx;
+        self.set_array_id();
     }
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        derived().set_ptr_is_inside_chunk_list_to_compress();
+        self.set_ptr_is_inside_chunk_list_to_compress();
     }
 }
 
 template <typename T, typename Derived>
-void zero_or_value::ProxySpec<T, Derived>::set_info_second_value_idx()
+void zero_or_value::ProxySpec<T, Derived>::set_info_second_value_idx(this Derived& self)
 {
-    if (const InfArrayT* src = armed_inf_array()) [[likely]]
+    if (const InfArrayT* src = self.armed_inf_array()) [[likely]]
     {
-        inf_array_    = *src;
-        second_value_ = src->second_value;
-        idx_          = src->idx;
+        static_cast<ProxySpec&>(self).inf_array_ = *src;
+        self.second_value_                       = src->second_value;
+        self.idx_                                = src->idx;
         return;
     }
-    inf_array_    = Derived::get_info_second_value(get_ptr_on_array());
-    second_value_ = inf_array_.second_value;
-    idx_          = inf_array_.idx;
+    static_cast<ProxySpec&>(self).inf_array_ = Derived::get_info_second_value(self.get_ptr_on_array());
+    self.second_value_                       = static_cast<ProxySpec&>(self).inf_array_.second_value;
+    self.idx_                                = static_cast<ProxySpec&>(self).inf_array_.idx;
 }
 
 template <typename T, typename Derived>
@@ -191,41 +193,24 @@ void zero_or_value::ProxySpec<T, Derived>::set_info_second_value_idx_from_key(Ar
     idx_          = inf_array_.idx;
 }
 
-// Hidden from Doxygen: the zero_or_value::Proxy alias (BaseSpec) and the bool specialization
-// make this out-of-line definition ambiguous to it. Documented in zero_or_value_proxy.h.
-/// @cond
-template <typename T, typename Derived>
-void zero_or_value::ProxySpec<T, Derived>::set_second_value()
-{
-    if (const InfArrayT* src = armed_inf_array()) [[likely]]
-    {
-        inf_array_    = *src;
-        second_value_ = src->second_value;
-        return;
-    }
-    inf_array_    = Derived::get_info_second_value(get_ptr_on_array());
-    second_value_ = inf_array_.second_value;
-}
-/// @endcond
-
 template <typename T, typename Derived>
     requires is_bool_like_v<T>
-void zero_or_value::ProxySpec<T, Derived>::set_info_on_chunk()
+void zero_or_value::ProxySpec<T, Derived>::set_info_on_chunk(this Derived& self)
 {
-    if (const InfArrayT* src = armed_inf_array()) [[likely]]
+    if (const InfArrayT* src = self.armed_inf_array()) [[likely]]
     {
-        inf_array_ = *src;
-        derived().set_array_id(src->array_id); // not read back from inf_array (see above)
+        static_cast<ProxySpec&>(self).inf_array_ = *src;
+        self.set_array_id(src->array_id); // not read back from inf_array_ (see above)
     }
     else
     {
-        inf_array_ = Derived::get_info_second_value(get_ptr_on_array());
-        derived().set_array_id();
+        static_cast<ProxySpec&>(self).inf_array_ = Derived::get_info_second_value(self.get_ptr_on_array());
+        self.set_array_id();
     }
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        derived().set_ptr_is_inside_chunk_list_to_compress();
+        self.set_ptr_is_inside_chunk_list_to_compress();
     }
 }
 
@@ -237,11 +222,12 @@ void zero_or_value::ProxySpec<T, Derived>::set_info_on_chunk()
 
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::trigger_compression_if_needed(
-    int thr_rank) noexcept
+    this Derived& self,
+    int           thr_rank) noexcept
 {
     if constexpr (is_not_bool)
     {
-        derived().second_value_ = derived().make_second_value();
+        self.second_value_ = self.make_second_value();
     }
 
     // The threshold is tested where a list grows -- the push, which only the
@@ -264,7 +250,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::trigger_co
 }
 
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
-void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_compression() noexcept
+void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_compression(this Derived& self) noexcept
 {
     // Runs inside a region, next to pure readers: the buffers this pass
     // releases wait for one grace period (read_reclaim.h).
@@ -292,9 +278,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_co
                     static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
 
                     const auto* inf_ptr = Derived::array_registry->find_inf_array(second_val);
-                    Chunk<T>::make_block_compression(thr_rank, *inf_ptr, self());
+                    Chunk<T>::make_block_compression(thr_rank, *inf_ptr, std::addressof(self));
 
-                    derived().set_info_on_chunk();
+                    self.set_info_on_chunk();
                 }
             }
         }
@@ -310,9 +296,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_co
             {
                 static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
 
-                Chunk<T>::make_block_compression_bool(thr_rank, self());
+                Chunk<T>::make_block_compression_bool(thr_rank, std::addressof(self));
 
-                derived().set_info_on_chunk();
+                self.set_info_on_chunk();
             }
         }
     }
@@ -773,9 +759,10 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_si
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 template <typename Op, typename Lambda, typename U>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithmetic_compound_operation(
-    Op       op,
-    const U& operand,
-    Lambda   operation)
+    this Derived& self,
+    Op            op,
+    const U&      operand,
+    Lambda        operation)
 {
     // Same rule as ensure_writable_storage(): this function may call
     // chunk.create_value() below (via the will_be_not_second_value branch)
@@ -783,35 +770,35 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_ar
     // wrapper -- pin the ambient size to THIS array's own geometry first.
     if constexpr (build_config::chunk_dynamic)
     {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
+        shrink_array::set_thread_chunk_size(self.chunk_size());
+        shrink_array::set_thread_alloc_key(self.alloc_key());
     }
 
     using ComputeType = std::common_type_t<T, U>;
 
-    const InT<T> v_old = read_values();
+    const InT<T> v_old = self.Base::read_values();
 
     // Perform math in high precision
     const ComputeType v_new_precise = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
 
     if constexpr (is_not_bool)
     {
-        second_value_ = derived().make_second_value();
+        self.second_value_ = self.make_second_value();
     }
 
     // Compare the PRECISE result with the second constant value
     const bool will_be_not_second_value =
-        !same_value(v_new_precise, static_cast<ComputeType>(second_value_)) && derived().is_const_val2();
+        !same_value(v_new_precise, static_cast<ComputeType>(self.second_value_)) && self.is_const_val2();
 
     if (will_be_not_second_value)
     {
-        chunk_.create_value(true, inf_array_);
+        self.Base::chunk_.create_value(true, self.get_inf_array());
         operation(op);
     }
-    else if (SecondValueBase::is_not_const_val2())
+    else if (self.SecondValueBase::is_not_const_val2())
     {
-        this->raw_elem_set(static_cast<T>(v_new_precise));
-        this->mark_for_compression_if_needed_with_value(v_old, static_cast<T>(v_new_precise));
+        self.raw_elem_set(static_cast<T>(v_new_precise));
+        self.mark_for_compression_if_needed_with_value(v_old, static_cast<T>(v_new_precise));
     }
 }
 
@@ -854,41 +841,42 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_ar
 template <typename Derived, typename T, typename ChunkT>
 template <typename Op, typename Lambda, typename U>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::execute_arithmetic_compound_operation(
-    Op       op,
-    const U& operand,
-    Lambda   operation)
+    this Derived& self,
+    Op            op,
+    const U&      operand,
+    Lambda        operation)
 {
     // Same rule as ensure_writable_storage(): see that function's comment.
     if constexpr (build_config::chunk_dynamic)
     {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
+        shrink_array::set_thread_chunk_size(self.chunk_size());
+        shrink_array::set_thread_alloc_key(self.alloc_key());
     }
 
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
-    if (const bool was_not_written = !chunk_.written(this->idx_); was_not_written)
+    if (const bool was_not_written = !self.Base::chunk_.written(self.idx_); was_not_written)
     {
         const ComputeType intermediate =
-            op(static_cast<ComputeType>(this->raw_elem()), static_cast<ComputeType>(operand));
+            op(static_cast<ComputeType>(self.raw_elem()), static_cast<ComputeType>(operand));
         // Built where it is used: one write of a struct for one value.
         const auto res = static_cast<T>(intermediate);
 
-        const bool will_be_not_second_value = !same_value(res, second_value_) && derived().is_const_val2();
+        const bool will_be_not_second_value = !same_value(res, self.second_value_) && self.is_const_val2();
 
         if (will_be_not_second_value)
         {
-            chunk_.create_value(true, inf_array_);
+            self.Base::chunk_.create_value(true, self.get_inf_array());
             if constexpr (chunk_config::use_compression_with_counter)
             {
-                chunk_.set_n_val_eq_second_value(this->chunk_size() - 1);
+                self.Base::chunk_.set_n_val_eq_second_value(self.chunk_size() - 1);
             }
-            operation(op, Base::values_);
+            operation(op, self.Base::values_);
             return;
         }
     }
 
-    operation(op, Base::values_);
+    operation(op, self.Base::values_);
 }
 
 /**
@@ -919,7 +907,7 @@ void zero_or_value::Proxy<T>::execute_inplace_operation(Lambda operation)
         this->set_info_second_value_idx();
     }
 
-    const bool is_val2 = SecondValueBase::is_const_val2();
+    const bool is_val2 = is_const_val2();
     const bool is_val1 = Base::is_const_val1();
 
     [[maybe_unused]] T v_old{};
@@ -1323,9 +1311,7 @@ template <typename T>
     }
     else
     {
-        CHUNK_INVARIANT_FAILED(
-            "zero_or_value::Proxy<bool>::is_const_val2(index_value): bool has no indexed second constant "
-            "-- use is_const_val2()");
+        static_assert(false, "is_const_val2(int idx) is for non-bool elements: use is_const_val2()");
     }
 }
 

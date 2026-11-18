@@ -149,9 +149,8 @@ int main()
         opt.max_mat_scans  = run.max_scans;
         opt.grid_bits      = 3; // the finest grid: 320, 448, 640... too
         const auto rep     = ChunkSizeAdvisor<double>::analyze(ref, opt);
-        char       title[48];
-        std::snprintf(title, sizeof title, "ref S=%u, %ld scans at most", ref_size, run.max_scans);
-        ChunkSizeAdvisor<double>::print(rep, title);
+        ChunkSizeAdvisor<double>::print(rep,
+                                        std::format("ref S={}, {} scans at most", ref_size, run.max_scans).c_str());
 
         println("\n── prediction (from S={}) vs ground truth ──", ref_size);
         for (const auto& entry : rep.table)

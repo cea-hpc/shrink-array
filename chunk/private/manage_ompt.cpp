@@ -38,7 +38,7 @@
 #include <cstdint>     // std::uint64_t
 #include <cstdlib>     // std::getenv (CHUNK_REQUIRE_OMPT)
 #include <cstring>     // std::strlen (the refused callbacks' list)
-#include <format>      // std::format_to_n (the same list)
+#include <format>      // std::format_to_n (the refused callbacks' list)
 #include <string_view> // std::string_view (the CHUNK_REQUIRE_OMPT messages)
 
 #include "chunk/config.h"                   // g_ompt_suspended (defined here), chunk_config::is_shrink_enabled
@@ -86,6 +86,9 @@ namespace
 ///          ompt_set_callback was missing or refused a callback.
 std::atomic<int> g_ompt_tool_state{0};
 /// @brief The callbacks the runtime refused (state 2), for the warning.
+/// @details A constant-initialised buffer, not a std::string: ompt_initialize()
+///          runs when the OpenMP runtime starts, which may be before this
+///          file's dynamic initialisation.
 char g_ompt_refused[128] = "";
 } // namespace
 
@@ -497,9 +500,7 @@ int ompt_initialize(ompt_function_lookup_t lookup, int, ompt_data_t*)
             {
                 all_set                = false;
                 const std::size_t used = std::strlen(g_ompt_refused);
-                const auto        written =
-                    std::format_to_n(g_ompt_refused + used, sizeof g_ompt_refused - used - 1, " {}", name);
-                *written.out = '\0';
+                *std::format_to_n(g_ompt_refused + used, sizeof g_ompt_refused - used - 1, " {}", name).out = '\0';
             }
         };
         set(ompt_callback_parallel_begin, (ompt_callback_t)on_parallel_begin, "parallel_begin");
@@ -511,9 +512,7 @@ int ompt_initialize(ompt_function_lookup_t lookup, int, ompt_data_t*)
     }
     else
     {
-        const auto written =
-            std::format_to_n(g_ompt_refused, sizeof g_ompt_refused - 1, " (ompt_set_callback is null)");
-        *written.out = '\0';
+        *std::format_to_n(g_ompt_refused, sizeof g_ompt_refused - 1, " (ompt_set_callback is null)").out = '\0';
         g_ompt_tool_state.store(2, std::memory_order_release);
         CHUNK_LOG(warn, ompt, "ompt_set_callback is null: the chunk library's callbacks are not installed");
     }

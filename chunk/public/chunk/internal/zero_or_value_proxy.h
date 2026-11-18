@@ -25,7 +25,6 @@
 #include "chunk/internal/in_t.h"            // InT<T>
 #include "chunk/config.h"                   // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/crtp_support.h"    // CRTPSupport
 #include "chunk/internal/pmp_chunk.h"       // get_thr_rank_fast
 #include "chunk/internal/zero_or_value_pointer_map.h"   // zero_or_value::PointerMap
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment
@@ -67,32 +66,12 @@ template <typename T, typename Derived>
 class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
 {
   public:
-    using ChunkType = Chunk<T>;
-    using Base      = SecondValueProxyBase<Derived, T, Chunk<T>>;
-    using Base::derived;
+    using ChunkType     = Chunk<T>;
+    using Base          = SecondValueProxyBase<Derived, T, Chunk<T>>;
     using ValuesTypeRef = SecondValueProxyBase<Derived, T, ChunkType>::ValuesTypeRef;
     using InfArrayT     = SecondValueInfo<T>;
 
     using Base::Base;
-
-    // Template: instantiated only if called, so no build-mode guard. Implemented in
-    // zero_or_value::ProxyFastCompPolicy<..., true>.
-    /**
-     * @brief Async-context counterpart of get_ptr_on_array().
-     * @param ctx Async write context.
-     */
-    [[nodiscard]] ArrayKey<Chunk<T>> get_ptr_on_array_async(auto* ctx) const noexcept
-    {
-        return derived().get_ptr_on_array_async(ctx);
-    }
-
-    /**
-     * @brief Initialize only the second_value field
-     * @details Minimal metadata load for operations that only need second_value.
-     * @post second_value is valid; idx and array_id unchanged
-     */
-
-    void set_second_value();
 
     /**
      * @brief Initialize second_value and index without full metadata load
@@ -101,7 +80,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
      * @post second_value and idx are valid; array_id unchanged
      */
 
-    void set_info_second_value_idx();
+    void set_info_second_value_idx(this Derived& self);
 
     /**
      * @brief Like set_info_second_value_idx(), for an explicit array key instead of
@@ -120,10 +99,10 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
      * @note For bool specialization, this is a no-op as metadata is fixed
      */
 
-    void set_info_on_chunk();
+    void set_info_on_chunk(this Derived& self);
 
     /**
-     * @brief The cached second_value field, as set by set_second_value() /
+     * @brief The cached second_value field, as set by set_info_on_chunk() /
      *        set_info_second_value_idx().
      * @return The second constant value.
      */
@@ -171,13 +150,13 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
      *          -- the write then waits for the store to reach the cache. Same
      *          hazard as in set_info_on_chunk().
      */
-    [[nodiscard]] int armed_array_id() const
+    [[nodiscard]] int armed_array_id(this const Derived& self)
     {
-        if (const InfArrayT* src = armed_inf_array()) [[likely]]
+        if (const InfArrayT* src = self.armed_inf_array()) [[likely]]
         {
             return src->array_id;
         }
-        return unarmed_array_id();
+        return self.unarmed_array_id();
     }
 
     /// @brief armed_array_id()'s unarmed path, out of line: inlined, the compiler
@@ -211,22 +190,14 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
     InfArrayT inf_array_; ///< Compression metadata associated with this proxy.
 
   private:
-    /**
-     * @brief The owning array (the compression-metadata map key).
-     */
-    [[nodiscard]] ArrayKey<Chunk<T>> get_ptr_on_array() const noexcept
-    {
-        return derived().get_ptr_on_array();
-    }
-
     /// @brief The (second_value, idx, array_id) record: from the armed mirror when
     ///        there is one, from the registry otherwise. Under any_check the
     ///        two are compared (model: zero_any::Proxy::set_array_id).
-    [[nodiscard]] InfArrayT load_inf_array() const;
+    [[nodiscard]] InfArrayT load_inf_array(this const Derived& self);
     /// @brief The armed mirror (checked under any_check), or nullptr. The
     ///        per-write refreshes read the fields through it, not through
     ///        load_inf_array()'s copy: see set_info_on_chunk().
-    [[nodiscard]] const InfArrayT* armed_inf_array() const;
+    [[nodiscard]] const InfArrayT* armed_inf_array(this const Derived& self);
 
     /// Owning array's registry mirror; nullptr until armed.
     mutable const InfArrayT* inf_array_src_ = nullptr;
@@ -238,8 +209,7 @@ template <typename T, typename Derived>
 class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
 {
   public:
-    using Base = SecondValueProxyBase<Derived, T, Chunk<T>>;
-    using Base::derived;
+    using Base      = SecondValueProxyBase<Derived, T, Chunk<T>>;
     using InfArrayT = SecondValueInfo<T>;
 
     using ChunkType = Chunk<T>;
@@ -257,17 +227,7 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
 
     /// @brief Bool specialization of set_info_on_chunk(). See
     ///        set_info_second_value_idx() below for why this is NOT a no-op.
-    void set_info_on_chunk();
-
-    // Template: no guard needed (see the non-bool zero_or_value::ProxySpec).
-    /**
-     * @brief Async-context counterpart of get_ptr_on_array().
-     * @param ctx Async write context.
-     */
-    ArrayKey<Chunk<T>> get_ptr_on_array_async(auto* ctx) const noexcept
-    {
-        return derived().get_ptr_on_array_async(ctx);
-    }
+    void set_info_on_chunk(this Derived& self);
 
     // Must NOT be a no-op: bool's second_value (true) and idx (0) are fixed, but array_id is
     // per array. With a second bool array (rechunk's tmp) a default array_id 0 indexes the wrong
@@ -278,9 +238,9 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
      *        metadata map (second_value/idx stay their constexpr values).
      * @post inf_array's array_id is valid for this proxy's own array.
      */
-    void set_info_second_value_idx()
+    void set_info_second_value_idx(this Derived& self)
     {
-        inf_array_ = load_inf_array();
+        static_cast<ProxySpec&>(self).inf_array_ = self.load_inf_array();
     }
 
     /**
@@ -289,9 +249,9 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
      *        ptr_on_array.
      * @param key Array pointer to resolve array_id for.
      */
-    void set_info_second_value_idx_from_key(ArrayKey<Chunk<T>> key)
+    void set_info_second_value_idx_from_key(this Derived& self, ArrayKey<Chunk<T>> key)
     {
-        inf_array_ = derived().get_info_second_value(key);
+        static_cast<ProxySpec&>(self).inf_array_ = self.get_info_second_value(key);
     }
 
   protected:
@@ -316,13 +276,13 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
      *          -- the write then waits for the store to reach the cache. Same
      *          hazard as in set_info_on_chunk().
      */
-    [[nodiscard]] int armed_array_id() const
+    [[nodiscard]] int armed_array_id(this const Derived& self)
     {
-        if (const InfArrayT* src = armed_inf_array()) [[likely]]
+        if (const InfArrayT* src = self.armed_inf_array()) [[likely]]
         {
             return src->array_id;
         }
-        return unarmed_array_id();
+        return self.unarmed_array_id();
     }
 
     /// @brief armed_array_id()'s unarmed path, out of line: inlined, the compiler
@@ -340,23 +300,14 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
      */
     InfArrayT inf_array_; ///< Compression metadata associated with this proxy.
 
-  private:
-    /**
-     * @brief The owning array (the compression-metadata map key).
-     */
-    [[nodiscard]] ArrayKey<Chunk<T>> get_ptr_on_array() const noexcept
-    {
-        return derived().get_ptr_on_array();
-    }
-
     /// @brief The (second_value, idx, array_id) record: from the armed mirror when
     ///        there is one, from the registry otherwise. Under any_check the
     ///        two are compared (model: zero_any::Proxy::set_array_id).
-    [[nodiscard]] InfArrayT load_inf_array() const;
+    [[nodiscard]] InfArrayT load_inf_array(this const Derived& self);
     /// @brief The armed mirror (checked under any_check), or nullptr. The
     ///        per-write refreshes read the fields through it, not through
     ///        load_inf_array()'s copy: see set_info_on_chunk().
-    [[nodiscard]] const InfArrayT* armed_inf_array() const;
+    [[nodiscard]] const InfArrayT* armed_inf_array(this const Derived& self);
 
     /// Owning array's registry mirror; nullptr until armed.
     mutable const InfArrayT* inf_array_src_ = nullptr;
@@ -386,9 +337,6 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
 
     using Manager = TypeState<Chunk, T>;
 
-    using CRTPSupport<Derived>::derived;
-    using CRTPSupport<Derived>::self;
-
     using CompressionManagerType = CompressionManager<T, ChunkT>;
 
     using ValuesTypeRef = SecondValueProxyBase<Derived, T, ChunkT>::ValuesTypeRef;
@@ -403,7 +351,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      * @post May activate slow-path mode if compression is needed
      * @note Thread safety: Sets atomic slow-path flag visible to all threads
      */
-    void trigger_compression_if_needed(int thr_rank) noexcept;
+    void trigger_compression_if_needed(this Derived& self, int thr_rank) noexcept;
 
     /**
      * @brief A candidate was just queued on the calling thread's list @p vec
@@ -423,7 +371,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     /**
      * @brief Performs actual block compression for the current thread's candidates.
      */
-    void perform_compression() noexcept;
+    void perform_compression(this Derived& self) noexcept;
 
     /**
      * @brief Async-context counterpart of execute_inplace_operation():
@@ -508,9 +456,10 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      *          race conditions in multi-threaded environments.
      */
 
-    void mark_for_compression_if_needed_with_value(InT<T> old_value, InT<T> new_value) const
+    void mark_for_compression_if_needed_with_value(this const Derived& self, InT<T> old_value, InT<T> new_value)
     {
-        SecondValueBase::mark_for_compression_if_needed(second_value_, old_value, new_value, Chunk<T>::first_value);
+        self.SecondValueBase::mark_for_compression_if_needed(self.second_value_, old_value, new_value,
+                                                             Chunk<T>::first_value);
     }
 
     /**
@@ -598,7 +547,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      * @tparam U Type of the operand.
      */
     template <typename Op, typename Lambda, typename U>
-    void execute_arithmetic_compound_operation(Op op, const U& operand, Lambda operation);
+    void execute_arithmetic_compound_operation(this Derived& self, Op op, const U& operand, Lambda operation);
 
     /**
      * @brief Mark chunk for compression if new value creates compression opportunity
@@ -609,9 +558,9 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      *          Atomically adds chunk to compression list if needed.
      * @note Thread safety: Uses compare_exchange for atomic list insertion
      */
-    void mark_for_compression_if_needed(InT<T> new_value) const
+    void mark_for_compression_if_needed(this const Derived& self, InT<T> new_value)
     {
-        SecondValueBase::mark_for_compression_if_needed(second_value_, new_value, Chunk<T>::first_value);
+        self.SecondValueBase::mark_for_compression_if_needed(self.second_value_, new_value, Chunk<T>::first_value);
     }
 
   private:
@@ -629,7 +578,6 @@ class ProxyFastCompPolicy<Derived, T, ChunkT, false> : public ProxySpec<T, Deriv
     using ValuesTypeRef = SecondValueProxyBase<Derived, T, ChunkT>::ValuesTypeRef;
     using Base          = ProxyBase<Derived, T, Chunk<T>>;
     using Base::chunk_;
-    using CRTPSupport<Derived>::derived;
     using ProxySpec<T, Derived>::second_value_;
     using ProxySpec<T, Derived>::inf_array_;
 
@@ -671,7 +619,7 @@ class ProxyFastCompPolicy<Derived, T, ChunkT, false> : public ProxySpec<T, Deriv
      * @tparam Lambda Callable `(op, T* values)`.
      */
     template <typename Op, typename Lambda, typename U>
-    void execute_arithmetic_compound_operation(Op op, const U& operand, Lambda operation);
+    void execute_arithmetic_compound_operation(this Derived& self, Op op, const U& operand, Lambda operation);
 
   private:
     // Used by the counter-based handlers above (the Enabled=true specialisation has its own).
@@ -955,7 +903,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
      * @brief Check if chunk is compressed to the second constant at index `idx`.
      * @param idx Index of the second constant to check.
      * @return true if the chunk is compressed to the second constant at idx.
-     * @note Non-bool only: aborts if called on a bool chunk (bool has no
+     * @note Non-bool only: a compile error on a bool chunk (bool has no
      *       indexed second constant -- use the no-arg overload below).
      */
     [[nodiscard]] bool is_const_val2(int idx) const noexcept;

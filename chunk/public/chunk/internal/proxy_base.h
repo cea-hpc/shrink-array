@@ -40,7 +40,6 @@
 #include "chunk/internal/array_const_val2_holder.h"     // ArrayConstVal2Holder: second-value identifiers
 #include "chunk/internal/relaxed_element.h"             // store_value: zero_any's relaxed element stores
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanCompoundOp, IsCleanShiftOp, BaseT
-#include "chunk/internal/crtp_support.h"                // CRTPSupport
 #include "chunk/internal/test_hooks.h"                  // TEST KNOB: CHUNK_TEST_READ_DELAY_EVERY (read_values)
 #include "chunk/internal/read_reclaim.h"                // ReadSection: read_values_outside_session
 #include "chunk/internal/stable_table.h"                // StableTable: the outer per-array tables
@@ -158,18 +157,17 @@ CHUNK_FORCE_INLINE void check_integer_divisor([[maybe_unused]] const U&    divis
  *       out of scope. @see make_proxy_with_info
  */
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
-class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
+class ProxyBaseFastCompPolicy
 {
   public:
-    using CRTPSupport<Derived>::derived;
-
     /// @brief set_ptr_is_inside_chunk_list_to_compress() for the replay path,
     ///        taking the array/chunk indices from @p ctx.
     void set_ptr_is_inside_chunk_list_to_compress_async(auto* ctx);
 
     /// @brief Queue the chunk @p ctx names as a compression candidate, on the
     ///        replay path.
-    void add_to_compression_list_async(auto* ctx) const;
+    // Explicit object parameter (C++23), reaching the derived proxy directly.
+    void add_to_compression_list_async(this const auto& self, auto* ctx);
 
     /**
      * @brief Grow the per-array table of candidate-flag arrays to @p array_count entries.
@@ -272,7 +270,7 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
  *          the caller, not a case to handle.
  */
 template <typename Derived, typename T, typename ChunkT>
-class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<Derived>
+class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>
 {
   public:
     /// @brief No candidate flags in this configuration; nothing to size.
@@ -378,6 +376,12 @@ class AcquireValuesRef
  * ++/-- return the proxy by value: discarding it, as `a[i] += x;` does, keeps
  * the operation fully deferrable, while `T y = (a[i] += x);` reads the result.
  * The postfix ++/-- return the old value as a T.
+ *
+ * Those operators take the proxy as an explicit object parameter deduced as
+ * `this auto&& self` (C++23), not the `this Derived& self` ArrayChunkBase
+ * uses: `a[i]` is a prvalue, which a typed lvalue reference would not bind.
+ * The reason ArrayChunkBase types its self -- a deduced one would outrank the
+ * const read overloads -- does not arise, none of them having a const form.
  */
 template <typename Derived, typename T, typename ChunkT>
 // copy rebinds to the same element; the derived proxies
@@ -397,28 +401,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // OpenMP: every read of the chunk's pointer is load(acquire), see
     // internal::AcquireValuesRef.
     using AtomicPtrRefT = std::conditional_t<build_config::threaded, internal::AcquireValuesRef<T>, T*&>;
-
-    /// @brief Check builds: the array's storage generation, and its value when
-    ///        operator[] built this proxy (ArrayChunkBase::storage_generation_).
-    ///        Empty elsewhere. gen stays null on the proxies the library builds
-    ///        for itself (deferred replays): those are never stale.
-    struct StaleGuardOn
-    {
-        const unsigned int* gen  = nullptr;
-        unsigned int        seen = 0;
-    };
-    struct StaleGuardOff
-    {
-    };
-    [[no_unique_address]] mutable std::conditional_t<build_config::any_check, StaleGuardOn, StaleGuardOff>
-        stale_guard_{};
-
-    /// @brief Check builds: abort when the array rebuilt its storage after
-    ///        operator[] built this proxy -- the proxy then points into
-    ///        swapped-out or released chunks. Called first by every read and
-    ///        write entry (read_pure, operator T, assign_impl, the compound and
-    ///        in-place funnels). Nothing in other builds.
-    void check_not_stale() const noexcept;
 
     using CompressionManagerType = CompressionManager<T, ChunkT>;
 
@@ -492,7 +474,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     }
 
     /// @brief add_to_compression_list() on the calling thread's own list.
-    void add_to_compression_list() const;
+    void add_to_compression_list(this const Derived& self);
 
     // ========================================================================
     // Common I/O operations
@@ -579,7 +561,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *       CHUNK_FLATTEN, which would copy them into every write site.
      */
     template <typename WriteCallable, typename LbdInfo>
-    [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_impl(WriteCallable&&          write_body,
+    [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_impl(this Derived&            self,
+                                                                        WriteCallable&&          write_body,
                                                                         [[maybe_unused]] LbdInfo lbd_info) noexcept;
 
     /**
@@ -606,7 +589,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      */
     template <typename U, typename Op>
         requires std::is_invocable_r_v<T, Op, T, U>
-    void apply_atomic_op(Op operation, const U& operand, InT<T> v_old);
+    void apply_atomic_op(this Derived& self, Op operation, const U& operand, InT<T> v_old);
 
     /**
      * @brief Generic helper for compound arithmetic operations
@@ -626,7 +609,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @note Increments CHUNK_STATS statistics if enabled
      */
     template <typename U, typename Op>
-    void arithmetic_assign(InT<U> operand, Op operation) noexcept; // InT: see assign_impl in the proxies
+    void
+    arithmetic_assign(this Derived& self, InT<U> operand, Op operation) noexcept; // InT: see assign_impl in the proxies
 
     /**
      * @brief Has a thread's candidate list grown past the point where it must be drained?
@@ -670,6 +654,28 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///        on a deferred replay ptr_on_array may be dead. 0 until frozen.
     mutable unsigned int alloc_key_frozen_ = 0;
 
+    /// @brief Check builds: the array's storage generation, and its value when
+    ///        operator[] built this proxy (ArrayChunkBase::storage_generation_).
+    ///        Empty elsewhere. gen stays null on the proxies the library builds
+    ///        for itself (deferred replays): those are never stale.
+    struct StaleGuardOn
+    {
+        const unsigned int* gen  = nullptr;
+        unsigned int        seen = 0;
+    };
+    struct StaleGuardOff
+    {
+    };
+    [[no_unique_address]] mutable std::conditional_t<build_config::any_check, StaleGuardOn, StaleGuardOff>
+        stale_guard_{};
+
+    /// @brief Check builds: abort when the array rebuilt its storage after
+    ///        operator[] built this proxy -- the proxy then points into
+    ///        swapped-out or released chunks. Called first by every read and
+    ///        write entry (read_pure, operator T, assign_impl, the compound and
+    ///        in-place funnels). Nothing in other builds.
+    void check_not_stale() const noexcept;
+
   public:
     // Required for template concepts to recognize this as a Proxy
     using is_shrink_proxy_tag = void;
@@ -678,7 +684,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     using FastCompPolicy = ProxyBaseFastCompPolicy<Derived, T, ChunkT, chunk_config::use_fast_block_compression>;
 
     using FastCompPolicy::compression_mgr;
-    using FastCompPolicy::derived;
     using FastCompPolicy::ptr_is_inside_chunk_list_to_compress_;
 
     /**
@@ -694,7 +699,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
          * @param rhs Divisor
          * @return lhs % rhs
          */
-        constexpr T operator()(T lhs, T rhs) const noexcept
+        static constexpr T operator()(T lhs, T rhs) noexcept
         {
             return lhs % rhs;
         }
@@ -896,20 +901,20 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
     template <typename U>
         requires IsCleanCompoundOp<T, U> && ElementAddable<T>
-    Derived operator+=(const U& operand) noexcept
+    Derived operator+=(this auto&& self, const U& operand) noexcept
     {
-        arithmetic_assign<T>(static_cast<T>(operand), std::plus<T>{});
-        return derived();
+        self.template arithmetic_assign<T>(static_cast<T>(operand), std::plus<T>{});
+        return self;
     }
 
     /** @brief Compound addition — type mismatch (e.g. float += double). Precision warning. */
     template <typename U>
         requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementAddable<T>
     [[deprecated("HPC WARNING: Type mismatch in +=. Possible precision loss. Use 'f' suffix for floats.")]]
-    Derived operator+=(const U& operand) noexcept
+    Derived operator+=(this auto&& self, const U& operand) noexcept
     {
-        arithmetic_assign<T>(static_cast<T>(operand), std::plus<T>{});
-        return derived();
+        self.template arithmetic_assign<T>(static_cast<T>(operand), std::plus<T>{});
+        return self;
     }
 
     /**
@@ -925,10 +930,10 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      */
     template <typename U>
         requires IsCleanCompoundOp<T, U> && ElementSubtractable<T>
-    Derived operator-=(const U& operand) noexcept
+    Derived operator-=(this auto&& self, const U& operand) noexcept
     {
-        arithmetic_assign<T>(static_cast<T>(operand), std::minus<T>{});
-        return derived();
+        self.template arithmetic_assign<T>(static_cast<T>(operand), std::minus<T>{});
+        return self;
     }
 
     /** @brief Compound subtraction — type mismatch. */
@@ -936,10 +941,10 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     template <typename U>
         requires(!IsCleanCompoundOp<T, U>) && std::is_constructible_v<T, U> && ElementSubtractable<T>
     [[deprecated("HPC WARNING: Precision mismatch.")]]
-    Derived operator-=(const U& operand) noexcept
+    Derived operator-=(this auto&& self, const U& operand) noexcept
     {
-        arithmetic_assign<T>(static_cast<T>(operand), std::minus<T>{});
-        return derived();
+        self.template arithmetic_assign<T>(static_cast<T>(operand), std::minus<T>{});
+        return self;
     }
 
     /**
@@ -953,11 +958,12 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      */
 
     template <typename U>
-    Derived operator&=(const U& operand) noexcept
+    Derived operator&=(this auto&& self, const U& operand) noexcept
         requires std::is_integral_v<T> && std::is_integral_v<BaseT<U>>
     {
-        bitwise_assign<BaseT<U>>(static_cast<BaseT<U>>(operand), [](auto lhs, auto rhs) { return lhs & rhs; });
-        return derived();
+        self.template bitwise_assign<BaseT<U>>(static_cast<BaseT<U>>(operand),
+                                               [](auto lhs, auto rhs) { return lhs & rhs; });
+        return self;
     }
 
     /**
@@ -971,11 +977,12 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      */
 
     template <typename U>
-    Derived operator|=(const U& operand) noexcept
+    Derived operator|=(this auto&& self, const U& operand) noexcept
         requires std::is_integral_v<T> && std::is_integral_v<BaseT<U>>
     {
-        bitwise_assign<BaseT<U>>(static_cast<BaseT<U>>(operand), [](auto lhs, auto rhs) { return lhs | rhs; });
-        return derived();
+        self.template bitwise_assign<BaseT<U>>(static_cast<BaseT<U>>(operand),
+                                               [](auto lhs, auto rhs) { return lhs | rhs; });
+        return self;
     }
 
     /**
@@ -989,11 +996,12 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      */
 
     template <typename U>
-    Derived operator^=(const U& operand) noexcept
+    Derived operator^=(this auto&& self, const U& operand) noexcept
         requires std::is_integral_v<T> && std::is_integral_v<BaseT<U>>
     {
-        bitwise_assign<BaseT<U>>(static_cast<BaseT<U>>(operand), [](auto lhs, auto rhs) { return lhs ^ rhs; });
-        return derived();
+        self.template bitwise_assign<BaseT<U>>(static_cast<BaseT<U>>(operand),
+                                               [](auto lhs, auto rhs) { return lhs ^ rhs; });
+        return self;
     }
 
     // ------------------------------------------------------------------------
@@ -1011,31 +1019,31 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     /// @brief `a[i] |= b` for BitArray: sets the element when @p operand is true.
     template <typename U>
-    Derived operator|=(const U& operand) noexcept
+    Derived operator|=(this auto&& self, const U& operand) noexcept
         requires is_packed_bit_v<T> && bit_operand_v<U>
     {
         if (static_cast<bool>(operand))
         {
-            derived() = true;
+            self = true;
         }
-        return derived();
+        return self;
     }
 
     /// @brief `a[i] &= b` for BitArray: clears the element when @p operand is false.
     template <typename U>
-    Derived operator&=(const U& operand) noexcept
+    Derived operator&=(this auto&& self, const U& operand) noexcept
         requires is_packed_bit_v<T> && bit_operand_v<U>
     {
         if (!static_cast<bool>(operand))
         {
-            derived() = false;
+            self = false;
         }
-        return derived();
+        return self;
     }
 
     /// @brief `a[i] ^= b` for BitArray: flips the element when @p operand is true.
     template <typename U>
-    Derived operator^=(const U& operand) noexcept
+    Derived operator^=(this auto&& self, const U& operand) noexcept
         requires is_packed_bit_v<T> && bit_operand_v<U>;
 
     /**
@@ -1051,23 +1059,23 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /** @brief Bitwise shift left — clean types (Integral <<= Integral). */
     template <typename U>
         requires IsCleanShiftOp<T, U> && ElementShiftable<T>
-    Derived operator<<=(const U& operand) noexcept
+    Derived operator<<=(this auto&& self, const U& operand) noexcept
     {
         // The shift's type is the promoted LEFT operand, not the common type: the
         // amount as an int, common_type_t<T, int> is that promoted type.
-        bitwise_assign<int>(static_cast<int>(static_cast<BaseT<U>>(operand)),
-                            [](auto lhs, auto rhs) { return lhs << rhs; });
-        return derived();
+        self.template bitwise_assign<int>(static_cast<int>(static_cast<BaseT<U>>(operand)),
+                                          [](auto lhs, auto rhs) { return lhs << rhs; });
+        return self;
     }
 
     /** @brief Bitwise shift left — trap for non-integral shift amount. */
     template <typename U>
         requires(!IsCleanShiftOp<T, U>) && ElementShiftable<T>
     [[deprecated("HPC WARNING: Shift amount must be an integer to avoid precision issues.")]]
-    Derived operator<<=(const U& operand) noexcept
+    Derived operator<<=(this auto&& self, const U& operand) noexcept
     {
-        bitwise_assign<int>(static_cast<int>(operand), [](auto lhs, auto rhs) { return lhs << rhs; });
-        return derived();
+        self.template bitwise_assign<int>(static_cast<int>(operand), [](auto lhs, auto rhs) { return lhs << rhs; });
+        return self;
     }
 
     /**
@@ -1082,23 +1090,23 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      */
     template <typename U>
         requires IsCleanShiftOp<T, U> && ElementShiftable<T>
-    Derived operator>>=(const U& operand) noexcept
+    Derived operator>>=(this auto&& self, const U& operand) noexcept
     {
         // The shift's type is the promoted LEFT operand, not the common type: the
         // amount as an int, common_type_t<T, int> is that promoted type.
-        bitwise_assign<int>(static_cast<int>(static_cast<BaseT<U>>(operand)),
-                            [](auto lhs, auto rhs) { return lhs >> rhs; });
-        return derived();
+        self.template bitwise_assign<int>(static_cast<int>(static_cast<BaseT<U>>(operand)),
+                                          [](auto lhs, auto rhs) { return lhs >> rhs; });
+        return self;
     }
 
     /** @brief Bitwise shift right — trap. */
     template <typename U>
         requires(!IsCleanShiftOp<T, U>) && ElementShiftable<T>
     [[deprecated("HPC WARNING: Shift amount must be an integer.")]]
-    Derived operator>>=(const U& operand) noexcept
+    Derived operator>>=(this auto&& self, const U& operand) noexcept
     {
-        bitwise_assign<int>(static_cast<int>(operand), [](auto lhs, auto rhs) { return lhs >> rhs; });
-        return derived();
+        self.template bitwise_assign<int>(static_cast<int>(operand), [](auto lhs, auto rhs) { return lhs >> rhs; });
+        return self;
     }
 
     /// @brief Bitwise complement of the element's value (read through read_pure()).
@@ -1114,7 +1122,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @details Implements: ++proxy
      * Returns the value after increment.
      */
-    Derived operator++() noexcept
+    Derived operator++(this auto&& self) noexcept
         requires ElementIncrementable<T>;
 
     /**
@@ -1123,7 +1131,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @details Implements: --proxy
      * Returns the value after decrement.
      */
-    Derived operator--() noexcept
+    Derived operator--(this auto&& self) noexcept
         requires ElementIncrementable<T>;
 
     /**
@@ -1133,7 +1141,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @details Implements: proxy++
      * Returns the original value before increment.
      */
-    T operator++(int) noexcept
+    T operator++(this auto&& self, int) noexcept
         requires ElementIncrementable<T>;
 
     /**
@@ -1143,7 +1151,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @details Implements: proxy--
      * Returns the original value before decrement.
      */
-    T operator--(int) noexcept
+    T operator--(this auto&& self, int) noexcept
         requires ElementIncrementable<T>;
 
     /**
@@ -1179,7 +1187,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @param write_fn Function to execute.
      */
     template <typename WriteFn>
-    [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_info(WriteFn write_fn);
+    [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_info(this Derived& self, WriteFn write_fn);
 
     /**
      * @brief Deferred-path tail: a dangerous rank still drives its pass.
@@ -1194,11 +1202,11 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *
      * @param thr Calling thread's rank.
      */
-    void drive_compression_if_dangerous(int thr) noexcept
+    void drive_compression_if_dangerous(this Derived& self, int thr) noexcept
     {
         if (CompressionManagerType::is_dangerous_list(thr)) [[unlikely]]
         {
-            compression_mgr.run_slow_path([&] { derived().perform_compression(); });
+            compression_mgr.run_slow_path([&] { self.perform_compression(); });
         }
     }
 
@@ -1223,20 +1231,20 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @brief enqueue_deferred_write() for a compound arithmetic operation,
     ///        carrying @p operand and @p operation into the context.
     template <typename U, typename Op, typename AsyncBody>
-    void enqueue_async_arithmetic(const U& operand, Op operation, AsyncBody&& async_body);
+    void enqueue_async_arithmetic(this Derived& self, const U& operand, Op operation, AsyncBody&& async_body);
 
     /// @brief Run @p lambda as a simple write, through the derived proxy.
     template <typename Lambda>
-    void execute_operation(Lambda&& lambda)
+    void execute_operation(this Derived& self, Lambda&& lambda)
     {
-        derived().execute_simple_operation(std::forward<Lambda>(lambda));
+        self.execute_simple_operation(std::forward<Lambda>(lambda));
     }
 
     /// @brief execute_operation() on the replay path, against @p ctx.
     template <typename Lambda>
-    void execute_operation_async(auto* ctx, Lambda&& lambda)
+    void execute_operation_async(this Derived& self, auto* ctx, Lambda&& lambda)
     {
-        derived().execute_simple_operation_async(ctx, std::forward<Lambda>(lambda));
+        self.execute_simple_operation_async(ctx, std::forward<Lambda>(lambda));
     }
 
     /**
@@ -1255,7 +1263,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @note Requires T and U to be integral types
      */
     template <typename U, typename Op>
-    void bitwise_assign(InT<U> operand, Op operation) noexcept
+    void bitwise_assign(this Derived& self, InT<U> operand, Op operation) noexcept
         requires std::is_integral_v<T> && std::is_integral_v<U>;
 
     /**
@@ -1270,7 +1278,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *       would clobber that write.
      */
     template <typename SyncOp, typename AsyncOp>
-    void apply_inplace_operation(SyncOp sync_op, AsyncOp async_op) noexcept;
+    void apply_inplace_operation(this Derived& self, SyncOp sync_op, AsyncOp async_op) noexcept;
 };
 
 } // namespace shrink_array

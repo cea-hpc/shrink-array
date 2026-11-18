@@ -35,8 +35,6 @@
 
 #include <cstdlib>     // std::abort
 #include <exception>   // std::exception (main's catch)
-#include <format>      // std::format (the filling rates)
-#include <iostream>    // std::cout, std::cerr
 #include <vector>      // std::vector
 #include <functional>  // std::function
 #include <fstream>     // std::ofstream
@@ -44,6 +42,8 @@
 #include <chrono>      // std::chrono::steady_clock
 
 #include <sys/resource.h> // getrusage
+#include <cstdio>         // stderr, std::fprintf (main's catch)
+#include <print>          // std::println, std::print
 
 #include "chunk/runtime.h"                    // Runtime
 #include "chunk/internal/chunk_size_config.h" // static_chunk_size
@@ -74,7 +74,7 @@ double convert_memory(double memory_value)
     }
     else
     {
-        std::cerr << "Error: unable to open the file.\n";
+        std::println(stderr, "Error: unable to open the file.");
     }
 
     return megabytes;
@@ -126,31 +126,29 @@ try
 {
     const int max_thr = multi_mat::max_threads();
 
-    std::cout << "Number of threads : " << max_thr << "\n";
-    std::cout << "Compression       : "
-              << (multi_mat::embedded_compression ? "embedded (OMPT tool of manage_ompt.cpp, no call from here)"
-                                                  : "manual (explicit compress() on the field arrays)")
-              << "\n";
-    std::cout << "Phases            : "
-              << (multi_mat::embedded_compression ? "OMPT callbacks (manage_ompt.cpp)" : "phase calls from the program")
-              << "\n\n";
+    std::println("Number of threads : {}", max_thr);
+    std::println("Compression       : {}", multi_mat::embedded_compression
+                                               ? "embedded (OMPT tool of manage_ompt.cpp, no call from here)"
+                                               : "manual (explicit compress() on the field arrays)");
+    std::println("Phases            : {}\n",
+                 multi_mat::embedded_compression ? "OMPT callbacks (manage_ompt.cpp)" : "phase calls from the program");
 
     constexpr auto chunk_size = static_cast<int>(shrink_array::static_chunk_size);
 
     if constexpr (chunk_size == 0)
     {
-        std::cerr << "The chunk size can't be null\n";
+        std::println(stderr, "The chunk size can't be null");
     }
 
     if (!Runtime::check_chunk_size(chunk_size))
     {
-        std::cerr << "The chunk size must be a power of two or a multiple of 64";
+        std::print(stderr, "The chunk size must be a power of two or a multiple of 64");
     }
 
     if constexpr (chunk_size < Runtime::size_min || chunk_size > Runtime::size_max)
     {
-        std::cerr << "The chunk size must must be superior or equal to " << Runtime::size_min
-                  << " and inferior or equal to " << Runtime::size_max << "\n";
+        std::println(stderr, "The chunk size must must be superior or equal to {} and inferior or equal to {}",
+                     Runtime::size_min, Runtime::size_max);
         std::abort();
     }
 
@@ -171,7 +169,7 @@ try
 
     auto start = std::chrono::steady_clock::now();
 
-    std::cout << "\nCreate array :" << '\n';
+    std::println("\nCreate array :");
 
     dispatch.create(n_materials);
     dispatch.set(simu.get_dis());
@@ -179,8 +177,8 @@ try
 
     auto                          end             = std::chrono::steady_clock::now();
     std::chrono::duration<double> elapsed_seconds = end - start;
-    std::cout << "\nElapsed time create array : " << elapsed_seconds.count() << "s\n\n";
-    std::cout << "Compute distribution for all cycles (sequential)\n\n";
+    std::println("\nElapsed time create array : {:g}s\n", elapsed_seconds.count());
+    std::println("Compute distribution for all cycles (sequential)\n");
 
     simu.compute_distribution();
 
@@ -202,7 +200,7 @@ try
                      {
                          const auto& arr0_idx = get_mat_vec(simu.get_tabs(0));
 
-                         std::cout << "Material : " << mat << "\n";
+                         std::println("Material : {}", mat);
 
                          if (dispatch.is_chunk(mat))
                          {
@@ -217,8 +215,7 @@ try
                              {
                                  const double sz0 = only_first_chunk ? arr0_idx.stats_seq() : arr0_idx.stats();
 
-                                 // std::format, not std::fixed: std::cout's flags stay as they were.
-                                 std::cout << "  Chunk filling rate : " << std::format("{:.2f}", sz0) << "%" << '\n';
+                                 std::println("  Chunk filling rate : {:.2f}%", sz0);
 
                                  // The presence fraction, a zero_or_value array: only its
                                  // interface chunks should be materialised, the
@@ -227,9 +224,7 @@ try
                                  const auto&  frac_idx = get_mat_vec(simu.get_frac());
                                  const double szf      = only_first_chunk ? frac_idx.stats_seq() : frac_idx.stats();
 
-                                 std::cout
-                                     << "  Fraction chunk filling rate (zero_or_value) : " << std::format("{:.2f}", szf)
-                                     << "%" << '\n';
+                                 std::println("  Fraction chunk filling rate (zero_or_value) : {:.2f}%", szf);
                              }
 
                              if (only_first_chunk)
@@ -249,12 +244,12 @@ try
                              }
                              const double sz = static_cast<double>(sum) / static_cast<double>(mesh_size) * 100.;
 
-                             std::cout << "  Real filling rate : " << std::format("{:.2f}", sz) << "%" << '\n';
+                             std::println("  Real filling rate : {:.2f}%", sz);
                          }
                      });
     };
 
-    std::cout << "\nCompute loops for all cycles (parallel)\n";
+    std::println("\nCompute loops for all cycles (parallel)");
 
 #pragma omp parallel reduction(+ : value_compute)
     {
@@ -264,7 +259,7 @@ try
 
     if (simu.is_verbose())
     {
-        std::cout << "\nEnd iteration\n\n";
+        std::println("\nEnd iteration\n");
     }
 
     lbd_stats_chunk(false);
@@ -272,19 +267,21 @@ try
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
 
-    std::cout << "\nResult = " << value_compute << '\n';
+    // {:.2f}: the format the filling-rate lines just above always left on
+    // std::cout for these three (the output is unchanged).
+    std::println("\nResult = {:.2f}", value_compute);
 
-    std::cout << "\n\nElapsed time  : " << elapsed_seconds.count() << "s\n\n";
+    std::println("\n\nElapsed time  : {:.2f}s\n", elapsed_seconds.count());
 
     rusage usage{};
     if (getrusage(RUSAGE_SELF, &usage) == 0)
     {
         const long rss = usage.ru_maxrss; // Resident Set Size in kilobytes
-        std::cout << "Memory consumption : " << convert_memory(static_cast<double>(rss * 1024)) << " Mo\n\n";
+        std::println("Memory consumption : {:.2f} Mo\n", convert_memory(static_cast<double>(rss * 1024)));
     }
     else
     {
-        std::cerr << "Unable to retrieve information from memory." << '\n';
+        std::println(stderr, "Unable to retrieve information from memory.");
     }
 
     if constexpr (multi_mat::chunk_stats)
@@ -299,6 +296,6 @@ try
 catch (const std::exception& e)
 {
     // A failed allocation or std::format: said, not std::terminate().
-    std::cerr << "multi_mat: " << e.what() << '\n';
+    std::fprintf(stderr, "multi_mat: %s\n", e.what());
     return 2;
 }

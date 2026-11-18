@@ -162,3 +162,7 @@ endif()
 if ("zero_any" IN_LIST CHUNK_VARIANTS)
     add_subdirectory(advisor_demo)
 endif()
+
+# A 2D field through the mdspan view (chunk/mdspan.h), row-major against tiles
+# (chunk_zero_any_256: left out with zero_any, mdspan_tiles/CMakeLists.txt).
+add_subdirectory(mdspan_tiles)

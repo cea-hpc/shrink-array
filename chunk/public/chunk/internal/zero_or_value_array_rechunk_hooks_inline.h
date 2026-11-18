@@ -33,7 +33,7 @@ namespace shrink_array
 {
 
 template <typename Derived>
-void zero_or_value::RechunkHooks<Derived, true>::rechunk_drop_candidates()
+void zero_or_value::RechunkHooks<Derived, true>::rechunk_drop_candidates(this Derived& self)
 {
     // array_id from the registry, never the member. The drop happens at the
     // owning geometry (see RechunkSupport::rechunk_to). COMPRESS the candidates
@@ -41,12 +41,12 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_drop_candidates()
     // be re-queued. bool has no second value and is only dropped.
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        const int array_id = ProxyType::array_registry->get_array_id(self().registry_key());
+        const int array_id = ProxyType::array_registry->get_array_id(self.registry_key());
         if constexpr (Derived::is_not_bool && build_config::threaded)
         {
-            const auto inf = self().get_info_second_value();
+            const auto inf = self.get_info_second_value();
             const int  thr = get_thr_rank_fast();
-            shrink_array::set_thread_chunk_size(self().size_policy_.size());
+            shrink_array::set_thread_chunk_size(self.size_policy_.size());
             for (const auto& per_rank : ManagerType::zero_or_value_candidates_map_thr)
             {
                 for (const auto& kv : per_rank)
@@ -71,12 +71,12 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_drop_candidates()
 
 template <typename Derived>
 zero_or_value::RechunkHooks<Derived, true>::value_type
-zero_or_value::RechunkHooks<Derived, true>::rechunk_capture_state() const
+zero_or_value::RechunkHooks<Derived, true>::rechunk_capture_state(this const Derived& self)
 {
     // The array-level second value; bool's is re-established by create().
     if constexpr (Derived::is_not_bool)
     {
-        return self().second_value();
+        return self.second_value();
     }
     else
     {
@@ -85,7 +85,7 @@ zero_or_value::RechunkHooks<Derived, true>::rechunk_capture_state() const
 }
 
 template <typename Derived>
-void zero_or_value::RechunkHooks<Derived, true>::rechunk_seed_fresh(InT<value_type> state)
+void zero_or_value::RechunkHooks<Derived, true>::rechunk_seed_fresh(this Derived& self, InT<value_type> state)
 {
     // On the FRESH array before refill. Not value_type{}: that is already its
     // state, and re-declaring it would make a degenerate const_val2 == const_val1 buffer.
@@ -93,7 +93,7 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_seed_fresh(InT<value_ty
     {
         if (!same_value(state, value_type{}))
         {
-            self().set_second_value(state, false);
+            self.set_second_value(state, false);
         }
     }
     else
@@ -103,7 +103,7 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_seed_fresh(InT<value_ty
 }
 
 template <typename Derived>
-bool zero_or_value::RechunkHooks<Derived, true>::rechunk_swap_identity(Derived& tmp)
+bool zero_or_value::RechunkHooks<Derived, true>::rechunk_swap_identity(this Derived& self, Derived& tmp)
 {
     // The array_id, idx_const_val2_ and inf_array MEMBERS are NOT swapped: the
     // identity comes from array_registry, and the members may be
@@ -111,14 +111,16 @@ bool zero_or_value::RechunkHooks<Derived, true>::rechunk_swap_identity(Derived& 
     // re-read in rechunk_reown_after_swap().
     // As RechunkHooks::rechunk_swap_identity(): no longer one-rank arrays for a teardown.
     internal::ArrayUsers<typename Derived::ChunkType>::mark_shared(
-        ProxyType::array_registry->get_array_id(self().registry_key()));
+        ProxyType::array_registry->get_array_id(self.registry_key()));
     internal::ArrayUsers<typename Derived::ChunkType>::mark_shared(
         ProxyType::array_registry->get_array_id(tmp.registry_key()));
-    return ProxyType::array_registry->swap_entries(self().registry_key(), tmp.registry_key());
+    return ProxyType::array_registry->swap_entries(self.registry_key(), tmp.registry_key());
 }
 
 template <typename Derived>
-void zero_or_value::RechunkHooks<Derived, true>::rechunk_reown_after_swap(Derived& tmp, InT<value_type> state)
+void zero_or_value::RechunkHooks<Derived, true>::rechunk_reown_after_swap(this Derived&   self,
+                                                                          Derived&        tmp,
+                                                                          InT<value_type> state)
 {
     // Re-own the registration of `state`: map_inf_array_[state] points at
     // &tmp.inf_array, which dangles once the stack tmp dies, and the next
@@ -131,11 +133,9 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_reown_after_swap(Derive
         {
             if (!same_value(state, value_type{}))
             {
-                Derived& arr = self();
-
-                arr.inf_array_      = tmp.inf_array_; // tmp's is valid (set_second_value ran)
-                arr.idx_const_val2_ = tmp.idx_const_val2_;
-                ProxyType::array_registry->insert(state, &arr.inf_array_);
+                self.inf_array_      = tmp.inf_array_; // tmp's is valid (set_second_value ran)
+                self.idx_const_val2_ = tmp.idx_const_val2_;
+                ProxyType::array_registry->insert(state, &self.inf_array_);
             }
         }
     }
@@ -147,7 +147,7 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_reown_after_swap(Derive
     // Write proxies are armed with the inf_array member's address: re-read both
     // mirrors from the swapped registry (tmp's teardown uses it too). All build
     // modes, bool included.
-    self().sync_registry_mirror();
+    self.sync_registry_mirror();
     tmp.sync_registry_mirror();
 }
 

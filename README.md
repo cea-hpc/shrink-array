@@ -22,7 +22,7 @@ On the reference benchmark, a billion-element workload that needs **125.9 GB** w
   `std::complex`, your own structures.
 - **Built for many threads**: no lock on the write path, arrays of 10⁹ elements, a few hundred
   threads -- OpenMP's, or the program's own `std::thread`s and TBB tasks with the std backend
-  (`CHUNK_THREADS=std`, no OpenMP needed). C++20, Linux, CMake, Spack.
+  (`CHUNK_THREADS=std`, no OpenMP needed). C++23, Linux, CMake, Spack.
 
 *The project is `shrink-array` (repository, Spack package); the C++ namespace and the CMake
 package are `shrink_array` (`find_package(shrink_array)`, targets `shrink_array::…`).*
@@ -331,8 +331,9 @@ formats, hash tables, zfp / Blosc2 or OpenVDB may fit better:
 
 ## Install
 
-Requirements: **Linux** (x86-64 or aarch64), a **C++20** compiler (GCC 13 or 14 and Clang 18
-tested; oneAPI, AOCC and NVHPC built), **CMake 3.20**, and optionally **OpenMP**.
+Requirements: **Linux** (x86-64 or aarch64), a **C++23** compiler (GCC 14 or later, Clang 18
+or later, oneAPI; NVHPC and AOCC 5 have no usable C++23), **CMake 3.20**, and optionally
+**OpenMP**.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array
@@ -438,13 +439,15 @@ Spack version (`spack install shrink-array@cpp23`).
 | know why the write path needs no lock | [docs/synchronisation_dekker.md](docs/synchronisation_dekker.md) |
 | check a handshake with a model checker | [docs/formal_models.md](docs/formal_models.md) |
 | use dynamic chunk sizes | [docs/adaptive_rechunk.md](docs/adaptive_rechunk.md) |
+| index an array in 2D or 3D (`mdspan`), in tiles that compress | [docs/mdspan.md](docs/mdspan.md) |
 | compress a mesh connectivity (`pattern::Array`) | [docs/algo_pattern.md](docs/algo_pattern.md) |
 | measure memory and time reliably | [docs/performance_measurement.md](docs/performance_measurement.md) |
 | submit and follow runs on the cluster from a window | [docs/shrink_gui.md](docs/shrink_gui.md) |
 | contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 Examples: [simple_array](examples/simple_array) (the same computation on a `std::vector` and on
-an array), [multi_mat](examples/multi_mat) (multi-material fields, loops written once for both),
+an array), [multi_mat](examples/multi_mat) (multi-material fields, loops written once for both; `multi_mat_md`, the
+same in 2D through `mdspan`),
 [validation](examples/validation) (one harness per property, run by `ctest`). Every document
 exists in French ([docs/README.md](docs/README.md)); the changes from one version to the next:
 [CHANGELOG.md](CHANGELOG.md).

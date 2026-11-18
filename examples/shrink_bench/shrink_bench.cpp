@@ -26,9 +26,9 @@
 #include <cstdio>    // std::fprintf
 #include <cstdlib>   // std::getenv, std::exit, std::abort
 #include <exception> // std::exception (main's catch)
-#include <format>    // std::format (the sizeof lines)
 #include <iostream>  // std::cout, std::cerr, std::cin
 #include <random>    // std::mt19937, std::uniform_int_distribution
+#include <print>     // std::println, std::print
 #include <stdexcept> // std::invalid_argument (the INPUT_DATA prompt)
 #include <string>    // std::string, std::to_string, std::getline
 #include <unistd.h>  // getpid
@@ -129,12 +129,11 @@ static long prealloc_check(const char* name, Int count, T (*value_at)(Int))
             out += !in_window && written;
             if (written != in_window && fails < 3)
             {
-                std::cout << "[prealloc] " << name << ": chunk " << c << (in_window ? " not" : "") << " materialised\n";
+                std::println("[prealloc] {}: chunk {}{} materialised", name, c, in_window ? " not" : "");
             }
             fails += written != in_window;
         }
-        std::cout << "[prealloc] " << name << ": " << in << " chunks preallocated in [" << beg << ", " << end << "), "
-                  << out << " outside\n";
+        std::println("[prealloc] {}: {} chunks preallocated in [{}, {}), {} outside", name, in, beg, end, out);
     }
 
     // The loop over the window: stores into chunks that already exist.
@@ -160,7 +159,7 @@ static long prealloc_check(const char* name, Int count, T (*value_at)(Int))
         {
             if (fails < 5)
             {
-                std::cout << "[prealloc] " << name << ": MISMATCH at " << i << "\n";
+                std::println("[prealloc] {}: MISMATCH at {}", name, i);
             }
             ++fails;
         }
@@ -178,10 +177,10 @@ static void run_prealloc_checks(Int count)
     fails += prealloc_check<bool>("bool", count, [](Int i) { return i % 3 != 0; });
     if (fails)
     {
-        std::cout << "[prealloc] FAILED (" << fails << ")\n";
+        std::println("[prealloc] FAILED ({})", fails);
         std::exit(1);
     }
-    std::cout << "[prealloc] ALL PASSED\n";
+    std::println("[prealloc] ALL PASSED");
 }
 
 int main(int argc, char* argv[])
@@ -252,23 +251,23 @@ try
     // Example behavior based on flags
     if (no_io_v)
     {
-        std::cout << "I/O operations will be skipped.\n";
+        std::println("I/O operations will be skipped.");
     }
     if (compress_v)
     {
-        std::cout << "Compression is enabled.\n";
+        std::println("Compression is enabled.");
     }
     if (checksum_only)
     {
-        std::cout << "Reference written as checksums only.\n";
+        std::println("Reference written as checksums only.");
     }
     if (write_trace)
     {
-        std::cout << "Trace information will be written.\n";
+        std::println("Trace information will be written.");
     }
     if (read_trace)
     {
-        std::cout << "Trace information will be read.\n";
+        std::println("Trace information will be read.");
     }
 
     // The second_value_* constants and zero_complex live in bench_array.h: the
@@ -294,11 +293,11 @@ try
 
         if constexpr (chunk_config::is_shrink_enabled)
         {
-            std::cout << "no io (default 0) / read data and check (2) : ";
+            std::print("no io (default 0) / read data and check (2) : ");
         }
         else
         {
-            std::cout << "no io (default 0) / write data (1) / read data and check (2) : ";
+            std::print("no io (default 0) / write data (1) / read data and check (2) : ");
         }
 
         std::getline(std::cin, data);
@@ -306,18 +305,18 @@ try
         // Checks if the user entered data or pressed Enter (carriage return)
         if (data.empty())
         {
-            std::cout << "default io_res: " << io_res << "\n";
+            std::println("default io_res: {}", io_res);
         }
         else
         {
             try
             {
                 io_res = std::stoi(data); // Convert string to integer
-                std::cout << "You give : " << io_res << "\n";
+                std::println("You give : {}", io_res);
             }
             catch (const std::invalid_argument&)
             {
-                std::cerr << "Error: Conversion failed. The string is not a valid number" << '\n';
+                std::println(stderr, "Error: Conversion failed. The string is not a valid number");
             }
         }
     }
@@ -326,7 +325,7 @@ try
     bench_init_library();
 
     const Int iter_max = iter_max_arg;
-    std::cout << "iter_max = " << iter_max << "\n";
+    std::println("iter_max = {}", iter_max);
 
     const Int iter_stop = get_iter_stop(iter_max);
 
@@ -365,18 +364,8 @@ try
     // Every iteration was a full sweep of every array plus a self-heal that
     // made debug compress more than the inline path alone. SHRINK_BENCH_AUDIT_FREQ
     // overrides (1 = every iteration, the former behaviour).
-    [[maybe_unused]] const Int freq_audit = [iter_max]() -> Int
-    {
-        if (const char* env = std::getenv("SHRINK_BENCH_AUDIT_FREQ"); env != nullptr && *env != '\0')
-        {
-            if (Int value = 0; parse_number(env, value))
-            {
-                return std::max<Int>(1, value);
-            }
-            warn_invalid_env("SHRINK_BENCH_AUDIT_FREQ", env);
-        }
-        return std::max<Int>(1, iter_max / 10);
-    }();
+    [[maybe_unused]] const Int freq_audit =
+        std::max<Int>(1, shrink_array::env_number<Int>("SHRINK_BENCH_AUDIT_FREQ", iter_max / 10));
 
     const Int freq_reset = get_freq_reset(iter_max);
 
@@ -389,42 +378,45 @@ try
 
     if (sz < 512)
     {
-        std::cerr << "sz too small !\n";
+        std::println(stderr, "sz too small !");
         std::abort();
     }
-    std::cout << "Number of threads : " << max_thr << "\n";
-    std::cout << "Pid : " << getpid() << std::endl;
+    std::println("Number of threads : {}", max_thr);
+    std::println("Pid : {}", getpid());
+    std::fflush(stdout);
 
     if constexpr (chunk_config::use_zero)
     {
-        std::cout << tc.bold << tc.magenta << "MODE: " << tc.reset << "zero (Single Value)\n";
+        std::println("{}{}MODE: {}zero (Single Value)", tc.bold, tc.magenta, tc.reset);
     }
     else if constexpr (chunk_config::use_zero_or_value)
     {
-        std::cout << tc.bold << tc.magenta << "MODE: " << tc.reset << "zero_or_value (Dual Value)\n";
+        std::println("{}{}MODE: {}zero_or_value (Dual Value)", tc.bold, tc.magenta, tc.reset);
     }
     else if constexpr (chunk_config::use_zero_any)
     {
-        std::cout << tc.bold << tc.magenta << "MODE: " << tc.reset << "zero_any (Advanced Dual Value)\n";
+        std::println("{}{}MODE: {}zero_any (Advanced Dual Value)", tc.bold, tc.magenta, tc.reset);
     }
     else
     {
-        std::cout << "VECTOR MODE\n";
+        std::println("VECTOR MODE");
     }
 
     if constexpr (build_config::use_fast_alloc)
     {
-        std::cout << tc.bold << tc.green << "ALLOC: " << tc.reset << "FAST_ALLOC (Thread-Local Pools)\n";
+        std::println("{}{}ALLOC: {}FAST_ALLOC (Thread-Local Pools)", tc.bold, tc.green, tc.reset);
     }
     else
     {
-        std::cout << tc.bold << tc.yellow << "ALLOC: " << tc.reset << "STD_ALLOC (System Malloc)\n";
+        std::println("{}{}ALLOC: {}STD_ALLOC (System Malloc)", tc.bold, tc.yellow, tc.reset);
     }
 
     auto start = std::chrono::steady_clock::now();
 
-    std::cout << "Initialisation ..." << std::endl;
-    std::cout << "Creation of arrays ..." << std::endl;
+    std::println("Initialisation ...");
+    std::fflush(stdout);
+    std::println("Creation of arrays ...");
+    std::fflush(stdout);
     [[maybe_unused]] auto type_instances =
         std::tuple<double, int, bool, std::complex<double>, float, unsigned char, Point3, Cell>{};
 
@@ -444,7 +436,7 @@ try
         [&type_instances, &get_max_length]<template <typename> typename ChunkType>(const std::string& chunk_name)
     {
         // 1. Display section header in Bold Cyan
-        std::cout << tc.bold << tc.cyan << "\n=== " << chunk_name << " ===\n" << tc.reset;
+        std::print("{}{}\n=== {} ===\n{}", tc.bold, tc.cyan, chunk_name, tc.reset);
 
         const size_t max_width = get_max_length.operator()<ChunkType>();
 
@@ -460,11 +452,9 @@ try
 
                         // Print the line with a dedicated color scheme:
                         // [Label in White] [= in Cyan] [Value in Bold Yellow] [Unit in Green]
-                        // std::format, not std::left / std::setw: std::cout's flags stay as they were.
-                        std::cout << tc.white << std::format("{:<{}}", label, max_width + 10) << tc.reset << tc.cyan
-                                  << " = " << tc.reset << tc.bold << tc.yellow
-                                  << std::format("{:>5}", sizeof(ChunkType<decltype(team)>)) << tc.reset << tc.green
-                                  << " bytes" << tc.reset << "\n";
+                        std::println("{}{:<{}}{}{} = {}{}{}{:<5}{}{} bytes{}", tc.white, label, max_width + 10,
+                                     tc.reset, tc.cyan, tc.reset, tc.bold, tc.yellow, sizeof(ChunkType<decltype(team)>),
+                                     tc.reset, tc.green, tc.reset);
                     }(data_types),
                     ...); // C++17 Fold expression
             },
@@ -550,13 +540,14 @@ try
                                   : static_cast<Int>(mask_want);
     if (!no_mask && static_cast<long long>(mask_sz) != mask_want)
     {
-        std::cout << "Note: array_mask capped at " << mask_sz << " elements (" << mask_want
-                  << " requested; Int is 32-bit here, the int64 build takes the full size)\n";
+        std::println("Note: array_mask capped at {} elements ({} requested; Int is 32-bit here, the int64 build "
+                     "takes the full size)",
+                     mask_sz, mask_want);
     }
     BenchMaskArray array_mask(no_mask ? 1 : mask_sz);
     if (!no_mask)
     {
-        std::cout << "array_mask: " << mask_sz << " elements (--mask_scale " << mask_scale << ")\n";
+        std::println("array_mask: {} elements (--mask_scale {})", mask_sz, mask_scale);
     }
 
     // A mesh connectivity (bench_phase_conn.cpp): pattern::Array<int> in the
@@ -574,8 +565,8 @@ try
     BenchConnArray  array_conn(no_array_conn ? 1 : conn_sz);
     if (!no_array_conn)
     {
-        std::cout << "array_conn: " << conn_sz << " elements (" << conn_sz / bench_conn_row << " rows of "
-                  << bench_conn_nx << " cells, --conn_scale " << conn_scale << ")\n";
+        std::println("array_conn: {} elements ({} rows of {} cells, --conn_scale {})", conn_sz,
+                     conn_sz / bench_conn_row, bench_conn_nx, conn_scale);
     }
 
     // Handle on the nineteen arrays, passed to the extracted phases. References,
@@ -612,8 +603,7 @@ try
     std::chrono::duration<double> elapsed_seconds = end - start;
     start                                         = end;
 
-    std::cout << tc.white << "Elapsed time creation : " << tc.bold << elapsed_seconds.count() << "s" << tc.reset
-              << "\n";
+    std::println("{}Elapsed time creation : {}{:.6f}s{}", tc.white, tc.bold, elapsed_seconds.count(), tc.reset);
     // useless in chunk mode arrays are set to zero by default
 
     if (bench_args.test_prealloc)
@@ -644,13 +634,13 @@ try
     // already paid for that.
     if constexpr (print_mem)
     {
-        std::cout << "\n";
+        std::println("");
         memory_consumption("after init");
     }
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
     start           = end;
-    std::cout << "\nElapsed time Initialisation to zero: " << elapsed_seconds.count() << "s\n";
+    std::println("\nElapsed time Initialisation to zero: {:.6f}s", elapsed_seconds.count());
 
     const Int min = 1;
     const Int max = sz;
@@ -667,7 +657,8 @@ try
     // Create a uniform distribution for the starting points of the intervals
     std::uniform_int_distribution<Int> start_distribution(min, max);
 
-    std::cout << "Iteration ..." << std::endl;
+    std::println("Iteration ...");
+    std::fflush(stdout);
 
     std::vector<Int> array_size(iter_max);
     std::vector<Int> array_start(iter_max);
@@ -691,7 +682,7 @@ try
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
     start           = end;
-    std::cout << "\nElapsed time distribution : " << elapsed_seconds.count() << "s\n";
+    std::println("\nElapsed time distribution : {:.6f}s", elapsed_seconds.count());
 
     double        val_sum      = 0;
     ComplexDouble cv_val_sum   = zero_complex;
@@ -889,19 +880,8 @@ try
     // no chunk uses any more, for every element type of the bench
     // (reclaim_second_values() covers all the arrays of a type, whatever their
     // index type). Static builds too, unlike the advisor. 0 or unset: never.
-    const Int const2_reclaim_period = []() -> Int
-    {
-        const char* const name = shrink_array::env_name_or_former("CHUNK_CONST2_RECLAIM", "CHUNK_CST2_RECLAIM");
-        if (const char* env = std::getenv(name); env != nullptr && *env != '\0')
-        {
-            if (Int value = 0; parse_number(env, value))
-            {
-                return value;
-            }
-            warn_invalid_env(name, env);
-        }
-        return 0;
-    }();
+    const Int const2_reclaim_period = shrink_array::env_number<Int>(
+        shrink_array::env_name_or_former("CHUNK_CONST2_RECLAIM", "CHUNK_CST2_RECLAIM"), 0);
     // [&], not [const2_reclaim_period]: clang warns that the explicit capture is
     // not needed (-Wunused-lambda-capture) where the branch below is discarded.
     const auto const2_reclaim_tick = [&](Int k_iter)
@@ -975,7 +955,8 @@ try
         if (k % 100 == 0)
         {
             const auto now = std::chrono::steady_clock::now();
-            std::cout << "iter " << k << " : time : " << std::chrono::duration<double>(now - last).count() << std::endl;
+            std::println("iter {} : time : {:.6f}", k, std::chrono::duration<double>(now - last).count());
+            std::fflush(stdout);
             last = now;
         }
 
@@ -998,7 +979,8 @@ try
         {
             if (injection == 0 && k == cycle_alea)
             {
-                std::cout << "Triggering abort()! cycle : " << k << std::endl;
+                std::println("Triggering abort()! cycle : {}", k);
+                std::fflush(stdout);
                 std::abort(); // triggers an abrupt program abort
             }
         }
@@ -1162,9 +1144,11 @@ try
                 !std::isfinite(val_sum) || !std::isfinite(cv_val_sum.real()) || !std::isfinite(cv_val_sum.imag());
             if (k % ksum_period == 0 || k == 0 || k == iter_max - 1 || ksum_bad)
             {
-                std::cout << "k : " << k << " val_sum = " << val_sum << " long_val_sum = " << long_val_sum
-                          << " cv_val_sum = " << cv_val_sum << " point_sum = " << point_sum
-                          << " mask_count = " << mask_count << " conn_sum = " << conn_sum << std::endl;
+                std::println("k : {} val_sum = {} long_val_sum = {} cv_val_sum = ({},{}) point_sum = {} mask_count = "
+                             "{} conn_sum = {}",
+                             k, val_sum, long_val_sum, cv_val_sum.real(), cv_val_sum.imag(), point_sum, mask_count,
+                             conn_sum);
+                std::fflush(stdout);
             }
         }
 
@@ -1241,7 +1225,7 @@ try
             {
                 if (audit_now)
                 {
-                    std::cout << "Check compression " << "\n";
+                    std::println("Check compression ");
                     bench_phase_compress_all(bench_arrays);
                 }
             }
@@ -1258,17 +1242,18 @@ try
 
         if (k > iter_stop)
         {
-            std::cout << "\nStop by iter_stop\n";
+            std::println("\nStop by iter_stop");
             break;
         }
     }
 
-    std::cout << "\nval_sum    = " << val_sum << "\n";
-    std::cout << "\nlong_val_sum = " << long_val_sum << "\n";
-    std::cout << "\ncv_val_sum = " << cv_val_sum << std::endl;
-    std::cout << "\npoint_sum  = " << point_sum << "\n";
-    std::cout << "mask_count = " << mask_count << "\n";
-    std::cout << "conn_sum   = " << conn_sum << "\n";
+    std::println("\nval_sum    = {}", val_sum);
+    std::println("\nlong_val_sum = {}", long_val_sum);
+    std::println("\ncv_val_sum = ({},{})", cv_val_sum.real(), cv_val_sum.imag());
+    std::fflush(stdout);
+    std::println("\npoint_sum  = {}", point_sum);
+    std::println("mask_count = {}", mask_count);
+    std::println("conn_sum   = {}", conn_sum);
 
     bench_print_checksums(bench_arrays, check_sum);
 
@@ -1279,10 +1264,10 @@ try
 
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
-    std::cout << "\nElapsed time computation : " << elapsed_seconds.count() << "s\n\n";
+    std::println("\nElapsed time computation : {:.6f}s\n", elapsed_seconds.count());
 
     memory_consumption("end");
-    std::cout << "\n";
+    std::println("");
 
     // Number of committed re-chunks performed during the run (dynamic builds only;
     // static builds never re-chunk, so the line is omitted entirely there).
@@ -1291,14 +1276,14 @@ try
         // Full re-chunk report: the advisor/decider runs in every dynamic-chunked
         // build (CHUNK_VARIANT_ZERO*), so rechunk_decider (and its per-event
         // log) exists here for all of them.
-        std::cout << tc.bold;
+        std::print("{}", tc.bold);
         rechunk_decider.print_rechunk_log(stdout);
-        std::cout << tc.reset << "\n";
+        std::println("{}", tc.reset);
     }
     else if constexpr (build_config::chunk_dynamic)
     {
         // A dynamic build with no advisor wired: just the committed count.
-        std::cout << tc.bold << "Re-chunks performed: " << tc.reset << g_rechunk_count << "\n\n";
+        std::println("{}Re-chunks performed: {}{}\n", tc.bold, tc.reset, g_rechunk_count);
     }
 
     // Self-checks, array release, final report and library shutdown:

@@ -57,7 +57,7 @@
 // ops drained). The walk reads chunk states and, for finer sizes, chunk data.
 // ============================================================================
 
-#include <algorithm>   // std::min (the motif rows)
+#include <algorithm>   // std::ranges::min_element (best), std::min (the motif rows)
 #include <cmath>       // std::lround (the extrapolated materialised count)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // int64_t, uint32_t
@@ -229,7 +229,6 @@ struct ChunkSizeAdvisor
         internal::ChunkSizeScan<Arr> scan(arr, opt);
         scan.run();
         const auto n_cand = static_cast<int>(scan.candidates().size());
-        rep.best          = 0;
         for (int ci = 0; ci < n_cand; ++ci)
         {
             rep.table.push_back(internal::advisor_row(scan, ci, rep.meta_bytes));
@@ -237,11 +236,11 @@ struct ChunkSizeAdvisor
             {
                 rep.cur = ci;
             }
-            if (rep.table.back().mem_bytes < rep.table[static_cast<std::size_t>(rep.best)].mem_bytes)
-            {
-                rep.best = ci;
-            }
         }
+
+        // The first of the smallest footprints: on a tie the smaller size wins.
+        rep.best = static_cast<int>(std::ranges::min_element(rep.table, {}, &ChunkSizeEstimate::mem_bytes) -
+                                    rep.table.begin());
         return rep;
     }
 
@@ -266,6 +265,7 @@ struct ChunkSizeAdvisor
     {
         out(std::format("── ChunkSizeAdvisor [{}] current S={}, meta={:.1f} B/chunk ──", name, rep.current_size,
                         rep.meta_bytes));
+        // An index loop, not std::views::enumerate: libc++ has it from 20 only.
         for (std::size_t i = 0; i < rep.table.size(); ++i)
         {
             const auto& row = rep.table[i];
@@ -291,7 +291,7 @@ struct ChunkSizeAdvisor
             const auto gain_bytes = static_cast<std::size_t>(rep.best_gain_bytes() > 0 ? rep.best_gain_bytes() : 0.);
             // Observation-phase thresholds (not a decision, just a hint label):
             // >= 1 Mo gained and <= 50 ms spent reads as clearly worth it.
-            const bool worth = rechunk_is_worth_it(gain_bytes, cost_ms, std::size_t{1} << 20U, 50.0);
+            const bool worth = rechunk_is_worth_it(gain_bytes, cost_ms, 1uz << 20U, 50.0);
             out(std::format("   estimated re-chunk cost       : {:.3f} ms  ({})", cost_ms,
                             worth ? "worth it" : "marginal"));
         }

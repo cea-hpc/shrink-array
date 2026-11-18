@@ -71,10 +71,9 @@ class TypeState; // type_state.h; named by fill_type_state, complete where it is
 // which lets the OpenMP bodies call manager virtuals a serial build does not
 // declare.
 //
-// Each body reaches the registry with an inline static_cast, not a self()
-// helper or CRTPSupport<Derived> (same rule as ChunkAllocPolicy /
-// ChunkDeferredOpsPolicy): TypeStateRegistry inherits both policies, so a helper
-// named in both would be ambiguous on TypeStateRegistry.
+// Each body reaches the registry through its explicit object parameter
+// (`this Derived& self`, deducing this): no helper named in both policies,
+// which would be ambiguous on TypeStateRegistry.
 // ===========================================================================
 
 /**
@@ -97,7 +96,7 @@ class TypeStateRegistryParallelInterface<Derived, true>
      * @param in_parallel True when called from inside a parallel region (each
      *        thread then handles its own share); false for a joined, serial call.
      */
-    void destroy_after_flush(bool in_parallel) const;
+    void destroy_after_flush(this const Derived& self, bool in_parallel);
 
     /**
      * @brief Applies the pending deferred write ops of every type.
@@ -112,19 +111,19 @@ class TypeStateRegistryParallelInterface<Derived, true>
      *        buffer reclaim is left to a later destroy_after_flush().
      * @return True when at least one deferred op was applied.
      */
-    bool flush_all_deferred(bool in_parallel);
+    bool flush_all_deferred(this Derived& self, bool in_parallel);
 
     /// Redistributes the free blocks of every type across threads.
-    void load_balance_list_block_free() const;
+    void load_balance_list_block_free(this const Derived& self);
 
     /// @return True as soon as one type's free lists are unbalanced enough to be worth a pass.
-    [[nodiscard]] bool need_load_balance_list_block_free() const;
+    [[nodiscard]] bool need_load_balance_list_block_free(this const Derived& self);
 
     /// Empties the per-thread free-block lists of every type (teardown).
-    void clear_list_block_free_thr();
+    void clear_list_block_free_thr(this Derived& self);
 
     /// Destroys the per-thread free-block list containers themselves (teardown).
-    void delete_list_block_chunk_free_itself() const;
+    void delete_list_block_chunk_free_itself(this const Derived& self);
 
   protected:
     /**
@@ -141,10 +140,10 @@ class TypeStateRegistryParallelInterface<Derived, true>
 
   private:
     /// Resizes every manager's per-thread free-block lists to the current thread count.
-    void resize_all_list_block_free_thr() const;
+    void resize_all_list_block_free_thr(this const Derived& self);
 
     /// Allocates the first block of each per-thread allocator (no-op in std-alloc builds).
-    void alloc_chunk_allocator_thr() const;
+    void alloc_chunk_allocator_thr(this const Derived& self);
 };
 
 /// @brief Serial builds: one allocator per type, and nothing deferred.
@@ -153,7 +152,7 @@ class TypeStateRegistryParallelInterface<Derived, false>
 {
   public:
     /// Destroys the single chunk allocator of every type (no-op in std-alloc builds).
-    void delete_chunk_allocator() const;
+    void delete_chunk_allocator(this const Derived& self);
 
     /// Serial build: nothing is deferred, so there is nothing to reclaim.
     static void destroy_after_flush(bool /*in_parallel*/) {}
@@ -198,7 +197,7 @@ struct TypeStateRegistryDynInterface<Derived, true>
      * @param size       Chunk size, in elements, being registered.
      * @param block_size Allocation block (slab) size, in bytes, for that size.
      */
-    void register_chunk_size(unsigned int size, int block_size);
+    void register_chunk_size(this Derived& self, unsigned int size, int block_size);
 };
 
 /// @brief Fixed-geometry builds: no geometry to declare.

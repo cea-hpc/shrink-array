@@ -18,6 +18,7 @@
 
 #include <atomic>      // std::atomic, std::memory_order, std::atomic_thread_fence
 #include <cstdint>     // std::uintptr_t, uint32_t, int64_t
+#include <cstdio>      // stderr
 #include <exception>   // std::exception (erase failures)
 #include <thread>      // std::this_thread — used HERE, not by our includers
 #include <type_traits> // std::remove_reference_t (the swap-drain batch type)

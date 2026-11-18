@@ -17,7 +17,8 @@
 /// @file bench_phase_compress.cpp
 /// @brief The compression dispatch. See bench_phases.h.
 
-#include <iostream> // std::cout
+#include <cstdio> // stdout, std::fflush
+#include <print>  // std::println
 
 #include "bench_phases.h" // bench_phase_compress_all (defined here), BenchArrays
 
@@ -35,6 +36,15 @@ void compress_one(auto& arr)
     {
         arr.compress();
     }
+}
+
+/// @brief One line naming the array about to be compressed, flushed (it was
+///        std::endl): one statement, so it still fits under `omp single`.
+///        Unused in the std::vector build (nothing is compressed there).
+[[maybe_unused]] void announce(const char* name)
+{
+    std::println("{}", name);
+    std::fflush(stdout);
 }
 } // namespace
 
@@ -146,14 +156,11 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
         {
             bench_par::region(
                 [&]([[maybe_unused]] bench_par::Team& team)
-                {
-                    all([&](const char* name)
-                        { team.single([&] { std::cout << name << std::endl; }, bench_par::nowait); });
-                });
+                { all([&](const char* name) { team.single([&] { announce(name); }, bench_par::nowait); }); });
         }
         else
         {
-            all([](const char* name) { std::cout << name << std::endl; });
+            all([](const char* name) { announce(name); });
         }
 
         chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);

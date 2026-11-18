@@ -20,7 +20,7 @@
 
 #include <algorithm>   // std::find
 #include <cstddef>     // std::size_t
-#include <iostream>    // std::cout
+#include <print>       // std::println, std::print
 #include <numeric>     // std::accumulate -- STL self-checks
 #include <stdexcept>   // std::out_of_range, std::length_error -- STL self-checks
 #include <type_traits> // std::is_same_v -- STL self-checks
@@ -48,18 +48,18 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
     // interaction; assign/swap are serial and localised to this section.
     if (test_stl)
     {
-        std::cout << tc.bold << tc.cyan << "\n=== STL interface self-checks ===\n" << tc.reset;
+        std::print("{}{}\n=== STL interface self-checks ===\n{}", tc.bold, tc.cyan, tc.reset);
         Int  failures = 0;
         auto expect   = [&](bool ok, const char* what)
         {
             if (!ok)
             {
                 ++failures;
-                std::cout << "  [FAIL] " << what << "\n";
+                std::println("  [FAIL] {}", what);
             }
             else
             {
-                std::cout << "  [ ok ] " << what << "\n";
+                std::println("  [ ok ] {}", what);
             }
         };
 
@@ -368,11 +368,11 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
 
         if (failures == 0)
         {
-            std::cout << tc.bold << tc.green << "STL self-checks: ALL PASSED\n" << tc.reset;
+            std::print("{}{}STL self-checks: ALL PASSED\n{}", tc.bold, tc.green, tc.reset);
         }
         else
         {
-            std::cout << tc.bold << "STL self-checks: " << failures << " FAILURE(S)\n" << tc.reset;
+            std::print("{}STL self-checks: {} FAILURE(S)\n{}", tc.bold, failures, tc.reset);
         }
     }
 
@@ -387,7 +387,7 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
     // trivially holds.
     if (test_stl)
     {
-        std::cout << tc.bold << tc.cyan << "\n=== read-idempotence self-checks ===\n" << tc.reset;
+        std::print("{}{}\n=== read-idempotence self-checks ===\n{}", tc.bold, tc.cyan, tc.reset);
 
         // Size spans many chunks (≈195 at chunk_size 512) so reads cross chunk
         // boundaries. Mixed data (mostly second_value, some distinct) exercises
@@ -437,14 +437,13 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
 
         if (idem_bad == 0 && ne_bad == 0)
         {
-            std::cout << tc.bold << tc.green << "read-idempotence: ALL PASSED\n" << tc.reset;
+            std::print("{}{}read-idempotence: ALL PASSED\n{}", tc.bold, tc.green, tc.reset);
         }
         else
         {
-            std::cout << tc.bold << "read-idempotence: FAILURE(S) — " << idem_bad << " non-idempotent reads, " << ne_bad
-                      << " operator!=/operatorT disagreements"
-                      << " (first at i=" << first_i << ")\n"
-                      << tc.reset;
+            std::print("{}read-idempotence: FAILURE(S) — {} non-idempotent reads, {} operator!=/operatorT "
+                       "disagreements (first at i={})\n{}",
+                       tc.bold, idem_bad, ne_bad, first_i, tc.reset);
         }
 
         reads.clear();

@@ -31,9 +31,9 @@
 
 #include <chrono>        // std::chrono::steady_clock (--bench)
 #include <cstdint>       // std::uintptr_t, std::uint64_t
-#include <cstdio>        // std::printf
 #include <cstdlib>       // std::atoll
 #include <cstring>       // std::strcmp
+#include <print>         // std::println
 #include <random>        // std::mt19937_64
 #include <unordered_set> // the reference
 #include <vector>        // std::vector
@@ -52,7 +52,7 @@ void check(bool ok, const char* what)
     if (!ok)
     {
         ++g_fails;
-        std::printf("FAIL %s\n", what);
+        std::println("FAIL {}", what);
     }
 }
 
@@ -89,8 +89,8 @@ void random_ops(std::uintptr_t align, std::size_t pool, std::size_t ops, std::ui
     {
         mismatches += flat.contains(key) != ref.contains(key) ? 1 : 0;
     }
-    std::printf("[flat-set] align %6zu, pool %7zu, %8zu ops: %zu mismatch(es), %zu keys left\n",
-                static_cast<std::size_t>(align), pool, ops, mismatches, ref.size());
+    std::println("[flat-set] align {:6}, pool {:7}, {:8} ops: {} mismatch(es), {} keys left",
+                 static_cast<std::size_t>(align), pool, ops, mismatches, ref.size());
     check(mismatches == 0, "random operations agree with std::unordered_set");
 }
 
@@ -123,7 +123,7 @@ void grow_erase_refill()
         ok = ok && flat.insert(i * align * 3) && !flat.insert(i * align * 3);
     }
     ok = ok && flat.size() == n;
-    std::printf("[flat-set] grow, erase all, refill (%zu keys): %s\n", n, ok ? "ok" : "FAIL");
+    std::println("[flat-set] grow, erase all, refill ({} keys): {}", n, ok ? "ok" : "FAIL");
     check(ok, "grow / erase all / refill");
 }
 
@@ -156,7 +156,7 @@ void dense_runs()
     {
         mismatches += flat.contains(base + (i * slab)) == (in[i] != 0) ? 0 : 1;
     }
-    std::printf("[flat-set] dense run of %zu slabs, 1e6 toggles: %zu mismatch(es)\n", n, mismatches);
+    std::println("[flat-set] dense run of {} slabs, 1e6 toggles: {} mismatch(es)", n, mismatches);
     check(mismatches == 0, "dense runs");
 }
 
@@ -204,9 +204,9 @@ int bench(std::size_t n)
         flat.erase(k);
     }
     const double flat_era = ns_per(t0, n);
-    std::printf("[flat-set] %zu slab addresses: insert %.1f ns -> %.1f ns | erase %.1f ns -> %.1f ns "
-                "(std::unordered_set -> FlatAddressSet)\n",
-                n, ref_ins, flat_ins, ref_era, flat_era);
+    std::println("[flat-set] {} slab addresses: insert {:.1f} ns -> {:.1f} ns | erase {:.1f} ns -> {:.1f} ns "
+                 "(std::unordered_set -> FlatAddressSet)",
+                 n, ref_ins, flat_ins, ref_era, flat_era);
     return 0;
 }
 
@@ -224,6 +224,6 @@ int main(int argc, char** argv)
     random_ops(8, 100000, 2000000, 4);
     grow_erase_refill();
     dense_runs();
-    std::printf("flat_address_set_validation: %s\n", g_fails == 0 ? "OK" : "FAILED");
+    std::println("flat_address_set_validation: {}", g_fails == 0 ? "OK" : "FAILED");
     return g_fails == 0 ? 0 : 1;
 }

@@ -35,12 +35,12 @@
 #include <cstdint>   // std::uint64_t, std::uintptr_t
 #include <cstdlib>   // std::abort
 #include <fstream>   // std::ifstream, std::ofstream
-#include <iostream>  // std::cout, std::cerr
-#include <sstream>   // std::ostringstream
 #include <string>    // std::string, std::to_string, std::getline
 #include <unistd.h>  // unlink
 #include <format>    // std::format
 #include <vector>    // std::vector
+#include <cstdio>    // stdout, stderr, std::fflush
+#include <print>     // std::println, std::print
 
 #include "bench_config.h"                  // have_bzip2
 #include "bench_utils.h"                   // is_vector
@@ -69,10 +69,10 @@ void decompress_file(const std::string& source_file, const std::string& dest_fil
 // are rendered as "v ...xN... v" (N = run length — keeping the count visible
 // is deliberate: a 64-long run and a 512-long run must not look alike when
 // hunting geometry bugs); short runs are printed element by element. `sink`
-// receives std::string fragments (log_message, or a std::cerr wrapper) and
-// `fmt` formats one value (the local format_val lambdas).
-template <typename Sink, typename Fmt, typename T>
-static void log_values_compacted(Sink&& sink, Fmt&& fmt, const T* values, UInt count)
+// receives std::string fragments (log_message, or a stderr wrapper); each
+// value is written by bench_text.
+template <typename Sink, typename T>
+static void log_values_compacted(Sink&& sink, const T* values, UInt count)
 {
     UInt pos = 0;
     while (pos < count)
@@ -87,7 +87,7 @@ static void log_values_compacted(Sink&& sink, Fmt&& fmt, const T* values, UInt c
         }
 
         const UInt        run_length = pos - start_idx;
-        const std::string val_str    = fmt(current_val);
+        const std::string val_str    = bench_text(current_val);
         if (run_length > 2)
         {
             std::string line = val_str;
@@ -141,10 +141,10 @@ void write_binary_file(const std::string& filename,
             std::ofstream file_check_sum(filename_check_sum, std::ios::binary);
             if (!file_check_sum)
             {
-                std::cerr << std::format("Error open file : {}\n", filename_check_sum);
+                std::println(stderr, "Error open file : {}", filename_check_sum);
                 std::abort();
             }
-            bench_par::critical([&] { std::cout << std::format("Write : {} (checksum only)\n", filename_check_sum); });
+            bench_par::critical([&] { std::println("Write : {} (checksum only)", filename_check_sum); });
             file_check_sum.write(reinterpret_cast<const char*>(&checksum), sizeof(uint64_t));
             file_check_sum.close();
             unlink(filename.c_str());
@@ -156,14 +156,14 @@ void write_binary_file(const std::string& filename,
         std::ofstream file(filename, std::ios::binary);
         if (!file)
         {
-            std::cerr << std::format("Error open file : {}\n", filename);
+            std::println(stderr, "Error open file : {}", filename);
             return;
         }
 
         std::ofstream file_check_sum(filename_check_sum, std::ios::binary);
         if (!file_check_sum)
         {
-            std::cerr << std::format("Error open file : {}\n", filename_check_sum);
+            std::println(stderr, "Error open file : {}", filename_check_sum);
             return;
         }
         const size_t size = data.size();
@@ -171,8 +171,8 @@ void write_binary_file(const std::string& filename,
         bench_par::critical(
             [&]
             {
-                std::cout << std::format("Write : {}\n", filename_check_sum);
-                std::cout << std::format("Write : {}\n", filename);
+                std::println("Write : {}", filename_check_sum);
+                std::println("Write : {}", filename);
             });
 
         file_check_sum.write(reinterpret_cast<const char*>(&checksum), sizeof(uint64_t));
@@ -208,7 +208,7 @@ void write_binary_file(const std::string& filename,
     }
     else
     {
-        std::cout << std::format("write is not avalaible on chunk vector\n");
+        std::println("write is not avalaible on chunk vector");
         std::abort();
     }
 
@@ -220,7 +220,7 @@ void write_binary_file(const std::string& filename,
     if constexpr (have_bzip2)
     {
         compress_file(filename, filename_gz);
-        bench_par::critical([&] { std::cout << std::format("Compression : {} -> {}\n", filename, filename_gz); });
+        bench_par::critical([&] { std::println("Compression : {} -> {}", filename, filename_gz); });
         unlink(filename.c_str());
     }
 }
@@ -255,11 +255,11 @@ void read_check_binary_file(Int                idx,
     const std::string filename_check_sum = filename + "_check_sum";
 
     uint64_t lchs_read = 0;
-    bench_par::critical([&] { std::cout << std::format("Read : {}\n", filename_check_sum); });
+    bench_par::critical([&] { std::println("Read : {}", filename_check_sum); });
     std::ifstream file_check_sum(filename_check_sum, std::ios::binary);
     if (!file_check_sum)
     {
-        std::cerr << "Error open file  : " << filename_check_sum << '\n';
+        std::println(stderr, "Error open file  : {}", filename_check_sum);
         std::abort();
     }
 
@@ -267,20 +267,20 @@ void read_check_binary_file(Int                idx,
 
     if (lchs_read == lchs && !read_trace)
     {
-        bench_par::critical([&] { std::cout << array_name << " Checksum OK !\n"; });
+        bench_par::critical([&] { std::println("{} Checksum OK !", array_name); });
         return;
     }
     if (!read_trace)
     {
-        std::cerr << array_name << "\nError checksum ! checksum read : " << lchs_read
-                  << " checksum calculate : " << lchs;
+        std::print(stderr, "{}\nError checksum ! checksum read : {} checksum calculate : {}", array_name, lchs_read,
+                   lchs);
     }
 
     if (!no_compress)
     {
-        std::cerr << " --> we decompress and read the file : " << array_name;
+        std::print(stderr, " --> we decompress and read the file : {}", array_name);
     }
-    std::cerr << "\n";
+    std::println(stderr, "");
     // A reference written with --checksum_only has no data to compare against:
     // the miss cannot be located, so stop here with a clear message rather than
     // through a missing-file error further down.
@@ -289,11 +289,11 @@ void read_check_binary_file(Int                idx,
         bench_par::critical(
             [&]
             {
-                std::cerr << std::format(
-                    "{}: iteration {}: elements cannot be compared (checksum read {}, calculated {}): the reference "
-                    "has no data file ({} / {}): it was written with --checksum_only. Regenerate a "
-                    "full reference (vector baseline without --checksum_only) to locate the "
-                    "diverging element.\n",
+                std::println(
+                    stderr,
+                    "{}: iteration {}: elements cannot be compared (checksum read {}, calculated {}): the "
+                    "reference has no data file ({} / {}): it was written with --checksum_only. Regenerate a "
+                    "full reference (vector baseline without --checksum_only) to locate the diverging element.",
                     array_name, idx, lchs_read, lchs, filename, filename_gz);
             });
         std::abort();
@@ -320,38 +320,28 @@ void read_check_binary_file(Int                idx,
             bin_is_temp = true;
         }
     }
-    bench_par::critical([&] { std::cout << "Read : " << filename << std::endl; });
+    bench_par::critical(
+        [&]
+        {
+            std::println("Read : {}", filename);
+            std::fflush(stdout);
+        });
     std::ifstream file(filename, std::ios::binary);
     if (!file)
     {
         // After a checksum miss: returning would let the run pass unchecked.
-        std::cerr << "Error open file  : " << filename << '\n';
+        std::println(stderr, "Error open file  : {}", filename);
         std::abort();
     }
-
-    // Helper lambda to format values as strings, handling char-to-Int conversion
-    const auto format_val = [&](auto val) -> std::string
-    {
-        if constexpr (std::is_same_v<T, char> || std::is_same_v<T, unsigned char> || std::is_same_v<T, signed char>)
-        {
-            return std::to_string(static_cast<int>(val));
-        }
-        else
-        {
-            std::ostringstream oss;
-            oss << val;
-            return oss.str();
-        }
-    };
 
     // No directive: the whole lambda lives inside template <typename Vec>
     // read_check_binary_file, so every data_check.* call below is DEPENDENT and
     // the `if constexpr` inside it is genuinely not instantiated for a
     // std::vector Vec. It is unused there -- io_res == 2 is unreachable without
     // a shrink build -- hence [[maybe_unused]]. Capture-default rather than a
-    // list for the same reason: format_val is only named in that discarded
-    // branch, and an explicit capture that the std::vector instantiation
-    // never reads draws -Wunused-lambda-capture from clang.
+    // list for the same reason: what it captures is only named in that
+    // discarded branch, and an explicit capture that the std::vector
+    // instantiation never reads draws -Wunused-lambda-capture from clang.
     [[maybe_unused]]
     const auto lbd_check_trace = [&](std::ifstream& trace_file, Int index, auto& value)
     {
@@ -369,7 +359,7 @@ void read_check_binary_file(Int                idx,
 
             std::getline(trace_file, line);
             // Detect array_name
-            if (line.find(" not equal !") != std::string::npos)
+            if (line.contains(" not equal !"))
             {
                 const size_t bracket_pos = line.find('[');
                 if (bracket_pos != std::string::npos)
@@ -398,12 +388,12 @@ void read_check_binary_file(Int                idx,
             [[maybe_unused]] bool is_const_val2 = false; // read only by the zero_or_value / zero_any traces
             while (std::getline(trace_file, line))
             {
-                if (line.find("is_values") != std::string::npos)
+                if (line.contains("is_values"))
                 {
                     is_values = true;
                     break;
                 }
-                if (line.find("is_const_val1") != std::string::npos)
+                if (line.contains("is_const_val1"))
                 {
                     is_const_val1 = true;
                     break;
@@ -413,7 +403,7 @@ void read_check_binary_file(Int                idx,
                 // `if constexpr` written with the preprocessor.
                 if constexpr (chunk_config::use_second_value)
                 {
-                    if (line.find("is_const_val2") != std::string::npos)
+                    if (line.contains("is_const_val2"))
                     {
                         is_const_val2 = true;
                         break;
@@ -447,14 +437,14 @@ void read_check_binary_file(Int                idx,
 
             const auto lbd_print = [&]
             {
-                std::cerr << "value               : " << value << "\n";
-                std::cerr << "chunk number        : " << chunk_index << "\n";
-                std::cerr << "number inside chunk : " << elem_offset << "\n";
-                std::cerr << "is values           : " << is_values << "\n";
-                std::cerr << "is_const_val1         : " << is_val1 << "\n";
+                std::println(stderr, "value               : {}", bench_text(value));
+                std::println(stderr, "chunk number        : {}", chunk_index);
+                std::println(stderr, "number inside chunk : {}", elem_offset);
+                std::println(stderr, "is values           : {:d}", is_values);
+                std::println(stderr, "is_const_val1         : {:d}", is_val1);
                 if constexpr (chunk_config::use_second_value)
                 {
-                    std::cerr << "is_const_val2         : " << is_val2 << "\n";
+                    std::println(stderr, "is_const_val2         : {:d}", is_val2);
                 }
 
                 if constexpr (chunk_config::ring_log_debug)
@@ -468,12 +458,12 @@ void read_check_binary_file(Int                idx,
             {
                 if (is_val1)
                 {
-                    std::cerr << "\nwas const_val1 it is\n";
+                    std::println(stderr, "\nwas const_val1 it is");
                     lbd_print();
                     exit(0);
                 }
 
-                std::cerr << "\nwas const_val1 is not!\n";
+                std::println(stderr, "\nwas const_val1 is not!");
                 lbd_print();
                 exit(0);
             }
@@ -484,12 +474,12 @@ void read_check_binary_file(Int                idx,
                 {
                     if (is_val2)
                     {
-                        std::cerr << "\nwas const_val2 it is\n";
+                        std::println(stderr, "\nwas const_val2 it is");
                         lbd_print();
                         exit(0);
                     }
 
-                    std::cerr << "\nwas const_val2 is not!\n";
+                    std::println(stderr, "\nwas const_val2 is not!");
                     lbd_print();
                     exit(0);
                 }
@@ -498,7 +488,7 @@ void read_check_binary_file(Int                idx,
             {
                 if (!is_val1 && !is_val2)
                 {
-                    std::cerr << "\nwas values it is\n";
+                    std::println(stderr, "\nwas values it is");
                     lbd_print();
                     constexpr T value{}; // T{}: the struct elements have no conversion from 0
                     bool        te = true;
@@ -513,7 +503,7 @@ void read_check_binary_file(Int                idx,
 
                     if (te)
                     {
-                        std::cerr << "should be const_val1\n";
+                        std::println(stderr, "should be const_val1");
                     }
                     else
                     {
@@ -531,13 +521,13 @@ void read_check_binary_file(Int                idx,
 
                         if (all_equal)
                         {
-                            std::cerr << "All values of chunk are identical: " << first << "\n";
+                            std::println(stderr, "All values of chunk are identical: {}", bench_text(first));
                         }
                         else
                         {
-                            std::cerr << "All values of chunk (compacted):\n";
+                            std::println(stderr, "All values of chunk (compacted):");
                             const T* vals = chunk_t.values_; // atomic<T*> implicit load or plain ptr
-                            log_values_compacted([](const std::string& msg) { std::cerr << msg; }, format_val, vals,
+                            log_values_compacted([](const std::string& msg) { std::print(stderr, "{}", msg); }, vals,
                                                  data_check.chunk_size());
                         }
                     }
@@ -545,7 +535,7 @@ void read_check_binary_file(Int                idx,
                     exit(0);
                 }
 
-                std::cerr << "\nwas values is not!\n";
+                std::println(stderr, "\nwas values is not!");
                 lbd_print();
                 exit(0);
             }
@@ -563,7 +553,7 @@ void read_check_binary_file(Int                idx,
         trace_file_write.open("trace_err.txt");
         if (!trace_file_write.is_open())
         {
-            std::cerr << "Failed to open trace_err.txt\n";
+            std::println(stderr, "Failed to open trace_err.txt");
         }
     }
 
@@ -572,7 +562,7 @@ void read_check_binary_file(Int                idx,
         trace_file_read.open("trace_err.txt");
         if (!trace_file_read.is_open())
         {
-            std::cerr << "Failed to open trace_err.txt\n";
+            std::println(stderr, "Failed to open trace_err.txt");
         }
     }
     Int idx_read = -1;
@@ -621,10 +611,10 @@ void read_check_binary_file(Int                idx,
             }
             if (value != value_check)
             {
-                // Lambda to log to std::cerr and optionally to the trace file
+                // Lambda to log to stderr and optionally to the trace file
                 const auto log_message = [&](const std::string& msg)
                 {
-                    std::cerr << msg;
+                    std::print(stderr, "{}", msg);
                     if (write_trace && trace_file_write.is_open())
                     {
                         trace_file_write << msg;
@@ -641,7 +631,7 @@ void read_check_binary_file(Int                idx,
                 log_message(full_array_name + " not equal! read: " + std::to_string(value) +
                             " != " + std::to_string(data_check[k]) + "\n");
 
-                std::cerr << "iteration: " + std::to_string(idx) + "\n";
+                std::println(stderr, "iteration: {}", idx);
                 // One `if constexpr` over both former blocks: the zero_or_value one below
                 // reads chunk_t, declared here, so they cannot be split.
                 if constexpr (chunk_config::is_shrink_enabled)
@@ -671,10 +661,8 @@ void read_check_binary_file(Int                idx,
                     const std::string s0 = std::format("0x{:x}", addr);
 
                     log_message("address values       : " + s0 + "\n");
-                    addr = reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset]);
-                    std::ostringstream oss1;
-                    oss1 << "0x" << std::hex << addr;
-                    const std::string s1  = oss1.str();
+                    addr                  = reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset]);
+                    const std::string s1  = std::format("0x{:x}", addr);
                     const Int         val = *reinterpret_cast<Int*>(addr);
                     log_message("value  = " + std::to_string(val) + "\n");
                     log_message("address values[" + std::to_string(elem_offset) + "] : " + s1 + "\n");
@@ -776,7 +764,7 @@ void read_check_binary_file(Int                idx,
 
                 const auto log_message = [&](const std::string& msg)
                 {
-                    std::cerr << msg;
+                    std::print(stderr, "{}", msg);
                     if (write_trace && trace_file_write.is_open())
                     {
                         trace_file_write << msg;
@@ -796,29 +784,8 @@ void read_check_binary_file(Int                idx,
                 {
                     log_message(std::string("")); // Same as above
                 }
-
-                // unsigned char goes through operator<< as a CHARACTER: a mismatch
-                // on array_char would print a control byte instead of the number.
-                // Promote the narrow types to a wide integer for display only;
-                // every other T prints as is.
-                const auto printable = [](const auto& value)
-                {
-                    using V = std::remove_cvref_t<decltype(value)>;
-                    if constexpr (std::is_same_v<V, unsigned char> || std::is_same_v<V, signed char> ||
-                                  std::is_same_v<V, char>)
-                    {
-                        return static_cast<int>(value);
-                    }
-                    else
-                    {
-                        return value;
-                    }
-                };
-
-                std::ostringstream oss;
-                oss << array_name << "[" << k << "]"
-                    << " not equal ! read : " << printable(value) << " != " << printable(data_check[k]);
-                log_message(oss.str() + "\n");
+                log_message(std::format("{}[{}] not equal ! read : {} != {}\n", array_name, k, bench_text(value),
+                                        bench_text(value_check)));
 
                 if constexpr (chunk_config::is_shrink_enabled)
                 {
@@ -845,24 +812,18 @@ void read_check_binary_file(Int                idx,
                         raw_ptr = chunk_t.values_;
                     }
 
-                    auto               addr_values_member = reinterpret_cast<std::uintptr_t>(&chunk_t.values_);
-                    std::ostringstream oss_member;
-                    oss_member << "0x" << std::hex << addr_values_member;
-                    const std::string s_member = oss_member.str();
+                    const auto        addr_values_member = reinterpret_cast<std::uintptr_t>(&chunk_t.values_);
+                    const std::string s_member           = std::format("0x{:x}", addr_values_member);
 
                     log_message("address &values       : " + s_member + "\n");
 
-                    auto               addr = reinterpret_cast<std::uintptr_t>(raw_ptr);
-                    std::ostringstream oss0;
-                    oss0 << "0x" << std::hex << addr;
-                    const std::string s0 = oss0.str();
+                    auto              addr = reinterpret_cast<std::uintptr_t>(raw_ptr);
+                    const std::string s0   = std::format("0x{:x}", addr);
 
                     log_message("address values       : " + s0 + "\n");
 
-                    addr = reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset]);
-                    std::ostringstream oss1;
-                    oss1 << std::hex << &raw_ptr[elem_offset];
-                    const std::string s1 = oss1.str();
+                    addr                 = reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset]);
+                    const std::string s1 = std::format("0x{:x}", addr);
 
                     log_message("address values[" + std::to_string(elem_offset) + "] : " + s1 + "\n");
                 }
@@ -889,7 +850,7 @@ void read_check_binary_file(Int                idx,
                         log_message("\nis_const_val1 should be not !\n");
                         {
                             const T* vals = chunk_t.values_;
-                            log_values_compacted(log_message, format_val, vals, data_check.chunk_size());
+                            log_values_compacted(log_message, vals, data_check.chunk_size());
                         }
                     }
                     // IIFE: the two spellings of is_const_val2 cannot each be an
@@ -928,7 +889,7 @@ void read_check_binary_file(Int                idx,
                             log_message("chunk values contain : ");
                             {
                                 const T* vals = chunk_t.values_;
-                                log_values_compacted(log_message, format_val, vals, data_check.chunk_size());
+                                log_values_compacted(log_message, vals, data_check.chunk_size());
                             }
                         }
                         else
@@ -940,7 +901,7 @@ void read_check_binary_file(Int                idx,
                         {
                             const T* m_ptr_const_values = chunk_t.values_load(); // a const2 chunk reads from its array
                             log_message("\nm_ptr_const_val2 contain : ");
-                            log_values_compacted(log_message, format_val, m_ptr_const_values, data_check.chunk_size());
+                            log_values_compacted(log_message, m_ptr_const_values, data_check.chunk_size());
                         }
                     }
                     else
@@ -961,14 +922,14 @@ void read_check_binary_file(Int                idx,
 
                         if (all_equal)
                         {
-                            log_message("All values of chunk are identical: " + format_val(first_v) + "\n");
+                            log_message("All values of chunk are identical: " + bench_text(first_v) + "\n");
                         }
                         else
                         {
                             log_message("All values of chunk (compacted):\n");
                             {
                                 const T* vals = chunk_t.values_;
-                                log_values_compacted(log_message, format_val, vals, data_check.chunk_size());
+                                log_values_compacted(log_message, vals, data_check.chunk_size());
                             }
                         }
                     }
@@ -991,13 +952,12 @@ void read_check_binary_file(Int                idx,
         {
             if (nn)
             {
-                // std::format, not std::scientific: leaves std::cerr's flags alone
-                std::cerr << std::format("{} : values are not perfectly equal ! : error max = {:e}\n", nn, ratio_max);
+                std::println(stderr, "{} : values are not perfectly equal ! : error max = {:e}", nn, ratio_max);
             }
         }
         if (nn == 0 && !read_trace)
         {
-            std::cout << "no data error (but checksum error...)\n";
+            std::println("no data error (but checksum error...)");
         }
 
         file.close();

@@ -35,7 +35,7 @@ foreach(_vi RANGE ${_vc_nvar_last})
   if (CHUNK_OPENMP)
     target_link_libraries(${_tgt} PUBLIC OpenMP::OpenMP_CXX)
   endif ()
-  chunk_require_cxx20(${_tgt} PRIVATE)
+  chunk_require_cxx_std(${_tgt} PRIVATE)
 
   foreach(_nthr 1 8)
     add_test(NAME ${_tgt}_smoke_${_nthr}thr COMMAND ${_tgt} --n 262144 --iters 4 --constants 4 --verify)

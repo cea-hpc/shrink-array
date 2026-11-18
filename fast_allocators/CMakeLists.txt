@@ -35,6 +35,7 @@ set(ALLOCATORS_INTERNAL_HEADERS
   public/fast_allocators/internal/append_text.h
   public/fast_allocators/internal/fatal.h
   public/fast_allocators/internal/int_alloc.h
+  public/fast_allocators/internal/lifetime.h
   public/fast_allocators/internal/log_core.h
   public/fast_allocators/internal/next_power_of_2.h
   public/fast_allocators/internal/pmp_alloc.h
@@ -67,15 +68,15 @@ set_target_properties(fast_allocators PROPERTIES
   SOVERSION ${ALLOCATORS_MAJOR_VERSION}
 )
 
-# NVHPC: CMake's compile-feature table for nvc++ 26.3 doesn't advertise
-# cxx_std_20, so target_compile_features() errors even though nvc++ supports
-# C++20. Set the standard flag directly for NVHPC; keep the portable feature
-# request for every other compiler. Kept inline (not a shared root-level helper)
-# so this file still configures when built standalone via its own project().
-if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
-  target_compile_options(fast_allocators PRIVATE -std=gnu++20)
+# C++23, required, as for the whole library. The -std flag directly when this
+# CMake does not know cxx_std_23 for the compiler (NVHPC always; an older CMake
+# with a newer compiler, e.g. IntelLLVM 2026.0 with CMake 3.20). Kept inline
+# (not a shared root-level helper) so this file still configures when built
+# standalone via its own project().
+if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC" OR NOT "cxx_std_23" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+  target_compile_options(fast_allocators PRIVATE -std=gnu++23)
 else()
-  target_compile_features(fast_allocators PRIVATE cxx_std_20)
+  target_compile_features(fast_allocators PRIVATE cxx_std_23)
 endif()
 
 # --- fast_allocators/build_options.h -------------------------------------

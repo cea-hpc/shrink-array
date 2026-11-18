@@ -33,7 +33,7 @@ function(multi_mat_setup_target tgt)
         target_link_libraries(${tgt} PUBLIC OpenMP::OpenMP_CXX)
     endif ()
 
-    chunk_require_cxx20(${tgt} PRIVATE)
+    chunk_require_cxx_std(${tgt} PRIVATE)
 
     # A library carrying BOTH variant defines: the three field arrays are
     # zero::Array<double>, the presence fraction zero_or_value::Array<double>.
@@ -92,3 +92,44 @@ else ()
 endif ()
 multi_mat_setup_target(multi_mat_embedded)
 target_compile_definitions(multi_mat_embedded PRIVATE MULTIMAT_EMBEDDED_COMPRESSION)
+
+# multi_mat_md: the same mock on a 2D mesh, every array through an mdspan
+# view (chunk/mdspan.h): a material occupies a box per iteration, the chunk
+# materials are laid out in tiles of one chunk and walked tile by tile
+# (chunk/mdspan_tile_ops.h). Needs <mdspan> or kokkos/mdspan on the include
+# path, else it exits 77 (skipped). Its tests are small and replay the run
+# serially (--verify), once per way of walking the chunk materials.
+set(_mm_md_sources main_md.cpp
+        SimuMd.h LoopsMd.h ComputeLoopsMd.h
+        MultiMatAlgo.h Loops.h PMP.h Containers.h Dispatch.h config.h)
+add_executable(multi_mat_md ${_mm_md_sources} ompt_off.cpp)
+multi_mat_setup_target(multi_mat_md)
+# A 200 x 328 mesh (328: the last column of tiles padded), 6 materials half
+# chunk half vector, 24 iterations with resets and compression passes.
+function(multi_mat_md_test name exe)
+    add_test(NAME ${name}
+             COMMAND ${exe} --nx 200 --ny 328 --mat 6 --iter 24 --option 3 --pc-chunk 8 --pc-vector 8
+                     --freq-rtz 5 --freq-compress 4 --seed 7 --verify ${ARGN})
+    set_property(TEST ${name} PROPERTY ENVIRONMENT OMP_NUM_THREADS=8)
+    set_property(TEST ${name} PROPERTY SKIP_RETURN_CODE 77)
+endfunction()
+multi_mat_md_test(multi_mat_md_tiles multi_mat_md --chunk-mode tiles)
+multi_mat_md_test(multi_mat_md_elements multi_mat_md --chunk-mode elements)
+multi_mat_md_test(multi_mat_md_rows multi_mat_md --chunk-mode rows)
+# The team splits the cells of all the boxes at once (ComputeLoopsMd.h): at
+# 16 threads on small boxes no thread may write more than 1.25 times the mean
+# (split material by material, most of the team sat idle).
+add_test(NAME multi_mat_md_balance
+         COMMAND multi_mat_md --nx 480 --ny 480 --mat 20 --iter 12 --option 1 --pc-chunk 4 --seed 5
+                 --max-imbalance 1.25)
+set_property(TEST multi_mat_md_balance PROPERTY ENVIRONMENT OMP_NUM_THREADS=16)
+set_property(TEST multi_mat_md_balance PROPERTY SKIP_RETURN_CODE 77)
+
+if (CHUNK_HAVE_OMPT)
+    add_executable(multi_mat_md-embedded ${_mm_md_sources} manage_ompt.cpp)
+    multi_mat_md_test(multi_mat_md_embedded multi_mat_md-embedded)
+else ()
+    add_executable(multi_mat_md-embedded EXCLUDE_FROM_ALL ${_mm_md_sources} manage_ompt.cpp)
+endif ()
+multi_mat_setup_target(multi_mat_md-embedded)
+target_compile_definitions(multi_mat_md-embedded PRIVATE MULTIMAT_EMBEDDED_COMPRESSION)

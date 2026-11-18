@@ -464,7 +464,7 @@ struct PtrLess
 {
     /// @brief Compare two pointers with std::less.
     /// @return true when @p lhs orders before @p rhs.
-    bool operator()(const T* lhs, const T* rhs) const noexcept
+    static bool operator()(const T* lhs, const T* rhs) noexcept
     {
         return std::less<const T*>{}(lhs, rhs);
     }

@@ -43,8 +43,8 @@
 
 #include <atomic>  // std::atomic (the counters)
 #include <chrono>  // std::chrono::steady_clock (--bench)
+#include <print>   // std::println
 #include <ratio>   // std::nano (--bench)
-#include <cstdio>  // std::printf
 #include <cstdlib> // std::atoi
 #include <cstring> // std::strcmp
 #include <vector>  // std::vector
@@ -66,7 +66,7 @@ void check(bool ok, const char* what, int nt)
     if (!ok)
     {
         ++g_fails;
-        std::printf("FAIL %s, team %d\n", what, nt);
+        std::println("FAIL {}, team {}", what, nt);
     }
 }
 
@@ -276,11 +276,11 @@ int bench(int nt)
         pmp::team(pmp::Options{.num_threads = nt}, [](pmp::Team&) {});
     }
     const double team_ns = ns_per(t0, n_teams);
-    std::printf("[team-sync] %d threads: barrier %.2f us | single (wait) %.2f us | team open+close %.2f us\n", size,
-                bar_ns * 1e-3, sgl_ns * 1e-3, team_ns * 1e-3);
-    std::printf("[team-sync] %d threads: dynamic (wait) %.2f us | dynamic (nowait) %.2f us | "
-                "dynamic 16 x size, chunk 16 %.2f us\n",
-                size, dyn_wait_ns * 1e-3, dyn_nowait_ns * 1e-3, dyn_rebuild_ns * 1e-3);
+    std::println("[team-sync] {} threads: barrier {:.2f} us | single (wait) {:.2f} us | team open+close {:.2f} us",
+                 size, bar_ns * 1e-3, sgl_ns * 1e-3, team_ns * 1e-3);
+    std::println("[team-sync] {} threads: dynamic (wait) {:.2f} us | dynamic (nowait) {:.2f} us | "
+                 "dynamic 16 x size, chunk 16 {:.2f} us",
+                 size, dyn_wait_ns * 1e-3, dyn_nowait_ns * 1e-3, dyn_rebuild_ns * 1e-3);
     return 0;
 }
 
@@ -300,7 +300,7 @@ int main(int argc, char** argv)
         check_mixed(nt);
         check_teams(nt);
     }
-    std::printf("team_sync_validation: %d checks, %d failures (default team %d)\n", g_checks, g_fails,
-                pmp::max_threads());
+    std::println("team_sync_validation: {} checks, {} failures (default team {})", g_checks, g_fails,
+                 pmp::max_threads());
     return g_fails == 0 ? 0 : 1;
 }

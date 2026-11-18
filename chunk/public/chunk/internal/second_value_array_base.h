@@ -46,8 +46,6 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
     using IndexType   = Base::IndexType;   ///< Signed global index type.
     using ProxyType   = Base::ProxyType;   ///< Write proxy returned by the non-const accessors.
 
-    using Base::derived;
-
     using Base::chunk_count_;
     using Base::chunk_list_;
     using Base::m_size_;
@@ -59,44 +57,45 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
      * @brief Allocates storage for a specific chunk if it's currently constant.
      * Uses the metadata provided by the derived class.
      */
-    void alloc_chunk(IndexType index)
+    void alloc_chunk(this Derived& self, IndexType index)
     {
-        const int chunk_index = this->chunk_index_of(index);
+        const int chunk_index = self.chunk_index_of(index);
 
         // Deliberately NO dirty-marking: the dirty bit is for the DEFERRED path only, which
         // marks at enqueue (see DeferredReadGate, chunk_base.h). Marking here would enable the
         // read gate for preallocated chunks. Exercised by shrink_bench --test_prealloc.
-        chunk_list_[chunk_index].alloc_chunk(derived().get_metadata(index));
+        self.chunk_list_[chunk_index].alloc_chunk(self.get_metadata(index));
     }
 
     /**
      * @brief Thread-aware allocation for a specific chunk.
      */
-    void alloc_chunk(IndexType index, int thr_rank)
+    void alloc_chunk(this Derived& self, IndexType index, int thr_rank)
     {
-        const int chunk_index = this->chunk_index_of(index);
+        const int chunk_index = self.chunk_index_of(index);
         // See alloc_chunk(index) above: deliberately no dirty-marking.
-        chunk_list_[chunk_index].alloc_chunk(derived().get_metadata(index), thr_rank);
+        self.chunk_list_[chunk_index].alloc_chunk(self.get_metadata(index), thr_rank);
     }
 
     // flush_pending_deferred_ops() lives in ParallelSupportCommon / ...Serial
-    // (array_chunk_parallel_common.h), a sibling base: reach it through derived().
+    // (array_chunk_parallel_common.h), a sibling base: reach it through `self`
+    // (deducing this), `this->` cannot see it.
 
     /// @brief Compress every compressible chunk now, by every thread of the
     ///        team compress_int() runs on (the caller's region, or one opened
     ///        here when called outside any).
-    void compress()
+    void compress(this Derived& self)
     {
         if (CHUNK_PMP_IN_PARALLEL_REGION)
         {
             // Inside the caller's region: other threads may be reading, so
             // the buffers released wait for a grace period (read_reclaim.h).
             const read_reclaim::PassScope pass_scope;
-            derived().compress_int();
+            self.compress_int();
         }
         else
         {
-            pmp::team(pmp::Options{}, [&](pmp::Team& team) { derived().compress_int(team); });
+            pmp::team(pmp::Options{}, [&](pmp::Team& team) { self.compress_int(team); });
         }
     }
 
@@ -105,7 +104,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
     ///        pending candidates, drain the deferred ops, then grow or shrink
     ///        chunk_list_ (with its dirty bitset and the manager's counters).
     ///        The variant's resize() materialises or seeds the new chunks.
-    void resize_common(IndexType newsz)
+    void resize_common(this Derived& self, IndexType newsz)
     {
         // Drain deferred ops on the CURRENT chunks while chunk_count, chunk_list_ and the dirty
         // bitset still have the OLD size (after chunk_count grows, is_chunk_dirty(j) would read
@@ -115,7 +114,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         // (&chunk_list_[j] pushed, flag 1); flushed after the pass, that entry would dangle
         // after chunk_list_.resize() and the chunk could be queued twice.
         // force: see flush_pending_deferred_ops (array_chunk_parallel_common.h).
-        derived().flush_pending_deferred_ops(/*force=*/true);
+        self.flush_pending_deferred_ops(/*force=*/true);
 
         // Compress the pending list BEFORE chunk_list_ is reallocated: the candidate lists hold
         // &chunk_list_[j] pointers that a reallocation would leave dangling. Needed in non-OMP
@@ -130,49 +129,49 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
             // only, the thread's list holding other arrays' chunks too.
             if (CHUNK_PMP_IN_PARALLEL_REGION)
             {
-                derived().drain_own_candidates();
+                self.drain_own_candidates();
             }
             else
             {
-                derived().drain_candidates();
+                self.drain_candidates();
             }
         }
 
-        const int old_chunk_count = chunk_count_;
-        m_size_                   = newsz;
-        chunk_count_              = this->chunks_for(newsz);
+        const int old_chunk_count = self.chunk_count_;
+        self.m_size_              = newsz;
+        self.chunk_count_         = self.chunks_for(newsz);
 
-        if (chunk_count_ < old_chunk_count)
+        if (self.chunk_count_ < old_chunk_count)
         {
             // Shrink: release the chunks past the new end NOW (same release as clear_core()).
             // Do not return early keeping them: teardown loops stop at chunk_count, so their
             // buffers would leak. The pass above left none of them referenced.
-            derived().release_chunk_range(chunk_count_, old_chunk_count);
-            this->await_chunk_readers();
-            chunk_list_.resize(static_cast<std::size_t>(chunk_count_));
-            Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
+            self.release_chunk_range(self.chunk_count_, old_chunk_count);
+            self.await_chunk_readers();
+            self.chunk_list_.resize(static_cast<std::size_t>(self.chunk_count_));
+            self.Base::reallocate_dirty_bitset(old_chunk_count, self.chunk_count_);
 
             // Fewer chunks alive: so is the count the compression threshold and reuse budget use.
-            ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
+            ManagerType::inc_total_chunk_create(self.chunk_count_ - old_chunk_count);
             ManagerType::compute_size_buffer_reuse();
             ManagerType::compute_size_max_number_of_chunk_to_check_compress();
             return;
         }
-        if (chunk_count_ == old_chunk_count)
+        if (self.chunk_count_ == old_chunk_count)
         {
             return;
         }
 
-        this->await_chunk_readers();
-        chunk_list_.resize(chunk_count_);
-        Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
+        self.await_chunk_readers();
+        self.chunk_list_.resize(self.chunk_count_);
+        self.Base::reallocate_dirty_bitset(old_chunk_count, self.chunk_count_);
 
-        ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
+        ManagerType::inc_total_chunk_create(self.chunk_count_ - old_chunk_count);
         ManagerType::compute_size_buffer_reuse();
         ManagerType::compute_size_max_number_of_chunk_to_check_compress();
         // An array built empty (the default) only becomes worth its own slabs
         // here; idempotent for one that already has a key.
-        this->assign_alloc_key();
+        self.assign_alloc_key();
     }
 };
 

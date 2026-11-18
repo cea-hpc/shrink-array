@@ -25,9 +25,12 @@
 #include <array>       // std::array
 #include <cstddef>     // std::size_t
 #include <cerrno>      // errno (use_mm_protect: the const_val1 buffer's mmap)
+#include <cstdio>      // stderr
+#include <cstdlib>     // std::abort
 #include <cstring>     // std::memset, std::strerror
 #include <memory>      // std::unique_ptr, std::make_unique
 #include <optional>    // std::optional (constant_value)
+#include <print>       // std::println
 #include <sys/mman.h>  // mmap, mprotect, PROT_READ
 
 #include "chunk/internal/def_force_inline.h"            // CHUNK_FORCE_INLINE (element_at)
@@ -48,7 +51,6 @@
 #include "chunk/internal/deferred_op_pool.h" // DeferredOpPtr
 #include "chunk/internal/pool_ledger.h"      // CHUNK_LEDGER_* block-lifecycle checks (check builds)
 #include "chunk/internal/chunk_stats.h"      // inc_chunk_* / add_chunk_* (CHUNK_STATS)
-#include "chunk/internal/crtp_support.h"     // CRTPSupport
 #include "chunk/internal/bad_ptr_check.h"    // CHUNK_CHECK_VALUES_PTR (check builds)
 
 #include "chunk/internal/test_hooks.h"   // TEST KNOB: CHUNK_TEST_READ_DELAY_EVERY (element_at)
@@ -219,18 +221,18 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     ///        once a second rank publishes). Encoding: see the pending-word
     ///        note in the private section.
     /// @param thr Calling (publishing) thread's rank.
-    void pending_publish([[maybe_unused]] int thr) noexcept;
+    void pending_publish(this Derived& self, [[maybe_unused]] int thr) noexcept;
     /// @brief Retire `count` deferred ops that have now been applied: decrement
     ///        the per-chunk pending count (clearing the owner once it
     ///        reaches <= 0).
     /// @param count Number of operations being retired.
-    void pending_retire(int32_t count) noexcept;
+    void pending_retire(this Derived& self, int32_t count) noexcept;
     /// @brief Whether anything is currently pending on this chunk (either
     ///        OFF or ON encoding, decoded correctly either way).
     /// @return true if the (sign-extended) pending count is > 0.
-    [[nodiscard]] bool pending_any() const noexcept
+    [[nodiscard]] bool pending_any(this const Derived& self) noexcept
     {
-        const auto raw = static_cast<const Derived&>(*this).pending_ops_.load(std::memory_order_acquire);
+        const auto raw = self.pending_ops_.load(std::memory_order_acquire);
         return sign_extend_count(static_cast<uint32_t>(raw)) > 0;
     }
 
@@ -238,11 +240,11 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     /// @param thr Calling (writing) thread's rank.
     /// @param offset Element offset being written; unused (the check is per-chunk).
     /// @return true iff something is pending and it was not published by `thr`.
-    [[nodiscard]] bool foreign_pending([[maybe_unused]] int thr, [[maybe_unused]] int offset) const noexcept
+    [[nodiscard]] bool
+    foreign_pending(this const Derived& self, [[maybe_unused]] int thr, [[maybe_unused]] int offset) noexcept
     {
         {
-            const auto packed =
-                static_cast<uint32_t>(static_cast<const Derived&>(*this).pending_ops_.load(std::memory_order_acquire));
+            const auto packed = static_cast<uint32_t>(self.pending_ops_.load(std::memory_order_acquire));
             return sign_extend_count(packed) > 0 && (packed >> count_bits) != static_cast<uint32_t>(thr) + 1u;
         }
     }
@@ -254,18 +256,18 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     ///          and a raw `> 0` gate opens while ops are pending -- the reader
     ///          then consumes the stale pre-op value.
     /// @return pending_any(). (`i` unused: the check is per-chunk, not per-offset.)
-    [[nodiscard]] bool read_gate_should_wait(int /*i*/) const noexcept
+    [[nodiscard]] bool read_gate_should_wait(this const Derived& self, int /*i*/) noexcept
     {
-        return pending_any();
+        return self.pending_any();
     }
 
     /// @brief Drain this chunk across all ranks if anything is pending on it.
     /// @param offset Element offset being read.
-    void reader_sync(int offset) const noexcept
+    void reader_sync(this const Derived& self, int offset) noexcept
     {
-        if (pending_any()) [[unlikely]]
+        if (self.pending_any()) [[unlikely]]
         {
-            static_cast<const Derived&>(*this).wait_for_availability(offset);
+            self.wait_for_availability(offset);
         }
     }
 
@@ -295,9 +297,10 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
 // ChunkAllocPolicy: OpenMP vs serial chunk allocation, selected by
 // build_config::threaded. A genuine two-implementation split: BOTH modes
 // allocate, initialise and keep stats/ledger in sync; only OpenMP tries the
-// per-thread free list first. static_cast<Derived&>(*this) rather than a second
-// CRTPSupport<Derived> base, which would make ChunkBase's derived()/self()
-// ambiguous.
+// per-thread free list first. static_cast<Derived&>(*this), not an explicit
+// object parameter: allocate_chunk_internal is called as
+// Base::allocate_chunk_internal(...) from sibling policies (zero_or_value::ChunkThreadPolicy...),
+// whose *this is not a Derived and would not bind to `this Derived&`.
 // ----------------------------------------------------------------------------
 template <typename T, typename Derived, bool Threaded = build_config::threaded>
 struct ChunkAllocPolicy; // primary left undefined: only the 2 specializations exist
@@ -376,8 +379,9 @@ struct ChunkAllocPolicy<T, Derived, false>
 // serial build.
 // Storage: `values` and `pending_ops_` stay on ChunkBase for layout stability
 // (as for DeferredReadGate); the policy owns the access, through
-// static_cast<Derived&>(*this), not CRTPSupport<Derived> (which would make
-// ChunkBase's derived()/self() ambiguous).
+// static_cast<Derived&>(*this), not an explicit object parameter: as at
+// ChunkAllocPolicy, compare_and_swap_gen / reclaim_value are called as Base::...
+// from sibling policies whose *this is not a Derived.
 // ----------------------------------------------------------------------------
 template <typename T, typename Derived, bool Threaded = build_config::threaded>
 class ChunkDeferredOpsPolicy; // primary left undefined: only the 2 specializations exist
@@ -593,8 +597,7 @@ class ChunkDynamicAllocPolicy<T, Derived, false>
 /// @tparam T       Element type.
 /// @tparam Derived The chunk type.
 template <typename T, typename Derived>
-class ChunkBase : public CRTPSupport<Derived>,
-                  public DeferredReadGate<Derived>,
+class ChunkBase : public DeferredReadGate<Derived>,
                   public ChunkAllocPolicy<T, Derived>,
                   public ChunkDeferredOpsPolicy<T, Derived>,
                   public ChunkDynamicAllocPolicy<T, Derived>
@@ -608,9 +611,6 @@ class ChunkBase : public CRTPSupport<Derived>,
     using AtomicPtrT = std::conditional_t<build_config::threaded, std::atomic<T*>, T*>;
 
     using ProxyType = ChunkTraits<Derived>::ProxyType;
-
-    using CRTPSupport<Derived>::derived;
-    using CRTPSupport<Derived>::self;
 
     // std-alloc placeholder for `allocator_data`: no-op stubs of the fast
     // allocator's interface, so manager code shared by both modes compiles in
@@ -702,25 +702,25 @@ class ChunkBase : public CRTPSupport<Derived>,
     ///          the read hit-rate meaningless.
     /// @param offset Index in the chunk.
     /// @return Value at index i.
-    [[nodiscard]] T read_value_scan(int offset) const noexcept
+    [[nodiscard]] T read_value_scan(this const Derived& self, int offset) noexcept
     {
         if constexpr (chunk_config::stats)
         {
             inc_chunk_scan_read<Derived>();
         }
-        return element_at(offset);
+        return self.element_at(offset);
     }
 
     /// @brief read_value_scan() of an element another thread may be writing:
     ///        a relaxed atomic load (relaxed_element.h). The marking filter's.
     /// @pre internal::relaxed_element_access_v<T>.
-    [[nodiscard]] T read_value_scan_relaxed(int offset) const noexcept
+    [[nodiscard]] T read_value_scan_relaxed(this const Derived& self, int offset) noexcept
     {
         if constexpr (chunk_config::stats)
         {
             inc_chunk_scan_read<Derived>();
         }
-        return element_at<true>(offset);
+        return self.template element_at<true>(offset);
     }
 
     /**
@@ -746,18 +746,19 @@ class ChunkBase : public CRTPSupport<Derived>,
      *                 drains it, whose ambient size may differ after a re-chunk)
      * @pre The chunk is materialised: `values` points at a real buffer.
      */
-    [[nodiscard]] ConstantScan scan_constants(InT<T> first_v, InT<T> second_v, unsigned int count) const noexcept;
+    [[nodiscard]] ConstantScan
+    scan_constants(this const Derived& self, InT<T> first_v, InT<T> second_v, unsigned int count) noexcept;
 
     /// @brief Is the materialised buffer all @p value over its first @p count elements?
     /// @pre The chunk is materialised.
-    [[nodiscard]] bool is_constant_to(InT<T> value, unsigned int count) const noexcept;
+    [[nodiscard]] bool is_constant_to(this const Derived& self, InT<T> value, unsigned int count) noexcept;
 
     /// @brief The one value the materialised buffer holds over @p count elements, if any.
     /// @return that value, or nullopt when at least two elements differ
     /// @pre The chunk is materialised and @p count > 0.
-    [[nodiscard]] std::optional<T> constant_value(unsigned int count) const noexcept
+    [[nodiscard]] std::optional<T> constant_value(this const Derived& self, unsigned int count) noexcept
     {
-        if (const InT<T> v0 = element_at(0); is_constant_to(v0, count))
+        if (const InT<T> v0 = self.element_at(0); self.is_constant_to(v0, count))
         {
             return v0;
         }
@@ -769,13 +770,13 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @param offset Index in the chunk
     /// @param offset_slot The chunk's second-value slot
     /// @return Value at index i
-    [[nodiscard]] T read_value(int offset, const T* offset_slot) const noexcept
+    [[nodiscard]] T read_value(this const Derived& self, int offset, const T* offset_slot) noexcept
         requires has_motif_state_v<Derived>;
 
     /// @brief Read a value at given index with statistics tracking
     /// @param offset Index in the chunk
     /// @return Value at index i
-    [[nodiscard]] T read_value(int offset) const noexcept;
+    [[nodiscard]] T read_value(this const Derived& self, int offset) noexcept;
 
     // reader_sync(i) -- the read-side visibility gate of the pure-read proxy
     // entry points -- is inherited from DeferredReadGate<Derived> above
@@ -788,7 +789,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Read-only access to chunk elements with optional NaN checking
     /// @param offset Index in the chunk
     /// @return Value at index i
-    T operator[](int offset) const noexcept;
+    T operator[](this const Derived& self, int offset) noexcept;
 
     /**
      * @brief Copy elements [@p first, @p first + @p count) into @p out under ONE
@@ -808,17 +809,22 @@ class ChunkBase : public CRTPSupport<Derived>,
      * @param count number of elements, first + count <= chunk size
      * @param out   destination, @p count elements
      */
-    void read_block(int first, int count, T* out) const noexcept;
+    void read_block(this const Derived& self, int first, int count, T* out) noexcept;
 
     /// @brief read_block() for a member with the motif state, given the chunk's
     ///        second-value slot @p offset_slot (a motif chunk reads motif + offset).
-    void read_block(int first, int count, T* out, const T* offset_slot) const noexcept
+    void read_block(this const Derived& self, int first, int count, T* out, const T* offset_slot) noexcept
         requires has_motif_state_v<Derived>;
 
     /// @brief read_block_or_constant() for a member with the motif state, given
     ///        the chunk's second-value slot: a motif chunk is no constant, its
     ///        block is read as motif + offset (returns false).
-    bool read_block_or_constant(int first, int count, T* out, T& constant, const T* offset_slot) const noexcept
+    bool read_block_or_constant(this const Derived& self,
+                                int                 first,
+                                int                 count,
+                                T*                  out,
+                                T&                  constant,
+                                const T*            offset_slot) noexcept
         requires has_motif_state_v<Derived>;
 
     /**
@@ -832,14 +838,14 @@ class ChunkBase : public CRTPSupport<Derived>,
      *          points at a filled buffer and is read as a block.
      * @return true when @p constant was set, false when @p out was filled
      */
-    bool read_block_or_constant(int first, int count, T* out, T& constant) const noexcept;
+    bool read_block_or_constant(this const Derived& self, int first, int count, T* out, T& constant) noexcept;
 
     /// @brief Proxy access for read-write operations
     /// @param offset Index in the chunk
     /// @return Proxy object for lazy write
-    ProxyType operator[](int offset) noexcept
+    ProxyType operator[](this Derived& self, int offset) noexcept
     {
-        return ProxyType(values_, offset, derived());
+        return ProxyType(self.values_, offset, self);
     }
 
     // ========================================================================
@@ -849,7 +855,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Direct read-write access to chunk elements without safety checks
     /// @param offset Index in the chunk
     /// @return Reference to value at index i
-    T& operator()(int offset) const noexcept;
+    T& operator()(this const Derived& self, int offset) noexcept;
 
     // ========================================================================
     // Block initialization
@@ -872,14 +878,14 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @param ptr Buffer to free.
     /// @param thr_rank Calling thread's rank (selects the allocator pool in
     ///                 fast-alloc/OMP builds; ignored otherwise).
-    void free_values(T* ptr, [[maybe_unused]] int thr_rank = 0);
+    void free_values(this Derived& self, T* ptr, [[maybe_unused]] int thr_rank = 0);
 
     /// @brief Free this chunk's current values buffer.
     /// @param thr_rank Calling thread's rank; forwarded to free_values(T*, int).
-    void free_values([[maybe_unused]] int thr_rank = 0)
+    void free_values(this Derived& self, [[maybe_unused]] int thr_rank = 0)
     {
-        T* ptr = values_load();
-        free_values(ptr, thr_rank);
+        T* ptr = self.values_load();
+        self.free_values(ptr, thr_rank);
     }
 
     /// @brief Get the allocator to use for the current thread and active
@@ -975,12 +981,12 @@ class ChunkBase : public CRTPSupport<Derived>,
     ///        written (a clear on an unwritten offset is a bug). Compiled
     ///        out entirely when build_config::any_check is off.
     /// @param offset Element offset expected to be written.
-    void debug_check_written(int offset) const noexcept;
+    void debug_check_written(this const Derived& self, int offset) noexcept;
 
     /// @brief Debug-only assertion: abort if this chunk is not currently
     ///        written. Compiled out entirely when build_config::any_check is
     ///        off.
-    void debug_check_written() const noexcept;
+    void debug_check_written(this const Derived& self) noexcept;
 
     /// @brief Check if chunk does not point to the first constant value
     /// @return true if chunk is not compressed to first constant value
@@ -999,13 +1005,13 @@ class ChunkBase : public CRTPSupport<Derived>,
     ///        definition for the full cross-thread-migration rationale).
     /// @param thr_rank Calling thread's rank.
     /// @param val Block to return.
-    void free_block_to_pool([[maybe_unused]] int thr_rank, T* val);
+    void free_block_to_pool(this Derived& self, [[maybe_unused]] int thr_rank, T* val);
 
     /// @brief free_block_to_pool() for a buffer a scoped pass collected
     ///        (read_reclaim::PassScope): released after the grace period.
     static void release_deferred_block(void* self, int thr_rank, void* val) noexcept
     {
-        static_cast<ChunkBase*>(self)->free_block_to_pool(thr_rank, static_cast<T*>(val));
+        static_cast<Derived*>(self)->free_block_to_pool(thr_rank, static_cast<T*>(val));
     }
 
     // ========================================================================
@@ -1142,7 +1148,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     ///          writtenness per-offset (e.g. zero_or_value/zero_any's second-value
     ///          slot); ignored otherwise (falls back to derived().written()).
     /// @return true if the chunk (or @p offset) holds real, materialised data.
-    [[nodiscard]] bool is_written_at(int offset) const noexcept;
+    [[nodiscard]] bool is_written_at(this const Derived& self, int offset) noexcept;
 
     /**
      * @brief The element at @p offset, whatever the chunk's state.
@@ -1160,7 +1166,7 @@ class ChunkBase : public CRTPSupport<Derived>,
      *         element another thread may be writing (relaxed_element.h).
      */
     template <bool Relaxed = false>
-    [[nodiscard]] CHUNK_FORCE_INLINE T element_at(int offset) const noexcept;
+    [[nodiscard]] CHUNK_FORCE_INLINE T element_at(this const Derived& self, int offset) noexcept;
 
     /**
      * @brief element_at() for a member with the motif state, given the chunk's
@@ -1171,18 +1177,18 @@ class ChunkBase : public CRTPSupport<Derived>,
      *          element_at(offset). The ONE load of `values` is kept.
      */
     template <bool Relaxed = false>
-    [[nodiscard]] T element_at(int offset, const T* offset_slot) const noexcept
+    [[nodiscard]] T element_at(this const Derived& self, int offset, const T* offset_slot) noexcept
         requires has_motif_state_v<Derived>;
 
     /// @brief element_at(offset, slot) without the read section.
     template <bool Relaxed>
-    [[nodiscard]] T element_at_unguarded(int offset, const T* offset_slot) const noexcept
+    [[nodiscard]] T element_at_unguarded(this const Derived& self, int offset, const T* offset_slot) noexcept
         requires has_motif_state_v<Derived>;
 
     /// @brief element_at() without the read section: the load of `values` and
     ///        the element, nothing else.
     template <bool Relaxed>
-    [[nodiscard]] T element_at_unguarded(int offset) const noexcept;
+    [[nodiscard]] T element_at_unguarded(this const Derived& self, int offset) noexcept;
 
     /// @brief Return @p ptr to the allocator instance that carved it, found
     ///        through its slab (TCAllocator::owner / owner_rank), never
@@ -1196,8 +1202,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     ///          instance (get_chunk_allocator(thr_rank)): for a foreign block
     ///          that mutates another rank's chains from the wrong thread.
     /// @pre fast-alloc build.
-    void release_to_owner(int thr_rank, T* ptr);
-
+    void release_to_owner(this Derived& self, int thr_rank, T* ptr);
     template <bool Relaxed>
     [[nodiscard]] static T load_at(const T* vals, int offset) noexcept;
 };

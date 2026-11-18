@@ -30,12 +30,12 @@
  * to the library (config.h).
  */
 
-#include <iostream>    // std::cout
 #include <array>       // Simu::arrays (std::array)
 #include <vector>      // Simu::ll, array_size, array_start (std::vector)
 #include <cmath>       // std::cos, std::sin, std::tan
 #include <functional>  // std::function
 #include <type_traits> // std::is_same_v, std::remove_reference_t
+#include <print>       // std::println
 
 #include "config.h"       // multi_mat::begin_parallel_phase, barrier_phase, embedded_compression
 #include "Containers.h"   // MatZeroArray, dispatch
@@ -53,7 +53,7 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
     if (verbose)
     {
 #pragma omp single nowait
-        std::cout << "\nInitialisation... \n";
+        std::println("\nInitialisation... ");
     }
 
     mm_algo.loop(0, n_materials,
@@ -85,15 +85,15 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
         if (verbose)
         {
 #pragma omp single nowait
-            std::cout << "Iteration : " << it << "\n";
+            std::println("Iteration : {}", it);
         }
 #pragma omp for // Parallelization on this loop : it is not easy to parallelize the inside loop
         for (int mat = 0; mat < n_materials; ++mat)
         {
             auto& ll_idx = ll[mat];
 
-            const int size  = array_size[it][mat];
-            const int start = array_start[it][mat];
+            const int size  = array_size[it, mat];
+            const int start = array_start[it, mat];
 
             const int end = start + size;
 
@@ -134,16 +134,15 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                          // The material's interval this iteration: ll_idx[p] == start + p,
                          // so nn - start is the position of a cell in the interval, what
                          // the presence fraction depends on.
-                         const int start = array_start[it][mat];
-                         const int size  = array_size[it][mat];
+                         const int start = array_start[it, mat];
+                         const int size  = array_size[it, mat];
 
                          if (it % freq_rtz == 0)
                          {
                              if (verbose && mat == 0)
                              {
 #pragma omp single nowait
-                                 std::cout << "Reset to zero some elements "
-                                           << "\n";
+                                 std::println("Reset to zero some elements ");
                              }
 
                              // Vectorize loop when array*_idx is vector
@@ -237,7 +236,7 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
             if (verbose)
             {
 #pragma omp single nowait
-                std::cout << "Compression " << "\n";
+                std::println("Compression ");
             }
 
             mm_algo.loop(0, n_materials,

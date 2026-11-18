@@ -71,7 +71,7 @@ struct Slot
 };
 
 constexpr unsigned    slot_bits  = 14;
-constexpr std::size_t slot_count = std::size_t{1} << slot_bits; ///< 16384 distinct types
+constexpr std::size_t slot_count = 1uz << slot_bits; ///< 16384 distinct types
 constexpr std::size_t slot_mask  = slot_count - 1;
 
 std::array<Slot, slot_count> g_table; ///< Open addressing, linear probing, never resized.

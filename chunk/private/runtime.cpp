@@ -30,9 +30,8 @@
 #include <algorithm> // std::max
 #include <chrono>    // steady_clock, the gate rates (CHUNK_STATS report only)
 #include <cstddef>   // std::size_t (CHUNK_STATS report only: the retention)
-#include <iomanip>   // std::setprecision (CHUNK_STATS report only: the ratios)
-#include <iostream>  // std::cout
 #include <mutex>     // std::scoped_lock (CHUNK_STATS report only: the size distribution)
+#include <print>     // std::println (the CHUNK_STATS report)
 #include <utility>   // std::cmp_greater
 
 #include "chunk/config.h"                              // build_config::chunk_dynamic, threaded
@@ -62,9 +61,8 @@ void RuntimeParallelInterface<true, AllT>::init_thread_structures()
 {
     if constexpr (build_config::use_fast_alloc)
     {
-        std::cout << "Using \"fast allocator\" for chunks"
-                  << "  [build: alloc_affinity_min_bytes=" << (build_config::alloc_affinity_min_bytes >> 20U)
-                  << "MiB]\n";
+        std::println("Using \"fast allocator\" for chunks  [build: alloc_affinity_min_bytes={}MiB]",
+                     build_config::alloc_affinity_min_bytes >> 20U);
     }
 }
 
@@ -215,86 +213,86 @@ void Runtime::chunk_stats()
         all.rechunk_skipped += stats.rechunk_skipped;
     }
 
-    std::cout << "\n===== CHUNK_STATS (instrumentation counters, -DCHUNK_STATS) =====\n";
+    std::print("\n===== CHUNK_STATS (instrumentation counters, -DCHUNK_STATS) =====\n");
     if constexpr (build_config::threaded)
     {
-        std::cout << "  write/compress handshake : " << dekker::protocol_name() << "\n";
+        std::println("  write/compress handshake : {}", dekker::protocol_name());
     }
-    std::cout << "  alloc          blocks obtained from a fresh allocation\n";
+    std::print("  alloc          blocks obtained from a fresh allocation\n");
     if (all.list != 0)
     {
-        std::cout << "  list           blocks taken from the reuse list instead (alloc+list = create)\n";
+        std::print("  list           blocks taken from the reuse list instead (alloc+list = create)\n");
     }
     // Unconditional: the per-variant block prints `bytes` under both alloc and
     // list, and bytes_alloc can be non-zero on a run that never reused anything.
-    std::cout << "    bytes        the same, in MB -- comparable across geometries\n"
-                 "                 (dyn builds), where a raw block count is not\n";
-    std::cout << "  write          element writes (a write of the compressible value is not counted)\n"
-                 "    hit/materialize of those, how many needed to materialise a\n"
-                 "                 compressed chunk first vs write straight into one\n"
-                 "  read           element reads by the application, split into:\n"
-                 "   constant      served straight from the constant: the chunk was\n"
-                 "                 compressed, so no data was touched -- this is the\n"
-                 "                 share the compression actually saves on reads\n"
-                 "   materialised  served from a real buffer (normal memory access)\n";
+    std::print("    bytes        the same, in MB -- comparable across geometries\n"
+               "                 (dyn builds), where a raw block count is not\n");
+    std::print("  write          element writes (a write of the compressible value is not counted)\n"
+               "    hit/materialize of those, how many needed to materialise a\n"
+               "                 compressed chunk first vs write straight into one\n"
+               "  read           element reads by the application, split into:\n"
+               "   constant      served straight from the constant: the chunk was\n"
+               "                 compressed, so no data was touched -- this is the\n"
+               "                 share the compression actually saves on reads\n"
+               "   materialised  served from a real buffer (normal memory access)\n");
     if (all.read_sync != 0)
     {
-        std::cout << "   sync          accesses that had to enter the slow synchronisation\n"
-                     "                 path (deferred ops had to be flushed first)\n"
-                     "    cross-rank   of those, the ones that needed the expensive walk\n"
-                     "                 across every rank rather than just their own\n";
+        std::print("   sync          accesses that had to enter the slow synchronisation\n"
+                   "                 path (deferred ops had to be flushed first)\n"
+                   "    cross-rank   of those, the ones that needed the expensive walk\n"
+                   "                 across every rank rather than just their own\n");
     }
     if (all.dirty_gate != 0)
     {
-        std::cout << "   dirty         accesses on a chunk whose dirty bit was set, so the\n"
-                     "                 precise read gate was tested\n"
-                     "    open         of those, the gate open: no deferred op left on the\n"
-                     "                 chunk, the bit stayed set (it is cleared per phase)\n";
+        std::print("   dirty         accesses on a chunk whose dirty bit was set, so the\n"
+                   "                 precise read gate was tested\n"
+                   "    open         of those, the gate open: no deferred op left on the\n"
+                   "                 chunk, the bit stayed set (it is cleared per phase)\n");
     }
-    std::cout << "  read/write     reads per write: the access profile of the run\n"
-                 "  create         chunks materialised (a buffer was attached)\n"
-                 "  compress (during exec) chunks compressed: a materialised buffer\n"
-                 "                 was released, observed WHILE the program ran\n";
+    std::print("  read/write     reads per write: the access profile of the run\n"
+               "  create         chunks materialised (a buffer was attached)\n"
+               "  compress (during exec) chunks compressed: a materialised buffer\n"
+               "                 was released, observed WHILE the program ran\n");
     if (all.still_compressed_at_exit != 0)
     {
-        std::cout << "  still compressed (at exit) chunks found at the constant when\n"
-                     "                 each array was destroyed -- includes chunks\n"
-                     "                 never written at all, NOT just real compressions\n";
+        std::print("  still compressed (at exit) chunks found at the constant when\n"
+                   "                 each array was destroyed -- includes chunks\n"
+                   "                 never written at all, NOT just real compressions\n");
     }
     if (all.mark_ok != 0 || all.mark_refused != 0)
     {
-        std::cout << "  mark           writes that flagged a chunk as a compression candidate:\n"
-                     "   queued        the flag went 0->1, the chunk was queued\n"
-                     "   refused       it was already 1, so nothing was queued. A rate\n"
-                     "                 near 100% with a flat queued count means the flag\n"
-                     "                 is never reset after the sweep\n";
+        std::print("  mark           writes that flagged a chunk as a compression candidate:\n"
+                   "   queued        the flag went 0->1, the chunk was queued\n"
+                   "   refused       it was already 1, so nothing was queued. A rate\n"
+                   "                 near 100% with a flat queued count means the flag\n"
+                   "                 is never reset after the sweep\n");
     }
     if (all.compress_attempt != 0)
     {
-        std::cout << "   attempts      chunks scanned as compression candidates, and how\n"
-                     "                 many of those scans paid off\n"
-                     "   scan reads    element reads performed BY those scans; counted apart\n"
-                     "                 from `read` so they do not distort the hit rate\n";
+        std::print("   attempts      chunks scanned as compression candidates, and how\n"
+                   "                 many of those scans paid off\n"
+                   "   scan reads    element reads performed BY those scans; counted apart\n"
+                   "                 from `read` so they do not distort the hit rate\n");
     }
-    std::cout << "  teardown_clear chunks swept by the end-of-life clear pass (NOT a\n"
-                 "                 compression); non-zero only once the arrays are cleared\n";
+    std::print("  teardown_clear chunks swept by the end-of-life clear pass (NOT a\n"
+               "                 compression); non-zero only once the arrays are cleared\n");
     if (all.rechunk != 0)
     {
-        std::cout << "  rechunk        geometry changes, and the work they cost:\n"
-                     "   rebuilt       new chunks actually rebuilt from the old ones\n"
-                     "   skipped       new chunks left compressed -- nothing to rebuild\n";
+        std::print("  rechunk        geometry changes, and the work they cost:\n"
+                   "   rebuilt       new chunks actually rebuilt from the old ones\n"
+                   "   skipped       new chunks left compressed -- nothing to rebuild\n");
     }
     if (all.gate_start != 0 || all.gate_flush != 0 || all.gate_driver != 0)
     {
-        std::cout << "  gate           the write/compress handshake's RARE side, with its\n"
-                     "                 rate over the run's wall time -- each of these is one\n"
-                     "                 heavy barrier in an asymmetric Dekker:\n"
-                     "   start         compression start() entered (yield: gave way to a\n"
-                     "                 flush; deferred: gave up waiting for writers)\n"
-                     "   flush         announce_flush() calls\n"
-                     "   driver        writers sent to the slow path\n";
+        std::print("  gate           the write/compress handshake's RARE side, with its\n"
+                   "                 rate over the run's wall time -- each of these is one\n"
+                   "                 heavy barrier in an asymmetric Dekker:\n"
+                   "   start         compression start() entered (yield: gave way to a\n"
+                   "                 flush; deferred: gave up waiting for writers)\n"
+                   "   flush         announce_flush() calls\n"
+                   "   driver        writers sent to the slow path\n");
     }
-    std::cout << "=================================================================\n";
+    std::print("=================================================================\n");
 
     for (int v = 0; v < chunk_stats_n_variant; ++v)
     {
@@ -309,145 +307,141 @@ void Runtime::chunk_stats()
         {
             continue;
         }
-        std::cout << "\n----- CHUNK_STATS [" << chunk_variant_name[v] << "] -----\n";
-        std::cout << "  alloc          = " << stats.alloc << "\n";
+        // Share of `whole`, in percent: the caller checks whole != 0.
+        auto pct = [](long part, long whole) { return 100.0 * static_cast<double>(part) / static_cast<double>(whole); };
+
+        std::println("\n----- CHUNK_STATS [{}] -----", chunk_variant_name[v]);
+        std::println("  alloc          = {}", stats.alloc);
         if (stats.bytes_alloc != 0)
         {
-            std::cout << "    bytes        = " << (stats.bytes_alloc / (1024L * 1024)) << " MB\n";
+            std::println("    bytes        = {} MB", stats.bytes_alloc / (1024L * 1024));
         }
         if (stats.list != 0)
         {
-            std::cout << "  list           = " << stats.list << "\n";
+            std::println("  list           = {}", stats.list);
         }
         if (stats.bytes_reused != 0)
         {
-            std::cout << "    bytes        = " << (stats.bytes_reused / (1024L * 1024)) << " MB\n";
+            std::println("    bytes        = {} MB", stats.bytes_reused / (1024L * 1024));
         }
         const long   reads_all = stats.read + stats.read_const;
         const long   total_rw  = stats.write + reads_all;
-        const double pct_w =
-            total_rw != 0 ? 100.0 * static_cast<double>(stats.write) / static_cast<double>(total_rw) : 0.0;
-        const double pct_r =
-            total_rw != 0 ? 100.0 * static_cast<double>(reads_all) / static_cast<double>(total_rw) : 0.0;
-        std::cout << "  write          = " << stats.write << "  (" << std::fixed << std::setprecision(1) << pct_w
-                  << "% of r/w)\n";
+        const double pct_w     = total_rw != 0 ? pct(stats.write, total_rw) : 0.0;
+        const double pct_r     = total_rw != 0 ? pct(reads_all, total_rw) : 0.0;
+        std::println("  write          = {}  ({:.1f}% of r/w)", stats.write, pct_w);
         // Writes into an existing buffer vs writes that materialised first.
         // Only writes materialise, so write_materialize is exactly `create`.
         if (stats.write != 0)
         {
             const long   write_materialize = stats.create;
             const long   write_hit         = stats.write - write_materialize;
-            const double pct_hit           = 100.0 * static_cast<double>(write_hit) / static_cast<double>(stats.write);
-            std::cout << "    hit          = " << write_hit << "  (" << std::fixed << std::setprecision(1) << pct_hit
-                      << "% straight into an existing buffer)\n";
-            std::cout << "    materialize  = " << write_materialize << "  (" << (100.0 - pct_hit)
-                      << "% had to materialise first)\n";
+            const double pct_hit           = pct(write_hit, stats.write);
+            std::println("    hit          = {}  ({:.1f}% straight into an existing buffer)", write_hit, pct_hit);
+            std::println("    materialize  = {}  ({:.1f}% had to materialise first)", write_materialize,
+                         100.0 - pct_hit);
         }
-        std::cout << "  read           = " << reads_all << "  (" << pct_r << "% of r/w)\n";
+        std::println("  read           = {}  ({:.1f}% of r/w)", reads_all, pct_r);
         // Read hit rate: share served straight from the constant.
         if (reads_all != 0)
         {
-            const double hit = 100.0 * static_cast<double>(stats.read_const) / static_cast<double>(reads_all);
-            std::cout << "    constant     = " << stats.read_const << "  (" << hit << "% hit)\n";
-            std::cout << "    materialised = " << stats.read << "  (" << (100.0 - hit) << "%)\n";
+            const double hit = pct(stats.read_const, reads_all);
+            std::println("    constant     = {}  ({:.1f}% hit)", stats.read_const, hit);
+            std::println("    materialised = {}  ({:.1f}%)", stats.read, 100.0 - hit);
         }
         // Reads that entered the slow sync path, and of those the cross-rank ones.
         if (stats.read_sync != 0)
         {
-            std::cout << "    sync         = " << stats.read_sync;
             if (reads_all != 0)
             {
-                std::cout << "  (" << std::fixed << std::setprecision(1)
-                          << 100.0 * static_cast<double>(stats.read_sync) / static_cast<double>(reads_all)
-                          << "% of reads)" << std::defaultfloat;
+                std::println("    sync         = {}  ({:.1f}% of reads)", stats.read_sync,
+                             pct(stats.read_sync, reads_all));
             }
-            std::cout << "\n";
-            std::cout << "     cross-rank  = " << stats.read_sync_cross << "  (" << std::fixed << std::setprecision(1)
-                      << 100.0 * static_cast<double>(stats.read_sync_cross) / static_cast<double>(stats.read_sync)
-                      << "% of sync)\n"
-                      << std::defaultfloat;
+            else
+            {
+                std::println("    sync         = {}", stats.read_sync);
+            }
+            std::println("     cross-rank  = {}  ({:.1f}% of sync)", stats.read_sync_cross,
+                         pct(stats.read_sync_cross, stats.read_sync));
         }
         // Accesses on a dirty chunk, and of those the ones its sticky bit cost for nothing.
         if (stats.dirty_gate != 0)
         {
-            std::cout << "    dirty        = " << stats.dirty_gate;
             if (reads_all != 0)
             {
-                std::cout << "  (" << std::fixed << std::setprecision(1)
-                          << 100.0 * static_cast<double>(stats.dirty_gate) / static_cast<double>(reads_all)
-                          << "% of reads)" << std::defaultfloat;
+                std::println("    dirty        = {}  ({:.1f}% of reads)", stats.dirty_gate,
+                             pct(stats.dirty_gate, reads_all));
             }
-            std::cout << "\n";
-            std::cout << "     open        = " << stats.dirty_open << "  (" << std::fixed << std::setprecision(1)
-                      << 100.0 * static_cast<double>(stats.dirty_open) / static_cast<double>(stats.dirty_gate)
-                      << "% of dirty)\n"
-                      << std::defaultfloat;
+            else
+            {
+                std::println("    dirty        = {}", stats.dirty_gate);
+            }
+            std::println("     open        = {}  ({:.1f}% of dirty)", stats.dirty_open,
+                         pct(stats.dirty_open, stats.dirty_gate));
         }
         if (stats.write != 0)
         {
-            std::cout << "  read/write     = " << std::setprecision(2)
-                      << static_cast<double>(reads_all) / static_cast<double>(stats.write) << " reads per write\n";
+            std::println("  read/write     = {:.2f} reads per write",
+                         static_cast<double>(reads_all) / static_cast<double>(stats.write));
         }
-        std::cout << std::defaultfloat;
-        std::cout << "  create         = " << stats.create << "\n";
+        std::println("  create         = {}", stats.create);
         // mark_ok: flag 0 -> 1, chunk queued; mark_refused: already 1. Refusals
         // near 100% with a flat mark_ok mean the flag is never reset after the
         // sweep, and compression silently stops for those chunks.
         if (stats.mark_ok != 0 || stats.mark_refused != 0)
         {
             const long marks = stats.mark_ok + stats.mark_refused;
-            std::cout << "  mark           = " << marks << "\n";
-            std::cout << "    queued       = " << stats.mark_ok << "  (" << std::fixed << std::setprecision(1)
-                      << 100.0 * static_cast<double>(stats.mark_ok) / static_cast<double>(marks) << "%)\n";
-            std::cout << "    refused      = " << stats.mark_refused << "  ("
-                      << 100.0 * static_cast<double>(stats.mark_refused) / static_cast<double>(marks)
-                      << "% already flagged)\n"
-                      << std::defaultfloat;
+            std::println("  mark           = {}", marks);
+            std::println("    queued       = {}  ({:.1f}%)", stats.mark_ok, pct(stats.mark_ok, marks));
+            std::println("    refused      = {}  ({:.1f}% already flagged)", stats.mark_refused,
+                         pct(stats.mark_refused, marks));
         }
         // `compress (during exec)`: real compressions of a materialised chunk
         // during the run. `still compressed (at exit)`: chunks at the constant at
         // destruction, never-written ones included. They may differ by orders
         // of magnitude on a run with few writes; that is not a counting bug.
-        std::cout << "  compress (during exec) = " << stats.compress << "\n";
+        std::println("  compress (during exec) = {}", stats.compress);
         if (stats.bytes_freed != 0)
         {
-            std::cout << "    bytes        = " << (stats.bytes_freed / (1024L * 1024)) << " MB\n";
+            std::println("    bytes        = {} MB", stats.bytes_freed / (1024L * 1024));
         }
         if (stats.still_compressed_at_exit != 0)
         {
-            std::cout << "  still compressed (at exit) = " << stats.still_compressed_at_exit << "\n";
+            std::println("  still compressed (at exit) = {}", stats.still_compressed_at_exit);
         }
         // Scan yield and cost (scan_read is kept out of `read`, which counts the
         // application's own accesses).
+        if (stats.still_compressed_at_exit != 0)
+        {
+            std::println("  still compressed (at exit) = {}", stats.still_compressed_at_exit);
+        }
         if (stats.compress_attempt != 0)
         {
-            std::cout << "    attempts     = " << stats.compress_attempt << "  (" << std::fixed << std::setprecision(1)
-                      << 100.0 * static_cast<double>(stats.compress) / static_cast<double>(stats.compress_attempt)
-                      << "% succeed)\n"
-                      << std::defaultfloat;
-            std::cout << "    scan reads   = " << stats.scan_read << "\n";
+            std::println("    attempts     = {}  ({:.1f}% succeed)", stats.compress_attempt,
+                         pct(stats.compress, stats.compress_attempt));
+            std::println("    scan reads   = {}", stats.scan_read);
         }
         // teardown_clear: end-of-life clear_st sweep, NOT a compression.
-        std::cout << "  teardown_clear = " << stats.teardown_clear << "\n";
-        std::cout << "  released       = " << stats.released
-                  << "  (buffers released without a compression: re-chunk sources, teardown sweeps)\n";
+        std::println("  teardown_clear = {}", stats.teardown_clear);
+        std::println(
+            "  released       = {}  (buffers released without a compression: re-chunk sources, teardown sweeps)",
+            stats.released);
         if (stats.gate_start != 0 || stats.gate_flush != 0 || stats.gate_driver != 0)
         {
             const double secs =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - g_chunk_stats_t0).count();
             const auto rate = [secs](long count) { return secs > 0 ? static_cast<double>(count) / secs : 0.0; };
-            std::cout << std::fixed << std::setprecision(0);
-            std::cout << "  gate start     = " << stats.gate_start << "  (" << rate(stats.gate_start) << "/s; yield "
-                      << stats.gate_start_flush_yield << " of which late " << stats.gate_start_yield_late
-                      << ", deferred " << stats.gate_start_deferred << ")\n";
-            std::cout << "  gate flush     = " << stats.gate_flush << "  (" << rate(stats.gate_flush) << "/s)\n";
-            std::cout << "  gate driver    = " << stats.gate_driver << "  (" << rate(stats.gate_driver) << "/s)\n";
-            std::cout << "  gate deferred  = " << stats.gate_deferred << "  (" << rate(stats.gate_deferred)
-                      << "/s; writes parked in a rank queue while a compressor was in flight)\n";
-            std::cout << "  gate wait      = " << stats.gate_wait << "  (" << rate(stats.gate_wait)
-                      << "/s; writers that found the gate shut, " << stats.gate_wait_yields
-                      << " yields of 1000 pauses; " << stats.gate_mark_hit << " on a chunk marked by a pass)\n";
-            std::cout << "  gate wall time = " << std::setprecision(1) << secs << " s\n" << std::defaultfloat;
+            std::println("  gate start     = {}  ({:.0f}/s; yield {} of which late {}, deferred {})", stats.gate_start,
+                         rate(stats.gate_start), stats.gate_start_flush_yield, stats.gate_start_yield_late,
+                         stats.gate_start_deferred);
+            std::println("  gate flush     = {}  ({:.0f}/s)", stats.gate_flush, rate(stats.gate_flush));
+            std::println("  gate driver    = {}  ({:.0f}/s)", stats.gate_driver, rate(stats.gate_driver));
+            std::println("  gate deferred  = {}  ({:.0f}/s; writes parked in a rank queue while a compressor was in "
+                         "flight)",
+                         stats.gate_deferred, rate(stats.gate_deferred));
+            std::println("  gate wait      = {}  ({:.0f}/s; writers that found the gate shut, {} yields of 1000 "
+                         "pauses; {} on a chunk marked by a pass)",
+                         stats.gate_wait, rate(stats.gate_wait), stats.gate_wait_yields, stats.gate_mark_hit);
+            std::println("  gate wall time = {:.1f} s", secs);
         }
         // Dynamic builds only: a static geometry never re-chunks.
         if constexpr (build_config::chunk_dynamic)
@@ -455,16 +449,17 @@ void Runtime::chunk_stats()
             if (stats.rechunk != 0)
             {
                 const long touched = stats.rechunk_rebuilt + stats.rechunk_skipped;
-                std::cout << "  rechunk        = " << stats.rechunk << "\n";
-                std::cout << "    rebuilt      = " << stats.rechunk_rebuilt;
+                std::println("  rechunk        = {}", stats.rechunk);
                 if (touched != 0)
                 {
-                    std::cout << "  (" << std::fixed << std::setprecision(1)
-                              << 100.0 * static_cast<double>(stats.rechunk_rebuilt) / static_cast<double>(touched)
-                              << "% of new chunks)" << std::defaultfloat;
+                    std::println("    rebuilt      = {}  ({:.1f}% of new chunks)", stats.rechunk_rebuilt,
+                                 pct(stats.rechunk_rebuilt, touched));
                 }
-                std::cout << "\n";
-                std::cout << "    skipped      = " << stats.rechunk_skipped << "\n";
+                else
+                {
+                    std::println("    rebuilt      = {}", stats.rechunk_rebuilt);
+                }
+                std::println("    skipped      = {}", stats.rechunk_skipped);
             }
 
             // Chunk size of each array at its own teardown (record_chunk_size_at_exit).
@@ -473,15 +468,15 @@ void Runtime::chunk_stats()
                 const auto&            dist = shrink_array::g_chunk_size_dist[v];
                 if (!dist.empty())
                 {
-                    std::cout << "  size dist      arrays at each chunk size, at their own teardown:\n";
+                    std::println("  size dist      arrays at each chunk size, at their own teardown:");
                     for (const auto& [size, count] : dist)
                     {
-                        std::cout << "    S=" << size << "          = " << count << "\n";
+                        std::println("    S={}          = {}", size, count);
                     }
                 }
             }
         }
-        std::cout << "-------------------------------------\n";
+        std::println("-------------------------------------");
     }
 
     // ── Retention, not counted by any of the above ───────────────────────────
@@ -491,8 +486,8 @@ void Runtime::chunk_stats()
     {
         const auto&       etc  = SingletonChk<TypeStateRegistry>::get_ref();
         const std::size_t pool = etc.reuse_pool_bytes();
-        std::cout << "\n----- CHUNK_RETENTION -----\n";
-        std::cout << "  reuse pools    = " << (pool / (std::size_t{1024} * 1024)) << " MB parked at exit\n";
+        std::println("\n----- CHUNK_RETENTION -----");
+        std::println("  reuse pools    = {} MB parked at exit", pool / (1024uz * 1024));
     }
 }
 

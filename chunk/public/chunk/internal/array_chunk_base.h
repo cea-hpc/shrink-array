@@ -26,9 +26,9 @@
  *          the dirty bitset that pre-filters the OpenMP read gate, identity),
  *          the STL-like surface (size/empty, at/front/back, assign/swap,
  *          const_iterator) and, through RechunkSupport, the generic re-chunking
- *          algorithm. Anything variant-specific is reached through derived()
- *          (CRTP) or through the `rechunk_*` hooks, whose no-op defaults live in
- *          RechunkSupport (array_chunk_rechunk.h).
+ *          algorithm. Anything variant-specific is reached through self (the
+ *          explicit object parameter) or through the `rechunk_*` hooks, whose
+ *          no-op defaults live in RechunkSupport (array_chunk_rechunk.h).
  *
  *          Declarations only: the out-of-line template bodies are in
  *          array_chunk_base_inline.h, included at the end of this file.
@@ -38,18 +38,22 @@
  */
 
 #include <compare>     // std::strong_ordering (const_iterator's operator<=>)
+#include <array>       // std::array (the bulk-read buffer)
+#include <concepts>    // std::invocable (for_each_span's run overload)
 #include <cstddef>     // std::size_t (size_type)
+#include <expected>    // std::expected (try_set_chunk_size)
 #include <span>        // std::span (for_each_span)
 #include <utility>     // std::swap, std::as_const
 #include <iterator>    // std::reverse_iterator, iterator tags — const_iterator, input_iterator (assign)
+#include <memory>      // std::addressof
 #include <type_traits> // std::conditional_t
 
 #include "chunk/config.h"                       // build_config::any_check, chunk_config::do_check
 #include "chunk/internal/in_t.h"                // InT<T>
 #include "chunk/internal/chunk_traits.h"        // ArrayChunkTraits, zero_or_value::Proxy
-#include "chunk/internal/crtp_support.h"        // CRTPSupport
 #include "chunk/internal/array_chunk_core.h"    // ArrayChunkCore — geometry, chunks, bitset, identity
 #include "chunk/internal/array_chunk_rechunk.h" // RechunkSupport — CHUNK_DYNAMIC-only mixin
+#include "chunk/internal/chunk_size_policy.h"   // ChunkSizeError (try_set_chunk_size)
 #include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED — used HERE (swap check)
 #include "chunk/internal/def_force_inline.h"    // CHUNK_FORCE_INLINE
 #include "chunk/internal/element_ref.h"         // ElementRef: what operator[] returns
@@ -66,9 +70,13 @@ namespace shrink_array
  *          Do not test `written(int)` instead: every variant has it, but it takes
  *          an ELEMENT index.
  *
- *          Do not inline this as `if constexpr (requires { derived().chunk_written(j); })`
+ *          Not `written(int)`: every variant has that overload, but it takes an
+ *          ELEMENT index -- fed a chunk index, it tests elements of chunk 0 and
+ *          reports chunks written that are not.
+ *
+ *          Do not inline this as `if constexpr (requires { self.chunk_written(j); })`
  *          in is_written_at(): nvc++ (EDG) takes the false branch for a
- *          requires-expression over a CRTP cast plus a local parameter. A free
+ *          requires-expression over a dependent call plus a local parameter. A free
  *          trait is evaluated alike by gcc, clang and nvc++.
  *
  * @tparam D the candidate derived array type
@@ -88,18 +96,27 @@ inline constexpr bool has_chunk_written_v = requires(const D& obj, int chunk_ind
  *          const side and a write proxy on the non-const side rather than
  *          @c T& / @c const T&.
  *
- *          Variant-specific state is reached through derived() and the
+ *          Variant-specific state is reached through the derived array and the
  *          @c rechunk_* hooks. The index-independent part (geometry, chunk list,
  *          dirty bitset, registry identity) is ArrayChunkCore, the only part the
  *          proxies and registries see; this class adds m_size and the element API.
+ *
+ *          The write side (operator[], at/front/back, push_back/emplace_back, assign,
+ *          reserve, set_value, swap, the copy and creation steps) takes the derived
+ *          array as an explicit object parameter, `this Derived& self` (C++23): no
+ *          downcast, and a call through a reference to this base does not compile.
+ *          Typed, not deduced (`this auto&`): a deduced self would also bind a const
+ *          object and outrank the const read overloads. The read side (operator[]
+ *          const, operator(), read_value, sync_chunk, at/front/back const,
+ *          is_written_at, the written-chunk counts, the iterators) takes
+ *          `this const Derived& self` the same way.
  *
  * @tparam Derived the concrete array type (zero::Array, zero_or_value::Array,
  *         zero_any::Array), which must specialise ArrayChunkTraits.
  * @see ArrayChunkTraits
  */
 template <typename Derived>
-class ArrayChunkBase : public CRTPSupport<Derived>,
-                       public RegistryKeyCanaryBase,
+class ArrayChunkBase : public RegistryKeyCanaryBase,
                        public ArrayChunkCore<typename ArrayChunkTraits<Derived>::ChunkType>,
                        public RechunkSupport<Derived>
 {
@@ -142,7 +159,6 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     using const_reference = T; // const positional access (value)
 
     /** @} */
-    using CRTPSupport<Derived>::derived;
 
     // Re-export the mixin verbs so the container's own surface is unchanged for
     // callers (and for the derived arrays, which use them unqualified).
@@ -161,6 +177,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     using Core::registry_key;
 
     using RechunkSupport<Derived>::rechunk_to;
+    using RechunkSupport<Derived>::try_rechunk_to;
     using RechunkSupport<Derived>::rechunk_all_to;
     using RechunkSupport<Derived>::rechunk_refill;
     using RechunkSupport<Derived>::rechunk_drop_candidates;
@@ -326,7 +343,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
          * @param owner the array being traversed
          * @param lin absolute linear index (may be m_size, i.e. end())
          */
-        const_iterator(const ArrayChunkBase* owner, IndexType lin) noexcept
+        const_iterator(const Derived* owner, IndexType lin) noexcept
             : owner_(owner)
             , lin_(lin)
             , chunk_index_(lin < 0 ? -1 : owner->chunk_index_of(lin))
@@ -372,12 +389,12 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
         static void check_same_owner([[maybe_unused]] const const_iterator& lhs,
                                      [[maybe_unused]] const const_iterator& rhs) noexcept;
 
-        const ArrayChunkBase* owner_       = nullptr; ///< Array being traversed.
-        const ChunkType*      chunk_       = nullptr; ///< Current chunk, already sync'd; null at end/rend.
-        IndexType             lin_         = 0;       // absolute linear index (identity/compare)
-        int                   chunk_index_ = 0;       ///< Index of @ref chunk_ in the chunk list.
-        int                   elem_offset_ = 0;       // intra-chunk offset
-        int                   modulo_      = 0;       ///< Cached geometry mask.
+        const Derived*   owner_       = nullptr; ///< Array being traversed.
+        const ChunkType* chunk_       = nullptr; ///< Current chunk, already sync'd; null at end/rend.
+        IndexType        lin_         = 0;       // absolute linear index (identity/compare)
+        int              chunk_index_ = 0;       ///< Index of @ref chunk_ in the chunk list.
+        int              elem_offset_ = 0;       // intra-chunk offset
+        int              modulo_      = 0;       ///< Cached geometry mask.
     };
 
     using iterator               = const_iterator;                        ///< No mutable iterator exists (proxy store).
@@ -399,8 +416,21 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          changes how indices map to chunks: on an array that has chunks,
      *          another size is refused with a warning, geometry kept (rechunk_to()
      *          moves the elements).
+     * @note A refused size is written on the log (channel rechunk, warning);
+     *       try_set_chunk_size() returns the reason instead.
      */
     void set_chunk_size([[maybe_unused]] unsigned int new_chunk_size) noexcept;
+
+    /**
+     * @brief set_chunk_size(), which says why it refuses a size.
+     * @param new_chunk_size the new chunk size (a power of two or a multiple of 64)
+     * @return Nothing, or why @p new_chunk_size was refused, geometry kept:
+     *         with DynamicChunkSize, not is_valid_chunk_size (as
+     *         set_chunk_size()); with StaticChunkSize, any size but the
+     *         compiled one (fixed_geometry -- set_chunk_size() ignores the
+     *         call). Writes no message: the caller decides.
+     */
+    std::expected<void, ChunkSizeError> try_set_chunk_size([[maybe_unused]] unsigned int new_chunk_size) noexcept;
 
     /** @brief chunk_size() - 1, the last offset in a chunk (a mask only for a power of two: use i % chunk_size()). */
     [[nodiscard]] unsigned int chunk_modulo() const noexcept
@@ -425,27 +455,27 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * Uses multi-threading if not already in a parallel region.
      * @return Total number of non-constant chunks.
      */
-    [[nodiscard]] int written_chunk_count() const;
+    [[nodiscard]] int written_chunk_count(this const Derived& self);
 
     /// @brief Former name of written_chunk_count().
-    [[deprecated("renamed written_chunk_count()")]] [[nodiscard]] int get_nb_chunk_written() const
+    [[deprecated("renamed written_chunk_count()")]] [[nodiscard]] int get_nb_chunk_written(this const Derived& self)
     {
-        return written_chunk_count();
+        return self.written_chunk_count();
     }
 
     /**
      * @brief Calculate the filling rate of written chunks.
      * @return Percentage of modified chunks.
      */
-    [[nodiscard]] double stats_seq() const;
+    [[nodiscard]] double stats_seq(this const Derived& self);
 
     /**
      * @brief Parallel counterpart of stats_seq().
      * @return Percentage of modified chunks, 0 when the container has no chunk.
      */
-    [[nodiscard]] double stats() const
+    [[nodiscard]] double stats(this const Derived& self)
     {
-        return chunk_count_ ? (100.0 * written_chunk_count() / chunk_count_) : 0.0;
+        return self.chunk_count_ ? (100.0 * self.written_chunk_count() / self.chunk_count_) : 0.0;
     }
 
     // ── Capacity, and the growth by one ──────────────────────────────────────
@@ -468,7 +498,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          storage of a resize() to @p new_capacity, with the size left where it is.
      *          The new chunks are at the first constant, like any fresh chunk.
      */
-    void reserve(IndexType new_capacity);
+    void reserve(this Derived& self, IndexType new_capacity);
 
     /**
      * @brief resize(), then @p val written to the NEW elements only
@@ -476,7 +506,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @details The derived arrays' resize(newsz) does the resizing (they name
      *          this overload back with a using-declaration).
      */
-    void resize(IndexType newsz, InT<T> val);
+    void resize(this Derived& self, IndexType newsz, InT<T> val);
 
     /**
      * @brief Append one element, growing the container by one.
@@ -486,7 +516,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *       resize(), a sequential point (see capacity()). Invalidates all
      *       iterators.
      */
-    void push_back(InT<T> val);
+    void push_back(this Derived& self, InT<T> val);
 
     /**
      * @brief Append one element built from @p args.
@@ -494,9 +524,9 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          that an aggregate builds from its members.
      */
     template <typename... Args>
-    void emplace_back(Args&&... args)
+    void emplace_back(this Derived& self, Args&&... args)
     {
-        push_back(T{std::forward<Args>(args)...});
+        self.push_back(T{std::forward<Args>(args)...});
     }
 
     /**
@@ -505,51 +535,51 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @{
      */
     /// @brief First element.
-    [[nodiscard]] const_iterator begin() const noexcept
+    [[nodiscard]] const_iterator begin(this const Derived& self) noexcept
     {
-        return const_iterator(this, 0);
+        return const_iterator(std::addressof(self), 0);
     }
 
     /// @brief One past the last element.
-    [[nodiscard]] const_iterator end() const noexcept
+    [[nodiscard]] const_iterator end(this const Derived& self) noexcept
     {
-        return const_iterator(this, m_size_);
+        return const_iterator(std::addressof(self), self.m_size_);
     }
 
     /// @brief Same as begin().
-    [[nodiscard]] const_iterator cbegin() const noexcept
+    [[nodiscard]] const_iterator cbegin(this const Derived& self) noexcept
     {
-        return begin();
+        return self.begin();
     }
 
     /// @brief Same as end().
-    [[nodiscard]] const_iterator cend() const noexcept
+    [[nodiscard]] const_iterator cend(this const Derived& self) noexcept
     {
-        return end();
+        return self.end();
     }
 
     /// @brief Last element (reverse order).
-    [[nodiscard]] const_reverse_iterator rbegin() const noexcept
+    [[nodiscard]] const_reverse_iterator rbegin(this const Derived& self) noexcept
     {
-        return const_reverse_iterator(end());
+        return const_reverse_iterator(self.end());
     }
 
     /// @brief One before the first element (reverse order).
-    [[nodiscard]] const_reverse_iterator rend() const noexcept
+    [[nodiscard]] const_reverse_iterator rend(this const Derived& self) noexcept
     {
-        return const_reverse_iterator(begin());
+        return const_reverse_iterator(self.begin());
     }
 
     /// @brief Same as rbegin().
-    [[nodiscard]] const_reverse_iterator crbegin() const noexcept
+    [[nodiscard]] const_reverse_iterator crbegin(this const Derived& self) noexcept
     {
-        return rbegin();
+        return self.rbegin();
     }
 
     /// @brief Same as rend().
-    [[nodiscard]] const_reverse_iterator crend() const noexcept
+    [[nodiscard]] const_reverse_iterator crend(this const Derived& self) noexcept
     {
-        return rend();
+        return self.rend();
     }
 
     /** @} */
@@ -659,7 +689,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @return the element value
      * @throws std::out_of_range if @p index is negative or >= size()
      */
-    [[nodiscard]] const_reference at(IndexType index) const;
+    [[nodiscard]] const_reference at(this const Derived& self, IndexType index);
 
     /**
      * @brief Checked write access.
@@ -667,7 +697,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @return the write proxy for that element
      * @throws std::out_of_range if @p index is negative or >= size()
      */
-    [[nodiscard]] reference at(IndexType index);
+    [[nodiscard]] reference at(this Derived& self, IndexType index);
 
     /**
      * @name First / last element
@@ -678,10 +708,10 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @throws std::out_of_range if the container is empty
      * @{
      */
-    [[nodiscard]] const_reference front() const;
-    [[nodiscard]] reference       front();
-    [[nodiscard]] const_reference back() const;
-    [[nodiscard]] reference       back();
+    [[nodiscard]] const_reference front(this const Derived& self);
+    [[nodiscard]] reference       front(this Derived& self);
+    [[nodiscard]] const_reference back(this const Derived& self);
+    [[nodiscard]] reference       back(this Derived& self);
 
     /** @} */
 
@@ -695,10 +725,10 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @param count new element count
      * @param val value written to every position
      */
-    void assign(IndexType count, T val) // T, not InT<T>: val may be a(i) -- resize() can free it
+    void assign(this Derived& self, IndexType count, T val) // T, not InT<T>: val may be a(i) -- resize() can free it
     {
-        derived().resize(count);
-        write_range_by_chunks(0, count, [&val](IndexType) { return val; });
+        self.resize(count);
+        self.write_range_by_chunks(0, count, [&val](IndexType) { return val; });
     }
 
     /**
@@ -709,7 +739,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          order on the calling thread for a forward one.
      */
     template <std::forward_iterator It>
-    void assign(It first, It last);
+    void assign(this Derived& self, It first, It last);
 
     /**
      * @brief swap(): O(1) exchange of two containers.
@@ -728,14 +758,14 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @pre Both operands must share chunk geometry (enforced under check; with
      *      StaticChunkSize this is always true).
      */
-    void swap(Derived& other) noexcept;
+    void swap(this Derived& self, Derived& other) noexcept;
 
     /**
      * @brief Const read access (used by read_value()).
      * @param index global element index (unchecked)
      * @return the element value, after the read gate has been honoured
      */
-    CHUNK_FLATTEN CHUNK_FORCE_INLINE T operator()(IndexType index) const noexcept;
+    CHUNK_FLATTEN CHUNK_FORCE_INLINE T operator()(this const Derived& self, IndexType index) noexcept;
 
     /**
      * @brief Raw reference access: arr(i) = value.
@@ -744,16 +774,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @warning Bypasses the write proxy: valid only where the chunk is known to
      *          be materialised. Prefer operator[] otherwise.
      */
-    CHUNK_FLATTEN CHUNK_FORCE_INLINE T& operator()(IndexType index) noexcept
-    {
-        const int   chunk_index = chunk_index_of(index);
-        const int   elem_offset = offset_in_chunk(index);
-        const auto& chunk_t     = chunk_list_[chunk_index];
-
-        sync_chunk(chunk_t, chunk_index, elem_offset);
-
-        return chunk_t(elem_offset);
-    }
+    CHUNK_FLATTEN CHUNK_FORCE_INLINE T& operator()(this Derived& self, IndexType index) noexcept;
 
     /**
      * @brief Unchecked read access (hot path).
@@ -766,7 +787,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @param index global element index; the caller guarantees 0 <= index < size()
      * @return the element VALUE (see the member-typedef note on const_reference)
      */
-    CHUNK_FLATTEN CHUNK_FORCE_INLINE T operator[](IndexType index) const noexcept;
+    CHUNK_FLATTEN CHUNK_FORCE_INLINE T operator[](this const Derived& self, IndexType index) noexcept;
 
     /**
      * @brief Unchecked write access: THE write entry of the container.
@@ -785,7 +806,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          the same kind of proxy. The ElementRef wrapper makes a use of
      *          `auto v = a[i];` fail to compile (internal/element_ref.h).
      */
-    CHUNK_FLATTEN CHUNK_FORCE_INLINE reference operator[](IndexType index) noexcept;
+    CHUNK_FLATTEN CHUNK_FORCE_INLINE reference operator[](this Derived& self, IndexType index) noexcept;
 
     /**
      * @brief The write proxy of element @p index, in every build: operator[]'s
@@ -794,7 +815,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @param index global element index; the caller guarantees 0 <= index < size()
      * @return the write proxy for that element, armed as operator[]'s
      */
-    CHUNK_FLATTEN CHUNK_FORCE_INLINE ProxyType element_proxy(IndexType index) noexcept;
+    CHUNK_FLATTEN CHUNK_FORCE_INLINE ProxyType element_proxy(this Derived& self, IndexType index) noexcept;
 
   protected:
     // The core's members, named here so this class and the derived arrays use
@@ -859,7 +880,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          variant's pre_create_hook() and sizes the proxy's per-array tables
      *          for this array's identity.
      */
-    void create_common();
+    void create_common(this Derived& self);
 
     /**
      * @brief Claim this array's identity and build its storage for @p sz
@@ -871,7 +892,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *        registered, just torn-down array WITHOUT re-running create_common()
      *        (that would re-register it under a fresh array_id via pre_create_hook).
      */
-    void create(IndexType sz);
+    void create(this Derived& self, IndexType sz);
 
     /**
      * @brief The deep copy the derived arrays' copy constructor and
@@ -887,7 +908,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          large array (write_range_by_chunks). zero_or_value's second value is
      *          re-declared first by the derived copy hooks.
      */
-    void copy_from(const Derived& from);
+    void copy_from(this Derived& self, const Derived& from);
 
     /**
      * @brief Elements [@p first, @p last) set to @p value_at(i), through the
@@ -907,7 +928,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *                 on any thread of the team
      */
     template <typename ValueAt>
-    void write_range_by_chunks(IndexType first, IndexType last, ValueAt&& value_at);
+    void write_range_by_chunks(this Derived& self, IndexType first, IndexType last, ValueAt&& value_at);
 
     /**
      * @brief The exchange behind swap() and the derived move-assignments:
@@ -915,7 +936,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *        (Derived::swap_identity()). No geometry precondition -- the
      *        geometry is exchanged with the chunks, as rechunk_to() does.
      */
-    void swap_storage_and_identity(Derived& other);
+    void swap_storage_and_identity(this Derived& self, Derived& other);
 
     IndexType m_size_ = 0; ///< Number of elements exposed by size().
 
@@ -947,9 +968,9 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @note Protected, not private: zero_any::Array::operator== reads both of its
      *       operands through it.
      */
-    T read_value(IndexType index) const noexcept
+    T read_value(this const Derived& self, IndexType index) noexcept
     {
-        return (*this)(index);
+        return self(index);
     }
 
     /// @brief The second-value slot of chunk @p chunk_index, where a motif chunk
@@ -1000,13 +1021,13 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @return true if chunk @p chunk_index has been written (i.e. is not constant)
      * @see has_chunk_written_v
      */
-    [[nodiscard]] bool is_written_at(int chunk_index) const noexcept;
+    [[nodiscard]] bool is_written_at(this const Derived& self, int chunk_index) noexcept;
 
     /**
      * @brief Sequential counterpart of written_chunk_count().
      * @return Total number of non-constant chunks, counted on one thread.
      */
-    [[nodiscard]] int written_chunk_count_seq() const;
+    [[nodiscard]] int written_chunk_count_seq(this const Derived& self);
 
     /**
      * @brief Centralized synchronization logic.
@@ -1015,7 +1036,8 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @param offset Offset within the chunk.
      * @note Compiles to nothing in a serial build (`if constexpr (threaded)`).
      */
-    CHUNK_FORCE_INLINE void sync_chunk(const ChunkType& chunk_t, int chunk_index, int offset) const noexcept;
+    CHUNK_FORCE_INLINE void
+    sync_chunk(this const Derived& self, const ChunkType& chunk_t, int chunk_index, int offset) noexcept;
 
     /// @brief The core's rechunk_fn_: casts @p core back to Derived and calls rechunk_to(@p new_size).
     static void rechunk_thunk(Core& core, unsigned int new_size)

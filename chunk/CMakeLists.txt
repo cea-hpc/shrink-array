@@ -301,6 +301,60 @@ if (CHUNK_WARNINGS)
 endif()
 install(TARGETS chunk_warnings EXPORT chunk-targets)
 
+# --- std::stacktrace (print_backtrace) -----------------------------------
+# print_backtrace() (fast_allocators/internal/fatal.h, called on a failed invariant) prints a
+# std::stacktrace where the standard library has one: demangled, and with
+# file:line when the binary has debug info. libstdc++ ships it in a separate
+# archive -- stdc++exp since GCC 14, stdc++_libbacktrace in 12-13 -- so the
+# check tries no library, then those two. libc++ has none (the omp-clang23
+# preset): the check fails and print_backtrace() keeps <execinfo.h>.
+# One INTERFACE target, linked PUBLIC by every variant: debug.h is a header,
+# the define and the library must reach every consumer TU that includes it.
+add_library(chunk_stacktrace INTERFACE)
+if (NOT DEFINED CHUNK_STACKTRACE_LIB)
+  include(CheckCXXSourceCompiles)
+  set(_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+  set(_saved_libs "${CMAKE_REQUIRED_LIBRARIES}")
+  if (CHUNK_CXX_STD_FLAG)
+    set(CMAKE_REQUIRED_FLAGS "${CHUNK_CXX_STD_FLAG}")
+  else()
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_CXX23_STANDARD_COMPILE_OPTION}")
+  endif()
+  set(_found "NOTFOUND")
+  foreach (_lib "" stdc++exp stdc++_libbacktrace)
+    set(CMAKE_REQUIRED_LIBRARIES ${_lib})
+    unset(_chunk_stacktrace_links CACHE)
+    check_cxx_source_compiles([=[
+#include <stacktrace>
+#include <string>
+int main() { return static_cast<int>(std::to_string(std::stacktrace::current()).size() == 0); }
+]=] _chunk_stacktrace_links)
+    if (_chunk_stacktrace_links)
+      set(_found "${_lib}")
+      break()
+    endif()
+  endforeach()
+  unset(_chunk_stacktrace_links CACHE)
+  set(CMAKE_REQUIRED_FLAGS "${_saved_flags}")
+  set(CMAKE_REQUIRED_LIBRARIES "${_saved_libs}")
+  # "" = in the standard library itself, NOTFOUND = none.
+  set(CHUNK_STACKTRACE_LIB "${_found}" CACHE INTERNAL "library holding std::stacktrace")
+endif()
+if (CHUNK_STACKTRACE_LIB STREQUAL "NOTFOUND")
+  message(STATUS "print_backtrace: no std::stacktrace in this standard library, <execinfo.h> fallback")
+else()
+  target_compile_definitions(chunk_stacktrace INTERFACE CHUNK_HAVE_STACKTRACE)
+  if (CHUNK_STACKTRACE_LIB)
+    target_link_libraries(chunk_stacktrace INTERFACE ${CHUNK_STACKTRACE_LIB})
+  endif()
+  if (CHUNK_STACKTRACE_LIB)
+    message(STATUS "print_backtrace: std::stacktrace, from lib${CHUNK_STACKTRACE_LIB}")
+  else()
+    message(STATUS "print_backtrace: std::stacktrace")
+  endif()
+endif()
+install(TARGETS chunk_stacktrace EXPORT chunk-targets)
+
 # --- Shared file lists ---------------------------------------------------
 set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/chunk_tuples.h
@@ -357,7 +411,6 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/concept_is_clean_assignment.h
         public/chunk/internal/conditional_counter.h
         public/chunk/internal/cpu_pause.h
-        public/chunk/internal/crtp_support.h
         public/chunk/internal/const_slot.h
         public/chunk/internal/def_force_inline.h
         public/chunk/internal/deferred_lifecycle_check.h
@@ -431,7 +484,6 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/churn_counters_inline.h
         public/chunk/internal/cold_path_lock.h
         public/chunk/internal/deferred_op_pool_inline.h
-        public/chunk/internal/dependent_false.h
         public/chunk/internal/element_access.h
         public/chunk/internal/element_ref.h
         public/chunk/internal/env_parse.h
@@ -461,6 +513,8 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/write_compress_sync_policy_inline.h
         public/chunk/internal/zero_or_value_candidate_list_check.h
         public/chunk/internal/zero_or_value_pointer_map_inline.h
+        public/chunk/internal/mdspan_inline.h
+        public/chunk/internal/mdspan_tile_ops_inline.h
 )
 
 set(CHUNK_PUBLIC_HEADERS
@@ -474,6 +528,8 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/bit.h
         public/chunk/range_ops.h
         public/chunk/array_chunk_range_ops.h
+        public/chunk/mdspan.h
+        public/chunk/mdspan_tile_ops.h
         public/chunk/vector_range_ops.h
         public/chunk/chunk_exchange.h
         public/chunk/runtime.h
@@ -602,14 +658,15 @@ function(chunk_add_variant target_name variant_define size is_dyn)
     target_compile_options(${target_name} PUBLIC -fno-ipa-icf)
   endif()
 
-  # Hardening (libstdc++ assertions, UBSan) and Debug warnings: PUBLIC so
-  # consumers compile and link with the same flags as the library -- see the
-  # HARDENING / WARNINGS toggles above.
-  target_link_libraries(${target_name} PUBLIC chunk_hardening chunk_warnings)
+  # Hardening (libstdc++ assertions, UBSan), Debug warnings and the
+  # std::stacktrace library: PUBLIC so consumers compile and link with the
+  # same flags as the library -- see the HARDENING / WARNINGS / std::stacktrace
+  # sections above.
+  target_link_libraries(${target_name} PUBLIC chunk_hardening chunk_warnings chunk_stacktrace)
   
-  # PUBLIC: the headers are C++20; a consumer gets the standard it needs by
+  # PUBLIC: the headers are C++23; a consumer gets the standard it needs by
   # linking the library.
-  chunk_require_cxx20(${target_name} PUBLIC)
+  chunk_require_cxx_std(${target_name} PUBLIC)
   # PUBLIC: the headers branch on _OPENMP (build_config::use_openmp), so a
   # consumer must be compiled with OpenMP exactly when the library was.
   if (CHUNK_OMP)

@@ -55,79 +55,24 @@
 #include <source_location> // std::source_location
 #include <string_view>     // std::string_view
 #include <utility>         // std::forward
-#include <cxxabi.h>        // abi::__cxa_demangle
-#include <execinfo.h>      // backtrace, backtrace_symbols
 #include <fcntl.h>         // open, O_RDONLY, O_CLOEXEC (read_small_file)
 #include <unistd.h>        // pause, read, write, close
+
+// CHUNK_HAVE_STACKTRACE: set by chunk/CMakeLists.txt when the standard library
+// has std::stacktrace (and linked with the archive that holds it).
+#ifdef CHUNK_HAVE_STACKTRACE
+    #include <print>      // std::println (the stacktrace)
+    #include <stacktrace> // std::stacktrace
+#else
+    #include <cxxabi.h>   // abi::__cxa_demangle
+    #include <execinfo.h> // backtrace, backtrace_symbols
+#endif
 
 #include "fast_allocators/internal/append_text.h" // append_text, append_int (debugger_attached)
 #include "fast_allocators/internal/log_core.h"    // format_message, emit_fatal, FmtArgT
 
 namespace fast_alloc::logging
 {
-/// @brief Print the calling thread's backtrace (up to 100 frames) on stderr,
-///        demangling names when possible.
-inline void print_backtrace() noexcept
-{
-    constexpr int                 max_frames = 100;
-    std::array<void*, max_frames> buffer{};
-    const int                     nptrs   = ::backtrace(buffer.data(), max_frames);
-    char**                        symbols = ::backtrace_symbols(buffer.data(), nptrs);
-    if (symbols == nullptr)
-    {
-        return; // backtrace_symbols could not allocate
-    }
-
-    for (int i = 0; i < nptrs; ++i)
-    {
-        const char* mangled_name = nullptr;
-        char*       offset_begin = nullptr;
-        char*       offset_end   = nullptr;
-
-        for (char* p = symbols[i]; *p != '\0'; ++p)
-        {
-            if (*p == '(')
-            {
-                mangled_name = p + 1;
-            }
-            else if (*p == '+')
-            {
-                offset_begin = p;
-            }
-            else if (*p == ')')
-            {
-                offset_end = p;
-                break;
-            }
-        }
-
-        if (mangled_name != nullptr && offset_begin != nullptr && offset_end != nullptr && mangled_name < offset_begin)
-        {
-            *offset_begin = '\0';
-            *offset_end   = '\0';
-
-            int   status    = -1;
-            char* real_name = abi::__cxa_demangle(mangled_name, nullptr, nullptr, &status);
-
-            if (status == 0 && real_name != nullptr)
-            {
-                std::fprintf(stderr, "%s : %s+%s\n", symbols[i], real_name, offset_begin + 1);
-                std::free(real_name);
-            }
-            else
-            {
-                std::fprintf(stderr, "%s : %s+%s\n", symbols[i], mangled_name, offset_begin + 1);
-            }
-        }
-        else
-        {
-            std::fprintf(stderr, "%s\n", symbols[i]);
-        }
-    }
-
-    std::free(static_cast<void*>(symbols));
-}
-
 namespace detail
 {
 /// @brief Set by the first thread that reports a fatal failure: the others
@@ -292,6 +237,97 @@ inline void gcov_dump_before_abort() noexcept
 }
 } // namespace detail
 
+// The functions below print the backtrace one way or the other depending on
+// CHUNK_HAVE_STACKTRACE, which the chunk targets define and fast_allocators'
+// own sources do not: an inline namespace per way gives them distinct names,
+// so a program holding both kinds of translation units has two definitions,
+// not one definition twice (ODR). The flag above stays shared.
+#ifdef CHUNK_HAVE_STACKTRACE
+inline namespace with_stacktrace
+{
+#else
+inline namespace with_execinfo
+{
+#endif
+/**
+ * @brief Print the calling thread's backtrace (up to 100 frames) on stderr.
+ * @details With std::stacktrace (CHUNK_HAVE_STACKTRACE): demangled names, and
+ *          file:line when the binary has debug info. No frame is skipped: this
+ *          function is inline, and when it is inlined the first frame is its
+ *          caller's. Otherwise <execinfo.h>: module+offset, names demangled
+ *          when the symbol is exported (-rdynamic).
+ */
+inline void print_backtrace() noexcept
+{
+    constexpr int max_frames = 100;
+#ifdef CHUNK_HAVE_STACKTRACE
+    try
+    {
+        std::println(stderr, "{}", std::stacktrace::current(0, max_frames));
+    }
+    catch (...) // std::stacktrace allocates, std::println formats: a failing report prints nothing more
+    {
+    }
+#else
+    std::array<void*, max_frames> buffer{};
+    const int                     nptrs   = ::backtrace(buffer.data(), max_frames);
+    char**                        symbols = ::backtrace_symbols(buffer.data(), nptrs);
+    if (symbols == nullptr)
+    {
+        return; // backtrace_symbols could not allocate
+    }
+
+    for (int i = 0; i < nptrs; ++i)
+    {
+        const char* mangled_name = nullptr;
+        char*       offset_begin = nullptr;
+        char*       offset_end   = nullptr;
+
+        for (char* p = symbols[i]; *p != '\0'; ++p)
+        {
+            if (*p == '(')
+            {
+                mangled_name = p + 1;
+            }
+            else if (*p == '+')
+            {
+                offset_begin = p;
+            }
+            else if (*p == ')')
+            {
+                offset_end = p;
+                break;
+            }
+        }
+
+        if (mangled_name != nullptr && offset_begin != nullptr && offset_end != nullptr && mangled_name < offset_begin)
+        {
+            *offset_begin = '\0';
+            *offset_end   = '\0';
+
+            int   status    = -1;
+            char* real_name = abi::__cxa_demangle(mangled_name, nullptr, nullptr, &status);
+
+            if (status == 0 && real_name != nullptr)
+            {
+                std::fprintf(stderr, "%s : %s+%s\n", symbols[i], real_name, offset_begin + 1);
+                std::free(real_name);
+            }
+            else
+            {
+                std::fprintf(stderr, "%s : %s+%s\n", symbols[i], mangled_name, offset_begin + 1);
+            }
+        }
+        else
+        {
+            std::fprintf(stderr, "%s\n", symbols[i]);
+        }
+    }
+
+    std::free(static_cast<void*>(symbols));
+#endif
+}
+
 /**
  * @brief Report the failure @p msg at @p loc -- on stderr, one block headed
  *        by @p prefix, then the backtrace; then to the log's sink -- and
@@ -375,6 +411,7 @@ template <typename... Args>
     const std::size_t len = detail::format_message(msg, fmt, std::forward<Args>(args)...);
     fatal_report(prefix, loc, std::string_view{msg, len});
 }
+} // namespace with_stacktrace / with_execinfo
 } // namespace fast_alloc::logging
 
 /// @brief fast_allocators' fatal failure (an allocation the process cannot

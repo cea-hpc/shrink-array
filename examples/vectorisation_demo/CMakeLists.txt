@@ -12,7 +12,7 @@ endif ()
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Intel")
     target_compile_options(vectorisation_demo PRIVATE -O3 -mavx2 -qopt-report=5 -qopt-report-file=vectorization_report.txt)
 endif ()
-chunk_require_cxx20(vectorisation_demo PRIVATE)
+chunk_require_cxx_std(vectorisation_demo PRIVATE)
 
 # vectorisation_demo doesn't use CHUNK_VARIANT_ZERO* → chunk_vector.
 # The zero (zero::Chunk<T>) variant at the default static size, not the bare

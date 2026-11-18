@@ -17,7 +17,7 @@
 #pragma once
 
 // Out-of-line bodies of zero::Array's FastBlockSupport. Included at the end of zero_array.h, after the class and
-// its own inline file, so the CRTP self() down-cast sees a complete Derived and
+// its own inline file, so the explicit object parameter sees a complete Derived and
 // so the compression manager stays out of the container declaration itself.
 #include <cstddef> // std::size_t
 
@@ -33,22 +33,22 @@ namespace shrink_array
 {
 
 template <typename Derived>
-void zero::FastBlockSupport<Derived, true>::make_block_compression()
+void zero::FastBlockSupport<Derived, true>::make_block_compression(this Derived& self)
 {
     if (!block_pass_refused_in_region())
     {
-        drain_candidates();
+        self.drain_candidates();
     }
 }
 
 template <typename Derived>
-void zero::FastBlockSupport<Derived, true>::drain_candidates()
+void zero::FastBlockSupport<Derived, true>::drain_candidates(this Derived& self)
 {
     if constexpr (build_config::chunk_dynamic)
     {
         // The compressibility scan reads the active size; make it THIS array's
         // size regardless of whatever size the calling thread last operated on.
-        shrink_array::set_thread_chunk_size(self().chunk_size());
+        shrink_array::set_thread_chunk_size(self.chunk_size());
     }
 
     // Do not open an `omp parallel` region here (it triggers an LLVM OpenMP
@@ -63,12 +63,12 @@ void zero::FastBlockSupport<Derived, true>::drain_candidates()
     }
     else
     {
-        drain_own_candidates();
+        self.drain_own_candidates();
     }
 }
 
 template <typename Derived>
-void zero::FastBlockSupport<Derived, true>::drain_own_candidates()
+void zero::FastBlockSupport<Derived, true>::drain_own_candidates(this Derived& self)
 {
     using ProxyT   = Traits::ProxyType;
     using ManagerT = Traits::ManagerType;
@@ -83,7 +83,7 @@ void zero::FastBlockSupport<Derived, true>::drain_own_candidates()
     {
         return;
     }
-    const int array_id = ProxyT::array_registry->get_array_id(self().registry_key());
+    const int array_id = ProxyT::array_registry->get_array_id(self.registry_key());
     internal::with_own_candidates_only(ManagerT::zero_candidates_thr[static_cast<std::size_t>(rank)], array_id,
                                        [rank]
                                        {

@@ -28,8 +28,9 @@
 // calls report_size_prediction with it, which logs current vs optimal.
 //
 // Method (sizes >= current only, cheap):
-//   1. The array summarises each chunk as {is_constant, value}. A chunk is
-//      constant if compressed (!written()) or if all its elements are equal.
+//   1. The array summarises each chunk as an optional value: its constant, or
+//      nullopt. A chunk is constant if compressed (!written()) or if all its
+//      elements are equal.
 //   2. For k in {1,2,4,8,...} (S' = k * S), a simulated block of k adjacent
 //      chunks is constant iff all k chunks are constant AND share one value
 //      (chunk_list_ is in logical order: chunk j covers [j*S,(j+1)*S)). The last
@@ -43,10 +44,12 @@
 // lose on metadata). Gated by the caller on any_check and on the log
 // (advisor=info) -- never in production.
 
-#include <cstddef>  // std::size_t
-#include <optional> // std::optional
-#include <utility>  // std::pair
-#include <vector>   // std::vector
+#include <cstddef>   // std::size_t
+#include <optional>  // std::optional (the summary: a chunk's constant, or nullopt)
+#include <utility>   // std::cmp_greater
+#include <vector>    // std::vector
+#include <algorithm> // std::min, std::ranges::all_of
+#include <span>      // std::span
 
 #include "chunk/log.h"                 // CHUNK_LOG
 #include "chunk/internal/same_value.h" // same_value
@@ -65,44 +68,27 @@ struct PredictorPoint
 
 // Pure aggregation — unit-testable without any array.
 template <typename T>
-[[nodiscard]] PredictorPoint predict_at_multiple(const std::vector<std::pair<bool, T>>& summary,
-                                                 unsigned                               chunk_sz,
-                                                 unsigned                               multiple,
-                                                 std::size_t                            meta_per_block)
+[[nodiscard]] PredictorPoint predict_at_multiple(const std::vector<std::optional<T>>& summary,
+                                                 unsigned                             chunk_sz,
+                                                 unsigned                             multiple,
+                                                 std::size_t                          meta_per_block)
 {
     const unsigned sp       = chunk_sz * multiple;
-    const int      nchunks  = static_cast<int>(summary.size());
     int            n_blocks = 0;
     int            n_const  = 0;
 
-    for (int base = 0; base < nchunks; base += static_cast<int>(multiple))
+    // One block of S' = S*multiple per multiple consecutive chunks, the trailing one partial.
+    // It is constant when every chunk in it is, all at the same value.
+    // (Not views::chunk(multiple): libc++ does not have it yet.)
+    const std::span<const std::optional<T>> all(summary);
+    for (std::size_t base = 0; base < all.size(); base += multiple)
     {
         ++n_blocks;
-        bool             all_const = true;
-        std::optional<T> ref;
-        for (unsigned j = 0; j < multiple; ++j)
-        {
-            const int idx = base + static_cast<int>(j);
-            if (idx >= nchunks)
-            {
-                break; // partial trailing block
-            }
-            if (!summary[idx].first)
-            {
-                all_const = false;
-                break;
-            }
-            if (!ref)
-            {
-                ref = summary[idx].second;
-            }
-            else if (!same_value(*ref, summary[idx].second))
-            {
-                all_const = false;
-                break;
-            }
-        }
-        if (all_const)
+        const auto  block = all.subspan(base, std::min<std::size_t>(multiple, all.size() - base));
+        const auto& head  = block.front();
+        // Every chunk constant, all at the same value (same_value: a -0.0 run is not a +0.0 one).
+        if (head.has_value() && std::ranges::all_of(block.subspan(1), [&](const auto& c)
+                                                    { return c.has_value() && same_value(*c, *head); }))
         {
             ++n_const;
         }
@@ -116,12 +102,12 @@ template <typename T>
 // Predict memory for S' in {S,2S,4S,...} from a summary the array collected,
 // and log current vs predicted-optimal. Log only — no re-chunk.
 template <typename T>
-void report_size_prediction(const std::vector<std::pair<bool, T>>& summary,
-                            unsigned                               chunk_sz,
-                            int                                    array_id,
-                            const char*                            variant,
-                            std::size_t                            meta_per_block,
-                            unsigned                               max_multiple = 16)
+void report_size_prediction(const std::vector<std::optional<T>>& summary,
+                            unsigned                             chunk_sz,
+                            int                                  array_id,
+                            const char*                          variant,
+                            std::size_t                          meta_per_block,
+                            unsigned                             max_multiple = 16)
 {
     const auto chunk_count = static_cast<int>(summary.size());
     if (chunk_count <= 0)
@@ -129,7 +115,7 @@ void report_size_prediction(const std::vector<std::pair<bool, T>>& summary,
         return;
     }
 
-    PredictorPoint best{.s_prime = chunk_sz, .mem_bytes = ~std::size_t{0}, .n_const_blocks = 0, .n_blocks = 0};
+    PredictorPoint best{.s_prime = chunk_sz, .mem_bytes = ~0uz, .n_const_blocks = 0, .n_blocks = 0};
     PredictorPoint current{};
     bool           have_current = false;
 

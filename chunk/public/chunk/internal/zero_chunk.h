@@ -208,10 +208,8 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
     using ChunkType = Derived;
     using Manager   = TypeState<Chunk, T>;
 
-    using Base::derived;
     using Base::init_block;
     using Base::is_const_val1;
-    using Base::self;
     using Base::values_;
 
     /// @brief Array-new for chunks: allocates and points every chunk at the
@@ -227,18 +225,18 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
      * @brief Materialise this chunk's storage from @p thr_rank's free-list.
      * @param thr_rank calling thread's rank, selecting its allocator pool
      */
-    void create_value(int thr_rank) noexcept;
+    void create_value(this Derived& self, int thr_rank) noexcept;
 
     /// @brief Materialise storage for the calling thread.
     /// @details Delegates to the rank-aware overload using this thread's rank.
-    void create_value() noexcept
+    void create_value(this Derived& self) noexcept
     {
-        create_value(get_thr_rank_fast());
+        self.create_value(get_thr_rank_fast());
     }
 
     /// @brief Compress: release this chunk's buffer to @p thr_rank's reuse
     ///        list and count it as a compression (CHUNK_STATS).
-    void clear_st(int thr_rank, unsigned int n_elems);
+    void clear_st(this Derived& self, int thr_rank, unsigned int n_elems);
     /// @brief Release this chunk's buffer to @p thr_rank's reuse list WITHOUT
     ///        counting a compression -- the re-chunk rebuild releasing an old
     ///        chunk once copied (clear_st = count + release_st).
@@ -246,9 +244,9 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
     /// @param n_elems       element count of this chunk (its array's geometry)
     /// @param count_release count it as a release (CHUNK_STATS `released`);
     ///        clear_st passes false, having counted a compression instead
-    void release_st(int thr_rank, unsigned int n_elems, bool count_release = true);
+    void release_st(this Derived& self, int thr_rank, unsigned int n_elems, bool count_release = true);
     /// @brief Release the buffer outright, without parking it for reuse.
-    void clear_int_st(int thr_rank);
+    void clear_int_st(this Derived& self, int thr_rank);
 
     /**
      * @brief Compress this chunk if all @p n_elems elements are zero.
@@ -258,15 +256,15 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
      *                 allocated at another geometry
      * @note The queue consumer's per-chunk step (Chunk::compress_chunk_to_compress).
      */
-    void compress(int thr_rank, unsigned int n_elems);
+    void compress(this Derived& self, int thr_rank, unsigned int n_elems);
 
   private:
     /// @brief CAS this chunk's values pointer into place.
     /// @param values_loc buffer to publish
     /// @return true if this thread won the exchange
-    bool compare_and_swap(T* values_loc) noexcept
+    bool compare_and_swap(this Derived& self, T* values_loc) noexcept
     {
-        return Base::compare_and_swap1(values_loc);
+        return self.Base::compare_and_swap1(values_loc);
     }
 
     /**
@@ -276,7 +274,7 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
      * @note This is the CAS-steal that makes a compressor's window dangerous to
      *       concurrent writers -- see CompressionManager's hard_inflight_.
      */
-    T* try_mark_const_and_get_old();
+    T* try_mark_const_and_get_old(this Derived& self);
 
     /// @brief Point @p count freshly allocated chunks at the first constant.
     /// @details Parallel past 500 chunks, and only from OUTSIDE a parallel
@@ -306,21 +304,20 @@ class ChunkThreadPolicy<T, Derived, false> : public ChunkBase<T, Derived>
 {
   public:
     using Base = ChunkBase<T, Derived>;
-    using Base::derived;
     using Base::values_;
 
     /// @brief Materialise this chunk's storage.
     /// @details Allocates directly: there is no per-thread free-list to consult.
-    void create_value() noexcept;
+    void create_value(this Derived& self) noexcept;
 
     /// @brief Compress: release this chunk's buffer and count it as a
     ///        compression (CHUNK_STATS).
-    void clear_st();
+    void clear_st(this Derived& self);
     /// @brief Release this chunk's buffer WITHOUT counting a compression --
     ///        the teardown, counted as teardown_clear (clear_st = count +
     ///        release_st).
     /// @param count_release as in the threaded policy's release_st
-    void release_st(bool count_release = true);
+    void release_st(this Derived& self, bool count_release = true);
 };
 
 /**
@@ -350,9 +347,6 @@ class ChunkFastCompPolicy : public ChunkThreadPolicy<T, Derived>
     using Manager = TypeState<Chunk, T>;
     using Base    = ChunkBase<T, Derived>;
 
-    using Base::derived;
-    using Base::self;
-
     /**
      * @brief Compress every chunk @p thr has queued, in one batch.
      * @param thr   rank whose candidates are compressed
@@ -378,7 +372,11 @@ class ChunkFastCompPolicy : public ChunkThreadPolicy<T, Derived>
      * @param n_elems   THIS chunk's element count -- never the ambient size, see
      *                  chunk_tuples.h's note on the field it is carried in
      */
-    void fill_list_to_compress(CandidateTuples& ll_compt, int chunk_index, int array_id, unsigned int n_elems);
+    void fill_list_to_compress(this Derived&    self,
+                               CandidateTuples& ll_compt,
+                               int              chunk_index,
+                               int              array_id,
+                               unsigned int     n_elems);
 
     /**
      * @brief Scan @p thr's queued candidates and collect those now compressible.
@@ -474,9 +472,6 @@ class Chunk : private ChunkCounterPolicy<chunk_config::use_compression_with_coun
 
     using Base::free_values;
 
-    using FastCompPolicy::derived;
-    using FastCompPolicy::self;
-
     // Statistics variant tag (CHUNK_STATS): 0 = chunk.
     static constexpr int stat_variant = 0;
 
@@ -497,30 +492,30 @@ class Chunk : private ChunkCounterPolicy<chunk_config::use_compression_with_coun
     Chunk& operator=(const Chunk<T>& other);
 
     /// @brief Point this chunk at the shared zero constant (compressed state).
-    void init_values_const_val()
+    void init_values_const_val(this auto& self)
     {
-        values_ = Base::get_const_val1();
+        self.values_ = Base::get_const_val1();
     }
 
     /// @brief Does this chunk hold a real buffer?
     /// @return false while it is compressed to const_val1
-    [[nodiscard]] bool written() const noexcept
+    [[nodiscard]] bool written(this const auto& self) noexcept
     {
-        return values_ != Base::get_const_val1();
+        return self.values_ != Base::get_const_val1();
     }
 
     /// @brief Materialise storage if the chunk is still compressed.
-    void alloc_chunk()
+    void alloc_chunk(this auto& self)
     {
-        if (is_const_val1())
+        if (self.is_const_val1())
         {
-            this->create_value();
+            self.create_value();
         }
     }
 
     /// @brief Materialise storage if still compressed, from @p thr_rank's pool.
     /// @param thr_rank calling thread's rank; ignored in serial builds
-    void alloc_chunk([[maybe_unused]] int thr_rank);
+    void alloc_chunk(this auto& self, [[maybe_unused]] int thr_rank);
 
     /// @brief Get reference to the chunk manager (static access)
     static auto& get_manager() noexcept;
@@ -548,7 +543,7 @@ class Chunk : private ChunkCounterPolicy<chunk_config::use_compression_with_coun
      * @note The release counter differs by mode (pool vs free) -- see the
      *       definition's comment.
      */
-    void block_clear(int thr_rank);
+    void block_clear(this auto& self, int thr_rank);
 
     static inline constinit internal::LazyImmortal<Manager> s_manager_;
 };

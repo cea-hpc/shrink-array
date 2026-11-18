@@ -71,7 +71,7 @@ class FastBlockSupport<Derived, true>
      *          pass): without a proxy it takes no writer handshake and no reader
      *          grace period. In a region the writers' own passes compress.
      */
-    void make_block_compression();
+    void make_block_compression(this Derived& self);
 
   protected:
     /**
@@ -81,7 +81,7 @@ class FastBlockSupport<Derived, true>
      *          resize() needs it: the lists hold &chunk_list_[j] pointers its
      *          reallocation would leave dangling.
      */
-    void drain_candidates();
+    void drain_candidates(this Derived& self);
 
     /**
      * @brief The drain inside a region: the pass on this array's candidates
@@ -91,18 +91,7 @@ class FastBlockSupport<Derived, true>
      *          and another thread may be writing them. The buffers released are
      *          held for one reader grace period (read_reclaim::PassScope).
      */
-    void drain_own_candidates();
-
-    /** @brief CRTP down-cast: the concrete array this mixin is a base of. */
-    [[nodiscard]] Derived& self() noexcept
-    {
-        return static_cast<Derived&>(*this);
-    }
-    /** @copydoc self() */
-    [[nodiscard]] const Derived& self() const noexcept
-    {
-        return static_cast<const Derived&>(*this);
-    }
+    void drain_own_candidates(this Derived& self);
 };
 
 // ── Any other mode: no candidate queue to drain ──────────────────────────────

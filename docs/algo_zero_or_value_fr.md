@@ -171,13 +171,13 @@ le tampon : **à n'utiliser que sur un chunk matérialisé**, puisqu'il contourn
 ### 6.1 L'`operator[]` d'écriture : un proxy armé
 
 ```cpp
-ProxyType operator[](IndexType i) noexcept
+ProxyType operator[](this Derived& self, IndexType i) noexcept
 {
-    const int chunk_index = i >> size_policy_.decalage();
-    const int elem_offset       = i & size_policy_.modulo();
-    const ProxyType& val = chunk_list[chunk_index][elem_offset];
-    val.set_this_and_chunk_index(&derived(), chunk_index, array_id);   // tableau, chunk, array_id
-    val.arm_inf_array(derived().registry_mirror());                // zero_or_value : le miroir
+    const int chunk_index = self.chunk_index_of(i);
+    const int elem_offset       = self.offset_in_chunk(i);
+    const ProxyType& val = self.chunk_list[chunk_index][elem_offset];
+    val.set_this_and_chunk_index(self.registry_key(), chunk_index, self.array_id); // tableau, chunk, array_id
+    val.arm_inf_array(self.registry_mirror());                                 // zero_or_value : le miroir
     return val;
 }
 ```
@@ -377,7 +377,7 @@ candidat, la passe met son drapeau à « restitué », avant que sa marque puiss
 écriture qui rend un chunk constant entre-temps trouve cette valeur et se note sur le drapeau
 (« écrit entre-temps ») au lieu de renoncer ; la passe remet ensuite le chunk en file
 (`chunk/internal/queue_flag.h`). Sans cela, un tel chunk était retiré de toutes les listes et
-restait matérialisé (F6, [formal_models_fr.md](formal_models_fr.md) section 8.7).
+restait matérialisé (F6, [formal_models_fr.md](formal_models_fr.md) section 8.8).
 
 ### 8.3 Le déclenchement
 
@@ -487,6 +487,22 @@ chunks qui **peuvent** être uniformes (premier, milieu et dernier éléments é
 valeur que `zero_or_value` sait compresser** (la première valeur ou la seconde valeur du tableau).
 Elles sont **séquentielles** : pas d'écrivain ni de compression concurrents sur le tableau.
 Le rechunk passe par `copy_range` pour reconstruire le nouveau tableau.
+
+Sur la variante zero_any, un chunk que `fill_range` couvre entièrement prend la valeur pour
+constante **par son seul état** (`zero_any::Chunk::fill_constant_st`), quels que soient la valeur et
+l'état du chunk : un chunk matérialisé passe par l'effacement de la compression elle-même
+(`clear_int_st` : tampon rendu, constante installée, sans balayage) ; un chunk compressé change de
+constante sur place -- case de seconde valeur (enregistrée par `find_or_set_idx_const_val2`), type,
+puis pointeur de valeurs, l'ordre que garde l'effacement. Aucun tampon n'est alloué, rempli, balayé
+ni rendu, et rien n'est mis en file. La constante que le chunk tenait reste enregistrée : aucun
+chunk n'y garde de référence, et `reclaim_second_values()` la libère dès qu'aucun chunk n'y pointe.
+
+`copy_range` lit d'abord la plage source d'un chunk qu'elle couvre entièrement (premier, milieu
+et dernier éléments, puis toute la plage s'ils concordent) : uniforme, le chunk prend cette
+constante de la même façon ; mélangée, elle est copiée et le chunk reste matérialisé, sans mise
+en file (la copie est la plage, donc mélangée elle aussi). Dans le rechunk, cela se fait sur les
+nouveaux chunks propres à chaque thread, à la nouvelle géométrie, avant le repli, qui trouve
+alors ces chunks constants et n'a plus rien à faire.
 
 `fill_range_mt(a, first, last, v)` peut être appelée **par plusieurs threads à la fois**, sur
 des indices disjoints (un chunk peut être partagé) : elle reprend, une fois par morceau de

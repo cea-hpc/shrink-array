@@ -120,8 +120,6 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
 
     using CompressionManagerType = CompressionManager<T, ChunkType>;
 
-    using Base::derived;
-
     using ValuesTypeRef = Base::AtomicPtrRefT;
 
     // --- fast-block-compression surface: this policy's Enabled is that axis
@@ -163,7 +161,7 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      *          path (when running multi-threaded) and calls
      *          Chunk<T>::make_block_compression() directly.
      */
-    void perform_compression() const noexcept;
+    void perform_compression(this const Derived& self) noexcept;
 
     /**
      * @brief Async-context counterpart of execute_arithmetic_compound_operation().
@@ -190,11 +188,11 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      * @param old_value Value before the write.
      * @param new_value Value after the write.
      */
-    void mark_for_compression_if_needed_with_value(InT<T> old_value, InT<T> new_value) const
+    void mark_for_compression_if_needed_with_value(this const Derived& self, InT<T> old_value, InT<T> new_value)
     {
         // Unconditional: mark_for_compression_impl carries the race check, which
         // must run on every write.
-        mark_for_compression_impl(old_value, new_value);
+        self.mark_for_compression_impl(old_value, new_value);
     }
 
     /**
@@ -208,9 +206,12 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      * @param old_value Value before the write.
      * @param new_value Value after the write.
      */
-    void mark_for_compression_if_needed_with_value(InT<T> old_value, InT<T> new_value, const T* vals) const
+    void mark_for_compression_if_needed_with_value(this const Derived& self,
+                                                   InT<T>              old_value,
+                                                   InT<T>              new_value,
+                                                   const T*            vals)
     {
-        mark_for_compression_core(old_value, new_value, new_value, vals);
+        self.mark_for_compression_core(old_value, new_value, new_value, vals);
     }
 
     /**
@@ -263,11 +264,12 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      *        pointer, so later compression bookkeeping can find its way
      *        back to this chunk.
      */
-    void set_info_on_chunk() noexcept
+    void set_info_on_chunk(this Derived& self) noexcept
     {
-        set_array_id(); // this policy's no-arg overload (above); Proxy's `using Base::set_array_id` would hide it
-                        // through derived()
-        derived().Base::set_ptr_is_inside_chunk_list_to_compress();
+        // Qualified: this policy's no-arg overload (above); Proxy's `using
+        // Base::set_array_id` would hide it from an unqualified self.set_array_id().
+        self.ProxyFastCompPolicy::set_array_id();
+        self.Base::set_ptr_is_inside_chunk_list_to_compress();
     }
 
   private:
@@ -284,11 +286,16 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      *                           memory (mismatch means a concurrent writer
      *                           raced this one).
      */
-    void mark_for_compression_core(InT<T> old_value, InT<T> new_value, InT<T> expected_in_memory) const;
+    void
+    mark_for_compression_core(this const Derived& self, InT<T> old_value, InT<T> new_value, InT<T> expected_in_memory);
 
     /// @brief mark_for_compression_core() reading memory through @p vals, a
     ///        values pointer the caller loaded inside the write session.
-    void mark_for_compression_core(InT<T> old_value, InT<T> new_value, InT<T> expected_in_memory, const T* vals) const;
+    void mark_for_compression_core(this const Derived& self,
+                                   InT<T>              old_value,
+                                   InT<T>              new_value,
+                                   InT<T>              expected_in_memory,
+                                   const T*            vals);
 
     /**
      * @brief Post-write wrapper around mark_for_compression_core(), passing
@@ -297,10 +304,10 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      * @param old_value Value before the write.
      * @param new_value Value after the write.
      */
-    void mark_for_compression_impl(InT<T> old_value, InT<T> new_value) const
+    void mark_for_compression_impl(this const Derived& self, InT<T> old_value, InT<T> new_value)
     {
         // Unconditional, every build, EVERY write: see mark_for_compression_core.
-        mark_for_compression_core(old_value, new_value, new_value);
+        self.mark_for_compression_core(old_value, new_value, new_value);
     }
 
     /**
@@ -408,7 +415,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     {
         /// @brief Apply operator% to the two operands.
         /// @return lhs % rhs.
-        constexpr T operator()(InT<T> lhs, InT<T> rhs) const noexcept
+        static constexpr T operator()(InT<T> lhs, InT<T> rhs) noexcept
         {
             return lhs % rhs;
         }

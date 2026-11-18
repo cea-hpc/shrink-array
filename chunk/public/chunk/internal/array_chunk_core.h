@@ -162,15 +162,9 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
      *
      * @param index chunk index; the caller guarantees 0 <= index < chunk_count
      */
-    [[nodiscard]] ChunkType& chunk_ref(std::size_t index) noexcept
+    [[nodiscard]] auto& chunk_ref(this auto& self, std::size_t index) noexcept
     {
-        return chunk_list_[index];
-    }
-
-    /// @brief Const overload of chunk_ref(): the same chunk, read-only.
-    [[nodiscard]] const ChunkType& chunk_ref(std::size_t index) const noexcept
-    {
-        return chunk_list_[index];
+        return self.chunk_list_[index]; // const on a const array (deducing this)
     }
 
     /**

@@ -40,6 +40,7 @@
 #include <bit>         // std::has_single_bit
 #include <cstddef>     // std::size_t (pow2.h uses size_t unqualified)
 #include <cstdint>     // std::uint64_t (DynamicChunkSize's divider), std::uint8_t (ChunkSizeError)
+#include <expected>    // std::expected, std::unexpected (the try_ forms)
 #include <optional>    // std::optional (chunk_size_error)
 #include <type_traits> // std::conditional_t, std::make_unsigned_t
 
@@ -47,7 +48,7 @@
 #include "chunk/internal/pow2.h"              // log2int (constexpr, also usable at run time)
 #include "chunk/internal/chunk_size_config.h" // static_chunk_size / static_chunk_shift / static_chunk_mask
 #include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED (an invalid geometry)
-#include "chunk/log.h"                        // CHUNK_LOG (warn_chunk_size_refused)
+#include "chunk/log.h"                        // CHUNK_LOG (the refusals)
 
 namespace shrink_array
 {
@@ -115,11 +116,14 @@ void register_runtime_chunk_size(unsigned int size);
     return std::has_single_bit(size) || (size != 0u && size % 64u == 0u);
 }
 
-/// @brief Why a chunk size is refused (chunk_size_error()).
+/// @brief Why a chunk size is refused: the error of try_rechunk_to(),
+///        try_set_chunk_size() and try_set_active_chunk_size().
 enum class ChunkSizeError : std::uint8_t
 {
     not_pow2_or_x64, ///< neither a power of two nor a multiple of 64 (0 included): is_valid_chunk_size
     exceeds_buffer,  ///< wider than const_buffer_size, the shared constant buffers: raise CHUNK_DYN_MAX_SIZE
+    fixed_geometry,  ///< a static-size build: no geometry but the compiled one (try_rechunk_to, try_set_chunk_size)
+    has_chunks,      ///< another size on an array that has chunks: rechunk_to() moves the elements (try_set_chunk_size)
 };
 
 /// @brief The reason @p err, in words.
@@ -131,6 +135,10 @@ enum class ChunkSizeError : std::uint8_t
             return "a chunk size must be a power of two or a multiple of 64";
         case ChunkSizeError::exceeds_buffer:
             return "exceeds const_buffer_size (raise CHUNK_DYN_MAX_SIZE)";
+        case ChunkSizeError::fixed_geometry:
+            return "the chunk size of a static build is fixed (link a _dyn library)";
+        case ChunkSizeError::has_chunks:
+            return "the array has chunks at another size (rechunk_to() moves the elements)";
     }
     return "?";
 }
@@ -396,9 +404,21 @@ static_assert(!ActiveSizePolicy::is_dynamic || chunk_dyn_max_size >= static_chun
     return std::nullopt;
 }
 
-/// @brief The warning of a setter that refuses a size: "@p who(@p size)
-///        refused: <reason>", channel rechunk, in every build (a caller bug,
-///        on a cold path).
+/// @brief check_chunk_size(): chunk_size_error() as the error of the try_
+///        forms (try_rechunk_to(), try_set_chunk_size(),
+///        try_set_active_chunk_size()).
+[[nodiscard]] constexpr std::expected<void, ChunkSizeError> check_chunk_size(unsigned int size) noexcept
+{
+    if (const auto err = chunk_size_error(size)) [[unlikely]]
+    {
+        return std::unexpected(*err);
+    }
+    return {};
+}
+
+/// @brief The warning of the void forms (rechunk_to(), set_chunk_size(),
+///        set_active_chunk_size()) when their try_ form refuses: "@p who(@p
+///        size) refused: <reason>", channel rechunk.
 inline void warn_chunk_size_refused(const char* who, unsigned int size, ChunkSizeError err) noexcept
 {
     if (err == ChunkSizeError::exceeds_buffer)
@@ -412,20 +432,30 @@ inline void warn_chunk_size_refused(const char* who, unsigned int size, ChunkSiz
 
 /// @brief Set the process-wide active chunk size and register it with register_runtime_chunk_size().
 /// @param size Chunk size, in elements: a power of two or a multiple of 64, at
-///        most const_buffer_size (chunk_size_error). Refused otherwise, with a
-///        message in EVERY build, as rechunk_to() does: the next
+///        most const_buffer_size (check_chunk_size). Refused otherwise -- the next
 ///        DynamicChunkSize would divide by 0 (set_divider), and a chunk wider
 ///        than const_buffer_size reads the shared constant buffers out of
-///        bounds. Geometry kept.
-inline void set_active_chunk_size(unsigned int size) noexcept
+///        bounds -- and the active size is kept.
+/// @return Nothing, or why @p size was refused. Writes no message: the caller decides.
+inline std::expected<void, ChunkSizeError> try_set_active_chunk_size(unsigned int size) noexcept
 {
     if (const auto err = chunk_size_error(size)) [[unlikely]]
     {
-        warn_chunk_size_refused("set_active_chunk_size", size, *err);
-        return;
+        return std::unexpected(*err);
     }
     g_active_chunk_size = size;
     register_runtime_chunk_size(size);
+    return {};
+}
+
+/// @brief try_set_active_chunk_size(), a refusal written on the log (channel
+///        rechunk, warning) in every build.
+inline void set_active_chunk_size(unsigned int size) noexcept
+{
+    if (const auto set = try_set_active_chunk_size(size); !set) [[unlikely]]
+    {
+        warn_chunk_size_refused("set_active_chunk_size", size, set.error());
+    }
 }
 
 } // namespace shrink_array

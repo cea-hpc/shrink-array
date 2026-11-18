@@ -24,7 +24,7 @@
         #include <sanitizer/lsan_interface.h> // __lsan_ignore_object
         #define FAST_ALLOC_LSAN_IGNORE(p) __lsan_ignore_object(p)
     #endif
-#elif defined(__SANITIZE_ADDRESS__)
+#elifdef __SANITIZE_ADDRESS__
     #include <sanitizer/lsan_interface.h> // __lsan_ignore_object
     #define FAST_ALLOC_LSAN_IGNORE(p) __lsan_ignore_object(p)
 #endif

@@ -17,9 +17,9 @@
 #pragma once
 
 #include <array>   // std::array (the residual's sample)
-#include <vector>  // std::vector
 #include <cstddef> // std::size_t
-#include <ostream> // std::ostream
+#include <ostream> // print_compression_stats(std::ostream&)
+#include <vector>  // std::vector
 
 #include "chunk/internal/type_state_registry.h"         // ensure_manager, from create
 #include "chunk/zero_array.h"                           // zero::Array, the class these bodies belong to

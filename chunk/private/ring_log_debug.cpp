@@ -44,7 +44,7 @@ namespace shrink_array
 
 namespace
 {
-constexpr size_t ring_size = size_t{1} << 24U;
+constexpr size_t ring_size = 1uz << 24U;
 
 std::vector<RingEntry> ring_buf(ring_size);
 

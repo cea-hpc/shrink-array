@@ -129,7 +129,7 @@ static int fails = 0;
 
 /// @brief Check the registry's users and entries at a quiescent point.
 ///        @p min_entries: at least that many; -1 for exactly 0.
-static void expect(const char* where, int users, long min_entries)
+static void expect(std::string_view where, int users, long min_entries)
 {
     const int  nusers  = Registry::users();
     const auto entries = static_cast<long>(Registry::count_entries());
@@ -143,7 +143,7 @@ static void expect(const char* where, int users, long min_entries)
     }
 }
 
-static void expect_values(const char* where, const Arr& arr, long count, double value)
+static void expect_values(std::string_view where, const Arr& arr, long count, double value)
 {
     const long bad = mismatches(arr, count, value);
     if (bad)
@@ -230,13 +230,9 @@ int run(int argc, char** argv)
             Arr arr(static_cast<int>(count));
             fill(arr, count, value);
             expect_values("gen alive: values", arr, count, value);
-            char where[64];
-            std::snprintf(where, sizeof where, "gen %d alive (value %g)", g + 1, value);
-            expect(where, 1, 1);
+            expect(std::format("gen {} alive (value {:g})", g + 1, value), 1, 1);
         }
-        char where[64];
-        std::snprintf(where, sizeof where, "gen %d destroyed", g + 1);
-        expect(where, 0, -1);
+        expect(std::format("gen {} destroyed", g + 1), 0, -1);
     }
 
     // B: an outer array alive across an inner one's life.

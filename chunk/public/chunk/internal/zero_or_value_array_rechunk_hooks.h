@@ -65,34 +65,34 @@ class RechunkHooks<Derived, true>
     using ManagerType = Traits::ManagerType;       ///< Per-type manager owning the candidate store.
 
     /// @brief Drop this array's queued compression candidates before teardown.
-    void rechunk_drop_candidates();
+    void rechunk_drop_candidates(this Derived& self);
 
     /**
      * @brief Drain the reuse free-list of the target geometry.
      * @param target_size the chunk size the array is moving to
      * @details The buffers parked there were sized for an older geometry.
      */
-    void rechunk_drain_reuse_list(unsigned int target_size) const
+    void rechunk_drain_reuse_list(this const Derived& /*self*/, unsigned int target_size)
     {
         ManagerType::drain_reuse_list_for_size(target_size);
     }
 
     /// @brief Capture the array-level state that must survive the rechunk.
     /// @return this array's second value
-    [[nodiscard]] value_type rechunk_capture_state() const;
+    [[nodiscard]] value_type rechunk_capture_state(this const Derived& self);
 
     /**
      * @brief Re-declare the captured state on the freshly built array.
      * @param state value returned by rechunk_capture_state()
      */
-    void rechunk_seed_fresh(InT<value_type> state);
+    void rechunk_seed_fresh(this Derived& self, InT<value_type> state);
 
     /**
      * @brief Exchange identity with the scratch array built at the new geometry.
      * @param tmp freshly built array whose storage this array takes over
      * @return true if the registry entries were exchanged
      */
-    bool rechunk_swap_identity(Derived& tmp);
+    bool rechunk_swap_identity(this Derived& self, Derived& tmp);
 
     /**
      * @brief Re-own the map_inf_array_ entry after the identity swap.
@@ -102,19 +102,7 @@ class RechunkHooks<Derived, true>
      *          that tmp's destructor does not erase an entry the survivor still
      *          needs -- see zero_or_value::Array's destructor, second warning.
      */
-    void rechunk_reown_after_swap(Derived& tmp, InT<value_type> state);
-
-  protected:
-    /** @brief CRTP down-cast: the concrete array this mixin is a base of. */
-    [[nodiscard]] Derived& self() noexcept
-    {
-        return static_cast<Derived&>(*this);
-    }
-    /** @copydoc self() */
-    [[nodiscard]] const Derived& self() const noexcept
-    {
-        return static_cast<const Derived&>(*this);
-    }
+    void rechunk_reown_after_swap(this Derived& self, Derived& tmp, InT<value_type> state);
 };
 
 // ── Static-geometry build: nothing to hook ───────────────────────────────────

@@ -23,7 +23,7 @@
  *        TypeState is complete.
  */
 
-#include <algorithm>   // std::find, std::max, std::sort, std::unique
+#include <algorithm>   // std::max, std::sort, std::unique, std::ranges::contains, std::ranges::count_if
 #include <atomic>      // std::atomic, std::memory_order
 #include <chrono>      // std::chrono::steady_clock (the team drain's probe)
 #include <cstddef>     // std::size_t
@@ -78,11 +78,7 @@ void ReusePools<ChunkT, T>::register_free_list_key(unsigned int key, unsigned in
 template <template <typename> class ChunkT, typename T>
 void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexcept
 {
-    std::size_t legacy_blocks = 0;
-    for (const auto& ptf : list_block_free_thr)
-    {
-        legacy_blocks += ptf.list.size();
-    }
+    const std::size_t legacy_blocks = parked_blocks(list_block_free_thr);
 
     if (legacy_blocks != 0)
     {
@@ -96,16 +92,9 @@ void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexce
     {
         for (const auto& kv : *list_block_free_thr_by_size_)
         {
-            std::size_t blocks          = 0;
-            std::size_t non_empty_ranks = 0;
-            for (const auto& ptf : kv.second)
-            {
-                blocks += ptf.list.size();
-                if (!ptf.list.empty())
-                {
-                    ++non_empty_ranks;
-                }
-            }
+            const std::size_t blocks          = parked_blocks(kv.second);
+            const auto        non_empty_ranks = static_cast<std::size_t>(
+                std::ranges::count_if(kv.second, [](const auto& ptf) { return !ptf.list.empty(); }));
             if (blocks == 0)
             {
                 continue;
@@ -121,25 +110,13 @@ void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexce
 template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_bytes() noexcept
 {
-    std::size_t total         = 0;
-    std::size_t legacy_blocks = 0;
-
-    for (const auto& ptf : list_block_free_thr)
-    {
-        legacy_blocks += ptf.list.size();
-    }
-    total += legacy_blocks * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
+    std::size_t total = parked_blocks(list_block_free_thr) * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
 
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& kv : *list_block_free_thr_by_size_)
+        for (const auto& [size, ranks] : *list_block_free_thr_by_size_)
         {
-            std::size_t blocks = 0;
-            for (const auto& ptf : kv.second)
-            {
-                blocks += ptf.list.size();
-            }
-            total += blocks * sizeof(T) * ChunkT<T>::storage_units(kv.first);
+            total += parked_blocks(ranks) * sizeof(T) * ChunkT<T>::storage_units(size);
         }
     }
     return total;
@@ -314,7 +291,7 @@ std::size_t ReusePools<ChunkT, T>::sweep_empty_slabs() noexcept
                 auto& allocator = ChunkT<T>::get_chunk_allocator(r, key);
                 // The slabs still in use: their free pages given back. Once per
                 // instance: an unregistered (key, size) routes to key 0.
-                if (std::find(tidied.begin(), tidied.end(), &allocator) == tidied.end())
+                if (!std::ranges::contains(tidied, &allocator))
                 {
                     tidied.push_back(&allocator);
                     (void)allocator.tidy_slabs_in_use();
@@ -333,19 +310,12 @@ std::size_t ReusePools<ChunkT, T>::sweep_empty_slabs() noexcept
 template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_blocks() noexcept
 {
-    std::size_t blocks = 0;
-    for (const auto& ptf : list_block_free_thr)
-    {
-        blocks += ptf.list.size();
-    }
+    std::size_t blocks = parked_blocks(list_block_free_thr);
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& kv : *list_block_free_thr_by_size_)
+        for (const auto& ranks : *list_block_free_thr_by_size_ | std::views::values)
         {
-            for (const auto& ptf : kv.second)
-            {
-                blocks += ptf.list.size();
-            }
+            blocks += parked_blocks(ranks);
         }
     }
     return blocks;
@@ -360,10 +330,7 @@ template <template <typename> class ChunkT, typename T>
         const auto it = list_block_free_thr_by_size_->find(size);
         if (it != list_block_free_thr_by_size_->end())
         {
-            for (const auto& ptf : it->second)
-            {
-                blocks += ptf.list.size();
-            }
+            blocks = parked_blocks(it->second);
         }
     }
     return blocks;

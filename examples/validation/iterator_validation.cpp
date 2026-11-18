@@ -60,7 +60,9 @@
 #include <iterator>         // std::random_access_iterator, std::iterator_traits, std::distance
 #include <ranges>           // std::ranges::random_access_range
 #include <span>             // std::span (for_each_span)
+#include <string_view>      // std::string_view (Report::done)
 #include <type_traits>      // std::conditional_t, std::is_same_v
+#include <utility>          // std::forward
 #include <vector>           // std::vector
 #include <format>           // std::format
 #include <utility>          // std::forward
@@ -227,7 +229,7 @@ struct Report
         }
         ++bad;
     }
-    int done(const char* ok_msg) const
+    int done(std::string_view ok_msg) const
     {
         if (!bad)
         {
@@ -262,10 +264,8 @@ int check_premise(const Arr& arr, long count)
                     "compressed chunks",
                     folded, want);
     }
-    char msg[128];
-    std::snprintf(msg, sizeof msg, "%ld of %ld chunks folded (chunk_size=%ld)", folded,
-                  (count + chunk_sz - 1) / chunk_sz, chunk_sz);
-    return report.done(msg);
+    return report.done(
+        std::format("{} of {} chunks folded (chunk_size={})", folded, (count + chunk_sz - 1) / chunk_sz, chunk_sz));
 }
 
 /// @brief Sequential read, it[i] at every i, the distance.
@@ -445,9 +445,7 @@ int check_jumps(const Arr& arr, const std::vector<double>& ref)
         report.fail("std::advance(begin(), N - 1) reads {:g}, expected {:g}", *adv, ref.back());
     }
 
-    char msg[96];
-    std::snprintf(msg, sizeof msg, "%ld jumps read and stepped from, end() - 1, std::advance", count);
-    return report.done(msg);
+    return report.done(std::format("{} jumps read and stepped from, end() - 1, std::advance", count));
 }
 
 /// @brief Values present, between, below and above the range.
@@ -539,9 +537,7 @@ int check_searches(const Arr& arr, const std::vector<double>& ref)
             report.fail("{}({:g}) = {}, the std::vector gives {}", search_names[mismatch], query, got, want);
         }
     }
-    char msg[96];
-    std::snprintf(msg, sizeof msg, "%zu values x 11 searches agree with the std::vector", query_set.size());
-    return report.done(msg);
+    return report.done(std::format("{} values x 11 searches agree with the std::vector", query_set.size()));
 }
 
 /// @brief The same searches from every thread at once, inside a region.
@@ -756,9 +752,7 @@ int check_bulk_reads(const Arr& arr, const std::vector<double>& ref)
         report.fail("slices read with read_range from every thread at once differ from the reference");
     }
 
-    char msg[128];
-    std::snprintf(msg, sizeof msg, "%ld sub-ranges, both containers, T* and back_inserter, parallel slices", count);
-    return report.done(msg);
+    return report.done(std::format("{} sub-ranges, both containers, T* and back_inserter, parallel slices", count));
 }
 
 /// @brief What the iterator cannot do in place, done on a copy.

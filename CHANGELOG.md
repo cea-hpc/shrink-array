@@ -29,6 +29,10 @@ The **public interface** that the version describes is:
 Everything under `internal/`, the benchmark, the harnesses and the scripts can change in any
 release.
 
+**Experimental until 1.0:** `chunk/mdspan.h` and `chunk/mdspan_tile_ops.h` (the `md::` views and
+tile operations). Their names and signatures may change in a MINOR release, the change then listed
+under Changed; the behaviour of the arrays behind a view keeps the policy above.
+
 | bump | when | examples |
 |---|---|---|
 | **MAJOR** | a change that can break a correct consumer: a public name, target, option or variable removed or renamed with no compatibility path, a changed contract | removing `zero_one_value::Array::set_second_value`; dropping `chunk::chunk_zero` |
@@ -202,8 +206,8 @@ the tag's checksum to the recipe.
   (`data_tab_*`): an oracle directory made before is made again by the next campaign.
 - Internal names, none of them part of the interface. Headers of `chunk/internal/`:
   `concept_is_clean_assignment.h` (its name was misspelt), `pmp_chunk.h` and `chunk_tuples.h`
-  (`PMP_CHUNK.h` and `TChunk.h` were the two files not in snake_case), `pow2.h` (`func_p2.h`),
-  `crtp_support.h` (`crp_helper.h`). The French abbreviations: an array's number is `array_id`
+  (`PMP_CHUNK.h` and `TChunk.h` were the two files not in snake_case), `pow2.h` (`func_p2.h`)
+  (`crp_helper.h` is gone here: deducing this replaced it). The French abbreviations: an array's number is `array_id`
   (`num_tab`), their count `array_count` (`nb_tab`), `ArrayUsers` (`TabUsers`); a chunk's number
   is `chunk_index` (`num_chunk`), their count `chunk_count_` (`nb_chunk_`). The registry of the
   arrays is `array_registry` (`share_info_array`). Examples:
@@ -297,7 +301,8 @@ the tag's checksum to the recipe.
   `release_chunk_pools()` and `destroy_block_chunk()` come with `chunk/param_chunk.h` (they
   were in `chunk/zero_chunk.h`). `ManagerType`, `Manager`, `ChunkType`, `ChunkListType`,
   `ProxyType` and `get_chunk_list()` are not part of the interface any more. The interface is
-  `scripts/public_api.txt`, checked by `check_public_api` (ctest).
+  `scripts/public_api.txt`, checked by `check_public_api` (ctest). On cpp23 it also lists
+  `chunk/mdspan.h` and `chunk/mdspan_tile_ops.h`, experimental until 1.0.
 - **`ManagerChunk` is `TypeState`**: the shared state of one (variant, element type) -- reuse
   pools, compression candidates, per-rank allocators, deferred flush -- named after what it is.
   `ManagerChunkInt` is `TypeStateInterface`, `ManagerChunkDynInterface` /
@@ -644,6 +649,169 @@ the tag's checksum to the recipe.
   theirs): the TBB regions past INT_MAX elements. `thread_speedup.py
   --all-exec --int64` takes them too.
 
+### Added (cpp23)
+
+- `std::expected` forms that say why they refuse, beside the existing calls
+  (unchanged): `try_rechunk_to(n)`, `try_set_chunk_size(n)` and
+  `try_set_active_chunk_size(n)` return `std::expected<void, ChunkSizeError>`
+  (`not_pow2_or_x64`, `exceeds_buffer`, `fixed_geometry` in a static build);
+  `ArrayChunk2A<T>::try_reclaim_second_values()` returns
+  `std::expected<std::size_t, ReclaimRefusal>` (`parallel_region`,
+  `rechunk_in_progress`, `degraded_index`). They write no message. The
+  re-chunk decider uses `try_rechunk_to()`: a refused size is a warning and
+  no event, where it was recorded as performed. `rechunk_to(0)` is now a
+  refusal with its warning, where it returned silently.
+- A fourth GenMC model (`formal/`) checks the in-place constant switch of `store_range_mt`
+  (`fill_constant_st`) against the pass.
+- `multi_mat_md`, the multi-material example in 2D through `mdspan`
+  (`examples/multi-mat`): every material occupies a box of an `nx x ny` mesh
+  at each iteration; its arrays are seen through `md::tiled_view` (chunk
+  arrays, a tile per chunk) or a standard `mdspan` (`std::vector`), and one
+  loop body serves both. `--chunk-mode tiles` (default) walks the chunk
+  arrays tile by tile (`md::update_tiles`, `md::fill_box`, four tiles read in
+  one go for the reduction), `elements` cell by cell in the same layout,
+  `rows` cell by cell row-major. 1600 x 1600, 50 chunk materials, 2 threads:
+  663 MiB peak in tiles, 1847 MiB row-major, 3912 MiB all `std::vector`;
+  the same result in all four. The team splits the cells of all the boxes
+  at once, tile by tile (row by row in `rows`): at 64 threads the most
+  loaded thread writes 1.01 times the mean, where an `omp for` per box left
+  49 threads idle (7.8 times). `--verify` replays the run serially and
+  compares every array and the result; tests `multi_mat_md_tiles`,
+  `multi_mat_md_elements`, `multi_mat_md_rows`, `multi_mat_md_balance`
+  (`--max-imbalance`), and `multi_mat_md_embedded` with an OMPT tool.
+- `md::mdspan_source` (`chunk/mdspan.h`): which `mdspan` the build uses and
+  whether it has `submdspan` (`"std::mdspan, no submdspan"`,
+  `"kokkos/mdspan, submdspan"`, ...); `mdspan_validation` and `mdspan_tiles`
+  print it.
+- `md::copy_box_out(f, lo, hi, dst)` and `md::copy_box_in(f, lo, hi, src)`
+  (`chunk/mdspan_tile_ops.h`, experimental): a box of a view copied to or
+  from a contiguous row-major buffer of its extents -- an MPI halo, an HDF5
+  hyperslab, a library that wants a `T*`. Tiled view: tile by tile (a tile
+  read in one go, a uniform one a fill; a tile the box covers written in one
+  go with no read, as one constant when uniform), with `[first, last)` tile
+  range overloads for an `omp for`. Strided view: a range op per row. 1024 x
+  1024 box of a 2048 x 2048 tiled field, against `f[i, j]`: out x 3.9 to 4.4,
+  in x 8.5 to 9.2 (`mdspan_tiles`). Harness `mdspan_copy_box_validation`
+  (every variant, 1 and 8 threads).
+- `md::copy_box_out_mt(f, lo, hi, dst)` and `md::copy_box_in_mt(f, lo, hi,
+  src)` (`chunk/mdspan_tile_ops.h`, experimental): called by every thread of
+  a region (`copy_box_in_mt` in a phase), they share the box themselves, with no
+  `omp for` and no communication -- a tiled view's tiles of the box dealt by
+  their cells inside it, a strided view's cells split on chunk boundaries.
+  A band of a 2048 x 2048 field, against the tile range overloads in an
+  `omp for`: x 1.7 on 1 thread (one call per thread, not per tile), x 3.0
+  to 3.3 on 2 (the band no longer falls to one thread).
+- `md::for_each_tile_mt`, `md::update_tiles_mt` (over every tile, or over the
+  tiles a box touches) and `md::fill_box_mt` (tiled and strided views)
+  (`chunk/mdspan_tile_ops.h`, experimental): called by every thread of a
+  region (the writing ones in a phase), they deal the tiles -- or a strided
+  box's cells, on chunk boundaries -- themselves, as `copy_box_*_mt` do, with
+  no `omp for`, no communication and no barrier. A band of a 2048 x 2048
+  field filled: x 7.4 to 7.8 against `fill_box(f, lo, hi, v, k, k + 1)` in an
+  `omp for`; over the whole view the same time as the `omp for`. The serial
+  forms now run on the same code (`detail::read_tiles`, `write_tiles`,
+  `fill_tiles`, `fill_strided`), behaviour unchanged.
+- `md::stencil_tiles(src, dst, h, boundary, kernel, on_uniform)`, its tile
+  range form and `md::stencil_tiles_mt` (`chunk/mdspan_tile_ops.h`,
+  experimental): a stencil tile by tile, the kernel reading the tile and a
+  halo of `h` cells (`md::halo_block`, `in[i - 1, j]`) gathered in one go
+  from the neighbour tiles, the border `md::constant_boundary<T>{v}` or
+  `md::clamp_boundary{}`, the result tile of another array written back in
+  one go (as one constant when uniform); `on_uniform` computes a tile whose
+  neighbourhood is one value in O(1). Any rank. One diffusion step on a
+  2048 x 2048 field: x 7 to 10 against the element loop, x 11 to 23 with
+  `on_uniform`. Harness `mdspan_stencil_validation` (every variant, 1 and 8
+  threads) and `mdspan_stencil_alias` (a stencil in place refused).
+- `md::as_const(f)` (`chunk/mdspan.h`, experimental): the read-only view of
+  any view of this library -- row-major, tiled, a sub-view -- over `const
+  Array`, `f[i, j]` the value; `std::as_const(f)` leaves an mdspan's element
+  type writable. Replaces `md::view_type<const Array, Layout>(f)` in the
+  examples and the harnesses. `md::tiled_view_type<Array, T0, T1, ...>`, the
+  type of `md::tiled_view<T0, T1, ...>()`, as `md::tiled_dyn_view_type` is
+  `md::tiled_view_dyn()`'s; `md::tiled_view` checks it has one tile extent
+  per dimension.
+
+### Changed (cpp23)
+
+- `RechunkDecider::print_rechunk_log(FILE*)` writes its table with
+  `std::println(out, ...)` instead of `std::fprintf`: same columns, same
+  output.
+
+- `copy_range_mt` and `transform_range_mt` (and the tile writes of
+  `md::update_tiles` inside a region) store a chunk span in one block copy and
+  compare its values in a loop the compiler vectorises: the copy into the
+  span buffer tested `same && v == v0` element by element, which kept both
+  loops scalar. 1.7 times faster in cache (4 arrays of 64 K doubles,
+  1 thread), about 1.3 times out of cache (2.56 M doubles, v1).
+- `fill_range_mt` and `copy_range_mt` on Chunk2A switch a compressed chunk
+  that a uniform span covers whole to the span's value in place, as
+  `fill_range` does serially (`fill_constant_st`'s compressed branch, within
+  the write session: no buffer allocated, filled, queued and scanned by the
+  end-of-phase pass). A materialised chunk is still written and left to the
+  pass, which waits out the readers before freeing it. `md::update_tiles` and
+  `md::fill_box` inside a region inherit it: `mdspan_tiles 2048`, 2 threads,
+  the update by tile 3.1-4.3 -> 1.1-1.25 ms, the 64 rectangles 5.4-7.0 ->
+  2.9-3.2 ms. `constant_switch_validation`: the same switches from every
+  thread, with the chunks materialised counted inside the region (64 per
+  step before, 0 now).
+- `copy_range` on a v1 or Chunk2 chunk compressed at a constant c skips the
+  source elements equal to c before arming the chunk: a span equal to c
+  writes nothing, a span that starts with c materialises the chunk from its
+  first other value. They went through the proxy one by one (every write a
+  no-op): 2.56 M doubles, 1 thread, a source equal to the chunk's constant
+  3.5-7.4 -> 0.7 ns per element (v1 at first_value, Chunk2 at either
+  constant). `internal::held_constant()` gives the constant of a compressed
+  v1 / Chunk2 chunk (`holds_constant()` is built on it).
+  `copy_range_constant_validation`: cases `same-first`, `same-part`,
+  `same-second` and `prefix`, the materialised chunks checked on every
+  variant.
+- `fill_range` on Chunk2 compresses a chunk it covers whole with one of the
+  array's constants (first_value or its second value) at once, as v1 does for
+  first_value: a materialised chunk releases its buffer through the pass's own
+  clear (`clear_st(num, ind)`), with nothing stored, scanned or queued; a
+  chunk compressed at the other constant is armed, then compressed rather than
+  queued. 2.56 M doubles over materialised chunks: 0.85-1.1 -> 0.08-0.15 ns
+  per element, and no chunk left materialised (100 % before, until the next
+  pass). `fill_range_constant_validation`: Chunk2 checked after a fill of a
+  constant (the old code leaves 40 of 40 chunks materialised), new scenario
+  `second-value`.
+- `chunk/mdspan.h` and `chunk/mdspan_tile_ops.h` are declared experimental
+  until 1.0: their names and signatures may change in a MINOR release (the
+  versioning policy above, `docs/mdspan.md`, the headers). Checked on Clang 19
+  with libc++ 19, whose `std::mdspan` has no `submdspan`: every view and tile
+  harness passes, the `submdspan` ones are skipped.
+
+### Fixed (cpp23)
+
+- `set_chunk_size(n)` / `try_set_chunk_size(n)` refuse a size wider than
+  `cst_buffer_size` (`exceeds_buffer`), as `rechunk_to()` does: they accepted
+  it on an empty array, whose chunks then read the shared constant buffers
+  out of bounds.
+- docs/mdspan(_fr).md, `chunk/mdspan.h`: `std::mdspan` comes with
+  libstdc++ 16, not 15 (libstdc++ 15 has no `<mdspan>`: a GCC 15 build takes
+  kokkos/mdspan, or none). The checked toolchains now include GCC 15 (with
+  kokkos/mdspan, and alone: the `mdspan` harnesses skipped) and GCC 16 in
+  C++23 (`std::mdspan`) and C++26 (`std::submdspan`, which the tiled layouts
+  serve as kokkos's does).
+- `fill_range` on v1 compresses a whole chunk filled with first_value at once
+  again (its buffer released), and passes over a chunk already at first_value:
+  the guard of that shortcut asked for both spellings of `Chunk::clear_st`,
+  and since the OpenMP / serial policy split each build has only one, so it
+  never ran -- every element went through the proxy. The guard is now the
+  variant (`internal::is_v1_v`), with a `static_assert` on the spelling of the
+  build. `fill_range` and `fill_range_mt` also pass over a v1 or Chunk2 chunk
+  already compressed at the value, whole or in part (`fill_range_mt`: with no
+  deferred write pending on it): 2 to 9 ns per element before, about 0.01 ns
+  now (2.56 M doubles, 2 threads). `fill_range_constant_validation` checks v1
+  after a fill of first_value, and a new scenario `constant` (a fill of the
+  constant the chunks hold, serial and from every thread: nothing
+  materialised).
+- The library did not compile with libc++ 19: `chunk_size_advisor.h` used
+  `std::views::enumerate`, which libc++ has from 20 only (an index loop now).
+- A harness that must stop, run where it has nothing to check (exit 77), was
+  reported failed: `expect_stop.cmake` reports it skipped
+  (`mdspan_submdspan_misaligned` without `submdspan`).
+
 ### Changed
 
 - The internal names that kept an old variant label (`chunk2`, `chunk2a`,
@@ -738,7 +906,7 @@ the tag's checksum to the recipe.
   leaves some out. The table read is remembered for the next start.
   `python3 -m shrink_gui.partitions` shows, on the cluster, what the window reads from it.
 - `formal/queue_handback.c`: the end of a compression pass against the candidate marking of a
-  writer -- F6 (`docs/formal_models.md`, section 8.7, fixed: see Fixed).
+  writer -- F6 (`docs/formal_models.md`, section 8.8, fixed: see Fixed).
 - `thread_speedup.py --pool=<id>` and shrink_gui's "Nodes" field for it: N one-node batch jobs
   share the executable list, as `compile_all.sh --pool` shares its configurations; each job
   measures the executables it claims first (an atomic `mkdir` in
@@ -1102,7 +1270,7 @@ the tag's checksum to the recipe.
   then dropped the chunk from every list: it stayed materialised until written again (memory,
   no wrong value). The flag now has a "handed back" state the pass sets before it lifts its
   marks; a writer that finds it notes itself ("written meanwhile") and the pass queues the
-  chunk again (`chunk/internal/queue_flag.h`; F6, `docs/formal_models.md` section 8.7, model
+  chunk again (`chunk/internal/queue_flag.h`; F6, `docs/formal_models.md` section 8.8, model
   `formal/queue_handback.c`). Cost: one compare more on a refused marking, an exchange and a
   CAS per candidate in a pass.
 - `fill_range_mt()`, `copy_range_mt()`, `transform_range_mt()` on `zero_any` elements with relaxed
@@ -1111,7 +1279,7 @@ the tag's checksum to the recipe.
   the chunk they left uniform. The filter now looks again after a seq_cst fence when its first
   look says "not uniform". The check builds' audit counted 6 to 52 such chunks per
   `shrink_bench` run at 16 to 128 threads on Milan. Model: `formal/range_edges.c`
-  (`docs/formal_models.md`, section 8.8, F7).
+  (`docs/formal_models.md`, section 8.9, F7).
 - `fill_range_mt()`, `copy_range_mt()`, `transform_range_mt()` on a `zero_any` array of an element
   type without relaxed element access (`std::complex<double>`, the aggregates): a span that did not
   cover its whole chunk -- the ends of a range off a chunk boundary -- never queued the chunk, even
@@ -1424,6 +1592,28 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `chunk/mdspan.h`: a C++23 `mdspan` view over an array, `f[i, j]`, whose accessor
+  goes through the array's `operator[]` (writes through the proxy, compression
+  unchanged). `md::view` is row-major; `md::tiled_view<16, 16>` lays the field out
+  in tiles of one chunk each, so a uniform 2D block is a uniform chunk: on a
+  2048 x 2048 field of materials, 15 % of the chunks stay materialised against
+  45 % row-major (`examples/mdspan_tiles`, chunk2A 256). `std::mdspan` when the
+  standard library has it, else kokkos/mdspan if on the include path, else
+  nothing. Harness `mdspan_validation_<variant>` (skipped without `mdspan`). See
+  [docs/mdspan.md](docs/mdspan.md).
+- `chunk/mdspan_tile_ops.h`: `md::for_each_tile` and `md::update_tiles` read and
+  update a tiled view tile by tile -- a block copy into a static-extent
+  `mdspan`, or one call for a uniform tile -- and write a changed tile back in
+  one go (one constant when it came out uniform; an unchanged uniform tile is
+  not written). Range overloads for `#pragma omp for` over the tiles; in a
+  parallel region a tile must be whole chunks (checked). `mdspan_tiles`,
+  2048 x 2048, against `f[i, j]`: the sum x 8 to x 15, `f = 0.5 f + 1` x 15 to
+  x 20. Harness `mdspan_tile_ops_validation_<variant>`.
+- `md::fill_box` (`chunk/mdspan_tile_ops.h`): set a box of a tiled or a
+  row-major view to one value, one range op per run of covered tiles (tiled)
+  or per contiguous run (row-major), crossed tiles updated as by
+  `update_tiles`; a tile-range overload for a parallel phase. `mdspan_tiles`,
+  64 rectangles on 2048 x 2048 against `f[i, j]`: x 10 to x 12.
 - Fast allocator: `CHUNK_REUSE_SHARE_DIV` and `CHUNK_REUSE_FLOOR_KB` (developer
   settings) set the reuse budget -- how many freed buffers a rank keeps parked
   for its next allocations -- whose default counts every chunk created,
@@ -1449,9 +1639,76 @@ the tag's checksum to the recipe.
 - CMake option `CHUNK_VARIANTS` (default `chunk;chunk2;chunk2a`): the variants
   built. The libraries, examples, benchmarks, harnesses and tests of a variant
   left out are not built nor registered.
+- `md::submdspan` (the `submdspan` of the mdspan in use, with
+  `md::full_extent`): sub-views of the views of `chunk/mdspan.h`. The data
+  handle is now an `md::handle` -- the array and the index of the view's first
+  element; `*data_handle()` is still the array -- and the accessor has
+  `offset()`. A row-major view takes any slices; a tiled view takes
+  rank-preserving slices aligned on its tiles (a range starts on a tile and
+  ends on one or at the extent; anything else stops the program) and stays
+  tiled, in its parent's tile grid (`layout_tiled::mapping` gains tile strides
+  and a `submdspan_mapping`). `for_each_tile`, `update_tiles` and `fill_box`
+  work on a tiled sub-view (a tile's position comes from the mapping, not from
+  its number); `fill_box` takes any strided view. Checked against
+  kokkos/mdspan before and after its canonical slices. Harness
+  `mdspan_submdspan_validation`.
+- `md::layout_tiled_dyn<Rank>`: `layout_tiled` with the tile given at run time,
+  for the `_dyn` libraries (the same storage as `layout_tiled` for the same
+  tile; the tile operations, `submdspan` and `fill_box` take it alike).
+  `md::tile_shape<Rank>(n)`: a tile of exactly `n` elements, as square as the
+  divisors allow (384 -> 16 x 24); `md::tiled_view_dyn(a, ext...)` takes a tile
+  of `a.chunk_size()` elements, `md::tiled_size_dyn` sizes the array. The two
+  layouts share one implementation (`detail::TiledMappingBase`); the tile
+  operations read the tile from the mapping, their buffer inline up to 8 KiB.
+  2048 x 2048, 1 thread: `f[i, j]` as fast as with `layout_tiled`,
+  `update_tiles` about 10 % slower. Harness `mdspan_tiled_dyn_validation`
+  (default size and dyn).
+
+### Changed
+
+- `fill_range` on Chunk2A sets a chunk it covers whole to the value by the
+  chunk's state alone, whatever the value (`Chunk2A::fill_constant_st`): a
+  materialised chunk releases its buffer through the compression's own clear
+  (`clear_int_st`, no scan); a compressed one switches its constant in place
+  (second-value slot, type, values pointer) -- no buffer allocated, filled,
+  scanned and freed, nothing queued for a pass. 2^25 doubles, 1 thread: over
+  chunks compressed at 1.0, filled with 2.0, 38-48 ms before this release,
+  15-17 ms when the chunk was first materialised then compressed at once,
+  1.5-1.7 ms now; over materialised chunks 34-41 ms -> 2.7 ms. The constant a chunk leaves stays
+  registered until `reclaim_second_values()`, as when a write materialises
+  it. Serial contract unchanged; `fill_range_mt` unchanged (another thread
+  may share the chunk). Harnesses `fill_range_constant_validation`,
+  `constant_switch_validation`. md::update_tiles and md::fill_box outside a
+  parallel region inherit it (`mdspan_tiles 2048`, 1 thread: `update_tiles`
+  by tile 3.1-3.5 -> 1.1-1.4 ms).
+- `md::layout_tiled` computes its offsets in unsigned arithmetic (shifts, not
+  corrected signed divisions): about a tenth of a tiled `f[i, j]` read.
+- `copy_range` on Chunk2A reads the source span of a chunk it covers whole
+  first (first, middle and last elements, then all of it): uniform, the chunk
+  takes that constant as `fill_range` does, with no buffer; mixed, it is
+  copied and no longer queued (the copy is mixed too). 2^25 doubles, 1
+  thread, a source uniform per chunk: over compressed chunks 83-87 ms ->
+  24-26 ms (48-54 ms when the copied chunk was compressed at once), over
+  materialised ones 53-59 ms -> 30-32 ms, and 2545 -> 0 chunks
+  left materialised; a mixed source unchanged (73-77 ms), and so is a span
+  uniform but for one element (read whole, then copied: 76-83 ms). The
+  rechunk rebuilds through `copy_range`, on each thread's own chunks: its
+  fold then finds them constant (rebuild 64 -> 256 unchanged). Harness
+  `copy_range_constant_validation`.
 
 ### Fixed
 
+- Chunk2A: a chunk made uniform at a third value by writes over values that
+  are neither constant (a region painted over another one) was never queued
+  for compression and stayed materialised for good. The marking predicate's
+  clause for a third value required the write to leave the chunk's second
+  value; it now takes any change to a value other than the second value, under
+  the same `may_become_uniform` filter. `mdspan_tiles`, 64 rectangles painted
+  element by element: 6239 chunks left materialised -> 3109, as with
+  `md::fill_box`. Cost: the filter's two loads on varied writes into chunks
+  that have a second value, which chunks without one already paid (about
+  +1 ns per write, +8 %, in a probe at 1 and 2 threads). `mark_path_validation`
+  scenario D.
 - Fast allocator: `trim_reuse_pools` (hence `shrink_to_fit()` and
   `compress_now_and_trim_pools()`) was a no-op. It now returns the parked
   buffers to their slabs and gives the emptied slabs back to the system, the
@@ -1709,9 +1966,10 @@ were internal.
   chunk/chunk_std.h (nothing used it; the benchmark has its own).
 - Renamed, without the old names, the macros a header defines: `CHUNK_FORCE_INLINE`,
   `CHUNK_FLATTEN`, `CHUNK_ASSUME`, `CHUNK_CPU_PAUSE`, `CHUNK_INVARIANT_FAILED`,
-  `CHUNK_CRTP_USE_DEDUCING_THIS`, `CHUNK_CRTP_FORCE_DEDUCING_THIS`, `CHUNK_INHERIT_CTOR_TYPENAME`, `CHUNK_RING_LOG_ANY`,
+  `CHUNK_INHERIT_CTOR_TYPENAME`, `CHUNK_RING_LOG_ANY`,
   `CHUNK_TUNING_LEVEL` (was FORCE_INLINE, SA_FLATTEN, SA_ASSUME, CPU_PAUSE, INVARIANT_FAILED,
-  CRTP_USE_DEDUCING_THIS, CRTP_FORCE_DEDUCING_THIS, SA_INHERIT_CTOR_TYPENAME, RING_LOG_ANY, SHRINK_LEVEL);
+  SA_INHERIT_CTOR_TYPENAME, RING_LOG_ANY, SHRINK_LEVEL; CRTP_USE_DEDUCING_THIS and
+  CRTP_FORCE_DEDUCING_THIS are gone with the CRTP helper, every mixin using deducing this);
   fast_allocators: `FAST_ALLOC_DBG_ASSERT`, `FAST_ALLOC_LSAN_IGNORE`, `FAST_ALLOC_SL_LIST_CHECK`,
   `FAST_ALLOC_SIMD_SZ`, `FAST_ALLOC_MAX_CONST_BLOCK_SIZE`, `FAST_ALLOC_PMP_THREAD_RANK`,
   `FAST_ALLOC_PMP_MAX_THREADS`, `FAST_ALLOC_PMP_IN_PARALLEL_REGION` (was DBG_ASSERT,

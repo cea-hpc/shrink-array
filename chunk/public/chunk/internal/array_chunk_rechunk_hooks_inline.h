@@ -18,7 +18,7 @@
 
 // Out-of-line bodies of the re-chunk hooks of zero::Array and zero_any::Array
 // (RechunkHooks<Derived, true>). Included at the end of zero_array.h and of
-// zero_any_array.h, after the class, so the CRTP self() down-cast sees a complete
+// zero_any_array.h, after the class, so `self` (deducing this) is a complete
 // Derived and so the manager include stays out of the container declaration itself.
 #include <tuple>   // std::get on candidate tuples
 #include <utility> // std::swap
@@ -35,7 +35,7 @@ namespace shrink_array
 {
 
 template <typename Derived>
-void RechunkHooks<Derived, true>::rechunk_drop_candidates()
+void RechunkHooks<Derived, true>::rechunk_drop_candidates(this Derived& self)
 {
     // COMPRESS them first: a candidate dropped here would stay materialised
     // through the rebuild and never be re-queued. compress() is guarded against
@@ -47,7 +47,7 @@ void RechunkHooks<Derived, true>::rechunk_drop_candidates()
         int array_id = 0;
         if constexpr (is_zero_any_family)
         {
-            array_id = self().array_id_; // zero_any keys its candidates by the array_id MEMBER
+            array_id = self.array_id_; // 2A keys its candidates by the array_id MEMBER
         }
         else
         {
@@ -55,10 +55,10 @@ void RechunkHooks<Derived, true>::rechunk_drop_candidates()
             // replay bodies rely on no compressor changing `values` during a flush
             // drain (see check_no_flush_outside_start, zero_proxy_inline.h).
             check_no_flush_outside_start<ProxyType>("RechunkHooks::rechunk_drop_candidates");
-            array_id = ProxyType::array_registry->get_array_id(self().registry_key());
+            array_id = ProxyType::array_registry->get_array_id(self.registry_key());
         }
         const int thr = get_thr_rank_fast();
-        shrink_array::set_thread_chunk_size(self().size_policy_.size());
+        shrink_array::set_thread_chunk_size(self.size_policy_.size());
         const auto compress_list = [&](auto& list)
         {
             for (auto& tup : list)
@@ -92,18 +92,18 @@ void RechunkHooks<Derived, true>::rechunk_drop_candidates()
 }
 
 template <typename Derived>
-bool RechunkHooks<Derived, true>::rechunk_swap_identity(Derived& tmp)
+bool RechunkHooks<Derived, true>::rechunk_swap_identity(this Derived& self, Derived& tmp)
 {
     // array_id is set in pre_create_hook and indexes the per-array metadata, so
     // swap the member AND make the registry agree (get_array_id(registry_key())
     // -> the new row).
     // The candidates queued before the exchange carry the other array's array_id:
     // neither is a one-rank array any more, as far as a teardown can tell.
-    internal::ArrayUsers<typename Derived::ChunkType>::mark_shared(self().array_id_);
+    internal::ArrayUsers<typename Derived::ChunkType>::mark_shared(self.array_id_);
     internal::ArrayUsers<typename Derived::ChunkType>::mark_shared(tmp.array_id_);
     using std::swap;
-    swap(self().array_id_, tmp.array_id_);
-    return ProxyType::array_registry->swap_keys(self().registry_key(), tmp.registry_key());
+    swap(self.array_id_, tmp.array_id_);
+    return ProxyType::array_registry->swap_keys(self.registry_key(), tmp.registry_key());
 }
 
 // ---------------------------------------------------------------------------

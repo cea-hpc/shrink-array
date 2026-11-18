@@ -81,6 +81,19 @@ chunk_config::stats
 [chunk/log.h]
 logging::configure logging::set_sink
 
+# Experimental until 1.0 (CHANGELOG.md, versioning policy): names and
+# signatures may change in a MINOR release.
+[chunk/mdspan.h]
+md::view md::view_type md::tiled_view md::tiled_view_type md::tiled_view_dyn
+md::tiled_size md::tiled_size_dyn md::tile_shape md::layout_tiled md::layout_tiled_dyn
+md::handle md::accessor md::as_const md::submdspan md::full_extent md::mdspan_source
+
+[chunk/mdspan_tile_ops.h]
+md::for_each_tile md::for_each_tile_mt md::tile_count md::fill_box md::fill_box_mt
+md::copy_box_in md::copy_box_in_mt md::copy_box_out md::copy_box_out_mt
+md::update_tiles md::update_tiles_mt md::stencil_tiles md::stencil_tiles_mt
+md::halo_block md::clamp_boundary md::constant_boundary
+
 [chunk/print.h]
 print println
 

@@ -20,12 +20,12 @@
 #include <chrono>        // std::chrono::steady_clock (rechunk=debug: the registry release time)
 #include <cstddef>       // std::size_t
 #include <array>         // std::array (the residual's sample)
-#include <format>        // std::format (print_type_name)
-#include <iostream>      // std::cout (print_type_name)
+#include <ostream>       // print_compression_stats(std::ostream&)
+#include <print>         // std::println (print_type_name)
 #include <string_view>   // std::string_view (the residual's kind)
 #include <string>        // the type name in print_type_name
 #include <type_traits>   // std::remove_reference_t
-#include <utility>       // std::pair (the clear() summary)
+#include <optional>      // std::optional (the clear() summary)
 #include <vector>        // std::vector
 #include <algorithm>     // std::min
 #include <cstdint>       // std::uint8_t
@@ -109,13 +109,12 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
     m_size_ = sz;
 }
 
-/// @brief Print the demangled name of T and @p n_val2 on std::cout.
+/// @brief Print the demangled name of T and @p n_val2 on stdout.
 /// @param n_val2 Number of compression values to report.
 template <ArrayChunkElement T>
 void print_type_name(int n_val2)
 {
-    // std::format, not std::left/std::setw: std::cout's flags stay as they were.
-    std::cout << std::format("{:<30} → Number of compression values : {}\n", "Type: " + type_name<T>(), n_val2);
+    std::println("{:<30} → Number of compression values : {}", "Type: " + type_name<T>(), n_val2);
 }
 
 template <typename Derived>
@@ -189,8 +188,8 @@ void zero_any::ArrayImpl<Derived>::clear()
         // The scan only feeds the advisor's info line: skipped when it is not shown.
         if (chunk_count_ > 0 && logging::enabled(logging::Channel::advisor, logging::Level::info))
         {
-            const auto                      csz = static_cast<unsigned int>(this->size_policy_.size());
-            std::vector<std::pair<bool, T>> summary(static_cast<std::size_t>(chunk_count_));
+            const auto                    csz = static_cast<unsigned int>(this->size_policy_.size());
+            std::vector<std::optional<T>> summary(static_cast<std::size_t>(chunk_count_));
             pmp::parallel_for(0, chunk_count_,
                               pmp::Options{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count_ > 500},
                               [&](int j)
@@ -203,15 +202,13 @@ void zero_any::ArrayImpl<Derived>::clear()
                                           // A motif chunk is no constant (stage 1: no advice on motifs).
                                           if (ChunkType::is_motif_ptr(ck.values_load()))
                                           {
-                                              summary[static_cast<std::size_t>(j)] = {false, T{}};
-                                              return;
+                                              return; // the slot stays nullopt
                                           }
                                       }
-                                      summary[static_cast<std::size_t>(j)] = {true, ck.read_value_scan(0)};
+                                      summary[static_cast<std::size_t>(j)] = ck.read_value_scan(0);
                                       return;
                                   }
-                                  const auto v0                        = ck.constant_value(csz);
-                                  summary[static_cast<std::size_t>(j)] = {v0.has_value(), v0.value_or(T{})};
+                                  summary[static_cast<std::size_t>(j)] = ck.constant_value(csz);
                               });
             const auto& sh_inf      = *ProxyType::array_registry;
             const int   array_index = sh_inf.get_array_id(this->registry_key());
@@ -361,7 +358,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
                 const auto& inside        = ProxyType::get_array_is_inside_list_to_compress(array_id_);
                 std::size_t missed_first  = 0;
                 std::size_t missed_second = 0;
-                std::size_t stuck         = 0;
+                std::size_t missed_other  = 0;
 
                 for (int j = 0; j < chunk_count_; ++j)
                 {
@@ -394,26 +391,19 @@ void zero_any::ArrayImpl<Derived>::clear_core()
                     }
                     else
                     {
-                        ++stuck;
+                        ++missed_other;
                     }
                 }
 
-                if (missed_first + missed_second != 0)
-                {
-                    CHUNK_LOG(info, compress,
-                              "audit: zero_any array={}: {} constant block(s) never queued for compression ({} at "
-                              "first_value, {} at their second value: missed by the marking path). A few is benign; a "
-                              "recurring/large count is not.",
-                              array_id_, missed_first + missed_second, missed_first, missed_second);
-                }
-                if (stuck != 0)
+                if (missed_first + missed_second + missed_other != 0)
                 {
                     CHUNK_LOG(
                         info, compress,
-                        "audit: zero_any array={}: {} block(s) constant at a value other than their second value: "
-                        "stuck, not a marking miss (zero_any keeps a chunk's second value until it passes "
-                        "through first_value).",
-                        array_id_, stuck);
+                        "audit: zero_any array={}: {} constant block(s) never queued for compression ({} at "
+                        "first_value, {} at their second value, {} at another value: missed by the marking path). "
+                        "A few is benign; a recurring/large count is not.",
+                        array_id_, missed_first + missed_second + missed_other, missed_first, missed_second,
+                        missed_other);
                 }
             }
         }
@@ -748,34 +738,34 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
 }
 
 template <typename Derived>
-void zero_any::ArrayImpl<Derived>::resize(IntType newsz)
+void zero_any::ArrayImpl<Derived>::resize(this Derived& self, IntType newsz)
 {
-    this->check_length(newsz, "resize");
+    self.check_length(newsz, "resize");
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
-    this->invalidate_proxies();
+    self.invalidate_proxies();
     const auto& sh_inf = *ProxyType::array_registry;
 
-    const int     array_id        = sh_inf.get_array_id(this->registry_key());
-    const int     old_chunk_count = chunk_count_;
-    const IntType old_size        = this->m_size_; // the stale-tail reset at the end
+    const int     array_id        = sh_inf.get_array_id(self.registry_key());
+    const int     old_chunk_count = self.chunk_count_;
+    const IntType old_size        = self.m_size_; // the stale-tail reset at the end
 
-    SecondValueBase::resize_common(newsz);
-    if (chunk_count_ > 0)
+    self.SecondValueBase::resize_common(newsz);
+    if (self.chunk_count_ > 0)
     {
-        acquire_const2_registry(); // an array built empty gets its chunks here
+        self.acquire_const2_registry(); // an array built empty gets its chunks here
     }
 
-    ProxyType::resize_array_is_int(array_id, old_chunk_count, chunk_count_);
+    ProxyType::resize_array_is_int(array_id, old_chunk_count, self.chunk_count_);
 
     // The new chunks [old_chunk_count, chunk_count) and their table slots: a team of
     // its own outside a region, the calling thread inside one. Never an
     // orphaned `omp for`: inside a region it would construct only 1/N of a
     // thread's own array. Each iteration writes slot i of tables sized above.
-    parallel_storage_init::for_each_chunk(chunk_count_ - old_chunk_count,
-                                          [this, old_chunk_count, array_id](int k)
+    parallel_storage_init::for_each_chunk(self.chunk_count_ - old_chunk_count,
+                                          [&self, old_chunk_count, array_id](int k)
                                           {
                                               const int chunk_index = old_chunk_count + k;
-                                              this->construct_chunk(chunk_index).init_after_constructor();
+                                              self.construct_chunk(chunk_index).init_after_constructor();
                                               ProxyType::Base::set_array_is_inside_chunk_list_to_compress(
                                                   array_id, chunk_index, 0);
                                               ProxyType::array_type_const_val[array_id][chunk_index] = ConstSlot::first;
@@ -791,7 +781,7 @@ void zero_any::ArrayImpl<Derived>::resize(IntType newsz)
     // `omp for` would cover 1/N of it.
     if (newsz > old_size)
     {
-        const auto csz = static_cast<IntType>(this->chunk_size());
+        const auto csz = static_cast<IntType>(self.chunk_size());
         // Up to the end of the OLD chunk count: chunks_for() keeps a chunk past
         // the last element, so when old_size falls on a chunk boundary that
         // spare chunk holds stale values too.
@@ -801,7 +791,7 @@ void zero_any::ArrayImpl<Derived>::resize(IntType newsz)
         const IntType   stale_end = newsz < old_cover ? newsz : old_cover;
         for (IntType i = old_size; i < stale_end; ++i)
         {
-            (*this)[i] = T{};
+            self[i] = T{};
         }
     }
 }
@@ -811,42 +801,42 @@ void zero_any::ArrayImpl<Derived>::resize(IntType newsz)
 // ---------------------------------------------------------------------------
 
 template <typename Derived>
-bool zero_any::ArrayImpl<Derived>::operator==(const ArrayImpl& other) const noexcept
+bool zero_any::ArrayImpl<Derived>::operator==(this const Derived& self, const Derived& other) noexcept
 {
-    if (m_size_ != other.m_size_)
+    if (self.m_size_ != other.m_size_)
     {
         return false;
     }
-    if (m_size_ == 0)
+    if (self.m_size_ == 0)
     {
         return true;
     }
-    const auto  csz = static_cast<long long>(this->chunk_size());
+    const auto  csz = static_cast<long long>(self.chunk_size());
     std::atomic differ{false};
-    parallel_storage_init::for_each_chunk(this->chunk_index_of(m_size_ - 1) + 1,
-                                          [&](int c)
-                                          {
-                                              if (differ.load(std::memory_order_relaxed))
-                                              {
-                                                  return;
-                                              }
-                                              const long long lo = static_cast<long long>(c) * csz;
-                                              const long long hi = std::min(lo + csz, static_cast<long long>(m_size_));
-                                              for (long long i = lo; i < hi; ++i)
-                                              {
-                                                  if (SecondValueBase::read_value(static_cast<IntType>(i)) !=
-                                                      other.read_value(static_cast<IntType>(i)))
-                                                  {
-                                                      differ.store(true, std::memory_order_relaxed);
-                                                      return;
-                                                  }
-                                              }
-                                          });
+    parallel_storage_init::for_each_chunk(
+        self.chunk_index_of(self.m_size_ - 1) + 1,
+        [&](int c)
+        {
+            if (differ.load(std::memory_order_relaxed))
+            {
+                return;
+            }
+            const long long lo = static_cast<long long>(c) * csz;
+            const long long hi = std::min(lo + csz, static_cast<long long>(self.m_size_));
+            for (long long i = lo; i < hi; ++i)
+            {
+                if (self.read_value(static_cast<IntType>(i)) != other.read_value(static_cast<IntType>(i)))
+                {
+                    differ.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        });
     return !differ.load(std::memory_order_relaxed);
 }
 
 template <typename Derived>
-std::size_t zero_any::ArrayImpl<Derived>::reclaim_second_values()
+std::expected<std::size_t, ReclaimRefusal> zero_any::ArrayImpl<Derived>::try_reclaim_second_values()
 {
     if constexpr (std::is_same_v<T, bool>)
     {
@@ -855,32 +845,21 @@ std::size_t zero_any::ArrayImpl<Derived>::reclaim_second_values()
     else
     {
         using Gvh = GlobalVecHolder<T>;
-        // Each refusal counted by cause (second_value_stats()): it returns
-        // 0 as a call with nothing to free does.
+        // Each refusal counted by cause as well (second_value_stats()).
         if (CHUNK_PMP_IN_PARALLEL_REGION)
         {
             Gvh::refused_parallel.fetch_add(1, std::memory_order_relaxed);
-            return 0;
+            return std::unexpected(ReclaimRefusal::parallel_region);
         }
         if (g_in_rechunk_rebuild.load(std::memory_order_acquire))
         {
             Gvh::refused_rechunk.fetch_add(1, std::memory_order_relaxed);
-            return 0;
+            return std::unexpected(ReclaimRefusal::rechunk_in_progress);
         }
         if (Gvh::index_degraded.load(std::memory_order_relaxed))
         {
             Gvh::refused_degraded.fetch_add(1, std::memory_order_relaxed);
-            // Sticky until the last array of the type goes: say it once, the
-            // run will otherwise end on the identifier exhaustion with no cause.
-            static std::atomic warned{false};
-            if (!warned.exchange(true, std::memory_order_relaxed))
-            {
-                CHUNK_LOG(warn, compress,
-                          "reclaim_second_values() refused: the second-value index is degraded, a value unfindable "
-                          "by value could be freed. Nothing is reclaimed for this type until its last array is "
-                          "destroyed.");
-            }
-            return 0;
+            return std::unexpected(ReclaimRefusal::degraded_index);
         }
         // Check builds: no lookup or registration in flight from here to the
         // end of reclaim_unmarked() -- the mark included, since a slot found
@@ -902,6 +881,22 @@ std::size_t zero_any::ArrayImpl<Derived>::reclaim_second_values()
         Gvh::reclaim_freed.fetch_add(freed, std::memory_order_relaxed);
         return freed;
     }
+}
+
+template <typename Derived>
+std::size_t zero_any::ArrayImpl<Derived>::reclaim_second_values()
+{
+    const auto freed = try_reclaim_second_values();
+    if (!freed && freed.error() == ReclaimRefusal::degraded_index)
+    {
+        if (static std::atomic<bool> warned{false}; !warned.exchange(true, std::memory_order_relaxed))
+        {
+            CHUNK_LOG(warn, compress,
+                      "reclaim_second_values() refused: the second-value index is degraded, a value unfindable by "
+                      "value could be freed. Nothing is reclaimed for this type until its last array is destroyed.");
+        }
+    }
+    return freed.value_or(0);
 }
 
 template <typename Derived>

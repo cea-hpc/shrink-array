@@ -36,6 +36,7 @@
 #include <array>     // std::array (the empty bitmap's canary)
 #include <cstddef>   // std::size_t
 #include <random>    // std::mt19937_64, std::uniform_int_distribution
+#include <ranges>    // std::views::enumerate
 #include <thread>    // std::thread
 #include <utility>   // std::pair
 #include <vector>    // std::vector
@@ -108,16 +109,16 @@ void against_vector(std::size_t nbits, std::mt19937_64& rng)
         ref[bit] = value;
     }
     bool same = true;
-    for (std::size_t i = 0; i < nbits; ++i)
+    for (const auto& [i, r] : std::views::enumerate(ref))
     {
-        same = same && bits::get_bit(words.data(), i) == ref[i] && bits::get_bit_relaxed(words.data(), i) == ref[i];
+        same = same && bits::get_bit(words.data(), i) == r && bits::get_bit_relaxed(words.data(), i) == r;
     }
     check(same, "get_bit after random writes", nbits);
 
     std::size_t ones = 0;
-    for (std::size_t i = 0; i < nbits; ++i)
+    for (const bool r : ref)
     {
-        ones += ref[i] ? 1 : 0;
+        ones += r ? 1 : 0;
     }
     check(bits::count_ones(words.data(), nbits) == ones, "count_ones", nbits);
     check(words.back() == guard, "no write past the last word", nbits);
@@ -148,7 +149,7 @@ void scans(std::size_t nbits)
 
     // One differing bit, first and last element (nbits >= 2: with one element,
     // flipping it gives the other constant, not a mixed chunk).
-    for (const std::size_t i : {std::size_t{0}, nbits - 1})
+    for (const std::size_t i : {0uz, nbits - 1})
     {
         if (nbits < 2)
         {

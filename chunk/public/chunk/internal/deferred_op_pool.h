@@ -109,7 +109,7 @@ struct DeferredOperationBase
 struct DeferredOpDeleter
 {
     /// @brief No-op: the operation is not destroyed or freed here.
-    void operator()(const DeferredOperationBase* op) const noexcept
+    static void operator()(const DeferredOperationBase* op) noexcept
     {
         (void)op;
     }

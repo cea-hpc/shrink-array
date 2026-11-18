@@ -171,13 +171,13 @@ the buffer: **use it only on a materialised chunk**, since it bypasses the proxy
 ### 6.1 The write `operator[]`: an armed proxy
 
 ```cpp
-ProxyType operator[](IndexType i) noexcept
+ProxyType operator[](this Derived& self, IndexType i) noexcept
 {
-    const int chunk_index = i >> size_policy_.decalage();
-    const int elem_offset       = i & size_policy_.modulo();
-    const ProxyType& val = chunk_list[chunk_index][elem_offset];
-    val.set_this_and_chunk_index(&derived(), chunk_index, array_id);   // array, chunk, array_id
-    val.arm_inf_array(derived().registry_mirror());                // zero_or_value: the mirror
+    const int chunk_index = self.chunk_index_of(i);
+    const int elem_offset       = self.offset_in_chunk(i);
+    const ProxyType& val = self.chunk_list[chunk_index][elem_offset];
+    val.set_this_and_chunk_index(self.registry_key(), chunk_index, self.array_id); // array, chunk, array_id
+    val.arm_inf_array(self.registry_mirror());                                 // zero_or_value: the mirror
     return val;
 }
 ```
@@ -377,7 +377,7 @@ sets its flag to "handed back", before that candidate's mark can go down, and a 
 constant in between finds that value and notes itself on the flag ("written meanwhile") instead
 of giving up; the pass then queues the chunk again (`chunk/internal/queue_flag.h`). Without it,
 such a chunk was dropped from every list and stayed materialised (F6,
-[formal_models.md](formal_models.md) section 8.7).
+[formal_models.md](formal_models.md) section 8.8).
 
 ### 8.3 Triggering
 
@@ -487,6 +487,21 @@ chunks that **may** be uniform (first, middle and last elements equal) **at a
 value that `zero_or_value` can compress** (the first value or the array's second value).
 They are **sequential**: no concurrent writer or compression on the array.
 The rechunk uses `copy_range` to rebuild the new array.
+
+On zero_any, a chunk that `fill_range` covers whole takes the value as its constant **by its
+state alone** (`zero_any::Chunk::fill_constant_st`), whatever the value and the chunk's state: a
+materialised chunk goes through the compression's own clear (`clear_int_st`: buffer released,
+constant installed, no scan); a compressed one switches its constant in place -- second-value
+slot (registered by `find_or_set_idx_const_val2`), type, then values pointer, the order the
+clear keeps. No buffer is allocated, filled, scanned or freed, and nothing is queued. The
+constant the chunk held before stays registered: no chunk records a reference to it, and
+`reclaim_second_values()` frees it once no chunk points at it.
+
+`copy_range` reads the source span of a chunk it covers whole first (first, middle and last
+elements, then all of it if they agree): uniform, the chunk takes that constant the same way;
+mixed, it is copied and stays materialised, not queued (the copy is the span, so it is mixed
+too). Inside the rechunk this runs on each thread's own new chunks, at the new geometry, before
+the fold, which then finds those chunks constant and has nothing left to do.
 
 `fill_range_mt(a, first, last, v)` can be called **by several threads at once**, on
 disjoint indices (a chunk may be shared): it repeats, once per chunk

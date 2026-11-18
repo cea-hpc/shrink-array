@@ -18,7 +18,7 @@
 
 #include <algorithm>   // std::min, std::copy_n, std::ranges::fill (the resize copy)
 #include <cstdlib>     // std::abort (debug stubs)
-#include <iostream>    // std::cerr (debug stubs)
+#include <ostream>     // std::ostream (operator<<)
 #include <memory>      // std::unique_ptr, std::addressof (operator=: operator& is deleted)
 #include <type_traits> // std::is_same_v
 #include <utility>     // std::pair, std::swap
@@ -34,14 +34,12 @@
 #include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, set_thread_alloc_key
 #include "chunk/internal/const_slot.h"        // ConstSlot (array_type_const_val)
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment
-#include "chunk/internal/crtp_support.h"                // CRTPSupport
 #include "chunk/internal/in_t.h"                        // InT<T>
 #include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/array_const_val2_holder.h"     // SecondValueRef
 #include "chunk/internal/chunk_tuples.h"                // ZeroAnyCompOf
 #include "chunk/internal/proxy_base.h"                  // ProxyBase
 #include "chunk/internal/second_value_proxy_base.h"     // SecondValueProxyBase
-#include "chunk/internal/dependent_false.h"             // dependent_false_v (wrong-type branches)
 #include "chunk/internal/stable_table.h"                // StableTable: the outer per-array tables
 #include "chunk/internal/cold_path_lock.h"              // registry_mutex (zero_any::PointerMap)
 #include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
@@ -391,8 +389,6 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived, ChunkT>
   public:
     using BaseSpec = ProxySpec<T, Derived, ChunkT>;
 
-    using CRTPSupport<Derived>::derived;
-
     using ValuesTypeRef = BaseSpec::ValuesTypeRef;
 
     using Base            = ProxyBase<Derived, T, ChunkT>;
@@ -403,13 +399,13 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived, ChunkT>
 
     // --- per-thread candidate list plumbing (OpenMP only) -----------------
     template <typename Lambda>
-    void execute_simple_operation_async(auto* ctx, Lambda operation);
+    void execute_simple_operation_async(this Derived& self, auto* ctx, Lambda operation);
 
     /**
      * @brief Executes an in-place modification (bitwise, inc/dec) asynchronously.
      */
     template <typename Lambda>
-    void execute_inplace_operation_async(auto* ctx, Lambda operation) const;
+    void execute_inplace_operation_async(this const Derived& self, auto* ctx, Lambda operation);
 
     template <typename Op, typename Body, typename U>
     void execute_arithmetic_compound_operation_async(auto* ctx, Op op, const U& operand, Body lbd) const;
@@ -422,10 +418,10 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived, ChunkT>
 
     /// @brief Common initialisation of the fast path: table number, then the
     ///        "already queued" flag pointer.
-    void set_array_id_ptr_is_inside_chunk() noexcept
+    void set_array_id_ptr_is_inside_chunk(this Derived& self) noexcept
     {
-        derived().set_array_id(); // zero_any::ProxyImpl's no-arg overload (looks the table up)
-        Base::set_ptr_is_inside_chunk_list_to_compress();
+        self.set_array_id(); // zero_any::ProxyImpl's no-arg overload (looks the table up)
+        self.Base::set_ptr_is_inside_chunk_list_to_compress();
     }
 
   private:
@@ -513,18 +509,18 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     /** @brief Clean path for safe assignments (small operand, by value). */
     template <typename U>
         requires IsCleanAssignment<T, U>
-    T operator=(const U& operand) noexcept
+    T operator=(this Derived& self, const U& operand) noexcept
     {
-        return assign_impl<U>(operand);
+        return self.template assign_impl<U>(operand);
     }
 
     /** @brief Trap path for risky assignments (e.g., float = 1.01). */
     template <typename U>
         requires(!IsCleanAssignment<T, U>) && std::assignable_from<T&, U>
     [[deprecated("HPC WARNING: Type mismatch in assignment. Use 'f' suffix for floats.")]]
-    T operator=(const U& operand) noexcept
+    T operator=(this Derived& self, const U& operand) noexcept
     {
-        return assign_impl<T>(static_cast<T>(operand));
+        return self.template assign_impl<T>(static_cast<T>(operand));
     }
 
     /**
@@ -535,7 +531,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      * @param from Proxy to read the value from.
      * @return *this.
      */
-    const ProxyImpl& operator=(const ProxyImpl& from) noexcept;
+    const ProxyImpl& operator=(this Derived& self, const ProxyImpl& from) noexcept;
     ProxyImpl(const ProxyImpl& other) = default;
 
     /**
@@ -652,14 +648,14 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      *       mark_for_compression_if_needed_with_value() when the caller already
      *       holds it, so no concurrent writer can be read in between.
      */
-    void mark_for_compression_if_needed(InT<T> new_value, const T* vals) const;
+    void mark_for_compression_if_needed(this const Derived& self, InT<T> new_value, const T* vals);
 
     /**
      * @brief Marks chunk for potential compression with explicit old value
      * @param old_value Previous value
      * @param new_value New value being written
      */
-    void mark_for_compression_if_needed_with_value(InT<T> old_value, InT<T> new_value) const;
+    void mark_for_compression_if_needed_with_value(this const Derived& self, InT<T> old_value, InT<T> new_value);
 
     /// @brief Materialise this proxy's chunk with the constant it was compressed to
     ///        (first value, or @p ptr_second_value). Not for bool.
@@ -687,11 +683,13 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      * @details Beyond the shared predicate (a write of one of the two constants
      *          over something else), zero_any queues two writes of its own:
      *          - discover: any non-first value on a chunk with no second value yet;
-     *          - leave: old == second, new is neither constant. The chunk may be
-     *            turning uniform at a third value W, which the pass compresses
-     *            (fill_list_to_compress scans against values[0]). Without this
-     *            clause a chunk once compressed to V, later uniformly W, is never
-     *            queued again until it passes through first_value.
+     *          - change: the chunk has a second value, new is neither constant and
+     *            differs from old. The chunk may be turning uniform at a third
+     *            value W, which the pass compresses (fill_list_to_compress scans
+     *            against values[0]). Do not narrow it to old == second: the write
+     *            that completes a uniform W often replaces a value that is neither
+     *            constant (a region painted over another one), and such a chunk
+     *            was then never queued again until it passed through a constant.
      *
      *          Both clauses also require may_become_uniform(new_value): otherwise
      *          a chunk of varied data is re-queued by every write and the writer
@@ -738,7 +736,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     [[nodiscard]] bool
     pre_check_mark_for_compression(InT<T> new_value, InT<T> first_value, InT<T> second_val) const noexcept
     {
-        // The "leave" clause depends on the old value, which this filter does not see: let
+        // The "change" clause depends on the old value, which this filter does not see: let
         // any write of a non-second value through; the predicate decides on the old value.
         return this->pre_check_mark_for_compression_strict(new_value, first_value, second_val) ||
                (same_value(second_val, first_value) && !same_value(new_value, first_value)) ||
@@ -756,17 +754,17 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     void ensure_writable_storage();
 
     template <typename ModifyFn>
-    void execute_simple_operation(ModifyFn modify_fn);
+    void execute_simple_operation(this Derived& self, ModifyFn modify_fn);
 
     template <typename Op, typename ModifyFn, typename U>
-    void execute_arithmetic_compound_operation(Op op, const U& operand, ModifyFn modify_fn);
+    void execute_arithmetic_compound_operation(this Derived& self, Op op, const U& operand, ModifyFn modify_fn);
 
     template <typename ModifyFn>
-    void execute_inplace_operation(ModifyFn modify_fn);
+    void execute_inplace_operation(this Derived& self, ModifyFn modify_fn);
 
-    inline void handle_bool_assignment(InT<T> value);
+    inline void handle_bool_assignment(this Derived& self, InT<T> value);
 
-    inline void handle_no_bool_assignment(InT<T> value);
+    inline void handle_no_bool_assignment(this Derived& self, InT<T> value);
 
     /**
      * @brief Assigns a value to the proxy element.
@@ -776,13 +774,13 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     template <typename U>
     // InT<U>, not const U&: the write engine is the one frame not inlined into the caller,
     // so a small type crosses the call in a register. Non-deducible: call assign_impl<U>(v).
-    T assign_impl(InT<U> value) noexcept;
+    T assign_impl(this Derived& self, InT<U> value) noexcept;
 
     // ========================================================================
     // COMPOUND ARITHMETIC OPERATORS
     // ========================================================================
     template <typename U, typename Op>
-    void apply_compound_operation(Op op, InT<U> operand) noexcept; // InT: see assign_impl
+    void apply_compound_operation(this Derived& self, Op op, InT<U> operand) noexcept; // InT: see assign_impl
 
     ConstSlot* ptr_type_const_ = nullptr; ///< pointer into array_type_const_val[array_id]
 };

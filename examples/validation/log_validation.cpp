@@ -62,8 +62,9 @@
 #include <atomic>       // std::atomic
 #include <complex>      // std::complex (checks 7 and 9)
 #include <cstdint>      // std::uint32_t (checks 7 and 9)
-#include <cstdio>       // std::remove, std::sscanf, std::perror
+#include <cstdio>       // std::remove, std::sscanf, std::fflush, std::perror
 #include <csignal>      // SIGTRAP, SIGABRT (check 9, --debugger)
+#include <print>        // std::println (the children's stdout)
 #include <cstdlib>      // std::malloc, std::free, std::abort, std::atexit
 #include <cstring>      // std::memcpy
 #include <filesystem>   // std::filesystem::temp_directory_path, remove_all (private_temp_dir)
@@ -522,8 +523,7 @@ struct NoFormatter // an element type with no std::formatter: printed as its byt
 
 void fatal_sink(const logging::Record& record, void* /*user*/) noexcept
 {
-    std::printf("SINK %s: %.*s\n", std::string(logging::name(record.level)).c_str(),
-                static_cast<int>(record.message.size()), record.message.data());
+    std::println("SINK {}: {}", logging::name(record.level), record.message);
     std::fflush(stdout);
 }
 
@@ -573,7 +573,7 @@ int run_fatal(int which)
             return 0;
         case 4: // CHUNK_CHECK_FAILED: stops a check build, logs elsewhere
             CHUNK_CHECK_FAILED(drain, "check failed {}", 5);
-            std::printf("carried on\n");
+            std::println("carried on");
             return 0;
         case 5: // fast_allocators' fatal level: the same report, headed [CRITICAL_FAILURE]
             FAST_ALLOC_FATAL("allocator failure {}", 6);

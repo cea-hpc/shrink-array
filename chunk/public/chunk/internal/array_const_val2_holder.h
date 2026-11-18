@@ -278,7 +278,7 @@ class GlobalVecHolder
     // used by the reservation, the range test (region_end) and region_alloc()'s abort. Running
     // out aborts: a fallback array outside the region would break the range test.
 #ifndef CHUNK_CONST_VAL2_REGION_BYTES
-    #define CHUNK_CONST_VAL2_REGION_BYTES (std::size_t{2} << 30U)
+    #define CHUNK_CONST_VAL2_REGION_BYTES (2uz << 30U)
 #endif
 
     static constexpr std::size_t region_bytes = CHUNK_CONST_VAL2_REGION_BYTES;
@@ -322,7 +322,7 @@ class GlobalVecHolder
     ///          only (MAP_NORESERVE, backed as identifiers are handed out). The
     ///          default leaves ample headroom over real workloads.
 #ifndef CHUNK_CONST_VAL2_MAX_IDS
-    #define CHUNK_CONST_VAL2_MAX_IDS (std::size_t{4} << 20U)
+    #define CHUNK_CONST_VAL2_MAX_IDS (4uz << 20U)
 #endif
     static constexpr std::size_t max_ids =
         (region_bytes / id_stride) < CHUNK_CONST_VAL2_MAX_IDS ? (region_bytes / id_stride) : CHUNK_CONST_VAL2_MAX_IDS;
@@ -756,8 +756,8 @@ class GlobalVecHolder
     static constexpr int chunk_const_val2_index_loc = CHUNK_CONST_VAL2_INDEX_LOG2;
 #endif
 
-    static constexpr size_t index_cap       = size_t{1} << chunk_const_val2_index_loc; ///< Initial capacity.
-    static constexpr int    index_max_probe = 64; ///< Bounded; giving up means fallback.
+    static constexpr size_t index_cap       = 1uz << chunk_const_val2_index_loc; ///< Initial capacity.
+    static constexpr int    index_max_probe = 64;                                ///< Bounded; giving up means fallback.
 
     /// @brief Bytes of the value table: identifiers 0 to id_limit.
     /// @pre region_init() has read id_limit.

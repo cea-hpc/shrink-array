@@ -24,7 +24,7 @@
 
 #include <algorithm> // std::min (bench_phase_range_mt)
 #include <cstddef>   // std::size_t (bench_phase_range_mt)
-#include <iostream>  // std::cout
+#include <print>     // std::println
 
 #include "bench_phases.h" // bench_phase_range_* (defined here), BenchArrays
 
@@ -256,7 +256,7 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
     const Int   sz           = bench_arr.sz;
     auto&       bench_arrays = bench_arr;
 
-    std::cout << "interval " << ": [" << start0 << ", " << end0 << "]" << " size : " << size << "\n";
+    std::println("interval : [{}, {}] size : {}", start0, end0, size);
 
     Int pos = start0;
 
@@ -281,7 +281,7 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
             }
 
             bench_phase_range_a(bench_arrays, beg, pos);
-            std::cout << "set : " << pos - beg << " values to : 0" << "\n";
+            std::println("set : {} values to : 0", pos - beg);
         }
         else if (iter % 16 == 0)
         {
@@ -293,7 +293,7 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
 
             bench_phase_range_b(bench_arrays, beg, pos);
 
-            std::cout << "set : " << pos - beg << " values to : " << second_value_d << "\n";
+            std::println("set : {} values to : {:g}", pos - beg, second_value_d);
         }
         else
         {
@@ -306,7 +306,7 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
 
             bench_phase_range_c(bench_arrays, beg, seg_end);
 
-            std::cout << "set : " << seg_end - beg << " values to : " << second_value_d0 << "\n";
+            std::println("set : {} values to : {:g}", seg_end - beg, second_value_d0);
         }
     }
     else
@@ -321,7 +321,7 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
 
         bench_phase_range_d(bench_arrays, beg, seg_end);
 
-        std::cout << "set : " << seg_end - begin << " values to : " << second_value_d << "\n";
+        std::println("set : {} values to : {:g}", seg_end - begin, second_value_d);
     }
 }
 

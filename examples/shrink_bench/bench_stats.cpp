@@ -21,16 +21,15 @@
 #include <array>       // std::array (the checksums' names)
 #include <complex>     // operator== on ComplexDouble
 #include <cstddef>     // std::size_t
-#include <format>      // std::format (the census lines, the filling rates)
-#include <iostream>    // std::cout
-#include <sstream>     // std::ostringstream
 #include <string>      // std::string
 #include <type_traits> // std::is_same_v
+#include <cstdio>      // std::fflush
+#include <print>       // std::println, std::print
 
 #include "bench_config.h"  // the CONSTEXPR macro
 #include "bench_prelude.h" // zero_or_value::Proxy<T>::array_registry (share_info line)
 #include "bench_phases.h"  // bench_stats, bench_print_checksums (defined here)
-#include "bench_utils.h"   // calculate_checksum
+#include "bench_utils.h"   // calculate_checksum, bench_text
 
 void bench_stats(BenchArrays& bench_arr, bool stats)
 {
@@ -61,7 +60,6 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
         using value_type           = std::remove_reference_t<std::remove_const_t<decltype(arr)>>::value_type;
         constexpr bool is_not_bool = !shrink_array::is_bool_like_v<value_type>; // bool, Bit
         constexpr bool is_complex  = std::is_same_v<value_type, ComplexDouble>;
-        constexpr bool is_char     = std::is_same_v<value_type, unsigned char>;
 
         const Int ssz = arr.size();
 
@@ -127,43 +125,36 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
         const double pcz = double(nbz) / double(ssz);
         const double pcv = double(nbv) / double(ssz);
 
-        // std::format, not std::fixed / std::setw: std::cout's flags stay as
-        // they were for what the bench prints next.
+        // int, not Int: a display width handed to the format string, never an
+        // array index -- Int widens to 64 bits under BENCH_INT64.
         constexpr int name_width = 20;
         // Signed: a name longer than the width pads by 0, not by (size_t)-1 / 2.
         const int name_padding = std::max<int>(0, (name_width - static_cast<int>(name.length())) / 2);
-        std::cout << std::string(static_cast<std::size_t>(name_padding), ' ') << "\nstatistics " << name << "\n";
+        std::println("{:{}}\nstatistics {}", "", name_padding, name);
 
-        // One census line: the label padded to 22, the colon, the count and the
-        // percentage right-aligned on 10.
-        const auto line = [](const std::string& label, Int count, double percent)
-        { std::cout << std::format("{:<22}:{:>10}{:>10.2f} %\n", label, count, percent); };
+        constexpr Int label_width = 22;
+        constexpr Int value_width = 10;
 
+        // The colon is now output as a separate token to ensure alignment.
         if constexpr (is_not_bool)
         {
-            line("Numbers of values", n, pc * 100);
-        }
-        line("Numbers of 0", nbz, pcz * 100);
-
-        // Second output line: build the label dynamically with a suffix.
-        std::ostringstream oss;
-        oss << "Numbers of ";
-
-        if constexpr (is_char)
-        {
-            oss << static_cast<int>(sec_val);
-        }
-        else
-        {
-            oss << sec_val;
+            std::println("{:<{}}:{:>{}}{:>{}.2f} %", "Numbers of values", label_width, n, value_width, pc * 100,
+                         value_width);
         }
 
-        line(oss.str(), nbv, pcv * 100);
+        // First output line: label "Numbers of 0"
+        const std::string label0 = "Numbers of 0";
+        // The colon right after the padded label: always in the same position.
+        std::println("{:<{}}:{:>{}}{:>{}.2f} %", label0, label_width, nbz, value_width, pcz * 100, value_width);
+
+        // Second output line: the label names the second value.
+        const std::string label = "Numbers of " + bench_text(sec_val);
+        std::println("{:<{}}:{:>{}}{:>{}.2f} %", label, label_width, nbv, value_width, pcv * 100, value_width);
     };
 
     if constexpr (chunk_config::is_shrink_enabled)
     {
-        std::cout << "\n";
+        std::println("");
     }
 
     // array_quant has one second value per level it lands on (up to
@@ -185,10 +176,16 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
 
         constexpr int name_width   = 20;
         const int     name_padding = std::max<int>(0, (name_width - static_cast<int>(name.length())) / 2);
-        std::cout << std::string(static_cast<std::size_t>(name_padding), ' ') << "\nstatistics " << name << "\n";
-        std::cout << std::format("{:<22}:{:>10}{:>10.2f} %\n", "Numbers of 0", nbz, 100.0 * double(nbz) / double(ssz));
-        std::cout << std::format("{:<22}:{:>10}{:>10.2f} %\n", "Numbers of levels != 0", n,
-                                 100.0 * double(n) / double(ssz));
+        // std::println like the other censuses: std::cout << std::fixed left
+        // the stream state on for every later number the bench printed.
+        std::println("{:{}}\nstatistics {}", "", name_padding, name);
+
+        constexpr int label_width = 22;
+        constexpr int value_width = 10;
+        std::println("{:<{}}:{:>{}}{:>{}.2f} %", "Numbers of 0", label_width, nbz, value_width,
+                     100.0 * double(nbz) / double(ssz), value_width);
+        std::println("{:<{}}:{:>{}}{:>{}.2f} %", "Numbers of levels != 0", label_width, n, value_width,
+                     100.0 * double(n) / double(ssz), value_width);
     };
 
     // One lambda instead of two. The body of a generic lambda is a TEMPLATE, so
@@ -202,7 +199,8 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
         if constexpr (chunk_config::is_shrink_enabled)
         {
             const double sz0 = arr.stats();
-            std::cout << name << " chunk filling rate : " << std::format("{:.3f}", sz0) << "%" << std::endl;
+            std::println("{} chunk filling rate : {:.3f}%", name, sz0);
+            std::fflush(stdout);
         }
     };
 
@@ -243,7 +241,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
 
             if (chunk_config::is_shrink_enabled)
             {
-                std::cout << "\n";
+                std::println("");
 
                 lbd_fill_chunk("arr1", arr1);
                 lbd_fill_chunk("arr2", arr2);
@@ -289,10 +287,9 @@ namespace
 template <typename... Tabs>
 void print_checksums(const char* const* names, const Tabs&... tabs)
 {
-    std::cout << std::hex;
     std::size_t index = 0;
-    ((std::cout << "\n" << names[index++] << " check_sum = " << calculate_checksum(tabs)), ...);
-    std::cout << std::dec << "\n";
+    (std::print("\n{} check_sum = {:x}", names[index++], calculate_checksum(tabs)), ...);
+    std::println("");
 }
 
 } // namespace

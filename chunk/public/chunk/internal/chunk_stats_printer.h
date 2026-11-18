@@ -16,10 +16,11 @@
 
 #pragma once
 
-#include <iomanip>  // std::setw, std::setprecision, std::fixed
-#include <iostream> // std::ostream
-#include <sstream>  // std::stringstream
 #include <string>   // std::string, std::to_string
+#include <cstdio>   // stdout, fileno (colour detection)
+#include <format>   // std::format / std::format_to
+#include <iterator> // std::back_inserter
+#include <ostream>  // std::ostream
 #include <stdio.h>  // fileno: POSIX, not declared by <cstdio>
 #include <unistd.h> // isatty
 
@@ -135,60 +136,48 @@ inline void print_formatted_chunk_stats(std::ostream&      os,
                                       : cyan + "zero useful vs std::vector" + reset;
     }
 
-    // Write everything into a local stringstream first, to guarantee thread-safety.
-    std::stringstream ss;
-    const auto        sflags = ss.flags();
-    const auto        sprec  = ss.precision();
-
+    // The whole line is built first and written at once, so that lines from
+    // several threads do not interleave.
     // The table number changes at every re-chunk; the name, when the caller
     // gave one, is what says which array this is.
     const std::string array_label = array_name.empty()
                                         ? "[array_" + std::to_string(array_id) + " " + type_name + "]"
                                         : "[" + array_name + " #" + std::to_string(array_id) + " " + type_name + "]";
 
-    // Step 1: the left-aligned prefix.
-    ss << std::left << std::setw(40) << array_label << reset;
+    // Left-aligned prefix, then the overall compression statistics.
+    std::string line = std::format("{:<40}{}{:>6}/{:>6} chunks compressed ({:>5.1f}%)", array_label, reset,
+                                   n_compressed, chunk_count, pct_total);
 
-    // Step 2: overall compression statistics.
-    ss << std::right << std::setw(6) << n_compressed << "/" << std::setw(6) << chunk_count << " chunks compressed ("
-       << std::fixed << std::setprecision(1) << std::setw(5) << pct_total << "%)";
-
-    // Step 3: aligned type-2 statistics.
+    // Aligned type-2 statistics, or blanks of the same width.
     if (n_t1 > 0)
     {
-        ss << ", " << bold << std::setw(6) << n_t1 << reset << " second value (" << std::setw(5) << pct_t1 << "%)";
+        std::format_to(std::back_inserter(line), ", {}{:>6}{} second value ({:>5.1f}%)", bold, n_t1, reset, pct_t1);
     }
     else
     {
-        ss << std::setw(29) << " ";
+        line.append(29, ' ');
     }
 
-    // Step 4: final verdict.
-    ss << "  →  " << verdict;
+    // Final verdict.
+    std::format_to(std::back_inserter(line), "  →  {}", verdict);
 
-    // Step 5: cross-variant probe ("a richer variant would have helped").
-    // Shown only when measured (n_cross >= 0) and non-trivial.
+    // Cross-variant probe ("a richer variant would have helped"). Shown only
+    // when measured (n_cross >= 0) and non-trivial.
     if (n_cross >= 0 && !cross_name.empty())
     {
         if (n_cross == 0)
         {
-            ss << grey << "   [" << cross_name << " would not have helped]" << reset;
+            std::format_to(std::back_inserter(line), "{}   [{} would not have helped]{}", grey, cross_name, reset);
         }
         else
         {
-            ss << yellow << "   [+" << n_cross << " blocks (" << std::fixed << std::setprecision(1) << pct_cross
-               << "%) " << cross_name << " would have compressed]" << reset;
+            std::format_to(std::back_inserter(line), "{}   [+{} blocks ({:.1f}%) {} would have compressed]{}", yellow,
+                           n_cross, pct_cross, cross_name, reset);
         }
     }
 
-    ss << '\n';
-
-    // Restore the local stream's state.
-    ss.flags(sflags);
-    ss.precision(sprec);
-
-    // Write it all at once (atomic with respect to other threads).
-    os << ss.str();
+    line += '\n';
+    os << line;
 }
 
 } // namespace shrink_array

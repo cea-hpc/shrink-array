@@ -125,6 +125,14 @@ inline constexpr bool is_v2_v = std::is_same_v<typename Arr::ChunkType, zero_or_
 template <typename Arr>
 inline constexpr bool is_v2a_family_v = is_zero_any_family_v<typename Arr::ChunkType>;
 
+/// @brief zero_any::Array itself, not another member of its family: the arrays
+///        zero_any::Chunk::fill_constant_st can serve. It reads zero_any::Proxy's
+///        second-value and type tables at (array_id, chunk_index); pattern::Array
+///        keeps tables of its own, where array_id means another array -- and a
+///        motif chunk is no constant to switch.
+template <typename Arr>
+inline constexpr bool fills_constant_by_state_v = is_v2a_family_v<Arr> && !has_motif_state_v<typename Arr::ChunkType>;
+
 /** @brief zero_or_value on a non-bool T: the variant with a second value (and written(idx)). */
 template <typename Arr>
 inline constexpr bool has_second_value_v =
@@ -369,21 +377,77 @@ template <typename Arr, typename ChunkClass>
 }
 
 /**
- * @brief Is this chunk compressed to a second constant equal to @p value?
+ * @brief The constant a zero or zero_or_value chunk is compressed at, if it is: every
+ *        element reads @p c, with no buffer.
  *
- * @details zero_or_value: at the array's second value (@p idx2), and @p value
- *          is it. zero_any family: its values pointer is a second-value slot,
- *          and the slot's value is @p value -- each chunk has its own. A motif
- *          chunk (pattern::Array) is no constant, whatever its pointer: false.
- *          zero, bool, Bit: false (not asked on those paths).
+ * @details zero: first_value. zero_or_value (non-bool): first_value, or the array's
+ *          second value (index @p idx2). Other variants: false (their
+ *          whole-chunk paths are their own: fill_constant_st on zero_any::Chunk; bool
+ *          and Bit element by element or word by word).
+ *          A state read, as materialised(): the callers also check that no
+ *          deferred write is pending on the chunk.
+ * @return true and @p c set when the chunk is compressed; false otherwise.
  */
 template <typename Arr, typename ChunkClass>
-[[nodiscard]] bool at_second_constant(const Arr&                    arr,
-                                      const ChunkClass&             ch,
-                                      [[maybe_unused]] int          idx2,
-                                      InT<typename Arr::value_type> value) noexcept
+[[nodiscard]] bool held_constant(const Arr&                                 arr,
+                                 const ChunkClass&                          ch,
+                                 [[maybe_unused]] int                       idx2,
+                                 [[maybe_unused]] typename Arr::value_type& c) noexcept
 {
-    using T = Arr::value_type;
+    using T = typename Arr::value_type;
+    if constexpr (!raw_fillable_v<T> || is_packed_bit_v<T>)
+    {
+        return false;
+    }
+    else if constexpr (is_v1_v<Arr>)
+    {
+        c = static_cast<T>(ChunkClass::first_value);
+        return ch.is_const_val1();
+    }
+    else if constexpr (is_v2_v<Arr> && requires { arr.second_value(); })
+    {
+        if (ch.is_const_val1())
+        {
+            c = static_cast<T>(ChunkClass::first_value);
+            return true;
+        }
+        if (idx2 >= 0 && ch.is_const_val2(idx2))
+        {
+            c = static_cast<T>(arr.second_value());
+            return true;
+        }
+        return false;
+    }
+    else
+    {
+        return false;
+    }
+}
+
+/**
+ * @brief Is this chunk compressed at @p v already -- every element reads @p v
+ *        with no buffer? Then a fill of @p v over any part of it has nothing
+ *        to do. See held_constant().
+ */
+template <typename Arr, typename ChunkClass>
+[[nodiscard]] bool
+holds_constant(const Arr& arr, const ChunkClass& ch, int idx2, const typename Arr::value_type& v) noexcept
+{
+    typename Arr::value_type c{};
+    return held_constant(arr, ch, idx2, c) && same_value(v, c);
+}
+
+/**
+ * @brief zero_any family: is this chunk at its own second constant, and is it
+ *        @p value? Its values pointer is a second-value slot whose value is
+ *        @p value -- each chunk has its own. A motif chunk (pattern::Array) is
+ *        no constant, whatever its pointer: false. Other variants: false (see
+ *        holds_constant()).
+ */
+template <typename Arr, typename ChunkClass>
+[[nodiscard]] bool at_second_constant(const ChunkClass& ch, InT<typename Arr::value_type> value) noexcept
+{
+    using T = typename Arr::value_type;
     if constexpr (is_v2a_family_v<Arr> && !is_bool_like_v<T>)
     {
         const T* const vals = ch.values_load();
@@ -396,10 +460,6 @@ template <typename Arr, typename ChunkClass>
         }
         return ch.is_const_val2_ptr_of(vals) &&
                same_value(static_cast<T>(ch.second_value_from_ptr(vals)), static_cast<T>(value));
-    }
-    else if constexpr (has_second_value_v<Arr>)
-    {
-        return ch.is_const_val2(idx2) && same_value(static_cast<T>(value), static_cast<T>(arr.second_value()));
     }
     else
     {
@@ -533,13 +593,24 @@ void packed_chunk_store(Arr&         arr,
  * @details Per chunk in the range:
  *          - fully covered and @p fill_value is the compressible constant: make the
  *            chunk constant outright. A materialised chunk releases its buffer;
- *            an already-constant one costs nothing. No allocation either way.
- *          - already at a constant and @p fill_value is that constant (the
- *            first value, or the chunk's second one), over all of it or part:
- *            nothing to write, one test for the chunk.
+ *            an already-constant one costs nothing. No allocation either way
+ *            (zero; zero_any::Chunk below).
+ *          - zero at first_value, zero_or_value at either of its constants, zero_any
+ *            at its own second constant, and @p v that constant (whole chunk or
+ *            part of it), no deferred write pending on it: nothing to do, O(1).
+ *          - zero_or_value::Chunk, fully covered, @p v one of its constants: a materialised
+ *            chunk releases its buffer at once (clear_st, the pass's clear);
+ *            one compressed at the other constant is armed, then compressed
+ *            at once rather than queued.
+ *          - zero_any::Chunk, fully covered, any value: the chunk takes @p v as its
+ *            constant by state alone (zero_any::Chunk::fill_constant_st): a
+ *            materialised chunk releases its buffer, a compressed one
+ *            switches its constant in place. No buffer allocated, stored or
+ *            scanned.
  *          - otherwise: arm the chunk with real proxy writes until it
  *            materialises, then store the remainder straight into its buffer
- *            and restore the zero counter the bulk store bypassed.
+ *            and restore the zero counter the bulk store bypassed; queue the
+ *            chunk for the pass if it may be uniform at a compressible value.
  *
  *          bool (one byte per element, its second-value state in the proxy)
  *          takes the per-element path throughout -- still correct, just
@@ -591,6 +662,22 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
 
     const bool value_is_const1 = same_value(static_cast<T>(value), static_cast<T>(ChunkType::first_value));
 
+    // zero_or_value::Chunk: which of the array'chunk_sz constants the value is -- 0 the first, 1
+    // the second (index idx2), -1 neither. A whole chunk filled with one of
+    // them is compressed at once (below).
+    [[maybe_unused]] int chunk2_const = -1;
+    if constexpr (internal::is_v2_v<Arr> && internal::raw_fillable_v<T> && requires { arr.second_value(); })
+    {
+        if (value_is_const1)
+        {
+            chunk2_const = 0;
+        }
+        else if (idx2 >= 0 && same_value(static_cast<T>(value), static_cast<T>(arr.second_value())))
+        {
+            chunk2_const = 1;
+        }
+    }
+
     const std::size_t first_chunk = first / chunk_sz;
     const std::size_t last_chunk  = (last - 1) / chunk_sz;
 
@@ -606,18 +693,29 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
 
         // ── Whole chunk set to the compressible constant: no storage needed ──
         //
-        // zero only. zero_any's clear_st also takes the compression state, which
-        // this loop must not synthesise (as rechunk_refill); the other variants
-        // take the paths below, without the free-the-buffer shortcut.
-        // Require BOTH spellings: zero_or_value's clear_st(int const_index, int
-        // idx) accepts (thr, n) by conversion and would take a THREAD RANK as
-        // the constant to compress to. Only zero offers both.
-        constexpr bool can_release = requires(ChunkType& chunk, int thr, unsigned int count) {
-            chunk.clear_st(thr, count);
-        } && requires(ChunkType& chunk) { chunk.clear_st(); };
-
-        if constexpr (can_release)
+        // zero only, named by its chunk type (internal::is_v1_v), not by the
+        // clear_st spellings it offers: zero_or_value::Chunk's clear_st(int const_index,
+        // int idx) accepts (thr, n) by conversion and would take a THREAD RANK
+        // as the constant to compress to, and zero has one spelling per build
+        // (threaded policy: clear_st(thr, n); serial: clear_st()) -- a test
+        // asking for both was false everywhere and the shortcut never ran.
+        // zero_any::Chunk takes fill_constant_st below; zero_or_value::Chunk the paths below.
+        if constexpr (constexpr bool can_release =
+                          internal::is_v1_v<Arr> && internal::raw_fillable_v<T> && !is_packed_bit_v<T>;
+                      can_release)
         {
+            if constexpr (build_config::threaded)
+            {
+                static_assert(
+                    requires(ChunkType& chunk, int thr, unsigned int count) { chunk.clear_st(thr, count); },
+                    "fill_range: zero's threaded policy no longer offers clear_st(thr, n_elems)");
+            }
+            else
+            {
+                static_assert(
+                    requires(ChunkType& chunk) { chunk.clear_st(); },
+                    "fill_range: zero's serial policy no longer offers clear_st()");
+            }
             if (whole && value_is_const1)
             {
                 if (!ch.is_const_val1())
@@ -661,7 +759,9 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
         {
             // Already at the fill value: every write below would take the
             // proxy's early-out, so none is made (the raw path's test below).
-            bool at_value = value_is_const1 ? ch.is_const_val1() : internal::at_second_constant(arr, ch, idx2, value);
+            // The first constant only: bool has no second-value index
+            // (held_constant()).
+            bool at_value = value_is_const1 && ch.is_const_val1();
             if constexpr (requires { ch.pending_any(); })
             {
                 at_value = at_value && !ch.pending_any();
@@ -677,6 +777,51 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
         }
         else
         {
+            // ── zero_any::Chunk, whole chunk: a constant, no buffer ──────────────────
+            // Whatever the value and the chunk's state: a materialised chunk
+            // releases its buffer, a compressed one switches its constant in
+            // place (zero_any::Chunk::fill_constant_st). Nothing allocated, stored or
+            // scanned; nothing queued for a pass. zero_any::Array only
+            // (internal::fills_constant_by_state_v): pattern::Array takes the paths below.
+            if constexpr (internal::fills_constant_by_state_v<Arr>)
+            {
+                if (whole)
+                {
+                    ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(ci), arr.array_id_, value);
+                    continue;
+                }
+            }
+
+            // ── Already that constant: nothing to write ──────────────────────
+            // zero at first_value, zero_or_value at either constant (whole or part of
+            // the chunk). The arming loop below would walk every element of the
+            // range through the proxy to find that no write materialises it.
+            // Not while an op is pending on the chunk: an older op would replay
+            // over the fill (the proxy's own early-out has the same condition).
+            if (internal::holds_constant(arr, ch, idx2, static_cast<T>(value)) && !ch.pending_any())
+            {
+                continue;
+            }
+
+            // ── zero_or_value::Chunk, whole chunk, one of its constants: compressed at once ──
+            // A chunk that owns a buffer releases it through the pass's own
+            // clear (clear_st(elem_offset, idx2)), as zero above: nothing stored, scanned
+            // or queued. owns_live_buffer(), not written(idx2): a chunk at the
+            // const2 block of an earlier second value is not a buffer. A pass
+            // that still holds the chunk in its list skips it (compressed).
+            if constexpr (internal::is_v2_v<Arr> && requires { arr.second_value(); })
+            {
+                if (whole && chunk2_const >= 0 && ch.owns_live_buffer())
+                {
+                    if constexpr (chunk_config::stats)
+                    {
+                        inc_chunk_compress_attempt<ChunkType>();
+                    }
+                    ch.clear_st(chunk2_const, idx2);
+                    continue;
+                }
+            }
+
             // ── Arm, then bulk-store ────────────────────────────────────────
             // Real proxy writes until the chunk materialises: that allocates the
             // buffer and registers the compression bookkeeping. If the loop
@@ -684,16 +829,12 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
             // constant and nothing is left to do. "Materialises" is written(),
             // not !is_const_val1(): see internal::materialised.
             //
-            // Already at the fill value, first or second constant: every one of
-            // those writes would take the proxy's early-out
-            // (is_const_val1_and_v_equal_first_value; for the second constant,
-            // zero_or_value's assign_impl, zero_any's handle_no_bool_assignment),
-            // so none is made -- whole chunk or part of one. Not while an op is
-            // pending: an older op would replay over the fill, the proxy's own
-            // condition.
-            const bool at_value =
-                value_is_const1 ? ch.is_const_val1() : internal::at_second_constant(arr, ch, idx2, value);
-            if (at_value && !ch.pending_any())
+            // zero_any family, part of a chunk at its own second constant and
+            // filled with it: every one of those writes would take the proxy's
+            // early-out (handle_no_bool_assignment), so none is made. A whole
+            // chunk took fill_constant_st above. Not while an op is pending, as
+            // above.
+            if (internal::at_second_constant<Arr>(ch, value) && !ch.pending_any())
             {
                 continue;
             }
@@ -722,6 +863,21 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
                 continue;
             }
 
+            // zero_or_value::Chunk, a whole chunk the arming took from its other constant to
+            // this one: compressed now rather than left to a pass.
+            if constexpr (internal::is_v2_v<Arr> && requires { arr.second_value(); })
+            {
+                if (whole && chunk2_const >= 0 && ch.owns_live_buffer())
+                {
+                    if constexpr (chunk_config::stats)
+                    {
+                        inc_chunk_compress_attempt<ChunkType>();
+                    }
+                    ch.clear_st(chunk2_const, idx2);
+                    continue;
+                }
+            }
+
             // The chunk may be constant now: a fill of first_value, or on
             // zero_any of any value (a uniform run is its second constant).
             bool compressible_value = value_is_const1 || internal::is_v2a_family_v<Arr>;
@@ -732,7 +888,7 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
             }
             if (compressible_value && internal::may_be_uniform(dst, chunk_sz))
             {
-                internal::queue_for_compression(arr, c_begin);
+                internal::queue_for_compression(arr, c_begin); // a chunk covered in part
             }
         }
     }
@@ -744,7 +900,13 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
  * @details Same per-chunk strategy as fill_range, minus the constant shortcut:
  *          the source values are not known to be uniform, so a chunk is set
  *          constant only when the arming loop finds every value to be the
- *          compressible constant.
+ *          compressible constant. A zero or zero_or_value chunk compressed at c skips
+ *          the source elements equal to c before arming (a span equal to c
+ *          writes nothing). zero_any::Chunk, a fully covered chunk: its source
+ *          span is read first (three elements, then all of it if they agree);
+ *          uniform, the chunk is set to that constant by state alone, as
+ *          fill_range does (no buffer); mixed, it is copied and not queued.
+ *          The others queue a chunk that may be uniform for the pass.
  *
  * @param arr       target array
  * @param first     first target index, inclusive (clamped to size())
@@ -789,6 +951,7 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
         const std::size_t c_end   = c_begin + chunk_sz;
         const std::size_t lo      = first > c_begin ? first : c_begin;
         const std::size_t hi      = last < c_end ? last : c_end;
+        const bool        whole   = (lo == c_begin) && (hi == c_end);
 
         auto& ch = arr.chunk_ref(ci);
 
@@ -813,7 +976,62 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
         }
         else
         {
+            // ── zero_any::Chunk, whole chunk: a uniform source span is a constant ────
+            // Read the span first (the three-element guess, then all of it):
+            // uniform, the chunk takes its constant by state alone
+            // (zero_any::Chunk::fill_constant_st: no buffer allocated, stored, scanned
+            // and freed); mixed, it is copied below and stays materialised --
+            // the copy is exactly the span, so the copied chunk is mixed too.
+            bool span_mixed = false;
+            if constexpr (internal::fills_constant_by_state_v<Arr>)
+            {
+                if (whole)
+                {
+                    const auto src_at = [&](std::size_t k)
+                    { return static_cast<T>(*(src_first + static_cast<std::ptrdiff_t>(k - first))); };
+                    const T v0 = src_at(lo);
+                    span_mixed = !(same_value(v0, src_at(lo + chunk_sz / 2)) && same_value(v0, src_at(hi - 1)));
+                    if (!span_mixed)
+                    {
+                        // No early exit: the guess has passed, the span is
+                        // most likely uniform, and a branch-free count
+                        // vectorises over a contiguous source.
+                        std::size_t differ = 0;
+                        for (std::size_t k = lo; k < hi; ++k)
+                        {
+                            differ += static_cast<std::size_t>(!same_value(src_at(k), v0));
+                        }
+                        span_mixed = (differ != 0);
+                    }
+                    if (!span_mixed)
+                    {
+                        ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(ci), arr.array_id_, v0);
+                        continue;
+                    }
+                }
+            }
+
             std::size_t i = lo;
+
+            // ── zero / zero_or_value compressed at c: the source elements equal to c
+            // are already right. Start at the first that is not -- a plain
+            // read of the source each, where the arming loop below writes
+            // each through the proxy -- and nothing to do if none is.
+            {
+                T c{};
+                if (internal::held_constant(arr, ch, idx2, c))
+                {
+                    while (i < hi && static_cast<T>(*(src_first + static_cast<std::ptrdiff_t>(i - first))) == c)
+                    {
+                        ++i;
+                    }
+                    if (i == hi)
+                    {
+                        continue;
+                    }
+                }
+            }
+
             while (i < hi && !internal::materialised(arr, ch, idx2))
             {
                 arr[static_cast<IndexType>(i)] = static_cast<T>(*(src_first + static_cast<std::ptrdiff_t>(i - first)));
@@ -837,8 +1055,9 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
             }
 
             // The source is not known to be uniform: the pass decides -- for
-            // the chunks that can be.
-            if (internal::may_be_uniform(dst, chunk_sz))
+            // the chunks that can be. Not a zero_any::Chunk chunk covered whole: its
+            // span was read above and is mixed.
+            if (!span_mixed && internal::may_be_uniform(dst, chunk_sz))
             {
                 internal::queue_for_compression(arr, c_begin);
             }
@@ -922,11 +1141,21 @@ void store_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::s
  *            6. retire;
  *            7. queue the chunk as a compression candidate when it can be
  *               uniform (the pass drops it if it is not).
- *          A chunk that is not materialised is first materialised through the
- *          element path, outside any session (a proxy write inside a session
- *          would re-announce and then clear this thread's writer flag).
+ *          Before those steps, for a span whose values are all one value v:
+ *            - v is the constant a zero or zero_or_value chunk already holds, no
+ *              deferred write pending on it: the span is skipped
+ *              (holds_constant);
+ *            - zero_any::Chunk, the span covers the whole chunk and the chunk is
+ *              compressed: it switches to v in place (fill_constant_st's
+ *              compressed branch) within a session -- steps 1 to 4 and 6,
+ *              no buffer.
+ *          Otherwise a chunk that is not materialised is first materialised
+ *          through the element path, outside any session (a proxy write
+ *          inside a session would re-announce and then clear this thread's
+ *          writer flag).
  *          A chunk is never RELEASED here: another thread may be writing other
- *          elements of the same chunk, into that very buffer.
+ *          elements of the same chunk, into that very buffer, or reading it --
+ *          a compression pass frees it, after its grace period.
  *
  *          @p value_at is the CALLER's code (an iterator, a user operation):
  *          it never runs inside a session, where a read of a chunked array or
@@ -1020,67 +1249,30 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
 
             auto& ch = arr.chunk_ref(ci);
 
-            // A constant fill of a chunk already at that value -- its first
-            // constant or its second one, over all of it or part -- writes
-            // nothing: each element write below would take the proxy's
-            // early-out, chunk_size times for one answer (fill_range's test).
-            // Racing writers of the chunk's other indices change nothing: a
-            // materialisation copies the constant into the buffer, so these
-            // indices hold the value either way. Not while an op is pending on
-            // the chunk: an older op would replay over the fill.
-            if constexpr (Constant)
-            {
-                const InT<T> fill      = static_cast<T>(value_at(lo));
-                const bool   is_const1 = same_value(static_cast<T>(fill), static_cast<T>(ChunkType::first_value));
-                bool         at_value  = false;
-                if constexpr (is_packed_bit_v<T>)
-                {
-                    at_value = is_const1 ? ch.is_const_val1() : ch.is_const_val2();
-                }
-                else
-                {
-                    at_value = is_const1 ? ch.is_const_val1() : at_second_constant(arr, ch, idx2, fill);
-                }
-                if constexpr (requires { ch.pending_any(); })
-                {
-                    at_value = at_value && !ch.pending_any();
-                }
-                if (at_value)
-                {
-                    continue;
-                }
-            }
-
-            // Materialise through the element path, outside any session.
-            std::size_t i = lo;
-            while (i < hi && !materialised(arr, ch, idx2))
-            {
-                arr[static_cast<IndexType>(i)] = static_cast<T>(value_at(i));
-                ++i;
-            }
-            if (i == hi)
-            {
-                continue;
-            }
-
             // The span's values (offsets into the chunk), and whether they are
-            // all one value: once, before the session.
+            // all one value: once, before any write -- the element path below
+            // stores them too, so value_at runs once per element.
             bool      same = true;
             BufValueT v0{};
             if constexpr (Constant)
             {
-                v0 = static_cast<BufValueT>(static_cast<T>(value_at(i)));
+                v0 = static_cast<BufValueT>(static_cast<T>(value_at(lo)));
             }
             else
             {
-                v0               = static_cast<BufValueT>(static_cast<T>(value_at(i)));
-                buf[i - c_begin] = v0;
-                for (std::size_t k = i + 1; k < hi; ++k)
+                // Copy, then compare: two loops the compiler vectorises (a
+                // short-circuit `same && v == v0` in the copy kept both scalar).
+                for (std::size_t k = lo; k < hi; ++k)
                 {
-                    const auto value = static_cast<BufValueT>(static_cast<T>(value_at(k)));
-                    buf[k - c_begin] = value;
-                    same             = same && same_value(value, v0);
+                    buf[k - c_begin] = static_cast<BufValueT>(static_cast<T>(value_at(k)));
                 }
+                v0                  = buf[lo - c_begin];
+                unsigned int differ = 0;
+                for (std::size_t k = lo + 1; k < hi; ++k)
+                {
+                    differ |= static_cast<unsigned int>(!same_value(buf[k - c_begin], v0));
+                }
+                same = differ == 0;
             }
             const auto at = [&](std::size_t off) -> BufValueT
             {
@@ -1094,6 +1286,62 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     return buf[off];
                 }
             };
+
+            // A uniform span of the constant the chunk already holds: nothing
+            // to write (zero, zero_or_value; see holds_constant). Not with deferred
+            // writes pending on the chunk: one of this thread's on the span
+            // would replay after and win -- the element path, below, erases
+            // those.
+            if constexpr (!is_packed_bit_v<T>)
+            {
+                if (same && !ch.pending_any() && holds_constant(arr, ch, idx2, static_cast<T>(v0)))
+                {
+                    continue;
+                }
+            }
+
+            // zero_any::Chunk, a uniform span over the whole of a compressed chunk:
+            // the chunk switches its constant in place (fill_constant_st's
+            // compressed branch: second-value slot, type, values pointer), no
+            // buffer allocated, filled, queued and scanned again by a pass.
+            // The span covers every element, so no other thread writes this
+            // chunk in the phase; the session keeps a compressor off it, as
+            // for a store. A materialised chunk takes the store below (its
+            // buffer is freed by a pass, which waits out the readers).
+            if constexpr (fills_constant_by_state_v<Arr> && raw_fillable_v<T>)
+            {
+                if (same && lo == c_begin && hi == c_end && !materialised(arr, ch, idx2) && !ch.pending_any())
+                {
+                    if (Mgr::must_defer_write(ch))
+                    {
+                        Mgr::wait_out_compressor(ch);
+                    }
+                    Policy::announce_write(thr, &ch);
+                    const bool switched =
+                        !Mgr::must_defer_write(ch) && !ch.pending_any() && !materialised(arr, ch, idx2);
+                    if (switched)
+                    {
+                        ch.fill_constant_st(thr, static_cast<int>(ci), arr.array_id_, static_cast<T>(v0));
+                    }
+                    Policy::end_write(thr);
+                    if (switched)
+                    {
+                        continue;
+                    }
+                }
+            }
+
+            // Materialise through the element path, outside any session.
+            std::size_t i = lo;
+            while (i < hi && !materialised(arr, ch, idx2))
+            {
+                arr[static_cast<IndexType>(i)] = static_cast<T>(at(i - c_begin));
+                ++i;
+            }
+            if (i == hi)
+            {
+                continue;
+            }
 
             bool done    = false;
             bool uniform = false;  // may the chunk be uniform? (step 7)
@@ -1153,9 +1401,14 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     }
                     else
                     {
-                        for (std::size_t k = i; k < hi; ++k)
+                        // One block store (a fill or a copy of the span's values).
+                        if constexpr (Constant)
                         {
-                            dst[k - c_begin] = at(k - c_begin);
+                            std::fill(dst + (i - c_begin), dst + (hi - c_begin), static_cast<T>(v0));
+                        }
+                        else
+                        {
+                            std::copy(buf + (i - c_begin), buf + (hi - c_begin), dst + (i - c_begin));
                         }
                         // Do not read elements this span does not own: other
                         // writers store them PLAIN here (only zero_any's are
@@ -1217,9 +1470,10 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
  *          keeps the per-element write path's guarantees by taking its steps
  *          once per chunk span: see internal::store_range_mt. Unlike
  *          fill_range, a chunk is never RELEASED here (a whole-chunk fill of
- *          the constant leaves it materialised and queued). As in fill_range, a
- *          chunk already at the fill value (first or second constant) is
- *          skipped with one test, not armed element by element.
+ *          the constant leaves it materialised and queued). A chunk already
+ *          at the value is skipped (zero, zero_or_value), and on zero_any::Chunk a compressed
+ *          chunk covered whole switches its constant in place, as fill_range
+ *          does.
  *
  *          zero_any, zero_or_value and zero under OpenMP with fast block compression
  *          (BitArray too: one atomic update per word); elsewhere (bool,

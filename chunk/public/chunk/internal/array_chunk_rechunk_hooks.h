@@ -89,14 +89,14 @@ class RechunkHooks<Derived, true>
      * @details Must happen at the OWNING geometry: a candidate scanned later at
      *          another chunk size would walk past the end of its buffer.
      */
-    void rechunk_drop_candidates();
+    void rechunk_drop_candidates(this Derived& self);
 
     /**
      * @brief Drain the reuse free-list of the target geometry.
      * @param new_size the chunk size the array is moving to
      * @details The buffers parked there were sized for an older geometry.
      */
-    void rechunk_drain_reuse_list(unsigned int new_size)
+    void rechunk_drain_reuse_list(this Derived& /*self*/, unsigned int new_size)
     {
         ManagerType::drain_reuse_list_for_size(new_size);
     }
@@ -110,19 +110,7 @@ class RechunkHooks<Derived, true>
      *          entry, keeping the two consistent (get_array_id(registry_key())
      *          then names this array's new row).
      */
-    bool rechunk_swap_identity(Derived& tmp);
-
-  protected:
-    /** @brief CRTP down-cast: the concrete array this mixin is a base of. */
-    [[nodiscard]] Derived& self() noexcept
-    {
-        return static_cast<Derived&>(*this);
-    }
-    /** @copydoc self() */
-    [[nodiscard]] const Derived& self() const noexcept
-    {
-        return static_cast<const Derived&>(*this);
-    }
+    bool rechunk_swap_identity(this Derived& self, Derived& tmp);
 
   private:
     /// @brief The manager's per-rank candidate lists of this variant (OpenMP builds).

@@ -17,7 +17,7 @@
 /// @file bench_teardown.cpp
 /// @brief Array release, final report and library shutdown. See bench_phases.h.
 
-#include <iostream> // std::cout
+#include <print> // std::println
 
 #include "bench_config.h"              // check_compression, and chunk_config:: through bench_prelude.h
 #include "bench_phases.h"              // bench_teardown (defined here), BenchArrays
@@ -123,12 +123,11 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
     // such map.
     if constexpr (chunk_config::use_zero_or_value)
     {
-        std::cout << "\n[share_info] entries still mapped after clear():"
-                  << "  double " << shrink_array::zero_or_value::Proxy<double>::array_registry->share_info_entries()
-                  << "  Int " << shrink_array::zero_or_value::Proxy<int>::array_registry->share_info_entries()
-                  << "  float " << shrink_array::zero_or_value::Proxy<float>::array_registry->share_info_entries()
-                  << "  short " << shrink_array::zero_or_value::Proxy<short>::array_registry->share_info_entries()
-                  << "\n";
+        std::println("\n[share_info] entries still mapped after clear():  double {}  Int {}  float {}  short {}",
+                     shrink_array::zero_or_value::Proxy<double>::array_registry->share_info_entries(),
+                     shrink_array::zero_or_value::Proxy<int>::array_registry->share_info_entries(),
+                     shrink_array::zero_or_value::Proxy<float>::array_registry->share_info_entries(),
+                     shrink_array::zero_or_value::Proxy<short>::array_registry->share_info_entries());
     }
 
     // bench_phase_compress_all() is declared in bench_phases.h and defined in
@@ -136,7 +135,7 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
     // directive -- unlike the block just below.
     if constexpr (chunk_config::is_shrink_enabled && check_compression)
     {
-        std::cout << "\nCheck compression  : " << "\n";
+        std::println("\nCheck compression  : ");
         bench_phase_compress_all(bench_arrays);
     }
 

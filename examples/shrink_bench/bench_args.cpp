@@ -17,12 +17,12 @@
 /// @file bench_args.cpp
 /// @brief Command-line parsing. See bench_args.h.
 
-#include <algorithm> // std::ranges::find
+#include <algorithm> // std::ranges::contains
 #include <cmath>     // std::isfinite
 #include <cstdlib>   // std::exit, std::strtod
 #include <exception> // std::exception (the stoi guard below)
-#include <iostream>  // std::cerr
 #include <string>    // std::string, std::stoi
+#include <print>     // std::println
 
 #include "bench_args.h"   // the declarations defined here
 #include "bench_config.h" // set_bench_mode, BenchMode
@@ -50,7 +50,7 @@ Int parse_int_arg(const char* opt, const char* text)
         // the same message as a partially parsed one, just below. Catching is
         // what turns stoi's throw into that message.
     }
-    std::cerr << "error: " << opt << " expects an integer (got \"" << text << "\")\n";
+    std::println(stderr, "error: {} expects an integer (got \"{}\")", opt, text);
     std::exit(1);
 }
 
@@ -63,7 +63,7 @@ double parse_positive_real_arg(const char* opt, const char* text)
     {
         return value;
     }
-    std::cerr << "error: " << opt << " expects a real > 0 (got \"" << text << "\")\n";
+    std::println(stderr, "error: {} expects a real > 0 (got \"{}\")", opt, text);
     std::exit(1);
 }
 
@@ -76,7 +76,7 @@ double parse_non_negative_real_arg(const char* opt, const char* text)
     {
         return value;
     }
-    std::cerr << "error: " << opt << " expects a real >= 0 (got \"" << text << "\")\n";
+    std::println(stderr, "error: {} expects a real >= 0 (got \"{}\")", opt, text);
     std::exit(1);
 }
 
@@ -86,7 +86,7 @@ Int parse_int_at_least_arg(const char* opt, const char* text, Int min)
     const Int value = parse_int_arg(opt, text);
     if (value < min)
     {
-        std::cerr << "error: " << opt << " expects an integer >= " << min << " (got " << value << ")\n";
+        std::println(stderr, "error: {} expects an integer >= {} (got {})", opt, min, value);
         std::exit(1);
     }
     return value;
@@ -128,13 +128,13 @@ BenchArgs parse_bench_args(int argc, char* argv[])
         {
             if (i + 1 >= argc)
             {
-                std::cerr << "error: " << arg << " expects a value\n";
+                std::println(stderr, "error: {} expects a value", arg);
                 std::exit(1);
             }
             return argv[++i];
         };
 
-        if (std::ranges::find(valid_args, arg) != valid_args.end())
+        if (std::ranges::contains(valid_args, arg))
         {
             if (arg == "--no_io")
             {
@@ -194,7 +194,7 @@ BenchArgs parse_bench_args(int argc, char* argv[])
                 }
                 else
                 {
-                    std::cerr << "error: unknown --mode '" << mode << "' (expected check or perf)\n";
+                    std::println(stderr, "error: unknown --mode '{}' (expected check or perf)", mode);
                     // exit, not return: this function returns a BenchArgs,
                     // and the other error paths of this loop already leave
                     // this way.
@@ -218,7 +218,7 @@ BenchArgs parse_bench_args(int argc, char* argv[])
                 iter_max_arg = parse_int_arg("--iter_max", next_value());
                 if (iter_max_arg <= 0)
                 {
-                    std::cerr << "error: --iter_max must be a positive integer (got " << iter_max_arg << ")\n";
+                    std::println(stderr, "error: --iter_max must be a positive integer (got {})", iter_max_arg);
                     std::exit(1);
                 }
             }
@@ -298,8 +298,8 @@ BenchArgs parse_bench_args(int argc, char* argv[])
             // exit(1), not 0: a typo in a CI command line must fail the job,
             // not skip the run and report success.
             const std::string suggestion = suggest_closest(arg);
-            std::cerr << "error: unknown argument: " << arg << "\nDid you mean '" << suggestion
-                      << "'? (--help lists them)\n";
+            std::println(stderr, "error: unknown argument: {}\nDid you mean '{}'? (--help lists them)", arg,
+                         suggestion);
             std::exit(1);
         }
     }
