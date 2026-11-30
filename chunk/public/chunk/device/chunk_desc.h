@@ -34,7 +34,7 @@
 #include <array>       // std::array
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uintptr_t
-#include <type_traits> // std::is_arithmetic_v
+#include <type_traits> // std::is_arithmetic_v, std::make_unsigned_t
 
 #include "chunk/internal/host_device.h" // CHUNK_HD
 #include "chunk/internal/same_value.h"  // internal::is_std_complex, same_value
@@ -52,6 +52,8 @@ enum class Variant : unsigned char
     zero_any,      ///< Any value (8.3): the descriptor carries it.
     zero_or_value, ///< T{} or the array's second value (8.2): the descriptor carries the value,
                    ///< the pass and the whole-chunk write fold only to those two.
+    pattern,       ///< zero_any, and a chunk may also be a shared motif plus an offset (8.4):
+                   ///< integer elements, the descriptor carries the motif's address.
 };
 
 /**
@@ -77,6 +79,24 @@ template <typename T>
 struct ChunkDesc<T, Variant::zero>
 {
     T* buf; ///< as ChunkDesc::buf
+};
+
+/**
+ * @brief The pattern variant's descriptor (docs/gpu_design.md 8.4): zero_any's, and the motif.
+ * @details `buf == nullptr` still means "no buffer" on every path (the claims, the pass, the
+ *          counts): a compressed chunk reads `constant` if `motif` is nullptr, and
+ *          `motif[e] + constant` (wrapping, motif_value()) otherwise -- a motif chunk, whose
+ *          `constant` is its offset. `motif` points into the array's motif table (normalised:
+ *          motif[0] = 0), it is set by the pass and cleared when a chunk folds to a constant;
+ *          a write materialises a motif chunk pre-filled with its elements (unwritten_of()).
+ *          8 bytes more per chunk than zero_any, against S elements.
+ */
+template <typename T>
+struct ChunkDesc<T, Variant::pattern>
+{
+    T*       buf;      ///< as ChunkDesc::buf
+    T        constant; ///< the constant, or a motif chunk's offset
+    const T* motif;    ///< the motif of a motif chunk, nullptr otherwise
 };
 
 /// Whether T{} is zero bytes and a host constructor to nvcc: std::complex, a std::array of an
@@ -122,7 +142,7 @@ template <typename T>
 template <Variant V, typename T>
 [[nodiscard]] CHUNK_HD inline bool folds_to(const T& value, const T& second) noexcept
 {
-    if constexpr (V == Variant::zero_any)
+    if constexpr (V == Variant::zero_any || V == Variant::pattern)
     {
         (void)value;
         (void)second;
@@ -151,6 +171,31 @@ template <typename T, Variant V>
     else
     {
         return d.constant;
+    }
+}
+
+/// @brief A motif chunk's element: @p motif + @p offset, wrapping on the unsigned type of the
+///        same width (the host's detail::motif_element): the exact bits, negative offsets too.
+template <typename T>
+[[nodiscard]] CHUNK_HD inline T motif_value(T motif, T offset) noexcept
+{
+    using U = std::make_unsigned_t<T>;
+    return static_cast<T>(static_cast<U>(static_cast<U>(motif) + static_cast<U>(offset)));
+}
+
+/// @brief Element @p e of chunk @p d while it holds no buffer: its constant, or its motif's
+///        element plus its offset (pattern) -- what a materialisation pre-fills.
+template <typename T, Variant V>
+[[nodiscard]] CHUNK_HD inline T unwritten_of(const ChunkDesc<T, V>& d, unsigned int e) noexcept
+{
+    if constexpr (V == Variant::pattern)
+    {
+        return d.motif != nullptr ? motif_value(d.motif[e], d.constant) : d.constant;
+    }
+    else
+    {
+        (void)e;
+        return constant_of(d);
     }
 }
 

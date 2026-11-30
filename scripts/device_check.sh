@@ -7,7 +7,10 @@
 # instead of a script pasted into a terminal.
 #
 #   scripts/device_check.sh cuda|hip [--no-bench] [--repeat N] [--jobs N]
-#                           [--kokkos <kokkos-5.3.0.tar.gz>]
+#                           [--kokkos <kokkos-5.3.0.tar.gz>] [--pattern]
+#
+# --pattern: only the pattern variant (docs/gpu_design.md 8.4): device_pattern_validation
+# and device_pattern_bench (2^27 cells, 4 GiB of ints flat), nothing else.
 #
 # --kokkos also builds the Kokkos facade (-DCHUNK_DEVICE_KOKKOS=ON, Kokkos from the
 # tarball given: the compute nodes do not reach GitHub) in build-kokkos-<lang>-<arch>
@@ -44,8 +47,10 @@ bench=1
 repeat=10
 jobs=8
 kokkos=""
+pattern_only=0
 while [ $# -gt 0 ]; do
     case "$1" in
+        --pattern) pattern_only=1 ;;
         --no-bench) bench=0 ;;
         --repeat) repeat=$2; shift ;;
         --jobs) jobs=$2; shift ;;
@@ -75,12 +80,12 @@ command -v ninja > /dev/null && gen=(-G Ninja)
 
 echo "device_check: $lang, repo $src at $(git log --oneline -1 2>/dev/null), host $(uname -m), build $build"
 
-targets="device_assign_validation device_write_validation device_arena_validation device_api_validation device_convert_validation device_memory_validation_zero_any"
+targets="device_assign_validation device_write_validation device_arena_validation device_api_validation device_convert_validation device_memory_validation_zero_any device_pattern_validation"
 cmake_args=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$gxx"
             -DCHUNK_BUILD_VALIDATION=ON -DCHUNK_DEVICE_CORE_CHECK=ON)
 if [ "$lang" = cuda ]; then
     command -v nvidia-smi > /dev/null && nvidia-smi -L
-    targets="$targets device_core_validation"
+    [ $pattern_only = 1 ] || targets="$targets device_core_validation"
     cmake_args+=(-DCHUNK_DEVICE_LANGUAGE=CUDA -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH:-90}"
                  -DCMAKE_CUDA_HOST_COMPILER="$gxx")
 else
@@ -110,8 +115,9 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
         exit 1
     fi
 fi
+[ $pattern_only = 1 ] && targets="device_pattern_validation"
 # shellcheck disable=SC2086 # the target list splits on purpose
-if ! cmake --build "$build" -j "$jobs" --target $targets device_bench > "$logs/build.log" 2>&1; then
+if ! cmake --build "$build" -j "$jobs" --target $targets device_bench device_pattern_bench > "$logs/build.log" 2>&1; then
     tail -30 "$logs/build.log"
     echo "device_check: build failed ($logs/build.log)"
     exit 1
@@ -126,6 +132,7 @@ for t in $targets; do
     [ $rc -eq 0 ] || status=1
 done
 fails=0
+[ $pattern_only = 1 ] && repeat=0
 for k in $(seq 1 "$repeat"); do
     timeout 900 "$bin/validation/device_assign_validation" > "$logs/assign_repeat.log" 2>&1 || {
         echo "device_assign_validation repeat $k rc=$?"
@@ -135,10 +142,15 @@ done
 echo "device_assign_validation repeats: $fails failure(s) out of $repeat"
 [ $fails -eq 0 ] || status=1
 
-if [ $bench = 1 ]; then
+if [ $bench = 1 ] && [ $pattern_only = 0 ]; then
     "$bin/device_bench/device_bench" 30 10 > "$logs/device_bench.log" 2>&1
     echo "device_bench rc=$?"
     grep -E "^== S|assign\(\)|claim waits" "$logs/device_bench.log"
+fi
+if [ $bench = 1 ]; then
+    "$bin/device_bench/device_pattern_bench" 27 20 > "$logs/device_pattern_bench.log" 2>&1
+    echo "device_pattern_bench rc=$?"
+    cat "$logs/device_pattern_bench.log"
 fi
 if [ -n "$kokkos" ]; then
     kbuild=build-kokkos-$lang-$(uname -m)

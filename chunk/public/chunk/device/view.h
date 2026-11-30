@@ -35,7 +35,7 @@
 #include <cstdint>     // std::int64_t
 #include <type_traits> // std::is_trivially_copyable_v
 
-#include "chunk/device/chunk_desc.h"      // ChunkDesc, Variant, constant_of
+#include "chunk/device/chunk_desc.h"      // ChunkDesc, Variant, constant_of, unwritten_of
 #include "chunk/internal/constant_walk.h" // internal::walk_constant
 #include "chunk/internal/host_device.h"   // CHUNK_HD
 #include "chunk/internal/pow2.h"          // log2int
@@ -78,7 +78,16 @@ struct View
     [[nodiscard]] CHUNK_HD T operator()(std::int64_t i) const noexcept
     {
         const ChunkDesc<T, V>& d = desc[i >> shift];
-        return d.buf != nullptr ? d.buf[i & mask] : constant_of(d);
+        if constexpr (V == Variant::pattern)
+        {
+            // A motif chunk: its motif's element plus its offset (one more load, from a table
+            // that stays in cache when chunks share a motif).
+            return d.buf != nullptr ? d.buf[i & mask] : unwritten_of(d, static_cast<unsigned int>(i & mask));
+        }
+        else
+        {
+            return d.buf != nullptr ? d.buf[i & mask] : constant_of(d);
+        }
     }
 
     /// @brief Whether chunk @p c holds a buffer.
@@ -100,6 +109,10 @@ template <typename T, unsigned int S, Variant V>
     if (d.buf == nullptr)
     {
         value = constant_of(d);
+        if constexpr (V == Variant::pattern)
+        {
+            return d.motif == nullptr; // a motif chunk is not uniform (its motif is not all zeros)
+        }
         return true;
     }
     value = d.buf[0];

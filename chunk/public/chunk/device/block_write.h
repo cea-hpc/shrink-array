@@ -63,7 +63,7 @@
 
 #include "chunk/device/arena.h"      // ArenaRef
 #include "chunk/device/atomics.h"    // backoff, cas_ptr, exchange_ptr, fetch_add, fetch_or, load, load_ptr
-#include "chunk/device/chunk_desc.h" // ChunkDesc, Variant, constant_of, folds_to, busy_mark, is_fresh, tag_fresh, untag
+#include "chunk/device/chunk_desc.h" // ChunkDesc, Variant, constant_of, unwritten_of, folds_to, busy_mark, is_fresh, tag_fresh, untag
 #include "chunk/device/warp.h" // ballot, group_by_key, lane_id, global_warp_id, active_lanes, shuffle_ptr, sync_lanes
 #include "chunk/internal/host_device.h" // CHUNK_HD
 #include "chunk/internal/same_value.h"  // same_value
@@ -240,7 +240,14 @@ __device__ void settle_chunk(const Writer<T, S, V>& w, std::int64_t c, int lane)
     {
         if (((bits[e >> 5] >> (e & 31)) & 1U) == 0)
         {
-            p[e] = constant;
+            if constexpr (V == Variant::pattern)
+            {
+                p[e] = unwritten_of(d, e); // a motif chunk's element (its motif stays in d until the pass)
+            }
+            else
+            {
+                p[e] = constant;
+            }
         }
     }
     sync_lanes(full_warp); // every lane has read the bitmap
@@ -386,7 +393,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
     for (int j = 0; j < per_thread; ++j)
     {
         const std::int64_t i = base + t + j * BLOCK;
-        new_vals[j]          = i >= lo && i < hi ? f(i) : constant_of(d);
+        new_vals[j]          = i >= lo && i < hi ? f(i) : unwritten_of(d, static_cast<unsigned int>(t + j * BLOCK));
     }
     if (buf != nullptr)
     {
@@ -404,7 +411,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
     bool differs = false;
     for (int j = 0; j < per_thread; ++j)
     {
-        differs = differs || !same_value(new_vals[j], constant_of(d));
+        differs = differs || !same_value(new_vals[j], unwritten_of(d, static_cast<unsigned int>(t + j * BLOCK)));
     }
     if (__syncthreads_or(differs ? 1 : 0) == 0)
     {
@@ -525,6 +532,10 @@ template <int BLOCK>
         if (cas_ptr(&d.buf, static_cast<T*>(nullptr), busy_mark<T>()) == nullptr)
         {
             d.constant = value;
+            if constexpr (V == Variant::pattern)
+            {
+                d.motif = nullptr; // a constant now, no longer a motif chunk
+            }
             (void)exchange_ptr(&d.buf, static_cast<T*>(nullptr));
             s_folded = 1;
         }
@@ -890,9 +901,9 @@ __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexce
     T*                 buf = load_ptr(&d.buf);
     if (buf == nullptr || buf == busy_mark<T>())
     {
-        if (same_value(v, constant_of(d)))
+        if (same_value(v, unwritten_of(d, e)))
         {
-            // 1. The constant onto its chunk: nothing (a claimed chunk still reads it) -- unless
+            // 1. The constant onto its chunk (pattern: the element a motif chunk already reads): nothing (a claimed chunk still reads it) -- unless
             //    the chunk appended in this phase: an earlier append of this element by this
             //    thread (its own bit, so seen here) would win at the replay. The constant is
             //    appended after it, the last append wins (kokkos_shrink_bench, MI300A:
@@ -932,13 +943,13 @@ template <typename T, unsigned int S, Variant V>
     if (buf == nullptr || buf == busy_mark<T>())
     {
         // claimed: no element written yet but appends, only in a chunk that appended
-        return chunk_appended(c) ? appended_or(i, constant_of(d)) : constant_of(d);
+        return chunk_appended(c) ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
     }
     if (is_fresh(buf))
     {
         // device::load: the member load(i) hides the atomic load inside the class.
         const bool set = ((device::load(&written[c * words + (e >> 5)]) >> (e & 31)) & 1U) != 0;
-        return set ? untag(buf)[e] : chunk_appended(c) ? appended_or(i, constant_of(d)) : constant_of(d);
+        return set ? untag(buf)[e] : chunk_appended(c) ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
     }
     return buf[e]; // a buffer of an earlier kernel: no append to its chunk in this one
 }
