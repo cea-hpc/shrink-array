@@ -639,6 +639,14 @@ lost publications' buffers given back at `end_host_write()`), the GH200's 64 thr
 21.8 ms instead of 45.8 (the device path 85.7 ms), a whole pass in 39.3 ms instead of 51.8
 (0.25x the device path's 156.8).
 
+What is left of the shared array's GPU read (1.6x on the GH200, 1.1x on the MI300A) is the GPU's
+first passes after a host phase, not managed memory: `device_hybrid_bench`'s diagnosis
+(58e4c0288) gives 1.01x and 1.00x for GPU reads alone, 1.61x and 1.20x for the second read after
+a host phase -- the GPU's address translation and caches warming up again after the host wrote
+the pages through NVLink-C2C or the unified HBM; 0.1 to 0.2 ms a phase on 1 GiB. A
+`cudaMemPrefetchAsync` before the GPU phase made it worse (7.8x on the GH200: it remaps the pages
+the host maps; 2.0x on the MI300A): the arrays do not prefetch.
+
 **The Arcane facade (November 2026):** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, the same
 phases on Arcane's `RunQueue` and `RUNCOMMAND_LOOP1`) and
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) pass on

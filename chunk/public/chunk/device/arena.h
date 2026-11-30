@@ -202,19 +202,6 @@ class DeviceArena
     ///        end); normalise_host() first.
     void give_back_host(T* buf);
 
-    /// @brief The buffers and bookkeeping to the device's memory (backend's prefetch_to_device);
-    ///        nothing in device memory. Asynchronous.
-    void prefetch_to_device() const noexcept
-    {
-        if (where_ == Memory::shared)
-        {
-            for (const ArenaDesc<T, S>& ar : descs_)
-            {
-                device::prefetch_to_device(ar.base, static_cast<std::size_t>(ar.n) * S * sizeof(T));
-            }
-        }
-    }
-
     /// @brief normalise() on the host: every shard's top back to >= 0, its bump clamped to its
     ///        length. One caller, no take_host() meanwhile.
     void normalise_host();

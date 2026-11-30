@@ -83,10 +83,6 @@ enum class Memory
 ///        (DirectManagedMemAccessFromHost: the GH200 through NVLink-C2C).
 [[nodiscard]] inline bool host_direct_managed_access() noexcept;
 
-/// @brief Moves the managed pages of [@p p, @p p + @p bytes) to the current device, on the
-///        default stream (asynchronous: the next kernel there runs after it). A hint: no failure.
-inline void prefetch_to_device(const void* p, std::size_t bytes) noexcept;
-
 /// @brief @p n objects of @p T in @p where memory (uninitialised); nullptr for n == 0. release()
 ///        frees both.
 template <typename T>
@@ -158,31 +154,6 @@ inline bool host_direct_managed_access() noexcept
     (void)cudaGetLastError();
 #endif
     return direct != 0;
-}
-
-inline void prefetch_to_device(const void* p, std::size_t bytes) noexcept
-{
-    if (p == nullptr || bytes == 0)
-    {
-        return;
-    }
-    int dev = 0;
-#if defined(CHUNK_DEVICE_HIP)
-    (void)hipGetDevice(&dev);
-    (void)hipMemPrefetchAsync(p, bytes, dev, nullptr);
-    (void)hipGetLastError();
-#else
-    (void)cudaGetDevice(&dev);
-    #if CUDART_VERSION >= 13000
-    cudaMemLocation gpu{};
-    gpu.type = cudaMemLocationTypeDevice;
-    gpu.id   = dev;
-    (void)cudaMemPrefetchAsync(p, bytes, gpu, 0, nullptr);
-    #else
-    (void)cudaMemPrefetchAsync(p, bytes, dev, nullptr);
-    #endif
-    (void)cudaGetLastError();
-#endif
 }
 
 template <typename T>

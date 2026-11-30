@@ -31,7 +31,7 @@
  *            writes into the copy, the copy back and copy_range() into the array.
  *          Medians over the passes; the first pass warms up (pages placed, buffers taken).
  *          Then where the shared array's GPU read loses its time (diagnose()): right after a
- *          host phase, again at once, in GPU reads alone, after prefetch_to_device().
+ *          host phase, again at once, in GPU reads alone.
  *          What the numbers say depends on the machine: on the GH200 and the MI300A the host
  *          reaches the GPU's memory coherently; elsewhere managed pages migrate on each turn.
  */
@@ -283,9 +283,12 @@ void host_phase(Arr& a, int threads)
 
 /**
  * @brief Where the GPU read of a shared array loses its time: right after a host phase, again
- *        right after (the first-touch cost), in a loop of GPU reads alone (the steady cost of
- *        managed memory), after prefetch_to_device() (the pages not all in the GPU's memory?),
- *        against the same array in device memory.
+ *        right after (the cost of the transition), in a loop of GPU reads alone (the steady
+ *        cost of managed memory), against the same array in device memory. Measured at
+ *        58e4c0288, with a prefetch too: steady 1.01x (GH200) and 1.00x (MI300A), the second
+ *        read 1.61x and 1.20x -- the cost is the GPU's first passes after the host wrote the
+ *        pages, not the memory; cudaMemPrefetchAsync made the GH200's read 7.8x (it remaps the
+ *        pages the host maps), so the arrays have no prefetch.
  */
 void diagnose(std::int64_t n, int passes, int threads)
 {
@@ -296,27 +299,18 @@ void diagnose(std::int64_t n, int passes, int threads)
     (void)a.compress();
     b.parallel_for_chunks(0, n, Data{});
     (void)b.compress();
-    std::vector<double> after_host, again, prefetch, after_prefetch, steady, device;
+    std::vector<double> after_host, again, steady, device;
     for (int p = 0; p <= passes; ++p)
     {
         host_phase(a, threads);
         const double t1 = gpu_read(a, d_sum);
         const double t2 = gpu_read(a, d_sum);
-        host_phase(a, threads);
-        sd::synchronize();
-        const double t0 = now_ms();
-        a.prefetch_to_device();
-        sd::synchronize();
-        const double t3 = now_ms() - t0;
-        const double t4 = gpu_read(a, d_sum);
         a.parallel_for_chunks(0, n, Data{});
         (void)a.compress();
         if (p > 0)
         {
             after_host.push_back(t1);
             again.push_back(t2);
-            prefetch.push_back(t3);
-            after_prefetch.push_back(t4);
         }
     }
     for (int k = 0; k < 2 * passes; ++k)
@@ -333,8 +327,6 @@ void diagnose(std::int64_t n, int passes, int threads)
     row("shared, right after a host phase", after_host);
     row("shared, again at once (no host phase between)", again);
     row("shared, GPU reads alone (steady)", steady);
-    row("prefetch_to_device() after a host phase (its cost)", prefetch);
-    row("shared, read after that prefetch", after_prefetch);
 }
 
 void line(const char* what, const std::vector<double>& shared, const std::vector<double>& device)

@@ -660,6 +660,14 @@ verrou ; les tampons des publications perdues rendus à `end_host_write()`), les
 écrivent en 21,8 ms au lieu de 45,8 (le chemin device 85,7 ms), un passage complet en 39,3 ms au
 lieu de 51,8 (0,25x les 156,8 du chemin device).
 
+Ce qui reste de la lecture GPU du tableau partagé (1,6x sur le GH200, 1,1x sur le MI300A), ce sont
+les premiers passages du GPU après une phase hôte, pas la mémoire managée : le diagnostic de
+`device_hybrid_bench` (58e4c0288) donne 1,01x et 1,00x pour des lectures GPU seules, 1,61x et 1,20x
+pour la deuxième lecture après une phase hôte -- la traduction d'adresses et les caches du GPU qui
+se réchauffent après que l'hôte a écrit les pages par NVLink-C2C ou la HBM unifiée ; 0,1 à 0,2 ms
+par phase sur 1 Gio. Un `cudaMemPrefetchAsync` avant la phase GPU l'aggravait (7,8x sur le GH200 :
+il remanie les pages que l'hôte projette ; 2,0x sur le MI300A) : les tableaux ne préchargent pas.
+
 **La façade Arcane (novembre 2026) :** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, les mêmes
 phases sur la `RunQueue` et le `RUNCOMMAND_LOOP1` d'Arcane) et
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) passent
