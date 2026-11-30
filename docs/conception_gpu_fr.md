@@ -633,6 +633,27 @@ MI300A (les autres validations device inchangées). Ce que les tableaux de l'hô
 du GPU : la taille de chunk dynamique et le rechunk (étape 5), `push_back` (une phase par
 élément), les itérateurs, `BitArray` (hors périmètre).
 
+**Étapes 5 et 6 validées (novembre 2026, à 57b107372) :** `device_rechunk_validation`,
+`device_hybrid_validation`, `kokkos_validation` et `arcane_validation` (`ArcaneDynArray`, le cas
+hybride) passent sur le GH200 et le MI300A avec les autres validations. `device_hybrid_bench 27
+10` (2^27 doubles, zero_any, la moitié des chunks une rampe ; un passage = une lecture GPU, une
+écriture GPU et `compress()`, une lecture hôte de tous les éléments, une écriture hôte d'un élément
+sur 61 sur 64 threads hôte), un tableau en mémoire partagée contre un tableau en mémoire device
+dont les phases hôte passent par des copies, médianes par passage :
+
+| | GH200 partagée / device | MI300A partagée / device |
+|---|---|---|
+| lecture GPU (une somme sur `view()`) | 0,56 / 0,35 ms (1,60x) | 0,65 / 0,58 ms (1,12x) |
+| écriture GPU, `compress()` | 0,65 / 0,63 ms (1,03x) | 1,05 / 1,09 ms (0,96x) |
+| lecture hôte (en place / `to_host()`) | 4,4 / 71,6 ms (0,06x) | 110 / 714 ms (0,15x) |
+| écriture hôte 1/61 (en place / copies) | 45,8 / 86,5 ms (0,53x) | 51,9 / 777 ms (0,07x) |
+| un passage complet | 51,8 / 159 ms (0,33x) | 164 / 1487 ms (0,11x) |
+
+Les deux déclarent l'accès direct de l'hôte à la mémoire managée : les pages restent en mémoire
+GPU, projetées par l'hôte. Sans cela (bdcb281b3, la migration du pilote), la lecture GPU du tableau
+partagé coûtait 640x celle du tableau device sur le GH200 : chaque phase hôte déplaçait les pages,
+le kernel suivant les rapatriait par fautes.
+
 **La façade Arcane (novembre 2026) :** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, les mêmes
 phases sur la `RunQueue` et le `RUNCOMMAND_LOOP1` d'Arcane) et
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) passent

@@ -612,6 +612,27 @@ validations unchanged). What the host arrays have that the GPU ones lack: the dy
 size and rechunk (stage 5), `push_back` (a phase per element), iterators, `BitArray` (out of
 scope).
 
+**Stages 5 and 6 validated (November 2026, at 57b107372):** `device_rechunk_validation`,
+`device_hybrid_validation`, `kokkos_validation` and `arcane_validation` (`ArcaneDynArray`, the
+hybrid case) pass on the GH200 and the MI300A with the other validations. `device_hybrid_bench 27
+10` (2^27 doubles, zero_any, half the chunks a ramp; a pass = a GPU read, a GPU write and
+`compress()`, a host read of every element, a host write of one element in 61 on 64 host
+threads), an array in shared memory against one in device memory whose host phases go through
+copies, medians per pass:
+
+| | GH200 shared / device | MI300A shared / device |
+|---|---|---|
+| GPU read (a sum over `view()`) | 0.56 / 0.35 ms (1.60x) | 0.65 / 0.58 ms (1.12x) |
+| GPU write, `compress()` | 0.65 / 0.63 ms (1.03x) | 1.05 / 1.09 ms (0.96x) |
+| host read (in place / `to_host()`) | 4.4 / 71.6 ms (0.06x) | 110 / 714 ms (0.15x) |
+| host write 1/61 (in place / copies) | 45.8 / 86.5 ms (0.53x) | 51.9 / 777 ms (0.07x) |
+| a whole pass | 51.8 / 159 ms (0.33x) | 164 / 1487 ms (0.11x) |
+
+Both report the host's direct access to managed memory, so the pages stay in GPU memory, mapped
+by the host. Without that (bdcb281b3, the driver's migration) the GH200's GPU read of the shared
+array was 640x the device one's: each host phase moved the pages, the next kernel faulted them
+back.
+
 **The Arcane facade (November 2026):** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, the same
 phases on Arcane's `RunQueue` and `RUNCOMMAND_LOOP1`) and
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) pass on

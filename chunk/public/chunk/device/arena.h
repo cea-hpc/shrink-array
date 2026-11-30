@@ -55,6 +55,7 @@
  */
 
 #include <algorithm>   // std::stable_sort
+#include <atomic>      // std::atomic_ref (take_host)
 #include <cstddef>     // std::size_t
 #include <numeric>     // std::iota
 #include <stdexcept>   // std::runtime_error
@@ -193,12 +194,17 @@ class DeviceArena
     }
 
     /// @brief take() on the host: a buffer for chunk @p home, or nullptr when every arena is
-    ///        exhausted. Shared memory only, between phases (no kernel on the arena), one
-    ///        caller at a time (the caller locks: Array's host writer).
+    ///        exhausted. Shared memory only, in a host phase (no kernel on the arena); host
+    ///        threads take at once, lock-free, but not while grow() or give_back_host() runs.
     [[nodiscard]] T* take_host(long long home);
 
-    /// @brief give_back() on the host, as take_host() is called.
+    /// @brief give_back() on the host: one caller, no take_host() meanwhile (a host phase's
+    ///        end); normalise_host() first.
     void give_back_host(T* buf);
+
+    /// @brief normalise() on the host: every shard's top back to >= 0, its bump clamped to its
+    ///        length. One caller, no take_host() meanwhile.
+    void normalise_host();
 
   private:
     std::vector<T*>              bases_;
@@ -539,10 +545,14 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep)
     return freed;
 }
 
-/// @details The device's order (the newest arena first, the home shard then the next ones), with
-///          plain loads and stores: no kernel runs, one caller at a time. A shard's counters are
-///          brought back in range first, as normalise() does (a pop of an empty stack leaves
-///          top below 0, a bump past the shard leaves bump beyond its length).
+/// @details The device's take() on the host: the newest arena first, the home shard then the
+///          next ones; a pop of the shard's free stack (fetch_sub of its top), else a bump
+///          (fetch_add), through std::atomic_ref -- the host threads take at once, no lock. A
+///          load first skips an exhausted shard without an atomic on its line. As on the
+///          device, nothing is pushed while the phase takes (give_back_host() is for its end):
+///          the pops of a segment are distinct entries; a pop of an empty segment leaves top
+///          below 0, a bump past the shard leaves bump beyond its length -- normalise_host()
+///          brings them back.
 template <typename T, unsigned int S>
 [[nodiscard]] T* DeviceArena<T, S>::take_host(long long home)
 {
@@ -552,24 +562,46 @@ template <typename T, unsigned int S>
         const ArenaDesc<T, S>& ar = descs_[a];
         for (int k = 0; k < n_shards; ++k)
         {
-            const int                s   = (s0 + k) % n_shards;
-            Shard&                   sh  = ar.shards[s];
-            const unsigned long long len = ar.shard_len(s);
-            sh.top                       = sh.top < 0 ? 0 : sh.top;
-            sh.bump                      = sh.bump > len ? len : sh.bump;
-            if (sh.top > 0)
+            const int                           s   = (s0 + k) % n_shards;
+            Shard&                              sh  = ar.shards[s];
+            const unsigned long long            len = ar.shard_len(s);
+            std::atomic_ref<long long>          top(sh.top);
+            std::atomic_ref<unsigned long long> bump(sh.bump);
+            if (top.load(std::memory_order_relaxed) > 0)
             {
-                --sh.top;
-                return ref_.free_stack[ar.stack_offset + static_cast<unsigned long long>(s) * ar.shard_size +
-                                       static_cast<unsigned long long>(sh.top)];
+                const long long t = top.fetch_sub(1, std::memory_order_acq_rel) - 1;
+                if (t >= 0)
+                {
+                    return ref_.free_stack[ar.stack_offset + static_cast<unsigned long long>(s) * ar.shard_size +
+                                           static_cast<unsigned long long>(t)];
+                }
             }
-            if (sh.bump < len)
+            if (bump.load(std::memory_order_relaxed) < len)
             {
-                return ar.base + (static_cast<unsigned long long>(s) * ar.shard_size + sh.bump++) * S;
+                const unsigned long long b = bump.fetch_add(1, std::memory_order_relaxed);
+                if (b < len)
+                {
+                    return ar.base + (static_cast<unsigned long long>(s) * ar.shard_size + b) * S;
+                }
             }
         }
     }
     return nullptr;
+}
+
+template <typename T, unsigned int S>
+void DeviceArena<T, S>::normalise_host()
+{
+    for (const ArenaDesc<T, S>& ar : descs_)
+    {
+        for (int s = 0; s < n_shards; ++s)
+        {
+            Shard&                   sh  = ar.shards[s];
+            const unsigned long long len = ar.shard_len(s);
+            sh.top                       = sh.top < 0 ? 0 : sh.top;
+            sh.bump                      = sh.bump > len ? len : sh.bump;
+        }
+    }
 }
 
 template <typename T, unsigned int S>
@@ -582,7 +614,6 @@ void DeviceArena<T, S>::give_back_host(T* buf)
             const unsigned long long idx = static_cast<unsigned long long>(buf - ar.base) / S;
             const unsigned long long s   = idx / ar.shard_size;
             Shard&                   sh  = ar.shards[s];
-            sh.top                       = sh.top < 0 ? 0 : sh.top;
             ref_.free_stack[ar.stack_offset + s * ar.shard_size + static_cast<unsigned long long>(sh.top)] = buf;
             ++sh.top;
             ar.avail[s / 32] |= 1U << (s % 32);
