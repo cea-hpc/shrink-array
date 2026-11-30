@@ -134,7 +134,7 @@ int verify(const char* step, const Arr& arr, const std::vector<double>& want)
     int bad = 0;
     for (std::size_t i = 0; i < want.size(); ++i)
     {
-        const double got = static_cast<double>(arr[static_cast<int>(i)]);
+        const auto got = static_cast<double>(arr[static_cast<int>(i)]);
         if (got != want[i])
         {
             if (bad < 5)
@@ -211,7 +211,7 @@ int check_kept_compressed(long count, long chunk)
                    [&](std::size_t first, std::size_t last) { transform_ranges_mt(dst, first, last, op, a, b); });
     int bad = verify("kept_compressed", std::as_const(dst), want);
 
-    const long written = static_cast<long>(dst.written_chunk_count());
+    const auto written = static_cast<long>(dst.written_chunk_count());
     if constexpr (!chunk_config::stats && !chunk_config::do_check && build_config::threaded)
     {
         if (written > chunks - both_zero)
@@ -282,7 +282,7 @@ int check_element_path(long count, long chunk)
     int bad = verify("element_path", std::as_const(dst), want);
 
     // A plain container as the target.
-    std::vector<double> plain(static_cast<std::size_t>(count), -5.0);
+    std::vector plain(static_cast<std::size_t>(count), -5.0);
     for_each_slice(count, [&](std::size_t first, std::size_t last)
                    { transform_ranges_mt(plain, first, last, op, a, const_flags); });
     bad += verify("vector_target", plain, want);
@@ -295,8 +295,8 @@ int check_bounds(long count, long chunk)
     const Array<double> b  = make_source<double>(count, chunk, 1);
     const auto          op = [](double x, double y) { return x + y + 1.0; };
 
-    Array<double>       dst(static_cast<int>(count));
-    std::vector<double> want(static_cast<std::size_t>(count), 0.0);
+    Array<double> dst(static_cast<int>(count));
+    std::vector   want(static_cast<std::size_t>(count), 0.0);
     maybe_set_second_value(dst, second);
 
     const auto size  = static_cast<std::size_t>(count);
