@@ -593,6 +593,15 @@ façade de la création aux lectures, liée à `shrink_array::device` et à Kokk
 `kokkos_validation` (les phases, les alias des variantes, la conversion depuis et vers l'hôte)
 passent sur le GH200, le MI300A et une RTX A1000, à a464e0949 (Kokkos 5.3.0).
 
+**L'interface des tableaux de l'hôte sur GPU (novembre 2026, à 90f9aa408) :** les opérations sur
+plages (`chunk/device/range_ops.h` : `fill_range`, `copy_range`, `transform_range(s)`,
+`read_range`) et le dimensionnement (`resize(n, v)`, `reserve`, `clear`, `shrink_to_fit`,
+`capacity`, `empty`), sur `device::Array` et les deux façades. `device_range_validation`,
+`device_resize_validation`, `kokkos_validation` et `arcane_validation` passent sur le GH200 et le
+MI300A (les autres validations device inchangées). Ce que les tableaux de l'hôte ont et pas ceux
+du GPU : la taille de chunk dynamique et le rechunk (étape 5), `push_back` (une phase par
+élément), les itérateurs, `BitArray` (hors périmètre).
+
 **La façade Arcane (novembre 2026) :** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, les mêmes
 phases sur la `RunQueue` et le `RUNCOMMAND_LOOP1` d'Arcane) et
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) passent
