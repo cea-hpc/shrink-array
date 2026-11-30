@@ -157,8 +157,15 @@ class Array
     explicit Array(std::int64_t       n,
                    unsigned long long arena_buffers,
                    T                  constant        = T{},
-                   unsigned long long append_capacity = 0)
-        : a_(std::make_unique<device::Array<T, S, V>>(n, arena_buffers, constant, append_capacity))
+                   unsigned long long append_capacity = 0,
+                   Memory             where           = Memory::device)
+        : a_(std::make_unique<device::Array<T, S, V>>(n, arena_buffers, constant, append_capacity, where))
+    {
+    }
+
+    /// @brief Array(n) in @p where memory (Memory::shared: the hybrid mode, host_view() and
+    ///        host_writer() between phases).
+    Array(std::int64_t n, Memory where) : a_(std::make_unique<device::Array<T, S, V>>(n, where))
     {
     }
 
@@ -171,7 +178,8 @@ class Array
     /// @brief The array @p state describes: export_array() of a host array at chunk size S, or
     ///        image().state of a device one (device::Array(state)).
     /// @throws std::runtime_error if @p state is at another chunk size.
-    explicit Array(const ArrayState<T>& state) : a_(std::make_unique<device::Array<T, S, V>>(state))
+    explicit Array(const ArrayState<T>& state, Memory where = Memory::device)
+        : a_(std::make_unique<device::Array<T, S, V>>(state, where))
     {
     }
 
@@ -274,6 +282,36 @@ class Array
     [[nodiscard]] bool empty() const noexcept
     {
         return a_->empty();
+    }
+
+    /// @brief Where the descriptors and buffers live.
+    [[nodiscard]] Memory memory() const noexcept
+    {
+        return a_->memory();
+    }
+
+    /// @brief The read access of a host phase (fences Kokkos, then
+    ///        device::Array::host_view()): View::operator() on the host, no copy.
+    /// @throws std::logic_error unless memory() is Memory::shared.
+    [[nodiscard]] View<T, S, V> host_view() const
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::host_view");
+        return a_->host_view();
+    }
+
+    /// @brief The write access of a host phase (fences Kokkos, then
+    ///        device::Array::host_writer()); end_host_write() after it.
+    /// @throws std::logic_error unless memory() is Memory::shared.
+    [[nodiscard]] HostWriter<T, S, V> host_writer()
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::host_writer");
+        return a_->host_writer();
+    }
+
+    /// @brief The end of a host write phase (device::Array::end_host_write()).
+    void end_host_write()
+    {
+        a_->end_host_write();
     }
 
     /// @brief Elements the chunk tables hold without growing (device::Array::capacity()).
@@ -503,17 +541,25 @@ class DynArray
 
     /// @brief @p n elements at T{}, chunks of @p chunk_size.
     /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
-    explicit DynArray(std::int64_t n, unsigned int chunk_size = default_size())
-        : a_(make(chunk_size, [n](auto c) { return Array<T, decltype(c)::value, V>(n); }))
+    explicit DynArray(std::int64_t n, unsigned int chunk_size = default_size(), Memory where = Memory::device)
+        : where_(where)
+        , a_(make(chunk_size, [n, where](auto c) { return Array<T, decltype(c)::value, V>(n, where); }))
     {
     }
 
     /// @brief The array @p state describes, at its chunk size.
     /// @throws std::invalid_argument if @p state's chunk size is not one of the sizes.
-    explicit DynArray(const ArrayState<T>& state)
-        : a_(make(static_cast<unsigned int>(state.chunk_size),
-                  [&state](auto c) { return Array<T, decltype(c)::value, V>(state); }))
+    explicit DynArray(const ArrayState<T>& state, Memory where = Memory::device)
+        : where_(where)
+        , a_(make(static_cast<unsigned int>(state.chunk_size),
+                  [&state, where](auto c) { return Array<T, decltype(c)::value, V>(state, where); }))
     {
+    }
+
+    /// @brief Where the descriptors and buffers live (kept across re-chunks).
+    [[nodiscard]] Memory memory() const noexcept
+    {
+        return where_;
     }
 
     /// @brief Calls @p f with the facade Array of the moment (`Array<T, S, V>&`). Returns what
@@ -710,6 +756,7 @@ class DynArray
         return std::move(*h);
     }
 
+    Memory where_;
     Holder a_;
 };
 
@@ -723,7 +770,7 @@ void DynArray<T, V, Sizes...>::assign(const ArrayState<T>& state)
     }
     Kokkos::fence("shrink_array::kokkos::DynArray::assign");
     a_ = make(static_cast<unsigned int>(state.chunk_size),
-              [&state](auto c) { return Array<T, decltype(c)::value, V>(state); });
+              [this, &state](auto c) { return Array<T, decltype(c)::value, V>(state, where_); });
 }
 
 template <typename T, Variant V, unsigned int... Sizes>
@@ -738,7 +785,7 @@ bool DynArray<T, V, Sizes...>::set_chunk_size(unsigned int s)
     {
         return false;
     }
-    a_ = make(s, [](auto c) { return Array<T, decltype(c)::value, V>(0); });
+    a_ = make(s, [this](auto c) { return Array<T, decltype(c)::value, V>(0, where_); });
     return true;
 }
 
@@ -755,7 +802,7 @@ void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s)
     Holder                   next = make(s,
                        [this, held](auto c)
                        {
-                           auto p = std::make_unique<device::Array<T, decltype(c)::value, V>>(0, held);
+                           auto p = std::make_unique<device::Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_);
                            std::visit([&p](auto& src) { rechunk_copy(std::as_const(src.native()), *p); }, a_);
                            return Array<T, decltype(c)::value, V>(std::move(p));
                        });

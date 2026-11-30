@@ -324,6 +324,14 @@ A kernel of the caller's takes the array of the moment through `visit(f)`, `f` c
 a `RUNCOMMAND_LOOP` lambda goes in a named functor's templated `operator()`, not in a lambda
 (nvcc refuses an extended lambda inside another).
 
+The hybrid mode (gpu_design.md 11, stage 6): `DeviceArray(n, Memory::shared)` (and the facades',
+`DynArray(n, s, Memory::shared)`) keeps the descriptors and buffers in managed memory, which the
+host reads and writes in place between phases -- no copy, on the GH200 and the MI300A without
+migration: `host_view()` (a `View` read on the host), `host_writer()` (`w.assign(i, v)` from any
+host thread, distinct elements; `w.load(i)`), then `end_host_write()` before the next kernel.
+Never the host and a kernel on one array at once. `memory()` says where the array is; an array in
+device memory refuses the host accesses (`std::logic_error`).
+
 `pattern::DeviceArray` (and its facades) finds its motifs in `compress()`: a shape two whole
 chunks share is admitted (64 motifs at most), and every chunk of that shape then reads
 `motif[j] + offset` with no buffer of its own; `motif_count()` and `motif_bytes()` give the table.

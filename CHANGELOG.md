@@ -56,6 +56,14 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- The hybrid mode of the GPU arrays (experimental, stage 6 of docs/gpu_design.md 11):
+  `device::Memory` (`device`, `shared`), `Array(n, Memory::shared)` and a trailing `Memory`
+  argument on the other constructors (device arrays, facades, `DynArray`); `memory()`,
+  `host_view()`, `host_writer()` (`device::HostWriter`: `assign`, `load`, from any host thread),
+  `end_host_write()`. The descriptors, arenas and motif table in managed memory, read and written
+  in place by the host between phases; `DeviceArena::take_host` / `give_back_host`.
+  `device_hybrid_validation`, `device_hybrid_bench` (in `device_check.sh`'s benches), and the
+  hybrid cases of `kokkos_validation` and `arcane_validation`.
 - The dynamic chunk size of the GPU arrays (experimental, stage 5 of docs/gpu_design.md 9.3):
   `device::DynArray<T, V, Sizes...>` (`chunk/device/dyn_array.h`) and its per-variant names
   `zero::DeviceDynArray<T>`, `zero_any::`, `zero_or_value::`, `pattern::` (chunk sizes 256 to

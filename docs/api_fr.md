@@ -338,6 +338,14 @@ de la façade dans `KokkosDynArray`, `ArcaneDynArray`) ; un `KOKKOS_LAMBDA` ou u
 `RUNCOMMAND_LOOP` va dans l'`operator()` template d'un foncteur nommé, pas dans un lambda (nvcc
 refuse un lambda étendu dans un autre).
 
+Le mode hybride (conception_gpu_fr.md 11, étape 6) : `DeviceArray(n, Memory::shared)` (et celui des
+façades, `DynArray(n, s, Memory::shared)`) garde descripteurs et tampons en mémoire managée, que
+l'hôte lit et écrit en place entre deux phases -- sans copie, sur le GH200 et le MI300A sans
+migration : `host_view()` (une `View` lue sur l'hôte), `host_writer()` (`w.assign(i, v)` depuis
+n'importe quel thread hôte, éléments distincts ; `w.load(i)`), puis `end_host_write()` avant le
+kernel suivant. Jamais l'hôte et un kernel sur un même tableau à la fois. `memory()` dit où est le
+tableau ; un tableau en mémoire device refuse les accès hôte (`std::logic_error`).
+
 `pattern::DeviceArray` (et ses façades) trouve ses motifs dans `compress()` : une forme que deux
 chunks entiers partagent est admise (64 motifs au plus), et chaque chunk de cette forme lit alors
 `motif[j] + décalage`, sans buffer à lui ; `motif_count()` et `motif_bytes()` donnent la table.

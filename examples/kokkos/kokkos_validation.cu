@@ -35,7 +35,8 @@
  *          Array(image().state) keeping them. Then the range operations (fill_range,
  *          copy_range, transform_range(s), read_range) with Kokkos::Views and two facade arrays,
  *          and the sizing (resize, reserve, shrink_to_fit, clear); KokkosDynArray (analyze,
- *          rechunk_to, adapt, a write phase through visit()).
+ *          rechunk_to, adapt, a write phase through visit()); the hybrid mode (an Array in
+ *          shared memory, host_view and host_writer).
  */
 
 #include <algorithm> // std::fill
@@ -551,6 +552,43 @@ void run_dyn()
     expect(bad == 0 && b.chunk_size() == 512, line);
 }
 
+/// @brief The hybrid mode through the facade: an Array in shared memory, written by a Kokkos
+///        kernel, read and written on the host (host_view, host_writer), read back.
+void run_hybrid()
+{
+    namespace sa         = shrink_array;
+    using A              = sa::zero_any::KokkosArray<double, 256>;
+    const std::int64_t n = 40 * 256 + 3;
+    std::printf("[hybrid: zero_any::KokkosArray<double, 256> in shared memory] n=%lld\n", static_cast<long long>(n));
+    A                   a(n, sd::Memory::shared);
+    std::vector<double> m(static_cast<std::size_t>(n), 0.0);
+    {
+        const auto w = a.write();
+        Kokkos::parallel_for("hybrid: gpu", n, KOKKOS_LAMBDA(std::int64_t i) { if (i % 3 == 0) { w(i) = 2.0; } });
+        a.end_write();
+    }
+    for (std::int64_t i = 0; i < n; i += 3)
+    {
+        m[static_cast<std::size_t>(i)] = 2.0;
+    }
+    const auto r   = a.host_view();
+    long       bad = 0;
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        bad += r(i) == m[static_cast<std::size_t>(i)] ? 0 : 1;
+    }
+    const auto w = a.host_writer();
+    for (std::int64_t i = 1; i < n; i += 7)
+    {
+        w.assign(i, 5.0);
+        m[static_cast<std::size_t>(i)] = 5.0;
+    }
+    a.end_host_write();
+    (void)a.compress();
+    expect(a.memory() == sd::Memory::shared && bad == 0 && a.to_host() == m,
+           "a Kokkos write phase read on the host, host writes read back by the device");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -575,6 +613,7 @@ int main(int argc, char** argv)
         run_ranges();
         run_resize();
         run_dyn();
+        run_hybrid();
     }
     catch (const std::exception& e)
     {

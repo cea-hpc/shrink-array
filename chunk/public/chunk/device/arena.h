@@ -142,8 +142,9 @@ class DeviceArena
     static_assert(std::is_trivially_copyable_v<T>, "DeviceArena: buffers of trivially copyable elements");
 
   public:
-    /// @brief A first arena of @p n_buffers buffers (none if 0: take() returns nullptr).
-    explicit DeviceArena(unsigned long long n_buffers);
+    /// @brief A first arena of @p n_buffers buffers (none if 0: take() returns nullptr), its
+    ///        buffers and bookkeeping in @p where memory (shared: take_host(), give_back_host()).
+    explicit DeviceArena(unsigned long long n_buffers, Memory where = Memory::device);
     ~DeviceArena();
     DeviceArena(const DeviceArena&)            = delete;
     DeviceArena& operator=(const DeviceArena&) = delete;
@@ -185,6 +186,20 @@ class DeviceArena
     ///        Returns the buffers freed.
     unsigned long long release_free(unsigned long long keep = 0);
 
+    /// @brief Where the buffers and the bookkeeping live.
+    [[nodiscard]] Memory memory() const noexcept
+    {
+        return where_;
+    }
+
+    /// @brief take() on the host: a buffer for chunk @p home, or nullptr when every arena is
+    ///        exhausted. Shared memory only, between phases (no kernel on the arena), one
+    ///        caller at a time (the caller locks: Array's host writer).
+    [[nodiscard]] T* take_host(long long home);
+
+    /// @brief give_back() on the host, as take_host() is called.
+    void give_back_host(T* buf);
+
   private:
     std::vector<T*>              bases_;
     std::vector<Shard*>          shards_;
@@ -194,6 +209,7 @@ class DeviceArena
     unsigned long long*          d_used_  = nullptr; ///< max_arenas counts (release_free)
     unsigned long long           total_   = 0;
     ArenaRef<T, S>               ref_{};
+    Memory                       where_ = Memory::device;
 };
 
 namespace kernels
@@ -340,9 +356,9 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
 // DeviceArena
 
 template <typename T, unsigned int S>
-DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers)
+DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers, Memory where) : where_(where)
 {
-    d_descs_    = allocate<ArenaDesc<T, S>>(max_arenas);
+    d_descs_    = allocate<ArenaDesc<T, S>>(max_arenas, where_);
     d_used_     = allocate<unsigned long long>(max_arenas);
     ref_.arenas = d_descs_;
     grow(n_buffers);
@@ -381,8 +397,8 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     {
         throw std::runtime_error("shrink_array::device::DeviceArena::grow: more than max_arenas arenas");
     }
-    T*     base   = allocate<T>(static_cast<std::size_t>(more) * S);
-    Shard* shards = allocate<Shard>(n_shards);
+    T*     base   = allocate<T>(static_cast<std::size_t>(more) * S, where_);
+    Shard* shards = allocate<Shard>(n_shards, where_);
     zero(shards, n_shards);
     const unsigned long long shard_size = (more + n_shards - 1) / n_shards;
     std::vector<unsigned>    mask(32, 0U); // 32 words: the mask alone on its 128-byte line
@@ -393,9 +409,9 @@ void DeviceArena<T, S>::grow(unsigned long long more)
             mask[static_cast<std::size_t>(s / 32)] |= 1U << (s % 32);
         }
     }
-    unsigned* avail = allocate<unsigned>(mask.size());
+    unsigned* avail = allocate<unsigned>(mask.size(), where_);
     copy(avail, mask.data(), mask.size());
-    T** stack = allocate<T*>(static_cast<std::size_t>(total_ + more));
+    T** stack = allocate<T*>(static_cast<std::size_t>(total_ + more), where_);
     if (ref_.free_stack != nullptr)
     {
         copy(stack, ref_.free_stack, static_cast<std::size_t>(total_));
@@ -487,7 +503,7 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep)
     {
         return 0;
     }
-    T**                          stack  = allocate<T*>(static_cast<std::size_t>(total_ - freed));
+    T**                          stack  = allocate<T*>(static_cast<std::size_t>(total_ - freed), where_);
     unsigned long long           offset = 0;
     std::vector<T*>              bases;
     std::vector<Shard*>          shards;
@@ -521,6 +537,58 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep)
     ref_.free_stack = stack;
     ref_.n_arenas   = static_cast<int>(descs_.size());
     return freed;
+}
+
+/// @details The device's order (the newest arena first, the home shard then the next ones), with
+///          plain loads and stores: no kernel runs, one caller at a time. A shard's counters are
+///          brought back in range first, as normalise() does (a pop of an empty stack leaves
+///          top below 0, a bump past the shard leaves bump beyond its length).
+template <typename T, unsigned int S>
+[[nodiscard]] T* DeviceArena<T, S>::take_host(long long home)
+{
+    const int s0 = static_cast<int>(static_cast<unsigned long long>(home) % n_shards);
+    for (std::size_t a = descs_.size(); a-- > 0;)
+    {
+        const ArenaDesc<T, S>& ar = descs_[a];
+        for (int k = 0; k < n_shards; ++k)
+        {
+            const int                s   = (s0 + k) % n_shards;
+            Shard&                   sh  = ar.shards[s];
+            const unsigned long long len = ar.shard_len(s);
+            sh.top                       = sh.top < 0 ? 0 : sh.top;
+            sh.bump                      = sh.bump > len ? len : sh.bump;
+            if (sh.top > 0)
+            {
+                --sh.top;
+                return ref_.free_stack[ar.stack_offset + static_cast<unsigned long long>(s) * ar.shard_size +
+                                       static_cast<unsigned long long>(sh.top)];
+            }
+            if (sh.bump < len)
+            {
+                return ar.base + (static_cast<unsigned long long>(s) * ar.shard_size + sh.bump++) * S;
+            }
+        }
+    }
+    return nullptr;
+}
+
+template <typename T, unsigned int S>
+void DeviceArena<T, S>::give_back_host(T* buf)
+{
+    for (const ArenaDesc<T, S>& ar : descs_)
+    {
+        if (ar.owns(buf))
+        {
+            const unsigned long long idx = static_cast<unsigned long long>(buf - ar.base) / S;
+            const unsigned long long s   = idx / ar.shard_size;
+            Shard&                   sh  = ar.shards[s];
+            sh.top                       = sh.top < 0 ? 0 : sh.top;
+            ref_.free_stack[ar.stack_offset + s * ar.shard_size + static_cast<unsigned long long>(sh.top)] = buf;
+            ++sh.top;
+            ar.avail[s / 32] |= 1U << (s % 32);
+            return;
+        }
+    }
 }
 
 } // namespace shrink_array::device

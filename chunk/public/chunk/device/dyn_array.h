@@ -89,20 +89,29 @@ class DynArray
     }
 
     /// @brief @p n elements at T{}, chunks of @p chunk_size (device::Array(n): an arena of a
-    ///        buffer per chunk).
+    ///        buffer per chunk), in @p where memory (kept across re-chunks).
     /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
-    explicit DynArray(std::int64_t n, unsigned int chunk_size = default_size())
-        : a_(make(chunk_size, [n](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(n); }))
+    explicit DynArray(std::int64_t n, unsigned int chunk_size = default_size(), Memory where = Memory::device)
+        : where_(where)
+        , a_(make(chunk_size,
+                  [n, where](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(n, where); }))
     {
     }
 
     /// @brief The array @p state describes, at its chunk size (export_array() of a host array,
     ///        image().state of a device one): the host `_dyn` arrays' geometry comes along.
     /// @throws std::invalid_argument if @p state's chunk size is not one of the sizes.
-    explicit DynArray(const ArrayState<T>& state)
-        : a_(make(static_cast<unsigned int>(state.chunk_size),
-                  [&state](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(state); }))
+    explicit DynArray(const ArrayState<T>& state, Memory where = Memory::device)
+        : where_(where)
+        , a_(make(static_cast<unsigned int>(state.chunk_size),
+                  [&state, where](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(state, where); }))
     {
+    }
+
+    /// @brief Where the descriptors and buffers live (device::Array::memory()).
+    [[nodiscard]] Memory memory() const noexcept
+    {
+        return where_;
     }
 
     /// @brief Calls @p f with the device::Array of the moment (`Array<T, S, V>&`, S its chunk
@@ -297,6 +306,7 @@ class DynArray
         return h;
     }
 
+    Memory where_;
     Holder a_;
 };
 
@@ -310,7 +320,7 @@ void DynArray<T, V, Sizes...>::assign(const ArrayState<T>& state)
     else
     {
         a_ = make(static_cast<unsigned int>(state.chunk_size),
-                  [&state](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(state); });
+                  [this, &state](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(state, where_); });
     }
 }
 
@@ -326,7 +336,7 @@ bool DynArray<T, V, Sizes...>::set_chunk_size(unsigned int s)
     {
         return false;
     }
-    a_ = make(s, [](auto c) { return std::make_unique<Array<T, decltype(c)::value, V>>(0); });
+    a_ = make(s, [this](auto c) { return std::make_unique<Array<T, decltype(c)::value, V>>(0, where_); });
     return true;
 }
 
@@ -339,7 +349,9 @@ void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s)
         return;
     }
     const unsigned long long held = materialised() * chunk_size() / s + 1;
-    Holder next = make(s, [held](auto c) { return std::make_unique<Array<T, decltype(c)::value, V>>(0, held); });
+    Holder next = make(s,
+                       [this, held](auto c)
+                       { return std::make_unique<Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_); });
     std::visit([this](auto& dst) { visit([&dst](const auto& src) { rechunk_copy(src, *dst); }); }, next);
     a_ = std::move(next);
 }

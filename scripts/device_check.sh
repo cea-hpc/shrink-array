@@ -80,7 +80,7 @@ command -v ninja > /dev/null && gen=(-G Ninja)
 
 echo "device_check: $lang, repo $src at $(git log --oneline -1 2>/dev/null), host $(uname -m), build $build"
 
-targets="device_assign_validation device_write_validation device_arena_validation device_api_validation device_convert_validation device_memory_validation_zero_any device_pattern_validation device_pattern_convert_validation device_range_validation device_resize_validation device_rechunk_validation"
+targets="device_assign_validation device_write_validation device_arena_validation device_api_validation device_convert_validation device_memory_validation_zero_any device_pattern_validation device_pattern_convert_validation device_range_validation device_resize_validation device_rechunk_validation device_hybrid_validation"
 cmake_args=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$gxx"
             -DCHUNK_BUILD_VALIDATION=ON -DCHUNK_DEVICE_CORE_CHECK=ON)
 if [ "$lang" = cuda ]; then
@@ -117,7 +117,7 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
 fi
 [ $pattern_only = 1 ] && targets="device_pattern_validation device_pattern_convert_validation"
 # shellcheck disable=SC2086 # the target list splits on purpose
-if ! cmake --build "$build" -j "$jobs" --target $targets device_bench device_pattern_bench > "$logs/build.log" 2>&1; then
+if ! cmake --build "$build" -j "$jobs" --target $targets device_bench device_pattern_bench device_hybrid_bench > "$logs/build.log" 2>&1; then
     tail -30 "$logs/build.log"
     echo "device_check: build failed ($logs/build.log)"
     exit 1
@@ -146,6 +146,11 @@ if [ $bench = 1 ] && [ $pattern_only = 0 ]; then
     "$bin/device_bench/device_bench" 30 10 > "$logs/device_bench.log" 2>&1
     echo "device_bench rc=$?"
     grep -E "^== S|assign\(\)|claim waits" "$logs/device_bench.log"
+fi
+if [ $bench = 1 ] && [ $pattern_only = 0 ]; then
+    "$bin/device_bench/device_hybrid_bench" 27 10 > "$logs/device_hybrid_bench.log" 2>&1
+    echo "device_hybrid_bench rc=$?"
+    cat "$logs/device_hybrid_bench.log"
 fi
 if [ $bench = 1 ]; then
     "$bin/device_bench/device_pattern_bench" 27 20 > "$logs/device_pattern_bench.log" 2>&1

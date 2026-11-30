@@ -47,15 +47,17 @@
 #include <cstddef>     // std::size_t, std::ptrdiff_t
 #include <cstdint>     // std::int64_t
 #include <algorithm>   // std::equal, std::find, std::stable_sort
+#include <atomic>      // std::atomic_ref, std::atomic_thread_fence (HostWriter)
 #include <memory>      // std::unique_ptr, std::make_unique_for_overwrite
+#include <mutex>       // std::mutex, std::lock_guard (HostWriter)
 #include <numeric>     // std::iota
-#include <stdexcept>   // std::runtime_error, std::invalid_argument, std::length_error
+#include <stdexcept>   // std::runtime_error, std::invalid_argument, std::length_error, std::logic_error
 #include <string>      // std::to_string
 #include <type_traits> // std::is_trivially_copyable_v, std::is_same_v, std::make_unsigned_t
 #include <vector>      // std::vector
 
 #include "chunk/device/arena.h"         // DeviceArena
-#include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize
+#include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize, Memory
 #include "chunk/device/block_write.h"   // Writer, Span, WriteCounters, kernels
 #include "chunk/device/chunk_desc.h"    // ChunkDesc
 #include "chunk/device/compress.h"      // kernels::compress_chunks
@@ -257,6 +259,9 @@ struct FoldSlot
  *           T{} or the second value, set_second_value()); or zero (the constant is T{}, a
  *           chunk folds back only to it, and the descriptor is its pointer alone)
  */
+template <typename T, unsigned int S, Variant V>
+class HostWriter;
+
 template <typename T, unsigned int S, Variant V = Variant::zero_any>
 class Array
 {
@@ -286,7 +291,13 @@ class Array
     ///        4096 at least), for Writer::assign when the arena runs out. zero_or_value: a
     ///        @p constant other than T{} is also the second value (set_second_value()).
     /// @throws std::invalid_argument in the zero variant if @p constant is not T{}.
-    Array(std::int64_t n, unsigned long long arena_buffers, T constant = T{}, unsigned long long append_capacity = 0);
+    ///        @p where: the descriptors, the buffers and the motif table in device memory, or in
+    ///        shared memory for the host's accesses too (host_view(), host_writer()).
+    Array(std::int64_t       n,
+          unsigned long long arena_buffers,
+          T                  constant        = T{},
+          unsigned long long append_capacity = 0,
+          Memory             where           = Memory::device);
 
     /// @brief @p n elements at T{}, the default first arena (default_arena()), grown by the
     ///        phases that need more: the host arrays' Array(n).
@@ -295,10 +306,18 @@ class Array
         full_arena_ = true;
     }
 
+    /// @brief Array(n) in @p where memory (Memory::shared: the hybrid mode, host_view() and
+    ///        host_writer() between phases).
+    Array(std::int64_t n, Memory where) : Array(n, default_arena(n), T{}, 0, where)
+    {
+        full_arena_ = true;
+    }
+
     /// @brief The array @p state describes (export_array() of a host array at chunk size S,
     ///        or image().state of a device one): Array(state.size), then assign(state).
     /// @throws std::runtime_error if @p state is at another chunk size.
-    explicit Array(const ArrayState<T>& state) : Array(static_cast<std::int64_t>(state.size))
+    explicit Array(const ArrayState<T>& state, Memory where = Memory::device)
+        : Array(static_cast<std::int64_t>(state.size), where)
     {
         assign(state);
     }
@@ -485,6 +504,33 @@ class Array
     ///        fitted to size(). Invalidates the views and writers. Waits.
     void shrink_to_fit();
 
+    /// @brief Where the descriptors and buffers live (Memory::shared: the hybrid mode).
+    [[nodiscard]] Memory memory() const noexcept
+    {
+        return where_;
+    }
+
+    /**
+     * @brief The read access of a HOST phase (docs/gpu_design.md 11, stage 6): view() after a
+     *        wait for the device, its operator() called on the host, on the very descriptors
+     *        and buffers the kernels use -- no copy. Valid until the next write phase (device
+     *        or host) or sizing.
+     * @throws std::logic_error unless memory() is Memory::shared.
+     */
+    [[nodiscard]] View<T, S, V> host_view() const;
+
+    /**
+     * @brief The write access of a HOST phase: HostWriter::assign(i, v) from any host thread
+     *        (distinct elements), after a wait for the device; end_host_write() after the last
+     *        write, before the next kernel on the array. No kernel runs on the array meanwhile.
+     * @throws std::logic_error unless memory() is Memory::shared.
+     */
+    [[nodiscard]] HostWriter<T, S, V> host_writer();
+
+    /// @brief The end of a host write phase: the host's stores ordered before what follows, the
+    ///        arena's free count to be counted again.
+    void end_host_write();
+
     /// @brief Chunks holding a buffer (waits).
     [[nodiscard]] unsigned long long materialised() const;
 
@@ -561,6 +607,7 @@ class Array
         return batch_bytes / (S * sizeof(T)) > 0 ? batch_bytes / (S * sizeof(T)) : 1;
     }
 
+    Memory           where_; ///< the descriptors', buffers' and motifs' memory
     std::int64_t     n_;
     std::int64_t     n_chunks_;
     std::int64_t     cap_chunks_; ///< chunks the tables hold (capacity())
@@ -598,7 +645,12 @@ class Array
     std::int64_t*       rep_chunk_  = nullptr; ///< pattern: the pass's repeated shapes (motif.h)
     unsigned long long* rep_hash_   = nullptr;
     unsigned long long* rep_count_  = nullptr;
+    std::mutex          host_mutex_; ///< host_writer(): one arena take or give-back at a time
     DeviceArena<T, S>   arena_;
+
+    friend class HostWriter<T, S, V>;
+    [[nodiscard]] T* host_take(std::int64_t c);
+    void             host_give_back(T* buf);
 };
 
 // ---------------------------------------------------------------------------
@@ -608,8 +660,13 @@ class Array
 ///          phase throws). The lost list holds one buffer per buffer of the arena: a buffer is
 ///          lost at most once per take (fit_lost_list() follows the arena's growth).
 template <typename T, unsigned int S, Variant V>
-Array<T, S, V>::Array(std::int64_t n, unsigned long long arena_buffers, T constant, unsigned long long append_capacity)
-    : n_(n)
+Array<T, S, V>::Array(std::int64_t       n,
+                      unsigned long long arena_buffers,
+                      T                  constant,
+                      unsigned long long append_capacity,
+                      Memory             where)
+    : where_(where)
+    , n_(n)
     , n_chunks_((n + S - 1) / S)
     , cap_chunks_(n_chunks_)
     , failed_capacity_(2 * static_cast<unsigned long long>(n_chunks_) + 1)
@@ -617,7 +674,7 @@ Array<T, S, V>::Array(std::int64_t n, unsigned long long arena_buffers, T consta
     , append_capacity_(append_capacity != 0                ? append_capacity
                        : arena_buffers * S / 100 > 4096ULL ? arena_buffers * S / 100
                                                            : 4096ULL)
-    , arena_(arena_buffers)
+    , arena_(arena_buffers, where)
 {
     if (V == Variant::zero && !same_value(constant, T{}))
     {
@@ -628,7 +685,7 @@ Array<T, S, V>::Array(std::int64_t n, unsigned long long arena_buffers, T consta
         second_ = constant; // T{}: none
     }
     const auto nc = static_cast<std::size_t>(n_chunks_);
-    desc_         = allocate<ChunkDesc<T, V>>(nc);
+    desc_         = allocate<ChunkDesc<T, V>>(nc, where_);
     written_      = allocate<unsigned>(nc * Writer<T, S, V>::words);
     failed_       = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
     counters_     = allocate<WriteCounters>(1);
@@ -645,7 +702,7 @@ Array<T, S, V>::Array(std::int64_t n, unsigned long long arena_buffers, T consta
     zero(spare_, spare_slots);
     if constexpr (V == Variant::pattern)
     {
-        motifs_     = allocate<T>(static_cast<std::size_t>(max_motifs) * S);
+        motifs_     = allocate<T>(static_cast<std::size_t>(max_motifs) * S, where_);
         motif_hash_ = allocate<unsigned long long>(static_cast<std::size_t>(max_motifs));
         seen_slots_ = 1024;
         while (seen_slots_ < 2 * static_cast<unsigned long long>(nc) && seen_slots_ < (1ULL << 21))
@@ -1483,6 +1540,126 @@ template <typename T, unsigned int S, Variant V>
     return out;
 }
 
+/**
+ * @brief The host's write access to a shared-memory array (Array::host_writer(), the hybrid
+ *        mode): a handle, copied into each host thread.
+ * @details assign(i, v): a buffered chunk gets a store. A compressed chunk: nothing if v is what
+ *          element i reads; otherwise a buffer from the arena (under the array's lock, the arena
+ *          grown when exhausted), pre-filled with what the chunk reads, v stored, published by a
+ *          CAS on the descriptor -- a thread that loses it gives its buffer back and stores into
+ *          the winner's. Distinct threads write distinct elements, as in a kernel.
+ */
+template <typename T, unsigned int S, Variant V>
+class HostWriter
+{
+  public:
+    /// @brief a(i) = @p v.
+    void assign(std::int64_t i, T v) const;
+
+    /// @brief a(i), what this phase wrote included.
+    [[nodiscard]] T load(std::int64_t i) const noexcept
+    {
+        ChunkDesc<T, V>& d   = a_->desc_[i / S];
+        const auto       e   = static_cast<unsigned int>(i % S);
+        T* const         buf = std::atomic_ref<T*>(d.buf).load(std::memory_order_acquire);
+        return buf != nullptr ? buf[e] : unwritten_of(d, e);
+    }
+
+    /// @brief Elements.
+    [[nodiscard]] std::int64_t size() const noexcept
+    {
+        return a_->size();
+    }
+
+  private:
+    friend class Array<T, S, V>;
+    explicit HostWriter(Array<T, S, V>* a) noexcept : a_(a) {}
+
+    Array<T, S, V>* a_;
+};
+
+template <typename T, unsigned int S, Variant V>
+void HostWriter<T, S, V>::assign(std::int64_t i, T v) const
+{
+    const std::int64_t  c   = i / S;
+    const auto          e   = static_cast<unsigned int>(i % S);
+    ChunkDesc<T, V>&    d   = a_->desc_[c];
+    std::atomic_ref<T*> ref(d.buf);
+    T*                  buf = ref.load(std::memory_order_acquire);
+    if (buf == nullptr)
+    {
+        if (same_value(unwritten_of(d, e), v))
+        {
+            return; // what the chunk reads already
+        }
+        T* const mine = a_->host_take(c);
+        for (unsigned int k = 0; k < S; ++k)
+        {
+            mine[k] = unwritten_of(d, k);
+        }
+        mine[e] = v;
+        if (ref.compare_exchange_strong(buf, mine, std::memory_order_acq_rel, std::memory_order_acquire))
+        {
+            return;
+        }
+        a_->host_give_back(mine); // another thread published first: buf is its buffer
+    }
+    buf[e] = v;
+}
+
+template <typename T, unsigned int S, Variant V>
+[[nodiscard]] View<T, S, V> Array<T, S, V>::host_view() const
+{
+    if (where_ != Memory::shared)
+    {
+        throw std::logic_error("shrink_array::device::Array::host_view: an array in device memory "
+                               "(Memory::shared for the host)");
+    }
+    synchronize();
+    return view();
+}
+
+template <typename T, unsigned int S, Variant V>
+[[nodiscard]] HostWriter<T, S, V> Array<T, S, V>::host_writer()
+{
+    if (where_ != Memory::shared)
+    {
+        throw std::logic_error("shrink_array::device::Array::host_writer: an array in device memory "
+                               "(Memory::shared for the host)");
+    }
+    synchronize();
+    return HostWriter<T, S, V>(this);
+}
+
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::end_host_write()
+{
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    free_known_ = false;
+}
+
+/// @details The arena grows by an eighth (one buffer at least) when it is exhausted: the host
+///          phase has no failed span to write again, it takes what it needs.
+template <typename T, unsigned int S, Variant V>
+[[nodiscard]] T* Array<T, S, V>::host_take(std::int64_t c)
+{
+    const std::lock_guard<std::mutex> lock(host_mutex_);
+    T*                                buf = arena_.take_host(c);
+    if (buf == nullptr)
+    {
+        grow_arena(arena_.buffers() / 8 + 1);
+        buf = arena_.take_host(c);
+    }
+    return buf;
+}
+
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::host_give_back(T* buf)
+{
+    const std::lock_guard<std::mutex> lock(host_mutex_);
+    arena_.give_back_host(buf);
+}
+
 /// @details The tables a chunk has an entry in: the descriptors (copied), the `written` and
 ///          `appended` bitmaps (all clear between phases), the failed-span list (two per
 ///          chunk), and in pattern the pass's set of hashes (cleared by every pass). The arena,
@@ -1491,7 +1668,7 @@ template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::set_table_capacity(std::int64_t chunks)
 {
     const auto cap = static_cast<std::size_t>(chunks);
-    auto*      d   = allocate<ChunkDesc<T, V>>(cap);
+    auto*      d   = allocate<ChunkDesc<T, V>>(cap, where_);
     if (n_chunks_ > 0)
     {
         copy(d, desc_, static_cast<std::size_t>(n_chunks_));

@@ -509,6 +509,20 @@ while an arena is freed whole (the peak is both arrays).
   variant, or a region in which no pass triggers), can read and write the same array between
   two kernels. It is a second-stage goal, but it already justifies a descriptor that is
   trivially copyable and has no atomic in its type.
+- **As built (stage 6, November 2026):** `device::Array(n, Memory::shared)` (and the facades',
+  `DynArray`'s) puts its descriptors, its arenas (buffers, shard counters, free stack) and the
+  motif table in managed memory (`cudaMallocManaged`, `hipMallocManaged`). Between phases the host
+  reads it in place through `host_view()` (the kernels' `View`, its `operator()` host-callable)
+  and writes it through `host_writer()`: a store into a buffered chunk; a first write into a
+  compressed chunk takes a buffer from the arena on the host (`DeviceArena::take_host`, under the
+  array's lock, the arena grown when exhausted), pre-fills it with what the chunk reads (the
+  motif in `pattern`), publishes it by a CAS -- a thread that loses gives its buffer back and
+  stores into the winner's. `end_host_write()` ends the host phase. The contract is the phases':
+  never the host and a kernel on one array at once. Not done: the CPU library's own containers
+  (`zero_any::Array` and the others) over the same memory -- their chunk objects, pools and
+  in-flight compression are not the device format; the host side is the device array's.
+  `device_hybrid_validation` (four host threads entering each compressed chunk together),
+  `device_hybrid_bench` (GPU and host phases in turn, shared against device memory and copies).
 - The current Grace cluster (with no GPU) is used for the CPU measurements and the converter;
   the device measurements need an H100 or GH200 on the NVIDIA side, an MI250X or MI300A on the
   AMD side.

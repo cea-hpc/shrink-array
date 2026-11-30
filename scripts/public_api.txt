@@ -55,6 +55,7 @@ zero::DeviceArray zero::DeviceView zero::DeviceWriter
 size n_chunks chunk_size stats written_chunk_count materialised default_arena compress view writer
 parallel_for_chunks finish assign image to_host
 resize reserve clear shrink_to_fit capacity empty
+Memory memory host_view host_writer end_host_write HostWriter
 
 [chunk/device/zero_any_array.h]
 zero_any::DeviceArray zero_any::DeviceView zero_any::DeviceWriter
@@ -84,6 +85,7 @@ resize reserve clear shrink_to_fit capacity empty
 fill_range copy_range transform_range transform_ranges read_range
 zero::ArcaneDynArray zero_any::ArcaneDynArray zero_or_value::ArcaneDynArray pattern::ArcaneDynArray
 DynArray visit set_chunk_size rechunk_to analyze adapt
+memory host_view host_writer end_host_write
 
 [chunk/device/kokkos_adaptor.h]
 zero::KokkosArray zero_any::KokkosArray zero_or_value::KokkosArray pattern::KokkosArray motif_count
@@ -93,6 +95,7 @@ resize reserve clear shrink_to_fit capacity empty
 fill_range copy_range transform_range transform_ranges read_range
 zero::KokkosDynArray zero_any::KokkosDynArray zero_or_value::KokkosDynArray pattern::KokkosDynArray
 DynArray visit set_chunk_size rechunk_to analyze adapt
+memory host_view host_writer end_host_write
 
 [chunk/chunk_exchange.h]
 ChunkState ArrayState export_chunk import_chunk export_array import_array

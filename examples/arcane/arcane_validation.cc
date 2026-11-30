@@ -33,7 +33,8 @@
  *          command, compressed to motif chunks of one motif, Array(image().state) keeping them.
  *          The range operations (fill_range, copy_range, transform_range(s), read_range) with
  *          NumArray spans and two facade arrays; the sizing (resize, reserve, shrink_to_fit,
- *          clear); ArcaneDynArray (analyze, rechunk_to, adapt, a write phase through visit()).
+ *          clear); ArcaneDynArray (analyze, rechunk_to, adapt, a write phase through visit());
+ *          the hybrid mode (an Array in shared memory, host_view and host_writer).
  *          Last, a Sequential queue refused by write().
  */
 
@@ -601,6 +602,44 @@ void run_dyn(Q queue)
     expect(bad == 0 && b.chunk_size() == 512, line);
 }
 
+/// @brief The hybrid mode through the facade: an Array in shared memory, written by a command,
+///        read and written on the host (host_view, host_writer), read back.
+template <typename Q>
+void run_hybrid(Q queue)
+{
+    namespace sa         = shrink_array;
+    using A              = sa::zero_any::ArcaneArray<double, 256>;
+    const std::int64_t n = 40 * 256 + 3;
+    std::printf("[hybrid: zero_any::ArcaneArray<double, 256> in shared memory] n=%lld\n", static_cast<long long>(n));
+    A                   a(n, sd::Memory::shared);
+    std::vector<double> m(static_cast<std::size_t>(n), 0.0);
+    {
+        const auto w = a.write(queue);
+        loop(queue, 0, n, [=] ARCCORE_HOST_DEVICE(std::int64_t i) { if (i % 3 == 0) { w(i) = 2.0; } });
+        a.end_write(queue);
+    }
+    for (std::int64_t i = 0; i < n; i += 3)
+    {
+        m[static_cast<std::size_t>(i)] = 2.0;
+    }
+    const auto r   = a.host_view(queue);
+    long       bad = 0;
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        bad += r(i) == m[static_cast<std::size_t>(i)] ? 0 : 1;
+    }
+    const auto w = a.host_writer(queue);
+    for (std::int64_t i = 1; i < n; i += 7)
+    {
+        w.assign(i, 5.0);
+        m[static_cast<std::size_t>(i)] = 5.0;
+    }
+    a.end_host_write();
+    (void)a.compress(queue);
+    expect(a.memory() == sd::Memory::shared && bad == 0 && a.to_host(queue) == m,
+           "an Arcane write phase read on the host, host writes read back by the device");
+}
+
 void run_all()
 {
     using namespace Arcane;
@@ -624,6 +663,7 @@ void run_all()
     run_ranges(queue);
     run_resize(queue);
     run_dyn(queue);
+    run_hybrid(queue);
 
     // A host queue: write() refuses it before any command touches device memory.
     std::printf("[a Sequential queue]\n");

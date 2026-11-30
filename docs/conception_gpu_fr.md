@@ -530,6 +530,21 @@ pas le pic tant qu'une arène est libérée d'un bloc (le pic est les deux table
   déclenche), peut lire et écrire le même tableau entre deux kernels. C'est un objectif de
   deuxième étape, mais il justifie dès maintenant que le descripteur soit trivialement
   copiable et sans atomique dans son type.
+- **Tel que construit (étape 6, novembre 2026) :** `device::Array(n, Memory::shared)` (et
+  celui des façades, de `DynArray`) met ses descripteurs, ses arènes (tampons, compteurs de
+  fragments, pile libre) et la table de motifs en mémoire managée (`cudaMallocManaged`,
+  `hipMallocManaged`). Entre deux phases, l'hôte le lit en place par `host_view()` (la `View` des
+  kernels, son `operator()` appelable sur l'hôte) et l'écrit par `host_writer()` : un store dans un
+  chunk qui a un tampon ; une première écriture dans un chunk compressé prend un tampon dans
+  l'arène sur l'hôte (`DeviceArena::take_host`, sous le verrou du tableau, l'arène agrandie si elle
+  est épuisée), le pré-remplit de ce que lit le chunk (le motif en `pattern`), le publie par un
+  CAS -- un thread qui perd rend son tampon et écrit dans celui du gagnant. `end_host_write()`
+  termine la phase hôte. Le contrat est celui des phases : jamais l'hôte et un kernel sur un même
+  tableau à la fois. Pas fait : les conteneurs de la bibliothèque CPU (`zero_any::Array` et les
+  autres) sur la même mémoire -- leurs objets chunk, pools et compression en vol ne sont pas le
+  format device ; le côté hôte est celui du tableau device. `device_hybrid_validation` (quatre
+  threads hôte qui entrent ensemble dans chaque chunk compressé), `device_hybrid_bench` (phases GPU
+  et hôte en alternance, mémoire partagée contre mémoire device et copies).
 - Le cluster Grace actuel (sans GPU) sert aux mesures CPU et au convertisseur ; les mesures
   device demandent un H100 ou GH200 côté NVIDIA, un MI250X ou MI300A côté AMD.
 

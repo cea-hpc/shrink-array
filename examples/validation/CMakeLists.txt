@@ -939,7 +939,8 @@ if (CHUNK_DEVICE_CORE_CHECK)
   enable_language(${_dev_lang})
   set(_dev_targets device_arena_validation device_write_validation device_assign_validation device_api_validation
                    device_pattern_validation device_range_validation
-                   device_resize_validation device_rechunk_validation)
+                   device_resize_validation device_rechunk_validation
+                   device_hybrid_validation)
   if (_dev_lang STREQUAL "CUDA")
     # device_core_validation: the core layer (chunk/internal/host_device.h) on the
     # device against the host; CUDA runtime calls, not ported to HIP yet.
@@ -953,6 +954,7 @@ if (CHUNK_DEVICE_CORE_CHECK)
   # device_range_validation: chunk/device/range_ops.h (fill_range, copy_range, ...) against a host mirror.
   # device_resize_validation: resize, reserve, clear, shrink_to_fit against a host mirror.
   # device_rechunk_validation: the dynamic chunk size (chunk/device/rechunk.h, dyn_array.h) against a host model.
+  # device_hybrid_validation: one shared-memory array read and written by the GPU and host threads in turn.
   foreach (_t IN LISTS _dev_targets)
     add_executable(${_t} ${_t}.cu)
     set_source_files_properties(${_t}.cu PROPERTIES LANGUAGE ${_dev_lang})

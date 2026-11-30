@@ -27,3 +27,14 @@ target_compile_options(device_pattern_bench PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA
 target_include_directories(device_pattern_bench PRIVATE
         $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
         ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+
+# device_hybrid_bench: the hybrid mode (docs/gpu_design.md 11, stage 6), GPU and host phases in
+# turn on an array in shared memory against one in device memory (the host through copies).
+add_executable(device_hybrid_bench device_hybrid_bench.cu)
+set_source_files_properties(device_hybrid_bench.cu PROPERTIES LANGUAGE ${CHUNK_DEVICE_LANGUAGE})
+set_target_properties(device_hybrid_bench PROPERTIES ${CHUNK_DEVICE_LANGUAGE}_STANDARD 20
+                      ${CHUNK_DEVICE_LANGUAGE}_STANDARD_REQUIRED ON)
+target_compile_options(device_hybrid_bench PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+target_include_directories(device_hybrid_bench PRIVATE
+        $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+        ${PROJECT_SOURCE_DIR}/fast_allocators/public)
