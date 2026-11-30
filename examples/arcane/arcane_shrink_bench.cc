@@ -39,11 +39,13 @@
  *                                     10] [variants: zero_any, zero, zero_or_value, both
  *                                     (zero_any and zero) or all, default both] [arenas from
  *                                     1/N of the chunks, default 64] [queue: async or sync,
- *                                     default async]
+ *                                     default async] [reducer: sum2 or generic, default sum2]
  *          The arguments starting with '-' are Arcane's. An async queue (RunQueue::setAsync)
  *          returns from a command before the device has run it, as Kokkos does; a sync one
  *          waits at the end of every command (Arcane's default). The flat run comes first; each
- *          run frees its arrays before the next.
+ *          run frees its arrays before the next. The reducer: sum2, a ReducerSum2 in a
+ *          RUNCOMMAND_LOOP1; generic, a GenericReducer's applySumWithIndex (the backend's own
+ *          device reduction, CUB or rocprim) -- a reduction's cost on HIP over long ranges.
  */
 
 #include <algorithm>   // std::max, std::min
@@ -65,6 +67,7 @@
 #include <arcane/utils/Exception.h>                  // arcaneCallFunctionAndCatchException
 #include <arcane/utils/NumArray.h>                   // NumArray, eMemoryResource
 #include <arcane/accelerator/core/IAcceleratorMng.h> // IAcceleratorMng::defaultQueue
+#include <arcane/accelerator/GenericReducer.h>       // GenericReducer
 #include <arcane/accelerator/Reduce.h>               // ReducerSum2
 #include <arcane/accelerator/RunCommandLoop.h>       // RUNCOMMAND_LOOP1
 #include <arcane/accelerator/RunQueue.h>             // makeCommand, RunQueue
@@ -82,6 +85,9 @@ using Queue = Arcane::Accelerator::RunQueue;
 
 /// The arenas start at 1/g_arena_div of the chunks (sixth argument).
 Int g_arena_div = 64;
+
+/// The reductions by a GenericReducer instead of a ReducerSum2 (eighth argument: generic).
+bool g_generic = false;
 
 /// The window's largest size (third argument): the append-buffers hold a phase's assigns of it.
 Int g_interval = 0;
@@ -107,13 +113,21 @@ void loop(Queue& queue, Int lo, Int hi, const F& f)
     };
 }
 
-/// @brief The sum of f(i) for i in [@p lo, @p hi), one RUNCOMMAND_LOOP1 and its ReducerSum2.
+/// @brief The sum of f(i) for i in [@p lo, @p hi): one RUNCOMMAND_LOOP1 and its ReducerSum2, or
+///        a GenericReducer (g_generic; an instance applies once).
 template <typename F>
 double reduce(Queue& queue, Int lo, Int hi, const F& f)
 {
     if (hi <= lo)
     {
         return 0;
+    }
+    if (g_generic)
+    {
+        Arcane::Accelerator::GenericReducer<double> reducer(queue);
+        reducer.applySumWithIndex(static_cast<Arcane::Int32>(hi - lo),
+                                  [=] ARCCORE_HOST_DEVICE(Arcane::Int32 k) -> double { return f(lo + static_cast<Int>(k)); });
+        return reducer.reducedValue();
     }
     auto                                       command = makeCommand(queue);
     Arcane::Accelerator::ReducerSum2<double> sum(command);
@@ -692,6 +706,7 @@ int bench(const std::vector<const char*>& args)
     const char* const variants       = arg(4) ? arg(4) : "both";
     g_arena_div                      = arg(5) ? std::max<Int>(std::atoll(arg(5)), 1) : 64;
     const char* const qmode          = arg(6) ? arg(6) : "async";
+    const char* const rmode          = arg(7) ? arg(7) : "sum2";
     const auto        is             = [&](const char* v) { return std::strcmp(variants, v) == 0; };
     const bool        any            = is("zero_any") || is("both") || is("all");
     const bool        zero           = is("zero") || is("both") || is("all");
@@ -707,6 +722,13 @@ int bench(const std::vector<const char*>& args)
         return 1;
     }
 
+    if (std::strcmp(rmode, "sum2") != 0 && std::strcmp(rmode, "generic") != 0)
+    {
+        std::printf("arcane_shrink_bench: reducer sum2 or generic, not '%s'\n", rmode);
+        return 1;
+    }
+    g_generic = std::strcmp(rmode, "generic") == 0;
+
     StandaloneAcceleratorMng launcher(ArcaneLauncher::createStandaloneAcceleratorMng());
     IAcceleratorMng*         acc_mng = launcher.acceleratorMng();
     RunQueue&                q       = *acc_mng->defaultQueue();
@@ -717,9 +739,9 @@ int bench(const std::vector<const char*>& args)
         std::printf("arcane_shrink_bench: the default queue is not a device one (run with -A,AcceleratorRuntime=cuda or hip)\n");
         return 1;
     }
-    std::printf("arcane_shrink_bench (%s, %s queue): sz = %lld doubles x 5 arrays, %lld iterations, interval %lld, "
+    std::printf("arcane_shrink_bench (%s, %s queue, %s reducer): sz = %lld doubles x 5 arrays, %lld iterations, interval %lld, "
                 "compress() every %lld, arenas from 1/%lld of the chunks\n",
-                policy == eExecutionPolicy::CUDA ? "CUDA" : "HIP", qmode, static_cast<long long>(sz),
+                policy == eExecutionPolicy::CUDA ? "CUDA" : "HIP", qmode, rmode, static_cast<long long>(sz),
                 static_cast<long long>(iters), static_cast<long long>(interval), static_cast<long long>(compress_every),
                 static_cast<long long>(g_arena_div));
 
