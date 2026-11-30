@@ -325,6 +325,56 @@ class Array
         return a_->size();
     }
 
+    /// @brief No element.
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return a_->empty();
+    }
+
+    /// @brief Elements the chunk tables hold without growing (device::Array::capacity()).
+    [[nodiscard]] std::int64_t capacity() const noexcept
+    {
+        return a_->capacity();
+    }
+
+    /// @brief @p n elements, the new ones reading @p value (std::vector's resize), between
+    ///        phases: waits for @p queue, device::Array::resize, waits for it. Invalidates the
+    ///        accesses taken before (write(), read()).
+    /// @throws std::length_error if @p n is negative.
+    template <typename Q>
+    void resize(Q&& queue, std::int64_t n, T value = T{})
+    {
+        detail::barrier(static_cast<Q&&>(queue), "resize");
+        a_->resize(n, value);
+        device::synchronize();
+    }
+
+    /// @brief capacity() of @p n elements at least, between phases (waits for @p queue).
+    ///        Invalidates the accesses taken before.
+    template <typename Q>
+    void reserve(Q&& queue, std::int64_t n)
+    {
+        detail::barrier(static_cast<Q&&>(queue), "reserve");
+        a_->reserve(n);
+    }
+
+    /// @brief resize(queue, 0): every buffer back to the arena, capacity() kept.
+    template <typename Q>
+    void clear(Q&& queue)
+    {
+        resize(static_cast<Q&&>(queue), 0);
+    }
+
+    /// @brief compress(), the free arenas back to the device, the chunk tables fitted to
+    ///        size(), between phases (waits for @p queue). Invalidates the accesses taken before.
+    template <typename Q>
+    void shrink_to_fit(Q&& queue)
+    {
+        detail::barrier(static_cast<Q&&>(queue), "shrink_to_fit");
+        a_->shrink_to_fit();
+        device::synchronize();
+    }
+
     /// @brief Chunks holding a buffer (waits for the device, between phases).
     [[nodiscard]] unsigned long long materialised() const
     {

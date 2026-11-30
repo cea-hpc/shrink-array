@@ -39,6 +39,9 @@
  *            and assign() / image() in its device one: nvcc cannot compile the host arrays'
  *            headers (docs/gpu_design.md, section 14). Only the materialised chunks move,
  *            in batches of 64 MiB; a compressed chunk is its descriptor.
+ *          - resize(n, v), reserve(n), clear(), shrink_to_fit(), capacity(), empty(): the host
+ *            arrays' sizing, between phases. The chunk tables (descriptors, bitmaps) grow
+ *            geometrically; the chunks past the size give their buffers back.
  */
 
 #include <cstddef>     // std::size_t, std::ptrdiff_t
@@ -46,7 +49,7 @@
 #include <algorithm>   // std::equal, std::find, std::stable_sort
 #include <memory>      // std::unique_ptr, std::make_unique_for_overwrite
 #include <numeric>     // std::iota
-#include <stdexcept>   // std::runtime_error, std::invalid_argument
+#include <stdexcept>   // std::runtime_error, std::invalid_argument, std::length_error
 #include <string>      // std::to_string
 #include <type_traits> // std::is_trivially_copyable_v, std::is_same_v, std::make_unsigned_t
 #include <vector>      // std::vector
@@ -63,6 +66,18 @@
 
 namespace shrink_array::device
 {
+
+/// @brief f(i) = v: the function of a fill by parallel_for_chunks (resize, fill_range).
+template <typename T>
+struct FillWith
+{
+    T v;
+
+    CHUNK_HD T operator()(std::int64_t /*i*/) const noexcept
+    {
+        return v;
+    }
+};
 
 namespace kernels
 {
@@ -277,6 +292,7 @@ class Array
     ///        phases that need more: the host arrays' Array(n).
     explicit Array(std::int64_t n) : Array(n, default_arena(n))
     {
+        full_arena_ = true;
     }
 
     /// @brief The array @p state describes (export_array() of a host array at chunk size S,
@@ -425,6 +441,50 @@ class Array
         return n_chunks_;
     }
 
+    /// @brief No element.
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return n_ == 0;
+    }
+
+    /// @brief Elements the chunk tables hold without growing: whole chunks, as the host
+    ///        arrays' capacity().
+    [[nodiscard]] std::int64_t capacity() const noexcept
+    {
+        return cap_chunks_ * static_cast<std::int64_t>(S);
+    }
+
+    /**
+     * @brief @p n elements, between phases: the new ones, [size(), n), read @p value
+     *        (std::vector's resize); past @p n, the chunks give their buffers back to the arena.
+     *        Beyond capacity() the chunk tables grow, to 1.5 times the capacity at least. An
+     *        array made by Array(n) or Array(state) grows its arena to a buffer per chunk, as
+     *        Array(n) would (no write lost by a phase; doubled at least, so that a size grown a
+     *        chunk at a time stays within max_arenas); Array(n, arena_buffers) leaves it to the
+     *        phases. Invalidates the views and writers taken before. Waits.
+     * @details The new chunks start compressed to T{}; @p value is then written by
+     *          parallel_for_chunks over [old size, n) (a whole chunk folds to it with no buffer
+     *          where the variant holds it), the tail of the old last chunk included.
+     * @throws std::length_error if @p n is negative.
+     */
+    void resize(std::int64_t n, T value = T{});
+
+    /// @brief capacity() of @p n elements at least, size() unchanged: resize()'s growth of the
+    ///        tables, done now. Invalidates the views and writers. Waits.
+    /// @throws std::length_error if @p n is negative.
+    void reserve(std::int64_t n);
+
+    /// @brief resize(0): every buffer back to the arena, capacity() kept.
+    void clear()
+    {
+        resize(0);
+    }
+
+    /// @brief The host arrays' shrink_to_fit(): compress() (every chunk that became uniform
+    ///        folds), the arenas with no buffer in use back to the device, and the chunk tables
+    ///        fitted to size(). Invalidates the views and writers. Waits.
+    void shrink_to_fit();
+
     /// @brief Chunks holding a buffer (waits).
     [[nodiscard]] unsigned long long materialised() const;
 
@@ -494,6 +554,7 @@ class Array
     void                             settle();
     void                             settle_listed(unsigned long long count);
     void                             reclaim_lost();
+    void                             set_table_capacity(std::int64_t chunks);
     [[nodiscard]] std::size_t        batch_chunks() const noexcept
     {
         constexpr std::size_t batch_bytes = std::size_t{64} << 20;
@@ -502,6 +563,8 @@ class Array
 
     std::int64_t     n_;
     std::int64_t     n_chunks_;
+    std::int64_t     cap_chunks_; ///< chunks the tables hold (capacity())
+    bool             full_arena_ = false; ///< made by Array(n): a buffer per chunk kept by resize()
     ChunkDesc<T, V>* desc_       = nullptr;
     unsigned*        written_    = nullptr;
     Span*            failed_     = nullptr;
@@ -548,6 +611,7 @@ template <typename T, unsigned int S, Variant V>
 Array<T, S, V>::Array(std::int64_t n, unsigned long long arena_buffers, T constant, unsigned long long append_capacity)
     : n_(n)
     , n_chunks_((n + S - 1) / S)
+    , cap_chunks_(n_chunks_)
     , failed_capacity_(2 * static_cast<unsigned long long>(n_chunks_) + 1)
     , lost_capacity_(0)
     , append_capacity_(append_capacity != 0                ? append_capacity
@@ -1417,6 +1481,126 @@ template <typename T, unsigned int S, Variant V>
     copy(out.data(), d, out.size());
     release(d);
     return out;
+}
+
+/// @details The tables a chunk has an entry in: the descriptors (copied), the `written` and
+///          `appended` bitmaps (all clear between phases), the failed-span list (two per
+///          chunk), and in pattern the pass's set of hashes (cleared by every pass). The arena,
+///          the lost and fresh lists follow the buffers, not the chunks.
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::set_table_capacity(std::int64_t chunks)
+{
+    const auto cap = static_cast<std::size_t>(chunks);
+    auto*      d   = allocate<ChunkDesc<T, V>>(cap);
+    if (n_chunks_ > 0)
+    {
+        copy(d, desc_, static_cast<std::size_t>(n_chunks_));
+    }
+    release(desc_);
+    desc_ = d;
+    release(written_);
+    written_ = allocate<unsigned>(cap * Writer<T, S, V>::words);
+    release(appended_);
+    appended_ = allocate<unsigned>((cap + 31) / 32 + 1);
+    if (cap > 0)
+    {
+        zero(written_, cap * Writer<T, S, V>::words);
+    }
+    zero(appended_, (cap + 31) / 32 + 1);
+    release(failed_);
+    failed_capacity_ = 2 * static_cast<unsigned long long>(cap) + 1;
+    failed_          = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
+    if constexpr (V == Variant::pattern)
+    {
+        unsigned long long slots = 1024;
+        while (slots < 2 * static_cast<unsigned long long>(cap) && slots < (1ULL << 21))
+        {
+            slots *= 2;
+        }
+        if (slots != seen_slots_)
+        {
+            release(seen_hash_);
+            seen_slots_ = slots;
+            seen_hash_  = allocate<unsigned long long>(static_cast<std::size_t>(seen_slots_));
+        }
+    }
+    cap_chunks_ = chunks;
+}
+
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::reserve(std::int64_t n)
+{
+    if (n < 0)
+    {
+        throw std::length_error("shrink_array::device::Array::reserve: a negative size");
+    }
+    const std::int64_t chunks = (n + S - 1) / S;
+    if (chunks > cap_chunks_)
+    {
+        synchronize();
+        set_table_capacity(chunks);
+    }
+}
+
+/// @details Shrinking: the chunks past the new size give their buffers back (release_all on
+///          them; their descriptors are set again when the array grows over them). The
+///          elements of the new last chunk past the size keep what they held: a growth writes
+///          them again.
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::resize(std::int64_t n, T value)
+{
+    if (n < 0)
+    {
+        throw std::length_error("shrink_array::device::Array::resize: a negative size");
+    }
+    synchronize();
+    const std::int64_t old_n  = n_;
+    const std::int64_t old_nc = n_chunks_;
+    const std::int64_t nc     = (n + S - 1) / S;
+    if (nc < old_nc)
+    {
+        arena_.normalise();
+        kernels::release_all<T, S, V><<<256, 256>>>(desc_ + nc, old_nc - nc, arena_.ref());
+        synchronize();
+        free_known_ = false;
+    }
+    if (nc > cap_chunks_)
+    {
+        const std::int64_t grown = cap_chunks_ + cap_chunks_ / 2;
+        set_table_capacity(nc > grown ? nc : grown);
+    }
+    if (nc > old_nc)
+    {
+        kernels::init_desc<<<256, 256>>>(desc_ + old_nc, nc - old_nc, T{});
+    }
+    n_        = n;
+    n_chunks_ = nc;
+    if (full_arena_ && arena_.buffers() < static_cast<unsigned long long>(nc))
+    {
+        // Doubled at least: a size grown a chunk at a time takes log2 arenas, not one each
+        // (max_arenas).
+        const unsigned long long more = static_cast<unsigned long long>(nc) - arena_.buffers();
+        grow_arena(more > arena_.buffers() ? more : arena_.buffers());
+    }
+    // [old_n, n): value. The new chunks read T{}: nothing to write when value is T{} and the
+    // old size ended on a chunk boundary.
+    if (n > old_n && (!same_value(value, T{}) || old_n % S != 0))
+    {
+        parallel_for_chunks(old_n, n, FillWith<T>{value});
+    }
+    synchronize();
+}
+
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::shrink_to_fit()
+{
+    (void)compress();
+    (void)arena_.release_free();
+    free_known_ = false;
+    if (cap_chunks_ > n_chunks_)
+    {
+        set_table_capacity(n_chunks_);
+    }
 }
 
 /// @brief finish() of every array of @p a with one wait for all: their counters copied into

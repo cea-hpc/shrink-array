@@ -257,6 +257,50 @@ class Array
         return a_->size();
     }
 
+    /// @brief No element.
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return a_->empty();
+    }
+
+    /// @brief Elements the chunk tables hold without growing (device::Array::capacity()).
+    [[nodiscard]] std::int64_t capacity() const noexcept
+    {
+        return a_->capacity();
+    }
+
+    /// @brief @p n elements, the new ones reading @p value (std::vector's resize), between
+    ///        phases: fences Kokkos, then device::Array::resize. Invalidates the accesses taken
+    ///        before (write(), read()).
+    /// @throws std::length_error if @p n is negative.
+    void resize(std::int64_t n, T value = T{})
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::resize");
+        a_->resize(n, value);
+    }
+
+    /// @brief capacity() of @p n elements at least, between phases (fences Kokkos).
+    ///        Invalidates the accesses taken before.
+    void reserve(std::int64_t n)
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::reserve");
+        a_->reserve(n);
+    }
+
+    /// @brief resize(0): every buffer back to the arena, capacity() kept.
+    void clear()
+    {
+        resize(0);
+    }
+
+    /// @brief compress(), the free arenas back to the device, the chunk tables fitted to
+    ///        size(), between phases (fences Kokkos). Invalidates the accesses taken before.
+    void shrink_to_fit()
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::shrink_to_fit");
+        a_->shrink_to_fit();
+    }
+
     /// @brief Chunks holding a buffer (waits).
     [[nodiscard]] unsigned long long materialised() const
     {

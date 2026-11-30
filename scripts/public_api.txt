@@ -54,6 +54,7 @@ fill_range copy_range assume_drained
 zero::DeviceArray zero::DeviceView zero::DeviceWriter
 size n_chunks chunk_size stats written_chunk_count materialised default_arena compress view writer
 parallel_for_chunks finish assign image to_host
+resize reserve clear shrink_to_fit capacity empty
 
 [chunk/device/zero_any_array.h]
 zero_any::DeviceArray zero_any::DeviceView zero_any::DeviceWriter
@@ -72,12 +73,14 @@ fill_range copy_range transform_range transform_ranges read_range
 [chunk/device/arcane_adaptor.h]
 zero::ArcaneArray zero_any::ArcaneArray zero_or_value::ArcaneArray pattern::ArcaneArray motif_count
 write read end_write compress barrier assign image to_host set_second_value second_value written_chunk_count stats
+resize reserve clear shrink_to_fit capacity empty
 fill_range copy_range transform_range transform_ranges read_range
 
 [chunk/device/kokkos_adaptor.h]
 zero::KokkosArray zero_any::KokkosArray zero_or_value::KokkosArray pattern::KokkosArray motif_count
 write read end_write
 assign image to_host set_second_value second_value written_chunk_count stats
+resize reserve clear shrink_to_fit capacity empty
 fill_range copy_range transform_range transform_ranges read_range
 
 [chunk/chunk_exchange.h]
