@@ -311,6 +311,13 @@ class Array
         return a_->second_value();
     }
 
+    /// @brief pattern: motifs in the table (found by compress() or come with a state).
+    [[nodiscard]] int motif_count() const noexcept
+        requires(V == Variant::pattern)
+    {
+        return a_->motif_count();
+    }
+
     /// @brief Elements.
     [[nodiscard]] std::int64_t size() const noexcept
     {
@@ -336,11 +343,17 @@ class Array
     }
 
     /// @brief Bytes the array holds now: the buffers of its materialised chunks and its
-    ///        descriptors (the arena's free buffers apart: see arena_bytes()).
+    ///        descriptors, and in pattern its motifs (the arena's free buffers apart: see
+    ///        arena_bytes()).
     [[nodiscard]] std::size_t bytes() const
     {
+        std::size_t motifs = 0;
+        if constexpr (V == Variant::pattern)
+        {
+            motifs = a_->motif_bytes(); // the motif table's entries in use
+        }
         return static_cast<std::size_t>(materialised()) * S * sizeof(T) +
-               static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>);
+               static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>) + motifs;
     }
 
     /// @brief Bytes of buffers the arena has reserved, in use or free.
@@ -411,3 +424,10 @@ namespace shrink_array::zero_or_value
 template <typename T, unsigned int S = 1024>
 using ArcaneArray = device::arcane::Array<T, S, device::Variant::zero_or_value>;
 } // namespace shrink_array::zero_or_value
+
+namespace shrink_array::pattern
+{
+/// @brief The Arcane facade of a pattern device array (device::arcane::Array): integers.
+template <typename T, unsigned int S = 1024>
+using ArcaneArray = device::arcane::Array<T, S, device::Variant::pattern>;
+} // namespace shrink_array::pattern

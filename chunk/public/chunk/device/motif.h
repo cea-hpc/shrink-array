@@ -306,6 +306,24 @@ __global__ void make_motif(const ChunkDesc<T, Variant::pattern>* desc, std::int6
     }
 }
 
+/// @brief The hashes of the table's first @p count entries (Array::assign: motifs that came
+///        from a state): one warp per entry, as the pass hashes a chunk (an entry is normalised).
+template <typename T, unsigned int S>
+__global__ void hash_motifs(const T* motifs, int count, unsigned long long* hashes)
+{
+    const int k = static_cast<int>(blockIdx.x);
+    if (k >= count)
+    {
+        return; // uniform per warp (one warp per block)
+    }
+    const unsigned long long h =
+        motif_detail::motif_hash<T, S>(motifs + static_cast<std::int64_t>(k) * S, T{}, lane_id());
+    if (lane_id() == 0)
+    {
+        hashes[k] = h;
+    }
+}
+
 } // namespace kernels
 
 } // namespace shrink_array::device

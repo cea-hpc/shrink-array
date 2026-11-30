@@ -32,8 +32,9 @@
  *             again, still one motif;
  *          6. a constant written over whole motif chunks: they fold to it (fold_whole), no
  *             buffer, and read it;
- *          7. image() and Array(state): the motif chunks exported as ChunkKind::motif, read back
- *             equal, motifs again after a compress();
+ *          7. image() and Array(state): the motif chunks exported as ChunkKind::motif, kept as
+ *             motif chunks by Array(state) (no buffer), from a motif not normalised too (a
+ *             host registry's), and assign(state) over an array with motifs;
  *          8. a partial last chunk (stays materialised) and random data (no motif admitted).
  *          Every step compares every element with the mirror.
  */
@@ -269,9 +270,37 @@ void run(T base, const char* type)
                       static_cast<long long>(chunks - 10));
         expect(n_motif == chunks - 10, line);
         sd::Array<T, S, P> b(img.state);
-        step("7. Array(image().state): motif chunks materialised", b, mirror, chunks - 10, 0);
+        step("7. Array(image().state): motif chunks kept", b, mirror, 0, 1);
         (void)b.compress();
-        step("7. then compress(): motifs found again", b, mirror, 0, 1);
+        step("7. then compress(): nothing to find", b, mirror, 0, 1);
+        // A state whose motif is not normalised (a host pattern array's registry holds the
+        // chunk's own values, offset 0): the same chunks, motif + 7, offset - 7.
+        std::vector<T>                    shifted(S);
+        shrink_array::ArrayState<T>       st = img.state;
+        const T*                          src = nullptr;
+        for (auto& cs : st.chunks)
+        {
+            if (cs.kind == shrink_array::ChunkKind::motif)
+            {
+                if (src == nullptr)
+                {
+                    src = cs.data;
+                    for (unsigned int e = 0; e < S; ++e)
+                    {
+                        shifted[e] = static_cast<T>(src[e] + 7);
+                    }
+                }
+                cs.data  = shifted.data();
+                cs.value = static_cast<T>(cs.value - 7);
+            }
+        }
+        sd::Array<T, S, P> b2(st);
+        step("7. Array(state), a motif not normalised: kept, normalised", b2, mirror, 0, 1);
+        (void)b2.compress();
+        step("7. then compress(): the same table", b2, mirror, 0, 1);
+        // Into an array that holds motifs already: the table is replaced.
+        b2.assign(img.state);
+        step("7. assign(state) over a motif array", b2, mirror, 0, 1);
     }
 
     // 8. A partial last chunk, and random data.

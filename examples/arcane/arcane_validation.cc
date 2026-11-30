@@ -29,7 +29,9 @@
  *          compress(queue, a, b). Then the facade under the variants' names
  *          (zero::ArcaneArray, ...): Array(n), a write phase, compress() by each variant's
  *          rule, set_second_value(), written_chunk_count() and stats(); Array(image().state),
- *          assign(state), to_host(). Last, a Sequential queue refused by write().
+ *          assign(state), to_host(); pattern::ArcaneArray<int>: a connectivity written in a
+ *          command, compressed to motif chunks of one motif, Array(image().state) keeping them.
+ *          Last, a Sequential queue refused by write().
  */
 
 #include <cstdint>     // std::int64_t
@@ -369,6 +371,56 @@ void run_alias(Q queue, const char* name)
     expect(a.to_host(queue) == mirror && b.to_host(queue) == mirror, "to_host() of the source and the copy");
 }
 
+/// @brief Entry @p e of a hexahedral connectivity, rows of 32 cells (a chunk of 256 entries):
+///        every whole chunk is the first one plus an offset (past the mesh: more planes).
+ARCCORE_HOST_DEVICE inline int hex_entry(std::int64_t e)
+{
+    constexpr std::int64_t nx = 32;
+    constexpr std::int64_t ny = 16;
+    const std::int64_t     c  = e / 8;
+    const int              q  = static_cast<int>(e % 8);
+    const std::int64_t     di = (q == 1 || q == 2 || q == 5 || q == 6) ? 1 : 0;
+    const std::int64_t     dj = (q == 2 || q == 3 || q == 6 || q == 7) ? 1 : 0;
+    const std::int64_t     dk = q >= 4 ? 1 : 0;
+    return static_cast<int>((c % nx + di) + ((nx + 1) * ((c / nx % ny + dj) + ((ny + 1) * (c / (nx * ny) + dk)))));
+}
+
+/// @brief pattern::ArcaneArray<int>: a connectivity written in a command; compress() makes
+///        every whole chunk a motif chunk of one motif (the partial last one keeps its
+///        buffer); A(image().state) keeps the motif chunks.
+template <typename Q>
+void run_pattern(Q queue)
+{
+    using A              = shrink_array::pattern::ArcaneArray<int, 256>;
+    const std::int64_t n = (8 * 32 * 16 * 8) + 100;
+    std::printf("[pattern::ArcaneArray<int>, S=%u] n=%lld\n", A::chunk_size(), static_cast<long long>(n));
+    static_assert(std::is_same_v<A, sc::Array<int, 256, sd::Variant::pattern>>, "the per-variant name is the facade");
+    A                a(n);
+    std::vector<int> mirror(static_cast<std::size_t>(n));
+    for (std::int64_t e = 0; e < n; ++e)
+    {
+        mirror[static_cast<std::size_t>(e)] = hex_entry(e);
+    }
+    {
+        const auto w = a.write(queue);
+        loop(queue, 0, n, [=] ARCCORE_HOST_DEVICE(std::int64_t e) { w(e) = hex_entry(e); });
+        a.end_write(queue);
+    }
+    (void)a.compress(queue);
+    char line[160];
+    std::snprintf(line, sizeof line, "compress(): %llu chunk(s) hold a buffer (1), %d motif(s) (1)", a.materialised(),
+                  a.motif_count());
+    expect(a.materialised() == 1 && a.motif_count() == 1, line);
+    expect(a.to_host(queue) == mirror, "to_host(): the connectivity");
+    std::snprintf(line, sizeof line, "bytes(): %zu, under a tenth of the flat array's %zu", a.bytes(),
+                  static_cast<std::size_t>(n) * sizeof(int));
+    expect(a.bytes() * 10 < static_cast<std::size_t>(n) * sizeof(int), line);
+    A b(a.image(queue).state);
+    std::snprintf(line, sizeof line, "A(image().state): %llu chunk(s) hold a buffer, %d motif(s)", b.materialised(),
+                  b.motif_count());
+    expect(b.materialised() == 1 && b.motif_count() == 1 && b.to_host(queue) == mirror, line);
+}
+
 void run_all()
 {
     using namespace Arcane;
@@ -388,6 +440,7 @@ void run_all()
     run_alias<sa::zero_any::ArcaneArray<double>>(queue, "zero_any");
     run_alias<sa::zero_or_value::ArcaneArray<double>>(queue, "zero_or_value");
     run_alias<sa::zero_any::ArcaneArray<double, 256>>(queue, "zero_any");
+    run_pattern(queue);
 
     // A host queue: write() refuses it before any command touches device memory.
     std::printf("[a Sequential queue]\n");

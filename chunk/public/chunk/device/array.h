@@ -41,14 +41,14 @@
  *            in batches of 64 MiB; a compressed chunk is its descriptor.
  */
 
-#include <cstddef>     // std::size_t
+#include <cstddef>     // std::size_t, std::ptrdiff_t
 #include <cstdint>     // std::int64_t
-#include <algorithm>   // std::find, std::stable_sort
+#include <algorithm>   // std::equal, std::find, std::stable_sort
 #include <memory>      // std::unique_ptr, std::make_unique_for_overwrite
 #include <numeric>     // std::iota
 #include <stdexcept>   // std::runtime_error, std::invalid_argument
 #include <string>      // std::to_string
-#include <type_traits> // std::is_trivially_copyable_v, std::is_same_v
+#include <type_traits> // std::is_trivially_copyable_v, std::is_same_v, std::make_unsigned_t
 #include <vector>      // std::vector
 
 #include "chunk/device/arena.h"         // DeviceArena
@@ -387,7 +387,9 @@ class Array
     ///        zero variant a chunk compressed to another value than T{} gets a buffer; in
     ///        zero_or_value, @p state's second value (if it declares one) becomes this array's,
     ///        and a chunk compressed to a value neither T{} nor the second gets a buffer, as
-    ///        import_array() fills it on a host zero_or_value array.
+    ///        import_array() fills it on a host zero_or_value array. In pattern, a whole motif
+    ///        chunk stays one, its motif in the table (which @p state's motifs replace, up to
+    ///        max_motifs); in the other variants it gets a buffer.
     /// @throws std::runtime_error if @p state has another size or chunk size.
     void assign(const ArrayState<T>& state);
 
@@ -479,6 +481,7 @@ class Array
     void                             finish_from(const WriteCounters& first, const F* f);
     [[nodiscard]] unsigned long long replay_appends();
     [[nodiscard]] unsigned long long admit_motifs();
+    [[nodiscard]] static int         state_motif(const T* motif, std::vector<T>& table, std::vector<const T*>& sources);
     void                             compress_begin_pattern();
     void                             keep_headroom(unsigned long long taken, unsigned long long demand, bool exact);
     [[nodiscard]] unsigned long long headroom() const noexcept
@@ -1117,8 +1120,48 @@ unsigned long long Array<T, S, V>::admit_motifs()
     return admitted;
 }
 
-/// @details The materialised and motif chunks are filled on the host into a staging buffer
-///          (a motif expanded), copied in batches, and each batch's chunks take a buffer from
+/// @details pattern, assign(): the table entry of a state's motif @p motif (S elements), added
+///          normalised to @p table if no entry holds the same shape; @p sources, the state's
+///          pointer of each entry, spares the comparison when chunks share their motif's
+///          pointer (an export's motif chunks do). -1 past max_motifs.
+template <typename T, unsigned int S, Variant V>
+int Array<T, S, V>::state_motif(const T* motif, std::vector<T>& table, std::vector<const T*>& sources)
+{
+    for (std::size_t k = sources.size(); k-- > 0;)
+    {
+        if (sources[k] == motif)
+        {
+            return static_cast<int>(k);
+        }
+    }
+    using U = std::make_unsigned_t<T>;
+    std::vector<T> norm(S);
+    for (unsigned int e = 0; e < S; ++e)
+    {
+        norm[e] = static_cast<T>(static_cast<U>(static_cast<U>(motif[e]) - static_cast<U>(motif[0])));
+    }
+    for (std::size_t k = 0; k < sources.size(); ++k)
+    {
+        if (std::equal(norm.begin(), norm.end(), table.begin() + static_cast<std::ptrdiff_t>(k * S)))
+        {
+            sources[k] = motif; // the latest pointer of this shape, found first next time
+            return static_cast<int>(k);
+        }
+    }
+    if (sources.size() == static_cast<std::size_t>(max_motifs))
+    {
+        return -1;
+    }
+    table.insert(table.end(), norm.begin(), norm.end());
+    sources.push_back(motif);
+    return static_cast<int>(sources.size() - 1);
+}
+
+/// @details pattern: a whole motif chunk stays a motif chunk, its motif in the table
+///          (state_motif; the table is replaced, as every chunk is), its hash computed on the
+///          device. The materialised chunks (and, in the other variants or past max_motifs,
+///          the motif chunks) are filled on the host into a staging buffer (a motif
+///          expanded), copied in batches, and each batch's chunks take a buffer from
 ///          the arena on the device; the tail of the last chunk holds T{}. A chunk compressed
 ///          to a value this variant does not fold to (folds_to: zero, another value than T{};
 ///          zero_or_value, neither T{} nor the second value) is materialised too, every
@@ -1150,6 +1193,13 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
     }
     std::vector<ChunkDesc<T, V>> h(nc);
     std::vector<std::int64_t>    mats;
+    std::vector<T>               motif_table;   // pattern: the state's motifs, normalised
+    std::vector<const T*>        motif_sources; // pattern: the state's pointer of each entry
+    if constexpr (V == Variant::pattern)
+    {
+        n_motifs_ = 0; // every chunk is replaced: the table with them
+        motif_hash_host_.clear();
+    }
     for (std::size_t c = 0; c < nc; ++c)
     {
         const ChunkState<T>& cs = state.chunks[c];
@@ -1164,7 +1214,21 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         }
         if constexpr (V == Variant::pattern)
         {
-            h[c].motif = nullptr; // a motif chunk of the state is materialised; the next pass finds its motif again
+            h[c].motif = nullptr;
+            // A whole motif chunk stays one: its motif normalised into the table (motif[0] = 0,
+            // the offset moved by motif[0]). The partial last one, or past max_motifs motifs,
+            // is materialised (the next pass may find its motif again).
+            const bool whole = (c + 1) * S <= state.size;
+            if (cs.kind == ChunkKind::motif && whole)
+            {
+                const int entry = state_motif(cs.data, motif_table, motif_sources);
+                if (entry >= 0)
+                {
+                    h[c].motif    = motifs_ + static_cast<std::size_t>(entry) * S;
+                    h[c].constant = detail::motif_element(cs.data[0], cs.value);
+                    continue;
+                }
+            }
         }
         if (!constant)
         {
@@ -1172,6 +1236,17 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         }
     }
     copy(desc_, h.data(), nc);
+    if constexpr (V == Variant::pattern)
+    {
+        if (!motif_sources.empty())
+        {
+            n_motifs_ = static_cast<int>(motif_sources.size());
+            copy(motifs_, motif_table.data(), motif_table.size());
+            kernels::hash_motifs<T, S><<<static_cast<unsigned int>(n_motifs_), warp_size>>>(motifs_, n_motifs_, motif_hash_);
+            motif_hash_host_.resize(motif_sources.size());
+            copy(motif_hash_host_.data(), motif_hash_, motif_hash_host_.size());
+        }
+    }
     if (arena_.buffers() < mats.size())
     {
         arena_.grow(mats.size() - arena_.buffers()); // every buffer is free now

@@ -273,8 +273,9 @@ et mesures : [conception_gpu_fr.md](conception_gpu_fr.md), [gpu_assign_fr.md](gp
 | `chunk/device/zero_array.h` | `zero::DeviceArray<T, S = 1024>`, `zero::DeviceView`, `zero::DeviceWriter` | `T{}` |
 | `chunk/device/zero_any_array.h` | `zero_any::DeviceArray`, `DeviceView`, `DeviceWriter` | toute valeur |
 | `chunk/device/zero_or_value_array.h` | `zero_or_value::DeviceArray`, `DeviceView`, `DeviceWriter` | `T{}` ou `set_second_value(v)` |
-| `chunk/device/kokkos_adaptor.h` | `zero::KokkosArray`, `zero_any::KokkosArray`, `zero_or_value::KokkosArray` | comme ci-dessus, pour les codes Kokkos |
-| `chunk/device/arcane_adaptor.h` | `zero::ArcaneArray`, `zero_any::ArcaneArray`, `zero_or_value::ArcaneArray` | comme ci-dessus, pour les codes Arcane (expérimental) |
+| `chunk/device/pattern_array.h` | `pattern::DeviceArray`, `DeviceView`, `DeviceWriter` (entiers) | toute valeur, ou un motif partagé plus un décalage (expérimental) |
+| `chunk/device/kokkos_adaptor.h` | `zero::KokkosArray`, `zero_any::KokkosArray`, `zero_or_value::KokkosArray`, `pattern::KokkosArray` | comme ci-dessus, pour les codes Kokkos |
+| `chunk/device/arcane_adaptor.h` | `zero::ArcaneArray`, `zero_any::ArcaneArray`, `zero_or_value::ArcaneArray`, `pattern::ArcaneArray` | comme ci-dessus, pour les codes Arcane (expérimental) |
 
 S = 1024 est la géométrie GPU (section 13 de conception_gpu_fr.md). Ce que les tableaux de l'hôte
 partagent avec ceux du device : `DeviceArray(n)` (une première arène d'un tampon par chunk : aucune
@@ -297,6 +298,13 @@ donnent les accès que capture un `RUNCOMMAND_LOOP1`, `end_write(queue)`, `compr
 propres kernels ; la queue doit être CUDA ou HIP (`-A,AcceleratorRuntime=cuda`). Exemple :
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)
 (`-DCHUNK_DEVICE_ARCANE=ON -DArcane_ROOT=...`).
+
+`pattern::DeviceArray` (et ses façades) trouve ses motifs dans `compress()` : une forme que deux
+chunks entiers partagent est admise (64 motifs au plus), et chaque chunk de cette forme lit alors
+`motif[j] + décalage`, sans buffer à lui ; `motif_count()` et `motif_bytes()` donnent la table.
+L'export d'un `pattern::Array` de l'hôte garde ses chunks motif dans les deux sens :
+`DeviceArray(state)` met leurs motifs dans la table, `image()` les exporte en chunks motif. Une
+écriture dans un chunk motif lui donne un buffer, rempli depuis son motif (conception_gpu_fr.md 8.4).
 
 ## Noms changés en 0.3
 
