@@ -578,6 +578,28 @@ code generator needs it), the sources cloned with their submodules, and
 kokkos_validation does, and passes on the GH200 at df70c763d; still to do: an Arcane built with HIP for
 the MI300A.
 
+**What the facade costs an Arcane code** (`examples/arcane/arcane_shrink_bench.cc`, GH200 at
+53c9f9c55): kokkos_shrink_bench's loop as `RUNCOMMAND_LOOP1` commands on the default queue,
+the reductions by `ReducerSum2`, against five `NumArray<double>` in device memory. Memory held is
+the Kokkos run's to the byte, checksums equal to the flat run's bit for bit. Every facade
+phase waits for the queue then for the device, against one queue barrier flat; the absolute
+times stay those of the Kokkos facade (zero_or_value, a890cb3ea above):
+
+| zero_or_value | Kokkos, interval 10^7 | Arcane | Kokkos, interval 107374 | Arcane |
+|---|---|---|---|---|
+| loop total | 708 ms (1.33x) | 748 ms (1.38x) | 1254 ms (1.58x) | 1149 ms (1.70x) |
+| window rewritten | 111 ms | 122 ms | 106 ms | 123 ms |
+| 20 read passes | 474 ms | 491 ms | 663 ms | 573 ms |
+| 2 read-modify-write passes | 72 ms | 90 ms | 120 ms | 131 ms |
+| `compress()` in the loop | 24 ms | 16 ms | 192 ms | 131 ms |
+
+The higher ratios come from the baseline: flat, Arcane's loop takes 676 ms against Kokkos's 794
+(its reductions are faster: the flat reads 551 ms against 670). Loop / flat on the small and
+large windows: zero_any 1.74x / 1.45x, zero_or_value 1.70x / 1.38x, zero 1.55x / 1.27x. A sync
+queue (every command waits for its end) costs zero 1.7 % (1065 against 1047 ms): the waits are
+cheap, so the library's kernels stay on the default stream (launching them on the queue's,
+`toCudaNativeStream()`, would remove a wait the measurements do not see).
+
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
 against a flat array (details and the bench in [gpu/proto](../gpu/proto/README.md)):
 
