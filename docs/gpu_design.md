@@ -704,6 +704,17 @@ other variants' pass did not move (device_bench, MI300A, 8 GiB: `compress()` of 
 every chunk folds back 4.7 / 3.7 ms at S = 256 / 1024, as in the table above; the `assign()`
 lines within the noise of the earlier runs).
 
+**The band renumberings** (9.2x the flat array on the GH200, 35x on the MI300A, against 1.7x and
+2x for `zero_any`): an Nsight Systems profile on the RTX A1000 puts 2.97 ms of a renumbering in
+`array_band` -- `Writer::assign` one thread per entry, into motif chunks -- and 0.06 ms in the
+settle that fills them from their motif. The cost is `assign()`'s first write into a chunk
+without a buffer (the claim, the fresh buffer, the `written` bitmap: `device_bench`'s "first
+write, grid-stride", 44x to 72x on the MI300A), not the motif: `zero_any`'s chunks are all
+materialised in this bench, so its writes are plain stores. The same renumberings by
+`parallel_for_chunks` (a block per chunk, the vote before materialising), RTX A1000: pattern
+1.65x the flat array, zero_any 1.46x. A code that rewrites whole chunks of a pattern array
+writes them by `parallel_for_chunks`; `assign()` is for scattered writes.
+
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
 against a flat array (details and the bench in [gpu/proto](../gpu/proto/README.md)):
 
