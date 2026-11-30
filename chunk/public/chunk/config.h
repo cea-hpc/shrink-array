@@ -412,6 +412,11 @@ inline constexpr bool optimistic_reads = false;
  *          2.40 -> 1.17 ns; x86, clang 23, zero_or_value read-varied 2.19 -> 1.09 ns.
  *          gcc keeps the acquire entry: it keeps `sum` in a register regardless, and
  *          reads faster with it (Grace 1.38 against 1.53 ns).
+ *          Its price is the random reads: the element's address waits for the epoch's
+ *          load, where an acquire entry lets the core issue it early, so fewer misses are
+ *          in flight. Grace, llvm 22, access_cost against the announce: read-random +6 %
+ *          (zero, zero_or_value), +1 % (zero_any); with the acquire entry -1 % and -8 %,
+ *          but element reads back at the announce's (-54 % -> -1 %). Kept for that.
  */
 #if defined(__clang__)
 inline constexpr bool optimistic_dep_entry = optimistic_reads;
