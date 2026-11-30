@@ -75,6 +75,13 @@ __device__ inline P* cas_ptr(P** slot, P* expected, P* desired) noexcept
         atomicCAS(s, reinterpret_cast<unsigned long long>(expected), reinterpret_cast<unsigned long long>(desired)));
 }
 
+/// @brief Compare-and-swap of a 64-bit word; returns the value found (== @p expected on success).
+__device__ inline unsigned long long
+cas(unsigned long long* word, unsigned long long expected, unsigned long long desired) noexcept
+{
+    return atomicCAS(word, expected, desired);
+}
+
 /// @brief Exchange of a pointer slot; returns the former value.
 template <typename P>
 __device__ inline P* exchange_ptr(P** slot, P* desired) noexcept
