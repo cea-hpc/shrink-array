@@ -14,7 +14,8 @@ if (NOT ARCANE_HAS_ACCELERATOR)
 endif()
 arcane_accelerator_enable()
 
-foreach (_t IN ITEMS arcane_getting_started arcane_validation)
+# arcane_shrink_bench: kokkos_shrink_bench's loop on NumArrays and on the facade (not a test).
+foreach (_t IN ITEMS arcane_getting_started arcane_validation arcane_shrink_bench)
   add_executable(${_t} ${_t}.cc)
   arcane_add_arcane_libraries_to_target(${_t})
   arcane_accelerator_add_source_files(${_t}.cc)
