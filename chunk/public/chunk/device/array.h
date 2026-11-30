@@ -44,17 +44,18 @@
  *            geometrically; the chunks past the size give their buffers back.
  */
 
-#include <cstddef>     // std::size_t, std::ptrdiff_t
-#include <cstdint>     // std::int64_t
-#include <algorithm>   // std::equal, std::find, std::stable_sort
-#include <atomic>      // std::atomic_ref, std::atomic_thread_fence (HostWriter)
-#include <memory>      // std::unique_ptr, std::make_unique_for_overwrite
-#include <mutex>       // std::mutex, std::lock_guard (HostWriter)
-#include <numeric>     // std::iota
-#include <stdexcept>   // std::runtime_error, std::invalid_argument, std::length_error, std::logic_error
-#include <string>      // std::to_string
-#include <type_traits> // std::is_trivially_copyable_v, std::is_same_v, std::make_unsigned_t
-#include <vector>      // std::vector
+#include <cstddef>      // std::size_t, std::ptrdiff_t
+#include <cstdint>      // std::int64_t
+#include <algorithm>    // std::equal, std::fill_n, std::find, std::stable_sort
+#include <atomic>       // std::atomic_ref, std::atomic_thread_fence (HostWriter)
+#include <memory>       // std::unique_ptr, std::make_unique_for_overwrite
+#include <mutex>        // std::mutex, std::lock_guard (HostWriter)
+#include <shared_mutex> // std::shared_mutex, std::shared_lock (HostWriter)
+#include <numeric>      // std::iota
+#include <stdexcept>    // std::runtime_error, std::invalid_argument, std::length_error, std::logic_error
+#include <string>       // std::to_string
+#include <type_traits>  // std::is_trivially_copyable_v, std::is_same_v, std::make_unsigned_t
+#include <vector>       // std::vector
 
 #include "chunk/device/arena.h"         // DeviceArena
 #include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize, Memory
@@ -645,8 +646,11 @@ class Array
     std::int64_t*                   rep_chunk_  = nullptr; ///< pattern: the pass's repeated shapes (motif.h)
     unsigned long long*             rep_hash_   = nullptr;
     unsigned long long*             rep_count_  = nullptr;
-    std::mutex                      host_mutex_; ///< host_writer(): one arena take or give-back at a time
-    DeviceArena<T, S>               arena_;
+    /// host_writer(): the takes share it, growing the arena holds it alone.
+    std::shared_mutex host_grow_;
+    std::mutex        host_lost_mutex_; ///< host_lost_
+    std::vector<T*>   host_lost_;       ///< buffers of lost publications, given back at end_host_write()
+    DeviceArena<T, S> arena_;
 
     friend class HostWriter<T, S, V>;
     [[nodiscard]] T* host_take(std::int64_t c);
@@ -1545,10 +1549,11 @@ template <typename T, unsigned int S, Variant V>
  * @brief The host's write access to a shared-memory array (Array::host_writer(), the hybrid
  *        mode): a handle, copied into each host thread.
  * @details assign(i, v): a buffered chunk gets a store. A compressed chunk: nothing if v is what
- *          element i reads; otherwise a buffer from the arena (under the array's lock, the arena
- *          grown when exhausted), pre-filled with what the chunk reads, v stored, published by a
- *          CAS on the descriptor -- a thread that loses it gives its buffer back and stores into
- *          the winner's. Distinct threads write distinct elements, as in a kernel.
+ *          element i reads; otherwise a buffer from the arena (lock-free, from the chunk's shard
+ *          as on the device; the arena grown by one thread when exhausted), pre-filled with what
+ *          the chunk reads, v stored, published by a CAS on the descriptor -- a thread that loses
+ *          it sets its buffer aside (given back at end_host_write()) and stores into the winner's. Distinct threads
+ * write distinct elements, as in a kernel.
  */
 template <typename T, unsigned int S, Variant V>
 class HostWriter
@@ -1594,9 +1599,21 @@ void HostWriter<T, S, V>::assign(std::int64_t i, T v) const
             return; // what the chunk reads already
         }
         T* const mine = a_->host_take(c);
-        for (unsigned int k = 0; k < S; ++k)
+        bool     flat = true; // the chunk reads one value: a fill
+        if constexpr (V == Variant::pattern)
         {
-            mine[k] = unwritten_of(d, k);
+            flat = d.motif == nullptr;
+        }
+        if (flat)
+        {
+            std::fill_n(mine, S, constant_of(d));
+        }
+        else
+        {
+            for (unsigned int k = 0; k < S; ++k)
+            {
+                mine[k] = unwritten_of(d, k);
+            }
         }
         mine[e] = v;
         if (ref.compare_exchange_strong(buf, mine, std::memory_order_acq_rel, std::memory_order_acquire))
@@ -1629,36 +1646,53 @@ template <typename T, unsigned int S, Variant V>
                                "(Memory::shared for the host)");
     }
     synchronize();
+    arena_.normalise_host();
     return HostWriter<T, S, V>(this);
 }
 
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::end_host_write()
 {
+    arena_.normalise_host();
+    for (T* const buf : host_lost_)
+    {
+        arena_.give_back_host(buf);
+    }
+    host_lost_.clear();
     std::atomic_thread_fence(std::memory_order_seq_cst);
     free_known_ = false;
 }
 
-/// @details The arena grows by an eighth (one buffer at least) when it is exhausted: the host
-///          phase has no failed span to write again, it takes what it needs.
+/// @details The takes run at once (DeviceArena::take_host, lock-free) under the shared side of
+///          host_grow_; an exhausted arena is grown by one thread alone, by an eighth (one buffer
+///          at least), after it looked again: the host phase has no failed span to write again,
+///          it takes what it needs.
 template <typename T, unsigned int S, Variant V>
 [[nodiscard]] T* Array<T, S, V>::host_take(std::int64_t c)
 {
-    const std::lock_guard<std::mutex> lock(host_mutex_);
-    T*                                buf = arena_.take_host(c);
-    if (buf == nullptr)
     {
-        grow_arena(arena_.buffers() / 8 + 1);
-        buf = arena_.take_host(c);
+        const std::shared_lock<std::shared_mutex> lock(host_grow_);
+        if (T* const buf = arena_.take_host(c); buf != nullptr)
+        {
+            return buf;
+        }
     }
-    return buf;
+    const std::unique_lock<std::shared_mutex> lock(host_grow_);
+    if (T* const buf = arena_.take_host(c); buf != nullptr)
+    {
+        return buf; // another thread grew it
+    }
+    grow_arena(arena_.buffers() / 8 + 1);
+    return arena_.take_host(c);
 }
 
+/// @details Kept until end_host_write(): a push onto a free-stack segment while other threads pop
+///          it is what the device never does either.
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::host_give_back(T* buf)
 {
-    const std::lock_guard<std::mutex> lock(host_mutex_);
-    arena_.give_back_host(buf);
+    const std::lock_guard<std::mutex> lock(host_lost_mutex_);
+    host_lost_.push_back(buf);
 }
 
 /// @details The tables a chunk has an entry in: the descriptors (copied), the `written` and
