@@ -20,8 +20,8 @@
  * @file motif.h
  * @brief The pattern variant's compression pass (docs/gpu_design.md 8.4): a materialised chunk
  *        that is one value folds back to it, as in zero_any; one that is a known motif plus an
- *        offset becomes a motif chunk (no buffer); the others are recorded as candidates, from
- *        which the host admits the motifs at least two chunks share.
+ *        offset becomes a motif chunk (no buffer); the others go into a set of hashes on the
+ *        device, and a hash two chunks share is recorded once, for the host to admit.
  *
  * @details Stage 4, experimental (see chunk_desc.h). A motif is normalised: element e of a chunk
  *          is motif[e] + offset with motif[0] = 0, so the offset is the chunk's element 0 and
@@ -30,14 +30,20 @@
  *          elements) and their hashes; a pass compares a chunk with the entries of its hash only,
  *          element by element (a collision costs a comparison, never a wrong value).
  *
- *          Admission (Array::compress_end): the candidates of a pass, (chunk, hash), are copied
- *          to the host and grouped by hash; a hash that two chunks or more share is admitted --
- *          the CPU's rule, "a motif is admitted at its second occurrence, by another chunk"
- *          (algo_pattern.md 3) -- its first chunk normalised into the table (make_motif), then
- *          the chunks of the admitted hashes compared again (apply_motifs). A connectivity
- *          written once is compressed by the pass that follows it. A chunk seen alone stays a
- *          candidate and is hashed again at the next pass (a full read of the chunk: the cost of
- *          the pattern variant on data without motifs, which zero_any's scan stops early on).
+ *          Admission (Array::compress_end): a chunk that no table entry matches inserts its hash
+ *          into the pass's set (open addressing, linear probing, MotifRepeats); the chunk that
+ *          finds its hash there already records (chunk, hash) once per hash -- the CPU's rule,
+ *          "a motif is admitted at its second occurrence, by another chunk" (algo_pattern.md 3).
+ *          The host reads the count of those repeats, and only when there are some, the
+ *          repeats themselves (one per shape: a few); each new hash is admitted (make_motif
+ *          normalises its chunk into the table), then the pass runs again and matches every
+ *          chunk against the new entries. A connectivity written once is compressed by the
+ *          compress() that follows it, in two passes. On data without motifs a pass costs one
+ *          read of every whole materialised chunk (the hash: about the bandwidth of the device)
+ *          and one atomic per chunk, and the host copies one counter: the host's sort of every
+ *          candidate the prototype first had cost more than the pass (GH200, 2^20 chunks of
+ *          random ints: 5.7 ms against zero_any's 0.23). A set too full for a hash (past
+ *          repeat_probes slots) leaves it out: its chunks wait for the next pass.
  *
  *          Kernels of their own role, between phases, as compress_chunks: plain accesses.
  */
@@ -46,7 +52,7 @@
 #include <type_traits> // std::make_unsigned_t
 
 #include "chunk/device/arena.h"        // ArenaRef
-#include "chunk/device/atomics.h"      // fetch_add
+#include "chunk/device/atomics.h"      // cas, fetch_add
 #include "chunk/device/chunk_desc.h"   // ChunkDesc, Variant
 #include "chunk/device/warp.h"         // ballot, full_warp, lane_id, shuffle, warp_size
 #include "chunk/internal/same_value.h" // same_value
@@ -63,14 +69,22 @@ struct MotifTable
     int                       count  = 0;
 };
 
-/// @brief Where the pass records the chunks that are no known motif: (chunk, hash) pairs.
-struct MotifCandidates
+/// @brief The pass's set of hashes, and the chunks whose hash an earlier chunk of the pass had
+///        (one per hash): (chunk, hash) pairs.
+struct MotifRepeats
 {
-    std::int64_t*       chunk    = nullptr;
-    unsigned long long* hash     = nullptr;
-    unsigned long long* count    = nullptr; ///< past capacity: the extra ones are not recorded
-    unsigned long long  capacity = 0;
+    /// The set: a power of two of slots, zeroed before the pass; a slot holds a hash with its
+    /// bit 0 cleared (0 stays empty), its bit 0 set once that hash's repeat is recorded.
+    unsigned long long* seen      = nullptr;
+    unsigned long long  seen_mask = 0; ///< slots - 1
+    std::int64_t*       chunk     = nullptr;
+    unsigned long long* hash      = nullptr;
+    unsigned long long* count     = nullptr; ///< past capacity: the extra ones are not recorded
+    unsigned long long  capacity  = 0;
 };
+
+/// Slots a hash probes in MotifRepeats::seen before it is left out of the pass.
+inline constexpr int repeat_probes = 32;
 
 namespace motif_detail
 {
@@ -155,6 +169,43 @@ __device__ void to_motif(ChunkDesc<T, Variant::pattern>& d, T* buf, const T* mot
     arena.give_back(buf);
 }
 
+/// @brief Hash @p h of chunk @p c into the pass's set: records (c, h) if another chunk of the
+///        pass had it first and no chunk has recorded it yet. Lane 0 only.
+__device__ inline void note_shape(const MotifRepeats& rep, std::int64_t c, unsigned long long h) noexcept
+{
+    const unsigned long long key  = (h & ~1ULL) != 0 ? h & ~1ULL : 2ULL;
+    unsigned long long       slot = key & rep.seen_mask;
+    for (int probe = 0; probe < repeat_probes; ++probe, slot = (slot + 1) & rep.seen_mask)
+    {
+        unsigned long long found = cas(&rep.seen[slot], 0ULL, key);
+        if (found == 0)
+        {
+            return; // the first of its shape in this pass
+        }
+        if ((found & ~1ULL) != key)
+        {
+            continue;
+        }
+        // A repeat: the first one to set bit 0 records it.
+        while ((found & 1ULL) == 0)
+        {
+            const unsigned long long now = cas(&rep.seen[slot], found, found | 1ULL);
+            if (now == found)
+            {
+                const unsigned long long k = fetch_add(rep.count, 1ULL);
+                if (k < rep.capacity)
+                {
+                    rep.chunk[k] = c;
+                    rep.hash[k]  = h;
+                }
+                return;
+            }
+            found = now;
+        }
+        return; // recorded already
+    }
+}
+
 } // namespace motif_detail
 
 namespace kernels
@@ -163,7 +214,8 @@ namespace kernels
 /**
  * @brief The pattern variant's pass: one warp per chunk, grid-stride, as compress_chunks. A
  *        uniform materialised chunk folds back to its value (its motif cleared); a whole one
- *        that matches a table entry becomes a motif chunk; any other whole one is a candidate.
+ *        that matches a table entry becomes a motif chunk; any other whole one goes into the
+ *        set of hashes (note_shape).
  *        @p folded: chunks that gave their buffer back, either way. The last chunk, partial,
  *        only folds (its tail holds an earlier pre-fill).
  */
@@ -172,7 +224,7 @@ __global__ void compress_pattern(ChunkDesc<T, Variant::pattern>* desc,
                                  std::int64_t                    n,
                                  ArenaRef<T, S>                  arena,
                                  MotifTable<T>                   table,
-                                 MotifCandidates                 cand,
+                                 MotifRepeats                    rep,
                                  unsigned long long*             folded)
 {
     const std::int64_t n_chunks = (n + S - 1) / S;
@@ -222,12 +274,7 @@ __global__ void compress_pattern(ChunkDesc<T, Variant::pattern>* desc,
             }
             else
             {
-                const unsigned long long k = fetch_add(cand.count, 1ULL);
-                if (k < cand.capacity)
-                {
-                    cand.chunk[k] = c;
-                    cand.hash[k]  = h;
-                }
+                motif_detail::note_shape(rep, c, h);
             }
         }
     }
@@ -246,40 +293,6 @@ __global__ void make_motif(const ChunkDesc<T, Variant::pattern>* desc, std::int6
     for (unsigned int e = threadIdx.x; e < S; e += blockDim.x)
     {
         out[e] = motif_detail::normalised(buf[e], head);
-    }
-}
-
-/// @brief The chunks of @p chunks (candidates of admitted hashes) that match a table entry
-///        become motif chunks: one warp per chunk. @p folded: those that did.
-template <typename T, unsigned int S>
-__global__ void apply_motifs(ChunkDesc<T, Variant::pattern>* desc,
-                             ArenaRef<T, S>                  arena,
-                             MotifTable<T>                   table,
-                             const std::int64_t*             chunks,
-                             const unsigned long long*       hashes,
-                             unsigned long long              count,
-                             unsigned long long*             folded)
-{
-    const int                lane  = lane_id();
-    const unsigned long long warps = static_cast<unsigned long long>(gridDim.x) * (blockDim.x / warp_size);
-    const unsigned long long first =
-        (blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x) / warp_size;
-    unsigned long long mine = 0;
-    for (unsigned long long k = first; k < count; k += warps)
-    {
-        ChunkDesc<T, Variant::pattern>& d   = desc[chunks[k]];
-        T* const                        buf = d.buf;
-        const T                         head  = buf[0];
-        const T* const                  motif = motif_detail::find_motif<T, S>(buf, head, hashes[k], table, lane);
-        if (lane == 0 && motif != nullptr)
-        {
-            motif_detail::to_motif(d, buf, motif, head, arena);
-            ++mine;
-        }
-    }
-    if (lane == 0 && mine != 0)
-    {
-        fetch_add(folded, mine);
     }
 }
 

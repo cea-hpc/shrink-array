@@ -43,7 +43,7 @@
 
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::int64_t
-#include <algorithm>   // std::stable_sort
+#include <algorithm>   // std::find, std::stable_sort
 #include <memory>      // std::unique_ptr, std::make_unique_for_overwrite
 #include <numeric>     // std::iota
 #include <stdexcept>   // std::runtime_error, std::invalid_argument
@@ -56,7 +56,7 @@
 #include "chunk/device/block_write.h"   // Writer, Span, WriteCounters, kernels
 #include "chunk/device/chunk_desc.h"    // ChunkDesc
 #include "chunk/device/compress.h"      // kernels::compress_chunks
-#include "chunk/device/motif.h"         // kernels::compress_pattern, make_motif, apply_motifs, MotifTable
+#include "chunk/device/motif.h"         // kernels::compress_pattern, make_motif, MotifTable, MotifRepeats
 #include "chunk/device/view.h"          // View
 #include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, detail::motif_element
 #include "chunk/internal/same_value.h"  // same_value
@@ -262,8 +262,9 @@ class Array
     /// pattern: entries of the motif table (S elements each); a motif past them is not admitted.
     static constexpr int max_motifs = 64;
 
-    /// pattern: candidates one pass records (motif.h); past them a chunk waits for the next pass.
-    static constexpr unsigned long long motif_candidates = 1ULL << 16;
+    /// pattern: repeated shapes one pass records (motif.h), one per hash; past them a shape
+    ///          waits for the next pass. More than max_motifs: the rest are collisions or extra.
+    static constexpr unsigned long long motif_repeats = 1ULL << 10;
 
     /// @brief @p n elements reading @p constant; an arena of @p arena_buffers buffers to start;
     ///        an append-buffer of @p append_capacity entries (0: 1% of the arena's elements,
@@ -526,9 +527,11 @@ class Array
     unsigned long long* motif_hash_ = nullptr; ///< pattern: their hashes (device)
     std::vector<unsigned long long> motif_hash_host_; ///< pattern: the same, n_motifs_ of them
     int                 n_motifs_   = 0;
-    std::int64_t*       cand_chunk_ = nullptr; ///< pattern: the pass's candidates (motif.h)
-    unsigned long long* cand_hash_  = nullptr;
-    unsigned long long* cand_count_ = nullptr;
+    unsigned long long* seen_hash_  = nullptr; ///< pattern: the pass's set of hashes (MotifRepeats::seen)
+    unsigned long long  seen_slots_ = 0;       ///< a power of two, twice the chunks (1024 to 2^21)
+    std::int64_t*       rep_chunk_  = nullptr; ///< pattern: the pass's repeated shapes (motif.h)
+    unsigned long long* rep_hash_   = nullptr;
+    unsigned long long* rep_count_  = nullptr;
     DeviceArena<T, S>   arena_;
 };
 
@@ -577,10 +580,16 @@ Array<T, S, V>::Array(std::int64_t n, unsigned long long arena_buffers, T consta
     {
         motifs_     = allocate<T>(static_cast<std::size_t>(max_motifs) * S);
         motif_hash_ = allocate<unsigned long long>(static_cast<std::size_t>(max_motifs));
-        cand_chunk_ = allocate<std::int64_t>(static_cast<std::size_t>(motif_candidates));
-        cand_hash_  = allocate<unsigned long long>(static_cast<std::size_t>(motif_candidates));
-        cand_count_ = allocate<unsigned long long>(1);
-        zero(cand_count_, 1);
+        seen_slots_ = 1024;
+        while (seen_slots_ < 2 * static_cast<unsigned long long>(nc) && seen_slots_ < (1ULL << 21))
+        {
+            seen_slots_ *= 2;
+        }
+        seen_hash_ = allocate<unsigned long long>(static_cast<std::size_t>(seen_slots_));
+        rep_chunk_ = allocate<std::int64_t>(static_cast<std::size_t>(motif_repeats));
+        rep_hash_  = allocate<unsigned long long>(static_cast<std::size_t>(motif_repeats));
+        rep_count_ = allocate<unsigned long long>(1);
+        zero(rep_count_, 1);
     }
     kernels::reset_append<<<256, 256>>>(append_index_, append_capacity_);
     fit_lost_list();
@@ -609,9 +618,10 @@ Array<T, S, V>::~Array()
     release(appended_);
     release(motifs_);
     release(motif_hash_);
-    release(cand_chunk_);
-    release(cand_hash_);
-    release(cand_count_);
+    release(seen_hash_);
+    release(rep_chunk_);
+    release(rep_hash_);
+    release(rep_count_);
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -1028,17 +1038,19 @@ void Array<T, S, V>::compress_begin()
     }
 }
 
-/// @details pattern: the pass kernel (motif.h) into scratch_, its candidate list emptied first.
+/// @details pattern: the pass kernel (motif.h) into scratch_, its set of hashes and its
+///          repeats emptied first.
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::compress_begin_pattern()
 {
     const std::int64_t warps_per_block = 256 / warp_size;
     const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
     zero(scratch_, 1);
-    zero(cand_count_, 1);
+    zero(rep_count_, 1);
+    zero(seen_hash_, static_cast<std::size_t>(seen_slots_));
     kernels::compress_pattern<T, S><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
         desc_, n_, arena_.ref(), MotifTable<T>{motifs_, motif_hash_, n_motifs_},
-        MotifCandidates{cand_chunk_, cand_hash_, cand_count_, motif_candidates}, scratch_);
+        MotifRepeats{seen_hash_, seen_slots_ - 1, rep_chunk_, rep_hash_, rep_count_, motif_repeats}, scratch_);
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -1046,19 +1058,10 @@ unsigned long long Array<T, S, V>::compress_end(unsigned long long folded)
 {
     if constexpr (V == Variant::pattern)
     {
-        // After the pass (its candidates), before the arenas go back. A candidate list that
-        // overflowed left chunks unrecorded: once a motif is admitted, the pass again matches
-        // them against the table (a 2^30-int connectivity has 2^20 chunks, the list 2^16).
-        for (int round = 0; round < 8; ++round)
+        // After the pass (its repeats), before the arenas go back: the motifs it found admitted,
+        // then the pass again, which matches every chunk against them (and may find more).
+        for (int round = 0; round < 8 && admit_motifs() > 0; ++round)
         {
-            unsigned long long count = 0;
-            copy(&count, cand_count_, 1);
-            const int before = n_motifs_;
-            folded += admit_motifs();
-            if (count <= motif_candidates || n_motifs_ == before)
-            {
-                break;
-            }
             compress_begin_pattern();
             synchronize();
             unsigned long long more = 0;
@@ -1075,72 +1078,43 @@ unsigned long long Array<T, S, V>::compress_end(unsigned long long folded)
     return folded;
 }
 
-/// @details pattern, after the pass: its candidates grouped by hash on the host; a hash two
-///          chunks or more share is admitted (its first chunk normalised into the table), then
-///          the chunks of the admitted hashes compared with the table (motif.h). Returns the
-///          chunks that became motif chunks. Waits.
+/// @details pattern, after the pass: its repeats, one per hash that two chunks or more share
+///          (motif.h); each hash not in the table yet is admitted, its chunk normalised into
+///          the table. Returns the motifs admitted. Waits; copies one counter when there is none.
 template <typename T, unsigned int S, Variant V>
 unsigned long long Array<T, S, V>::admit_motifs()
 {
     synchronize();
     unsigned long long count = 0;
-    copy(&count, cand_count_, 1);
+    copy(&count, rep_count_, 1);
     if (count == 0 || n_motifs_ == max_motifs)
     {
         return 0;
     }
-    const auto                      m = static_cast<std::size_t>(count < motif_candidates ? count : motif_candidates);
+    const auto                      m = static_cast<std::size_t>(count < motif_repeats ? count : motif_repeats);
     std::vector<std::int64_t>       chunks(m);
     std::vector<unsigned long long> hashes(m);
-    copy(chunks.data(), cand_chunk_, m);
-    copy(hashes.data(), cand_hash_, m);
-    std::vector<std::size_t> order(m);
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return hashes[a] < hashes[b]; });
-    std::vector<std::int64_t>       apply_chunks;
-    std::vector<unsigned long long> apply_hashes;
-    for (std::size_t k = 0; k < m;)
+    copy(chunks.data(), rep_chunk_, m);
+    copy(hashes.data(), rep_hash_, m);
+    unsigned long long admitted = 0;
+    for (std::size_t k = 0; k < m && n_motifs_ < max_motifs; ++k)
     {
-        std::size_t end = k + 1;
-        while (end < m && hashes[order[end]] == hashes[order[k]])
+        // Already in the table: two shapes of one hash (a collision), or one hash twice in the
+        // set (its bit 0): not admitted again.
+        if (std::find(motif_hash_host_.begin(), motif_hash_host_.end(), hashes[k]) != motif_hash_host_.end())
         {
-            ++end;
+            continue;
         }
-        if (end - k >= 2 && n_motifs_ < max_motifs) // a shape two chunks share: admitted
-        {
-            kernels::make_motif<T, S><<<1, 256>>>(desc_, chunks[order[k]], motifs_ + static_cast<std::size_t>(n_motifs_) * S);
-            motif_hash_host_.push_back(hashes[order[k]]);
-            ++n_motifs_;
-            for (std::size_t j = k; j < end; ++j)
-            {
-                apply_chunks.push_back(chunks[order[j]]);
-                apply_hashes.push_back(hashes[order[j]]);
-            }
-        }
-        k = end;
+        kernels::make_motif<T, S><<<1, 256>>>(desc_, chunks[k], motifs_ + static_cast<std::size_t>(n_motifs_) * S);
+        motif_hash_host_.push_back(hashes[k]);
+        ++n_motifs_;
+        ++admitted;
     }
-    if (apply_chunks.empty())
+    if (admitted > 0)
     {
-        return 0;
+        copy(motif_hash_, motif_hash_host_.data(), motif_hash_host_.size());
     }
-    copy(motif_hash_, motif_hash_host_.data(), motif_hash_host_.size());
-    const std::size_t         u        = apply_chunks.size();
-    std::int64_t* const       d_chunks = allocate<std::int64_t>(u);
-    unsigned long long* const d_hashes = allocate<unsigned long long>(u);
-    copy(d_chunks, apply_chunks.data(), u);
-    copy(d_hashes, apply_hashes.data(), u);
-    zero(scratch_, 1);
-    const std::size_t warps_per_block = 256 / warp_size;
-    const std::size_t blocks          = (u + warps_per_block - 1) / warps_per_block;
-    kernels::apply_motifs<T, S><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
-        desc_, arena_.ref(), MotifTable<T>{motifs_, motif_hash_, n_motifs_}, d_chunks, d_hashes,
-        static_cast<unsigned long long>(u), scratch_);
-    synchronize();
-    unsigned long long made = 0;
-    copy(&made, scratch_, 1);
-    release(d_chunks);
-    release(d_hashes);
-    return made;
+    return admitted;
 }
 
 /// @details The materialised and motif chunks are filled on the host into a staging buffer

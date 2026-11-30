@@ -655,6 +655,23 @@ comme en compressé -- les lectures plates prennent environ 2990 ms contre 880 p
 Kokkos ou mieux. Boucle / plat, petites et grandes fenêtres : zero_any 1,64x / 1,03x,
 zero_or_value 1,60x / 1,00x, zero 1,45x / 0,93x.
 
+**`ReducerSum2` contre `GenericReducer` sur le MI300A** (148f1f040, huitième argument
+d'`arcane_shrink_bench`, `sum2|generic` ; `GenericReducer::applySumWithIndex`, une instance par
+réduction, car une instance n'applique qu'une fois). Les 20 passes de lecture sur les
+`NumArray` à plat, run zero_or_value, sommes égales :
+
+| une réduction sur | `ReducerSum2` | `GenericReducer` | Kokkos `parallel_reduce` |
+|---|---|---|---|
+| environ 5 x 10^6 éléments (4000 réductions) | 3640 ms (0,91 ms chacune) | 694 ms (0,17 ms) | 880 ms |
+| environ 10^5 éléments (environ 40000) | 847 ms (21 µs chacune) | 2037 ms (51 µs) | -- |
+
+La boucle entière, à plat : 4054 contre 779 ms (grandes fenêtres), 981 contre 2288 ms
+(petites). En HIP, `ReducerSum2` est 5x plus lent que la réduction de rocprim sur les longues
+plages, et `GenericReducer` a un coût fixe d'environ 30 µs de plus par appel (son stockage
+temporaire alloué par instance). Avec `GenericReducer`, la façade sur les grandes fenêtres est à
+1,76x la boucle à plat au lieu du 1,03x que donnait une référence plate lente ; les phases de
+la bibliothèque ne changent pas. Signalé aux développeurs d'Arcane.
+
 **Étape 4 : `pattern`, prototype (novembre 2026, à 5cc8dc3e6 ;
 `examples/device_bench/device_pattern_bench.cu`, `scripts/device_check.sh cuda|hip --pattern`).**
 La connectivité d'un maillage hexaédrique structuré, 256 x 256 x 2048 mailles (2^27), 8 entiers
@@ -681,6 +698,15 @@ chaque chunk matérialisé entier, déjà vu ou non : `compress()` sur des donn�
 différent. Le premier `compress()` ajoute le tri hôte de 64K candidats et une seconde passe
 (les candidats débordent). Sur la RTX A1000 (2^24 mailles) : 0,59 %, dans l'ordre 0,83x,
 aléatoire 3,9x (zero_any 4,4x), renumérotations 6,1x (1,2x), entiers aléatoires 8 ms (0,36 ms).
+
+**Ensuite, les répétitions trouvées sur le device.** Un profil sur la RTX A1000 a réparti les
+7,1 ms du `compress()` d'entiers aléatoires : 3,2 ms de passe (la bande passante du device :
+chaque chunk lu une fois pour son empreinte), le reste sur l'hôte (64K candidats copiés et
+triés). La passe met maintenant chaque empreinte dans un ensemble sur le device et note une
+empreinte une seule fois, par le deuxième chunk qui l'a (motif.h, `MotifRepeats`) ; l'hôte copie
+un compteur, et quelques répétitions s'il y en a, puis relance la passe après une admission.
+RTX A1000 : entiers aléatoires 7,1 -> 3,4 ms, premier `compress()` de la connectivité 9,4 ->
+8,8 ms (deux passes). Chiffres du cluster à venir.
 
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :

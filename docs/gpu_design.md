@@ -633,6 +633,23 @@ the flat reads take about 2990 ms against Kokkos's 880 -- so the 1.00x is a slow
 a gain; the writes and `compress()` stay at Kokkos's level or better. Loop / flat, small and
 large windows: zero_any 1.64x / 1.03x, zero_or_value 1.60x / 1.00x, zero 1.45x / 0.93x.
 
+**`ReducerSum2` against `GenericReducer` on the MI300A** (148f1f040, `arcane_shrink_bench`'s
+eighth argument `sum2|generic`; `GenericReducer::applySumWithIndex`, one instance per
+reduction, since an instance applies once). The 20 read passes on the flat `NumArray`s,
+zero_or_value run, sums equal:
+
+| one reduction over | `ReducerSum2` | `GenericReducer` | Kokkos `parallel_reduce` |
+|---|---|---|---|
+| about 5 x 10^6 elements (4000 reductions) | 3640 ms (0.91 ms each) | 694 ms (0.17 ms) | 880 ms |
+| about 10^5 elements (about 40000) | 847 ms (21 us each) | 2037 ms (51 us) | -- |
+
+The whole loop, flat: 4054 against 779 ms (large windows), 981 against 2288 ms (small). On
+HIP, `ReducerSum2` is 5x slower than rocprim's reduction over long ranges, and
+`GenericReducer` has a fixed cost of about 30 us more a call (its temporary storage
+allocated per instance). With `GenericReducer`, the facade on large windows is 1.76x the flat
+loop instead of the 1.03x a slow flat reference gave; the library's own phases do not change.
+Reported to the Arcane developers.
+
 **Stage 4: `pattern`, prototype (November 2026, at 5cc8dc3e6;
 `examples/device_bench/device_pattern_bench.cu`, `scripts/device_check.sh cuda|hip --pattern`).**
 The connectivity of a structured hex mesh, 256 x 256 x 2048 cells (2^27), 8 ints per cell
@@ -659,6 +676,14 @@ already seen or not: `compress()` on data without motifs costs 25x (GH200) to 40
 the host sort of 64K candidates and a second pass (the candidates overflow). On the RTX A1000
 (2^24 cells): 0.59%, in order 0.83x, random 3.9x (zero_any 4.4x), renumberings 6.1x
 (1.2x), random ints 8 ms (0.36 ms).
+
+**Then, the repeats found on the device.** A profile on the RTX A1000 split the 7.1 ms of
+`compress()` on random ints: 3.2 ms of pass (the device's bandwidth: every chunk read once
+for its hash), the rest on the host (64K candidates copied and sorted). The pass now puts
+each hash into a set on the device and records a hash once, by the second chunk that has it
+(motif.h, `MotifRepeats`); the host copies one counter, and a few repeats when there are some,
+then runs the pass again after an admission. RTX A1000: random ints 7.1 -> 3.4 ms, the first
+`compress()` of the connectivity 9.4 -> 8.8 ms (two passes). Cluster figures to come.
 
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
 against a flat array (details and the bench in [gpu/proto](../gpu/proto/README.md)):
