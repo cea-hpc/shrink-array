@@ -322,7 +322,15 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
             const unsigned long long s   = idx / ar.shard_size;
             const long long          top = fetch_add(&ar.shards[s].top, 1LL);
             free_stack[ar.stack_offset + s * ar.shard_size + static_cast<unsigned long long>(top)] = buf;
-            (void)fetch_or(&ar.avail[s / 32], 1U << (s % 32));
+            // The mask is 4 words: every buffer a pass gives back went through an atomic on
+            // them (MI300A, a connectivity's 2^20 chunks into motifs). The pass only pushes,
+            // so a bit it sees set stays set until its end: a load first.
+            unsigned* const    word = &ar.avail[s / 32];
+            const unsigned int bit  = 1U << (s % 32);
+            if ((load(word) & bit) == 0)
+            {
+                (void)fetch_or(word, bit);
+            }
             return;
         }
     }

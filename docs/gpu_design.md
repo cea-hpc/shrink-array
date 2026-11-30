@@ -696,7 +696,9 @@ Reads and writes unchanged. On data without motifs the pass now costs one read o
 chunk (GH200: 4 GiB in 2.1 ms). The MI300A's first `compress()` of the connectivity was still
 18 ms for two passes of about 2.6: its 2^20 chunks of one shape each made a CAS on the same
 slot of the set, across the XCDs; a load of the slot now comes first, and a shape already
-recorded costs no atomic.
+recorded costs no atomic (173ed5081: 18.4 -> 11.6 ms). The 2^20 buffers given back then each
+made a `fetch_or` on the arena's mask of shards, 4 words: a load of the word first, the bit
+being almost always set already (the pass only pushes).
 
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
 against a flat array (details and the bench in [gpu/proto](../gpu/proto/README.md)):

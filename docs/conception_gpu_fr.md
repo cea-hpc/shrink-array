@@ -719,7 +719,9 @@ lecture de chaque chunk (GH200 : 4 Gio en 2,1 ms). Le premier `compress()` de la
 sur le MI300A prenait encore 18 ms pour deux passes d'environ 2,6 : ses 2^20 chunks d'une même
 forme faisaient chacun un CAS sur le même emplacement de l'ensemble, à travers les XCD ; une
 lecture de l'emplacement passe maintenant d'abord, et une forme déjà notée ne coûte aucune
-atomique.
+atomique (173ed5081 : 18,4 -> 11,6 ms). Les 2^20 buffers rendus faisaient ensuite chacun un
+`fetch_or` sur le masque des tranches de l'arène, 4 mots : une lecture du mot d'abord, le bit
+étant presque toujours déjà levé (la passe ne fait que rendre).
 
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :
