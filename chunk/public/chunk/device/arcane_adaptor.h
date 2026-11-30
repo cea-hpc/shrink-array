@@ -66,6 +66,7 @@
 #include "chunk/device/array.h"          // device::Array, Writer, View, Variant, ArrayState, ArrayImage
 #include "chunk/device/backend.h"        // device::synchronize
 #include "chunk/device/chunk_desc.h"     // ChunkDesc (descriptor bytes)
+#include "chunk/device/range_ops.h"      // device::fill_range, copy_range, transform_range(s), read_range
 #include "chunk/internal/host_device.h"  // CHUNK_HD
 
 namespace shrink_array::device::arcane
@@ -368,6 +369,12 @@ class Array
         return *a_;
     }
 
+    /// @brief The device::Array underneath, read only.
+    [[nodiscard]] const device::Array<T, S, V>& native() const noexcept
+    {
+        return *a_;
+    }
+
   private:
     std::unique_ptr<device::Array<T, S, V>> a_; ///< not movable itself: held by pointer
 };
@@ -399,6 +406,90 @@ unsigned long long compress(Q&& queue, A&... a)
     const unsigned long long folded = device::compress_all(a.native()...);
     device::synchronize();
     return folded;
+}
+
+namespace range_detail
+{
+/// @brief A source of transform_ranges as device::transform_ranges takes it: a facade array by
+///        its View, anything else (an Arcane Span, a pointer, a device::View) as is.
+template <typename T, unsigned int S, Variant V>
+View<T, S, V> source(const Array<T, S, V>& a) noexcept
+{
+    return a.native().view();
+}
+
+template <typename Src>
+const Src& source(const Src& s) noexcept
+{
+    return s;
+}
+} // namespace range_detail
+
+/// @brief a(i) = @p value for i in [@p first, @p last), a phase of its own: waits for @p queue,
+///        device::fill_range (chunk/device/range_ops.h), waits for it. The chunks the range covers
+///        whole fold to @p value with no buffer where the variant can hold it.
+template <typename Q, typename T, unsigned int S, Variant V>
+void fill_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const T& value)
+{
+    detail::barrier(static_cast<Q&&>(queue), "fill_range");
+    device::fill_range(a.native(), first, last, value);
+    device::synchronize();
+}
+
+/// @brief a(i) = @p src[i - first] for i in [@p first, @p last): @p src a contiguous container
+///        of device-accessible elements, data() and size() (an Arcane Span or SmallSpan, its size
+///        checked), or a device pointer. Waits for @p queue, then device::copy_range.
+template <typename Q, typename T, unsigned int S, Variant V, typename Src>
+void copy_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src)
+{
+    detail::barrier(static_cast<Q&&>(queue), "copy_range");
+    device::copy_range(a.native(), first, last, src);
+    device::synchronize();
+}
+
+/// @brief a(i) = @p src(src_first + i - first) for i in [@p first, @p last): from another facade
+///        array, of any variant and chunk size. Waits for @p queue, then device::copy_range.
+/// @throws std::invalid_argument if @p src is @p a at another offset.
+template <typename Q, typename T, unsigned int S, Variant V, typename U, unsigned int S2, Variant V2>
+void copy_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Array<U, S2, V2>& src,
+                std::int64_t src_first)
+{
+    detail::barrier(static_cast<Q&&>(queue), "copy_range");
+    device::copy_range(a.native(), first, last, src.native().view(), src_first);
+    device::synchronize();
+}
+
+/// @brief a(i) = @p op(@p src[i - first]) for i in [@p first, @p last): @p src as copy_range's,
+///        @p op an ARCCORE_HOST_DEVICE lambda or a device functor. Waits for @p queue, then
+///        device::transform_range.
+template <typename Q, typename T, unsigned int S, Variant V, typename Src, typename Op>
+void transform_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src, const Op& op)
+{
+    detail::barrier(static_cast<Q&&>(queue), "transform_range");
+    device::transform_range(a.native(), first, last, src, op);
+    device::synchronize();
+}
+
+/// @brief a(i) = @p op(srcs(i)...) for i in [@p first, @p last): each source a facade array
+///        (@p a included), a contiguous container or a device pointer, read at index i. Waits for
+///        @p queue, then device::transform_ranges.
+template <typename Q, typename T, unsigned int S, Variant V, typename Op, typename... Srcs>
+void transform_ranges(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Op& op,
+                      const Srcs&... srcs)
+{
+    detail::barrier(static_cast<Q&&>(queue), "transform_ranges");
+    device::transform_ranges(a.native(), first, last, op, range_detail::source(srcs)...);
+    device::synchronize();
+}
+
+/// @brief out[i - first] = a(i) for i in [@p first, @p last): @p out a contiguous container of
+///        device-accessible elements or a device pointer. Waits for @p queue, then
+///        device::read_range (waits).
+template <typename Q, typename T, unsigned int S, Variant V, typename Out>
+void read_range(Q&& queue, const Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Out& out)
+{
+    detail::barrier(static_cast<Q&&>(queue), "read_range");
+    (void)device::read_range(a.native(), first, last, out);
 }
 
 } // namespace shrink_array::device::arcane

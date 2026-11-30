@@ -287,6 +287,23 @@ own kernels after; the queue must be a CUDA or HIP one (`-A,AcceleratorRuntime=c
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)
 (`-DCHUNK_DEVICE_ARCANE=ON -DArcane_ROOT=...`).
 
+The range operations of `chunk/range_ops.h` exist on the device (`chunk/device/range_ops.h`), for
+every variant, each a phase of its own that waits:
+
+| call | what it does |
+|---|---|
+| `fill_range(a, first, last, v)` | `[first, last)` set to `v`; a chunk it covers whole folds to `v` with no buffer where the variant can hold `v` |
+| `copy_range(a, first, last, src)` | element `i` gets `src[i - first]`: a device pointer, or a contiguous container of device-accessible elements (`data()`, `size()`: a `Kokkos::View`, an Arcane `Span`, its size checked) |
+| `copy_range(a, first, last, b.view(), b_first)` | from another device array, of any variant and chunk size (the copy between geometries); `a`'s own view only at the same offset |
+| `transform_range(a, first, last, src, op)` | element `i` gets `op(src[i - first])`, `op` a device functor |
+| `transform_ranges(a, first, last, op, b, c, ...)` | element `i` gets `op(b(i), c(i), ...)`: the sources device arrays' views (`a`'s own allowed: element `i` reads element `i`), pointers or containers |
+| `read_range(a, first, last, out)` | `[first, last)` copied to device-accessible `out` |
+
+There is no `_mt` form (they are parallel) and no drain argument (no deferred queue on the
+device). The facades have them as free functions: `fill_range(a, ...)` on a `KokkosArray` (a
+Kokkos fence first), `fill_range(queue, a, ...)` on an `ArcaneArray` (the queue waited for first);
+a facade array is a source as is.
+
 `pattern::DeviceArray` (and its facades) finds its motifs in `compress()`: a shape two whole
 chunks share is admitted (64 motifs at most), and every chunk of that shape then reads
 `motif[j] + offset` with no buffer of its own; `motif_count()` and `motif_bytes()` give the table.

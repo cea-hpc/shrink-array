@@ -299,6 +299,23 @@ propres kernels ; la queue doit être CUDA ou HIP (`-A,AcceleratorRuntime=cuda`)
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)
 (`-DCHUNK_DEVICE_ARCANE=ON -DArcane_ROOT=...`).
 
+Les opérations sur plages de `chunk/range_ops.h` existent sur le device (`chunk/device/range_ops.h`),
+pour toutes les variantes, chacune une phase à elle seule qui attend :
+
+| appel | ce qu'il fait |
+|---|---|
+| `fill_range(a, first, last, v)` | `[first, last)` mis à `v` ; un chunk couvert en entier se replie sur `v` sans tampon là où la variante peut porter `v` |
+| `copy_range(a, first, last, src)` | l'élément `i` reçoit `src[i - first]` : un pointeur device, ou un conteneur contigu d'éléments accessibles au device (`data()`, `size()` : une `Kokkos::View`, un `Span` Arcane, sa taille vérifiée) |
+| `copy_range(a, first, last, b.view(), b_first)` | depuis un autre tableau device, de toute variante et taille de chunk (la copie entre géométries) ; la vue de `a` elle-même seulement au même décalage |
+| `transform_range(a, first, last, src, op)` | l'élément `i` reçoit `op(src[i - first])`, `op` un foncteur device |
+| `transform_ranges(a, first, last, op, b, c, ...)` | l'élément `i` reçoit `op(b(i), c(i), ...)` : les sources des vues de tableaux device (celle de `a` permise : l'élément `i` lit l'élément `i`), des pointeurs ou des conteneurs |
+| `read_range(a, first, last, out)` | `[first, last)` copié dans `out`, accessible au device |
+
+Pas de forme `_mt` (elles sont parallèles) ni d'argument de vidage (pas de file différée sur le
+device). Les façades les ont en fonctions libres : `fill_range(a, ...)` sur un `KokkosArray` (un
+fence Kokkos d'abord), `fill_range(queue, a, ...)` sur un `ArcaneArray` (la queue attendue
+d'abord) ; un tableau de façade est une source tel quel.
+
 `pattern::DeviceArray` (et ses façades) trouve ses motifs dans `compress()` : une forme que deux
 chunks entiers partagent est admise (64 motifs au plus), et chaque chunk de cette forme lit alors
 `motif[j] + décalage`, sans buffer à lui ; `motif_count()` et `motif_bytes()` donnent la table.

@@ -56,6 +56,16 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- The range operations on the GPU arrays (experimental, `chunk/device/range_ops.h`):
+  `fill_range`, `copy_range` (from a device pointer, a contiguous container -- a `Kokkos::View`,
+  an Arcane `Span` -- or another device array of any variant and chunk size), `transform_range`,
+  `transform_ranges` (sources: device arrays, the target included, pointers, containers) and
+  `read_range`, the host's `chunk/range_ops.h` for every variant. Each is a phase of its own on
+  `parallel_for_chunks`: a chunk the range covers whole and that ends up uniform folds to its
+  constant with no buffer where the variant can hold it. The Kokkos facade has them as free
+  functions on `KokkosArray` (a fence first), the Arcane one on `ArcaneArray` with the queue
+  first (`fill_range(queue, a, ...)`). `native() const` on both facades. Checked by
+  `device_range_validation`, `kokkos_validation` and `arcane_validation`.
 - `pattern::DeviceArray<T, S = 1024>`, `DeviceView`, `DeviceWriter` (`chunk/device/pattern_array.h`),
   `pattern::KokkosArray` and `pattern::ArcaneArray` (experimental): the pattern variant on the
   GPU (docs/gpu_design.md 8.4), `device::Array<T, S, device::Variant::pattern>`, integers.

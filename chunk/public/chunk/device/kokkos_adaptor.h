@@ -56,6 +56,7 @@
 
 #include "chunk/device/array.h"      // device::Array, Writer, View, Variant, ArrayState, ArrayImage
 #include "chunk/device/chunk_desc.h" // ChunkDesc (descriptor bytes)
+#include "chunk/device/range_ops.h"  // device::fill_range, copy_range, transform_range(s), read_range
 
 namespace shrink_array::device::kokkos
 {
@@ -300,6 +301,12 @@ class Array
         return *a_;
     }
 
+    /// @brief The device::Array underneath, read only.
+    [[nodiscard]] const device::Array<T, S, V>& native() const noexcept
+    {
+        return *a_;
+    }
+
   private:
     std::unique_ptr<device::Array<T, S, V>> a_; ///< not movable itself: held by pointer
 };
@@ -320,6 +327,83 @@ unsigned long long compress(A&... a)
 {
     Kokkos::fence("shrink_array::kokkos::compress");
     return device::compress_all(a.native()...);
+}
+
+namespace range_detail
+{
+/// @brief A source of transform_ranges as device::transform_ranges takes it: a facade array by
+///        its View, anything else (a Kokkos::View, a pointer, a device::View) as is.
+template <typename T, unsigned int S, Variant V>
+View<T, S, V> source(const Array<T, S, V>& a) noexcept
+{
+    return a.read();
+}
+
+template <typename Src>
+const Src& source(const Src& s) noexcept
+{
+    return s;
+}
+} // namespace range_detail
+
+/// @brief a(i) = @p value for i in [@p first, @p last), a phase of its own: fences Kokkos, then
+///        device::fill_range (chunk/device/range_ops.h). The chunks the range covers whole fold
+///        to @p value with no buffer where the variant can hold it.
+template <typename T, unsigned int S, Variant V>
+void fill_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const T& value)
+{
+    Kokkos::fence("shrink_array::kokkos::fill_range");
+    device::fill_range(a.native(), first, last, value);
+}
+
+/// @brief a(i) = @p src[i - first] for i in [@p first, @p last): @p src a Kokkos::View of rank
+///        1 in device-accessible memory, contiguous (its size checked), or a device pointer.
+///        Fences Kokkos, then device::copy_range.
+template <typename T, unsigned int S, Variant V, typename Src>
+void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src)
+{
+    Kokkos::fence("shrink_array::kokkos::copy_range");
+    device::copy_range(a.native(), first, last, src);
+}
+
+/// @brief a(i) = @p src(src_first + i - first) for i in [@p first, @p last): from another facade
+///        array, of any variant and chunk size. Fences Kokkos, then device::copy_range.
+/// @throws std::invalid_argument if @p src is @p a at another offset.
+template <typename T, unsigned int S, Variant V, typename U, unsigned int S2, Variant V2>
+void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Array<U, S2, V2>& src,
+                std::int64_t src_first)
+{
+    Kokkos::fence("shrink_array::kokkos::copy_range");
+    device::copy_range(a.native(), first, last, src.read(), src_first);
+}
+
+/// @brief a(i) = @p op(@p src[i - first]) for i in [@p first, @p last): @p src as copy_range's,
+///        @p op a KOKKOS_LAMBDA or a device functor. Fences Kokkos, then device::transform_range.
+template <typename T, unsigned int S, Variant V, typename Src, typename Op>
+void transform_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src, const Op& op)
+{
+    Kokkos::fence("shrink_array::kokkos::transform_range");
+    device::transform_range(a.native(), first, last, src, op);
+}
+
+/// @brief a(i) = @p op(srcs(i)...) for i in [@p first, @p last): each source a facade array
+///        (@p a included), a Kokkos::View of rank 1 or a device pointer, read at index i. Fences
+///        Kokkos, then device::transform_ranges.
+template <typename T, unsigned int S, Variant V, typename Op, typename... Srcs>
+void transform_ranges(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Op& op, const Srcs&... srcs)
+{
+    Kokkos::fence("shrink_array::kokkos::transform_ranges");
+    device::transform_ranges(a.native(), first, last, op, range_detail::source(srcs)...);
+}
+
+/// @brief out(i - first) = a(i) for i in [@p first, @p last): @p out a Kokkos::View of rank 1
+///        in device-accessible memory, contiguous, or a device pointer. Fences Kokkos, then
+///        device::read_range (waits).
+template <typename T, unsigned int S, Variant V, typename Out>
+void read_range(const Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Out& out)
+{
+    Kokkos::fence("shrink_array::kokkos::read_range");
+    (void)device::read_range(a.native(), first, last, out);
 }
 
 } // namespace shrink_array::device::kokkos
