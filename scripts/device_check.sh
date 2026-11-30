@@ -88,6 +88,11 @@ else
         clang=$(command -v clang++ || true)
         ROCM_PATH=$([ -n "$clang" ] && dirname "$(dirname "$(dirname "$clang")")" || echo /opt/rocm)
     fi
+    # A clang++ that is not ROCm's (the system's /usr/bin/clang++ gives /): stop here, not in CMake.
+    if [ ! -f "$ROCM_PATH/lib/cmake/hip-lang/hip-lang-config.cmake" ]; then
+        echo "device_check.sh: ROCM_PATH=$ROCM_PATH is not a ROCm (no lib/cmake/hip-lang): load the ROCm module or set ROCM_PATH" >&2
+        exit 2
+    fi
     command -v rocminfo > /dev/null && rocminfo | grep -m1 -o "gfx9[0-9a-f]*"
     gcc_dir=$(dirname "$("$gxx" -print-libgcc-file-name)")
     cmake_args+=(-DCHUNK_DEVICE_LANGUAGE=HIP -DCMAKE_HIP_ARCHITECTURES="${HIP_ARCH:-gfx942}"
