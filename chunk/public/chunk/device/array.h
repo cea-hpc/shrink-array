@@ -270,8 +270,8 @@ class Array
                   "device::Array: the pattern variant holds integers (a motif plus an offset, wrapping)");
 
   public:
-    using value_type = T;                    ///< The element type, as the host arrays'.
-    static constexpr Variant variant = V;    ///< The variant (chunk_desc.h).
+    using value_type                 = T; ///< The element type, as the host arrays'.
+    static constexpr Variant variant = V; ///< The variant (chunk_desc.h).
 
     /// Threads per block of the write kernels: 256, or S below it.
     static constexpr int default_block = static_cast<int>(S < 256 ? S : 256);
@@ -607,46 +607,46 @@ class Array
         return batch_bytes / (S * sizeof(T)) > 0 ? batch_bytes / (S * sizeof(T)) : 1;
     }
 
-    Memory           where_; ///< the descriptors', buffers' and motifs' memory
-    std::int64_t     n_;
-    std::int64_t     n_chunks_;
-    std::int64_t     cap_chunks_; ///< chunks the tables hold (capacity())
-    bool             full_arena_ = false; ///< made by Array(n): a buffer per chunk kept by resize()
-    ChunkDesc<T, V>* desc_       = nullptr;
-    unsigned*        written_    = nullptr;
-    Span*            failed_     = nullptr;
-    T**              lost_       = nullptr;
-    std::int64_t*    fresh_list_ = nullptr; ///< as many entries as the arena has buffers (fit_lost_list)
-    WriteCounters*   counters_   = nullptr;
-    WriteCounters*   seen_       = nullptr; ///< pinned host copy of the counters (finish_all)
+    Memory              where_; ///< the descriptors', buffers' and motifs' memory
+    std::int64_t        n_;
+    std::int64_t        n_chunks_;
+    std::int64_t        cap_chunks_;          ///< chunks the tables hold (capacity())
+    bool                full_arena_  = false; ///< made by Array(n): a buffer per chunk kept by resize()
+    ChunkDesc<T, V>*    desc_        = nullptr;
+    unsigned*           written_     = nullptr;
+    Span*               failed_      = nullptr;
+    T**                 lost_        = nullptr;
+    std::int64_t*       fresh_list_  = nullptr; ///< as many entries as the arena has buffers (fit_lost_list)
+    WriteCounters*      counters_    = nullptr;
+    WriteCounters*      seen_        = nullptr; ///< pinned host copy of the counters (finish_all)
     unsigned long long* folded_seen_ = nullptr; ///< pinned host copy of compress()'s count (compress_all)
     /// One counter for compress() and materialised(), allocated once instead of a device
     /// allocation and free per call.
-    unsigned long long* scratch_ = nullptr;
-    unsigned long long  failed_capacity_;
-    unsigned long long  lost_capacity_;
-    T**                 spare_        = nullptr;
-    std::int64_t*       append_index_ = nullptr;
-    T*                  append_value_ = nullptr;
-    unsigned long long  append_capacity_;
-    unsigned long long  cas_lost_seen_ = 0;        ///< cas_lost when finish() last gave the parked buffers back
-    T                   second_{};                 ///< zero_or_value's second value, T{} while none
-    unsigned*           appended_       = nullptr; ///< Writer::appended, a bit per chunk
-    unsigned long long  appended_total_ = 0;       ///< appended()
-    unsigned long long  peak_demand_    = 0;       ///< most buffers one phase needed (keep_headroom)
-    unsigned long long  free_hint_      = 0;       ///< free buffers at most, while free_known_
-    bool                free_known_     = false;   ///< free_hint_ counted since the last in_use()
-    T*                  motifs_     = nullptr; ///< pattern: max_motifs entries of S elements
-    unsigned long long* motif_hash_ = nullptr; ///< pattern: their hashes (device)
-    std::vector<unsigned long long> motif_hash_host_; ///< pattern: the same, n_motifs_ of them
-    int                 n_motifs_   = 0;
-    unsigned long long* seen_hash_  = nullptr; ///< pattern: the pass's set of hashes (MotifRepeats::seen)
-    unsigned long long  seen_slots_ = 0;       ///< a power of two, twice the chunks (1024 to 2^21)
-    std::int64_t*       rep_chunk_  = nullptr; ///< pattern: the pass's repeated shapes (motif.h)
-    unsigned long long* rep_hash_   = nullptr;
-    unsigned long long* rep_count_  = nullptr;
-    std::mutex          host_mutex_; ///< host_writer(): one arena take or give-back at a time
-    DeviceArena<T, S>   arena_;
+    unsigned long long*             scratch_ = nullptr;
+    unsigned long long              failed_capacity_;
+    unsigned long long              lost_capacity_;
+    T**                             spare_        = nullptr;
+    std::int64_t*                   append_index_ = nullptr;
+    T*                              append_value_ = nullptr;
+    unsigned long long              append_capacity_;
+    unsigned long long              cas_lost_seen_ = 0; ///< cas_lost when finish() last gave the parked buffers back
+    T                               second_{};          ///< zero_or_value's second value, T{} while none
+    unsigned*                       appended_       = nullptr; ///< Writer::appended, a bit per chunk
+    unsigned long long              appended_total_ = 0;       ///< appended()
+    unsigned long long              peak_demand_    = 0;       ///< most buffers one phase needed (keep_headroom)
+    unsigned long long              free_hint_      = 0;       ///< free buffers at most, while free_known_
+    bool                            free_known_     = false;   ///< free_hint_ counted since the last in_use()
+    T*                              motifs_         = nullptr; ///< pattern: max_motifs entries of S elements
+    unsigned long long*             motif_hash_     = nullptr; ///< pattern: their hashes (device)
+    std::vector<unsigned long long> motif_hash_host_;          ///< pattern: the same, n_motifs_ of them
+    int                             n_motifs_   = 0;
+    unsigned long long*             seen_hash_  = nullptr; ///< pattern: the pass's set of hashes (MotifRepeats::seen)
+    unsigned long long              seen_slots_ = 0;       ///< a power of two, twice the chunks (1024 to 2^21)
+    std::int64_t*                   rep_chunk_  = nullptr; ///< pattern: the pass's repeated shapes (motif.h)
+    unsigned long long*             rep_hash_   = nullptr;
+    unsigned long long*             rep_count_  = nullptr;
+    std::mutex                      host_mutex_; ///< host_writer(): one arena take or give-back at a time
+    DeviceArena<T, S>               arena_;
 
     friend class HostWriter<T, S, V>;
     [[nodiscard]] T* host_take(std::int64_t c);
@@ -1156,8 +1156,8 @@ void Array<T, S, V>::compress_begin()
         {
             const std::int64_t warps_per_block = 256 / warp_size;
             const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
-            kernels::compress_chunks<T, S, V>
-                <<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(desc_, n_, arena_.ref(), second_, d);
+            kernels::compress_chunks<T, S, V><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
+                desc_, n_, arena_.ref(), second_, d);
         }
     }
 }
@@ -1363,7 +1363,8 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         {
             n_motifs_ = static_cast<int>(motif_sources.size());
             copy(motifs_, motif_table.data(), motif_table.size());
-            kernels::hash_motifs<T, S><<<static_cast<unsigned int>(n_motifs_), warp_size>>>(motifs_, n_motifs_, motif_hash_);
+            kernels::hash_motifs<T, S>
+                <<<static_cast<unsigned int>(n_motifs_), warp_size>>>(motifs_, n_motifs_, motif_hash_);
             motif_hash_host_.resize(motif_sources.size());
             copy(motif_hash_host_.data(), motif_hash_, motif_hash_host_.size());
         }
@@ -1459,7 +1460,7 @@ template <typename T, unsigned int S, Variant V>
         }
     }
     // pattern: the motif table after the materialised chunks' elements, for the motif chunks.
-    const std::size_t table = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
+    const std::size_t table   = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
     img.elements              = std::make_unique_for_overwrite<T[]>(mats.size() * S + table);
     const std::size_t batch   = batch_chunks();
     T*                d_stage = allocate<T>(batch * S);
@@ -1581,9 +1582,9 @@ class HostWriter
 template <typename T, unsigned int S, Variant V>
 void HostWriter<T, S, V>::assign(std::int64_t i, T v) const
 {
-    const std::int64_t  c   = i / S;
-    const auto          e   = static_cast<unsigned int>(i % S);
-    ChunkDesc<T, V>&    d   = a_->desc_[c];
+    const std::int64_t  c = i / S;
+    const auto          e = static_cast<unsigned int>(i % S);
+    ChunkDesc<T, V>&    d = a_->desc_[c];
     std::atomic_ref<T*> ref(d.buf);
     T*                  buf = ref.load(std::memory_order_acquire);
     if (buf == nullptr)

@@ -67,12 +67,12 @@
 
 #include "arcane/accelerator/RunQueue.h" // RunQueue::barrier(), executionPolicy(), eExecutionPolicy
 
-#include "chunk/device/array.h"          // device::Array, Writer, View, Variant, ArrayState, ArrayImage
-#include "chunk/device/backend.h"        // device::synchronize
-#include "chunk/device/chunk_desc.h"     // ChunkDesc (descriptor bytes)
-#include "chunk/device/range_ops.h"      // device::fill_range, copy_range, transform_range(s), read_range
-#include "chunk/device/rechunk.h"        // ChunkSizeAdvisor, rechunk_copy, restrict_best, adapt_size (DynArray)
-#include "chunk/internal/host_device.h"  // CHUNK_HD
+#include "chunk/device/array.h"         // device::Array, Writer, View, Variant, ArrayState, ArrayImage
+#include "chunk/device/backend.h"       // device::synchronize
+#include "chunk/device/chunk_desc.h"    // ChunkDesc (descriptor bytes)
+#include "chunk/device/range_ops.h"     // device::fill_range, copy_range, transform_range(s), read_range
+#include "chunk/device/rechunk.h"       // ChunkSizeAdvisor, rechunk_copy, restrict_best, adapt_size (DynArray)
+#include "chunk/internal/host_device.h" // CHUNK_HD
 
 namespace shrink_array::device::arcane
 {
@@ -166,8 +166,9 @@ void check_device(Q&& q, const char* what)
     if (policy != ::Arcane::Accelerator::eExecutionPolicy::CUDA &&
         policy != ::Arcane::Accelerator::eExecutionPolicy::HIP)
     {
-        throw std::runtime_error(std::string("shrink_array::device::arcane::") + what +
-                                 ": the RunQueue is not a CUDA or HIP one (run with -A,AcceleratorRuntime=cuda or hip)");
+        throw std::runtime_error(
+            std::string("shrink_array::device::arcane::") + what +
+            ": the RunQueue is not a CUDA or HIP one (run with -A,AcceleratorRuntime=cuda or hip)");
     }
 }
 
@@ -216,15 +217,11 @@ class Array
 
     /// @brief Array(n) in @p where memory (Memory::shared: the hybrid mode, host_view() and
     ///        host_writer() between phases).
-    Array(std::int64_t n, Memory where) : a_(std::make_unique<device::Array<T, S, V>>(n, where))
-    {
-    }
+    Array(std::int64_t n, Memory where) : a_(std::make_unique<device::Array<T, S, V>>(n, where)) {}
 
     /// @brief @p n elements at T{}, device::Array's default first arena (default_arena(): a
     ///        buffer per chunk, no write lost).
-    explicit Array(std::int64_t n) : a_(std::make_unique<device::Array<T, S, V>>(n))
-    {
-    }
+    explicit Array(std::int64_t n) : a_(std::make_unique<device::Array<T, S, V>>(n)) {}
 
     /// @brief The array @p state describes: export_array() of a host array at chunk size S, or
     ///        image().state of a device one (device::Array(state)).
@@ -236,9 +233,7 @@ class Array
 
     /// @brief The facade of @p a, which it takes over (DynArray::rechunk_to: an array built
     ///        by device::rechunk_copy).
-    explicit Array(std::unique_ptr<device::Array<T, S, V>> a) noexcept : a_(std::move(a))
-    {
-    }
+    explicit Array(std::unique_ptr<device::Array<T, S, V>> a) noexcept : a_(std::move(a)) {}
 
     /// @brief The access of a write phase, for the caller's commands on @p queue (checked to be
     ///        a device one; launches nothing); end_write() after them.
@@ -555,8 +550,12 @@ void copy_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t l
 ///        array, of any variant and chunk size. Waits for @p queue, then device::copy_range.
 /// @throws std::invalid_argument if @p src is @p a at another offset.
 template <typename Q, typename T, unsigned int S, Variant V, typename U, unsigned int S2, Variant V2>
-void copy_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Array<U, S2, V2>& src,
-                std::int64_t src_first)
+void copy_range(Q&&                     queue,
+                Array<T, S, V>&         a,
+                std::int64_t            first,
+                std::int64_t            last,
+                const Array<U, S2, V2>& src,
+                std::int64_t            src_first)
 {
     detail::barrier(static_cast<Q&&>(queue), "copy_range");
     device::copy_range(a.native(), first, last, src.native().view(), src_first);
@@ -578,7 +577,11 @@ void transform_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int6
 ///        (@p a included), a contiguous container or a device pointer, read at index i. Waits for
 ///        @p queue, then device::transform_ranges.
 template <typename Q, typename T, unsigned int S, Variant V, typename Op, typename... Srcs>
-void transform_ranges(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Op& op,
+void transform_ranges(Q&&             queue,
+                      Array<T, S, V>& a,
+                      std::int64_t    first,
+                      std::int64_t    last,
+                      const Op&       op,
                       const Srcs&... srcs)
 {
     detail::barrier(static_cast<Q&&>(queue), "transform_ranges");
@@ -634,8 +637,7 @@ class DynArray
     /// @brief @p n elements at T{}, chunks of @p chunk_size.
     /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
     explicit DynArray(std::int64_t n, unsigned int chunk_size = default_size(), Memory where = Memory::device)
-        : where_(where)
-        , a_(make(chunk_size, [n, where](auto c) { return Array<T, decltype(c)::value, V>(n, where); }))
+        : where_(where), a_(make(chunk_size, [n, where](auto c) { return Array<T, decltype(c)::value, V>(n, where); }))
     {
     }
 
@@ -831,8 +833,10 @@ class DynArray
     /// @brief analyze(), then rechunk_to() the best size if the gain clears both deadbands
     ///        (device::DynArray::adapt). Returns the chunk size after.
     template <typename Q>
-    unsigned int adapt(Q&& queue, double min_gain_frac = 0.15, double min_gain_bytes = 8.0 * (1 << 20),
-                       const ChunkSizeAdvisor::Options& opt = {})
+    unsigned int adapt(Q&&                              queue,
+                       double                           min_gain_frac  = 0.15,
+                       double                           min_gain_bytes = 8.0 * (1 << 20),
+                       const ChunkSizeAdvisor::Options& opt            = {})
     {
         const ChunkSizeReport rep = analyze(static_cast<Q&&>(queue), opt);
         rechunk_to(static_cast<Q&&>(queue), adapt_size(rep, min_gain_frac, min_gain_bytes));
@@ -907,12 +911,12 @@ void DynArray<T, V, Sizes...>::rechunk_to(Q&& queue, unsigned int s)
     detail::barrier(static_cast<Q&&>(queue), "rechunk_to");
     const unsigned long long held = materialised() * chunk_size() / s + 1;
     Holder                   next = make(s,
-                       [this, held](auto c)
-                       {
+                                         [this, held](auto c)
+                                         {
                            auto p = std::make_unique<device::Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_);
                            std::visit([&p](auto& src) { rechunk_copy(std::as_const(src.native()), *p); }, a_);
                            return Array<T, decltype(c)::value, V>(std::move(p));
-                       });
+                                         });
     a_                            = std::move(next);
 }
 
@@ -932,8 +936,12 @@ void copy_range(Q&& queue, DynArray<T, V, Sizes...>& a, std::int64_t first, std:
 
 /// @brief copy_range() between DynArrays (another chunk size allowed).
 template <typename Q, typename T, Variant V, unsigned int... Sizes, typename U, Variant V2, unsigned int... Sizes2>
-void copy_range(Q&& queue, DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last,
-                const DynArray<U, V2, Sizes2...>& src, std::int64_t src_first)
+void copy_range(Q&&                               queue,
+                DynArray<T, V, Sizes...>&         a,
+                std::int64_t                      first,
+                std::int64_t                      last,
+                const DynArray<U, V2, Sizes2...>& src,
+                std::int64_t                      src_first)
 {
     src.visit([&](const auto& s)
               { a.visit([&](auto& x) { copy_range(static_cast<Q&&>(queue), x, first, last, s, src_first); }); });
@@ -941,8 +949,12 @@ void copy_range(Q&& queue, DynArray<T, V, Sizes...>& a, std::int64_t first, std:
 
 /// @brief transform_range() on the Array of the moment of a DynArray.
 template <typename Q, typename T, Variant V, unsigned int... Sizes, typename Src, typename Op>
-void transform_range(Q&& queue, DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const Src& src,
-                     const Op& op)
+void transform_range(Q&&                       queue,
+                     DynArray<T, V, Sizes...>& a,
+                     std::int64_t              first,
+                     std::int64_t              last,
+                     const Src&                src,
+                     const Op&                 op)
 {
     a.visit([&](auto& x) { transform_range(static_cast<Q&&>(queue), x, first, last, src, op); });
 }
