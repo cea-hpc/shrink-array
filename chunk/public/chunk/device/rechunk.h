@@ -83,9 +83,9 @@ struct ChunkSizeReport
     /// @brief Bytes the best size would save over the current one.
     [[nodiscard]] double best_gain_bytes() const noexcept
     {
-        return best >= 0 && cur >= 0 ? table[static_cast<std::size_t>(cur)].bytes -
-                                           table[static_cast<std::size_t>(best)].bytes
-                                     : 0.;
+        return best >= 0 && cur >= 0
+                   ? table[static_cast<std::size_t>(cur)].bytes - table[static_cast<std::size_t>(best)].bytes
+                   : 0.;
     }
 };
 
@@ -98,12 +98,8 @@ inline constexpr int max_finer = 4;
 /// @brief For each chunk: whether it reads one foldable value (uni), that value (val), and per
 ///        level l in [0, finer] the windows of S / 2^l in it that stay materialised (count[l]).
 template <int BLOCK, typename T, unsigned int S, Variant V>
-__global__ void __launch_bounds__(BLOCK) advise_chunks(View<T, S, V>       v,
-                                                       T                   second,
-                                                       int                 finer,
-                                                       unsigned char*      uni,
-                                                       T*                  val,
-                                                       unsigned long long* count)
+__global__ void __launch_bounds__(BLOCK)
+    advise_chunks(View<T, S, V> v, T second, int finer, unsigned char* uni, T* val, unsigned long long* count)
 {
     __shared__ unsigned long long s_count[max_finer + 1];
     const int                     t  = static_cast<int>(threadIdx.x);
@@ -150,8 +146,8 @@ __global__ void __launch_bounds__(BLOCK) advise_chunks(View<T, S, V>       v,
                 {
                     differs = differs || !same_value(buf[i], first);
                 }
-                differs           = differs || !folds_to<V>(first, second);
-                const bool any    = __syncthreads_or(differs ? 1 : 0) != 0;
+                differs        = differs || !folds_to<V>(first, second);
+                const bool any = __syncthreads_or(differs ? 1 : 0) != 0;
                 if (t == 0)
                 {
                     s_count[l] += any ? 1 : 0;
@@ -198,16 +194,22 @@ advise_coarser(const unsigned char* uni, const T* val, std::int64_t nc, int k, u
 
 } // namespace rechunk_detail
 
+/// @brief ChunkSizeAdvisor::analyze()'s candidates: S / 2^finer_levels .. S * 2^coarser_levels,
+///        none below min_size. At namespace scope: a nested struct with default member
+///        initializers cannot be a default argument `= {}` inside its enclosing class (clang,
+///        hipcc: "default member initializer needed within definition of enclosing class").
+struct ChunkSizeAdvisorOptions
+{
+    int          finer_levels   = 2; ///< at most rechunk_detail::max_finer
+    int          coarser_levels = 2;
+    unsigned int min_size       = 32; ///< the smallest chunk a device::Array has
+};
+
 /// @brief The device ChunkSizeAdvisor: an array's model memory at other chunk sizes.
 struct ChunkSizeAdvisor
 {
-    /// @brief The candidates: S / 2^finer_levels .. S * 2^coarser_levels, none below min_size.
-    struct Options
-    {
-        int          finer_levels   = 2;  ///< at most rechunk_detail::max_finer
-        int          coarser_levels = 2;
-        unsigned int min_size       = 32; ///< the smallest chunk a device::Array has
-    };
+    /// @brief The candidates (ChunkSizeAdvisorOptions).
+    using Options = ChunkSizeAdvisorOptions;
 
     /**
      * @brief The memory @p a would hold at each candidate chunk size (see the header comment),
@@ -218,16 +220,16 @@ struct ChunkSizeAdvisor
     static ChunkSizeReport analyze(const Array<T, S, V>& a, const Options& opt = {})
     {
         ChunkSizeReport rep;
-        rep.current_size   = S;
-        constexpr int most = rechunk_detail::max_finer;
+        rep.current_size       = S;
+        constexpr int most     = rechunk_detail::max_finer;
         const int     finer    = opt.finer_levels < most ? opt.finer_levels : most;
-        int       levels_f = 0;
+        int           levels_f = 0;
         while (levels_f < finer && (S >> (levels_f + 1)) >= opt.min_size && (S >> (levels_f + 1)) >= 1)
         {
             ++levels_f;
         }
-        const std::int64_t n  = a.size();
-        const std::int64_t nc = a.n_chunks();
+        const std::int64_t              n  = a.size();
+        const std::int64_t              nc = a.n_chunks();
         std::vector<unsigned long long> fine(static_cast<std::size_t>(levels_f) + 1, 0);
         std::vector<unsigned long long> coarse(static_cast<std::size_t>(opt.coarser_levels) + 1, 0);
         if (nc > 0)
@@ -255,8 +257,8 @@ struct ChunkSizeAdvisor
             release(val);
             release(cnt);
         }
-        const double desc  = static_cast<double>(sizeof(ChunkDesc<T, V>));
-        auto         row   = [&](unsigned int size, unsigned long long mat, double extra)
+        const double desc = static_cast<double>(sizeof(ChunkDesc<T, V>));
+        auto         row  = [&](unsigned int size, unsigned long long mat, double extra)
         {
             ChunkSizeEstimate e;
             e.size     = size;
