@@ -574,6 +574,15 @@ facade from creation to reads, linked to `shrink_array::device` and Kokkos only)
 `kokkos_validation` (the phases, the variants' aliases, the conversion to and from the host)
 pass on the GH200, the MI300A and an RTX A1000, at a464e0949 (Kokkos 5.3.0).
 
+**The host arrays' interface on the GPU (November 2026, at 90f9aa408):** the range operations
+(`chunk/device/range_ops.h`: `fill_range`, `copy_range`, `transform_range(s)`, `read_range`) and
+the sizing (`resize(n, v)`, `reserve`, `clear`, `shrink_to_fit`, `capacity`, `empty`), on
+`device::Array` and both facades. `device_range_validation`, `device_resize_validation`,
+`kokkos_validation` and `arcane_validation` pass on the GH200 and the MI300A (the other device
+validations unchanged). What the host arrays have that the GPU ones lack: the dynamic chunk
+size and rechunk (stage 5), `push_back` (a phase per element), iterators, `BitArray` (out of
+scope).
+
 **The Arcane facade (November 2026):** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, the same
 phases on Arcane's `RunQueue` and `RUNCOMMAND_LOOP1`) and
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) pass on
