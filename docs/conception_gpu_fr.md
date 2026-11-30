@@ -596,6 +596,30 @@ arm64 (le générateur de code d'Arcane en a besoin), les sources clonées avec 
 kokkos_validation, et passe sur le GH200 à df70c763d ; reste un Arcane compilé avec HIP
 pour le MI300A.
 
+**Ce que la façade coûte à un code Arcane** (`examples/arcane/arcane_shrink_bench.cc`, GH200 à
+53c9f9c55) : la boucle de kokkos_shrink_bench en commandes `RUNCOMMAND_LOOP1` sur la file par
+défaut, les réductions par `ReducerSum2`, contre cinq `NumArray<double>` en mémoire device. La
+mémoire tenue est celle du run Kokkos à l'octet près, les sommes de contrôle égales bit à bit à
+celles du plat. Chaque phase de la façade attend la file puis le device, contre une barrière de
+file en plat ; les temps absolus restent ceux de la façade Kokkos (zero_or_value, a890cb3ea
+ci-dessus) :
+
+| zero_or_value | Kokkos, intervalle 10^7 | Arcane | Kokkos, intervalle 107374 | Arcane |
+|---|---|---|---|---|
+| boucle totale | 708 ms (1,33x) | 748 ms (1,38x) | 1254 ms (1,58x) | 1149 ms (1,70x) |
+| fenêtre réécrite | 111 ms | 122 ms | 106 ms | 123 ms |
+| 20 passes de lecture | 474 ms | 491 ms | 663 ms | 573 ms |
+| 2 passes lecture-modification-écriture | 72 ms | 90 ms | 120 ms | 131 ms |
+| `compress()` dans la boucle | 24 ms | 16 ms | 192 ms | 131 ms |
+
+Les ratios plus élevés viennent de la référence : en plat, la boucle d'Arcane prend 676 ms contre
+794 pour Kokkos (ses réductions sont plus rapides : lectures plates 551 ms contre 670). Boucle /
+plat, petites et grandes fenêtres : zero_any 1,74x / 1,45x, zero_or_value 1,70x / 1,38x, zero
+1,55x / 1,27x. Une file synchrone (chaque commande attend sa fin) coûte 1,7 % à zero (1065 contre
+1047 ms) : les attentes sont bon marché, les noyaux de la bibliothèque restent donc sur le stream
+par défaut (les lancer sur celui de la file, `toCudaNativeStream()`, ôterait une attente que les
+mesures ne voient pas).
+
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :
 
