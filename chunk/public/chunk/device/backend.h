@@ -65,6 +65,25 @@ template <typename T>
 /// @brief Frees what allocate() returned (nullptr: nothing); never throws.
 inline void release(void* p) noexcept;
 
+/**
+ * @brief Where an array's descriptors and buffers live (docs/gpu_design.md 11, stage 6).
+ * @details device: device memory, read and written by kernels only (the host goes through
+ *          copies: to_host(), image()). shared: managed memory (cudaMallocManaged,
+ *          hipMallocManaged), which the host also reads and writes, between phases -- coherent
+ *          and without migration cost on the machines this mode is for (GH200 through
+ *          NVLink-C2C, MI300A's unified HBM); elsewhere it works, its pages migrating.
+ */
+enum class Memory
+{
+    device,
+    shared
+};
+
+/// @brief @p n objects of @p T in @p where memory (uninitialised); nullptr for n == 0. release()
+///        frees both.
+template <typename T>
+[[nodiscard]] T* allocate(std::size_t n, Memory where);
+
 /// @brief Sets @p n objects of @p T at @p p to zero bytes.
 template <typename T>
 void zero(T* p, std::size_t n);
@@ -113,6 +132,26 @@ template <typename T>
     check(hipMalloc(&p, n * sizeof(T)), "hipMalloc");
 #else
     check(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
+#endif
+    return static_cast<T*>(p);
+}
+
+template <typename T>
+[[nodiscard]] T* allocate(std::size_t n, Memory where)
+{
+    if (where == Memory::device)
+    {
+        return allocate<T>(n);
+    }
+    void* p = nullptr;
+    if (n == 0)
+    {
+        return nullptr;
+    }
+#if defined(CHUNK_DEVICE_HIP)
+    check(hipMallocManaged(&p, n * sizeof(T)), "hipMallocManaged");
+#else
+    check(cudaMallocManaged(&p, n * sizeof(T)), "cudaMallocManaged");
 #endif
     return static_cast<T*>(p);
 }
