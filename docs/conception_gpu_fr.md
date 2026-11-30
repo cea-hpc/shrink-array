@@ -721,7 +721,11 @@ forme faisaient chacun un CAS sur le même emplacement de l'ensemble, à travers
 lecture de l'emplacement passe maintenant d'abord, et une forme déjà notée ne coûte aucune
 atomique (173ed5081 : 18,4 -> 11,6 ms). Les 2^20 buffers rendus faisaient ensuite chacun un
 `fetch_or` sur le masque des tranches de l'arène, 4 mots : une lecture du mot d'abord, le bit
-étant presque toujours déjà levé (la passe ne fait que rendre).
+étant presque toujours déjà levé (la passe ne fait que rendre). 76ca584f7 : 11,6 -> 6,6 ms,
+deux passes d'environ 2,6 ms et l'admission ; le premier `compress()` est passé de 76 à 6,6 ms
+en tout. La passe des autres variantes n'a pas bougé (device_bench, MI300A, 8 Gio :
+`compress()` de 10 Go où chaque chunk se replie, 4,7 / 3,7 ms à S = 256 / 1024, comme au
+tableau plus haut ; les lignes `assign()` dans le bruit des runs précédents).
 
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :

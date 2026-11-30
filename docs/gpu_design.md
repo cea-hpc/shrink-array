@@ -698,7 +698,11 @@ chunk (GH200: 4 GiB in 2.1 ms). The MI300A's first `compress()` of the connectiv
 slot of the set, across the XCDs; a load of the slot now comes first, and a shape already
 recorded costs no atomic (173ed5081: 18.4 -> 11.6 ms). The 2^20 buffers given back then each
 made a `fetch_or` on the arena's mask of shards, 4 words: a load of the word first, the bit
-being almost always set already (the pass only pushes).
+being almost always set already (the pass only pushes). 76ca584f7: 11.6 -> 6.6 ms, two
+passes of about 2.6 ms and the admission; the first `compress()` went 76 -> 6.6 ms in all. The
+other variants' pass did not move (device_bench, MI300A, 8 GiB: `compress()` of 10 GB where
+every chunk folds back 4.7 / 3.7 ms at S = 256 / 1024, as in the table above; the `assign()`
+lines within the noise of the earlier runs).
 
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
 against a flat array (details and the bench in [gpu/proto](../gpu/proto/README.md)):
