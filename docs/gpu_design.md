@@ -411,6 +411,17 @@ maintained by the **host** between phases (a motif is admitted at its second occ
 CPU), with a device search over a small table of candidate motifs. **(To be decided)** after
 the `zero_any` prototype: the cost of detection against the gain on a connectivity.
 
+**As built (prototype, 5cc8dc3e6, `chunk/device/motif.h`):** no tagged pointer -- the
+descriptor is `{buf, constant, motif}`, so `buf == nullptr` keeps meaning "no buffer" on the
+whole write path (claims, settle, fold) and only the value of an unwritten element changes,
+`motif[e] + constant` instead of `constant` (`unwritten_of`); 8 more bytes per chunk of 1024.
+A motif is normalised (`motif[0] = 0`, wrapping arithmetic on the unsigned type). The pass
+folds uniform chunks as `zero_any`, hashes every other whole materialised chunk, compares it
+with the table entries of its hash, and records the others as candidates; the host groups the
+candidates by hash and admits a hash two chunks share (the CPU's rule), then the matching
+chunks become motif chunks. A connectivity written once is compressed by the next pass. The
+other variants compile to the same SASS as before. Measured in section 13.
+
 ## 9. Memory
 
 ### 9.1 Arenas
@@ -621,6 +632,33 @@ HIP is slow on long ranges (about 5 x 10^6 elements a command), flat as well as 
 the flat reads take about 2990 ms against Kokkos's 880 -- so the 1.00x is a slow baseline, not
 a gain; the writes and `compress()` stay at Kokkos's level or better. Loop / flat, small and
 large windows: zero_any 1.64x / 1.03x, zero_or_value 1.60x / 1.00x, zero 1.45x / 0.93x.
+
+**Stage 4: `pattern`, prototype (November 2026, at 5cc8dc3e6;
+`examples/device_bench/device_pattern_bench.cu`, `scripts/device_check.sh cuda|hip --pattern`).**
+The connectivity of a structured hex mesh, 256 x 256 x 2048 cells (2^27), 8 ints per cell
+(4 GiB flat), S = 1024, 20 passes, against a flat `int` array; `device_pattern_validation`
+passes on both machines, sums equal to the flat array's:
+
+| | GH200 zero_any | GH200 pattern | MI300A zero_any | MI300A pattern |
+|---|---|---|---|---|
+| memory / flat | 100.4% | **0.59%** (1 motif) | 100.4% | **0.59%** |
+| connectivity written | 2.93x | 2.99x | 1.22x | 1.26x |
+| first `compress()` | 0.25 ms | 5.8 ms | 0.40 ms | 76 ms |
+| cell loop, in order | 1.28x | 1.46x | 2.79x | 3.49x |
+| cell loop, random order | 2.23x | 2.81x | 6.00x | 7.95x |
+| 16 band renumberings: writes | 1.71x | 9.12x | 2.00x | 31.8x |
+| 16 band renumberings: `compress()` | 3.6 ms | 4.4 ms | 4.7 ms | 11.1 ms |
+| `compress()` of random ints (no motif) | 0.23 ms | 5.7 ms | 0.38 ms | 15.2 ms |
+
+The gain on a connectivity is the one expected: 0.59% of the flat memory against 100.4% for
+`zero_any`. Reads cost 15 to 30% more than `zero_any`'s materialised chunks (the motif's load
+and the add). The costs are elsewhere: a write into a motif chunk materialises it (the band
+renumberings, 5x to 16x `zero_any`), and every pass hashes every whole materialised chunk,
+already seen or not: `compress()` on data without motifs costs 25x (GH200) to 40x (MI300A)
+`zero_any`'s, which stops its scan at the first different element. The first `compress()` adds
+the host sort of 64K candidates and a second pass (the candidates overflow). On the RTX A1000
+(2^24 cells): 0.59%, in order 0.83x, random 3.9x (zero_any 4.4x), renumberings 6.1x
+(1.2x), random ints 8 ms (0.36 ms).
 
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
 against a flat array (details and the bench in [gpu/proto](../gpu/proto/README.md)):

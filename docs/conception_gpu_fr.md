@@ -428,6 +428,18 @@ occurrence, comme en CPU), avec une recherche device sur une petite table de mot
 candidats. **(À trancher)** après le prototype `zero_any` : le coût de la détection par
 rapport au gain sur une connectivité.
 
+**Tel que construit (prototype, 5cc8dc3e6, `chunk/device/motif.h`) :** pas de pointeur marqué --
+le descripteur est `{buf, constant, motif}`, donc `buf == nullptr` veut toujours dire « pas de
+buffer » sur tout le chemin d'écriture (claims, settle, fold) et seule la valeur d'un élément
+non écrit change, `motif[e] + constant` au lieu de `constant` (`unwritten_of`) ; 8 octets de
+plus par chunk de 1024. Un motif est normalisé (`motif[0] = 0`, arithmétique modulaire sur le
+type non signé). La passe replie les chunks uniformes comme `zero_any`, hache tout autre chunk
+matérialisé entier, le compare aux entrées de la table de même empreinte, et note les autres
+comme candidats ; l'hôte groupe les candidats par empreinte et admet une empreinte que deux
+chunks partagent (la règle du CPU), puis les chunks qui correspondent deviennent des chunks
+motif. Une connectivité écrite une fois est compressée par la passe suivante. Les autres
+variantes compilent au même SASS qu'avant. Mesures en section 13.
+
 ## 9. Mémoire
 
 ### 9.1 Arènes
@@ -642,6 +654,33 @@ comme en compressé -- les lectures plates prennent environ 2990 ms contre 880 p
 1,00x est une référence lente, pas un gain ; les écritures et `compress()` restent au niveau de
 Kokkos ou mieux. Boucle / plat, petites et grandes fenêtres : zero_any 1,64x / 1,03x,
 zero_or_value 1,60x / 1,00x, zero 1,45x / 0,93x.
+
+**Étape 4 : `pattern`, prototype (novembre 2026, à 5cc8dc3e6 ;
+`examples/device_bench/device_pattern_bench.cu`, `scripts/device_check.sh cuda|hip --pattern`).**
+La connectivité d'un maillage hexaédrique structuré, 256 x 256 x 2048 mailles (2^27), 8 entiers
+par maille (4 Gio à plat), S = 1024, 20 passes, contre un tableau `int` plat ;
+`device_pattern_validation` passe sur les deux machines, sommes égales à celles du plat :
+
+| | GH200 zero_any | GH200 pattern | MI300A zero_any | MI300A pattern |
+|---|---|---|---|---|
+| mémoire / plat | 100,4 % | **0,59 %** (1 motif) | 100,4 % | **0,59 %** |
+| connectivité écrite | 2,93x | 2,99x | 1,22x | 1,26x |
+| premier `compress()` | 0,25 ms | 5,8 ms | 0,40 ms | 76 ms |
+| boucle sur les mailles, dans l'ordre | 1,28x | 1,46x | 2,79x | 3,49x |
+| boucle sur les mailles, ordre aléatoire | 2,23x | 2,81x | 6,00x | 7,95x |
+| 16 renumérotations d'une bande : écritures | 1,71x | 9,12x | 2,00x | 31,8x |
+| 16 renumérotations d'une bande : `compress()` | 3,6 ms | 4,4 ms | 4,7 ms | 11,1 ms |
+| `compress()` d'entiers aléatoires (sans motif) | 0,23 ms | 5,7 ms | 0,38 ms | 15,2 ms |
+
+Le gain sur une connectivité est celui attendu : 0,59 % de la mémoire à plat contre 100,4 %
+pour `zero_any`. Les lectures coûtent 15 à 30 % de plus que les chunks matérialisés de
+`zero_any` (le chargement du motif et l'addition). Les coûts sont ailleurs : écrire dans un
+chunk motif le matérialise (les renumérotations, 5x à 16x `zero_any`), et chaque passe hache
+chaque chunk matérialisé entier, déjà vu ou non : `compress()` sur des données sans motif coûte
+25x (GH200) à 40x (MI300A) celui de `zero_any`, dont le parcours s'arrête au premier élément
+différent. Le premier `compress()` ajoute le tri hôte de 64K candidats et une seconde passe
+(les candidats débordent). Sur la RTX A1000 (2^24 mailles) : 0,59 %, dans l'ordre 0,83x,
+aléatoire 3,9x (zero_any 4,4x), renumérotations 6,1x (1,2x), entiers aléatoires 8 ms (0,36 ms).
 
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :
