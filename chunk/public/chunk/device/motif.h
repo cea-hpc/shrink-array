@@ -161,7 +161,8 @@ find_motif(const T* buf, T head, unsigned long long h, const MotifTable<T>& tabl
 /// @brief Chunk @p d becomes a motif chunk of @p motif and offset @p head; its buffer goes back
 ///        to the arena. Lane 0 only.
 template <typename T, unsigned int S>
-__device__ void to_motif(ChunkDesc<T, Variant::pattern>& d, T* buf, const T* motif, T head, const ArenaRef<T, S>& arena) noexcept
+__device__ void
+to_motif(ChunkDesc<T, Variant::pattern>& d, T* buf, const T* motif, T head, const ArenaRef<T, S>& arena) noexcept
 {
     d.constant = head;
     d.motif    = motif;

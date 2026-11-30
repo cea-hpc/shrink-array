@@ -61,8 +61,8 @@
 #include <cstdint> // std::int64_t
 #include <cstdlib> // std::abort (Writer::assign / load called on the host)
 
-#include "chunk/device/arena.h"      // ArenaRef
-#include "chunk/device/atomics.h"    // backoff, cas_ptr, exchange_ptr, fetch_add, fetch_or, load, load_ptr
+#include "chunk/device/arena.h"   // ArenaRef
+#include "chunk/device/atomics.h" // backoff, cas_ptr, exchange_ptr, fetch_add, fetch_or, load, load_ptr
 #include "chunk/device/chunk_desc.h" // ChunkDesc, Variant, constant_of, unwritten_of, folds_to, busy_mark, is_fresh, tag_fresh, untag
 #include "chunk/device/warp.h" // ballot, group_by_key, lane_id, global_warp_id, active_lanes, shuffle_ptr, sync_lanes
 #include "chunk/internal/host_device.h" // CHUNK_HD

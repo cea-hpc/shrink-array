@@ -277,8 +277,9 @@ class DynArray
      *        current model memory and @p min_gain_bytes at least (the host RechunkPolicy's
      *        deadbands, 15% and 8 MiB by default). Returns the chunk size after.
      */
-    unsigned int adapt(double min_gain_frac = 0.15, double min_gain_bytes = 8.0 * (1 << 20),
-                       const ChunkSizeAdvisor::Options& opt = {})
+    unsigned int adapt(double                           min_gain_frac  = 0.15,
+                       double                           min_gain_bytes = 8.0 * (1 << 20),
+                       const ChunkSizeAdvisor::Options& opt            = {})
     {
         rechunk_to(adapt_size(analyze(opt), min_gain_frac, min_gain_bytes));
         return chunk_size();
@@ -349,8 +350,7 @@ void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s)
         return;
     }
     const unsigned long long held = materialised() * chunk_size() / s + 1;
-    Holder next = make(s,
-                       [this, held](auto c)
+    Holder next = make(s, [this, held](auto c)
                        { return std::make_unique<Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_); });
     std::visit([this](auto& dst) { visit([&dst](const auto& src) { rechunk_copy(src, *dst); }); }, next);
     a_ = std::move(next);
@@ -391,7 +391,10 @@ void transform_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64
 /// @brief device::transform_ranges on the array of the moment (sources: Views, pointers,
 ///        contiguous containers; a DynArray's view through its visit()).
 template <typename T, Variant V, unsigned int... Sizes, typename Op, typename... Srcs>
-void transform_ranges(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const Op& op,
+void transform_ranges(DynArray<T, V, Sizes...>& a,
+                      std::int64_t              first,
+                      std::int64_t              last,
+                      const Op&                 op,
                       const Srcs&... srcs)
 {
     a.visit([&](auto& x) { transform_ranges(x, first, last, op, srcs...); });

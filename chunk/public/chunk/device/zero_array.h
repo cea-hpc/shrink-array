@@ -19,7 +19,8 @@
 /**
  * @file zero_array.h
  * @brief zero::DeviceArray, the GPU counterpart of zero::Array (chunk/zero_array.h): a
- *        device::Array (chunk/device/array.h) that folds a chunk back to T{} only: the descriptor is its pointer alone (8.1).
+ *        device::Array (chunk/device/array.h) that folds a chunk back to T{} only: the descriptor is its pointer alone
+ * (8.1).
  * @details Names only, over the one device implementation: zero::DeviceArray<T, S> is
  *          device::Array<T, S, device::Variant::zero>, zero::DeviceView the view of its read
  *          kernels, zero::DeviceWriter the access of its write kernels. S defaults to 1024,

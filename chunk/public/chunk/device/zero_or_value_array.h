@@ -19,7 +19,8 @@
 /**
  * @file zero_or_value_array.h
  * @brief zero_or_value::DeviceArray, the GPU counterpart of zero_or_value::Array (chunk/zero_or_value_array.h): a
- *        device::Array (chunk/device/array.h) that folds a chunk back to T{} or to the array's second value, set_second_value() between phases (8.2).
+ *        device::Array (chunk/device/array.h) that folds a chunk back to T{} or to the array's second value,
+ * set_second_value() between phases (8.2).
  * @details Names only, over the one device implementation: zero_or_value::DeviceArray<T, S> is
  *          device::Array<T, S, device::Variant::zero_or_value>, zero_or_value::DeviceView the view of its read
  *          kernels, zero_or_value::DeviceWriter the access of its write kernels. S defaults to 1024,

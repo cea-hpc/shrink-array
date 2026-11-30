@@ -165,15 +165,11 @@ class Array
 
     /// @brief Array(n) in @p where memory (Memory::shared: the hybrid mode, host_view() and
     ///        host_writer() between phases).
-    Array(std::int64_t n, Memory where) : a_(std::make_unique<device::Array<T, S, V>>(n, where))
-    {
-    }
+    Array(std::int64_t n, Memory where) : a_(std::make_unique<device::Array<T, S, V>>(n, where)) {}
 
     /// @brief @p n elements at T{}, device::Array's default first arena (default_arena(): a
     ///        buffer per chunk, no write lost).
-    explicit Array(std::int64_t n) : a_(std::make_unique<device::Array<T, S, V>>(n))
-    {
-    }
+    explicit Array(std::int64_t n) : a_(std::make_unique<device::Array<T, S, V>>(n)) {}
 
     /// @brief The array @p state describes: export_array() of a host array at chunk size S, or
     ///        image().state of a device one (device::Array(state)).
@@ -185,9 +181,7 @@ class Array
 
     /// @brief The facade of @p a, which it takes over (DynArray::rechunk_to: an array built
     ///        by device::rechunk_copy).
-    explicit Array(std::unique_ptr<device::Array<T, S, V>> a) noexcept : a_(std::move(a))
-    {
-    }
+    explicit Array(std::unique_ptr<device::Array<T, S, V>> a) noexcept : a_(std::move(a)) {}
 
     /// @brief Makes this array the one @p state describes, between phases: fences Kokkos, then
     ///        device::Array::assign(state).
@@ -468,8 +462,11 @@ void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const 
 ///        array, of any variant and chunk size. Fences Kokkos, then device::copy_range.
 /// @throws std::invalid_argument if @p src is @p a at another offset.
 template <typename T, unsigned int S, Variant V, typename U, unsigned int S2, Variant V2>
-void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Array<U, S2, V2>& src,
-                std::int64_t src_first)
+void copy_range(Array<T, S, V>&         a,
+                std::int64_t            first,
+                std::int64_t            last,
+                const Array<U, S2, V2>& src,
+                std::int64_t            src_first)
 {
     Kokkos::fence("shrink_array::kokkos::copy_range");
     device::copy_range(a.native(), first, last, src.read(), src_first);
@@ -542,8 +539,7 @@ class DynArray
     /// @brief @p n elements at T{}, chunks of @p chunk_size.
     /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
     explicit DynArray(std::int64_t n, unsigned int chunk_size = default_size(), Memory where = Memory::device)
-        : where_(where)
-        , a_(make(chunk_size, [n, where](auto c) { return Array<T, decltype(c)::value, V>(n, where); }))
+        : where_(where), a_(make(chunk_size, [n, where](auto c) { return Array<T, decltype(c)::value, V>(n, where); }))
     {
     }
 
@@ -727,8 +723,9 @@ class DynArray
 
     /// @brief analyze(), then rechunk_to() the best size if the gain clears both deadbands
     ///        (device::DynArray::adapt). Returns the chunk size after.
-    unsigned int adapt(double min_gain_frac = 0.15, double min_gain_bytes = 8.0 * (1 << 20),
-                       const ChunkSizeAdvisor::Options& opt = {})
+    unsigned int adapt(double                           min_gain_frac  = 0.15,
+                       double                           min_gain_bytes = 8.0 * (1 << 20),
+                       const ChunkSizeAdvisor::Options& opt            = {})
     {
         rechunk_to(adapt_size(analyze(opt), min_gain_frac, min_gain_bytes));
         return chunk_size();
@@ -800,12 +797,12 @@ void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s)
     Kokkos::fence("shrink_array::kokkos::DynArray::rechunk_to");
     const unsigned long long held = materialised() * chunk_size() / s + 1;
     Holder                   next = make(s,
-                       [this, held](auto c)
-                       {
+                                         [this, held](auto c)
+                                         {
                            auto p = std::make_unique<device::Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_);
                            std::visit([&p](auto& src) { rechunk_copy(std::as_const(src.native()), *p); }, a_);
                            return Array<T, decltype(c)::value, V>(std::move(p));
-                       });
+                                         });
     a_                            = std::move(next);
 }
 
@@ -825,16 +822,18 @@ void copy_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t la
 
 /// @brief copy_range() between DynArrays (another chunk size allowed).
 template <typename T, Variant V, unsigned int... Sizes, typename U, Variant V2, unsigned int... Sizes2>
-void copy_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last,
-                const DynArray<U, V2, Sizes2...>& src, std::int64_t src_first)
+void copy_range(DynArray<T, V, Sizes...>&         a,
+                std::int64_t                      first,
+                std::int64_t                      last,
+                const DynArray<U, V2, Sizes2...>& src,
+                std::int64_t                      src_first)
 {
     src.visit([&](const auto& s) { a.visit([&](auto& x) { copy_range(x, first, last, s, src_first); }); });
 }
 
 /// @brief transform_range() on the Array of the moment of a DynArray.
 template <typename T, Variant V, unsigned int... Sizes, typename Src, typename Op>
-void transform_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const Src& src,
-                     const Op& op)
+void transform_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const Src& src, const Op& op)
 {
     a.visit([&](auto& x) { transform_range(x, first, last, src, op); });
 }

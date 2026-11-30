@@ -107,10 +107,7 @@ void run()
     std::printf("[pattern::Array<int> <-> device::Array, pattern variant] S=%lld n=%lld\n", static_cast<long long>(s),
                 static_cast<long long>(n));
     sa::parallel_phase(
-        [&]
-        {
-            sa::pmp::current_team().for_static(0, static_cast<int>(n), [&](int i) { src[i] = conn(i); });
-        });
+        [&] { sa::pmp::current_team().for_static(0, static_cast<int>(n), [&](int i) { src[i] = conn(i); }); });
     src.shrink_to_fit(); // a motif admitted at its second occurrence: a pass or two
     src.shrink_to_fit();
     std::vector<int> want(nn);
@@ -150,7 +147,8 @@ void run()
     std::snprintf(line, sizeof line, "image() -> host: %ld wrong, %ld motif chunks (%ld on the device)",
                   wrong(got, want), count_kind(back, sa::ChunkKind::motif),
                   count_kind(r.image.state, sa::ChunkKind::motif));
-    expect(wrong(got, want) == 0 && count_kind(back, sa::ChunkKind::motif) == count_kind(r.image.state, sa::ChunkKind::motif),
+    expect(wrong(got, want) == 0 &&
+               count_kind(back, sa::ChunkKind::motif) == count_kind(r.image.state, sa::ChunkKind::motif),
            line);
 }
 
@@ -159,7 +157,8 @@ void run()
 int main()
 {
     sa::Runtime::init(true);
-    std::printf("device_pattern_convert_validation: host pattern <-> device pattern through export_array / import_array\n");
+    std::printf(
+        "device_pattern_convert_validation: host pattern <-> device pattern through export_array / import_array\n");
     try
     {
         run();

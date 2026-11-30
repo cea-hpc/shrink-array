@@ -141,7 +141,7 @@ struct FromSources
 {
     using Seq = std::index_sequence_for<Srcs...>;
 
-    Op                  op;
+    Op                    op;
     Sources<Seq, Srcs...> srcs;
 
     CHUNK_HD T operator()(std::int64_t i) const noexcept
@@ -267,8 +267,11 @@ void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const 
 /// @throws std::invalid_argument if @p src is a's own view at another offset (the blocks would
 ///         read elements other blocks write); std::out_of_range if a range is outside its array.
 template <typename T, unsigned int S, Variant V, typename U, unsigned int S2, Variant V2>
-void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const View<U, S2, V2>& src,
-                std::int64_t src_first)
+void copy_range(Array<T, S, V>&        a,
+                std::int64_t           first,
+                std::int64_t           last,
+                const View<U, S2, V2>& src,
+                std::int64_t           src_first)
 {
     range_detail::check_range(first, last, a.size(), "device::copy_range: [first, last) outside the array");
     range_detail::check_range(src_first, src_first + (last - first), src.size(),
@@ -334,7 +337,7 @@ T* read_range(const Array<T, S, V>& a, std::int64_t first, std::int64_t last, T*
     {
         const std::int64_t blocks = (last - first + 255) / 256;
         range_detail::read_range<<<static_cast<unsigned int>(blocks < 4096 ? blocks : 4096), 256>>>(a.view(), first,
-                                                                                                   last, out);
+                                                                                                    last, out);
     }
     synchronize();
     return out + (last - first);
