@@ -30,7 +30,9 @@
  *          variants' names (zero::KokkosArray, zero_any::KokkosArray, zero_or_value::KokkosArray):
  *          Array(n), a write phase, compress() by each variant's rule, set_second_value(),
  *          written_chunk_count() and stats(); then Array(image().state), assign(state) and
- *          to_host() against the mirror.
+ *          to_host() against the mirror. Last, pattern::KokkosArray<int>: a connectivity
+ *          written in a Kokkos kernel, compressed to motif chunks of one motif, read back,
+ *          Array(image().state) keeping them.
  */
 
 #include <cstdint> // std::int64_t
@@ -300,6 +302,67 @@ void run_alias(const char* name)
     expect(a.to_host() == mirror && b.to_host() == mirror, "to_host() of the source and the copy");
 }
 
+/// @brief Entry @p e of a hexahedral connectivity, rows of 32 cells (a chunk of 256 entries):
+///        every whole chunk is the first one plus an offset (past the mesh: more planes).
+KOKKOS_INLINE_FUNCTION int hex_entry(std::int64_t e)
+{
+    constexpr std::int64_t nx = 32;
+    constexpr std::int64_t ny = 16;
+    const std::int64_t     c  = e / 8;
+    const int              q  = static_cast<int>(e % 8);
+    const std::int64_t     di = (q == 1 || q == 2 || q == 5 || q == 6) ? 1 : 0;
+    const std::int64_t     dj = (q == 2 || q == 3 || q == 6 || q == 7) ? 1 : 0;
+    const std::int64_t     dk = q >= 4 ? 1 : 0;
+    return static_cast<int>((c % nx + di) + ((nx + 1) * ((c / nx % ny + dj) + ((ny + 1) * (c / (nx * ny) + dk)))));
+}
+
+/// @brief pattern::KokkosArray<int>: a connectivity written in a Kokkos kernel; compress()
+///        makes every whole chunk a motif chunk of one motif (the partial last one keeps its
+///        buffer); read back by a Kokkos kernel; A(image().state) keeps the motif chunks.
+void run_pattern()
+{
+    using A              = shrink_array::pattern::KokkosArray<int, 256>;
+    const std::int64_t n = (8 * 32 * 16 * 8) + 100;
+    std::printf("[pattern::KokkosArray<int>, S=%u] n=%lld\n", A::chunk_size(), static_cast<long long>(n));
+    static_assert(std::is_same_v<A, sk::Array<int, 256, sd::Variant::pattern>>, "the per-variant name is the facade");
+    A                a(n);
+    std::vector<int> mirror(static_cast<std::size_t>(n));
+    for (std::int64_t e = 0; e < n; ++e)
+    {
+        mirror[static_cast<std::size_t>(e)] = hex_entry(e);
+    }
+    {
+        const auto w = a.write();
+        Kokkos::parallel_for("pattern: connectivity", n, KOKKOS_LAMBDA(std::int64_t e) { w(e) = hex_entry(e); });
+        a.end_write();
+    }
+    (void)a.compress();
+    char line[160];
+    std::snprintf(line, sizeof line, "compress(): %llu chunk(s) hold a buffer (1), %d motif(s) (1)", a.materialised(),
+                  a.motif_count());
+    expect(a.materialised() == 1 && a.motif_count() == 1, line);
+    {
+        Kokkos::View<int*> out("out", n);
+        const auto         r = a.read();
+        Kokkos::parallel_for("pattern: read back", n, KOKKOS_LAMBDA(std::int64_t i) { out(i) = r(i); });
+        const auto h     = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
+        long       wrong = 0;
+        for (std::int64_t i = 0; i < n; ++i)
+        {
+            wrong += h(i) == mirror[static_cast<std::size_t>(i)] ? 0 : 1;
+        }
+        std::snprintf(line, sizeof line, "read back in a Kokkos kernel: %ld wrong", wrong);
+        expect(wrong == 0, line);
+    }
+    std::snprintf(line, sizeof line, "bytes(): %zu, under a tenth of the flat array's %zu", a.bytes(),
+                  static_cast<std::size_t>(n) * sizeof(int));
+    expect(a.bytes() * 10 < static_cast<std::size_t>(n) * sizeof(int), line);
+    A b(a.image().state);
+    std::snprintf(line, sizeof line, "A(image().state): %llu chunk(s) hold a buffer, %d motif(s)", b.materialised(),
+                  b.motif_count());
+    expect(b.materialised() == 1 && b.motif_count() == 1 && b.to_host() == mirror, line);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -320,6 +383,7 @@ int main(int argc, char** argv)
         run_alias<sa::zero_any::KokkosArray<double>>("zero_any");
         run_alias<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
         run_alias<sa::zero_any::KokkosArray<double, 256>>("zero_any");
+        run_pattern();
     }
     catch (const std::exception& e)
     {

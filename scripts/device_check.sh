@@ -80,7 +80,7 @@ command -v ninja > /dev/null && gen=(-G Ninja)
 
 echo "device_check: $lang, repo $src at $(git log --oneline -1 2>/dev/null), host $(uname -m), build $build"
 
-targets="device_assign_validation device_write_validation device_arena_validation device_api_validation device_convert_validation device_memory_validation_zero_any device_pattern_validation"
+targets="device_assign_validation device_write_validation device_arena_validation device_api_validation device_convert_validation device_memory_validation_zero_any device_pattern_validation device_pattern_convert_validation"
 cmake_args=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$gxx"
             -DCHUNK_BUILD_VALIDATION=ON -DCHUNK_DEVICE_CORE_CHECK=ON)
 if [ "$lang" = cuda ]; then
@@ -115,7 +115,7 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
         exit 1
     fi
 fi
-[ $pattern_only = 1 ] && targets="device_pattern_validation"
+[ $pattern_only = 1 ] && targets="device_pattern_validation device_pattern_convert_validation"
 # shellcheck disable=SC2086 # the target list splits on purpose
 if ! cmake --build "$build" -j "$jobs" --target $targets device_bench device_pattern_bench > "$logs/build.log" 2>&1; then
     tail -30 "$logs/build.log"

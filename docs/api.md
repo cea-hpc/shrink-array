@@ -263,8 +263,9 @@ device language and links its runtime (`CUDA::cudart`, `hip::host`). Design and 
 | `chunk/device/zero_array.h` | `zero::DeviceArray<T, S = 1024>`, `zero::DeviceView`, `zero::DeviceWriter` | `T{}` |
 | `chunk/device/zero_any_array.h` | `zero_any::DeviceArray`, `DeviceView`, `DeviceWriter` | any value |
 | `chunk/device/zero_or_value_array.h` | `zero_or_value::DeviceArray`, `DeviceView`, `DeviceWriter` | `T{}` or `set_second_value(v)` |
-| `chunk/device/kokkos_adaptor.h` | `zero::KokkosArray`, `zero_any::KokkosArray`, `zero_or_value::KokkosArray` | as above, for Kokkos codes |
-| `chunk/device/arcane_adaptor.h` | `zero::ArcaneArray`, `zero_any::ArcaneArray`, `zero_or_value::ArcaneArray` | as above, for Arcane codes (experimental) |
+| `chunk/device/pattern_array.h` | `pattern::DeviceArray`, `DeviceView`, `DeviceWriter` (integers) | any value, or a shared motif plus an offset (experimental) |
+| `chunk/device/kokkos_adaptor.h` | `zero::KokkosArray`, `zero_any::KokkosArray`, `zero_or_value::KokkosArray`, `pattern::KokkosArray` | as above, for Kokkos codes |
+| `chunk/device/arcane_adaptor.h` | `zero::ArcaneArray`, `zero_any::ArcaneArray`, `zero_or_value::ArcaneArray`, `pattern::ArcaneArray` | as above, for Arcane codes (experimental) |
 
 S = 1024 is the GPU geometry (section 13 of gpu_design.md). What the host arrays share with the
 device ones: `DeviceArray(n)` (a first arena of one buffer per chunk: no phase can exhaust it, no write is lost; it reserves the flat array's memory, `DeviceArray(n, arena_buffers, ...)` starts smaller),
@@ -285,6 +286,13 @@ give the accesses a `RUNCOMMAND_LOOP1` captures, `end_write(queue)`, `compress(q
 own kernels after; the queue must be a CUDA or HIP one (`-A,AcceleratorRuntime=cuda`). Example:
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)
 (`-DCHUNK_DEVICE_ARCANE=ON -DArcane_ROOT=...`).
+
+`pattern::DeviceArray` (and its facades) finds its motifs in `compress()`: a shape two whole
+chunks share is admitted (64 motifs at most), and every chunk of that shape then reads
+`motif[j] + offset` with no buffer of its own; `motif_count()` and `motif_bytes()` give the table.
+A host `pattern::Array`'s export keeps its motif chunks both ways: `DeviceArray(state)` puts
+their motifs in the table, `image()` exports them as motif chunks. A write into a motif chunk
+gives it a buffer, filled from its motif (gpu_design.md 8.4).
 
 ## Names changed in 0.3
 

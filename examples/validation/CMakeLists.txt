@@ -1016,6 +1016,32 @@ if (CHUNK_DEVICE_CORE_CHECK)
     add_test(NAME device_convert_validation COMMAND device_convert_validation)
     set_property(TEST device_convert_validation PROPERTY LABELS validation)
   endif()
+  # device_pattern_convert_validation: a host pattern::Array<int> (on the zero_any library,
+  # as chunk_exchange_validation_pattern_<size>) <-> device::Array of the pattern variant,
+  # its motif chunks kept both ways; in two halves as device_convert_validation.
+  if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE} AND _convert_ok)
+    add_library(device_pattern_convert_device OBJECT device_pattern_convert_device.cu)
+    set_source_files_properties(device_pattern_convert_device.cu PROPERTIES LANGUAGE ${_dev_lang})
+    set_target_properties(device_pattern_convert_device PROPERTIES ${_dev_lang}_STANDARD 20
+                          ${_dev_lang}_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(device_pattern_convert_device PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+    target_include_directories(device_pattern_convert_device PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+            ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+    add_executable(device_pattern_convert_validation device_pattern_convert_validation.cpp
+                   $<TARGET_OBJECTS:device_pattern_convert_device>)
+    target_link_libraries(device_pattern_convert_validation PRIVATE chunk_zero_any_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(device_pattern_convert_validation CHUNK_VARIANT_ZERO_ANY ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(device_pattern_convert_validation)
+    set_target_properties(device_pattern_convert_validation PROPERTIES LINKER_LANGUAGE CXX)
+    if (_dev_lang STREQUAL "CUDA")
+      target_link_libraries(device_pattern_convert_validation PRIVATE CUDA::cudart)
+    else()
+      target_link_libraries(device_pattern_convert_validation PRIVATE hip::host)
+    endif()
+    add_test(NAME device_pattern_convert_validation COMMAND device_pattern_convert_validation)
+    set_property(TEST device_pattern_convert_validation PROPERTY LABELS validation)
+  endif()
   # device_memory_validation_<variant>: stage 1's criterion, the same final memory as the
   # CPU variant at equal geometry -- the same writes on a host array and a device::Array of
   # the same variant, the layouts compared chunk by chunk after every compression. Two

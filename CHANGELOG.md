@@ -56,6 +56,15 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `pattern::DeviceArray<T, S = 1024>`, `DeviceView`, `DeviceWriter` (`chunk/device/pattern_array.h`),
+  `pattern::KokkosArray` and `pattern::ArcaneArray` (experimental): the pattern variant on the
+  GPU (docs/gpu_design.md 8.4), `device::Array<T, S, device::Variant::pattern>`, integers.
+  `compress()` admits a shape two whole chunks share (64 motifs at most, found on the device:
+  `chunk/device/motif.h`) and makes every chunk of that shape a motif chunk, no buffer;
+  `motif_count()`, `motif_bytes()`. `Array(state)` / `assign(state)` keep a host
+  `pattern::Array`'s motif chunks, `image()` exports them. Checked by
+  `device_pattern_validation`, `device_pattern_convert_validation` (host <-> device),
+  `kokkos_validation` and `arcane_validation`; measured by `device_pattern_bench`.
 - The GPU arrays under the host variants' names (experimental, chunk/device/):
   `zero::DeviceArray<T, S = 1024>`, `zero_any::DeviceArray`, `zero_or_value::DeviceArray`, with
   their `DeviceView` and `DeviceWriter` (`chunk/device/zero_array.h`, `zero_any_array.h`,
