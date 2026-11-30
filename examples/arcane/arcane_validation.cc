@@ -33,7 +33,8 @@
  *          command, compressed to motif chunks of one motif, Array(image().state) keeping them.
  *          The range operations (fill_range, copy_range, transform_range(s), read_range) with
  *          NumArray spans and two facade arrays; the sizing (resize, reserve, shrink_to_fit,
- *          clear). Last, a Sequential queue refused by write().
+ *          clear); ArcaneDynArray (analyze, rechunk_to, adapt, a write phase through visit()).
+ *          Last, a Sequential queue refused by write().
  */
 
 #include <algorithm>   // std::fill
@@ -531,6 +532,75 @@ void run_resize(Q queue)
     expect(a.empty() && a.materialised() == 0 && a.capacity() == 8 * 256, "clear(): empty, no buffer, capacity kept");
 }
 
+/// @brief A write phase over the facade Array of a DynArray's moment: w(i) = 1 + (i / 64) % 3.
+///        A named functor: nvcc refuses an extended lambda written inside another lambda.
+template <typename Q>
+struct WriteBlocks
+{
+    Q            queue;
+    std::int64_t n;
+
+    template <typename A>
+    void operator()(A& x) const
+    {
+        const auto w = x.write(queue);
+        loop(queue, 0, n, [=] ARCCORE_HOST_DEVICE(std::int64_t i) { w(i) = static_cast<double>(1 + (i / 64) % 3); });
+        x.end_write(queue);
+    }
+};
+
+/// @brief The dynamic chunk size of the facade (ArcaneDynArray): a write phase through visit(),
+///        analyze(), rechunk_to() every size, adapt(), the range operations.
+template <typename Q>
+void run_dyn(Q queue)
+{
+    namespace sa         = shrink_array;
+    using A              = sa::zero_any::ArcaneDynArray<double>;
+    const std::int64_t n = 64 * 1024 + 5;
+    std::printf("[dynamic chunk size: zero_any::ArcaneDynArray<double>] n=%lld\n", static_cast<long long>(n));
+    char                line[160];
+    A                   a(n, 256);
+    std::vector<double> m(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        m[static_cast<std::size_t>(i)] = static_cast<double>(1 + (i / 64) % 3);
+    }
+    a.visit(WriteBlocks<Q>{queue, n});
+    (void)a.compress(queue);
+    expect(a.chunk_size() == 256 && a.to_host(queue) == m, "a write phase through visit(), compress()");
+    const auto rep = a.analyze(queue);
+    std::snprintf(line, sizeof line, "analyze(): %zu rows, at 256 %lld materialised (the %lld whole chunks)",
+                  rep.table.size(), static_cast<long long>(rep.table[static_cast<std::size_t>(rep.cur)].mat),
+                  static_cast<long long>(n / 256));
+    expect(rep.table.size() == 5 && rep.table[static_cast<std::size_t>(rep.cur)].mat == n / 256 &&
+               rep.table[0].size == 64 && rep.table[0].mat == 0,
+           line);
+    bool kept = true;
+    for (const unsigned int s : A::sizes)
+    {
+        a.rechunk_to(queue, s);
+        kept = kept && a.chunk_size() == s && a.to_host(queue) == m;
+    }
+    expect(kept, "rechunk_to() 256, 512, 1024, 2048: the elements kept");
+    const unsigned int s = a.adapt(queue, 0.0, 0.0);
+    std::snprintf(line, sizeof line, "adapt(0, 0): chunk size %u (the analysis's least memory)", s);
+    const auto again = a.analyze(queue);
+    expect(s == again.table[static_cast<std::size_t>(again.best)].size && a.to_host(queue) == m, line);
+    A b(n, 512);
+    sc::copy_range(queue, b, 0, n, a, 0);
+    sc::fill_range(queue, b, 10, 20, 9.0);
+    std::fill(m.begin() + 10, m.begin() + 20, 9.0);
+    Arcane::NumArray<double, Arcane::MDDim1> out(static_cast<Arcane::Int32>(n));
+    sc::read_range(queue, b, 0, n, out.to1DSpan());
+    long bad = 0;
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        bad += out(static_cast<Arcane::Int32>(i)) == m[static_cast<std::size_t>(i)] ? 0 : 1;
+    }
+    std::snprintf(line, sizeof line, "copy_range between DynArrays, fill_range, read_range: %ld wrong", bad);
+    expect(bad == 0 && b.chunk_size() == 512, line);
+}
+
 void run_all()
 {
     using namespace Arcane;
@@ -553,6 +623,7 @@ void run_all()
     run_pattern(queue);
     run_ranges(queue);
     run_resize(queue);
+    run_dyn(queue);
 
     // A host queue: write() refuses it before any command touches device memory.
     std::printf("[a Sequential queue]\n");

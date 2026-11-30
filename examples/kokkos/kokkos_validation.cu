@@ -34,7 +34,8 @@
  *          written in a Kokkos kernel, compressed to motif chunks of one motif, read back,
  *          Array(image().state) keeping them. Then the range operations (fill_range,
  *          copy_range, transform_range(s), read_range) with Kokkos::Views and two facade arrays,
- *          and the sizing (resize, reserve, shrink_to_fit, clear).
+ *          and the sizing (resize, reserve, shrink_to_fit, clear); KokkosDynArray (analyze,
+ *          rechunk_to, adapt, a write phase through visit()).
  */
 
 #include <algorithm> // std::fill
@@ -471,6 +472,85 @@ void run_resize()
     expect(a.empty() && a.materialised() == 0 && a.capacity() == 8 * 256, "clear(): empty, no buffer, capacity kept");
 }
 
+/// @brief A write phase over the facade Array of a DynArray's moment: w(i) = 1 + (i / 64) % 3
+///        (uniform per 64 elements). A named functor: nvcc refuses a KOKKOS_LAMBDA written
+///        inside another lambda.
+struct WriteBlocks
+{
+    std::int64_t n;
+
+    template <typename A>
+    void operator()(A& x) const
+    {
+        const auto w = x.write();
+        Kokkos::parallel_for(
+            "dyn: blocks", n, KOKKOS_LAMBDA(std::int64_t i) { w(i) = static_cast<double>(1 + (i / 64) % 3); });
+        x.end_write();
+    }
+};
+
+/// @brief The dynamic chunk size of the facade (KokkosDynArray): a write phase through visit(),
+///        analyze(), rechunk_to() every size, adapt(), the range operations, between two
+///        DynArrays of other chunk sizes.
+void run_dyn()
+{
+    namespace sa         = shrink_array;
+    using A              = sa::zero_any::KokkosDynArray<double>;
+    const std::int64_t n = 64 * 1024 + 5;
+    std::printf("[dynamic chunk size: zero_any::KokkosDynArray<double>] n=%lld\n", static_cast<long long>(n));
+    char                line[160];
+    A                   a(n, 256);
+    std::vector<double> m(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        m[static_cast<std::size_t>(i)] = static_cast<double>(1 + (i / 64) % 3);
+    }
+    a.visit(WriteBlocks{n});
+    (void)a.compress();
+    expect(a.chunk_size() == 256 && a.to_host() == m, "a write phase through visit(), compress()");
+    const auto rep = a.analyze();
+    // Every whole chunk of 256 holds four values; the last one, 5 elements, one.
+    std::snprintf(line, sizeof line, "analyze(): %zu rows, at 256 %lld materialised (the %lld whole chunks)",
+                  rep.table.size(), static_cast<long long>(rep.table[static_cast<std::size_t>(rep.cur)].mat),
+                  static_cast<long long>(n / 256));
+    expect(rep.table.size() == 5 && rep.table[static_cast<std::size_t>(rep.cur)].mat == n / 256 &&
+               rep.table[0].size == 64 && rep.table[0].mat == 0,
+           line);
+    bool kept = true;
+    for (const unsigned int s : A::sizes)
+    {
+        a.rechunk_to(s);
+        kept = kept && a.chunk_size() == s && a.to_host() == m;
+    }
+    expect(kept, "rechunk_to() 256, 512, 1024, 2048: the elements kept");
+    a.rechunk_to(1024);
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        m[static_cast<std::size_t>(i)] = (i / 64) % 3 == 0 ? 1.0 : 0.0; // a chunk of 64 in 3 non-zero
+    }
+    Kokkos::View<double*> src("src", n);
+    Kokkos::parallel_for("dyn: src", n, KOKKOS_LAMBDA(std::int64_t i) { src(i) = (i / 64) % 3 == 0 ? 1.0 : 0.0; });
+    sk::copy_range(a, 0, n, src);
+    (void)a.compress();
+    const unsigned int s = a.adapt(0.0, 0.0);
+    std::snprintf(line, sizeof line, "adapt(0, 0): chunk size %u (the analysis's least memory)", s);
+    expect(s == a.analyze().table[static_cast<std::size_t>(a.analyze().best)].size && a.to_host() == m, line);
+    A b(n, 512);
+    sk::copy_range(b, 0, n, a, 0);
+    sk::fill_range(b, 10, 20, 9.0);
+    std::fill(m.begin() + 10, m.begin() + 20, 9.0);
+    Kokkos::View<double*> out("out", n);
+    sk::read_range(b, 0, n, out);
+    const auto h  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
+    long       bad = 0;
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        bad += h(i) == m[static_cast<std::size_t>(i)] ? 0 : 1;
+    }
+    std::snprintf(line, sizeof line, "copy_range between DynArrays, fill_range, read_range: %ld wrong", bad);
+    expect(bad == 0 && b.chunk_size() == 512, line);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -494,6 +574,7 @@ int main(int argc, char** argv)
         run_pattern();
         run_ranges();
         run_resize();
+        run_dyn();
     }
     catch (const std::exception& e)
     {

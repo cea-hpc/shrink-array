@@ -310,6 +310,20 @@ device). The facades have them as free functions: `fill_range(a, ...)` on a `Kok
 Kokkos fence first), `fill_range(queue, a, ...)` on an `ArcaneArray` (the queue waited for first);
 a facade array is a source as is.
 
+A chunk size chosen at run time (`chunk/device/dyn_array.h`, the `_dyn` arrays' geometry):
+`zero::DeviceDynArray<T>` (and `zero_any::`, `zero_or_value::`, `pattern::`; `KokkosDynArray`,
+`ArcaneDynArray` for the facades) takes a chunk size among 256, 512, 1024, 2048
+(`device::DynArray<T, V, Sizes...>` for other sets). `DynArray(n, s)`, `DynArray(state)` (the
+state's chunk size), `chunk_size()`, `set_chunk_size(s)` (an empty array; `false` with elements),
+`rechunk_to(s)` (the elements copied into chunks of `s`: the peak is both arrays),
+`analyze()` (`ChunkSizeAdvisor::analyze`, `chunk/device/rechunk.h`: the materialised windows and
+model memory at S/4 .. 4S, exact), `adapt(min_gain_frac, min_gain_bytes)` (re-chunks to the least
+memory past both deadbands), the sizing, `compress()`, the conversion and the range operations.
+A kernel of the caller's takes the array of the moment through `visit(f)`, `f` called with the
+`Array<T, S, V>&` (the facade's Array in `KokkosDynArray`, `ArcaneDynArray`); a `KOKKOS_LAMBDA` or
+a `RUNCOMMAND_LOOP` lambda goes in a named functor's templated `operator()`, not in a lambda
+(nvcc refuses an extended lambda inside another).
+
 `pattern::DeviceArray` (and its facades) finds its motifs in `compress()`: a shape two whole
 chunks share is admitted (64 motifs at most), and every chunk of that shape then reads
 `motif[j] + offset` with no buffer of its own; `motif_count()` and `motif_bytes()` give the table.

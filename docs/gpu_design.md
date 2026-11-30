@@ -456,6 +456,21 @@ made of phases.
 
 It comes **after** fixed geometry in the plan (section 13).
 
+**As built (stage 5, November 2026):** S stays a compile-time constant in the kernels (the
+index's shift and mask, the write path's blocks and shared memory); the run-time chunk size is
+`device::DynArray<T, V, Sizes...>` (`chunk/device/dyn_array.h`), which holds one
+`device::Array<T, S, V>` for S among `Sizes` (256 to 2048 under the per-variant names
+`zero::DeviceDynArray`, ...; `KokkosDynArray`, `ArcaneDynArray` for the facades) and re-chunks
+by `rechunk_copy` (`chunk/device/rechunk.h`): a `copy_range` from the old array's view into a
+new one, whose whole windows that read one foldable value fold as they are written, then the
+swap. The caller's kernels take the array of the moment through `visit()`, instantiated for
+each size. `ChunkSizeAdvisor::analyze` counts, in one pass, the windows that stay materialised at
+S/2^l (sub-windows of every materialised chunk, a block per chunk) and at S*2^k (runs of chunks
+that read one foldable value), exact where the host samples; `adapt()` re-chunks to the least
+memory when it clears the host RechunkPolicy's two deadbands, without its hysteresis across
+ticks. Not done: freeing the old array's chunks as the copy goes, which would not lower the peak
+while an arena is freed whole (the peak is both arrays).
+
 ## 10. Memory model and device code rules
 
 - **No inter-thread wait** in a kernel: no spin, no bounded wait. A lost CAS is resolved by
