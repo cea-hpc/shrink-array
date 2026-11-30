@@ -654,6 +654,12 @@ GPU, projetées par l'hôte. Sans cela (bdcb281b3, la migration du pilote), la l
 partagé coûtait 640x celle du tableau device sur le GH200 : chaque phase hôte déplaçait les pages,
 le kernel suivant les rapatriait par fautes.
 
+L'écriture hôte prenait alors un tampon sous un verrou par chunk compressé. Prise comme le device
+la prend (0167ebb57 : un dépilement ou un bump du fragment du chunk par `std::atomic_ref`, sans
+verrou ; les tampons des publications perdues rendus à `end_host_write()`), les 64 threads du GH200
+écrivent en 21,8 ms au lieu de 45,8 (le chemin device 85,7 ms), un passage complet en 39,3 ms au
+lieu de 51,8 (0,25x les 156,8 du chemin device).
+
 **La façade Arcane (novembre 2026) :** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, les mêmes
 phases sur la `RunQueue` et le `RUNCOMMAND_LOOP1` d'Arcane) et
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) passent

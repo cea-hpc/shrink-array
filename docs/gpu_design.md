@@ -633,6 +633,12 @@ by the host. Without that (bdcb281b3, the driver's migration) the GH200's GPU re
 array was 640x the device one's: each host phase moved the pages, the next kernel faulted them
 back.
 
+The host write then took a buffer under one lock per compressed chunk. Taken as the device
+takes it (0167ebb57: a pop or a bump of the chunk's shard through `std::atomic_ref`, no lock; the
+lost publications' buffers given back at `end_host_write()`), the GH200's 64 threads write in
+21.8 ms instead of 45.8 (the device path 85.7 ms), a whole pass in 39.3 ms instead of 51.8
+(0.25x the device path's 156.8).
+
 **The Arcane facade (November 2026):** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, the same
 phases on Arcane's `RunQueue` and `RUNCOMMAND_LOOP1`) and
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) pass on
