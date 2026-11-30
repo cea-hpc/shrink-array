@@ -683,7 +683,20 @@ for its hash), the rest on the host (64K candidates copied and sorted). The pass
 each hash into a set on the device and records a hash once, by the second chunk that has it
 (motif.h, `MotifRepeats`); the host copies one counter, and a few repeats when there are some,
 then runs the pass again after an admission. RTX A1000: random ints 7.1 -> 3.4 ms, the first
-`compress()` of the connectivity 9.4 -> 8.8 ms (two passes). Cluster figures to come.
+`compress()` of the connectivity 9.4 -> 8.8 ms (two passes). On the cluster (ab9c71698),
+before -> after:
+
+| | GH200 | MI300A |
+|---|---|---|
+| `compress()` of random ints | 5.7 -> 2.14 ms (zero_any 0.23) | 15.2 -> 2.63 ms (zero_any 0.41) |
+| first `compress()` of the connectivity | 5.8 -> 4.86 ms | 76 -> 18.4 ms |
+| 16 band renumberings: `compress()` | 4.4 -> 3.63 ms (zero_any 3.65) | 11.1 -> 7.8 ms (zero_any 4.7) |
+
+Reads and writes unchanged. On data without motifs the pass now costs one read of every
+chunk (GH200: 4 GiB in 2.1 ms). The MI300A's first `compress()` of the connectivity was still
+18 ms for two passes of about 2.6: its 2^20 chunks of one shape each made a CAS on the same
+slot of the set, across the XCDs; a load of the slot now comes first, and a shape already
+recorded costs no atomic.
 
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
 against a flat array (details and the bench in [gpu/proto](../gpu/proto/README.md)):
