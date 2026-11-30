@@ -532,18 +532,6 @@ class Array
     ///        arena's free count to be counted again.
     void end_host_write();
 
-    /// @brief Memory::shared: the descriptors, the buffers and the motif table moved to the
-    ///        device's memory before a GPU phase (cudaMemPrefetchAsync, hipMemPrefetchAsync), on
-    ///        the default stream; nothing in device memory. Asynchronous.
-    void prefetch_to_device() const noexcept
-    {
-        if (where_ == Memory::shared)
-        {
-            device::prefetch_to_device(desc_, static_cast<std::size_t>(cap_chunks_) * sizeof(ChunkDesc<T, V>));
-            device::prefetch_to_device(motifs_, motifs_ != nullptr ? std::size_t{max_motifs} * S * sizeof(T) : 0);
-            arena_.prefetch_to_device();
-        }
-    }
 
     /// @brief Chunks holding a buffer (waits).
     [[nodiscard]] unsigned long long materialised() const;

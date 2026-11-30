@@ -55,7 +55,7 @@ zero::DeviceArray zero::DeviceView zero::DeviceWriter
 size n_chunks chunk_size stats written_chunk_count materialised default_arena compress view writer
 parallel_for_chunks finish assign image to_host
 resize reserve clear shrink_to_fit capacity empty
-Memory memory host_view host_writer end_host_write HostWriter prefetch_to_device
+Memory memory host_view host_writer end_host_write HostWriter
 
 [chunk/device/zero_any_array.h]
 zero_any::DeviceArray zero_any::DeviceView zero_any::DeviceWriter
