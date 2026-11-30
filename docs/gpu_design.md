@@ -711,8 +711,16 @@ settle that fills them from their motif. The cost is `assign()`'s first write in
 without a buffer (the claim, the fresh buffer, the `written` bitmap: `device_bench`'s "first
 write, grid-stride", 44x to 72x on the MI300A), not the motif: `zero_any`'s chunks are all
 materialised in this bench, so its writes are plain stores. The same renumberings by
-`parallel_for_chunks` (a block per chunk, the vote before materialising), RTX A1000: pattern
-1.65x the flat array, zero_any 1.46x. A code that rewrites whole chunks of a pattern array
+`parallel_for_chunks` (a block per chunk, the vote before materialising), at ff3b39e44, against
+the flat array:
+
+| | `assign()` writes | `parallel_for_chunks` writes | its `compress()` |
+|---|---|---|---|
+| RTX A1000, zero_any / pattern | 1.52x / 8.06x | 1.46x / 1.65x | |
+| GH200, zero_any / pattern | 1.71x / 9.35x | 1.55x / 2.00x | 3.6 / 3.4 ms |
+| MI300A, zero_any / pattern | 2.03x / 39.6x | 1.72x / 2.34x | 4.7 / 7.1 ms |
+
+A code that rewrites whole chunks of a pattern array
 writes them by `parallel_for_chunks`; `assign()` is for scattered writes.
 
 **Stage 0, done on a laptop GPU (RTX A1000, sm_86, November 2026)**, 1 GiB of doubles, ratios
