@@ -28,7 +28,8 @@
  *            random order: a gather), reduced -- the median pass;
  *          - 16 renumberings of a band of 1/16 of the cells (node order rotated, then put back),
  *            by Writer::assign one thread per entry with finish(), then compress(): a motif
- *            chunk rewritten, a new motif admitted;
+ *            chunk rewritten, a new motif admitted; then the same by parallel_for_chunks (a
+ *            block per chunk, the vote before materialising: the way to rewrite whole chunks);
  *          - compress() of an array of random ints (no motif): the pattern variant hashes every
  *            materialised chunk where zero_any's scan stops at its first differing element.
  *          The sums are compared with the flat array's.
@@ -79,6 +80,17 @@ struct Conn
     __device__ int operator()(std::int64_t e) const noexcept
     {
         return conn(e, 0);
+    }
+};
+
+/// @brief The connectivity with its node order rotated by @p rot (a band's renumbering).
+struct BandConn
+{
+    int rot;
+
+    __device__ int operator()(std::int64_t e) const noexcept
+    {
+        return conn(e, rot);
     }
 };
 
@@ -223,6 +235,10 @@ struct Flat
     {
         flat_band<<<grid, block>>>(p, lo, hi, rot);
     }
+    void band_aligned(std::int64_t lo, std::int64_t hi, int rot)
+    {
+        flat_band<<<grid, block>>>(p, lo, hi, rot);
+    }
     [[nodiscard]] FlatView reader() const
     {
         return FlatView{p};
@@ -261,6 +277,10 @@ struct Shrink
         array_band<V><<<grid, block>>>(a.writer(), lo, hi, rot);
         a.finish();
     }
+    void band_aligned(std::int64_t lo, std::int64_t hi, int rot)
+    {
+        a.parallel_for_chunks(lo, hi, BandConn{rot});
+    }
     [[nodiscard]] sd::View<int, S, V> reader() const
     {
         return a.view();
@@ -291,7 +311,8 @@ struct Shrink
 
 struct Result
 {
-    double             fill, compress, seq, rnd, band_write, band_compress, random_compress, bytes;
+    double             fill, compress, seq, rnd, band_write, band_compress, band_aligned, band_aligned_compress;
+    double             random_compress, bytes;
     unsigned long long folded, sum_seq, sum_rnd;
     int                motifs;
 };
@@ -339,6 +360,15 @@ Result run(std::int64_t cells, int reps, unsigned long long* d_sum)
             st->band(lo, lo + band, 0);
             (void)st->compress();
         }
+        for (int k = 0; k < 16; ++k)
+        {
+            const std::int64_t lo  = static_cast<std::int64_t>(k) * band;
+            const int          rot = (k % 2 == 0) ? 3 : 0;
+            r.band_aligned += time_once([&] { st->band_aligned(lo, lo + band, rot); });
+            r.band_aligned_compress += time_once([&] { (void)st->compress(); });
+            st->band_aligned(lo, lo + band, 0);
+            (void)st->compress();
+        }
         std::printf("  %llu chunks folded by the first compress(), %d motif(s); %.3f GB held\n", r.folded, r.motifs,
                     r.bytes / 1e9);
     }
@@ -364,6 +394,8 @@ void report(const Result& s, const Result& f)
     line("cell loop, random order (median pass)", s.rnd, f.rnd);
     line("16 band renumberings: writes + finish()", s.band_write, f.band_write);
     line("16 band renumberings: compress()", s.band_compress, f.band_compress);
+    line("the same by parallel_for_chunks: writes", s.band_aligned, f.band_aligned);
+    line("the same by parallel_for_chunks: compress()", s.band_aligned_compress, f.band_aligned_compress);
     std::printf("  %-44s %10.3f ms\n", "compress() of random ints (no motif)", s.random_compress);
     std::printf("  memory: %.3f GB against %.3f GB flat (%.2f%%)\n", s.bytes / 1e9, f.bytes / 1e9,
                 100.0 * s.bytes / f.bytes);

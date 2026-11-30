@@ -727,6 +727,18 @@ en tout. La passe des autres variantes n'a pas bougé (device_bench, MI300A, 8 G
 `compress()` de 10 Go où chaque chunk se replie, 4,7 / 3,7 ms à S = 256 / 1024, comme au
 tableau plus haut ; les lignes `assign()` dans le bruit des runs précédents).
 
+**Les renumérotations de bande** (9,2x le plat sur le GH200, 35x sur le MI300A, contre 1,7x et 2x
+pour `zero_any`) : un profil Nsight Systems sur la RTX A1000 met 2,97 ms d'une renumérotation
+dans `array_band` -- `Writer::assign`, un thread par entrée, dans des chunks motif -- et 0,06 ms
+dans le settle qui les remplit depuis leur motif. Le coût est celui de la première écriture
+d'`assign()` dans un chunk sans buffer (le claim, le buffer frais, le bitmap `written` : la
+« première écriture, grid-stride » de `device_bench`, 44x à 72x sur le MI300A), pas celui du
+motif : les chunks de `zero_any` sont tous matérialisés dans ce banc, ses écritures y sont de
+simples stores. Les mêmes renumérotations par `parallel_for_chunks` (un bloc par chunk, le vote
+avant de matérialiser), RTX A1000 : pattern 1,65x le plat, zero_any 1,46x. Un code qui réécrit
+des chunks entiers d'un tableau pattern les écrit par `parallel_for_chunks` ; `assign()` est
+pour les écritures dispersées.
+
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :
 
