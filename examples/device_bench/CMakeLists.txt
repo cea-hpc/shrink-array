@@ -16,3 +16,14 @@ target_compile_options(device_bench PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>
 target_include_directories(device_bench PRIVATE
         $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
         ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+
+# device_pattern_bench: the pattern variant on a mesh connectivity (docs/gpu_design.md 8.4,
+# stage 4), against a flat int array and zero_any.
+add_executable(device_pattern_bench device_pattern_bench.cu)
+set_source_files_properties(device_pattern_bench.cu PROPERTIES LANGUAGE ${CHUNK_DEVICE_LANGUAGE})
+set_target_properties(device_pattern_bench PROPERTIES ${CHUNK_DEVICE_LANGUAGE}_STANDARD 20
+                      ${CHUNK_DEVICE_LANGUAGE}_STANDARD_REQUIRED ON)
+target_compile_options(device_pattern_bench PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+target_include_directories(device_pattern_bench PRIVATE
+        $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+        ${PROJECT_SOURCE_DIR}/fast_allocators/public)

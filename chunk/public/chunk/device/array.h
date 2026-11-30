@@ -56,6 +56,7 @@
 #include "chunk/device/block_write.h"   // Writer, Span, WriteCounters, kernels
 #include "chunk/device/chunk_desc.h"    // ChunkDesc
 #include "chunk/device/compress.h"      // kernels::compress_chunks
+#include "chunk/device/motif.h"         // kernels::compress_pattern, make_motif, apply_motifs, MotifTable
 #include "chunk/device/view.h"          // View
 #include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, detail::motif_element
 #include "chunk/internal/same_value.h"  // same_value
@@ -77,6 +78,10 @@ __global__ void init_desc(ChunkDesc<T, V>* desc, std::int64_t n_chunks, T consta
         if constexpr (V != Variant::zero)
         {
             desc[c].constant = constant;
+        }
+        if constexpr (V == Variant::pattern)
+        {
+            desc[c].motif = nullptr;
         }
     }
 }
@@ -241,6 +246,8 @@ template <typename T, unsigned int S, Variant V = Variant::zero_any>
 class Array
 {
     static_assert(std::is_trivially_copyable_v<T>, "device::Array: trivially copyable elements");
+    static_assert(V != Variant::pattern || (std::is_integral_v<T> && !std::is_same_v<T, bool>),
+                  "device::Array: the pattern variant holds integers (a motif plus an offset, wrapping)");
 
   public:
     using value_type = T;                    ///< The element type, as the host arrays'.
@@ -251,6 +258,12 @@ class Array
 
     /// Spare slots of the write path: more than the warps resident on an H100 or an MI300A.
     static constexpr unsigned long long spare_slots = 1ULL << 14;
+
+    /// pattern: entries of the motif table (S elements each); a motif past them is not admitted.
+    static constexpr int max_motifs = 64;
+
+    /// pattern: candidates one pass records (motif.h); past them a chunk waits for the next pass.
+    static constexpr unsigned long long motif_candidates = 1ULL << 16;
 
     /// @brief @p n elements reading @p constant; an arena of @p arena_buffers buffers to start;
     ///        an append-buffer of @p append_capacity entries (0: 1% of the arena's elements,
@@ -383,6 +396,20 @@ class Array
     ///        second value unless it is T{}. Between phases. Waits.
     [[nodiscard]] ArrayImage<T> image() const;
 
+    /// @brief pattern: motifs in the table (admitted by the passes, never removed yet).
+    [[nodiscard]] int motif_count() const noexcept
+        requires(V == Variant::pattern)
+    {
+        return n_motifs_;
+    }
+
+    /// @brief pattern: bytes of the motif table's entries in use.
+    [[nodiscard]] std::size_t motif_bytes() const noexcept
+        requires(V == Variant::pattern)
+    {
+        return static_cast<std::size_t>(n_motifs_) * S * sizeof(T);
+    }
+
     /// @brief Elements.
     [[nodiscard]] std::int64_t size() const noexcept
     {
@@ -450,6 +477,8 @@ class Array
     template <int BLOCK, typename F>
     void                             finish_from(const WriteCounters& first, const F* f);
     [[nodiscard]] unsigned long long replay_appends();
+    [[nodiscard]] unsigned long long admit_motifs();
+    void                             compress_begin_pattern();
     void                             keep_headroom(unsigned long long taken, unsigned long long demand, bool exact);
     [[nodiscard]] unsigned long long headroom() const noexcept
     {
@@ -493,6 +522,13 @@ class Array
     unsigned long long  peak_demand_    = 0;       ///< most buffers one phase needed (keep_headroom)
     unsigned long long  free_hint_      = 0;       ///< free buffers at most, while free_known_
     bool                free_known_     = false;   ///< free_hint_ counted since the last in_use()
+    T*                  motifs_     = nullptr; ///< pattern: max_motifs entries of S elements
+    unsigned long long* motif_hash_ = nullptr; ///< pattern: their hashes (device)
+    std::vector<unsigned long long> motif_hash_host_; ///< pattern: the same, n_motifs_ of them
+    int                 n_motifs_   = 0;
+    std::int64_t*       cand_chunk_ = nullptr; ///< pattern: the pass's candidates (motif.h)
+    unsigned long long* cand_hash_  = nullptr;
+    unsigned long long* cand_count_ = nullptr;
     DeviceArena<T, S>   arena_;
 };
 
@@ -537,6 +573,15 @@ Array<T, S, V>::Array(std::int64_t n, unsigned long long arena_buffers, T consta
     zero(appended_, (nc + 31) / 32 + 1);
     zero(counters_, 1);
     zero(spare_, spare_slots);
+    if constexpr (V == Variant::pattern)
+    {
+        motifs_     = allocate<T>(static_cast<std::size_t>(max_motifs) * S);
+        motif_hash_ = allocate<unsigned long long>(static_cast<std::size_t>(max_motifs));
+        cand_chunk_ = allocate<std::int64_t>(static_cast<std::size_t>(motif_candidates));
+        cand_hash_  = allocate<unsigned long long>(static_cast<std::size_t>(motif_candidates));
+        cand_count_ = allocate<unsigned long long>(1);
+        zero(cand_count_, 1);
+    }
     kernels::reset_append<<<256, 256>>>(append_index_, append_capacity_);
     fit_lost_list();
     if (n_chunks_ > 0)
@@ -562,6 +607,11 @@ Array<T, S, V>::~Array()
     release(append_index_);
     release(append_value_);
     release(appended_);
+    release(motifs_);
+    release(motif_hash_);
+    release(cand_chunk_);
+    release(cand_hash_);
+    release(cand_count_);
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -964,16 +1014,58 @@ void Array<T, S, V>::compress_begin()
     arena_.normalise();
     if (n_chunks_ > 0)
     {
-        const std::int64_t warps_per_block = 256 / warp_size;
-        const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
-        kernels::compress_chunks<T, S, V>
-            <<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(desc_, n_, arena_.ref(), second_, d);
+        if constexpr (V == Variant::pattern)
+        {
+            compress_begin_pattern();
+        }
+        else
+        {
+            const std::int64_t warps_per_block = 256 / warp_size;
+            const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
+            kernels::compress_chunks<T, S, V>
+                <<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(desc_, n_, arena_.ref(), second_, d);
+        }
     }
+}
+
+/// @details pattern: the pass kernel (motif.h) into scratch_, its candidate list emptied first.
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::compress_begin_pattern()
+{
+    const std::int64_t warps_per_block = 256 / warp_size;
+    const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
+    zero(scratch_, 1);
+    zero(cand_count_, 1);
+    kernels::compress_pattern<T, S><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
+        desc_, n_, arena_.ref(), MotifTable<T>{motifs_, motif_hash_, n_motifs_},
+        MotifCandidates{cand_chunk_, cand_hash_, cand_count_, motif_candidates}, scratch_);
 }
 
 template <typename T, unsigned int S, Variant V>
 unsigned long long Array<T, S, V>::compress_end(unsigned long long folded)
 {
+    if constexpr (V == Variant::pattern)
+    {
+        // After the pass (its candidates), before the arenas go back. A candidate list that
+        // overflowed left chunks unrecorded: once a motif is admitted, the pass again matches
+        // them against the table (a 2^30-int connectivity has 2^20 chunks, the list 2^16).
+        for (int round = 0; round < 8; ++round)
+        {
+            unsigned long long count = 0;
+            copy(&count, cand_count_, 1);
+            const int before = n_motifs_;
+            folded += admit_motifs();
+            if (count <= motif_candidates || n_motifs_ == before)
+            {
+                break;
+            }
+            compress_begin_pattern();
+            synchronize();
+            unsigned long long more = 0;
+            copy(&more, scratch_, 1);
+            folded += more;
+        }
+    }
     if (folded > 0)
     {
         const auto chunks = static_cast<unsigned long long>(n_chunks_);
@@ -981,6 +1073,74 @@ unsigned long long Array<T, S, V>::compress_end(unsigned long long folded)
         free_known_ = false;                                                  // counted again at the next finish()
     }
     return folded;
+}
+
+/// @details pattern, after the pass: its candidates grouped by hash on the host; a hash two
+///          chunks or more share is admitted (its first chunk normalised into the table), then
+///          the chunks of the admitted hashes compared with the table (motif.h). Returns the
+///          chunks that became motif chunks. Waits.
+template <typename T, unsigned int S, Variant V>
+unsigned long long Array<T, S, V>::admit_motifs()
+{
+    synchronize();
+    unsigned long long count = 0;
+    copy(&count, cand_count_, 1);
+    if (count == 0 || n_motifs_ == max_motifs)
+    {
+        return 0;
+    }
+    const auto                      m = static_cast<std::size_t>(count < motif_candidates ? count : motif_candidates);
+    std::vector<std::int64_t>       chunks(m);
+    std::vector<unsigned long long> hashes(m);
+    copy(chunks.data(), cand_chunk_, m);
+    copy(hashes.data(), cand_hash_, m);
+    std::vector<std::size_t> order(m);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return hashes[a] < hashes[b]; });
+    std::vector<std::int64_t>       apply_chunks;
+    std::vector<unsigned long long> apply_hashes;
+    for (std::size_t k = 0; k < m;)
+    {
+        std::size_t end = k + 1;
+        while (end < m && hashes[order[end]] == hashes[order[k]])
+        {
+            ++end;
+        }
+        if (end - k >= 2 && n_motifs_ < max_motifs) // a shape two chunks share: admitted
+        {
+            kernels::make_motif<T, S><<<1, 256>>>(desc_, chunks[order[k]], motifs_ + static_cast<std::size_t>(n_motifs_) * S);
+            motif_hash_host_.push_back(hashes[order[k]]);
+            ++n_motifs_;
+            for (std::size_t j = k; j < end; ++j)
+            {
+                apply_chunks.push_back(chunks[order[j]]);
+                apply_hashes.push_back(hashes[order[j]]);
+            }
+        }
+        k = end;
+    }
+    if (apply_chunks.empty())
+    {
+        return 0;
+    }
+    copy(motif_hash_, motif_hash_host_.data(), motif_hash_host_.size());
+    const std::size_t         u        = apply_chunks.size();
+    std::int64_t* const       d_chunks = allocate<std::int64_t>(u);
+    unsigned long long* const d_hashes = allocate<unsigned long long>(u);
+    copy(d_chunks, apply_chunks.data(), u);
+    copy(d_hashes, apply_hashes.data(), u);
+    zero(scratch_, 1);
+    const std::size_t warps_per_block = 256 / warp_size;
+    const std::size_t blocks          = (u + warps_per_block - 1) / warps_per_block;
+    kernels::apply_motifs<T, S><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
+        desc_, arena_.ref(), MotifTable<T>{motifs_, motif_hash_, n_motifs_}, d_chunks, d_hashes,
+        static_cast<unsigned long long>(u), scratch_);
+    synchronize();
+    unsigned long long made = 0;
+    copy(&made, scratch_, 1);
+    release(d_chunks);
+    release(d_hashes);
+    return made;
 }
 
 /// @details The materialised and motif chunks are filled on the host into a staging buffer
@@ -1027,6 +1187,10 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         if constexpr (V != Variant::zero)
         {
             h[c].constant = constant ? cs.value : T{};
+        }
+        if constexpr (V == Variant::pattern)
+        {
+            h[c].motif = nullptr; // a motif chunk of the state is materialised; the next pass finds its motif again
         }
         if (!constant)
         {
@@ -1097,11 +1261,20 @@ template <typename T, unsigned int S, Variant V>
     }
     img.state.chunks.resize(nc);
     std::vector<std::int64_t> mats;
+    std::vector<std::int64_t> motif_chunks; // pattern: exported as ChunkKind::motif
     for (std::size_t c = 0; c < nc; ++c)
     {
         if (is_fresh(h[c].buf))
         {
             throw std::runtime_error("shrink_array::device::Array::image: a write phase without finish()");
+        }
+        if constexpr (V == Variant::pattern)
+        {
+            if (h[c].buf == nullptr && h[c].motif != nullptr)
+            {
+                motif_chunks.push_back(static_cast<std::int64_t>(c));
+                continue;
+            }
         }
         if (h[c].buf == nullptr)
         {
@@ -1115,7 +1288,9 @@ template <typename T, unsigned int S, Variant V>
             mats.push_back(static_cast<std::int64_t>(c));
         }
     }
-    img.elements              = std::make_unique_for_overwrite<T[]>(mats.size() * S);
+    // pattern: the motif table after the materialised chunks' elements, for the motif chunks.
+    const std::size_t table = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
+    img.elements              = std::make_unique_for_overwrite<T[]>(mats.size() * S + table);
     const std::size_t batch   = batch_chunks();
     T*                d_stage = allocate<T>(batch * S);
     std::int64_t*     d_idx   = allocate<std::int64_t>(batch);
@@ -1134,6 +1309,21 @@ template <typename T, unsigned int S, Variant V>
     {
         img.state.chunks[static_cast<std::size_t>(mats[k])] =
             ChunkState<T>{ChunkKind::materialised, T{}, img.elements.get() + k * S};
+    }
+    if constexpr (V == Variant::pattern)
+    {
+        if (table != 0)
+        {
+            T* const host_table = img.elements.get() + mats.size() * S;
+            copy(host_table, motifs_, table);
+            for (const std::int64_t c : motif_chunks)
+            {
+                const ChunkDesc<T, V>& d     = h[static_cast<std::size_t>(c)];
+                const std::size_t      entry = static_cast<std::size_t>(d.motif - motifs_) / S;
+                img.state.chunks[static_cast<std::size_t>(c)] =
+                    ChunkState<T>{ChunkKind::motif, d.constant, host_table + entry * S};
+            }
+        }
     }
     return img;
 }
