@@ -593,8 +593,7 @@ arm64 (le générateur de code d'Arcane en a besoin), les sources clonées avec 
 -DARCCORE_ENABLE_MPI=OFF -DARCANE_WANT_NOMPI=TRUE -DARCANE_ENABLE_DOTNET_WRAPPER=OFF
 -DARCANE_ENABLE_ALEPH=OFF -DARCCORE_ENABLE_TBB=OFF -DARCANE_ENABLE_TESTS=OFF -DARCCORE_ENABLE_TESTS=OFF`.
 `examples/arcane/arcane_validation.cc` vérifie la façade contre un miroir hôte comme
-kokkos_validation, et passe sur le GH200 à df70c763d ; reste un Arcane compilé avec HIP
-pour le MI300A.
+kokkos_validation, et passe sur le GH200 à df70c763d et sur le MI300A (ci-dessous).
 
 **Ce que la façade coûte à un code Arcane** (`examples/arcane/arcane_shrink_bench.cc`, GH200 à
 53c9f9c55) : la boucle de kokkos_shrink_bench en commandes `RUNCOMMAND_LOOP1` sur la file par
@@ -619,6 +618,30 @@ plat, petites et grandes fenêtres : zero_any 1,74x / 1,45x, zero_or_value 1,70x
 1047 ms) : les attentes sont bon marché, les noyaux de la bibliothèque restent donc sur le stream
 par défaut (les lancer sur celui de la file, `toCudaNativeStream()`, ôterait une attente que les
 mesures ne voient pas).
+
+**La façade Arcane sur le MI300A (novembre 2026, à 2b30285f0) :** Arcane 4.2.4.0 compilé avec HIP
+(`-DARCANE_ACCELERATOR_MODE=ROCMHIP -DCMAKE_HIP_ARCHITECTURES=gfx942`, ROCm 10.2, gcc 15.2, sans
+MPI ; sur le nœud de login x86-64, qui atteint NuGet ; le compilateur et
+`CMAKE_HIP_COMPILER_ROCM_ROOT` comme les donne `scripts/device_check.sh`, et `--rocm-path` ; les
+en-têtes de rocprim sont nécessaires ; quelques sources d'Arcane demandent plusieurs Go à
+compiler : `-j 3 -k 0` puis `-j 1` sur le login). `arcane_getting_started` et `arcane_validation`
+passent ; arcane_shrink_bench tient la même mémoire à l'octet près, sommes de contrôle égales bit à
+bit. Contre la façade Kokkos sur le même MI300A (zero_or_value, a890cb3ea) :
+
+| zero_or_value, MI300A | Kokkos, intervalle 107374 | Arcane | Kokkos, intervalle 10^7 | Arcane |
+|---|---|---|---|---|
+| boucle totale | 2153 ms (1,57x) | 1541 ms (1,60x) | 1540 ms (1,55x) | 3330 ms (1,00x) |
+| fenêtre réécrite | 225 ms | 186 ms | 522 ms | 472 ms |
+| 20 passes de lecture | 1205 ms | 805 ms | 820 ms | 2512 ms |
+| 2 passes lecture-modification-écriture | 216 ms | 138 ms | 108 ms | 270 ms |
+| `compress()` dans la boucle | 214 ms | 123 ms | 36 ms | 26 ms |
+
+Petites fenêtres : chaque phase est plus rapide via Arcane. Grandes fenêtres : la `ReducerSum2`
+d'Arcane en HIP est lente sur les longues plages (environ 5 x 10^6 éléments par commande), en plat
+comme en compressé -- les lectures plates prennent environ 2990 ms contre 880 pour Kokkos -- donc le
+1,00x est une référence lente, pas un gain ; les écritures et `compress()` restent au niveau de
+Kokkos ou mieux. Boucle / plat, petites et grandes fenêtres : zero_any 1,64x / 1,03x,
+zero_or_value 1,60x / 1,00x, zero 1,45x / 0,93x.
 
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :
