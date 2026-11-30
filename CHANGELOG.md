@@ -56,6 +56,14 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- The sizing of the host arrays on the GPU arrays (experimental, `device::Array` and both
+  facades): `resize(n, v)` (the new elements read `v`, as `std::vector`; past `n` the chunks give
+  their buffers back to the arena), `reserve(n)`, `clear()`, `shrink_to_fit()` (`compress()`, the
+  free arenas back to the device, the chunk tables fitted to the size), `capacity()`, `empty()`.
+  The chunk tables grow by half at least; an array made by `DeviceArray(n)` keeps its arena of a
+  buffer per chunk as it grows (doubled at least: within `max_arenas`). `ArcaneArray` takes the
+  queue first (`resize(queue, n, v)`). Checked by `device_resize_validation`, `kokkos_validation`
+  and `arcane_validation`.
 - The range operations on the GPU arrays (experimental, `chunk/device/range_ops.h`):
   `fill_range`, `copy_range` (from a device pointer, a contiguous container -- a `Kokkos::View`,
   an Arcane `Span` -- or another device array of any variant and chunk size), `transform_range`,

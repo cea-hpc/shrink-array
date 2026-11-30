@@ -27,8 +27,9 @@
  *          type; S defaults to 1024, the GPU geometry (docs/gpu_design.md section 13). The
  *          motifs are found by compress() (a shape two chunks share, motif.h) or come with a
  *          state (Array(state), assign(state): a host pattern::Array's export keeps its motif
- *          chunks). What the host array has and the device one does not: resize, push_back,
- *          iterators, element access from the host (to_host(), image()), dynamic geometry.
+ *          chunks). The host array's sizing is there (resize, reserve, clear, shrink_to_fit);
+ *          what the host array has and the device one does not: push_back, iterators, element
+ *          access from the host (to_host(), image()), dynamic geometry.
  *          The Kokkos and Arcane facades of the same variant are pattern::KokkosArray
  *          (chunk/device/kokkos_adaptor.h) and pattern::ArcaneArray (chunk/device/arcane_adaptor.h).
  */

@@ -287,13 +287,20 @@ la bibliothèque, une phase à elle seule ; un kernel de lecture prend `view()` 
 phases d'écriture. Vers et depuis un tableau de l'hôte, sans décompresser :
 `DeviceArray(export_array(hôte))` ou `assign(state)`, et `image()`, dont `import_array()` prend le
 `state` (`chunk/chunk_exchange.h`, dans une unité de traduction de l'hôte : les en-têtes device
-n'incluent pas ceux des tableaux de l'hôte). Pas sur le device : `resize`, `push_back`, les
-itérateurs, l'accès à un élément depuis l'hôte (`to_host()` copie tous les éléments). `KokkosArray` a les mêmes
+n'incluent pas ceux des tableaux de l'hôte). Le dimensionnement des tableaux de l'hôte, depuis
+l'hôte entre deux phases : `resize(n, v)` (les nouveaux éléments lisent `v`, comme `std::vector` ;
+au-delà de `n` les chunks rendent leur tampon), `reserve(n)`, `clear()`, `shrink_to_fit()`
+(`compress()`, les arènes libres rendues au device, les tables de chunks ajustées), `capacity()`,
+`empty()` ; chacun invalide les vues et writers pris avant, et un tableau construit par
+`DeviceArray(n)` garde son arène d'un tampon par chunk en grandissant. Pas sur le device :
+`push_back` (un `resize` par élément : une phase chacun), les itérateurs, l'accès à un élément
+depuis l'hôte (`to_host()` copie tous les éléments). `KokkosArray` a les mêmes
 membres en plus de ses phases (`write()` ... `end_write()`, `read()`, `parallel_for_chunks`,
 `compress()`), conversion et `to_host()` compris ; ceux qui tournent sur le device font d'abord
 un fence Kokkos. Un programme Kokkos de la création aux lectures : [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
 `ArcaneArray` est la même façade pour l'API accélérateur d'Arcane : `write(queue)` et `read(queue)`
 donnent les accès que capture un `RUNCOMMAND_LOOP1`, `end_write(queue)`, `compress(queue)`,
+`resize(queue, n, v)`, `reserve(queue, n)`, `clear(queue)`, `shrink_to_fit(queue)`,
 `parallel_for_chunks(queue, ...)` et la conversion attendent d'abord la `RunQueue`, puis leurs
 propres kernels ; la queue doit être CUDA ou HIP (`-A,AcceleratorRuntime=cuda`). Exemple :
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)

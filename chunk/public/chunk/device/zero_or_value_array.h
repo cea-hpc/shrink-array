@@ -23,9 +23,10 @@
  * @details Names only, over the one device implementation: zero_or_value::DeviceArray<T, S> is
  *          device::Array<T, S, device::Variant::zero_or_value>, zero_or_value::DeviceView the view of its read
  *          kernels, zero_or_value::DeviceWriter the access of its write kernels. S defaults to 1024,
- *          the GPU geometry (docs/gpu_design.md section 13). What the host array has and the
- *          device one does not: resize, push_back, iterators, element access from the host
- *          (to_host(), image()). Built by CUDA or HIP; the host arrays' headers are not
+ *          the GPU geometry (docs/gpu_design.md section 13). The host array's sizing is there
+ *          (resize, reserve, clear, shrink_to_fit, capacity, empty, from the host between
+ *          phases); what the host array has and the device one does not: push_back, iterators,
+ *          element access from the host (to_host(), image()). Built by CUDA or HIP; the host arrays' headers are not
  *          included (a transfer goes through chunk/chunk_exchange.h's ArrayState, in a host
  *          translation unit: Array(state), image()). The Kokkos facade of the same variant is
  *          zero_or_value::KokkosArray (chunk/device/kokkos_adaptor.h).

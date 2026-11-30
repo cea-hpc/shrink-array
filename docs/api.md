@@ -275,13 +275,19 @@ device ones: `DeviceArray(n)` (a first arena of one buffer per chunk: no phase c
 kernel takes `view()` (`v(i)`), between write phases. To and from a host array, without
 decompressing: `DeviceArray(export_array(host))` or `assign(state)`, and `image()`, whose
 `state` `import_array()` takes (`chunk/chunk_exchange.h`, in a host translation unit: the device
-headers do not include the host arrays'). Not on the device: `resize`, `push_back`, iterators,
+headers do not include the host arrays'). The sizing of the host arrays, from the host between
+phases: `resize(n, v)` (the new elements read `v`, as `std::vector`; past `n` the chunks give
+their buffers back), `reserve(n)`, `clear()`, `shrink_to_fit()` (`compress()`, the free arenas back
+to the device, the chunk tables fitted), `capacity()`, `empty()`; each invalidates the views and
+writers taken before, and an array made by `DeviceArray(n)` keeps its arena of a buffer per chunk
+as it grows. Not on the device: `push_back` (one `resize` per element: a phase each), iterators,
 element access from the host (`to_host()` copies every element). `KokkosArray` has the same
 members besides its phases (`write()` ... `end_write()`, `read()`, `parallel_for_chunks`,
 `compress()`), the conversion and `to_host()` included; those that run on the device fence
 Kokkos first. A Kokkos program from creation to reads: [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
 `ArcaneArray` is the same facade for Arcane's accelerator API: `write(queue)` and `read(queue)`
 give the accesses a `RUNCOMMAND_LOOP1` captures, `end_write(queue)`, `compress(queue)`,
+`resize(queue, n, v)`, `reserve(queue, n)`, `clear(queue)`, `shrink_to_fit(queue)`,
 `parallel_for_chunks(queue, ...)` and the conversion wait for the `RunQueue` first and for their
 own kernels after; the queue must be a CUDA or HIP one (`-A,AcceleratorRuntime=cuda`). Example:
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)

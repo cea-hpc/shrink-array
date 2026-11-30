@@ -32,7 +32,8 @@
  *          assign(state), to_host(); pattern::ArcaneArray<int>: a connectivity written in a
  *          command, compressed to motif chunks of one motif, Array(image().state) keeping them.
  *          The range operations (fill_range, copy_range, transform_range(s), read_range) with
- *          NumArray spans and two facade arrays. Last, a Sequential queue refused by write().
+ *          NumArray spans and two facade arrays; the sizing (resize, reserve, shrink_to_fit,
+ *          clear). Last, a Sequential queue refused by write().
  */
 
 #include <algorithm>   // std::fill
@@ -495,6 +496,41 @@ void run_ranges(Q queue)
     expect(wrong == 0, line);
 }
 
+/// @brief The sizing of the facade: resize(queue, n, v), reserve, shrink_to_fit, clear,
+///        capacity, empty, against a mirror resized as a std::vector.
+template <typename Q>
+void run_resize(Q queue)
+{
+    namespace sa = shrink_array;
+    using A      = sa::zero_any::ArcaneArray<double, 256>;
+    std::printf("[sizing: zero_any::ArcaneArray<double, 256>]\n");
+    char                line[160];
+    A                   a(0);
+    std::vector<double> m;
+    a.resize(queue, 3 * 256 + 5, 2.0);
+    m.resize(3 * 256 + 5, 2.0);
+    std::snprintf(line, sizeof line, "resize(3S + 5, 2.0): %llu chunk(s) hold a buffer (0)", a.materialised());
+    expect(a.to_host(queue) == m && a.materialised() == 0 && !a.empty() && a.capacity() >= 4 * 256, line);
+    sa::device::arcane::fill_range(queue, a, 100, 700, 5.0);
+    std::fill(m.begin() + 100, m.begin() + 700, 5.0);
+    a.resize(queue, 10 * 256 + 1, 1.0);
+    m.resize(10 * 256 + 1, 1.0);
+    expect(a.to_host(queue) == m, "fill_range, resize(10S + 1, 1.0): the old elements kept, the new ones 1.0");
+    a.resize(queue, 650);
+    m.resize(650);
+    a.resize(queue, 2000);
+    m.resize(2000, 0.0);
+    expect(a.to_host(queue) == m, "resize(650) then resize(2000): the cut chunk's tail reads 0.0");
+    a.reserve(queue, 100 * 256);
+    expect(a.capacity() >= 100 * 256 && a.size() == 2000 && a.to_host(queue) == m,
+           "reserve(100S): size, elements kept");
+    a.shrink_to_fit(queue);
+    std::snprintf(line, sizeof line, "shrink_to_fit(): capacity %lld (8S)", static_cast<long long>(a.capacity()));
+    expect(a.capacity() == 8 * 256 && a.to_host(queue) == m, line);
+    a.clear(queue);
+    expect(a.empty() && a.materialised() == 0 && a.capacity() == 8 * 256, "clear(): empty, no buffer, capacity kept");
+}
+
 void run_all()
 {
     using namespace Arcane;
@@ -516,6 +552,7 @@ void run_all()
     run_alias<sa::zero_any::ArcaneArray<double, 256>>(queue, "zero_any");
     run_pattern(queue);
     run_ranges(queue);
+    run_resize(queue);
 
     // A host queue: write() refuses it before any command touches device memory.
     std::printf("[a Sequential queue]\n");

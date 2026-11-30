@@ -58,7 +58,7 @@
 #include <type_traits> // std::is_pointer_v, std::remove_pointer_t, std::remove_cv_t
 #include <utility>     // std::index_sequence, std::declval
 
-#include "chunk/device/array.h"         // device::Array
+#include "chunk/device/array.h"         // device::Array, FillWith
 #include "chunk/device/backend.h"       // synchronize
 #include "chunk/device/view.h"          // device::View
 #include "chunk/internal/host_device.h" // CHUNK_HD
@@ -68,18 +68,6 @@ namespace shrink_array::device
 
 namespace range_detail
 {
-
-/// @brief f(i) = v.
-template <typename T>
-struct Fill
-{
-    T v;
-
-    CHUNK_HD T operator()(std::int64_t /*i*/) const noexcept
-    {
-        return v;
-    }
-};
 
 /// @brief f(i) = op(src[i - first]).
 template <typename T, typename U, typename Op>
@@ -252,7 +240,7 @@ template <typename T, unsigned int S, Variant V>
 void fill_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const T& value)
 {
     range_detail::check_range(first, last, a.size(), "device::fill_range: [first, last) outside the array");
-    a.parallel_for_chunks(first, last, range_detail::Fill<T>{value});
+    a.parallel_for_chunks(first, last, FillWith<T>{value});
 }
 
 /// @brief a(i) = @p src[i - first] for i in [@p first, @p last); @p src device-accessible
