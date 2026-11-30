@@ -706,7 +706,20 @@ triés). La passe met maintenant chaque empreinte dans un ensemble sur le device
 empreinte une seule fois, par le deuxième chunk qui l'a (motif.h, `MotifRepeats`) ; l'hôte copie
 un compteur, et quelques répétitions s'il y en a, puis relance la passe après une admission.
 RTX A1000 : entiers aléatoires 7,1 -> 3,4 ms, premier `compress()` de la connectivité 9,4 ->
-8,8 ms (deux passes). Chiffres du cluster à venir.
+8,8 ms (deux passes). Sur le cluster (ab9c71698), avant -> après :
+
+| | GH200 | MI300A |
+|---|---|---|
+| `compress()` d'entiers aléatoires | 5,7 -> 2,14 ms (zero_any 0,23) | 15,2 -> 2,63 ms (zero_any 0,41) |
+| premier `compress()` de la connectivité | 5,8 -> 4,86 ms | 76 -> 18,4 ms |
+| 16 renumérotations d'une bande : `compress()` | 4,4 -> 3,63 ms (zero_any 3,65) | 11,1 -> 7,8 ms (zero_any 4,7) |
+
+Lectures et écritures inchangées. Sur des données sans motif, la passe coûte maintenant une
+lecture de chaque chunk (GH200 : 4 Gio en 2,1 ms). Le premier `compress()` de la connectivité
+sur le MI300A prenait encore 18 ms pour deux passes d'environ 2,6 : ses 2^20 chunks d'une même
+forme faisaient chacun un CAS sur le même emplacement de l'ensemble, à travers les XCD ; une
+lecture de l'emplacement passe maintenant d'abord, et une forme déjà notée ne coûte aucune
+atomique.
 
 **Étape 0, faite sur le GPU du portable (RTX A1000, sm_86, novembre 2026)**, 1 Gio de
 doubles, rapports au tableau plat (détails et bench dans [gpu/proto](../gpu/proto/README.md)) :

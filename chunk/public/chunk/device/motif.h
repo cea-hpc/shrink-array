@@ -52,7 +52,7 @@
 #include <type_traits> // std::make_unsigned_t
 
 #include "chunk/device/arena.h"        // ArenaRef
-#include "chunk/device/atomics.h"      // cas, fetch_add
+#include "chunk/device/atomics.h"      // cas, fetch_add, load
 #include "chunk/device/chunk_desc.h"   // ChunkDesc, Variant
 #include "chunk/device/warp.h"         // ballot, full_warp, lane_id, shuffle, warp_size
 #include "chunk/internal/same_value.h" // same_value
@@ -177,7 +177,17 @@ __device__ inline void note_shape(const MotifRepeats& rep, std::int64_t c, unsig
     unsigned long long       slot = key & rep.seen_mask;
     for (int probe = 0; probe < repeat_probes; ++probe, slot = (slot + 1) & rep.seen_mask)
     {
-        unsigned long long found = cas(&rep.seen[slot], 0ULL, key);
+        // A load first: the chunks of one shape (a connectivity: every chunk) all reach the
+        // same slot, and a CAS each serialised them there (MI300A, 2^20 chunks: 18 ms).
+        unsigned long long found = load(&rep.seen[slot]);
+        if (found == (key | 1ULL))
+        {
+            return; // recorded already
+        }
+        if (found == 0)
+        {
+            found = cas(&rep.seen[slot], 0ULL, key);
+        }
         if (found == 0)
         {
             return; // the first of its shape in this pass
