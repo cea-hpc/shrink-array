@@ -79,6 +79,10 @@ enum class Memory
     shared
 };
 
+/// @brief Whether the host reaches the current device's managed memory without migrating it
+///        (DirectManagedMemAccessFromHost: the GH200 through NVLink-C2C).
+[[nodiscard]] inline bool host_direct_managed_access() noexcept;
+
 /// @brief @p n objects of @p T in @p where memory (uninitialised); nullptr for n == 0. release()
 ///        frees both.
 template <typename T>
@@ -136,6 +140,22 @@ template <typename T>
     return static_cast<T*>(p);
 }
 
+inline bool host_direct_managed_access() noexcept
+{
+    int dev    = 0;
+    int direct = 0;
+#if defined(CHUNK_DEVICE_HIP)
+    (void)hipGetDevice(&dev);
+    (void)hipDeviceGetAttribute(&direct, hipDeviceAttributeDirectManagedMemAccessFromHost, dev);
+    (void)hipGetLastError();
+#else
+    (void)cudaGetDevice(&dev);
+    (void)cudaDeviceGetAttribute(&direct, cudaDevAttrDirectManagedMemAccessFromHost, dev);
+    (void)cudaGetLastError();
+#endif
+    return direct != 0;
+}
+
 template <typename T>
 [[nodiscard]] T* allocate(std::size_t n, Memory where)
 {
@@ -148,10 +168,43 @@ template <typename T>
     {
         return nullptr;
     }
+    // Where the host reaches managed memory without migrating it (DirectManagedMemAccessFromHost:
+    // the GH200 through NVLink-C2C), the pages stay in the GPU's memory and the host maps them:
+    // it reads and writes HBM in place, instead of each page migrating to it and the GPU faulting
+    // it back at its next kernel (device_hybrid_bench, GH200: the GPU read of a shared array 640x
+    // the device one's without these hints). Elsewhere (PCIe) the host would read GPU memory
+    // across the bus: the driver's default, migration, is kept. Hints only: no failure.
+    const std::size_t bytes = n * sizeof(T);
 #if defined(CHUNK_DEVICE_HIP)
-    check(hipMallocManaged(&p, n * sizeof(T)), "hipMallocManaged");
+    check(hipMallocManaged(&p, bytes), "hipMallocManaged");
+    int dev = 0;
+    (void)hipGetDevice(&dev);
+    if (host_direct_managed_access())
+    {
+        (void)hipMemAdvise(p, bytes, hipMemAdviseSetPreferredLocation, dev);
+        (void)hipMemAdvise(p, bytes, hipMemAdviseSetAccessedBy, hipCpuDeviceId);
+    }
+    (void)hipGetLastError();
 #else
-    check(cudaMallocManaged(&p, n * sizeof(T)), "cudaMallocManaged");
+    check(cudaMallocManaged(&p, bytes), "cudaMallocManaged");
+    int dev = 0;
+    (void)cudaGetDevice(&dev);
+    if (host_direct_managed_access())
+    {
+    #if CUDART_VERSION >= 13000
+        cudaMemLocation gpu{};
+        gpu.type = cudaMemLocationTypeDevice;
+        gpu.id   = dev;
+        cudaMemLocation host{};
+        host.type = cudaMemLocationTypeHost;
+        (void)cudaMemAdvise(p, bytes, cudaMemAdviseSetPreferredLocation, gpu);
+        (void)cudaMemAdvise(p, bytes, cudaMemAdviseSetAccessedBy, host);
+    #else
+        (void)cudaMemAdvise(p, bytes, cudaMemAdviseSetPreferredLocation, dev);
+        (void)cudaMemAdvise(p, bytes, cudaMemAdviseSetAccessedBy, cudaCpuDeviceId);
+    #endif
+    }
+    (void)cudaGetLastError();
 #endif
     return static_cast<T*>(p);
 }

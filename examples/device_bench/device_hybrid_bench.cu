@@ -264,6 +264,9 @@ int main(int argc, char** argv)
     std::printf("device_hybrid_bench: %lld doubles (%.2f GiB flat), zero_any, S = %u, half the chunks a ramp, "
                 "%d passes, %d host threads\n",
                 static_cast<long long>(n), static_cast<double>(n) * sizeof(double) / (1 << 30), S, passes, threads);
+    std::printf("  the host reaches managed memory without migrating it: %s\n",
+                sd::host_direct_managed_access() ? "yes (pages kept in GPU memory, mapped by the host)"
+                                                 : "no (pages migrate, the driver's default)");
     try
     {
         const Times sh = run(sd::Memory::shared, n, passes, threads);
