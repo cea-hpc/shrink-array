@@ -735,7 +735,15 @@ d'`assign()` dans un chunk sans buffer (le claim, le buffer frais, le bitmap `wr
 « première écriture, grid-stride » de `device_bench`, 44x à 72x sur le MI300A), pas celui du
 motif : les chunks de `zero_any` sont tous matérialisés dans ce banc, ses écritures y sont de
 simples stores. Les mêmes renumérotations par `parallel_for_chunks` (un bloc par chunk, le vote
-avant de matérialiser), RTX A1000 : pattern 1,65x le plat, zero_any 1,46x. Un code qui réécrit
+avant de matérialiser), à ff3b39e44, rapportées au plat :
+
+| | écritures `assign()` | écritures `parallel_for_chunks` | son `compress()` |
+|---|---|---|---|
+| RTX A1000, zero_any / pattern | 1,52x / 8,06x | 1,46x / 1,65x | |
+| GH200, zero_any / pattern | 1,71x / 9,35x | 1,55x / 2,00x | 3,6 / 3,4 ms |
+| MI300A, zero_any / pattern | 2,03x / 39,6x | 1,72x / 2,34x | 4,7 / 7,1 ms |
+
+Un code qui réécrit
 des chunks entiers d'un tableau pattern les écrit par `parallel_for_chunks` ; `assign()` est
 pour les écritures dispersées.
 
