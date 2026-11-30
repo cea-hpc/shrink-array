@@ -56,6 +56,17 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- The dynamic chunk size of the GPU arrays (experimental, stage 5 of docs/gpu_design.md 9.3):
+  `device::DynArray<T, V, Sizes...>` (`chunk/device/dyn_array.h`) and its per-variant names
+  `zero::DeviceDynArray<T>`, `zero_any::`, `zero_or_value::`, `pattern::` (chunk sizes 256 to
+  2048), `KokkosDynArray` and `ArcaneDynArray` for the facades: `set_chunk_size`, `rechunk_to`,
+  `analyze`, `adapt`, `visit` (the caller's kernels on the array of the moment), with the sizing,
+  `compress`, the conversion (`DynArray(state)` at the state's chunk size) and the range
+  operations. `chunk/device/rechunk.h`: `ChunkSizeAdvisor::analyze` (the materialised windows
+  and model memory at S/4 .. 4S, exact), `rechunk_copy` (a copy into another chunk size that
+  comes out compressed), `restrict_best`, `adapt_size`. The facades' `Array` takes over a
+  `std::unique_ptr<device::Array>`. Checked by `device_rechunk_validation` (against a host
+  model), `kokkos_validation` and `arcane_validation`.
 - The sizing of the host arrays on the GPU arrays (experimental, `device::Array` and both
   facades): `resize(n, v)` (the new elements read `v`, as `std::vector`; past `n` the chunks give
   their buffers back to the arena), `reserve(n)`, `clear()`, `shrink_to_fit()` (`compress()`, the

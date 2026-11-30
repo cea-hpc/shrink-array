@@ -475,6 +475,22 @@ de la version CPU qui se porte le mieux, parce qu'elle était déjà faite de ph
 
 Elle vient **après** la géométrie fixe dans le plan (section 13).
 
+**Tel que construit (étape 5, novembre 2026) :** S reste une constante de compilation dans les
+kernels (le décalage et le masque de l'index, les blocs et la mémoire partagée du chemin
+d'écriture) ; la taille de chunk à l'exécution est `device::DynArray<T, V, Sizes...>`
+(`chunk/device/dyn_array.h`), qui tient un `device::Array<T, S, V>` pour S parmi `Sizes` (256 à
+2048 sous les noms par variante `zero::DeviceDynArray`, ... ; `KokkosDynArray`, `ArcaneDynArray`
+pour les façades) et rechunke par `rechunk_copy` (`chunk/device/rechunk.h`) : un `copy_range`
+depuis la vue de l'ancien tableau vers un nouveau, dont les fenêtres entières qui lisent une
+valeur repliable se replient à l'écriture, puis l'échange. Les kernels de l'appelant prennent le
+tableau du moment par `visit()`, instancié pour chaque taille. `ChunkSizeAdvisor::analyze` compte,
+en une passe, les fenêtres qui restent matérialisées à S/2^l (sous-fenêtres de chaque chunk
+matérialisé, un bloc par chunk) et à S*2^k (suites de chunks qui lisent une même valeur
+repliable), exact là où l'hôte échantillonne ; `adapt()` rechunke vers la moindre mémoire quand
+le gain franchit les deux seuils de la RechunkPolicy de l'hôte, sans son hystérésis d'un tick à
+l'autre. Pas fait : libérer les chunks de l'ancien tableau au fil de la copie, qui n'abaisserait
+pas le pic tant qu'une arène est libérée d'un bloc (le pic est les deux tableaux).
+
 ## 10. Modèle mémoire et règles de code device
 
 - **Aucune attente** inter-threads dans un kernel : ni spin, ni attente bornée. Un CAS perdu

@@ -492,6 +492,8 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/device/zero_any_array.h
         public/chunk/device/pattern_array.h
         public/chunk/device/range_ops.h
+        public/chunk/device/rechunk.h
+        public/chunk/device/dyn_array.h
         public/chunk/pattern_array.h
         public/chunk/bit_array.h
         public/chunk/bit.h

@@ -323,6 +323,21 @@ device). Les façades les ont en fonctions libres : `fill_range(a, ...)` sur un 
 fence Kokkos d'abord), `fill_range(queue, a, ...)` sur un `ArcaneArray` (la queue attendue
 d'abord) ; un tableau de façade est une source tel quel.
 
+Une taille de chunk choisie à l'exécution (`chunk/device/dyn_array.h`, la géométrie des tableaux
+`_dyn`) : `zero::DeviceDynArray<T>` (et `zero_any::`, `zero_or_value::`, `pattern::` ;
+`KokkosDynArray`, `ArcaneDynArray` pour les façades) prend une taille de chunk parmi 256, 512,
+1024, 2048 (`device::DynArray<T, V, Sizes...>` pour d'autres ensembles). `DynArray(n, s)`,
+`DynArray(state)` (la taille de chunk de l'état), `chunk_size()`, `set_chunk_size(s)` (un tableau
+vide ; `false` s'il a des éléments), `rechunk_to(s)` (les éléments copiés en chunks de `s` : le pic
+est les deux tableaux), `analyze()` (`ChunkSizeAdvisor::analyze`, `chunk/device/rechunk.h` : les
+fenêtres matérialisées et la mémoire modèle de S/4 à 4S, exactes), `adapt(min_gain_frac,
+min_gain_bytes)` (rechunke vers la moindre mémoire au-delà des deux seuils), le
+dimensionnement, `compress()`, la conversion et les opérations sur plages. Un kernel de
+l'appelant prend le tableau du moment par `visit(f)`, `f` appelé avec l'`Array<T, S, V>&` (l'Array
+de la façade dans `KokkosDynArray`, `ArcaneDynArray`) ; un `KOKKOS_LAMBDA` ou un lambda de
+`RUNCOMMAND_LOOP` va dans l'`operator()` template d'un foncteur nommé, pas dans un lambda (nvcc
+refuse un lambda étendu dans un autre).
+
 `pattern::DeviceArray` (et ses façades) trouve ses motifs dans `compress()` : une forme que deux
 chunks entiers partagent est admise (64 motifs au plus), et chaque chunk de cette forme lit alors
 `motif[j] + décalage`, sans buffer à lui ; `motif_count()` et `motif_bytes()` donnent la table.

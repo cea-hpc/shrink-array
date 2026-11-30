@@ -70,11 +70,20 @@ motif_count motif_bytes
 [chunk/device/range_ops.h]
 fill_range copy_range transform_range transform_ranges read_range
 
+[chunk/device/rechunk.h]
+ChunkSizeAdvisor ChunkSizeEstimate ChunkSizeReport analyze rechunk_copy restrict_best adapt_size
+
+[chunk/device/dyn_array.h]
+DynArray zero::DeviceDynArray zero_any::DeviceDynArray zero_or_value::DeviceDynArray pattern::DeviceDynArray
+visit chunk_size set_chunk_size rechunk_to analyze adapt supports default_size sizes
+
 [chunk/device/arcane_adaptor.h]
 zero::ArcaneArray zero_any::ArcaneArray zero_or_value::ArcaneArray pattern::ArcaneArray motif_count
 write read end_write compress barrier assign image to_host set_second_value second_value written_chunk_count stats
 resize reserve clear shrink_to_fit capacity empty
 fill_range copy_range transform_range transform_ranges read_range
+zero::ArcaneDynArray zero_any::ArcaneDynArray zero_or_value::ArcaneDynArray pattern::ArcaneDynArray
+DynArray visit set_chunk_size rechunk_to analyze adapt
 
 [chunk/device/kokkos_adaptor.h]
 zero::KokkosArray zero_any::KokkosArray zero_or_value::KokkosArray pattern::KokkosArray motif_count
@@ -82,6 +91,8 @@ write read end_write
 assign image to_host set_second_value second_value written_chunk_count stats
 resize reserve clear shrink_to_fit capacity empty
 fill_range copy_range transform_range transform_ranges read_range
+zero::KokkosDynArray zero_any::KokkosDynArray zero_or_value::KokkosDynArray pattern::KokkosDynArray
+DynArray visit set_chunk_size rechunk_to analyze adapt
 
 [chunk/chunk_exchange.h]
 ChunkState ArrayState export_chunk import_chunk export_array import_array

@@ -1,0 +1,351 @@
+/*
+ * Copyright 2026 CEA (www.cea.fr)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+/**
+ * @file rechunk.h
+ * @brief The chunk size of a device array (docs/gpu_design.md 9.3, stage 5): what it would
+ *        hold at other chunk sizes (ChunkSizeAdvisor::analyze), and the copy into an array of
+ *        another chunk size (rechunk_copy).
+ * @details The host's chunk_size_advisor.h for the GPU arrays, exact where the host samples:
+ *          the device reads every materialised chunk once.
+ *          - At a finer size S / 2^l (l <= finer_levels), a window stays materialised if it
+ *            lies in a materialised chunk and does not read one value the variant folds to
+ *            (folds_to: any value in zero_any and pattern, T{} in zero, T{} or the second value
+ *            in zero_or_value); a compressed chunk's windows are its constant.
+ *          - At a coarser size S * 2^k (k <= coarser_levels), a window is constant if every
+ *            chunk of it reads one foldable value, the same.
+ *          - At S, the chunks that a compress() would leave materialised: a materialised chunk
+ *            that reads one foldable value counts as constant. In pattern a motif chunk counts
+ *            as held at S (no buffer, its motif in the table) and as materialised at the other
+ *            sizes (a forecast: compress() may find motifs there too).
+ *          Only the elements below size() count (the last chunk's tail is ignored). The model
+ *          memory of a size: its materialised windows' buffers plus a descriptor per window
+ *          (plus, at S in pattern, the motif table).
+ *
+ *          rechunk_copy(src, dst): dst gets src's size and elements, by copy_range from src's
+ *          view: a whole window that reads one foldable value folds as it is written (no
+ *          buffer), so dst comes out compressed; zero_or_value's second value is carried over;
+ *          pattern runs dst.compress() for its motifs. src is left as it was: the memory peak
+ *          is both arrays (an arena is freed whole, not by buffer: freeing src's chunks as the
+ *          copy goes would not lower it).
+ *
+ *          A dynamic chunk size over these: chunk/device/dyn_array.h.
+ */
+
+#include <cstddef> // std::size_t
+#include <cstdint> // std::int64_t
+#include <vector>  // std::vector
+
+#include "chunk/device/array.h"        // device::Array
+#include "chunk/device/atomics.h"      // fetch_add
+#include "chunk/device/backend.h"      // allocate, copy, release, zero, synchronize
+#include "chunk/device/chunk_desc.h"   // ChunkDesc, Variant, folds_to, constant_of
+#include "chunk/device/range_ops.h"    // copy_range
+#include "chunk/device/view.h"         // View
+#include "chunk/internal/same_value.h" // same_value
+
+namespace shrink_array::device
+{
+
+/// @brief One candidate chunk size of ChunkSizeAdvisor::analyze().
+struct ChunkSizeEstimate
+{
+    unsigned int size     = 0;  ///< chunk size (elements)
+    std::int64_t n_chunks = 0;  ///< chunks at that size
+    std::int64_t mat      = 0;  ///< of them materialised (exact)
+    std::int64_t constant = 0;  ///< of them compressed (motif chunks included at the current size)
+    double       bytes    = 0.; ///< model memory: buffers, descriptors (and the motif table)
+};
+
+/// @brief ChunkSizeAdvisor::analyze()'s result: the candidates, ascending sizes.
+struct ChunkSizeReport
+{
+    unsigned int                   current_size = 0;
+    std::vector<ChunkSizeEstimate> table;
+    int                            cur  = -1; ///< index of the current size
+    int                            best = -1; ///< index of the least memory
+
+    /// @brief Bytes the best size would save over the current one.
+    [[nodiscard]] double best_gain_bytes() const noexcept
+    {
+        return best >= 0 && cur >= 0 ? table[static_cast<std::size_t>(cur)].bytes -
+                                           table[static_cast<std::size_t>(best)].bytes
+                                     : 0.;
+    }
+};
+
+namespace rechunk_detail
+{
+
+/// Finer levels analyze() counts at most (S / 2^l: sub-windows of a chunk, one block each).
+inline constexpr int max_finer = 4;
+
+/// @brief For each chunk: whether it reads one foldable value (uni), that value (val), and per
+///        level l in [0, finer] the windows of S / 2^l in it that stay materialised (count[l]).
+template <int BLOCK, typename T, unsigned int S, Variant V>
+__global__ void __launch_bounds__(BLOCK) advise_chunks(View<T, S, V>       v,
+                                                       T                   second,
+                                                       int                 finer,
+                                                       unsigned char*      uni,
+                                                       T*                  val,
+                                                       unsigned long long* count)
+{
+    __shared__ unsigned long long s_count[max_finer + 1];
+    const int                     t  = static_cast<int>(threadIdx.x);
+    const std::int64_t            nc = v.n_chunks();
+    if (t <= finer)
+    {
+        s_count[t] = 0;
+    }
+    __syncthreads();
+    for (std::int64_t c = blockIdx.x; c < nc; c += gridDim.x)
+    {
+        const ChunkDesc<T, V>& d     = v.desc[c];
+        const std::int64_t     base  = c * S;
+        const auto             valid = static_cast<unsigned int>(v.n - base < S ? v.n - base : S);
+        if (d.buf == nullptr)
+        {
+            if (t == 0)
+            {
+                bool motif = false;
+                if constexpr (V == Variant::pattern)
+                {
+                    motif = d.motif != nullptr;
+                }
+                uni[c] = motif ? 0 : 1;
+                val[c] = constant_of(d);
+                for (int l = 1; motif && l <= finer; ++l)
+                {
+                    const unsigned int w = S >> l;
+                    s_count[l] += (valid + w - 1) / w; // a forecast: materialised at the other sizes
+                }
+            }
+            continue;
+        }
+        const T* const buf = d.buf;
+        for (int l = 0; l <= finer; ++l)
+        {
+            const unsigned int w = S >> l;
+            for (unsigned int lo = 0; lo < valid; lo += w)
+            {
+                const unsigned int hi      = lo + w < valid ? lo + w : valid;
+                const T            first   = buf[lo];
+                bool               differs = false;
+                for (unsigned int i = lo + static_cast<unsigned int>(t); i < hi; i += BLOCK)
+                {
+                    differs = differs || !same_value(buf[i], first);
+                }
+                differs           = differs || !folds_to<V>(first, second);
+                const bool any    = __syncthreads_or(differs ? 1 : 0) != 0;
+                if (t == 0)
+                {
+                    s_count[l] += any ? 1 : 0;
+                    if (l == 0)
+                    {
+                        uni[c] = any ? 0 : 1;
+                        val[c] = first;
+                    }
+                }
+            }
+        }
+    }
+    __syncthreads();
+    if (t <= finer && s_count[t] != 0)
+    {
+        (void)fetch_add(&count[t], s_count[t]);
+    }
+}
+
+/// @brief The windows of 2^k chunks that do not read one foldable value, the same: count[0].
+template <typename T>
+__global__ void
+advise_coarser(const unsigned char* uni, const T* val, std::int64_t nc, int k, unsigned long long* count)
+{
+    const std::int64_t windows = (nc + (std::int64_t{1} << k) - 1) >> k;
+    unsigned long long mine    = 0;
+    const std::int64_t stride  = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t g = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; g < windows; g += stride)
+    {
+        const std::int64_t lo   = g << k;
+        const std::int64_t hi   = (g + 1) << k < nc ? (g + 1) << k : nc;
+        bool               flat = uni[lo] != 0;
+        for (std::int64_t c = lo + 1; flat && c < hi; ++c)
+        {
+            flat = uni[c] != 0 && same_value(val[c], val[lo]);
+        }
+        mine += flat ? 0 : 1;
+    }
+    if (mine != 0)
+    {
+        (void)fetch_add(count, mine);
+    }
+}
+
+} // namespace rechunk_detail
+
+/// @brief The device ChunkSizeAdvisor: an array's model memory at other chunk sizes.
+struct ChunkSizeAdvisor
+{
+    /// @brief The candidates: S / 2^finer_levels .. S * 2^coarser_levels, none below min_size.
+    struct Options
+    {
+        int          finer_levels   = 2;  ///< at most rechunk_detail::max_finer
+        int          coarser_levels = 2;
+        unsigned int min_size       = 32; ///< the smallest chunk a device::Array has
+    };
+
+    /**
+     * @brief The memory @p a would hold at each candidate chunk size (see the header comment),
+     *        exact. Between phases, after compress() for a current size that compares with the
+     *        others on the same footing. Waits. best: the least memory among the candidates.
+     */
+    template <typename T, unsigned int S, Variant V>
+    static ChunkSizeReport analyze(const Array<T, S, V>& a, const Options& opt = {})
+    {
+        ChunkSizeReport rep;
+        rep.current_size   = S;
+        constexpr int most = rechunk_detail::max_finer;
+        const int     finer    = opt.finer_levels < most ? opt.finer_levels : most;
+        int       levels_f = 0;
+        while (levels_f < finer && (S >> (levels_f + 1)) >= opt.min_size && (S >> (levels_f + 1)) >= 1)
+        {
+            ++levels_f;
+        }
+        const std::int64_t n  = a.size();
+        const std::int64_t nc = a.n_chunks();
+        std::vector<unsigned long long> fine(static_cast<std::size_t>(levels_f) + 1, 0);
+        std::vector<unsigned long long> coarse(static_cast<std::size_t>(opt.coarser_levels) + 1, 0);
+        if (nc > 0)
+        {
+            T second{};
+            if constexpr (V == Variant::zero_or_value)
+            {
+                second = a.second_value();
+            }
+            auto* const uni = allocate<unsigned char>(static_cast<std::size_t>(nc));
+            T* const    val = allocate<T>(static_cast<std::size_t>(nc));
+            auto* const cnt = allocate<unsigned long long>(fine.size() + coarse.size());
+            zero(cnt, fine.size() + coarse.size());
+            constexpr int block  = static_cast<int>(S < 256 ? S : 256);
+            const auto    blocks = static_cast<unsigned int>(nc < 65536 ? nc : 65536);
+            rechunk_detail::advise_chunks<block><<<blocks, block>>>(a.view(), second, levels_f, uni, val, cnt);
+            for (int k = 1; k <= opt.coarser_levels; ++k)
+            {
+                rechunk_detail::advise_coarser<<<1024, 256>>>(uni, val, nc, k, cnt + fine.size() + k);
+            }
+            synchronize();
+            copy(fine.data(), cnt, fine.size());
+            copy(coarse.data(), cnt + fine.size(), coarse.size());
+            release(uni);
+            release(val);
+            release(cnt);
+        }
+        const double desc  = static_cast<double>(sizeof(ChunkDesc<T, V>));
+        auto         row   = [&](unsigned int size, unsigned long long mat, double extra)
+        {
+            ChunkSizeEstimate e;
+            e.size     = size;
+            e.n_chunks = (n + size - 1) / size;
+            e.mat      = static_cast<std::int64_t>(mat);
+            e.constant = e.n_chunks - e.mat;
+            e.bytes    = static_cast<double>(e.mat) * size * sizeof(T) + static_cast<double>(e.n_chunks) * desc + extra;
+            return e;
+        };
+        for (int l = levels_f; l >= 1; --l)
+        {
+            rep.table.push_back(row(S >> l, fine[static_cast<std::size_t>(l)], 0.));
+        }
+        double motifs = 0.;
+        if constexpr (V == Variant::pattern)
+        {
+            motifs = static_cast<double>(a.motif_bytes());
+        }
+        rep.cur = static_cast<int>(rep.table.size());
+        rep.table.push_back(row(S, fine[0], motifs));
+        for (int k = 1; k <= opt.coarser_levels; ++k)
+        {
+            rep.table.push_back(row(S << k, coarse[static_cast<std::size_t>(k)], 0.));
+        }
+        rep.best = rep.cur;
+        for (std::size_t i = 0; i < rep.table.size(); ++i)
+        {
+            if (rep.table[i].bytes < rep.table[static_cast<std::size_t>(rep.best)].bytes)
+            {
+                rep.best = static_cast<int>(i);
+            }
+        }
+        return rep;
+    }
+};
+
+/// @brief @p rep.best set again to the least memory among the rows whose size @p allowed
+///        accepts (a DynArray's instantiated sizes), the current size when none is less.
+template <typename Allowed>
+void restrict_best(ChunkSizeReport& rep, Allowed&& allowed)
+{
+    rep.best = rep.cur;
+    for (std::size_t i = 0; i < rep.table.size(); ++i)
+    {
+        if (allowed(rep.table[i].size) && rep.table[i].bytes < rep.table[static_cast<std::size_t>(rep.best)].bytes)
+        {
+            rep.best = static_cast<int>(i);
+        }
+    }
+}
+
+/// @brief The chunk size adapt() moves to: the best row's if it saves @p min_gain_frac of the
+///        current model memory and @p min_gain_bytes at least (the host RechunkPolicy's
+///        deadbands), else the current size.
+[[nodiscard]] inline unsigned int adapt_size(const ChunkSizeReport& rep, double min_gain_frac, double min_gain_bytes)
+{
+    if (rep.best < 0 || rep.cur < 0 || rep.best == rep.cur)
+    {
+        return rep.current_size;
+    }
+    const double gain = rep.best_gain_bytes();
+    const double cur  = rep.table[static_cast<std::size_t>(rep.cur)].bytes;
+    return gain >= min_gain_bytes && gain >= min_gain_frac * cur ? rep.table[static_cast<std::size_t>(rep.best)].size
+                                                                 : rep.current_size;
+}
+
+/**
+ * @brief @p dst becomes @p src at @p dst's chunk size: its size, its elements, and in
+ *        zero_or_value its second value; whole windows that read one foldable value hold no
+ *        buffer (pattern: dst.compress() finds the motifs). @p src is unchanged. Between
+ *        phases. Waits.
+ */
+template <typename T, unsigned int S, Variant V, unsigned int S2>
+void rechunk_copy(const Array<T, S, V>& src, Array<T, S2, V>& dst)
+{
+    if constexpr (V == Variant::zero_or_value)
+    {
+        dst.set_second_value(src.second_value());
+    }
+    dst.resize(0);
+    dst.resize(src.size());
+    if (src.size() > 0)
+    {
+        copy_range(dst, 0, src.size(), src.view(), 0);
+    }
+    if constexpr (V == Variant::pattern)
+    {
+        (void)dst.compress();
+    }
+}
+
+} // namespace shrink_array::device
