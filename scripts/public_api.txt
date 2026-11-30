@@ -6,7 +6,7 @@
 #     outside internal/: a header added, moved or removed fails until this
 #     file says so;
 #   - in chunk/device/ (the GPU arrays) only the headers listed here are the
-#     interface -- the per-variant names and the Kokkos facade; the others are
+#     interface -- the per-variant names, the range operations and the facades; the others are
 #     their implementation, experimental before 1.0;
 #   - every name of a section must still be reachable from its header -- a
 #     word of the header or of a chunk/ or fast_allocators/ header it
@@ -66,14 +66,19 @@ set_second_value second_value
 pattern::DeviceArray pattern::DeviceView pattern::DeviceWriter
 motif_count motif_bytes
 
+[chunk/device/range_ops.h]
+fill_range copy_range transform_range transform_ranges read_range
+
 [chunk/device/arcane_adaptor.h]
 zero::ArcaneArray zero_any::ArcaneArray zero_or_value::ArcaneArray pattern::ArcaneArray motif_count
 write read end_write compress barrier assign image to_host set_second_value second_value written_chunk_count stats
+fill_range copy_range transform_range transform_ranges read_range
 
 [chunk/device/kokkos_adaptor.h]
 zero::KokkosArray zero_any::KokkosArray zero_or_value::KokkosArray pattern::KokkosArray motif_count
 write read end_write
 assign image to_host set_second_value second_value written_chunk_count stats
+fill_range copy_range transform_range transform_ranges read_range
 
 [chunk/chunk_exchange.h]
 ChunkState ArrayState export_chunk import_chunk export_array import_array

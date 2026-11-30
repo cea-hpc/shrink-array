@@ -31,9 +31,11 @@
  *          rule, set_second_value(), written_chunk_count() and stats(); Array(image().state),
  *          assign(state), to_host(); pattern::ArcaneArray<int>: a connectivity written in a
  *          command, compressed to motif chunks of one motif, Array(image().state) keeping them.
- *          Last, a Sequential queue refused by write().
+ *          The range operations (fill_range, copy_range, transform_range(s), read_range) with
+ *          NumArray spans and two facade arrays. Last, a Sequential queue refused by write().
  */
 
+#include <algorithm>   // std::fill
 #include <cstdint>     // std::int64_t
 #include <cstdio>      // std::printf, std::snprintf
 #include <cstring>     // std::memcmp
@@ -421,6 +423,78 @@ void run_pattern(Q queue)
     expect(b.materialised() == 1 && b.motif_count() == 1 && b.to_host(queue) == mirror, line);
 }
 
+/// @brief The range operations of the facade (chunk/device/range_ops.h through
+///        arcane_adaptor.h): fill_range, copy_range from a NumArray's span and from another
+///        facade array of another variant and chunk size, transform_range with an
+///        ARCCORE_HOST_DEVICE lambda, transform_ranges in place over the array, another one and
+///        a span, read_range into a NumArray's span; each against the mirror.
+template <typename Q>
+void run_ranges(Q queue)
+{
+    namespace sa         = shrink_array;
+    using A              = sa::zero_any::ArcaneArray<double, 256>;
+    using B              = sa::zero::ArcaneArray<double, 1024>;
+    const std::int64_t n = 300 * 256 + 19;
+    std::printf("[range operations: zero_any::ArcaneArray<double, 256>, zero::ArcaneArray<double, 1024>] n=%lld\n",
+                static_cast<long long>(n));
+    char                                     line[160];
+    A                                        a(n);
+    B                                        b(n);
+    std::vector<double>                      am(static_cast<std::size_t>(n), 0.0);
+    std::vector<double>                      bm(static_cast<std::size_t>(n), 0.0);
+    std::vector<double>                      ramp(static_cast<std::size_t>(n));
+    Arcane::NumArray<double, Arcane::MDDim1> src(static_cast<Arcane::Int32>(n)); // host and device
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        ramp[static_cast<std::size_t>(i)]  = static_cast<double>(1 + i % 11);
+        src(static_cast<Arcane::Int32>(i)) = ramp[static_cast<std::size_t>(i)];
+    }
+
+    sc::fill_range(queue, a, 256 + 3, 200 * 256 + 1, 5.0); // whole chunks 2 .. 199
+    std::fill(am.begin() + 256 + 3, am.begin() + 200 * 256 + 1, 5.0);
+    std::snprintf(line, sizeof line, "fill_range(5.0): %llu chunk(s) hold a buffer (2: the partial ones)",
+                  a.materialised());
+    expect(a.to_host(queue) == am && a.materialised() == 2, line);
+
+    sc::copy_range(queue, a, 1000, 9000, src.to1DSpan());
+    for (std::int64_t i = 1000; i < 9000; ++i)
+    {
+        am[static_cast<std::size_t>(i)] = ramp[static_cast<std::size_t>(i - 1000)];
+    }
+    sc::transform_range(queue, a, 20000, 30000, src.to1DSpan(),
+                        [=] ARCCORE_HOST_DEVICE(double x) { return 2.0 * x + 1.0; });
+    for (std::int64_t i = 20000; i < 30000; ++i)
+    {
+        am[static_cast<std::size_t>(i)] = 2.0 * ramp[static_cast<std::size_t>(i - 20000)] + 1.0;
+    }
+    expect(a.to_host(queue) == am, "copy_range from a NumArray's span, transform_range with a lambda");
+
+    sc::copy_range(queue, b, 500, n - 500, a, 300);
+    for (std::int64_t i = 500; i < n - 500; ++i)
+    {
+        bm[static_cast<std::size_t>(i)] = am[static_cast<std::size_t>(i - 200)];
+    }
+    expect(b.to_host(queue) == bm, "copy_range from another facade array (zero_any, S=256 into zero, S=1024)");
+
+    sc::transform_ranges(queue, a, 0, n, [=] ARCCORE_HOST_DEVICE(double x, double y, double z) { return x + y - z; }, a,
+                         b, src.to1DSpan());
+    for (std::size_t i = 0; i < am.size(); ++i)
+    {
+        am[i] = am[i] + bm[i] - ramp[i];
+    }
+    expect(a.to_host(queue) == am, "transform_ranges in place: the array, another facade array, a span");
+
+    Arcane::NumArray<double, Arcane::MDDim1> out(4000);
+    sc::read_range(queue, a, 7000, 11000, out.to1DSpan());
+    long wrong = 0;
+    for (std::int64_t i = 0; i < 4000; ++i)
+    {
+        wrong += out(static_cast<Arcane::Int32>(i)) == am[static_cast<std::size_t>(7000 + i)] ? 0 : 1;
+    }
+    std::snprintf(line, sizeof line, "read_range into a NumArray's span: %ld wrong", wrong);
+    expect(wrong == 0, line);
+}
+
 void run_all()
 {
     using namespace Arcane;
@@ -441,6 +515,7 @@ void run_all()
     run_alias<sa::zero_or_value::ArcaneArray<double>>(queue, "zero_or_value");
     run_alias<sa::zero_any::ArcaneArray<double, 256>>(queue, "zero_any");
     run_pattern(queue);
+    run_ranges(queue);
 
     // A host queue: write() refuses it before any command touches device memory.
     std::printf("[a Sequential queue]\n");

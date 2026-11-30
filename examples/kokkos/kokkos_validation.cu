@@ -32,9 +32,11 @@
  *          written_chunk_count() and stats(); then Array(image().state), assign(state) and
  *          to_host() against the mirror. Last, pattern::KokkosArray<int>: a connectivity
  *          written in a Kokkos kernel, compressed to motif chunks of one motif, read back,
- *          Array(image().state) keeping them.
+ *          Array(image().state) keeping them. Then the range operations (fill_range,
+ *          copy_range, transform_range(s), read_range) with Kokkos::Views and two facade arrays.
  */
 
+#include <algorithm> // std::fill
 #include <cstdint> // std::int64_t
 #include <cstdio>  // std::printf, std::snprintf
 #include <cstring>   // std::memcmp
@@ -363,6 +365,77 @@ void run_pattern()
     expect(b.materialised() == 1 && b.motif_count() == 1 && b.to_host() == mirror, line);
 }
 
+/// @brief The range operations of the facade (chunk/device/range_ops.h through
+///        kokkos_adaptor.h): fill_range, copy_range from a Kokkos::View and from another
+///        facade array of another variant and chunk size, transform_range with a
+///        KOKKOS_LAMBDA, transform_ranges in place over the array, another one and a View,
+///        read_range into a View; each against the mirror.
+void run_ranges()
+{
+    namespace sa         = shrink_array;
+    using A              = sa::zero_any::KokkosArray<double, 256>;
+    using B              = sa::zero::KokkosArray<double, 1024>;
+    const std::int64_t n = 300 * 256 + 19;
+    std::printf("[range operations: zero_any::KokkosArray<double, 256>, zero::KokkosArray<double, 1024>] n=%lld\n",
+                static_cast<long long>(n));
+    char                line[160];
+    A                   a(n);
+    B                   b(n);
+    std::vector<double> am(static_cast<std::size_t>(n), 0.0);
+    std::vector<double> bm(static_cast<std::size_t>(n), 0.0);
+    std::vector<double> ramp(static_cast<std::size_t>(n));
+    Kokkos::View<double*> src("src", n);
+    Kokkos::parallel_for(
+        "ranges: ramp", n, KOKKOS_LAMBDA(std::int64_t i) { src(i) = static_cast<double>(1 + i % 11); });
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        ramp[static_cast<std::size_t>(i)] = static_cast<double>(1 + i % 11);
+    }
+
+    sk::fill_range(a, 256 + 3, 200 * 256 + 1, 5.0); // whole chunks 2 .. 199
+    std::fill(am.begin() + 256 + 3, am.begin() + 200 * 256 + 1, 5.0);
+    std::snprintf(line, sizeof line, "fill_range(5.0): %llu chunk(s) hold a buffer (2: the partial ones)",
+                  a.materialised());
+    expect(a.to_host() == am && a.materialised() == 2, line);
+
+    sk::copy_range(a, 1000, 9000, src);
+    for (std::int64_t i = 1000; i < 9000; ++i)
+    {
+        am[static_cast<std::size_t>(i)] = ramp[static_cast<std::size_t>(i - 1000)];
+    }
+    sk::transform_range(a, 20000, 30000, src, KOKKOS_LAMBDA(double x) { return 2.0 * x + 1.0; });
+    for (std::int64_t i = 20000; i < 30000; ++i)
+    {
+        am[static_cast<std::size_t>(i)] = 2.0 * ramp[static_cast<std::size_t>(i - 20000)] + 1.0;
+    }
+    expect(a.to_host() == am, "copy_range from a Kokkos::View, transform_range with a KOKKOS_LAMBDA");
+
+    sk::copy_range(b, 500, n - 500, a, 300);
+    for (std::int64_t i = 500; i < n - 500; ++i)
+    {
+        bm[static_cast<std::size_t>(i)] = am[static_cast<std::size_t>(i - 200)];
+    }
+    expect(b.to_host() == bm, "copy_range from another facade array (zero_any, S=256 into zero, S=1024)");
+
+    sk::transform_ranges(a, 0, n, KOKKOS_LAMBDA(double x, double y, double z) { return x + y - z; }, a, b, src);
+    for (std::size_t i = 0; i < am.size(); ++i)
+    {
+        am[i] = am[i] + bm[i] - ramp[i];
+    }
+    expect(a.to_host() == am, "transform_ranges in place: the array, another facade array, a Kokkos::View");
+
+    Kokkos::View<double*> out("out", 4000);
+    sk::read_range(a, 7000, 11000, out);
+    const auto h     = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
+    long       wrong = 0;
+    for (std::int64_t i = 0; i < 4000; ++i)
+    {
+        wrong += h(i) == am[static_cast<std::size_t>(7000 + i)] ? 0 : 1;
+    }
+    std::snprintf(line, sizeof line, "read_range into a Kokkos::View: %ld wrong", wrong);
+    expect(wrong == 0, line);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -384,6 +457,7 @@ int main(int argc, char** argv)
         run_alias<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
         run_alias<sa::zero_any::KokkosArray<double, 256>>("zero_any");
         run_pattern();
+        run_ranges();
     }
     catch (const std::exception& e)
     {
