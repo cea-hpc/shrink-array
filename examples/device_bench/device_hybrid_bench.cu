@@ -30,6 +30,8 @@
  *            host_writer(), in place (the zero chunks get a buffer); device: to_host(), the
  *            writes into the copy, the copy back and copy_range() into the array.
  *          Medians over the passes; the first pass warms up (pages placed, buffers taken).
+ *          Then where the shared array's GPU read loses its time (diagnose()): right after a
+ *          host phase, again at once, in GPU reads alone, after prefetch_to_device().
  *          What the numbers say depends on the machine: on the GH200 and the MI300A the host
  *          reaches the GPU's memory coherently; elsewhere managed pages migrate on each turn.
  */
@@ -239,6 +241,102 @@ Times run(sd::Memory where, std::int64_t n, int passes, int threads)
     return t;
 }
 
+/// @brief One GPU read of @p a (the sum kernel), waited for: its milliseconds.
+double gpu_read(const Arr& a, double* d_sum)
+{
+    sd::synchronize();
+    const double t0 = now_ms();
+    sd::zero(d_sum, 1);
+    sum_kernel<<<1024, 256>>>(a.view(), d_sum);
+    double sum = 0.0;
+    sd::copy(&sum, d_sum, 1);
+    return now_ms() - t0;
+}
+
+/// @brief A host phase on a shared array: every element read, one in 61 written, by @p threads.
+void host_phase(Arr& a, int threads)
+{
+    const std::int64_t n = a.size();
+    const auto         v = a.host_view();
+    std::vector<double> parts(static_cast<std::size_t>(threads), 0.0);
+    on_threads(threads, n,
+               [&](int k, std::int64_t lo, std::int64_t hi)
+               {
+                   double s = 0.0;
+                   for (std::int64_t i = lo; i < hi; ++i)
+                   {
+                       s += v(i);
+                   }
+                   parts[static_cast<std::size_t>(k)] = s;
+               });
+    const auto w = a.host_writer();
+    on_threads(threads, n,
+               [&](int, std::int64_t lo, std::int64_t hi)
+               {
+                   for (std::int64_t i = (lo + 60) / 61 * 61; i < hi; i += 61)
+                   {
+                       w.assign(i, 1.0);
+                   }
+               });
+    a.end_host_write();
+}
+
+/**
+ * @brief Where the GPU read of a shared array loses its time: right after a host phase, again
+ *        right after (the first-touch cost), in a loop of GPU reads alone (the steady cost of
+ *        managed memory), after prefetch_to_device() (the pages not all in the GPU's memory?),
+ *        against the same array in device memory.
+ */
+void diagnose(std::int64_t n, int passes, int threads)
+{
+    Arr     a(n, sd::Memory::shared);
+    Arr     b(n);
+    double* d_sum = sd::allocate<double>(1);
+    a.parallel_for_chunks(0, n, Data{});
+    (void)a.compress();
+    b.parallel_for_chunks(0, n, Data{});
+    (void)b.compress();
+    std::vector<double> after_host, again, prefetch, after_prefetch, steady, device;
+    for (int p = 0; p <= passes; ++p)
+    {
+        host_phase(a, threads);
+        const double t1 = gpu_read(a, d_sum);
+        const double t2 = gpu_read(a, d_sum);
+        host_phase(a, threads);
+        sd::synchronize();
+        const double t0 = now_ms();
+        a.prefetch_to_device();
+        sd::synchronize();
+        const double t3 = now_ms() - t0;
+        const double t4 = gpu_read(a, d_sum);
+        a.parallel_for_chunks(0, n, Data{});
+        (void)a.compress();
+        if (p > 0)
+        {
+            after_host.push_back(t1);
+            again.push_back(t2);
+            prefetch.push_back(t3);
+            after_prefetch.push_back(t4);
+        }
+    }
+    for (int k = 0; k < 2 * passes; ++k)
+    {
+        steady.push_back(gpu_read(a, d_sum));
+        device.push_back(gpu_read(b, d_sum));
+    }
+    sd::release(d_sum);
+    const double ref = median(device);
+    std::printf("\n  the shared array's GPU read, medians                    ms   x device\n");
+    const auto row = [ref](const char* what, const std::vector<double>& t)
+    { std::printf("  %-52s %8.3f %8.2fx\n", what, median(t), median(t) / ref); };
+    row("device array (reference)", device);
+    row("shared, right after a host phase", after_host);
+    row("shared, again at once (no host phase between)", again);
+    row("shared, GPU reads alone (steady)", steady);
+    row("prefetch_to_device() after a host phase (its cost)", prefetch);
+    row("shared, read after that prefetch", after_prefetch);
+}
+
 void line(const char* what, const std::vector<double>& shared, const std::vector<double>& device)
 {
     const double s = median(shared);
@@ -285,6 +383,7 @@ int main(int argc, char** argv)
         }
         line("a whole pass", ts, td);
         std::printf("  check (0: the host read what the GPU wrote): shared %g, device %g\n", sh.check, dv.check);
+        diagnose(n, passes, threads);
     }
     catch (const std::exception& e)
     {
