@@ -141,8 +141,11 @@ temps que les lectures. Médiane du tableau, ns par élément :
   (ni store, ni barrière : une revérification dépendante d'une époque, `CHUNK_OPTIMISTIC_READS`),
   et le bit dirty est lu en relaxed, sa barrière acquire prise hors ligne quand il est levé. Grace,
   contre l'annonce, 1 et 72 threads : lectures élément par élément gcc -27 à -37 %, llvm -38 à
-  -53 % ; read-bulk, rmw et write dans le bruit ; read-random gcc +1 à 2 %, llvm +5 à 7 % (le
-  chargement dépendant de la revérification après un défaut de cache).
+  -53 % ; read-bulk, rmw et write dans le bruit ; read-random gcc +1 à 2 % (le chargement
+  dépendant de la revérification après le défaut de cache), llvm +5 à 7 % : l'entrée ordonnée par
+  dépendance de clang fait aussi attendre l'époque à l'adresse de l'élément. Avec l'entrée acquire,
+  les lectures aléatoires de llvm sont 1 à 8 % plus rapides que l'annonce, mais ses lectures
+  élément par élément perdent leur gain (`chunk_config::optimistic_dep_entry`).
 - **Les ordres mémoire sont déjà les moins chers** : GCC 16 émet ldapr (RCpc) pour les loads
   acquire du chemin de lecture ; ses ldar (loads seq_cst) sont tous dans les chemins de
   compression, de purge et de fin de phase.
