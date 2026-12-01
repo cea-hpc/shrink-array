@@ -205,7 +205,7 @@ void zero_or_value::Array<T, IntType>::rebuild_storage(IntType sz)
         set_second_value(true, false);
     }
 
-    m_size_ = sz;
+    this->set_element_count(sz);
 }
 
 // Two paths, on whether the value is already registered:
@@ -652,7 +652,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
 
     if (!chunk_count_)
     {
-        m_size_ = 0;
+        this->set_element_count(0);
 
         chunk_list_.clear();
 
@@ -760,7 +760,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
                   });
     }
 
-    m_size_ = 0;
+    this->set_element_count(0);
     probe.mark(internal::TeardownStep::park);
 
     this->release_chunk_list(); // Mandatory with the new allocator
@@ -847,8 +847,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
                     // A run of first_value when the second value IS first_value
                     // (none registered, or 0) comes back as `first` only: filed in
                     // both lists, the reclaim below would clear_st it twice.
-                    const auto scan = chunk.scan_constants(Chunk<T>::first_value, second_value,
-                                                           static_cast<unsigned int>(this->size_policy_.size()));
+                    const auto scan = chunk.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
                     if (scan.first)
                     {
                         chunks_at_first.push_back(j);
@@ -871,8 +870,8 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
 
                 if (chunk.written())
                 {
-                    const auto scan = chunk.scan_constants(Chunk<T>::first_value, static_cast<T>(true),
-                                                           static_cast<unsigned int>(this->size_policy_.size()));
+                    const auto scan =
+                        chunk.scan_constants(Chunk<T>::first_value, static_cast<T>(true), this->scan_elems(j));
                     if (scan.first)
                     {
                         chunks_at_first.push_back(j);

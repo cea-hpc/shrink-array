@@ -1710,7 +1710,10 @@ template <typename T, typename Derived, typename ChunkT>
     }
     else
     {
-        const auto chunk_sz = static_cast<int>(this->chunk_size());
+        // The elements below size(): the last reference element of an array's partial
+        // last chunk is its last one below the size, never one of the tail past it
+        // (which keeps the old constant, and would refuse every such chunk).
+        const auto chunk_sz = static_cast<int>(this->candidate_elems().at(this->chunk_index_).scan_count());
         if (chunk_sz < 3) [[unlikely]]
         {
             return true;

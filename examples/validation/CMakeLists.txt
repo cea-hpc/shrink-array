@@ -132,7 +132,9 @@
 #                           dyn, its buffer has the array's chunk size.
 #   shrink_to_fit_validation a few uniform chunks, then shrink_to_fit(): none
 #                           keeps a buffer, in every build (a serial zero_any
-#                           left its last partial batch of candidates).
+#                           left its last partial batch of candidates); and a
+#                           partial last chunk made uniform folds (its scan
+#                           stops at size()), then a resize() up reads T{}.
 #   chunk_exchange_validation  export_chunk() / import_chunk() and
 #                           export_array() / import_array() (chunk/chunk_exchange.h):
 #                           an array rebuilt from its exported states reads,

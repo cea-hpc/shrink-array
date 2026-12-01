@@ -662,7 +662,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param apply The scan always runs; compression only when true.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void compress(this Derived& self, int thr_rank, const ArrayInfo& array_info, bool apply, unsigned int n_elems);
+    void compress(this Derived& self, int thr_rank, const ArrayInfo& array_info, bool apply, ChunkElems n_elems);
 
   private:
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
@@ -740,7 +740,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param apply The scan always runs; compression only when true.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void compress_bool(this Derived& self, int thr_rank, bool apply, unsigned int n_elems);
+    void compress_bool(this Derived& self, int thr_rank, bool apply, ChunkElems n_elems);
 
     /**
      * \brief Shared body of compress() and compress_bool(): they differ only in
@@ -752,7 +752,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     template <typename SecondValueFunc, typename ClearFunc>
     void compress_impl(this Derived&   self,
                        bool            apply,
-                       unsigned int    n_elems,
+                       ChunkElems      n_elems,
                        SecondValueFunc get_second_value,
                        ClearFunc&&     clear_one);
 
@@ -808,7 +808,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
                                  int               array_id,
                                  SecondValueFunc&& get_second_value,
                                  bool              check_second_value,
-                                 unsigned int      n_elems);
+                                 ChunkElems        n_elems);
 
     /*!
      * \brief Non-bool wrapper around classify_candidate_impl() that
@@ -826,7 +826,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
                             const ArrayInfo& array_info,
                             int              chunk_index,
                             int              array_id,
-                            unsigned int     n_elems);
+                            ChunkElems       n_elems);
 
     /*!
      * \brief Bool wrapper around classify_candidate_impl() (the second
@@ -842,7 +842,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
                                  CandidateTuples& ll_compt2,
                                  int              chunk_index,
                                  int              array_id,
-                                 unsigned int     n_elems)
+                                 ChunkElems       n_elems)
     {
         self.classify_candidate_impl(
             ll_compt1, ll_compt2, chunk_index, array_id, [] { return true; }, self.is_not_second_value(), n_elems);

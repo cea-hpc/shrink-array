@@ -775,7 +775,7 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
             ++tally.folded;
             auto& nch = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
             nch.compress(get_thr_rank_fast(), new_chunk, tmp_.array_id_,
-                         /*apply=*/true, ChunkElems{static_cast<unsigned>(new_size_)});
+                         /*apply=*/true, ChunkElems{static_cast<unsigned>(new_size_), tmp_.scan_elems(new_chunk)});
             // Every source chunk WAS a constant here, so a refusal means the
             // span merged constants that differ -- the genuine cost of
             // coarsening, the one the forecast has to carry.
@@ -807,7 +807,7 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
             ++tally.folded;
             auto& nch = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
             nch.compress(get_thr_rank_fast(), inf_new2_,
-                         /*apply=*/true, static_cast<unsigned int>(new_size_));
+                         /*apply=*/true, ChunkElems{static_cast<unsigned>(new_size_), tmp_.scan_elems(new_chunk)});
             if (!nch.is_first_value() && !nch.is_second_value(inf_new2_.idx))
             {
                 ++tally.refused;

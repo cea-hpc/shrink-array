@@ -168,7 +168,8 @@ void zero_or_value::FastBlockSupport<Derived, true>::sweep_leftover_candidates([
                 {
                     if (std::get<2>(tup) == array_id)
                     {
-                        std::get<0>(tup)->compress(thr_self, array_info, /*apply=*/true, std::get<3>(tup).count());
+                        std::get<0>(tup)->compress(thr_self, array_info, /*apply=*/true,
+                                                   std::get<3>(tup).at(std::get<1>(tup)));
                         ProxyT::clear_candidate_flag(array_id, std::get<1>(tup));
                         found = true;
                     }
