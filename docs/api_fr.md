@@ -150,7 +150,9 @@ interne.
 | `export_array(a)` | séquentiel : la taille, `chunk_size()`, la seconde valeur de zero_or_value, l'état de chaque chunk |
 | `import_array(a, state)` | séquentiel : `a` devient le tableau que décrit `state`, quoi qu'il contînt ; `false` (et `a` inchangé) à une autre taille de chunk ; les chunks au-delà de la taille de `state` (un `reserve()`) ne sont pas importés |
 
-Toutes les variantes et tous les types d'élément sauf `Bit` (BitArray). À appeler après la
+Toutes les variantes et tous les types d'élément. `Bit` (BitArray) : le `data` d'un chunk
+matérialisé est son tampon, `chunk_size() / 8` octets de mots de 64 bits (l'élément `k` au bit
+`k % 64` du mot `k / 64`), les octets que prend et rend un `DeviceBitArray`. À appeler après la
 phase, comme `fill_range`.
 
 ## 6. Phases OpenMP

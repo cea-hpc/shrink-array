@@ -36,6 +36,7 @@
 #include <type_traits> // std::is_trivially_copyable_v
 
 #include "chunk/device/chunk_desc.h"      // ChunkDesc, Variant, constant_of, unwritten_of
+#include "chunk/device/packed.h"          // elem_load, unit_of, units_v
 #include "chunk/internal/constant_walk.h" // internal::walk_constant
 #include "chunk/internal/host_device.h"   // CHUNK_HD
 #include "chunk/internal/pow2.h"          // log2int
@@ -86,7 +87,7 @@ struct View
         }
         else
         {
-            return d.buf != nullptr ? d.buf[i & mask] : constant_of(d);
+            return d.buf != nullptr ? elem_load<T>(d.buf, static_cast<unsigned int>(i & mask)) : constant_of(d);
         }
     }
 
@@ -115,8 +116,24 @@ template <typename T, unsigned int S, Variant V>
         }
         return true;
     }
-    value = d.buf[0];
-    return internal::walk_constant(d.buf, value, 1U, S).holds;
+    if constexpr (is_packed_bit_v<T>)
+    {
+        value             = elem_load<T>(d.buf, 0);
+        const unsigned uw = unit_of(value);
+        for (unsigned int u = 0; u < units_v<T, S>; ++u)
+        {
+            if (d.buf[u] != uw)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    else
+    {
+        value = d.buf[0];
+        return internal::walk_constant(d.buf, value, 1U, S).holds;
+    }
 }
 
 } // namespace shrink_array::device

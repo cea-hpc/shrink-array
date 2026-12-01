@@ -55,6 +55,7 @@
 #include "chunk/device/atomics.h"      // fetch_add
 #include "chunk/device/backend.h"      // allocate, copy, release, zero, synchronize
 #include "chunk/device/chunk_desc.h"   // ChunkDesc, Variant, folds_to, constant_of
+#include "chunk/device/packed.h"       // elem_load, unit_t, Storage
 #include "chunk/device/range_ops.h"    // copy_range
 #include "chunk/device/view.h"         // View
 #include "chunk/internal/same_value.h" // same_value
@@ -133,18 +134,18 @@ __global__ void __launch_bounds__(BLOCK)
             }
             continue;
         }
-        const T* const buf = d.buf;
+        const unit_t<T>* const buf = d.buf;
         for (int l = 0; l <= finer; ++l)
         {
             const unsigned int w = S >> l;
             for (unsigned int lo = 0; lo < valid; lo += w)
             {
                 const unsigned int hi      = lo + w < valid ? lo + w : valid;
-                const T            first   = buf[lo];
+                const T            first   = elem_load<T>(buf, lo);
                 bool               differs = false;
                 for (unsigned int i = lo + static_cast<unsigned int>(t); i < hi; i += BLOCK)
                 {
-                    differs = differs || !same_value(buf[i], first);
+                    differs = differs || !same_value(elem_load<T>(buf, i), first);
                 }
                 differs        = differs || !folds_to<V>(first, second);
                 const bool any = __syncthreads_or(differs ? 1 : 0) != 0;
@@ -265,7 +266,9 @@ struct ChunkSizeAdvisor
             e.n_chunks = (n + size - 1) / size;
             e.mat      = static_cast<std::int64_t>(mat);
             e.constant = e.n_chunks - e.mat;
-            e.bytes    = static_cast<double>(e.mat) * size * sizeof(T) + static_cast<double>(e.n_chunks) * desc + extra;
+            // Bit: a buffer of size elements is size / 8 bytes (packed.h).
+            e.bytes = static_cast<double>(e.mat) * size * sizeof(unit_t<T>) / Storage<T>::per_unit +
+                      static_cast<double>(e.n_chunks) * desc + extra;
             return e;
         };
         for (int l = levels_f; l >= 1; --l)

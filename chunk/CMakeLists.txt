@@ -384,6 +384,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/device/compress.h
         public/chunk/device/kokkos_adaptor.h
         public/chunk/device/motif.h
+        public/chunk/device/packed.h
         public/chunk/device/view.h
         public/chunk/device/warp.h
         public/chunk/internal/immortal.h
@@ -494,6 +495,7 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/device/range_ops.h
         public/chunk/device/rechunk.h
         public/chunk/device/dyn_array.h
+        public/chunk/device/bit_array.h
         public/chunk/pattern_array.h
         public/chunk/bit_array.h
         public/chunk/bit.h

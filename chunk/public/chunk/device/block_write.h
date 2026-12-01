@@ -63,6 +63,7 @@
 
 #include "chunk/device/arena.h"   // ArenaRef
 #include "chunk/device/atomics.h" // backoff, cas_ptr, exchange_ptr, fetch_add, fetch_or, load, load_ptr
+#include "chunk/device/packed.h"  // unit_t, units_v, elem_load, elem_store, warp_store, unit_of
 #include "chunk/device/chunk_desc.h" // ChunkDesc, Variant, constant_of, unwritten_of, folds_to, busy_mark, is_fresh, tag_fresh, untag
 #include "chunk/device/warp.h" // ballot, group_by_key, lane_id, global_warp_id, active_lanes, shuffle_ptr, sync_lanes
 #include "chunk/internal/host_device.h" // CHUNK_HD
@@ -114,22 +115,25 @@ struct Writer
     /// Words of the `written` bitmap per chunk.
     static constexpr unsigned int words = S / 32;
 
-    ChunkDesc<T, V>*   desc = nullptr;
-    std::int64_t       n    = 0;
-    ArenaRef<T, S>     arena{};
-    unsigned*          written         = nullptr; ///< words per chunk, one bit per element
-    T**                lost            = nullptr; ///< buffers of lost CAS
-    unsigned long long lost_capacity   = 0;
-    Span*              failed          = nullptr; ///< spans not written (arena exhausted)
-    unsigned long long failed_capacity = 0;
-    WriteCounters*     counters        = nullptr;
-    T**                spare           = nullptr; ///< a parked buffer per slot (slot: the warp, see park)
-    unsigned long long spare_slots     = 0;       ///< a power of two
-    std::int64_t*      append_index    = nullptr; ///< append-buffer: element indices
-    T*                 append_value    = nullptr; ///< append-buffer: values
-    unsigned long long append_capacity = 0;
-    std::int64_t*      fresh_list      = nullptr; ///< the chunks of the fresh publications, in order
-    unsigned long long fresh_capacity  = 0;
+    /// The unit of a buffer (packed.h): T, or a word of 32 elements for Bit.
+    using P = unit_t<T>;
+
+    ChunkDesc<T, V>*           desc = nullptr;
+    std::int64_t               n    = 0;
+    ArenaRef<P, units_v<T, S>> arena{};
+    unsigned*                  written         = nullptr; ///< words per chunk, one bit per element
+    P**                        lost            = nullptr; ///< buffers of lost CAS
+    unsigned long long         lost_capacity   = 0;
+    Span*                      failed          = nullptr; ///< spans not written (arena exhausted)
+    unsigned long long         failed_capacity = 0;
+    WriteCounters*             counters        = nullptr;
+    P**                        spare           = nullptr; ///< a parked buffer per slot (slot: the warp, see park)
+    unsigned long long         spare_slots     = 0;       ///< a power of two
+    std::int64_t*              append_index    = nullptr; ///< append-buffer: element indices
+    T*                         append_value    = nullptr; ///< append-buffer: values
+    unsigned long long         append_capacity = 0;
+    std::int64_t*              fresh_list      = nullptr; ///< the chunks of the fresh publications, in order
+    unsigned long long         fresh_capacity  = 0;
     /// One bit per chunk: an element of it was appended in this phase (set before the entry,
     /// cleared by the replay). Only those chunks append their constant and look the
     /// append-buffer up (assign_device 1., load_device).
@@ -177,17 +181,17 @@ struct Writer
     [[nodiscard]] __device__ T load_device(std::int64_t i) const noexcept;
     template <int BLOCK>
     __device__ void
-    write_marked(T* buf, std::int64_t c, std::int64_t lo, std::int64_t hi, const T* new_vals) const noexcept;
+    write_marked(P* buf, std::int64_t c, std::int64_t lo, std::int64_t hi, const T* new_vals) const noexcept;
     template <int BLOCK>
     __device__ void
-    write_plain(T* buf, std::int64_t c, std::int64_t lo, std::int64_t hi, const T* new_vals) const noexcept;
-    __device__ T**                spare_slot() const noexcept;
-    __device__ T*                 take_buffer(std::int64_t c) const noexcept;
-    __device__ void               park(T* buf) const noexcept;
+    write_plain(P* buf, std::int64_t c, std::int64_t lo, std::int64_t hi, const T* new_vals) const noexcept;
+    __device__ P**                spare_slot() const noexcept;
+    __device__ P*                 take_buffer(std::int64_t c) const noexcept;
+    __device__ void               park(P* buf) const noexcept;
     __device__ void               fail(std::int64_t c, std::int64_t lo, std::int64_t hi) const noexcept;
-    __device__ T*                 publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept;
-    __device__ T*                 wait_claim(ChunkDesc<T, V>& d, T* found) const noexcept;
-    __device__ T*                 materialise_grouped(std::int64_t c, ChunkDesc<T, V>& d, T* seen) const noexcept;
+    __device__ P*                 publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept;
+    __device__ P*                 wait_claim(ChunkDesc<T, V>& d, P* found) const noexcept;
+    __device__ P*                 materialise_grouped(std::int64_t c, ChunkDesc<T, V>& d, P* seen) const noexcept;
     __device__ void               append(std::int64_t i, T v) const noexcept;
     __device__ void               mark_written(std::int64_t c, unsigned int e) const noexcept;
     __device__ void               note_fresh(std::int64_t c) const noexcept;
@@ -227,26 +231,39 @@ __global__ void __launch_bounds__(BLOCK) rewrite_spans(Writer<T, S, V> w, const 
 template <typename T, unsigned int S, Variant V>
 __device__ void settle_chunk(const Writer<T, S, V>& w, std::int64_t c, int lane)
 {
+    using P              = unit_t<T>;
     ChunkDesc<T, V>& d   = w.desc[c];
-    T* const         buf = d.buf;
+    P* const         buf = d.buf;
     if (!is_fresh(buf))
     {
         return; // uniform per warp
     }
-    T* const        p        = untag(buf);
+    P* const        p        = untag(buf);
     const T         constant = constant_of(d);
     unsigned* const bits     = w.written + c * Writer<T, S, V>::words;
-    for (unsigned int e = static_cast<unsigned int>(lane); e < S; e += warp_size)
+    if constexpr (is_packed_bit_v<T>)
     {
-        if (((bits[e >> 5] >> (e & 31)) & 1U) == 0)
+        // A word of the buffer per word of the bitmap: the written bits kept, the constant elsewhere.
+        const unsigned fill = unit_of(constant);
+        for (unsigned int u = static_cast<unsigned int>(lane); u < units_v<T, S>; u += warp_size)
         {
-            if constexpr (V == Variant::pattern)
+            p[u] = (p[u] & bits[u]) | (fill & ~bits[u]);
+        }
+    }
+    else
+    {
+        for (unsigned int e = static_cast<unsigned int>(lane); e < S; e += warp_size)
+        {
+            if (((bits[e >> 5] >> (e & 31)) & 1U) == 0)
             {
-                p[e] = unwritten_of(d, e); // a motif chunk's element (its motif stays in d until the pass)
-            }
-            else
-            {
-                p[e] = constant;
+                if constexpr (V == Variant::pattern)
+                {
+                    p[e] = unwritten_of(d, e); // a motif chunk's element (its motif stays in d until the pass)
+                }
+                else
+                {
+                    p[e] = constant;
+                }
             }
         }
     }
@@ -342,7 +359,7 @@ __global__ void replay_appends(Writer<T, S, V> w, const std::int64_t* index, con
         const std::int64_t i   = index[k];
         const std::int64_t c   = i / S;
         const auto         e   = static_cast<unsigned int>(i % S);
-        T* const           buf = load_ptr(&w.desc[c].buf);
+        const auto* const  buf = load_ptr(&w.desc[c].buf);
         if (is_fresh(buf) && ((load(&w.written[c * Writer<T, S, V>::words + (e >> 5)]) >> (e & 31)) & 1U) != 0)
         {
             continue;
@@ -362,7 +379,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
 {
     static_assert(S % BLOCK == 0 && BLOCK % warp_size == 0, "Writer::write: BLOCK divides S, a multiple of the warp");
     constexpr int      per_thread = static_cast<int>(S) / BLOCK; // elements per thread
-    __shared__ T*      s_buf;
+    __shared__ P*      s_buf;
     ChunkDesc<T, V>&   d    = desc[c];
     const std::int64_t base = c * S;
     const int          t    = static_cast<int>(threadIdx.x);
@@ -371,8 +388,8 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
     if (t == 0)
     {
         // An assign() claim of the same kernel: wait for its publication, as assign() does.
-        T* seen = load_ptr(&d.buf);
-        for (unsigned int spins = 0; seen == busy_mark<T>() && spins < claim_spin_max; ++spins)
+        P* seen = load_ptr(&d.buf);
+        for (unsigned int spins = 0; seen == busy_mark<P>() && spins < claim_spin_max; ++spins)
         {
             backoff();
             seen = load_ptr(&d.buf);
@@ -380,8 +397,8 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
         s_buf = seen;
     }
     __syncthreads();
-    T* const buf = s_buf;
-    if (buf == busy_mark<T>())
+    P* const buf = s_buf;
+    if (buf == busy_mark<P>())
     {
         if (t == 0)
         {
@@ -431,7 +448,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
         s_buf = take_buffer(c);
     }
     __syncthreads();
-    T* const mine = s_buf;
+    P* const mine = s_buf;
     if (mine == nullptr)
     {
         if (t == 0)
@@ -444,14 +461,15 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
     {
         for (int j = 0; j < per_thread; ++j)
         {
-            mine[t + j * BLOCK] = new_vals[j]; // values, the constant past n
+            warp_store<T>(mine, static_cast<unsigned int>(t + j * BLOCK), new_vals[j],
+                          true); // values, the constant past n
         }
     }
     __syncthreads(); // every thread has read s_buf
     if (t == 0)
     {
-        T* const published = whole ? mine : tag_fresh(mine);
-        T* const found     = cas_ptr(&d.buf, static_cast<T*>(nullptr), published);
+        P* const published = whole ? mine : tag_fresh(mine);
+        P* const found     = cas_ptr(&d.buf, static_cast<P*>(nullptr), published);
         if (found != nullptr)
         {
             fetch_add(&counters->cas_lost, 1ULL);
@@ -464,12 +482,12 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
         s_buf = found != nullptr ? found : published;
     }
     __syncthreads();
-    T* const winner = s_buf;
+    P* const winner = s_buf;
     if (winner == mine)
     {
         return; // the whole chunk, written
     }
-    if (winner == busy_mark<T>())
+    if (winner == busy_mark<P>())
     {
         if (t == 0)
         {
@@ -529,14 +547,14 @@ template <int BLOCK>
     if (t == 0)
     {
         s_folded = 0;
-        if (cas_ptr(&d.buf, static_cast<T*>(nullptr), busy_mark<T>()) == nullptr)
+        if (cas_ptr(&d.buf, static_cast<P*>(nullptr), busy_mark<P>()) == nullptr)
         {
             d.constant = value;
             if constexpr (V == Variant::pattern)
             {
                 d.motif = nullptr; // a constant now, no longer a motif chunk
             }
-            (void)exchange_ptr(&d.buf, static_cast<T*>(nullptr));
+            (void)exchange_ptr(&d.buf, static_cast<P*>(nullptr));
             s_folded = 1;
         }
     }
@@ -548,7 +566,7 @@ template <int BLOCK>
 ///          (BLOCK is a multiple of the warp size): one atomic or per 32 elements.
 template <typename T, unsigned int S, Variant V>
 template <int BLOCK>
-__device__ void Writer<T, S, V>::write_marked(T*           buf,
+__device__ void Writer<T, S, V>::write_marked(P*           buf,
                                               std::int64_t c,
                                               std::int64_t lo,
                                               std::int64_t hi,
@@ -567,10 +585,7 @@ __device__ void Writer<T, S, V>::write_marked(T*           buf,
         const int          e        = t + j * BLOCK;
         const std::int64_t i        = base + e;
         const bool         in_range = i >= lo && i < hi;
-        if (in_range)
-        {
-            buf[e] = new_vals[j];
-        }
+        warp_store<T>(buf, static_cast<unsigned int>(e), new_vals[j], in_range);
         const LaneMask m = ballot(warp, in_range);
         if ((lane & 31) == 0)
         {
@@ -586,24 +601,21 @@ __device__ void Writer<T, S, V>::write_marked(T*           buf,
 template <typename T, unsigned int S, Variant V>
 template <int BLOCK>
 __device__ void
-Writer<T, S, V>::write_plain(T* buf, std::int64_t c, std::int64_t lo, std::int64_t hi, const T* new_vals) const noexcept
+Writer<T, S, V>::write_plain(P* buf, std::int64_t c, std::int64_t lo, std::int64_t hi, const T* new_vals) const noexcept
 {
     constexpr int      per_thread = static_cast<int>(S) / BLOCK;
     const std::int64_t base       = c * S;
     for (int j = 0; j < per_thread; ++j)
     {
         const int e = static_cast<int>(threadIdx.x) + j * BLOCK;
-        if (base + e >= lo && base + e < hi)
-        {
-            buf[e] = new_vals[j];
-        }
+        warp_store<T>(buf, static_cast<unsigned int>(e), new_vals[j], base + e >= lo && base + e < hi);
     }
 }
 
 /// @details The warp's slot: the buffer of a lost publication waits there for the warp's next
 ///          materialisation. Two warps sharing a slot only exchange atomically.
 template <typename T, unsigned int S, Variant V>
-__device__ T** Writer<T, S, V>::spare_slot() const noexcept
+__device__ typename Writer<T, S, V>::P** Writer<T, S, V>::spare_slot() const noexcept
 {
     return spare + (global_warp_id() & (spare_slots - 1)); // any block shape: a caller's kernel
 }
@@ -615,18 +627,18 @@ __device__ T** Writer<T, S, V>::spare_slot() const noexcept
 ///          chunk-aligned write +13% / +7% at S = 256 / 1024 against 407674ad5). The parked
 ///          buffers go back to the arena at Array::finish() anyway.
 template <typename T, unsigned int S, Variant V>
-__device__ T* Writer<T, S, V>::take_buffer(std::int64_t c) const noexcept
+__device__ typename Writer<T, S, V>::P* Writer<T, S, V>::take_buffer(std::int64_t c) const noexcept
 {
-    T* const mine = arena.take(c);
-    return mine != nullptr || spare_slots == 0 ? mine : exchange_ptr(spare_slot(), static_cast<T*>(nullptr));
+    P* const mine = arena.take(c);
+    return mine != nullptr || spare_slots == 0 ? mine : exchange_ptr(spare_slot(), static_cast<P*>(nullptr));
 }
 
 /// @brief The buffer of a lost publication into the warp's spare slot; the one it evicts, if
 ///        any, to the lost list. Both go back to the arena at Array::finish().
 template <typename T, unsigned int S, Variant V>
-__device__ void Writer<T, S, V>::park(T* buf) const noexcept
+__device__ void Writer<T, S, V>::park(P* buf) const noexcept
 {
-    T* const evicted = spare_slots != 0 ? exchange_ptr(spare_slot(), buf) : buf;
+    P* const evicted = spare_slots != 0 ? exchange_ptr(spare_slot(), buf) : buf;
     if (evicted == nullptr)
     {
         return;
@@ -643,10 +655,10 @@ __device__ void Writer<T, S, V>::park(T* buf) const noexcept
 ///          publishes it empty, tagged fresh, by a relaxed exchange -- or releases the claim
 ///          when the arena is exhausted. Returns what it published (nullptr: the caller appends).
 template <typename T, unsigned int S, Variant V>
-__device__ T* Writer<T, S, V>::publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept
+__device__ typename Writer<T, S, V>::P* Writer<T, S, V>::publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept
 {
-    T* const mine = arena.take(c);
-    T* const publ = mine != nullptr ? tag_fresh(mine) : nullptr;
+    P* const mine = arena.take(c);
+    P* const publ = mine != nullptr ? tag_fresh(mine) : nullptr;
     (void)exchange_ptr(&d.buf, publ);
     if (publ != nullptr)
     {
@@ -660,14 +672,14 @@ __device__ T* Writer<T, S, V>::publish(std::int64_t c, ChunkDesc<T, V>& d) const
 ///          untagged from a whole-chunk Writer::write), or nullptr: the claim was released
 ///          (arena exhausted) or the wait given up; the caller appends.
 template <typename T, unsigned int S, Variant V>
-__device__ T* Writer<T, S, V>::wait_claim(ChunkDesc<T, V>& d, T* found) const noexcept
+__device__ typename Writer<T, S, V>::P* Writer<T, S, V>::wait_claim(ChunkDesc<T, V>& d, P* found) const noexcept
 {
-    if (found != busy_mark<T>())
+    if (found != busy_mark<P>())
     {
         return found;
     }
     fetch_add(&counters->claim_wait, 1ULL);
-    for (unsigned int spins = 0; found == busy_mark<T>(); ++spins)
+    for (unsigned int spins = 0; found == busy_mark<P>(); ++spins)
     {
         if (spins == claim_spin_max)
         {
@@ -714,7 +726,8 @@ __device__ T* Writer<T, S, V>::wait_claim(ChunkDesc<T, V>& d, T* found) const no
  *          @p seen: what this lane loaded (nullptr or busy_mark()).
  */
 template <typename T, unsigned int S, Variant V>
-__device__ T* Writer<T, S, V>::materialise_grouped(std::int64_t c, ChunkDesc<T, V>& d, T* seen) const noexcept
+__device__ typename Writer<T, S, V>::P*
+Writer<T, S, V>::materialise_grouped(std::int64_t c, ChunkDesc<T, V>& d, P* seen) const noexcept
 {
 #if defined(CHUNK_DEVICE_HIP)
     const LaneMask active = active_lanes();
@@ -722,14 +735,14 @@ __device__ T* Writer<T, S, V>::materialise_grouped(std::int64_t c, ChunkDesc<T, 
     int            leader = 0;
     group_by_key(c, active, group, leader);
     const bool lead  = lane_id() == leader;
-    T*         found = seen;
+    P*         found = seen;
     bool       won   = false;
     if (lead && seen == nullptr)
     {
-        found = cas_ptr(&d.buf, static_cast<T*>(nullptr), busy_mark<T>());
+        found = cas_ptr(&d.buf, static_cast<P*>(nullptr), busy_mark<P>());
         won   = found == nullptr;
     }
-    T* got = nullptr;
+    P* got = nullptr;
     if (won)
     {
         got = publish(c, d);
@@ -746,11 +759,11 @@ __device__ T* Writer<T, S, V>::materialise_grouped(std::int64_t c, ChunkDesc<T, 
     // only a chunk still compressed -- one CAS per warp on a grid-stride first write instead
     // of one per lane. A wrong hint costs a CAS, never a wait on another lane.
     const bool first = lane_id() == first_lane(active_lanes());
-    T*         found = seen;
+    P*         found = seen;
     bool       won   = false;
     if (first && seen == nullptr)
     {
-        found = cas_ptr(&d.buf, static_cast<T*>(nullptr), busy_mark<T>());
+        found = cas_ptr(&d.buf, static_cast<P*>(nullptr), busy_mark<P>());
         won   = found == nullptr;
     }
     if (!first && seen == nullptr)
@@ -758,18 +771,18 @@ __device__ T* Writer<T, S, V>::materialise_grouped(std::int64_t c, ChunkDesc<T, 
         found = load_ptr(&d.buf);
         if (found == nullptr)
         {
-            found = cas_ptr(&d.buf, static_cast<T*>(nullptr), busy_mark<T>());
+            found = cas_ptr(&d.buf, static_cast<P*>(nullptr), busy_mark<P>());
             won   = found == nullptr;
         }
     }
-    T* got = nullptr;
+    P* got = nullptr;
     if (won)
     {
         got = publish(c, d);
     }
     if (!won)
     {
-        if (found == busy_mark<T>())
+        if (found == busy_mark<P>())
         {
             found = load_ptr(&d.buf); // a lane of this warp may have just published it
         }
@@ -898,8 +911,8 @@ __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexce
     const std::int64_t c   = i / S;
     const auto         e   = static_cast<unsigned int>(i % S);
     ChunkDesc<T, V>&   d   = desc[c];
-    T*                 buf = load_ptr(&d.buf);
-    if (buf == nullptr || buf == busy_mark<T>())
+    P*                 buf = load_ptr(&d.buf);
+    if (buf == nullptr || buf == busy_mark<P>())
     {
         if (same_value(v, unwritten_of(d, e)))
         {
@@ -926,11 +939,11 @@ __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexce
     }
     if (is_fresh(buf))
     {
-        untag(buf)[e] = v; // 3. the element, then its bit
+        elem_store<T>(untag(buf), e, v); // 3. the element, then its bit
         mark_written(c, e);
         return;
     }
-    buf[e] = v; // 4. a buffer of an earlier kernel
+    elem_store<T>(buf, e, v); // 4. a buffer of an earlier kernel
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -939,8 +952,8 @@ template <typename T, unsigned int S, Variant V>
     const std::int64_t     c   = i / S;
     const auto             e   = static_cast<unsigned int>(i % S);
     const ChunkDesc<T, V>& d   = desc[c];
-    T* const               buf = load_ptr(&d.buf);
-    if (buf == nullptr || buf == busy_mark<T>())
+    P* const               buf = load_ptr(&d.buf);
+    if (buf == nullptr || buf == busy_mark<P>())
     {
         // claimed: no element written yet but appends, only in a chunk that appended
         return chunk_appended(c) ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
@@ -949,9 +962,11 @@ template <typename T, unsigned int S, Variant V>
     {
         // device::load: the member load(i) hides the atomic load inside the class.
         const bool set = ((device::load(&written[c * words + (e >> 5)]) >> (e & 31)) & 1U) != 0;
-        return set ? untag(buf)[e] : chunk_appended(c) ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
+        return set                 ? elem_load<T>(untag(buf), e)
+               : chunk_appended(c) ? appended_or(i, unwritten_of(d, e))
+                                   : unwritten_of(d, e);
     }
-    return buf[e]; // a buffer of an earlier kernel: no append to its chunk in this one
+    return elem_load<T>(buf, e); // a buffer of an earlier kernel: no append to its chunk in this one
 }
 
 /// @details The append-buffer's unused entries hold index -1 (Array resets them after each
