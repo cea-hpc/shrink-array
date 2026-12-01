@@ -559,7 +559,9 @@ Les façades l'ont aussi : `shrink_array::KokkosBitArray<S>` et `KokkosBitDynArr
 d'une phase d'écriture accepte `w(i) |= b`, `&=` et `^=` comme celui du `BitArray` de l'hôte.
 `rechunk_copy` ne recopie pas de seconde valeur pour `Bit` (elle vaut `true` dans tout tableau).
 `kokkos_validation` et `arcane_validation` les vérifient (écritures éparses par des threads
-consécutifs, `^=`, repli sur faux et sur vrai, la conversion, `rechunk_to()` à chaque taille).
+consécutifs, `^=`, repli sur faux et sur vrai, la conversion, `rechunk_to()` à chaque taille). Les deux
+passent sur la T1000 (Kokkos seulement : pas d'Arcane), le MI300A (9f16917a6) et le GH200
+(a0f24f98c), décembre 2026.
 
 ## 9. Mémoire
 
