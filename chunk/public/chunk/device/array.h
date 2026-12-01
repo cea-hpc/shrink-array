@@ -365,8 +365,23 @@ class Array
     }
 
     /// @brief For a write kernel of the caller's that calls Writer::write (then finish(f)) or
-    ///        Writer::assign (then finish()).
-    [[nodiscard]] Writer<T, S, V> writer() const noexcept;
+    ///        Writer::assign (then finish()). The start of a write phase: grows the arena to
+    ///        the free buffers the largest phase needed and a quarter more, counting those a
+    ///        compress() since the last phase gave back (keep_headroom). Take it again for
+    ///        each phase: a Writer kept from an earlier phase sees neither that growth nor
+    ///        the arena's.
+    [[nodiscard]] Writer<T, S, V> writer();
+
+    /// @brief The next write phases may each take up to @p buffers buffers (chunks they
+    ///        materialise): the next writer() keeps that many free and a quarter more, as if a
+    ///        phase had needed them (keep_headroom), so that the first of those phases does not
+    ///        find the arena short and send its writes to the append-buffer. Never more than
+    ///        the chunks without a buffer.
+    void expect_phase_demand(unsigned long long buffers) noexcept
+    {
+        peak_demand_  = buffers > peak_demand_ ? buffers : peak_demand_;
+        headroom_due_ = true;
+    }
 
     /// @brief a(i) = f(i) for i in [@p lo, @p hi) by the chunk-aligned loop, then finish(f).
     ///        f: `T operator()(std::int64_t) const`, a function of i.
@@ -404,8 +419,10 @@ class Array
     }
 
     /// @brief compress()'s first half, with no wait: the fresh buffers counter_slot().host says
-    ///        are pending settled, then the pass launched (compress_all()).
-    void compress_begin();
+    ///        are pending settled, then the pass launched over the chunks [@p c_begin,
+    ///        @p c_end), all of them by default (compress_all(); compress_range()). pattern:
+    ///        always all of them (its motifs are found over the whole array).
+    void compress_begin(std::int64_t c_begin = 0, std::int64_t c_end = -1);
 
     /// @brief compress()'s second half, from the count of folded chunks @p folded (read after a
     ///        synchronize()): the emptied arenas back to the device. Returns @p folded.
@@ -417,6 +434,12 @@ class Array
     ///        arena; the arenas left with no buffer in use go back to the device
     ///        (DeviceArena::release_free). Returns the chunks folded back. Waits.
     unsigned long long compress();
+
+    /// @brief compress() of the chunks that hold an element of [@p lo, @p hi) only: a pass in
+    ///        proportion to the range, not to the array (a loop split into phases, each followed
+    ///        by the compression of its own range: kokkos::Array::parallel_for_in_steps).
+    ///        pattern: compress(). Returns the chunks folded back.
+    unsigned long long compress_range(std::int64_t lo, std::int64_t hi);
 
     /// @brief zero_or_value: the value other than T{} that the chunks may fold to from now on
     ///        (T{}: none), between phases. The chunks already compressed to an earlier second
@@ -609,7 +632,9 @@ class Array
     [[nodiscard]] unsigned long long admit_motifs();
     [[nodiscard]] static int         state_motif(const T* motif, std::vector<T>& table, std::vector<const T*>& sources);
     void                             compress_begin_pattern();
+    [[nodiscard]] Writer<T, S, V>    make_writer() const noexcept;
     void                             keep_headroom(unsigned long long taken, unsigned long long demand, bool exact);
+    void                             ensure_headroom();
     [[nodiscard]] unsigned long long headroom() const noexcept
     {
         return peak_demand_ + peak_demand_ / 4;
@@ -656,6 +681,7 @@ class Array
     unsigned long long              peak_demand_    = 0;       ///< most buffers one phase needed (keep_headroom)
     unsigned long long              free_hint_      = 0;       ///< free buffers at most, while free_known_
     bool                            free_known_     = false;   ///< free_hint_ counted since the last in_use()
+    bool                            headroom_due_   = false;   ///< a phase ended: the next writer() checks the headroom
     T*                              motifs_         = nullptr; ///< pattern: max_motifs entries of S elements
     unsigned long long*             motif_hash_     = nullptr; ///< pattern: their hashes (device)
     std::vector<unsigned long long> motif_hash_host_;          ///< pattern: the same, n_motifs_ of them
@@ -776,7 +802,16 @@ Array<T, S, V>::~Array()
 }
 
 template <typename T, unsigned int S, Variant V>
-[[nodiscard]] Writer<T, S, V> Array<T, S, V>::writer() const noexcept
+[[nodiscard]] Writer<T, S, V> Array<T, S, V>::writer()
+{
+    ensure_headroom();
+    return make_writer();
+}
+
+/// @details The steps of finish() and compress() launch their kernels with it: the headroom is
+///          the next phase's business, not theirs.
+template <typename T, unsigned int S, Variant V>
+[[nodiscard]] Writer<T, S, V> Array<T, S, V>::make_writer() const noexcept
 {
     Writer<T, S, V> w;
     w.desc            = desc_;
@@ -910,7 +945,7 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
         const auto blocks = static_cast<unsigned int>(n_spans < 4096 ? n_spans : 4096);
         if constexpr (!std::is_same_v<F, NoFunction>)
         {
-            kernels::rewrite_spans<BLOCK><<<blocks, BLOCK>>>(writer(), spans, n_spans, *f);
+            kernels::rewrite_spans<BLOCK><<<blocks, BLOCK>>>(make_writer(), spans, n_spans, *f);
         }
         synchronize();
         release(spans);
@@ -938,13 +973,34 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
  *          fill of the whole array leaves once and finish(f) grows for). The free count is followed on the host from
  * those publications, and counted again (in_use(), a kernel and a wait) only when it falls below that or the phase was
  * @p exact: appends, failed spans, parked buffers.
+ *
+ *          The growth itself waits for the next writer() (ensure_headroom): a compress() between
+ *          the phases gives back the buffers of the chunks that folded, and growing at the end of
+ *          the phase, before them, kept the phase's buffers and as many again free (a loop split
+ *          into K phases with compress() between them: a peak of 2.25/K of the array, 1.25/K now;
+ *          T1000, 2^26 doubles).
  */
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::keep_headroom(unsigned long long taken, unsigned long long demand, bool exact)
 {
     peak_demand_ = demand > peak_demand_ ? demand : peak_demand_;
     free_hint_   = free_hint_ > taken ? free_hint_ - taken : 0;
-    if (free_known_ && !exact && free_hint_ >= headroom())
+    if (exact)
+    {
+        free_known_ = false;
+    }
+    headroom_due_ = true;
+}
+
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::ensure_headroom()
+{
+    if (!headroom_due_)
+    {
+        return;
+    }
+    headroom_due_ = false;
+    if (free_known_ && free_hint_ >= headroom())
     {
         return;
     }
@@ -969,7 +1025,8 @@ void Array<T, S, V>::settle()
     {
         const std::int64_t warps_per_block = 256 / warp_size;
         const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
-        kernels::settle_fresh<<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(writer(), n_chunks_);
+        kernels::settle_fresh<<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(make_writer(),
+                                                                                                   n_chunks_);
     }
     synchronize();
     zero(&counters_->fresh, 1); // every fresh buffer settled (a device address, not read here)
@@ -989,7 +1046,7 @@ void Array<T, S, V>::settle_listed(unsigned long long count)
     }
     const unsigned long long warps_per_block = 256 / warp_size;
     const unsigned long long blocks          = (count + warps_per_block - 1) / warps_per_block;
-    kernels::settle_listed<<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(writer(), count);
+    kernels::settle_listed<<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(make_writer(), count);
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -1003,7 +1060,7 @@ void Array<T, S, V>::reclaim_lost()
                                  " lost buffers, past the capacity of the list");
     }
     arena_.normalise();
-    kernels::reclaim_lost<<<64, 256>>>(writer(), c.n_lost); // the spare slots too
+    kernels::reclaim_lost<<<64, 256>>>(make_writer(), c.n_lost); // the spare slots too
     synchronize();
     if (c.n_lost > 0)
     {
@@ -1135,7 +1192,7 @@ unsigned long long Array<T, S, V>::replay_appends()
         T* const            d_value = allocate<T>(u);
         copy(d_index, last_idx.data(), u);
         copy(d_value, last_val.get(), u);
-        kernels::replay_appends<T, S, V><<<256, 256>>>(writer(), d_index, d_value, u);
+        kernels::replay_appends<T, S, V><<<256, 256>>>(make_writer(), d_index, d_value, u);
         synchronize();
         release(d_index);
         release(d_value);
@@ -1157,6 +1214,34 @@ unsigned long long Array<T, S, V>::compress()
     return compress_end(folded);
 }
 
+template <typename T, unsigned int S, Variant V>
+unsigned long long Array<T, S, V>::compress_range(std::int64_t lo, std::int64_t hi)
+{
+    if constexpr (V == Variant::pattern)
+    {
+        return compress();
+    }
+    else
+    {
+        lo = lo < 0 ? 0 : lo;
+        hi = hi > n_ ? n_ : hi;
+        synchronize();
+        copy(seen_, counters_, 1);
+        if (hi > lo)
+        {
+            compress_begin(lo / S, (hi + S - 1) / S);
+        }
+        else
+        {
+            compress_begin(0, 0); // the pending fresh buffers settled all the same
+        }
+        synchronize();
+        unsigned long long folded = 0;
+        copy(&folded, scratch_, 1);
+        return compress_end(folded);
+    }
+}
+
 /// @details A fresh buffer left by a kernel without finish() would fold on its unwritten
 ///          elements: settled first, from the fresh list, as counter_slot().host counts them.
 ///          After a finish() there is none (its settle emptied the count), and the scan of every
@@ -1164,8 +1249,10 @@ unsigned long long Array<T, S, V>::compress()
 ///          itself) is not run for nothing (GH200 and MI300A, kokkos_shrink_bench's small
 ///          windows: compress() 213 -> 153 and 215 -> 151 ms for 200 passes).
 template <typename T, unsigned int S, Variant V>
-void Array<T, S, V>::compress_begin()
+void Array<T, S, V>::compress_begin(std::int64_t c_begin, std::int64_t c_end)
 {
+    c_end   = c_end < 0 || c_end > n_chunks_ ? n_chunks_ : c_end;
+    c_begin = c_begin < 0 ? 0 : c_begin;
     if (seen_->fresh != 0)
     {
         settle_listed(seen_->fresh); // past the list's capacity: settle()'s scan
@@ -1173,7 +1260,7 @@ void Array<T, S, V>::compress_begin()
     unsigned long long* d = scratch_;
     zero(d, 1);
     arena_.normalise();
-    if (n_chunks_ > 0)
+    if (c_end > c_begin)
     {
         if constexpr (V == Variant::pattern)
         {
@@ -1182,9 +1269,9 @@ void Array<T, S, V>::compress_begin()
         else
         {
             const std::int64_t warps_per_block = 256 / warp_size;
-            const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
+            const std::int64_t blocks          = (c_end - c_begin + warps_per_block - 1) / warps_per_block;
             kernels::compress_chunks<T, S, V><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
-                desc_, n_, arena_.ref(), second_, d);
+                desc_, n_, arena_.ref(), second_, d, c_begin, c_end);
         }
     }
 }

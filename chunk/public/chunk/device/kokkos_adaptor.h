@@ -129,6 +129,22 @@ struct WriteAccess
     }
 };
 
+namespace step_detail
+{
+/// @brief The kernel body of Array::parallel_for_in_steps: f(w, i).
+template <typename T, unsigned int S, Variant V, typename F>
+struct Body
+{
+    WriteAccess<T, S, V> w;
+    F                    f;
+
+    KOKKOS_INLINE_FUNCTION void operator()(std::int64_t i) const
+    {
+        f(w, i);
+    }
+};
+} // namespace step_detail
+
 /**
  * @brief A device array for Kokkos codes: the device::Array it owns and the phases.
  * @tparam T element type, trivially copyable
@@ -264,6 +280,56 @@ class Array
     {
         Kokkos::fence("shrink_array::kokkos::Array::compress");
         return a_->compress();
+    }
+
+    /// @brief The compression pass over the chunks holding an element of [@p lo, @p hi) only
+    ///        (device::Array::compress_range), between phases; returns the chunks folded back.
+    unsigned long long compress_range(std::int64_t lo, std::int64_t hi)
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::compress_range");
+        return a_->compress_range(lo, hi);
+    }
+
+    /// @brief f(w, i) for i in [@p lo, @p hi), w this array's WriteAccess, as @p steps write
+    ///        phases over consecutive slices of whole chunks, each one a Kokkos kernel, then
+    ///        end_write() and compress_range() of its slice. A loop that writes every element
+    ///        through the proxy materialises each chunk it reaches before a compression can
+    ///        fold it: in one kernel, all of them at once; in steps, the buffers of a slice
+    ///        come back before the next slice takes its own, so the arena holds about
+    ///        1.25/steps of the range instead of all of it (a slice's chunks and a quarter
+    ///        more, reserved before the first step: device::Array::expect_phase_demand).
+    /// @details f: a KOKKOS_LAMBDA `void (const WriteAccess<T, S, V>& w, std::int64_t i)`. It
+    ///          may write any element (the slice's compression folds only its own chunks,
+    ///          the others fold at the next compress()); a read through w sees what earlier
+    ///          steps wrote. A step costs a launch, two waits and a pass over its slice: a
+    ///          few tens of steps, not thousands. @p steps < 1 is one step; more steps than
+    ///          chunks, a chunk per step.
+    template <typename F>
+    void parallel_for_in_steps(std::int64_t lo, std::int64_t hi, std::int64_t steps, const F& f)
+    {
+        lo = lo < 0 ? 0 : lo;
+        hi = hi > size() ? size() : hi;
+        if (hi <= lo)
+        {
+            return;
+        }
+        const std::int64_t c_lo   = lo / S;
+        const std::int64_t chunks = (hi + S - 1) / S - c_lo;
+        steps                     = steps < 1 ? 1 : (steps > chunks ? chunks : steps);
+        const std::int64_t per    = (chunks + steps - 1) / steps; // chunks per step
+        // Room for a whole slice before the first step: from a small arena, its writes would
+        // otherwise go to the append-buffer (T1000: 2^26 doubles from 64 buffers, 16 steps,
+        // 281 ms against 47; one step, 4.3 s).
+        a_->expect_phase_demand(static_cast<unsigned long long>(per));
+        for (std::int64_t c = c_lo; c < c_lo + chunks; c += per)
+        {
+            const std::int64_t s_lo = c * std::int64_t{S} > lo ? c * std::int64_t{S} : lo;
+            const std::int64_t s_hi = (c + per) * std::int64_t{S} < hi ? (c + per) * std::int64_t{S} : hi;
+            Kokkos::parallel_for("shrink_array::kokkos::Array::parallel_for_in_steps",
+                                 Kokkos::RangePolicy<>(s_lo, s_hi), step_detail::Body<T, S, V, F>{write(), f});
+            end_write();
+            (void)compress_range(s_lo, s_hi);
+        }
     }
 
     /// @brief Elements.

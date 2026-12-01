@@ -362,6 +362,41 @@ de préférence :
 3. **La pression mémoire force la phase.** Quand l'arène est épuisée, l'append-buffer (6.4)
    termine la phase de fait : l'hôte compresse, agrandit, rejoue. L'arène est donc aussi un
    **budget** : la fixer petite force des compressions fréquentes, au prix de rejeux.
+4. **La boucle par étapes.** Une boucle `a[i] = v` sur tout le tableau par le proxy
+   matérialise chaque chunk qu'elle atteint avant toute compression : en un kernel, l'arène
+   tient tout le tableau pendant la phase. Replier dans ce kernel n'abaisserait pas la crête :
+   un tampon replié là ne peut resservir qu'une fois qu'aucun warp n'en tient plus l'adresse,
+   ce qui demande une attente entre warps (section 3) ou une annonce par écriture. Découpée en
+   K phases, les tampons d'une phase reviennent avant que la suivante ne prenne les siens.
+   `kokkos::Array::parallel_for_in_steps(lo, hi, K, f)` exécute f(w, i) en K kernels Kokkos
+   sur des tranches de chunks entiers, chacun suivi de `end_write()` et de `compress_range()`
+   de sa tranche (`device::Array::compress_range` : la passe sur les chunks de la tranche
+   seulement, pas sur le tableau). Avant la première étape, elle annonce les chunks d'une
+   tranche (`device::Array::expect_phase_demand`) : depuis une petite arène, la première tranche
+   partirait sinon dans l'append-buffer (2^26 doubles depuis 64 tampons : 281 ms pour 16 étapes,
+   4,3 s pour une).
+   La réserve de l'arène (la demande de la plus grosse phase et un quart de plus) est agrandie
+   par le `writer()` suivant et non plus par `finish()` : elle compte ainsi les tampons qu'un
+   `compress()` entre les deux phases a rendus. Agrandie en fin de phase, elle gardait les
+   tampons de la phase et autant de libres : une crête de 2,25/K du tableau, 1,25/K maintenant.
+   `kokkos_steps_bench`, T1000, 2^26 doubles, S = 1024, a(i) = 2,5, zero_any (zero_or_value
+   pareil), temps compressions comprises :
+
+   | | total | x plat | crête d'arène |
+   |---|---|---|---|
+   | `parallel_for_chunks` (comme `fill_range`) | 3,5 ms | 0,83x | 0,1 % |
+   | un kernel + `compress()` | 52,6 ms | 12,5x | 100 % |
+   | `parallel_for_in_steps`, K = 16 | 44,4 ms | 10,6x | 7,8 % |
+   | `parallel_for_in_steps`, K = 64 | 53,6 ms | 12,7x | 2,0 % |
+   | `parallel_for_in_steps`, K = 256 | 62,5 ms | 14,9x | 0,5 % |
+
+   Les mêmes K phases écrites à la main avec `compress()` de tout le tableau : 55,6 ms à
+   K = 16, 74,6 ms à K = 64. Avec la réserve agrandie plus tard, leurs écritures prennent environ
+   1 ms de plus par phase qu'avant (K = 16 : 38 -> 54 ms pour 14,1 -> 7,8 % du tableau),
+   probablement parce que les prises trouvent plus de shards vides dans une arène plus juste
+   (non mesuré). `kokkos_shrink_bench` est inchangé (T1000, 24 200 : boucle 1,24x -> 1,25x
+   zero_any, 1,16x zero, même mémoire et mêmes checksums). Une écriture uniforme de toute une
+   plage reste l'affaire de `fill_range` ou `parallel_for_chunks`, qui ne prennent aucun tampon.
 
 ## 8. Les variantes
 
