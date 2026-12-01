@@ -35,35 +35,60 @@
  *            (the last tenth of the window written); every freq_reset iterations instead, the
  *            window and 256 past it put back to zero (the reset phase's constant ranges);
  *            compress() every `compress_every` iterations.
+ *          And shrink_bench's other arrays (bench_phase_struct.cpp, bench_phase_mask.cpp,
+ *          bench_phase_conn.cpp), with the CPU bench's types, sizes and values:
+ *          - array_point (Point3, three doubles) and array_cell (Cell: int32, float) of sz
+ *            elements: the fill's bands (nulls, second values, a constant, an interval of
+ *            varied elements); every iteration the window's nulls up to t1, second values up to
+ *            t2, the rest updated from itself, then a read sweep; reset with the others;
+ *          - array_mask, mask_scale x sz bools (1/32): segments of 4096 all false, all true,
+ *            random, scattered; every iteration a constant segment in 32 turned whole, ~1 element
+ *            in 61 of a mixed block in 16 flipped, then the written blocks counted. A BitArray
+ *            in zero_or_value (KokkosBitArray), the variant's Array<bool> otherwise; flat: 32
+ *            bools per word, set and cleared atomically (std::vector<bool>'s layout);
+ *          - array_conn, about conn_scale x sz ints (1/32), whole rows of 256 hexahedra: band
+ *            k % 16 gathered, then renumbered. A pattern array in zero_or_value and zero_any,
+ *            the zero variant's otherwise (bench_array.h, BenchConnArray).
+ *          One thread per element (the CPU loops go by 64-bool block and by row for
+ *          std::vector<bool>'s sake). Timed, measured and checked apart from the five arrays,
+ *          whose lines are unchanged; a total of all the arrays after them.
  *          A write phase is one or more Kokkos kernels through write() (Writer::assign), then
  *          end_write(); a read phase reads through read(). Not ported: the other element
- *          types, struct / mask / conn, the CPU's teams, stress phases, deferred writes,
- *          rechunking and oracle files.
+ *          types (complex, float, short, char, long, quant, bool), the CPU's teams, stress
+ *          phases, deferred writes, rechunking and oracle files. Indices are 64-bit
+ *          (shrink_bench's int64 declination).
  *
  *          Usage: kokkos_shrink_bench [log2(sz), default 27] [iterations, default 2000]
  *                                     [interval, default sz / 10^4]
  *                                     [compress every, default 10] [variants: zero_any, zero,
  *                                     zero_or_value, both (zero_any and zero) or all, default
  *                                     both] [arenas from 1/N of the chunks, default 64]
+ *                                     [--no_struct] [--no_mask] [--no_conn]
+ *                                     [--mask_scale x] [--conn_scale x] (shrink_bench's)
  *          zero_or_value declares the CPU bench's second values (bench_array.h): 1 for arr1 to
  *          arr3, 2 for arr4, 100 for arr5.
  *          The flat run comes first; each run frees its arrays before the next.
  */
 
 #include <algorithm>   // std::max, std::min
+#include <cmath>       // std::llround
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::int64_t
 #include <cstdio>      // std::printf, std::setvbuf
 #include <cstdlib>     // std::atoi, std::atoll
 #include <cstring>     // std::strcmp
 #include <exception>   // std::exception
+#include <memory>      // std::unique_ptr
 #include <optional>    // std::optional
 #include <random>      // std::mt19937_64
-#include <type_traits> // std::type_identity
+#include <string>      // std::string
+#include <type_traits> // std::type_identity, std::conditional_t
+#include <utility>     // std::pair
 #include <vector>      // std::vector
 
 #include <Kokkos_Core.hpp> // Kokkos::View, parallel_for, parallel_reduce, Timer, sin, cos, ...
 
+#include "chunk/bit.h"                   // Bit: array_mask in zero_or_value
 #include "chunk/device/kokkos_adaptor.h" // device::kokkos::Array
 
 namespace sd = shrink_array::device;
@@ -483,9 +508,9 @@ double reads(const Store& st, const Window& win)
 template <typename Store>
 double rmw(const Store& st, const Window& win)
 {
-    double     sum   = 0;
-    const Int  e0    = win.end0;
-    const Int  tenth = (win.end0 - win.start0) / 10;
+    double    sum   = 0;
+    const Int e0    = win.end0;
+    const Int tenth = (win.end0 - win.start0) / 10;
     for (int p = 0; p < 2; ++p)
     {
         const auto   w    = st.write();
@@ -529,6 +554,580 @@ void reset(const Store& st, Int sz, const Window& win)
     st.end_write();
 }
 
+// ─── The other arrays of shrink_bench: struct, mask, conn ───────────────────
+// bench_struct.h, bench_array.h and bench_phase_{struct,mask,conn}.cpp on the device, one
+// thread per element: the same values as the CPU bench, not its thread layout (its mask and
+// conn loops go by 64-element block and by row so that std::vector<bool> has one writer per
+// word; on the device the bit arrays write each bit atomically).
+
+/// @brief bench_struct.h's Point3: three doubles.
+struct Point3
+{
+    double                             x, y, z;
+    KOKKOS_INLINE_FUNCTION friend bool operator==(const Point3& a, const Point3& b)
+    {
+        return a.x == b.x && a.y == b.y && a.z == b.z;
+    }
+};
+
+/// @brief bench_struct.h's Cell: a material index and a volume fraction.
+struct Cell
+{
+    std::int32_t                       material;
+    float                              fraction;
+    KOKKOS_INLINE_FUNCTION friend bool operator==(const Cell& a, const Cell& b)
+    {
+        return a.material == b.material && a.fraction == b.fraction;
+    }
+};
+
+/// @brief The second values of the struct arrays (bench_struct.h).
+KOKKOS_INLINE_FUNCTION Point3 second_value_p()
+{
+    return {1., 2., 3.};
+}
+KOKKOS_INLINE_FUNCTION Cell second_value_cell()
+{
+    return {1, 0.5f};
+}
+
+/// @name array_conn's mesh (bench_array.h)
+/// @{
+constexpr Int conn_nx    = 256;
+constexpr Int conn_row   = 8 * conn_nx;
+constexpr Int conn_bands = 16;
+
+KOKKOS_INLINE_FUNCTION int conn_value(Int index, Int layer, Int rotation)
+{
+    const Int cell   = index / 8;
+    const Int corner = (index % 8 + rotation) % 8;
+    const Int i      = cell % conn_nx;
+    const Int j      = cell / conn_nx;
+    return static_cast<int>((i + (corner & 1)) + ((conn_nx + 1) * (j + ((corner >> 1) & 1))) + (layer * (corner >> 2)));
+}
+
+KOKKOS_INLINE_FUNCTION Int conn_rotation(Int row, Int iter)
+{
+    const Int band = row % conn_bands;
+    return iter < band ? 0 : ((iter - band) / conn_bands + 1) % 2;
+}
+/// @}
+
+/// @name array_mask's content (bench_array.h, bench_phase_mask.cpp)
+/// @{
+constexpr Int mask_segment = 4096;
+constexpr Int mask_block   = 64;
+
+KOKKOS_INLINE_FUNCTION std::uint64_t mask_hash(std::uint64_t value)
+{
+    value += 0x9E3779B97F4A7C15ull;
+    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ull;
+    value = (value ^ (value >> 27)) * 0x94D049BB133111EBull;
+    return value ^ (value >> 31);
+}
+
+/// @brief 0 all false (30 %), 1 all true (30 %), 2 random (25 %), 3 scattered (15 %).
+KOKKOS_INLINE_FUNCTION int mask_kind(Int seg)
+{
+    const auto hash = mask_hash(static_cast<std::uint64_t>(seg) * 0x51ED27ull) % 100;
+    return hash < 30 ? 0 : hash < 60 ? 1 : hash < 85 ? 2 : 3;
+}
+
+KOKKOS_INLINE_FUNCTION bool mask_initial(Int index)
+{
+    const auto hash = mask_hash(static_cast<std::uint64_t>(index));
+    switch (mask_kind(index / mask_segment))
+    {
+        case 0:
+            return false;
+        case 1:
+            return true;
+        case 2:
+            return (hash & 1u) != 0;
+        default:
+            return hash % 32 == 0;
+    }
+}
+
+KOKKOS_INLINE_FUNCTION bool mask_flips(Int index, Int iter)
+{
+    return mask_hash((static_cast<std::uint64_t>(index) * 131u) + (static_cast<std::uint64_t>(iter) * 0x9E37u)) % 61 ==
+           0;
+}
+
+/// @brief Does iteration @p iter write element @p i's block? A constant segment in 32,
+///        whole; one block in 16 of the mixed segments.
+KOKKOS_INLINE_FUNCTION bool mask_written(Int i, Int iter)
+{
+    const Int block = i / mask_block;
+    const Int seg   = i / mask_segment;
+    return mask_kind(seg) < 2 ? (seg + iter) % 32 == 0 : block % 16 == iter % 16;
+}
+/// @}
+
+/// @brief The sizes of the extra arrays (0: left out), as shrink_bench.cpp computes them.
+struct ExtraSizes
+{
+    Int point = 0; ///< array_point and array_cell: sz
+    Int mask  = 0; ///< mask_scale * sz
+    Int conn  = 0; ///< about conn_scale * sz, whole rows
+};
+
+/// @brief One flat array of the extras: a Kokkos::View.
+template <typename T>
+struct FlatOne
+{
+    Kokkos::View<T*> v;
+
+    explicit FlatOne(Int n) : v("flat extra", n > 0 ? n : 1) {}
+    [[nodiscard]] Kokkos::View<T*> write() const
+    {
+        return v;
+    }
+    [[nodiscard]] Kokkos::View<T*> read() const
+    {
+        return v;
+    }
+    template <typename F>
+    void fill(Int n, const F& f) const
+    {
+        const auto x = v;
+        Kokkos::parallel_for("flat fill", n, KOKKOS_LAMBDA(Int i) { x(i) = f(i); });
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return static_cast<double>(v.extent(0)) * sizeof(T);
+    }
+};
+
+/// @brief The flat mask: bools packed 32 to a word, as std::vector<bool> in the CPU bench.
+struct FlatBits
+{
+    /// @brief Element access: a write sets or clears its bit atomically.
+    struct Ref
+    {
+        unsigned int*                     w;
+        unsigned int                      bit;
+        KOKKOS_INLINE_FUNCTION const Ref& operator=(bool b) const
+        {
+            if (b)
+            {
+                Kokkos::atomic_or(w, bit);
+            }
+            else
+            {
+                Kokkos::atomic_and(w, ~bit);
+            }
+            return *this;
+        }
+        KOKKOS_INLINE_FUNCTION operator bool() const
+        {
+            return (Kokkos::atomic_load(w) & bit) != 0;
+        }
+    };
+    struct Access
+    {
+        Kokkos::View<unsigned int*> words;
+        KOKKOS_INLINE_FUNCTION Ref  operator()(Int i) const
+        {
+            return Ref{&words(i >> 5), 1u << (i & 31)};
+        }
+    };
+    Kokkos::View<unsigned int*> words;
+
+    explicit FlatBits(Int n) : words("flat mask", n > 0 ? (n + 31) / 32 : 1) {}
+    [[nodiscard]] Access write() const
+    {
+        return {words};
+    }
+    [[nodiscard]] Access read() const
+    {
+        return {words};
+    }
+    /// @brief A word per thread: no atomics needed.
+    template <typename F>
+    void fill(Int n, const F& f) const
+    {
+        const auto w = words;
+        Kokkos::parallel_for(
+            "flat mask fill", (n + 31) / 32, KOKKOS_LAMBDA(Int u) {
+                unsigned int word = 0;
+                for (Int b = 0; b < 32 && (u * 32) + b < n; ++b)
+                {
+                    word |= f((u * 32) + b) ? 1u << b : 0u;
+                }
+                w(u) = word;
+            });
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return static_cast<double>(words.extent(0)) * sizeof(unsigned int);
+    }
+};
+
+/// @brief The flat extras: Kokkos::View of Point3, Cell, int, and the packed mask.
+struct FlatExtras
+{
+    using MaskElem = bool;
+
+    FlatOne<Point3> point;
+    FlatOne<Cell>   cell;
+    FlatBits        mask;
+    FlatOne<int>    conn;
+
+    explicit FlatExtras(const ExtraSizes& n) : point(n.point), cell(n.point), mask(n.mask), conn(n.conn) {}
+    static void end_write_struct()
+    {
+        Kokkos::fence();
+    }
+    static void end_write_mask()
+    {
+        Kokkos::fence();
+    }
+    static void end_write_conn()
+    {
+        Kokkos::fence();
+    }
+    static unsigned long long compress()
+    {
+        return 0;
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return point.bytes() + cell.bytes() + mask.bytes() + conn.bytes();
+    }
+    static double reserved()
+    {
+        return 0;
+    }
+    static sd::WriteCounters counters()
+    {
+        return {};
+    }
+};
+
+/// @brief One device::kokkos::Array of the extras.
+template <typename T, unsigned int S, sd::Variant V>
+struct ShrinkOne
+{
+    std::unique_ptr<sk::Array<T, S, V>> a;
+
+    /// @details The arena from 1/g_arena_div of the chunks, as the five arrays; an
+    ///          append-buffer of @p append entries.
+    ShrinkOne(Int n, unsigned long long append)
+    {
+        const Int  len    = n > 0 ? n : 1;
+        const auto chunks = static_cast<unsigned long long>((len + S - 1) / S);
+        a = std::make_unique<sk::Array<T, S, V>>(len, chunks / static_cast<unsigned long long>(g_arena_div) + 64, T{},
+                                                 append);
+    }
+    [[nodiscard]] auto write() const
+    {
+        return a->write();
+    }
+    [[nodiscard]] auto read() const
+    {
+        return a->read();
+    }
+    template <typename F>
+    void fill(Int n, const F& f) const
+    {
+        a->parallel_for_chunks(0, n, KOKKOS_LAMBDA(Int i) { return T(f(i)); });
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return static_cast<double>(a->bytes());
+    }
+    [[nodiscard]] double reserved() const
+    {
+        return static_cast<double>(a->arena_bytes()) -
+               static_cast<double>(a->materialised()) * static_cast<double>(sd::Array<T, S, V>::buffer_bytes);
+    }
+    void add_counters(sd::WriteCounters& t) const
+    {
+        const sd::WriteCounters c = a->native().write_counters();
+        t.claim_wait += c.claim_wait;
+        t.claim_spin += c.claim_spin;
+        t.cas_lost += c.cas_lost;
+        t.n_append += a->native().appended();
+    }
+};
+
+/// @brief The extras as device::kokkos::Array, by bench_array.h's choice of types: the mask a
+///        BitArray in zero_or_value (bools packed), the variant's Array<bool> otherwise; conn a
+///        pattern array in zero_or_value and zero_any, the zero variant's otherwise.
+template <unsigned int S, sd::Variant V>
+struct ShrinkExtras
+{
+    static constexpr bool        packed   = V == sd::Variant::zero_or_value;
+    static constexpr sd::Variant conn_var = V == sd::Variant::zero ? sd::Variant::zero : sd::Variant::pattern;
+    using MaskElem                        = std::conditional_t<packed, shrink_array::Bit, bool>;
+
+    ShrinkOne<Point3, S, V>     point;
+    ShrinkOne<Cell, S, V>       cell;
+    ShrinkOne<MaskElem, S, V>   mask;
+    ShrinkOne<int, S, conn_var> conn;
+
+    /// @details Append-buffers: a struct phase writes at most the window; a mask iteration a
+    ///          constant segment in 32 whole; a conn iteration a band, a sixteenth.
+    explicit ShrinkExtras(const ExtraSizes& n)
+        : point(n.point,
+                std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024))
+        , cell(n.point,
+               std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024))
+        , mask(n.mask, std::max<unsigned long long>(1ULL << 20, static_cast<unsigned long long>(n.mask / 16)))
+        , conn(n.conn, std::max<unsigned long long>(1ULL << 20, static_cast<unsigned long long>(n.conn / 8)))
+    {
+        if constexpr (V == sd::Variant::zero_or_value)
+        {
+            // shrink_bench.cpp's maybe_set_second_value; the mask's is true, implied.
+            point.a->native().set_second_value(second_value_p());
+            cell.a->native().set_second_value(second_value_cell());
+        }
+    }
+    void end_write_struct() const
+    {
+        sk::end_write(*point.a, *cell.a);
+    }
+    void end_write_mask() const
+    {
+        mask.a->end_write();
+    }
+    void end_write_conn() const
+    {
+        conn.a->end_write();
+    }
+    unsigned long long compress() const
+    {
+        return sk::compress(*point.a, *cell.a, *mask.a) + conn.a->compress();
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return point.bytes() + cell.bytes() + mask.bytes() + conn.bytes();
+    }
+    [[nodiscard]] double reserved() const
+    {
+        return point.reserved() + cell.reserved() + mask.reserved() + conn.reserved();
+    }
+    [[nodiscard]] sd::WriteCounters counters() const
+    {
+        sd::WriteCounters t{};
+        point.add_counters(t);
+        cell.add_counters(t);
+        mask.add_counters(t);
+        conn.add_counters(t);
+        return t;
+    }
+};
+
+/// @brief bench_phase_struct_fill, bench_phase_mask_fill, bench_phase_conn_fill.
+template <typename X>
+void fill_extras(const X& x, const ExtraSizes& n, Int interval)
+{
+    if (n.point > 0)
+    {
+        const Int sz = n.point;
+        const Int b1 = sz / 2, b2 = sz - (sz / 3), b3 = sz - (sz / 4);
+        const Int b4 = std::min(b3 + interval, sz);
+        x.point.fill(
+            sz, KOKKOS_LAMBDA(Int i) {
+                return i < b1   ? Point3{}
+                       : i < b2 ? second_value_p()
+                       : i < b3 ? Point3{2., 0., 0.}
+                       : i < b4 ? Point3{static_cast<double>(i), 0.5, static_cast<double>(i % 7)}
+                                : Point3{};
+            });
+        x.cell.fill(
+            sz, KOKKOS_LAMBDA(Int i) {
+                return i < b1   ? Cell{}
+                       : i < b2 ? second_value_cell()
+                       : i < b3 ? Cell{2, 1.f}
+                       : i < b4 ? Cell{static_cast<std::int32_t>(i % 5), static_cast<float>(i % 3) * 0.25f}
+                                : Cell{};
+            });
+    }
+    if (n.mask > 0)
+    {
+        x.mask.fill(n.mask, KOKKOS_LAMBDA(Int i) { return mask_initial(i); });
+    }
+    if (n.conn > 0)
+    {
+        const Int layer = (conn_nx + 1) * ((n.conn / conn_row) + 1);
+        x.conn.fill(n.conn, KOKKOS_LAMBDA(Int i) { return conn_value(i, layer, 0); });
+    }
+    Kokkos::fence();
+}
+
+/// @brief bench_phase_struct_compute: the window's nulls, second values and updates, then a
+///        read sweep of it into the returned sum.
+template <typename X>
+double struct_compute(const X& x, Int k, const Window& win)
+{
+    {
+        const auto pw = x.point.write();
+        const auto cw = x.cell.write();
+        const Int  t1 = win.t1, t2 = win.t2;
+        const auto dk = static_cast<double>(k % 3);
+        Kokkos::parallel_for(
+            "struct compute", Kokkos::RangePolicy<>(win.start0, win.end0), KOKKOS_LAMBDA(Int i) {
+                if (i < t1)
+                {
+                    pw(i) = Point3{};
+                    cw(i) = Cell{};
+                }
+                else if (i < t2)
+                {
+                    pw(i) = second_value_p();
+                    cw(i) = second_value_cell();
+                }
+                else
+                {
+                    const Point3 p = pw(i);
+                    const Cell   c = cw(i);
+                    pw(i)          = Point3{p.x + (0.5 * dk), (0.5 * p.y) + 1., p.z + p.x};
+                    cw(i)          = Cell{(c.material + 1) & 7, (0.5f * c.fraction) + 0.25f};
+                }
+            });
+        x.end_write_struct();
+    }
+    const auto pr  = x.point.read();
+    const auto cr  = x.cell.read();
+    double     sum = 0;
+    Kokkos::parallel_reduce(
+        "struct read", Kokkos::RangePolicy<>(win.start0, win.end0),
+        KOKKOS_LAMBDA(Int i, double& s) {
+            const Point3 p = pr(i);
+            const Cell   c = cr(i);
+            s += p.x + (p.y * static_cast<double>(c.fraction)) + p.z + static_cast<double>(c.material);
+        },
+        sum);
+    return sum;
+}
+
+/// @brief bench_phase_struct_reset: the window back to the null element.
+template <typename X>
+void struct_reset(const X& x, const Window& win)
+{
+    const auto pw = x.point.write();
+    const auto cw = x.cell.write();
+    Kokkos::parallel_for(
+        "struct reset", Kokkos::RangePolicy<>(win.start0, win.end0), KOKKOS_LAMBDA(Int i) {
+            pw(i) = Point3{};
+            cw(i) = Cell{};
+        });
+    x.end_write_struct();
+}
+
+/// @brief bench_phase_mask_compute: a constant segment in 32 turned to the other constant, ~1
+///        element in 61 of a mixed block in 16 flipped; then the written blocks counted.
+template <typename X>
+long long mask_compute(const X& x, Int n, Int k)
+{
+    using M = typename X::MaskElem;
+    {
+        const auto w = x.mask.write();
+        Kokkos::parallel_for(
+            "mask compute", n, KOKKOS_LAMBDA(Int i) {
+                if (!mask_written(i, k))
+                {
+                    return;
+                }
+                // A constant segment: every element turns (all equal, so each its own); a mixed
+                // one: the elements mask_flips picks.
+                if (mask_kind(i / mask_segment) < 2 || mask_flips(i, k))
+                {
+                    const bool now = static_cast<bool>(static_cast<M>(w(i)));
+                    w(i)           = M(!now);
+                }
+            });
+        x.end_write_mask();
+    }
+    const auto r     = x.mask.read();
+    long long  count = 0;
+    Kokkos::parallel_reduce(
+        "mask read", n,
+        KOKKOS_LAMBDA(Int i, long long& c) {
+            if (mask_written(i, k) && static_cast<bool>(static_cast<M>(r(i))))
+            {
+                ++c;
+            }
+        },
+        count);
+    return count;
+}
+
+/// @brief bench_phase_conn_compute: band k % 16 read (the gather), then renumbered.
+template <typename X>
+long long conn_compute(const X& x, Int n, Int k)
+{
+    const Int rows      = n / conn_row;
+    const Int band      = k % conn_bands;
+    const Int band_rows = rows > band ? ((rows - band - 1) / conn_bands) + 1 : 0;
+    const Int layer     = (conn_nx + 1) * (rows + 1);
+    const Int m         = band_rows * conn_row;
+    // Thread t: element t % conn_row of the band's (t / conn_row)-th row.
+    const auto at = KOKKOS_LAMBDA(Int t)
+    {
+        return ((band + (conn_bands * (t / conn_row))) * conn_row) + (t % conn_row);
+    };
+    long long sum = 0;
+    {
+        const auto r = x.conn.read();
+        Kokkos::parallel_reduce(
+            "conn gather", m, KOKKOS_LAMBDA(Int t, long long& s) { s += static_cast<int>(r(at(t))); }, sum);
+    }
+    const auto w = x.conn.write();
+    Kokkos::parallel_for(
+        "conn renumber", m, KOKKOS_LAMBDA(Int t) {
+            const Int i = at(t);
+            w(i)        = conn_value(i, layer, conn_rotation(i / conn_row, k));
+        });
+    x.end_write_conn();
+    return sum;
+}
+
+/// @brief The extras' checksum: every member of every element, the mask's true elements, the
+///        node numbers (as a double: the sum of the integers is exact below 2^53).
+template <typename X>
+double extras_checksum(const X& x, const ExtraSizes& n)
+{
+    using M    = typename X::MaskElem;
+    double sum = 0;
+    if (n.point > 0)
+    {
+        const auto pr   = x.point.read();
+        const auto cr   = x.cell.read();
+        double     part = 0;
+        Kokkos::parallel_reduce(
+            "struct checksum", n.point,
+            KOKKOS_LAMBDA(Int i, double& s) {
+                const Point3 p = pr(i);
+                const Cell   c = cr(i);
+                s += p.x + p.y + p.z + static_cast<double>(c.material) + static_cast<double>(c.fraction);
+            },
+            part);
+        sum += part;
+    }
+    if (n.mask > 0)
+    {
+        const auto r    = x.mask.read();
+        long long  part = 0;
+        Kokkos::parallel_reduce(
+            "mask checksum", n.mask,
+            KOKKOS_LAMBDA(Int i, long long& c) { c += static_cast<bool>(static_cast<M>(r(i))) ? 1 : 0; }, part);
+        sum += static_cast<double>(part);
+    }
+    if (n.conn > 0)
+    {
+        const auto r    = x.conn.read();
+        long long  part = 0;
+        Kokkos::parallel_reduce(
+            "conn checksum", n.conn, KOKKOS_LAMBDA(Int i, long long& s) { s += static_cast<int>(r(i)); }, part);
+        sum += static_cast<double>(part);
+    }
+    return sum;
+}
+
 /// @brief Seconds of @p f, fenced on both sides.
 template <typename F>
 double timed(F&& f)
@@ -547,35 +1146,56 @@ double checksum(const Store& st, Int sz)
     const auto r   = st.read();
     double     sum = 0;
     Kokkos::parallel_reduce(
-        "checksum", sz, KOKKOS_LAMBDA(Int i, double& s) { s += r.a1(i) + r.a2(i) + r.a3(i) + r.a4(i) + r.a5(i); },
-        sum);
+        "checksum", sz, KOKKOS_LAMBDA(Int i, double& s) { s += r.a1(i) + r.a2(i) + r.a3(i) + r.a4(i) + r.a5(i); }, sum);
     return sum;
 }
 
-struct Result
+/// @brief Wall-clock seconds of the extras' phases.
+struct ExtraTimes
 {
-    Times  t;
-    double val_sum;
-    double check;
-    double gb_after_init;
-    double gb_end;
-    double reserved_end;
+    double alloc = 0, fill = 0, init_compress = 0, structs = 0, mask = 0, conn = 0, reset = 0, compress = 0;
 };
 
-template <typename Store>
-Result run(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Window>& windows)
+struct Result
+{
+    Times      t;
+    ExtraTimes x;
+    double     val_sum;
+    double     check;
+    double     gb_after_init;
+    double     gb_end;
+    double     reserved_end;
+    double     point_sum;    ///< the struct read sweeps
+    long long  mask_count;   ///< the mask read sweeps
+    long long  conn_sum;     ///< the conn gathers
+    double     extras_check; ///< extras_checksum at the end
+    double     extras_gb_after_init;
+    double     extras_gb_end;
+    double     extras_reserved_end;
+};
+
+template <typename Store, typename Extras>
+Result
+run(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Window>& windows, const ExtraSizes& xn)
 {
     std::printf("\n== %s ==\n", Store::name());
-    Result               r{};
-    std::optional<Store> held;
+    Result                r{};
+    std::optional<Store>  held;
+    std::optional<Extras> xheld;
     // The allocation timed too: the views' (and their zero-initialisation) against the arenas'
     // first buffers, while the growth of the arenas falls in the fill.
-    r.t.alloc         = timed([&] { held.emplace(sz); });
-    Store& st         = *held;
-    r.t.fill          = timed([&] { fill(st, sz, interval); });
-    r.t.init_compress = timed([&] { (void)st.compress(); });
-    r.gb_after_init   = st.bytes() / 1e9;
-    std::printf("  after init: %.3f GB held\n", r.gb_after_init);
+    r.t.alloc              = timed([&] { held.emplace(sz); });
+    r.x.alloc              = timed([&] { xheld.emplace(xn); });
+    Store&        st       = *held;
+    const Extras& xs       = *xheld;
+    r.t.fill               = timed([&] { fill(st, sz, interval); });
+    r.x.fill               = timed([&] { fill_extras(xs, xn, interval); });
+    r.t.init_compress      = timed([&] { (void)st.compress(); });
+    r.x.init_compress      = timed([&] { (void)xs.compress(); });
+    r.gb_after_init        = st.bytes() / 1e9;
+    r.extras_gb_after_init = xs.bytes() / 1e9;
+    std::printf("  after init: %.3f GB held (five arrays), %.3f GB (struct, mask, conn)\n", r.gb_after_init,
+                r.extras_gb_after_init);
     const Int freq_reset = std::max<Int>(iters / 10, 1);
     double    val_sum    = 0;
     for (Int k = 0; k < iters; ++k)
@@ -584,6 +1204,10 @@ Result run(Int sz, Int interval, Int iters, Int compress_every, const std::vecto
         if (k % freq_reset == 0)
         {
             r.t.reset += timed([&] { reset(st, sz, win); });
+            if (xn.point > 0)
+            {
+                r.x.reset += timed([&] { struct_reset(xs, win); });
+            }
         }
         else
         {
@@ -591,21 +1215,47 @@ Result run(Int sz, Int interval, Int iters, Int compress_every, const std::vecto
             r.t.rewrite += timed([&] { rewrite(st, k, win); });
             r.t.reads += timed([&] { val_sum += reads(st, win); });
             r.t.rmw += timed([&] { val_sum += rmw(st, win); });
+            if (xn.point > 0)
+            {
+                r.x.structs += timed([&] { r.point_sum += struct_compute(xs, k, win); });
+            }
+            if (xn.mask > 0)
+            {
+                r.x.mask += timed([&] { r.mask_count += mask_compute(xs, xn.mask, k); });
+            }
+            if (xn.conn > 0)
+            {
+                r.x.conn += timed([&] { r.conn_sum += conn_compute(xs, xn.conn, k); });
+            }
         }
         if ((k + 1) % compress_every == 0)
         {
             r.t.compress += timed([&] { (void)st.compress(); });
+            if (xn.point + xn.mask + xn.conn > 0)
+            {
+                r.x.compress += timed([&] { (void)xs.compress(); });
+            }
         }
     }
-    r.val_sum      = val_sum;
-    r.check        = checksum(st, sz);
-    r.gb_end       = st.bytes() / 1e9;
-    r.reserved_end = st.reserved() / 1e9;
+    r.val_sum                  = val_sum;
+    r.check                    = checksum(st, sz);
+    r.extras_check             = extras_checksum(xs, xn);
+    r.gb_end                   = st.bytes() / 1e9;
+    r.reserved_end             = st.reserved() / 1e9;
+    r.extras_gb_end            = xs.bytes() / 1e9;
+    r.extras_reserved_end      = xs.reserved() / 1e9;
     const sd::WriteCounters wc = st.counters();
     std::printf("  write path: %llu claim waits, %llu given up (appended), %llu appended in all, %llu lost CAS\n",
                 wc.claim_wait, wc.claim_spin, wc.n_append, wc.cas_lost);
+    const sd::WriteCounters xc = xs.counters();
+    std::printf("  write path (struct, mask, conn): %llu claim waits, %llu given up, %llu appended in all, "
+                "%llu lost CAS\n",
+                xc.claim_wait, xc.claim_spin, xc.n_append, xc.cas_lost);
     std::printf("  end: %.3f GB held, %.3f GB of free arena buffers; val_sum %.12g, checksum %.12g\n", r.gb_end,
                 r.reserved_end, r.val_sum, r.check);
+    std::printf("  end (struct, mask, conn): %.3f GB held, %.3f GB of free arena buffers; point_sum %.12g, "
+                "mask_count %lld, conn_sum %lld, checksum %.12g\n",
+                r.extras_gb_end, r.extras_reserved_end, r.point_sum, r.mask_count, r.conn_sum, r.extras_check);
     return r;
 }
 
@@ -631,9 +1281,36 @@ void report(const Result& s, const Result& f)
     line("loop: total", ls, lf);
     std::printf("  memory at the end: %.3f GB against %.3f GB flat (%.1f%%)\n", s.gb_end, f.gb_end,
                 100.0 * s.gb_end / f.gb_end);
-    const bool same = s.check == f.check && (s.val_sum == f.val_sum || (s.val_sum - f.val_sum) * (s.val_sum - f.val_sum) <=
-                                                                              1e-20 * f.val_sum * f.val_sum);
+    const bool same =
+        s.check == f.check &&
+        (s.val_sum == f.val_sum || (s.val_sum - f.val_sum) * (s.val_sum - f.val_sum) <= 1e-20 * f.val_sum * f.val_sum);
     std::printf("  checksums %s the flat run's\n", same ? "equal to" : "DIFFERENT from");
+
+    std::printf("  -- struct (Point3, Cell), mask, conn --\n");
+    line("init: allocation", s.x.alloc, f.x.alloc);
+    line("init: fill (chunk-aligned)", s.x.fill, f.x.fill);
+    line("init: compress()", s.x.init_compress, f.x.init_compress);
+    line("loop: struct window", s.x.structs, f.x.structs);
+    line("loop: mask update", s.x.mask, f.x.mask);
+    line("loop: conn renumbering", s.x.conn, f.x.conn);
+    line("loop: struct resets", s.x.reset, f.x.reset);
+    line("loop: compress()", s.x.compress, f.x.compress);
+    const double xs = s.x.structs + s.x.mask + s.x.conn + s.x.reset + s.x.compress;
+    const double xf = f.x.structs + f.x.mask + f.x.conn + f.x.reset + f.x.compress;
+    line("loop: total", xs, xf);
+    line("loop: total, all arrays", ls + xs, lf + xf);
+    if (f.extras_gb_end > 0)
+    {
+        std::printf("  memory at the end: %.3f GB against %.3f GB flat (%.1f%%); all arrays %.3f GB against %.3f GB "
+                    "(%.1f%%)\n",
+                    s.extras_gb_end, f.extras_gb_end, 100.0 * s.extras_gb_end / f.extras_gb_end,
+                    s.gb_end + s.extras_gb_end, f.gb_end + f.extras_gb_end,
+                    100.0 * (s.gb_end + s.extras_gb_end) / (f.gb_end + f.extras_gb_end));
+    }
+    const auto close = [](double a, double b) { return a == b || (a - b) * (a - b) <= 1e-20 * b * b; };
+    const bool xsame = s.mask_count == f.mask_count && s.conn_sum == f.conn_sum && close(s.point_sum, f.point_sum) &&
+                       close(s.extras_check, f.extras_check);
+    std::printf("  checksums %s the flat run's\n", xsame ? "equal to" : "DIFFERENT from");
 }
 
 } // namespace
@@ -642,18 +1319,54 @@ int main(int argc, char** argv)
 {
     (void)std::setvbuf(stdout, nullptr, _IOLBF, 0);
     Kokkos::ScopeGuard guard(argc, argv);
-    const int         log2sz         = argc > 1 ? std::atoi(argv[1]) : 27;
-    const Int         sz             = Int{1} << log2sz;
-    const Int         iters          = argc > 2 ? std::atoll(argv[2]) : 2000;
-    const Int         interval       = argc > 3 ? std::atoll(argv[3]) : std::max<Int>(sz / 10000, 1000);
+    // shrink_bench's options for the extra arrays, anywhere on the line; the rest positional.
+    bool   no_struct = false, no_mask = false, no_conn = false;
+    double mask_scale = 1.0 / 32.0, conn_scale = 1.0 / 32.0;
+    {
+        int out = 1;
+        for (int k = 1; k < argc; ++k)
+        {
+            const std::string a = argv[k];
+            if (a == "--no_struct")
+            {
+                no_struct = true;
+            }
+            else if (a == "--no_mask")
+            {
+                no_mask = true;
+            }
+            else if (a == "--no_conn")
+            {
+                no_conn = true;
+            }
+            else if ((a == "--mask_scale" || a == "--conn_scale") && k + 1 < argc)
+            {
+                (a == "--mask_scale" ? mask_scale : conn_scale) = std::atof(argv[++k]);
+            }
+            else if (a.rfind("--", 0) == 0)
+            {
+                std::printf("kokkos_shrink_bench: unknown option '%s'\n", a.c_str());
+                return 1;
+            }
+            else
+            {
+                argv[out++] = argv[k];
+            }
+        }
+        argc = out;
+    }
+    const int log2sz                 = argc > 1 ? std::atoi(argv[1]) : 27;
+    const Int sz                     = Int{1} << log2sz;
+    const Int iters                  = argc > 2 ? std::atoll(argv[2]) : 2000;
+    const Int interval               = argc > 3 ? std::atoll(argv[3]) : std::max<Int>(sz / 10000, 1000);
     g_interval                       = interval;
     const Int         compress_every = argc > 4 ? std::max<Int>(std::atoll(argv[4]), 1) : 10;
     const char* const variants       = argc > 5 ? argv[5] : "both";
     g_arena_div                      = argc > 6 ? std::max<Int>(std::atoll(argv[6]), 1) : 64;
-    const auto        is             = [&](const char* v) { return std::strcmp(variants, v) == 0; };
-    const bool        any            = is("zero_any") || is("both") || is("all");
-    const bool        zero           = is("zero") || is("both") || is("all");
-    const bool        zov            = is("zero_or_value") || is("all");
+    const auto is                    = [&](const char* v) { return std::strcmp(variants, v) == 0; };
+    const bool any                   = is("zero_any") || is("both") || is("all");
+    const bool zero                  = is("zero") || is("both") || is("all");
+    const bool zov                   = is("zero_or_value") || is("all");
     if (!any && !zero && !zov)
     {
         std::printf("kokkos_shrink_bench: variants zero_any, zero, zero_or_value, both or all, not '%s'\n", variants);
@@ -664,28 +1377,45 @@ int main(int argc, char** argv)
                 Kokkos::DefaultExecutionSpace::name(), static_cast<long long>(sz), static_cast<long long>(iters),
                 static_cast<long long>(interval), static_cast<long long>(compress_every),
                 static_cast<long long>(g_arena_div));
+    // shrink_bench.cpp's sizes: array_point / array_cell sz, array_mask mask_scale * sz,
+    // array_conn whole rows of about conn_scale * sz.
+    ExtraSizes xn;
+    xn.point = no_struct ? 0 : sz;
+    xn.mask  = no_mask ? 0 : std::max<Int>(std::llround(mask_scale * static_cast<double>(sz)), 1);
+    xn.conn  = no_conn ? 0 : (std::llround(conn_scale * static_cast<double>(sz)) / conn_row) * conn_row;
+    std::printf("  struct: %s; array_mask: %lld elements; array_conn: %lld elements (%lld rows of %lld cells)\n",
+                xn.point > 0 ? "array_point, array_cell of sz" : "none", static_cast<long long>(xn.mask),
+                static_cast<long long>(xn.conn), static_cast<long long>(xn.conn / conn_row),
+                static_cast<long long>(conn_nx));
     try
     {
         const std::vector<Window> windows = make_windows(sz, interval, iters);
-        const Result              flat    = run<FlatStore>(sz, interval, iters, compress_every, windows);
-        const auto                one     = [&](auto tag, const char* title)
+        const Result              flat = run<FlatStore, FlatExtras>(sz, interval, iters, compress_every, windows, xn);
+        const auto                one  = [&](auto tag, const char* title)
         {
-            using Store    = typename decltype(tag)::type;
-            const Result s = run<Store>(sz, interval, iters, compress_every, windows);
+            using Store    = typename decltype(tag)::type::first_type;
+            using Extras   = typename decltype(tag)::type::second_type;
+            const Result s = run<Store, Extras>(sz, interval, iters, compress_every, windows, xn);
             std::printf("\n-- %s against the flat views --\n", title);
             report(s, flat);
         };
+        using sd::Variant;
         if (any)
         {
-            one(std::type_identity<ShrinkStore<1024, sd::Variant::zero_any>>{}, "zero_any, S = 1024");
+            one(std::type_identity<
+                    std::pair<ShrinkStore<1024, Variant::zero_any>, ShrinkExtras<1024, Variant::zero_any>>>{},
+                "zero_any, S = 1024");
         }
         if (zero)
         {
-            one(std::type_identity<ShrinkStore<1024, sd::Variant::zero>>{}, "zero, S = 1024");
+            one(std::type_identity<std::pair<ShrinkStore<1024, Variant::zero>, ShrinkExtras<1024, Variant::zero>>>{},
+                "zero, S = 1024");
         }
         if (zov)
         {
-            one(std::type_identity<ShrinkStore<1024, sd::Variant::zero_or_value>>{}, "zero_or_value, S = 1024");
+            one(std::type_identity<
+                    std::pair<ShrinkStore<1024, Variant::zero_or_value>, ShrinkExtras<1024, Variant::zero_or_value>>>{},
+                "zero_or_value, S = 1024");
         }
     }
     catch (const std::exception& e)

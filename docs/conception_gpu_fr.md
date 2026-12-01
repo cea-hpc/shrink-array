@@ -1371,6 +1371,21 @@ remplissage (c4dad808f chronomètre les deux). Allocation et initialisation ense
 tout ; le premier passage raté et le second coûtent environ 50 ms. Rien à changer dans la
 bibliothèque.
 
+Depuis décembre 2026 il porte aussi les autres tableaux de shrink_bench, avec les types, tailles
+et valeurs du bench CPU (`bench_phase_struct.cpp`, `bench_phase_mask.cpp`,
+`bench_phase_conn.cpp`) : `array_point` (`Point3`, trois doubles) et `array_cell` (`Cell` : int32,
+float) de sz éléments, leur fenêtre écrite à chaque itération et remise à zéro avec les cinq ;
+`array_mask`, sz/32 booléens en segments de 4096 tout faux, tout vrai, aléatoires ou épars (un
+`KokkosBitArray` en `zero_or_value`, l'`Array<bool>` de la variante sinon, 32 booléens par mot
+pour le run à plat, comme `std::vector<bool>`) ; `array_conn`, les 8 numéros de nœuds d'environ
+sz/32 / 8 hexaèdres, une bande sur 16 renumérotée à chaque itération (un tableau `pattern` en
+`zero_or_value` et `zero_any`, `zero` sinon). Un thread par élément ; chronométrés, mesurés et
+vérifiés à part des cinq tableaux, dont les lignes ne changent pas, puis un total de tous les
+tableaux. `--no_struct`, `--no_mask`, `--no_conn`, `--mask_scale x` et `--conn_scale x` comme sur
+le CPU. Les indices sont sur 64 bits, comme dans la déclinaison int64 de shrink_bench. Non portés :
+les autres types d'éléments (complex, float, short, char, long, quant, bool), les équipes, les
+phases de stress, les écritures différées, le rechunk.
+
 Les attentes de réservation n'étaient pas le coût de ces écritures : ce qu'elles attendaient
 l'était. Un take passé un shard d'origine vide regardait les shards un par un, deux lectures
 dépendantes chacun, 29 en moyenne (T1000, petites arènes) ; chaque arène a maintenant un masque

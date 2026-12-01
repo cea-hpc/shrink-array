@@ -1304,6 +1304,20 @@ timed, the arenas' growth falls in the fill (c4dad808f times both). Allocation a
 allocation, a fill of 0.24 s (the first touch of 18 GB of buffers), 1.16 s in all; the failed
 first pass and the second cost about 50 ms. Nothing to change in the library.
 
+Since December 2026 it carries shrink_bench's other arrays too, with the CPU bench's types, sizes
+and values (`bench_phase_struct.cpp`, `bench_phase_mask.cpp`, `bench_phase_conn.cpp`):
+`array_point` (`Point3`, three doubles) and `array_cell` (`Cell`: int32, float) of sz elements,
+their window written every iteration and reset with the five; `array_mask`, sz/32 bools in
+segments of 4096 all false, all true, random or scattered (a `KokkosBitArray` in `zero_or_value`,
+the variant's `Array<bool>` otherwise, 32 bools per word against the flat run, as
+`std::vector<bool>`); `array_conn`, the 8 node numbers of about sz/32 / 8 hexahedra, a band in 16
+renumbered every iteration (a `pattern` array in `zero_or_value` and `zero_any`, `zero`
+otherwise). One thread per element; timed, measured and checked apart from the five arrays,
+whose lines do not change, then a total of all the arrays. `--no_struct`, `--no_mask`,
+`--no_conn`, `--mask_scale x` and `--conn_scale x` as on the CPU. The indices are 64-bit, as in
+shrink_bench's int64 declination. Not ported: the other element types (complex, float, short,
+char, long, quant, bool), the teams, the stress phases, deferred writes, rechunking.
+
 The claim waits were not the cost of those writes: what the waiters waited for was. A take past
 an empty home shard looked at the shards one by one, two dependent loads each, 29 on average
 (T1000, small arenas); each arena now has a mask of its shards worth a try (`ArenaDesc::avail`,
