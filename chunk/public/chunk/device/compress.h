@@ -51,16 +51,26 @@
 namespace shrink_array::device::kernels
 {
 
-/// @brief The pass over the chunks [@p c_begin, @p c_end): @p folded receives the number of
-///        chunks folded back. Blocks of a multiple of warp_size threads: every lane of a warp
-///        takes the same chunks. @p second: zero_or_value's second value (folds_to), ignored by
-///        the other variants.
+/// @brief What a compression pass counts: the chunks folded back, and those of them whose
+///        buffer a phase since the previous pass published (Writer::born).
+struct FoldCounts
+{
+    unsigned long long folded    = 0;
+    unsigned long long transient = 0;
+};
+
+/// @brief The pass over the chunks [@p c_begin, @p c_end): @p counts receives the chunks
+///        folded back and, of them, those @p born marks (a bit per chunk, cleared for every
+///        materialised chunk the pass sees; nullptr: not counted). Blocks of a multiple of
+///        warp_size threads: every lane of a warp takes the same chunks. @p second:
+///        zero_or_value's second value (folds_to), ignored by the other variants.
 template <typename T, unsigned int S, Variant V>
 __global__ void compress_chunks(ChunkDesc<T, V>*                   desc,
                                 std::int64_t                       n,
                                 ArenaRef<unit_t<T>, units_v<T, S>> arena,
                                 T                                  second,
-                                unsigned long long*                folded,
+                                FoldCounts*                        counts,
+                                unsigned*                          born,
                                 std::int64_t                       c_begin,
                                 std::int64_t                       c_end)
 {
@@ -68,6 +78,7 @@ __global__ void compress_chunks(ChunkDesc<T, V>*                   desc,
     const std::int64_t warps = static_cast<std::int64_t>(gridDim.x) * (blockDim.x / warp_size);
     const std::int64_t first = (blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x) / warp_size;
     unsigned long long mine  = 0;
+    unsigned long long young = 0;
     for (std::int64_t c = c_begin + first; c < c_end; c += warps)
     {
         ChunkDesc<T, V>& d   = desc[c];
@@ -99,20 +110,31 @@ __global__ void compress_chunks(ChunkDesc<T, V>*                   desc,
                 uniform = same_value(buf[k], head);
             }
         }
-        if (ballot(full_warp, !uniform) == 0 && lane == 0)
+        const bool folds = ballot(full_warp, !uniform) == 0;
+        if (lane == 0)
         {
-            if constexpr (V != Variant::zero)
+            const unsigned bit = 1U << (c & 31);
+            const bool     was = born != nullptr && (fetch_and(born + (c >> 5), ~bit) & bit) != 0;
+            if (folds)
             {
-                d.constant = head;
+                if constexpr (V != Variant::zero)
+                {
+                    d.constant = head;
+                }
+                d.buf = nullptr;
+                arena.give_back(buf);
+                ++mine;
+                young += was ? 1 : 0;
             }
-            d.buf = nullptr;
-            arena.give_back(buf);
-            ++mine;
         }
     }
     if (lane == 0 && mine != 0)
     {
-        fetch_add(folded, mine);
+        fetch_add(&counts->folded, mine);
+        if (young != 0)
+        {
+            fetch_add(&counts->transient, young);
+        }
     }
 }
 

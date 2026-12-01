@@ -386,6 +386,29 @@ order of preference:
    1.25x zero_any, 1.16x zero, same memory and checksums); the device and Kokkos validations
    pass on the T1000, the GH200 and the MI300A. A uniform write of a whole range still belongs
    in `fill_range` or `parallel_for_chunks`, which take no buffer at all.
+5. **The trap made visible.** Folding in the kernel would be slow (above), so the library
+   cannot spare a plain loop its peak; it says so instead. Settle marks every chunk whose
+   fresh buffer it publishes (`Writer::born`, a bit per chunk); the pass reads and clears the
+   bit of each materialised chunk it sees and counts the marked ones it folds
+   (`kernels::FoldCounts`, copied with the folded count, so `compress_all()` adds no wait).
+   When a compression folds back more than a quarter of the array that way, the chunks are
+   added to `transient_chunks()` (`device::Array` and both facades), and the first time per
+   array of 64 MiB or more, a line goes to stderr (four lines per program at most):
+
+   ```
+   shrink_array::device warning: compress() folded back 65536 chunks (512 MiB, 100 % of the
+   array) that the phases since the previous compress() had materialised: their arena held a
+   buffer for each only to give it back. A uniform write over a range takes no buffer by
+   fill_range / parallel_for_chunks; a loop through the proxy holds 1.25/K of it by
+   kokkos::Array::parallel_for_in_steps(lo, hi, K, f) (docs/gpu_design.md 7.3).
+   CHUNK_LOG=compress=error silences this.
+   ```
+
+   `CHUNK_LOG` is read as the host log reads it (a default level below warn, or `compress=`
+   below warn, silences it), without the host log itself: the device headers keep off
+   `<format>`, which the GH200's system g++ and some ROCm clang lack. A loop in 4 steps or more
+   stays at or below the quarter, and a phase that rewrites chunks already materialised counts
+   nothing (they are not fresh): only the chunks born and folded between two compressions.
 
 ## 8. The variants
 

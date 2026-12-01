@@ -451,6 +451,15 @@ class Array
         return a_->materialised();
     }
 
+    /// @brief Chunks a compression folded back right after the phases that materialised them,
+    ///        more than a quarter of the array at once (device::Array::transient_chunks): writes
+    ///        through the proxy that fill_range, parallel_for_chunks or a loop in steps would
+    ///        have done without the arena peak.
+    [[nodiscard]] unsigned long long transient_chunks() const noexcept
+    {
+        return a_->transient_chunks();
+    }
+
     /// @brief Chunks holding a buffer, as the host arrays' written_chunk_count().
     [[nodiscard]] unsigned long long written_chunk_count() const
     {
@@ -772,6 +781,12 @@ class DynArray
     [[nodiscard]] unsigned long long materialised() const
     {
         return visit([](const auto& x) { return x.materialised(); });
+    }
+
+    /// @brief Array::transient_chunks() of the array of the moment (a rechunk starts again at 0).
+    [[nodiscard]] unsigned long long transient_chunks() const
+    {
+        return visit([](const auto& x) { return x.transient_chunks(); });
     }
 
     /// @brief materialised(), as the host arrays' written_chunk_count().

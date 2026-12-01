@@ -138,6 +138,10 @@ struct Writer
     /// cleared by the replay). Only those chunks append their constant and look the
     /// append-buffer up (assign_device 1., load_device).
     unsigned* appended = nullptr;
+    /// A bit per chunk set when settle publishes its fresh buffer, read and cleared by the
+    /// compression pass: the chunks a compress() folds back right after the phases that
+    /// materialised them (Array::transient_chunks). nullptr: not followed (pattern).
+    unsigned* born = nullptr;
     /// zero_or_value: the array's second value (T{} while none is declared), the only value
     /// other than T{} a whole-chunk write folds to (fold_whole); the other variants ignore it.
     T second{};
@@ -275,6 +279,10 @@ __device__ void settle_chunk(const Writer<T, S, V>& w, std::int64_t c, int lane)
     if (lane == 0)
     {
         d.buf = p;
+        if (w.born != nullptr)
+        {
+            (void)fetch_or(w.born + (c >> 5), 1U << (c & 31));
+        }
     }
 }
 

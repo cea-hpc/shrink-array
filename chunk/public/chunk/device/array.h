@@ -48,6 +48,9 @@
 #include <cstdint>      // std::int64_t
 #include <algorithm>    // std::equal, std::fill_n, std::find, std::stable_sort
 #include <cstring>      // std::memcpy (Bit chunks of a state)
+#include <cstdio>       // std::fprintf, std::snprintf (warning_detail::device_warning)
+#include <cstdlib>      // std::getenv (warning_detail::device_warnings_on)
+#include <string_view>  // std::string_view (CHUNK_LOG)
 #include <atomic>       // std::atomic_ref, std::atomic_thread_fence (HostWriter)
 #include <memory>       // std::unique_ptr, std::make_unique_for_overwrite
 #include <mutex>        // std::mutex, std::lock_guard (HostWriter)
@@ -250,13 +253,72 @@ struct CounterSlot
     WriteCounters*       host;
 };
 
-/// @brief An array's count of folded chunks on the device and its pinned host copy
+using kernels::FoldCounts;
+
+/// @brief An array's counts of folded chunks on the device and their pinned host copy
 ///        (compress_all()).
 struct FoldSlot
 {
-    const unsigned long long* device;
-    unsigned long long*       host;
+    const FoldCounts* device;
+    FoldCounts*       host;
 };
+
+namespace warning_detail
+{
+/// @brief Whether the device arrays' warnings go to stderr: CHUNK_LOG (the host log's
+///        variable, read once) below warn for its default level or for the compress channel
+///        ("error", "fatal", "off"; "warn,compress=off") silences them.
+[[nodiscard]] inline bool device_warnings_on() noexcept
+{
+    static const bool on = []
+    {
+        const char* const env = std::getenv("CHUNK_LOG");
+        if (env == nullptr)
+        {
+            return true;
+        }
+        const auto quiet = [](std::string_view level)
+        { return level == "error" || level == "fatal" || level == "off"; };
+        const std::string_view all(env);
+        bool                   by_default = true;
+        int                    by_channel = -1; // -1: compress= not given
+        for (std::size_t pos = 0; pos <= all.size();)
+        {
+            std::size_t end             = all.find(',', pos);
+            end                         = end == std::string_view::npos ? all.size() : end;
+            const std::string_view item = all.substr(pos, end - pos);
+            const std::size_t      eq   = item.find('=');
+            if (eq == std::string_view::npos)
+            {
+                by_default = !quiet(item);
+            }
+            else if (item.substr(0, eq) == "compress")
+            {
+                by_channel = quiet(item.substr(eq + 1)) ? 0 : 1;
+            }
+            pos = end + 1;
+        }
+        return by_channel < 0 ? by_default : by_channel == 1;
+    }();
+    return on;
+}
+
+/// @brief One warning line on stderr, the first few times only (the device arrays of a
+///        program share the count).
+inline void device_warning(const char* text) noexcept
+{
+    static std::atomic<int> seen{0};
+    const int               k = seen.fetch_add(1, std::memory_order_relaxed);
+    if (k < 4)
+    {
+        std::fprintf(stderr, "shrink_array::device warning: %s\n", text);
+    }
+    if (k == 3)
+    {
+        std::fprintf(stderr, "shrink_array::device warning: further warnings suppressed\n");
+    }
+}
+} // namespace warning_detail
 
 /**
  * @brief A device array of @p T in chunks of @p S, every element @p constant at first.
@@ -412,10 +474,10 @@ class Array
     ///        parked buffers).
     void finish_end();
 
-    /// @brief For compress_all(): where the count of folded chunks is and where its copy goes.
+    /// @brief For compress_all(): where the counts of folded chunks are and where their copy goes.
     [[nodiscard]] FoldSlot fold_slot() const noexcept
     {
-        return {scratch_, folded_seen_};
+        return {folds_, folded_seen_};
     }
 
     /// @brief compress()'s first half, with no wait: the fresh buffers counter_slot().host says
@@ -424,9 +486,11 @@ class Array
     ///        always all of them (its motifs are found over the whole array).
     void compress_begin(std::int64_t c_begin = 0, std::int64_t c_end = -1);
 
-    /// @brief compress()'s second half, from the count of folded chunks @p folded (read after a
-    ///        synchronize()): the emptied arenas back to the device. Returns @p folded.
-    unsigned long long compress_end(unsigned long long folded);
+    /// @brief compress()'s second half, from the counts @p counts (read after a synchronize()):
+    ///        the emptied arenas back to the device, the transient chunks counted (and a
+    ///        warning when they are more than a quarter of the array: transient_chunks()).
+    ///        Returns the chunks folded back.
+    unsigned long long compress_end(FoldCounts counts);
 
     /// @brief The compression pass (section 7), between phases: every materialised chunk
     ///        whose elements below size() are one value folds back to it (zero_or_value: if
@@ -611,6 +675,19 @@ class Array
         return appended_total_;
     }
 
+    /// @brief Chunks a compression folded back right after the phases that materialised them,
+    ///        counted when they were more than a quarter of the array at once (pattern: none
+    ///        counted). Such a phase held a buffer for every chunk it reached only to give it
+    ///        back: an arena peak the size of what it wrote, where a uniform write takes no
+    ///        buffer by fill_range / parallel_for_chunks, and a loop through the proxy holds
+    ///        1.25/K of it by kokkos::Array::parallel_for_in_steps (docs/gpu_design.md 7.3).
+    ///        The first such compression of 64 MiB or more writes a warning to stderr (CHUNK_LOG
+    ///        "compress=error" silences it).
+    [[nodiscard]] unsigned long long transient_chunks() const noexcept
+    {
+        return transient_total_;
+    }
+
     /// @brief Every element, on the host (waits).
     [[nodiscard]] std::vector<T> to_host() const;
 
@@ -640,6 +717,7 @@ class Array
         return peak_demand_ + peak_demand_ / 4;
     }
     [[nodiscard]] unsigned long long count_compressed(const std::vector<std::int64_t>& chunks);
+    void                             note_transient(unsigned long long transient);
     void                             fit_lost_list();
     void                             grow_arena(unsigned long long more);
     void                             settle();
@@ -652,19 +730,20 @@ class Array
         return batch_bytes / buffer_bytes > 0 ? batch_bytes / buffer_bytes : 1;
     }
 
-    Memory              where_; ///< the descriptors', buffers' and motifs' memory
-    std::int64_t        n_;
-    std::int64_t        n_chunks_;
-    std::int64_t        cap_chunks_;          ///< chunks the tables hold (capacity())
-    bool                full_arena_  = false; ///< made by Array(n): a buffer per chunk kept by resize()
-    ChunkDesc<T, V>*    desc_        = nullptr;
-    unsigned*           written_     = nullptr;
-    Span*               failed_      = nullptr;
-    P**                 lost_        = nullptr;
-    std::int64_t*       fresh_list_  = nullptr; ///< as many entries as the arena has buffers (fit_lost_list)
-    WriteCounters*      counters_    = nullptr;
-    WriteCounters*      seen_        = nullptr; ///< pinned host copy of the counters (finish_all)
-    unsigned long long* folded_seen_ = nullptr; ///< pinned host copy of compress()'s count (compress_all)
+    Memory           where_; ///< the descriptors', buffers' and motifs' memory
+    std::int64_t     n_;
+    std::int64_t     n_chunks_;
+    std::int64_t     cap_chunks_;          ///< chunks the tables hold (capacity())
+    bool             full_arena_  = false; ///< made by Array(n): a buffer per chunk kept by resize()
+    ChunkDesc<T, V>* desc_        = nullptr;
+    unsigned*        written_     = nullptr;
+    Span*            failed_      = nullptr;
+    P**              lost_        = nullptr;
+    std::int64_t*    fresh_list_  = nullptr; ///< as many entries as the arena has buffers (fit_lost_list)
+    WriteCounters*   counters_    = nullptr;
+    WriteCounters*   seen_        = nullptr; ///< pinned host copy of the counters (finish_all)
+    FoldCounts*      folds_       = nullptr; ///< compress()'s counts (device)
+    FoldCounts*      folded_seen_ = nullptr; ///< their pinned host copy (compress_all)
     /// One counter for compress() and materialised(), allocated once instead of a device
     /// allocation and free per call.
     unsigned long long*             scratch_ = nullptr;
@@ -676,15 +755,18 @@ class Array
     unsigned long long              append_capacity_;
     unsigned long long              cas_lost_seen_ = 0; ///< cas_lost when finish() last gave the parked buffers back
     T                               second_{};          ///< zero_or_value's second value, T{} while none
-    unsigned*                       appended_       = nullptr; ///< Writer::appended, a bit per chunk
-    unsigned long long              appended_total_ = 0;       ///< appended()
-    unsigned long long              peak_demand_    = 0;       ///< most buffers one phase needed (keep_headroom)
-    unsigned long long              free_hint_      = 0;       ///< free buffers at most, while free_known_
-    bool                            free_known_     = false;   ///< free_hint_ counted since the last in_use()
-    bool                            headroom_due_   = false;   ///< a phase ended: the next writer() checks the headroom
-    T*                              motifs_         = nullptr; ///< pattern: max_motifs entries of S elements
-    unsigned long long*             motif_hash_     = nullptr; ///< pattern: their hashes (device)
-    std::vector<unsigned long long> motif_hash_host_;          ///< pattern: the same, n_motifs_ of them
+    unsigned*                       appended_         = nullptr; ///< Writer::appended, a bit per chunk
+    unsigned long long              appended_total_   = 0;       ///< appended()
+    unsigned*                       born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
+    unsigned long long              transient_total_  = 0;       ///< transient_chunks()
+    bool                            warned_transient_ = false;   ///< this array's warning written
+    unsigned long long              peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
+    unsigned long long              free_hint_        = 0;       ///< free buffers at most, while free_known_
+    bool                            free_known_       = false;   ///< free_hint_ counted since the last in_use()
+    bool                            headroom_due_     = false; ///< a phase ended: the next writer() checks the headroom
+    T*                              motifs_           = nullptr; ///< pattern: max_motifs entries of S elements
+    unsigned long long*             motif_hash_       = nullptr; ///< pattern: their hashes (device)
+    std::vector<unsigned long long> motif_hash_host_;            ///< pattern: the same, n_motifs_ of them
     int                             n_motifs_   = 0;
     unsigned long long*             seen_hash_  = nullptr; ///< pattern: the pass's set of hashes (MotifRepeats::seen)
     unsigned long long              seen_slots_ = 0;       ///< a power of two, twice the chunks (1024 to 2^21)
@@ -743,14 +825,17 @@ Array<T, S, V>::Array(std::int64_t       n,
     failed_       = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
     counters_     = allocate<WriteCounters>(1);
     seen_         = allocate_pinned<WriteCounters>(1);
-    folded_seen_  = allocate_pinned<unsigned long long>(1);
+    folds_        = allocate<FoldCounts>(1);
+    folded_seen_  = allocate_pinned<FoldCounts>(1);
     scratch_      = allocate<unsigned long long>(1);
     spare_        = allocate<P*>(spare_slots);
     append_index_ = allocate<std::int64_t>(static_cast<std::size_t>(append_capacity_));
     append_value_ = allocate<T>(static_cast<std::size_t>(append_capacity_));
     appended_     = allocate<unsigned>((nc + 31) / 32 + 1);
+    born_         = allocate<unsigned>((nc + 31) / 32 + 1);
     zero(written_, nc * Writer<T, S, V>::words);
     zero(appended_, (nc + 31) / 32 + 1);
+    zero(born_, (nc + 31) / 32 + 1);
     zero(counters_, 1);
     zero(spare_, spare_slots);
     if constexpr (V == Variant::pattern)
@@ -788,11 +873,13 @@ Array<T, S, V>::~Array()
     release(counters_);
     release_pinned(seen_);
     release_pinned(folded_seen_);
+    release(folds_);
     release(scratch_);
     release(spare_);
     release(append_index_);
     release(append_value_);
     release(appended_);
+    release(born_);
     release(motifs_);
     release(motif_hash_);
     release(seen_hash_);
@@ -832,6 +919,7 @@ template <typename T, unsigned int S, Variant V>
     w.append_capacity = append_capacity_;
     w.second          = second_;
     w.appended        = appended_;
+    w.born            = V == Variant::pattern ? nullptr : born_;
     return w;
 }
 
@@ -1209,9 +1297,9 @@ unsigned long long Array<T, S, V>::compress()
     copy(seen_, counters_, 1);
     compress_begin();
     synchronize();
-    unsigned long long folded = 0;
-    copy(&folded, scratch_, 1);
-    return compress_end(folded);
+    FoldCounts counts{};
+    copy(&counts, folds_, 1);
+    return compress_end(counts);
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -1236,9 +1324,9 @@ unsigned long long Array<T, S, V>::compress_range(std::int64_t lo, std::int64_t 
             compress_begin(0, 0); // the pending fresh buffers settled all the same
         }
         synchronize();
-        unsigned long long folded = 0;
-        copy(&folded, scratch_, 1);
-        return compress_end(folded);
+        FoldCounts counts{};
+        copy(&counts, folds_, 1);
+        return compress_end(counts);
     }
 }
 
@@ -1257,8 +1345,7 @@ void Array<T, S, V>::compress_begin(std::int64_t c_begin, std::int64_t c_end)
     {
         settle_listed(seen_->fresh); // past the list's capacity: settle()'s scan
     }
-    unsigned long long* d = scratch_;
-    zero(d, 1);
+    zero(folds_, 1);
     arena_.normalise();
     if (c_end > c_begin)
     {
@@ -1271,7 +1358,7 @@ void Array<T, S, V>::compress_begin(std::int64_t c_begin, std::int64_t c_end)
             const std::int64_t warps_per_block = 256 / warp_size;
             const std::int64_t blocks          = (c_end - c_begin + warps_per_block - 1) / warps_per_block;
             kernels::compress_chunks<T, S, V><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
-                desc_, n_, arena_.ref(), second_, d, c_begin, c_end);
+                desc_, n_, arena_.ref(), second_, folds_, born_, c_begin, c_end);
         }
     }
 }
@@ -1283,17 +1370,19 @@ void Array<T, S, V>::compress_begin_pattern()
 {
     const std::int64_t warps_per_block = 256 / warp_size;
     const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
-    zero(scratch_, 1);
+    zero(folds_, 1);
     zero(rep_count_, 1);
     zero(seen_hash_, static_cast<std::size_t>(seen_slots_));
     kernels::compress_pattern<T, S><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
         desc_, n_, arena_.ref(), MotifTable<T>{motifs_, motif_hash_, n_motifs_},
-        MotifRepeats{seen_hash_, seen_slots_ - 1, rep_chunk_, rep_hash_, rep_count_, motif_repeats}, scratch_);
+        MotifRepeats{seen_hash_, seen_slots_ - 1, rep_chunk_, rep_hash_, rep_count_, motif_repeats},
+        reinterpret_cast<unsigned long long*>(folds_)); // FoldCounts::folded, its first member
 }
 
 template <typename T, unsigned int S, Variant V>
-unsigned long long Array<T, S, V>::compress_end(unsigned long long folded)
+unsigned long long Array<T, S, V>::compress_end(FoldCounts counts)
 {
+    unsigned long long folded = counts.folded;
     if constexpr (V == Variant::pattern)
     {
         // After the pass (its repeats), before the arenas go back: the motifs it found admitted,
@@ -1302,9 +1391,9 @@ unsigned long long Array<T, S, V>::compress_end(unsigned long long folded)
         {
             compress_begin_pattern();
             synchronize();
-            unsigned long long more = 0;
-            copy(&more, scratch_, 1);
-            folded += more;
+            FoldCounts more{};
+            copy(&more, folds_, 1);
+            folded += more.folded;
         }
     }
     if (folded > 0)
@@ -1313,7 +1402,36 @@ unsigned long long Array<T, S, V>::compress_end(unsigned long long folded)
         (void)arena_.release_free(headroom() < chunks ? headroom() : chunks); // the emptied arenas, back to the device
         free_known_ = false;                                                  // counted again at the next finish()
     }
+    note_transient(counts.transient);
     return folded;
+}
+
+/// @details More than a quarter of the array: a loop in 4 steps or more (parallel_for_in_steps)
+///          stays at or below it, one kernel over the whole array is far above. 64 MiB: no warning for the
+///          small arrays of the validations, which still count.
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::note_transient(unsigned long long transient)
+{
+    if (transient == 0 || 4 * transient <= static_cast<unsigned long long>(n_chunks_))
+    {
+        return;
+    }
+    transient_total_ += transient;
+    const double mib = static_cast<double>(transient) * static_cast<double>(units * sizeof(P)) / 1048576.0;
+    if (warned_transient_ || mib < 64.0 || !warning_detail::device_warnings_on())
+    {
+        return;
+    }
+    warned_transient_ = true;
+    char text[512];
+    std::snprintf(text, sizeof text,
+                  "compress() folded back %llu chunks (%.0f MiB, %.0f %% of the array) that the phases since the "
+                  "previous compress() had materialised: their arena held a buffer for each only to give it "
+                  "back. A uniform write over a range takes no buffer by fill_range / parallel_for_chunks; a "
+                  "loop through the proxy holds 1.25/K of it by kokkos::Array::parallel_for_in_steps(lo, hi, K, "
+                  "f) (docs/gpu_design.md 7.3). CHUNK_LOG=compress=error silences this.",
+                  transient, mib, 100.0 * static_cast<double>(transient) / static_cast<double>(n_chunks_));
+    warning_detail::device_warning(text);
 }
 
 /// @details pattern, after the pass: its repeats, one per hash that two chunks or more share
@@ -1864,11 +1982,14 @@ void Array<T, S, V>::set_table_capacity(std::int64_t chunks)
     written_ = allocate<unsigned>(cap * Writer<T, S, V>::words);
     release(appended_);
     appended_ = allocate<unsigned>((cap + 31) / 32 + 1);
+    release(born_);
+    born_ = allocate<unsigned>((cap + 31) / 32 + 1); // the bits of the old size dropped: a count, not a state
     if (cap > 0)
     {
         zero(written_, cap * Writer<T, S, V>::words);
     }
     zero(appended_, (cap + 31) / 32 + 1);
+    zero(born_, (cap + 31) / 32 + 1);
     release(failed_);
     failed_capacity_ = 2 * static_cast<unsigned long long>(cap) + 1;
     failed_          = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
@@ -2016,7 +2137,7 @@ unsigned long long compress_all(A&... a)
     const FoldSlot folds[] = {a.fold_slot()...};
     for (int k = 0; k < n; k += kernels::gather_max)
     {
-        kernels::CounterGather<unsigned long long> g{};
+        kernels::CounterGather<FoldCounts> g{};
         g.n = n - k < kernels::gather_max ? n - k : kernels::gather_max;
         for (int j = 0; j < g.n; ++j)
         {

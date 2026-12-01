@@ -369,6 +369,36 @@ void run_steps(const char* label)
         std::snprintf(line, sizeof line, "16 steps from 64 buffers: arena %.1f %% of the flat bytes (<= 11 %%), %llu kept",
                       100.0 * share, b.materialised());
         expect(share <= 0.11 && b.materialised() == 0, line);
+        std::snprintf(line, sizeof line, "16 steps: %llu transient chunks (0 expected)", b.transient_chunks());
+        expect(b.transient_chunks() == 0, line);
+    }
+
+    // 7. The trap transient_chunks() shows: one ordinary kernel writes every element, the next
+    //    compress() folds every chunk back. zero: 1.0 in a first phase, then 0.0 (both before
+    //    one compress()); the others: the fold value at once.
+    {
+        sk::Array<double, S, V> c(n, (static_cast<unsigned long long>(n) + S - 1) / S + 64, 0.0, 1ULL << 20);
+        if constexpr (V == sd::Variant::zero_or_value)
+        {
+            c.set_second_value(fold);
+        }
+        if constexpr (V == sd::Variant::zero)
+        {
+            const auto w1 = c.write();
+            Kokkos::parallel_for("ones", n, KOKKOS_LAMBDA(std::int64_t i) { w1(i) = 1.0; });
+            c.end_write();
+        }
+        const auto w = c.write();
+        Kokkos::parallel_for("whole", n, KOKKOS_LAMBDA(std::int64_t i) { w(i) = fold; });
+        c.end_write();
+        const unsigned long long folded = c.compress();
+        const unsigned long long chunks = (static_cast<unsigned long long>(n) + S - 1) / S;
+        std::snprintf(line, sizeof line, "one kernel: %llu transient of %llu folded (%llu chunks)",
+                      c.transient_chunks(), folded, chunks);
+        expect(folded == chunks && c.transient_chunks() == chunks, line);
+        // A second pass finds nothing transient: the counts are per compression.
+        (void)c.compress();
+        expect(c.transient_chunks() == chunks, "a second compress() adds nothing");
     }
 }
 

@@ -404,6 +404,31 @@ de préférence :
    validations device et Kokkos passent sur la T1000, le GH200 et le MI300A. Une écriture
    uniforme de toute une plage reste l'affaire de `fill_range` ou `parallel_for_chunks`, qui ne
    prennent aucun tampon.
+5. **Le piège rendu visible.** Replier dans le kernel serait lent (plus haut) : la
+   bibliothèque ne peut pas épargner sa crête à une boucle ordinaire, elle le dit donc. Le
+   settle marque chaque chunk dont il publie le tampon frais (`Writer::born`, un bit par
+   chunk) ; la passe lit et efface le bit de chaque chunk matérialisé qu'elle voit et compte
+   ceux, marqués, qu'elle replie (`kernels::FoldCounts`, copié avec le compte des replis :
+   `compress_all()` n'ajoute aucune attente). Quand une compression replie ainsi plus d'un
+   quart du tableau, ces chunks s'ajoutent à `transient_chunks()` (`device::Array` et les deux
+   façades), et la première fois par tableau à partir de 64 Mio, une ligne part sur stderr
+   (quatre lignes par programme au plus) :
+
+   ```
+   shrink_array::device warning: compress() folded back 65536 chunks (512 MiB, 100 % of the
+   array) that the phases since the previous compress() had materialised: their arena held a
+   buffer for each only to give it back. A uniform write over a range takes no buffer by
+   fill_range / parallel_for_chunks; a loop through the proxy holds 1.25/K of it by
+   kokkos::Array::parallel_for_in_steps(lo, hi, K, f) (docs/gpu_design.md 7.3).
+   CHUNK_LOG=compress=error silences this.
+   ```
+
+   `CHUNK_LOG` est lu comme le lit le log de l'hôte (un niveau par défaut sous warn, ou
+   `compress=` sous warn, le fait taire), sans le log lui-même : les en-têtes device restent
+   à l'écart de `<format>`, que n'ont ni le g++ système du GH200 ni certains clang ROCm. Une
+   boucle en 4 étapes ou plus reste au quart ou en dessous, et une phase qui réécrit des chunks
+   déjà matérialisés ne compte rien (ils ne sont pas frais) : seuls comptent les chunks nés et
+   repliés entre deux compressions.
 
 ## 8. Les variantes
 
