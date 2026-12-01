@@ -143,8 +143,8 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         }
 
         const int old_chunk_count = chunk_count_;
-        m_size_                   = newsz;
-        chunk_count_              = this->chunks_for(newsz);
+        this->set_element_count(newsz);
+        chunk_count_ = this->chunks_for(newsz);
 
         if (chunk_count_ < old_chunk_count)
         {
