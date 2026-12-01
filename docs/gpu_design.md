@@ -347,6 +347,40 @@ order of preference:
 3. **Memory pressure forces the phase.** When the arena is exhausted, the append-buffer (6.4)
    ends the phase in effect: the host compresses, grows, replays. The arena is therefore also
    a **budget**: setting it small forces frequent compressions, at the price of replays.
+4. **The loop in steps.** A loop `a[i] = v` over the whole array through the proxy
+   materialises every chunk it reaches before any compression: in one kernel, the arena holds
+   the whole array during the phase. Folding in that kernel would not lower the peak: a buffer
+   folded there could be reused only once no warp still holds its address, which takes a wait
+   between warps (section 3) or an announcement per write. Split into K phases instead, a
+   phase's buffers come back before the next one takes its own.
+   `kokkos::Array::parallel_for_in_steps(lo, hi, K, f)` runs f(w, i) as K Kokkos kernels over
+   slices of whole chunks, each followed by `end_write()` and `compress_range()` of its slice
+   (`device::Array::compress_range`: the pass over the slice's chunks only, not over the
+   array). Before the first step it announces a slice's chunks
+   (`device::Array::expect_phase_demand`): from a small arena, the first slice would otherwise
+   go to the append-buffer (2^26 doubles from 64 buffers: 281 ms for 16 steps, 4.3 s for one).
+   The arena's headroom (the largest phase's demand and a quarter more) is grown by the
+   next `writer()` and no longer by `finish()`, so it counts the buffers a `compress()` between
+   the two phases gave back. Grown at the end of the phase, it kept the phase's buffers and as
+   many again free: a peak of 2.25/K of the array, 1.25/K now. `kokkos_steps_bench`, T1000,
+   2^26 doubles, S = 1024, a(i) = 2.5, zero_any (zero_or_value the same), times with the
+   compressions:
+
+   | | total | x flat | arena peak |
+   |---|---|---|---|
+   | `parallel_for_chunks` (as `fill_range`) | 3.5 ms | 0.83x | 0.1 % |
+   | one kernel + `compress()` | 52.6 ms | 12.5x | 100 % |
+   | `parallel_for_in_steps`, K = 16 | 44.4 ms | 10.6x | 7.8 % |
+   | `parallel_for_in_steps`, K = 64 | 53.6 ms | 12.7x | 2.0 % |
+   | `parallel_for_in_steps`, K = 256 | 62.5 ms | 14.9x | 0.5 % |
+
+   The same K phases written by hand with `compress()` of the whole array: 55.6 ms at K = 16,
+   74.6 ms at K = 64. With the headroom grown later, their writes are about 1 ms slower per
+   phase than before (K = 16: 38 -> 54 ms for 14.1 -> 7.8 % of the array), probably because the
+   takes find more shards empty in a tighter arena (not measured). `kokkos_shrink_bench` is
+   unchanged (T1000, 24 200: loop 1.24x -> 1.25x zero_any, 1.16x zero, same memory and
+   checksums). A uniform write of a whole range still belongs in `fill_range` or
+   `parallel_for_chunks`, which take no buffer at all.
 
 ## 8. The variants
 
