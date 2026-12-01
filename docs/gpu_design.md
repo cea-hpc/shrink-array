@@ -495,7 +495,9 @@ spans, the append-buffer replayed), `compress()`, the range operations, `image()
 four host threads on interleaved elements in the hybrid mode -- at S = 256 and 1024 with a size
 ending inside a word; four mutations (a plain read-modify-write in `elem_store`, a plain store
 of a partial word, a settle without the constant, a pass without the tail mask) each make it
-fail. `device_bit_convert_validation` is the round trip with a host `BitArray`.
+fail. `device_bit_convert_validation` is the round trip with a host `BitArray`. Both pass, with
+the other device validations, on an NVIDIA T1000, the MI300A (be8c6d3bc: the HIP path, each half
+of a wavefront a word) and the GH200 (400df444c), December 2026.
 
 ## 9. Memory
 
