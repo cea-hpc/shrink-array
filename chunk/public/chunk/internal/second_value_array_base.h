@@ -142,8 +142,8 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         }
 
         const int old_chunk_count = self.chunk_count_;
-        self.m_size_              = newsz;
-        self.chunk_count_         = self.chunks_for(newsz);
+        self.set_element_count(newsz);
+        self.chunk_count_ = self.chunks_for(newsz);
 
         if (self.chunk_count_ < old_chunk_count)
         {

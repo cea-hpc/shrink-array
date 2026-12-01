@@ -81,7 +81,7 @@ void zero::Array<T, IntType>::rebuild_storage(IntType sz)
         }
     }
 
-    m_size_ = sz;
+    this->set_element_count(sz);
 }
 
 template <ArrayChunkElement T, typename IntType>
@@ -198,7 +198,7 @@ void zero::Array<T, IntType>::clear_core()
 
     if (!chunk_count_)
     {
-        m_size_ = 0;
+        this->set_element_count(0);
         chunk_list_.clear();
         return;
     }
@@ -245,7 +245,7 @@ void zero::Array<T, IntType>::clear_core()
             }
         }
     }
-    m_size_ = 0;
+    this->set_element_count(0);
     probe.mark(internal::TeardownStep::park);
 
     this->release_chunk_list(); // Mandatory with the new allocator
@@ -409,7 +409,7 @@ void zero::Array<T, IntType>::resize(const IntType newsz)
 
     const IntType old_size = m_size_; // the stale-tail reset at the end
 
-    m_size_ = newsz;
+    this->set_element_count(newsz);
 
     const int old_chunk_count = chunk_count_;
 

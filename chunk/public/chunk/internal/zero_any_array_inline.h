@@ -108,7 +108,7 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
         }
     }
 
-    m_size_ = sz;
+    this->set_element_count(sz);
 }
 
 /// @brief Print the demangled name of T and @p n_second_values on stdout.
@@ -309,7 +309,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
 
     if (!chunk_count_)
     {
-        m_size_ = 0;
+        this->set_element_count(0);
 
         chunk_list_.clear();
         ProxyType::clear_array_is_int(array_id_);
@@ -506,7 +506,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         }
     }
 
-    m_size_ = 0;
+    this->set_element_count(0);
 
     this->release_chunk_list(); // required by the allocator
 
@@ -552,8 +552,7 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
             if (chunk.written())
             {
                 // second_value == first_value comes back as `first` only.
-                const auto scan = chunk.scan_constants(ChunkType::first_value, second_value,
-                                                       static_cast<unsigned int>(this->size_policy_.size()));
+                const auto scan = chunk.scan_constants(ChunkType::first_value, second_value, this->scan_elems(j));
                 if (scan.first)
                 {
                     chunks_at_first.push_back(j);
