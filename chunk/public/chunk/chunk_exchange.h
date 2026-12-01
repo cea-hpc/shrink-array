@@ -40,9 +40,12 @@
  *          its trailing elements first.
  *
  *          Every variant -- zero, zero_or_value, zero_any, pattern -- and
- *          every element type but Bit (BitArray packs 64 elements per
- *          word: its buffer is not S elements of T). bool: its one second value
- *          is true.
+ *          every element type. bool and Bit: their one second value is true.
+ *          BitArray (Bit) packs 64 elements per word: a materialised chunk's
+ *          data is its buffer, bits::bytes_for(chunk_size()) bytes of 64-bit
+ *          words (chunk/internal/bit_words.h: element k at bit k % 64 of word
+ *          k / 64), not chunk_size() Bit objects -- the bytes a device
+ *          DeviceBitArray (chunk/device/bit_array.h) takes and gives back.
  *
  * @warning Serial contract, as fill_range() / copy_range(): call them from a
  *          quiescent point, after finalize_parallel_phase(), with no deferred
@@ -56,7 +59,8 @@
 #include <utility>     // std::move (import_array)
 
 #include "chunk/range_ops.h"                  // copy_range, fill_range, assume_drained, internal::is_v*_v
-#include "chunk/bit.h"                        // is_packed_bit_v
+#include "chunk/bit.h"                        // is_packed_bit_v, is_bool_like_v
+#include "chunk/internal/bit_words.h"         // bits::WordT, bits::word_bits (a Bit chunk's data)
 #include "chunk/internal/chunk_traits.h"      // is_zero_any_family_v, has_motif_state_v
 #include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size
 #include "chunk/internal/chunk_state.h"       // ChunkKind, ChunkState, ArrayState, detail::motif_element
@@ -68,9 +72,10 @@
 namespace shrink_array
 {
 
-/// @brief The arrays these functions take: every variant, every element type but Bit.
+/// @brief The arrays these functions take: every variant, every element type (Bit: see the
+///        file comment).
 template <typename Arr>
-concept ExchangeableArray = internal::ChunkedArray<Arr> && !is_packed_bit_v<typename Arr::value_type>;
+concept ExchangeableArray = internal::ChunkedArray<Arr>;
 
 /**
  * @brief The state of chunk @p index of @p arr.
@@ -113,7 +118,7 @@ template <ExchangeableArray Arr>
             return first;
         }
         // A second load in both branches: quiescent, the same pointer.
-        if constexpr (std::is_same_v<T, bool>)
+        if constexpr (is_bool_like_v<T>)
         {
             if (chunk.is_second_value())
             {
@@ -185,7 +190,22 @@ template <ExchangeableArray Arr>
     }
     if (state.kind == ChunkKind::materialised)
     {
-        copy_range(arr, begin, end, state.data, assume_drained);
+        if constexpr (is_packed_bit_v<T>)
+        {
+            // data: the chunk's 64-bit words (see the file comment), one Bit each here.
+            const std::size_t  count = end - begin;
+            const auto         elems = std::make_unique_for_overwrite<T[]>(count);
+            const bits::WordT* words = reinterpret_cast<const bits::WordT*>(state.data);
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                elems[k] = T(((words[k / bits::word_bits] >> (k % bits::word_bits)) & 1U) != 0);
+            }
+            copy_range(arr, begin, end, elems.get(), assume_drained);
+        }
+        else
+        {
+            copy_range(arr, begin, end, state.data, assume_drained);
+        }
         return true;
     }
     if (state.kind == ChunkKind::motif)
@@ -229,7 +249,7 @@ template <ExchangeableArray Arr>
     {
         // clear_int_st()'s state (zero_or_value_chunk_inline.h): the values
         // pointer at the second constant, its counter reset; no buffer to free.
-        if constexpr (std::is_same_v<T, bool>)
+        if constexpr (is_bool_like_v<T>)
         {
             chunk.init_values_const_val_bool(1);
             chunk.reset_n_val_eq_second_value();
@@ -263,7 +283,7 @@ template <ExchangeableArray Arr>
     ArrayState<T> state;
     state.size       = static_cast<std::size_t>(arr.size());
     state.chunk_size = arr.chunk_size();
-    if constexpr (internal::is_zero_or_value_array_v<Arr> && !std::is_same_v<T, bool>)
+    if constexpr (internal::is_zero_or_value_array_v<Arr> && !is_bool_like_v<T>)
     {
         state.has_second_value = arr.get_idx_second_value() >= 0;
         state.second_value     = state.has_second_value ? static_cast<T>(arr.second_value()) : T{};
@@ -308,7 +328,7 @@ template <ExchangeableArray Arr>
     {
         return false;
     }
-    if constexpr (internal::is_zero_or_value_array_v<Arr> && !std::is_same_v<T, bool>)
+    if constexpr (internal::is_zero_or_value_array_v<Arr> && !is_bool_like_v<T>)
     {
         if (state.has_second_value)
         {

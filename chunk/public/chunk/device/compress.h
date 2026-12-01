@@ -44,6 +44,7 @@
 #include "chunk/device/arena.h"        // ArenaRef
 #include "chunk/device/atomics.h"      // fetch_add
 #include "chunk/device/chunk_desc.h"   // ChunkDesc, Variant, folds_to, zero_value
+#include "chunk/device/packed.h"       // unit_t, units_v, elem_load, unit_of, valid_bits
 #include "chunk/device/warp.h"         // ballot, full_warp, lane_id
 #include "chunk/internal/same_value.h" // same_value
 
@@ -54,8 +55,11 @@ namespace shrink_array::device::kernels
 ///        multiple of warp_size threads: every lane of a warp takes the same chunks.
 ///        @p second: zero_or_value's second value (folds_to), ignored by the other variants.
 template <typename T, unsigned int S, Variant V>
-__global__ void
-compress_chunks(ChunkDesc<T, V>* desc, std::int64_t n, ArenaRef<T, S> arena, T second, unsigned long long* folded)
+__global__ void compress_chunks(ChunkDesc<T, V>*                   desc,
+                                std::int64_t                       n,
+                                ArenaRef<unit_t<T>, units_v<T, S>> arena,
+                                T                                  second,
+                                unsigned long long*                folded)
 {
     const std::int64_t n_chunks = (n + S - 1) / S;
     const int          lane     = lane_id();
@@ -65,19 +69,33 @@ compress_chunks(ChunkDesc<T, V>* desc, std::int64_t n, ArenaRef<T, S> arena, T s
     for (std::int64_t c = first; c < n_chunks; c += warps)
     {
         ChunkDesc<T, V>& d   = desc[c];
-        T* const         buf = d.buf;
+        unit_t<T>* const buf = d.buf;
         if (buf == nullptr)
         {
             continue; // uniform per warp
         }
         const std::int64_t valid = (c + 1) * S <= n ? S : n - c * S;
         // zero: the chunk folds only to T{}, so every element is compared with it.
-        const T head = V == Variant::zero ? zero_value<T>() : buf[0];
+        const T head = V == Variant::zero ? zero_value<T>() : elem_load<T>(buf, 0);
         // zero_or_value: a head that is neither value cannot fold (every lane read it).
         bool uniform = folds_to<V>(head, second);
-        for (std::int64_t k = lane; k < valid && uniform; k += warp_size)
+        if constexpr (is_packed_bit_v<T>)
         {
-            uniform = same_value(buf[k], head);
+            // A word per lane, the bits below n only.
+            const unsigned head_word = unit_of(head);
+            const auto     v         = static_cast<unsigned int>(valid);
+            for (unsigned int u = static_cast<unsigned int>(lane); u * 32U < v && uniform; u += warp_size)
+            {
+                const unsigned m = valid_bits<T>(u, v);
+                uniform          = ((buf[u] ^ head_word) & m) == 0;
+            }
+        }
+        else
+        {
+            for (std::int64_t k = lane; k < valid && uniform; k += warp_size)
+            {
+                uniform = same_value(buf[k], head);
+            }
         }
         if (ballot(full_warp, !uniform) == 0 && lane == 0)
         {

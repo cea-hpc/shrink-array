@@ -144,8 +144,9 @@ depend on how the library encodes the chunk inside.
 | `export_array(a)` | sequential: size, `chunk_size()`, zero_or_value's second value, every chunk's state |
 | `import_array(a, state)` | sequential: `a` becomes the array `state` describes, whatever it held; `false` (and `a` unchanged) at another chunk size; the chunks past `state`'s size (a `reserve()`) are not imported |
 
-Every variant and element type but `Bit` (BitArray). Call them after the phase, as
-`fill_range`.
+Every variant and element type. `Bit` (BitArray): a materialised chunk's `data` is its buffer,
+`chunk_size() / 8` bytes of 64-bit words (element `k` at bit `k % 64` of word `k / 64`), the
+bytes a `DeviceBitArray` takes and gives back. Call them after the phase, as `fill_range`.
 
 ## 6. OpenMP phases
 

@@ -47,6 +47,7 @@
 #include <cstddef>      // std::size_t, std::ptrdiff_t
 #include <cstdint>      // std::int64_t
 #include <algorithm>    // std::equal, std::fill_n, std::find, std::stable_sort
+#include <cstring>      // std::memcpy (Bit chunks of a state)
 #include <atomic>       // std::atomic_ref, std::atomic_thread_fence (HostWriter)
 #include <memory>       // std::unique_ptr, std::make_unique_for_overwrite
 #include <mutex>        // std::mutex, std::lock_guard (HostWriter)
@@ -63,6 +64,7 @@
 #include "chunk/device/chunk_desc.h"    // ChunkDesc
 #include "chunk/device/compress.h"      // kernels::compress_chunks
 #include "chunk/device/motif.h"         // kernels::compress_pattern, make_motif, MotifTable, MotifRepeats
+#include "chunk/device/packed.h"        // unit_t, units_v, buffer_bytes_v, elem_load, unit_of
 #include "chunk/device/view.h"          // View
 #include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, detail::motif_element
 #include "chunk/internal/same_value.h"  // same_value
@@ -145,7 +147,7 @@ count_compressed(const ChunkDesc<T, V>* desc, const std::int64_t* chunks, unsign
 
 /// @brief Every buffer back to the arena (after normalise()), every descriptor compressed.
 template <typename T, unsigned int S, Variant V>
-__global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaRef<T, S> arena)
+__global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaRef<unit_t<T>, units_v<T, S>> arena)
 {
     const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
     for (std::int64_t c = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; c < n_chunks; c += stride)
@@ -158,17 +160,19 @@ __global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaR
     }
 }
 
-/// @brief Entry k: a buffer for chunk chunks[k], filled with staging[k * S, (k + 1) * S),
-///        published. One block per entry, grid-stride; @p fail set if the arena runs out.
+/// @brief Entry k: a buffer for chunk chunks[k], filled with staging[k * units, (k + 1) * units)
+///        (the units of a buffer, packed.h), published. One block per entry, grid-stride; @p fail
+///        set if the arena runs out.
 template <typename T, unsigned int S, Variant V>
-__global__ void upload_chunks(ChunkDesc<T, V>*    desc,
-                              ArenaRef<T, S>      arena,
-                              const std::int64_t* chunks,
-                              const T*            staging,
-                              unsigned long long  count,
-                              unsigned long long* fail)
+__global__ void upload_chunks(ChunkDesc<T, V>*                   desc,
+                              ArenaRef<unit_t<T>, units_v<T, S>> arena,
+                              const std::int64_t*                chunks,
+                              const unit_t<T>*                   staging,
+                              unsigned long long                 count,
+                              unsigned long long*                fail)
 {
-    __shared__ T* buf;
+    constexpr unsigned int units = units_v<T, S>;
+    __shared__ unit_t<T>* buf;
     for (unsigned long long k = blockIdx.x; k < count; k += gridDim.x)
     {
         __syncthreads(); // every thread has read buf of the previous entry
@@ -185,9 +189,9 @@ __global__ void upload_chunks(ChunkDesc<T, V>*    desc,
             }
             continue;
         }
-        for (unsigned int e = threadIdx.x; e < S; e += blockDim.x)
+        for (unsigned int e = threadIdx.x; e < units; e += blockDim.x)
         {
-            buf[e] = staging[k * S + e];
+            buf[e] = staging[k * units + e];
         }
         if (threadIdx.x == 0)
         {
@@ -196,17 +200,19 @@ __global__ void upload_chunks(ChunkDesc<T, V>*    desc,
     }
 }
 
-/// @brief Entry k: the buffer of chunk chunks[k] into staging[k * S, (k + 1) * S).
+/// @brief Entry k: the buffer of chunk chunks[k] into staging[k * units, (k + 1) * units) (the
+///        units of a buffer, packed.h).
 template <typename T, unsigned int S, Variant V>
 __global__ void
-gather_chunks(const ChunkDesc<T, V>* desc, const std::int64_t* chunks, T* staging, unsigned long long count)
+gather_chunks(const ChunkDesc<T, V>* desc, const std::int64_t* chunks, unit_t<T>* staging, unsigned long long count)
 {
+    constexpr unsigned int units = units_v<T, S>;
     for (unsigned long long k = blockIdx.x; k < count; k += gridDim.x)
     {
-        const T* buf = desc[chunks[k]].buf;
-        for (unsigned int e = threadIdx.x; e < S; e += blockDim.x)
+        const unit_t<T>* buf = desc[chunks[k]].buf;
+        for (unsigned int e = threadIdx.x; e < units; e += blockDim.x)
         {
-            staging[k * S + e] = buf[e];
+            staging[k * units + e] = buf[e];
         }
     }
 }
@@ -269,10 +275,21 @@ class Array
     static_assert(std::is_trivially_copyable_v<T>, "device::Array: trivially copyable elements");
     static_assert(V != Variant::pattern || (std::is_integral_v<T> && !std::is_same_v<T, bool>),
                   "device::Array: the pattern variant holds integers (a motif plus an offset, wrapping)");
+    static_assert(!is_packed_bit_v<T> || (V == Variant::zero_or_value && S % 64 == 0),
+                  "device::Array<Bit>: the BitArray (zero_or_value, second value true), S a multiple of 64 "
+                  "(a whole number of the host's 64-bit words per chunk)");
+
+    /// The unit of a buffer (packed.h): T, or a word of 32 elements for Bit.
+    using P = unit_t<T>;
+    /// Units of a buffer.
+    static constexpr unsigned int units = units_v<T, S>;
 
   public:
     using value_type                 = T; ///< The element type, as the host arrays'.
     static constexpr Variant variant = V; ///< The variant (chunk_desc.h).
+
+    /// Bytes of a chunk's buffer: S elements of T, S / 8 for Bit (packed.h).
+    static constexpr std::size_t buffer_bytes = buffer_bytes_v<T, S>;
 
     /// Threads per block of the write kernels: 256, or S below it.
     static constexpr int default_block = static_cast<int>(S < 256 ? S : 256);
@@ -405,12 +422,13 @@ class Array
     ///        (T{}: none), between phases. The chunks already compressed to an earlier second
     ///        value keep reading it, as on the host (its registry block never moves).
     void set_second_value(T second) noexcept
-        requires(V == Variant::zero_or_value)
+        requires(V == Variant::zero_or_value && !is_packed_bit_v<T>)
     {
         second_ = second;
     }
 
-    /// @brief zero_or_value: the second value, T{} while none is declared.
+    /// @brief zero_or_value: the second value, T{} while none is declared (Bit: always true,
+    ///        the host BitArray's one second value).
     [[nodiscard]] T second_value() const noexcept
         requires(V == Variant::zero_or_value)
     {
@@ -446,7 +464,7 @@ class Array
     [[nodiscard]] std::size_t motif_bytes() const noexcept
         requires(V == Variant::pattern)
     {
-        return static_cast<std::size_t>(n_motifs_) * S * sizeof(T);
+        return static_cast<std::size_t>(n_motifs_) * buffer_bytes;
     }
 
     /// @brief Elements.
@@ -574,7 +592,7 @@ class Array
     [[nodiscard]] std::vector<T> to_host() const;
 
     /// @brief The arena.
-    [[nodiscard]] DeviceArena<T, S>& arena() noexcept
+    [[nodiscard]] DeviceArena<P, units>& arena() noexcept
     {
         return arena_;
     }
@@ -606,7 +624,7 @@ class Array
     [[nodiscard]] std::size_t        batch_chunks() const noexcept
     {
         constexpr std::size_t batch_bytes = std::size_t{64} << 20;
-        return batch_bytes / (S * sizeof(T)) > 0 ? batch_bytes / (S * sizeof(T)) : 1;
+        return batch_bytes / buffer_bytes > 0 ? batch_bytes / buffer_bytes : 1;
     }
 
     Memory              where_; ///< the descriptors', buffers' and motifs' memory
@@ -617,7 +635,7 @@ class Array
     ChunkDesc<T, V>*    desc_        = nullptr;
     unsigned*           written_     = nullptr;
     Span*               failed_      = nullptr;
-    T**                 lost_        = nullptr;
+    P**                 lost_        = nullptr;
     std::int64_t*       fresh_list_  = nullptr; ///< as many entries as the arena has buffers (fit_lost_list)
     WriteCounters*      counters_    = nullptr;
     WriteCounters*      seen_        = nullptr; ///< pinned host copy of the counters (finish_all)
@@ -627,7 +645,7 @@ class Array
     unsigned long long*             scratch_ = nullptr;
     unsigned long long              failed_capacity_;
     unsigned long long              lost_capacity_;
-    T**                             spare_        = nullptr;
+    P**                             spare_        = nullptr;
     std::int64_t*                   append_index_ = nullptr;
     T*                              append_value_ = nullptr;
     unsigned long long              append_capacity_;
@@ -648,14 +666,14 @@ class Array
     unsigned long long*             rep_hash_   = nullptr;
     unsigned long long*             rep_count_  = nullptr;
     /// host_writer(): the takes share it, growing the arena holds it alone.
-    std::shared_mutex host_grow_;
-    std::mutex        host_lost_mutex_; ///< host_lost_
-    std::vector<T*>   host_lost_;       ///< buffers of lost publications, given back at end_host_write()
-    DeviceArena<T, S> arena_;
+    std::shared_mutex     host_grow_;
+    std::mutex            host_lost_mutex_; ///< host_lost_
+    std::vector<P*>       host_lost_;       ///< buffers of lost publications, given back at end_host_write()
+    DeviceArena<P, units> arena_;
 
     friend class HostWriter<T, S, V>;
-    [[nodiscard]] T* host_take(std::int64_t c);
-    void             host_give_back(T* buf);
+    [[nodiscard]] P* host_take(std::int64_t c);
+    void             host_give_back(P* buf);
 };
 
 // ---------------------------------------------------------------------------
@@ -685,7 +703,11 @@ Array<T, S, V>::Array(std::int64_t       n,
     {
         throw std::invalid_argument("shrink_array::device::Array: the zero variant reads T{}, no other constant");
     }
-    if constexpr (V == Variant::zero_or_value)
+    if constexpr (is_packed_bit_v<T>)
+    {
+        second_ = Bit(true); // the BitArray's one second value
+    }
+    else if constexpr (V == Variant::zero_or_value)
     {
         second_ = constant; // T{}: none
     }
@@ -697,7 +719,7 @@ Array<T, S, V>::Array(std::int64_t       n,
     seen_         = allocate_pinned<WriteCounters>(1);
     folded_seen_  = allocate_pinned<unsigned long long>(1);
     scratch_      = allocate<unsigned long long>(1);
-    spare_        = allocate<T*>(spare_slots);
+    spare_        = allocate<P*>(spare_slots);
     append_index_ = allocate<std::int64_t>(static_cast<std::size_t>(append_capacity_));
     append_value_ = allocate<T>(static_cast<std::size_t>(append_capacity_));
     appended_     = allocate<unsigned>((nc + 31) / 32 + 1);
@@ -1018,7 +1040,7 @@ void Array<T, S, V>::fit_lost_list()
     release(lost_);
     release(fresh_list_);
     lost_capacity_ = arena_.buffers() > 0 ? arena_.buffers() : 1;
-    lost_          = allocate<T*>(static_cast<std::size_t>(lost_capacity_));
+    lost_          = allocate<P*>(static_cast<std::size_t>(lost_capacity_));
     fresh_list_    = allocate<std::int64_t>(static_cast<std::size_t>(lost_capacity_));
 }
 
@@ -1310,7 +1332,7 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         kernels::release_all<T, S, V><<<256, 256>>>(desc_, n_chunks_, arena_.ref());
     }
     synchronize();
-    if constexpr (V == Variant::zero_or_value)
+    if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>)
     {
         if (state.has_second_value)
         {
@@ -1380,8 +1402,8 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         fit_lost_list();
     }
     const std::size_t   batch   = batch_chunks();
-    const auto          staging = std::make_unique_for_overwrite<T[]>(batch * S);
-    T*                  d_stage = allocate<T>(batch * S);
+    const auto          staging = std::make_unique_for_overwrite<P[]>(batch * units);
+    P*                  d_stage = allocate<P>(batch * units);
     std::int64_t*       d_idx   = allocate<std::int64_t>(batch);
     unsigned long long* d_fail  = allocate<unsigned long long>(1);
     zero(d_fail, 1);
@@ -1393,16 +1415,30 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
             const auto           c     = static_cast<std::size_t>(mats[first + k]);
             const ChunkState<T>& cs    = state.chunks[c];
             const std::size_t    valid = state.size - c * S < S ? state.size - c * S : S;
-            T* const             out   = staging.get() + k * S;
-            for (std::size_t e = 0; e < S; ++e)
+            P* const             out   = staging.get() + k * units;
+            if constexpr (is_packed_bit_v<T>)
             {
-                out[e] = e >= valid                           ? T{}
-                         : cs.kind == ChunkKind::materialised ? cs.data[e]
-                         : cs.kind == ChunkKind::motif        ? detail::motif_element(cs.data[e], cs.value)
-                                                              : cs.value; // a constant it does not fold to
+                // A host BitArray chunk: S / 64 words of 64 bits (chunk/internal/bit_words.h), the
+                // same bytes as S / 32 words of 32 (packed.h); the bits past the size cleared. A
+                // constant chunk always folds (false or true): never here.
+                std::memcpy(out, cs.data, buffer_bytes);
+                for (unsigned int u = 0; u < units; ++u)
+                {
+                    out[u] &= valid_bits<T>(u, static_cast<unsigned int>(valid));
+                }
+            }
+            else
+            {
+                for (std::size_t e = 0; e < S; ++e)
+                {
+                    out[e] = e >= valid                           ? T{}
+                             : cs.kind == ChunkKind::materialised ? cs.data[e]
+                             : cs.kind == ChunkKind::motif        ? detail::motif_element(cs.data[e], cs.value)
+                                                                  : cs.value; // a constant it does not fold to
+                }
             }
         }
-        copy(d_stage, staging.get(), count * S);
+        copy(d_stage, staging.get(), count * units);
         copy(d_idx, mats.data() + first, count);
         kernels::upload_chunks<T, S, V><<<static_cast<unsigned int>(count < 65535 ? count : 65535), 256>>>(
             desc_, arena_.ref(), d_idx, d_stage, count, d_fail);
@@ -1430,7 +1466,7 @@ template <typename T, unsigned int S, Variant V>
     ArrayImage<T> img;
     img.state.size       = static_cast<std::size_t>(n_);
     img.state.chunk_size = S;
-    if constexpr (V == Variant::zero_or_value)
+    if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>)
     {
         img.state.has_second_value = !same_value(second_, T{});
         img.state.second_value     = second_;
@@ -1465,11 +1501,13 @@ template <typename T, unsigned int S, Variant V>
         }
     }
     // pattern: the motif table after the materialised chunks' elements, for the motif chunks.
-    const std::size_t table   = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
-    img.elements              = std::make_unique_for_overwrite<T[]>(mats.size() * S + table);
-    const std::size_t batch   = batch_chunks();
-    T*                d_stage = allocate<T>(batch * S);
-    std::int64_t*     d_idx   = allocate<std::int64_t>(batch);
+    // Bit: a chunk's elements are its S / 8 bytes, the host BitArray's 64-bit words (packed.h).
+    constexpr std::size_t chunk_elems = buffer_bytes / sizeof(T); // S, or S / 8 Bit-sized bytes
+    const std::size_t     table       = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
+    img.elements                      = std::make_unique_for_overwrite<T[]>(mats.size() * chunk_elems + table);
+    const std::size_t batch           = batch_chunks();
+    P*                d_stage         = allocate<P>(batch * units);
+    std::int64_t*     d_idx           = allocate<std::int64_t>(batch);
     for (std::size_t first = 0; first < mats.size(); first += batch)
     {
         const std::size_t count = mats.size() - first < batch ? mats.size() - first : batch;
@@ -1477,20 +1515,20 @@ template <typename T, unsigned int S, Variant V>
         kernels::gather_chunks<T, S, V>
             <<<static_cast<unsigned int>(count < 65535 ? count : 65535), 256>>>(desc_, d_idx, d_stage, count);
         synchronize();
-        copy(img.elements.get() + first * S, d_stage, count * S);
+        copy(reinterpret_cast<P*>(img.elements.get() + first * chunk_elems), d_stage, count * units);
     }
     release(d_stage);
     release(d_idx);
     for (std::size_t k = 0; k < mats.size(); ++k)
     {
         img.state.chunks[static_cast<std::size_t>(mats[k])] =
-            ChunkState<T>{ChunkKind::materialised, T{}, img.elements.get() + k * S};
+            ChunkState<T>{ChunkKind::materialised, T{}, img.elements.get() + k * chunk_elems};
     }
     if constexpr (V == Variant::pattern)
     {
         if (table != 0)
         {
-            T* const host_table = img.elements.get() + mats.size() * S;
+            T* const host_table = img.elements.get() + mats.size() * chunk_elems;
             copy(host_table, motifs_, table);
             for (const std::int64_t c : motif_chunks)
             {
@@ -1568,8 +1606,8 @@ class HostWriter
     {
         ChunkDesc<T, V>& d   = a_->desc_[i / S];
         const auto       e   = static_cast<unsigned int>(i % S);
-        T* const         buf = std::atomic_ref<T*>(d.buf).load(std::memory_order_acquire);
-        return buf != nullptr ? buf[e] : unwritten_of(d, e);
+        P* const         buf = std::atomic_ref<P*>(d.buf).load(std::memory_order_acquire);
+        return buf != nullptr ? elem_load<T>(buf, e) : unwritten_of(d, e);
     }
 
     /// @brief Elements.
@@ -1579,8 +1617,32 @@ class HostWriter
     }
 
   private:
+    using P = unit_t<T>;
     friend class Array<T, S, V>;
     explicit HostWriter(Array<T, S, V>* a) noexcept : a_(a) {}
+
+    /// @brief Element @p e of @p buf = @p v, other host threads writing the other elements of
+    ///        its unit (Bit: an atomic or / and of its bit).
+    static void store(P* buf, unsigned int e, T v) noexcept
+    {
+        if constexpr (is_packed_bit_v<T>)
+        {
+            std::atomic_ref<unsigned> word(buf[e >> 5]);
+            const unsigned            bit = 1U << (e & 31U);
+            if (static_cast<bool>(v))
+            {
+                (void)word.fetch_or(bit, std::memory_order_relaxed);
+            }
+            else
+            {
+                (void)word.fetch_and(~bit, std::memory_order_relaxed);
+            }
+        }
+        else
+        {
+            buf[e] = v;
+        }
+    }
 
     Array<T, S, V>* a_;
 };
@@ -1591,15 +1653,15 @@ void HostWriter<T, S, V>::assign(std::int64_t i, T v) const
     const std::int64_t  c = i / S;
     const auto          e = static_cast<unsigned int>(i % S);
     ChunkDesc<T, V>&    d = a_->desc_[c];
-    std::atomic_ref<T*> ref(d.buf);
-    T*                  buf = ref.load(std::memory_order_acquire);
+    std::atomic_ref<P*> ref(d.buf);
+    P*                  buf = ref.load(std::memory_order_acquire);
     if (buf == nullptr)
     {
         if (same_value(unwritten_of(d, e), v))
         {
             return; // what the chunk reads already
         }
-        T* const mine = a_->host_take(c);
+        P* const mine = a_->host_take(c);
         bool     flat = true; // the chunk reads one value: a fill
         if constexpr (V == Variant::pattern)
         {
@@ -1607,7 +1669,7 @@ void HostWriter<T, S, V>::assign(std::int64_t i, T v) const
         }
         if (flat)
         {
-            std::fill_n(mine, S, constant_of(d));
+            std::fill_n(mine, Array<T, S, V>::units, unit_of(constant_of(d)));
         }
         else
         {
@@ -1616,14 +1678,14 @@ void HostWriter<T, S, V>::assign(std::int64_t i, T v) const
                 mine[k] = unwritten_of(d, k);
             }
         }
-        mine[e] = v;
+        store(mine, e, v); // not published yet: no other thread writes it
         if (ref.compare_exchange_strong(buf, mine, std::memory_order_acq_rel, std::memory_order_acquire))
         {
             return;
         }
         a_->host_give_back(mine); // another thread published first: buf is its buffer
     }
-    buf[e] = v;
+    store(buf, e, v);
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -1655,7 +1717,7 @@ template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::end_host_write()
 {
     arena_.normalise_host();
-    for (T* const buf : host_lost_)
+    for (P* const buf : host_lost_)
     {
         arena_.give_back_host(buf);
     }
@@ -1669,17 +1731,17 @@ void Array<T, S, V>::end_host_write()
 ///          at least), after it looked again: the host phase has no failed span to write again,
 ///          it takes what it needs.
 template <typename T, unsigned int S, Variant V>
-[[nodiscard]] T* Array<T, S, V>::host_take(std::int64_t c)
+[[nodiscard]] typename Array<T, S, V>::P* Array<T, S, V>::host_take(std::int64_t c)
 {
     {
         const std::shared_lock<std::shared_mutex> lock(host_grow_);
-        if (T* const buf = arena_.take_host(c); buf != nullptr)
+        if (P* const buf = arena_.take_host(c); buf != nullptr)
         {
             return buf;
         }
     }
     const std::unique_lock<std::shared_mutex> lock(host_grow_);
-    if (T* const buf = arena_.take_host(c); buf != nullptr)
+    if (P* const buf = arena_.take_host(c); buf != nullptr)
     {
         return buf; // another thread grew it
     }
@@ -1690,7 +1752,7 @@ template <typename T, unsigned int S, Variant V>
 /// @details Kept until end_host_write(): a push onto a free-stack segment while other threads pop
 ///          it is what the device never does either.
 template <typename T, unsigned int S, Variant V>
-void Array<T, S, V>::host_give_back(T* buf)
+void Array<T, S, V>::host_give_back(P* buf)
 {
     const std::lock_guard<std::mutex> lock(host_lost_mutex_);
     host_lost_.push_back(buf);

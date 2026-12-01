@@ -940,7 +940,7 @@ if (CHUNK_DEVICE_CORE_CHECK)
   set(_dev_targets device_arena_validation device_write_validation device_assign_validation device_api_validation
                    device_pattern_validation device_range_validation
                    device_resize_validation device_rechunk_validation
-                   device_hybrid_validation)
+                   device_hybrid_validation device_bit_validation)
   if (_dev_lang STREQUAL "CUDA")
     # device_core_validation: the core layer (chunk/internal/host_device.h) on the
     # device against the host; CUDA runtime calls, not ported to HIP yet.
@@ -955,6 +955,7 @@ if (CHUNK_DEVICE_CORE_CHECK)
   # device_resize_validation: resize, reserve, clear, shrink_to_fit against a host mirror.
   # device_rechunk_validation: the dynamic chunk size (chunk/device/rechunk.h, dyn_array.h) against a host model.
   # device_hybrid_validation: one shared-memory array read and written by the GPU and host threads in turn.
+  # device_bit_validation: DeviceBitArray (device::Array<Bit>, 32 elements per word) on every write path.
   foreach (_t IN LISTS _dev_targets)
     add_executable(${_t} ${_t}.cu)
     set_source_files_properties(${_t}.cu PROPERTIES LANGUAGE ${_dev_lang})
@@ -1047,6 +1048,32 @@ if (CHUNK_DEVICE_CORE_CHECK)
     endif()
     add_test(NAME device_pattern_convert_validation COMMAND device_pattern_convert_validation)
     set_property(TEST device_pattern_convert_validation PROPERTY LABELS validation)
+  endif()
+  # device_bit_convert_validation: a host BitArray (zero_or_value::Array<Bit>, on the zero_or_value
+  # library) <-> DeviceBitArray, a materialised chunk moved as its bytes; in two halves as
+  # device_convert_validation.
+  if (TARGET chunk_zero_or_value_${CHUNK_DEFAULT_SIZE} AND _convert_ok)
+    add_library(device_bit_convert_device OBJECT device_bit_convert_device.cu)
+    set_source_files_properties(device_bit_convert_device.cu PROPERTIES LANGUAGE ${_dev_lang})
+    set_target_properties(device_bit_convert_device PROPERTIES ${_dev_lang}_STANDARD 20
+                          ${_dev_lang}_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(device_bit_convert_device PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+    target_include_directories(device_bit_convert_device PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+            ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+    add_executable(device_bit_convert_validation device_bit_convert_validation.cpp
+                   $<TARGET_OBJECTS:device_bit_convert_device>)
+    target_link_libraries(device_bit_convert_validation PRIVATE chunk_zero_or_value_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(device_bit_convert_validation CHUNK_VARIANT_ZERO_OR_VALUE ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(device_bit_convert_validation)
+    set_target_properties(device_bit_convert_validation PROPERTIES LINKER_LANGUAGE CXX)
+    if (_dev_lang STREQUAL "CUDA")
+      target_link_libraries(device_bit_convert_validation PRIVATE CUDA::cudart)
+    else()
+      target_link_libraries(device_bit_convert_validation PRIVATE hip::host)
+    endif()
+    add_test(NAME device_bit_convert_validation COMMAND device_bit_convert_validation)
+    set_property(TEST device_bit_convert_validation PROPERTY LABELS validation)
   endif()
   # device_memory_validation_<variant>: stage 1's criterion, the same final memory as the
   # CPU variant at equal geometry -- the same writes on a host array and a device::Array of

@@ -36,6 +36,7 @@
 #include <cstdint>     // std::uintptr_t
 #include <type_traits> // std::is_arithmetic_v, std::make_unsigned_t
 
+#include "chunk/device/packed.h"        // unit_t: a buffer of Bit is words of bits
 #include "chunk/internal/host_device.h" // CHUNK_HD
 #include "chunk/internal/same_value.h"  // internal::is_std_complex, same_value
 
@@ -67,8 +68,8 @@ struct ChunkDesc
     /// nullptr: the chunk is compressed and reads `constant`; busy_mark<T>(): a write kernel
     /// is materialising it; tag_fresh(b): buffer b, published by a chunk-aligned write of
     /// part of the chunk and not settled yet (block_write.h). Neither is seen by a read
-    /// kernel. Otherwise a buffer of S elements.
-    T* buf;
+    /// kernel. Otherwise a buffer of S elements (packed.h: S / 32 words for Bit).
+    unit_t<T>* buf;
     /// The value of every element while `buf` is nullptr (the pre-fill of a materialisation).
     T constant;
 };
@@ -78,7 +79,7 @@ struct ChunkDesc
 template <typename T>
 struct ChunkDesc<T, Variant::zero>
 {
-    T* buf; ///< as ChunkDesc::buf
+    unit_t<T>* buf; ///< as ChunkDesc::buf
 };
 
 /**

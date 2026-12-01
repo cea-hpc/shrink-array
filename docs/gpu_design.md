@@ -22,7 +22,8 @@ where "20 times less" changes what a code can handle.
 
 **In the scope of this first design:**
 
-- the three variants `zero`, `zero_or_value`, `zero_any`, and `pattern` (section 8);
+- the three variants `zero`, `zero_or_value`, `zero_any`, and `pattern` (section 8), and the
+  bit-packed `bool` (`BitArray`, 8.5);
 - fixed geometry (S a compile-time constant) first, dynamic geometry next (section 9.3);
 - an execution model **by phases**, aligned on the kernels (section 3);
 - interoperability with the CPU version: same chunk format, transfers both ways, hybrid mode
@@ -33,7 +34,6 @@ where "20 times less" changes what a code can handle.
 - running the existing CPU code on GPU: the execution machinery (section 2) is not portable
   and does not need to be;
 - writes concurrent with a compression **inside** a kernel;
-- bit-packed `bool` (`BitArray`);
 - a SYCL/Intel backend (possible through the portability layer, not targeted).
 
 ## 2. What ports, what does not
@@ -422,6 +422,47 @@ candidates by hash and admits a hash two chunks share (the CPU's rule), then the
 chunks become motif chunks. A connectivity written once is compressed by the next pass. The
 other variants compile to the same SASS as before. Measured in section 13.
 
+### 8.5 `BitArray`: the packed bools
+
+`shrink_array::DeviceBitArray<S>` (`chunk/device/bit_array.h`) is, as `BitArray` on the host,
+the `zero_or_value` machinery over the element type `Bit`: `device::Array<Bit, S,
+Variant::zero_or_value>`, its second value always `true`, so that a chunk folds to all false or
+all true. A materialised chunk holds S / 8 bytes, a sixty-fourth of a `double` chunk.
+
+What changes is only what a buffer is made of (`chunk/device/packed.h`): S / 32 words of 32
+bits, element `e` at bit `e % 32` of word `e / 32`. The descriptor, the arena, the claims, the
+fresh buffers and their `written` bitmap, the append-buffer, the pass, the conversion: unchanged
+code, every element access going through `elem_load` / `elem_store` / `warp_store`, which are the
+plain load and store they were for every other type. Writing an element of `Bit` is a
+read-modify-write of a word that other threads' elements share:
+
+- `Writer::write` and `parallel_for_chunks` (a block per chunk): a warp writes 32 consecutive
+  elements, a word; the lane of each word's first element composes it from two ballots (the
+  elements written, their values) and stores it plainly when the warp writes the whole word,
+  else clears and sets only its bits (an atomic and, an atomic or). On HIP each half of the
+  64-lane wavefront is a word.
+- `Writer::assign` (any thread, any element): an atomic or (true) or and (false) of the
+  element's bit, so that two threads writing two elements of one word lose neither -- as the
+  host `BitArray` does, unlike `std::vector<bool>`.
+- the settle of a fresh buffer is a word at a time: `(buf & written) | (constant & ~written)`,
+  the `written` bitmap having exactly the buffer's layout; the pass compares a word with the
+  head's (all ones or all zeros), the bits past the size masked.
+- the hybrid mode's `HostWriter`: the same atomics through `std::atomic_ref` on the host.
+
+32-bit words and not the host's 64-bit ones: device atomics on 32 bits exist everywhere, and a
+warp's ballot of 32 lanes is one word. On a little-endian machine (every target) a host chunk's
+64-bit words are the same bytes: `assign(state)` and `image()` move a chunk as its S / 8 bytes,
+and `export_array` / `import_array` (`chunk/chunk_exchange.h`) now take a host `BitArray`, a
+materialised chunk's `data` being its words. S is a multiple of 64 (a whole number of host
+words). `device_bit_validation` checks every path against a host mirror -- whole and unaligned
+`parallel_for_chunks`, `Writer::write` kernels of two blocks per chunk, `assign()` of shuffled
+and of consecutive elements (32 threads on one word), `load()`, a two-buffer arena (failed
+spans, the append-buffer replayed), `compress()`, the range operations, `image()` / `assign()`,
+four host threads on interleaved elements in the hybrid mode -- at S = 256 and 1024 with a size
+ending inside a word; four mutations (a plain read-modify-write in `elem_store`, a plain store
+of a partial word, a settle without the constant, a pass without the tail mask) each make it
+fail. `device_bit_convert_validation` is the round trip with a host `BitArray`.
+
 ## 9. Memory
 
 ### 9.1 Arenas
@@ -610,7 +651,7 @@ the sizing (`resize(n, v)`, `reserve`, `clear`, `shrink_to_fit`, `capacity`, `em
 `kokkos_validation` and `arcane_validation` pass on the GH200 and the MI300A (the other device
 validations unchanged). What the host arrays have that the GPU ones lack: the dynamic chunk
 size and rechunk (stage 5), `push_back` (a phase per element), iterators, `BitArray` (out of
-scope).
+scope then; since December 2026, 8.5).
 
 **Stages 5 and 6 validated (November 2026, at 57b107372):** `device_rechunk_validation`,
 `device_hybrid_validation`, `kokkos_validation` and `arcane_validation` (`ArcaneDynArray`, the

@@ -447,7 +447,7 @@ class Array
     /// @brief Bytes of buffers the arena has reserved, in use or free.
     [[nodiscard]] std::size_t arena_bytes() noexcept
     {
-        return static_cast<std::size_t>(a_->arena().buffers()) * S * sizeof(T);
+        return static_cast<std::size_t>(a_->arena().buffers()) * device::Array<T, S, V>::buffer_bytes;
     }
 
     /// @brief The device::Array underneath (counters, the native API).
@@ -474,7 +474,7 @@ std::size_t Array<T, S, V>::bytes() const
     {
         motifs = a_->motif_bytes(); // the motif table's entries in use
     }
-    return static_cast<std::size_t>(materialised()) * S * sizeof(T) +
+    return static_cast<std::size_t>(materialised()) * device::Array<T, S, V>::buffer_bytes +
            static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>) + motifs;
 }
 

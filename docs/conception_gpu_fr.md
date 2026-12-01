@@ -22,7 +22,8 @@ répétée compressée par `zero_any`) que la version CPU. Le gain visé est d'a
 
 **Ce qui est dans le périmètre de cette première conception :**
 
-- les trois variantes `zero`, `zero_or_value`, `zero_any`, et `pattern` (section 8) ;
+- les trois variantes `zero`, `zero_or_value`, `zero_any`, et `pattern` (section 8), et le
+  `bool` compacté bit à bit (`BitArray`, 8.5) ;
 - géométrie fixe (S constante de compilation) d'abord, dynamique ensuite (section 9.3) ;
 - un modèle d'exécution **par phases**, aligné sur les kernels (section 3) ;
 - l'interopérabilité avec la version CPU : même format de chunk, transferts dans les deux
@@ -33,7 +34,6 @@ répétée compressée par `zero_any`) que la version CPU. Le gain visé est d'a
 - faire tourner le code CPU existant sur GPU : la machinerie d'exécution (section 2) n'est
   pas portable et n'a pas à l'être ;
 - les écritures concurrentes à une compression **à l'intérieur** d'un kernel ;
-- `bool` compacté bit à bit (`BitArray`) ;
 - un backend SYCL/Intel (possible via la couche de portabilité, non visé).
 
 ## 2. Ce qui se porte, ce qui ne se porte pas
@@ -440,6 +440,51 @@ chunks partagent (la règle du CPU), puis les chunks qui correspondent deviennen
 motif. Une connectivité écrite une fois est compressée par la passe suivante. Les autres
 variantes compilent au même SASS qu'avant. Mesures en section 13.
 
+### 8.5 `BitArray` : les booléens compactés
+
+`shrink_array::DeviceBitArray<S>` (`chunk/device/bit_array.h`) est, comme `BitArray` sur l'hôte,
+la machinerie `zero_or_value` sur le type d'élément `Bit` : `device::Array<Bit, S,
+Variant::zero_or_value>`, dont la seconde valeur est toujours `true`, de sorte qu'un chunk se
+replie sur tout faux ou tout vrai. Un chunk matérialisé tient S / 8 octets, le soixante-quatrième
+d'un chunk de `double`.
+
+Seul change ce dont un tampon est fait (`chunk/device/packed.h`) : S / 32 mots de 32 bits,
+l'élément `e` au bit `e % 32` du mot `e / 32`. Le descripteur, l'arène, les claims, les tampons
+frais et leur bitmap `written`, l'append-buffer, la passe, la conversion : code inchangé, chaque
+accès à un élément passant par `elem_load` / `elem_store` / `warp_store`, qui restent la lecture
+et l'écriture simples qu'ils étaient pour tous les autres types. Écrire un élément de `Bit` est
+une lecture-modification-écriture d'un mot que partagent les éléments d'autres threads :
+
+- `Writer::write` et `parallel_for_chunks` (un bloc par chunk) : un warp écrit 32 éléments
+  consécutifs, un mot ; la lane du premier élément de chaque mot le compose à partir de deux
+  ballots (les éléments écrits, leurs valeurs) et l'écrit d'un store simple quand le warp écrit
+  le mot entier, sinon n'en efface et n'en pose que ses bits (un and atomique, un or atomique).
+  Sur HIP, chaque moitié du wavefront de 64 lanes est un mot.
+- `Writer::assign` (n'importe quel thread, n'importe quel élément) : un or (vrai) ou un and
+  (faux) atomique du bit de l'élément, pour que deux threads qui écrivent deux éléments d'un même
+  mot n'en perdent aucun -- comme le `BitArray` de l'hôte, à la différence de
+  `std::vector<bool>`.
+- le settle d'un tampon frais se fait un mot à la fois : `(buf & written) | (constante &
+  ~written)`, le bitmap `written` ayant exactement la disposition du tampon ; la passe compare un
+  mot à celui de la tête (tout à un ou tout à zéro), les bits au-delà de la taille masqués.
+- le `HostWriter` du mode hybride : les mêmes atomiques par `std::atomic_ref` sur l'hôte.
+
+Des mots de 32 bits et non les 64 bits de l'hôte : les atomiques device sur 32 bits existent
+partout, et le ballot de 32 lanes d'un warp fait un mot. Sur une machine petit-boutiste (toutes
+les cibles), les mots de 64 bits d'un chunk de l'hôte sont les mêmes octets : `assign(state)` et
+`image()` déplacent un chunk comme ses S / 8 octets, et `export_array` / `import_array`
+(`chunk/chunk_exchange.h`) acceptent désormais un `BitArray` de l'hôte, le `data` d'un chunk
+matérialisé étant ses mots. S est un multiple de 64 (un nombre entier de mots de l'hôte).
+`device_bit_validation` vérifie chaque chemin contre un miroir sur l'hôte -- `parallel_for_chunks`
+entier et non aligné, des noyaux `Writer::write` à deux blocs par chunk, `assign()` d'éléments
+mélangés et consécutifs (32 threads sur un mot), `load()`, une arène de deux tampons (spans
+ratés, append-buffer rejoué), `compress()`, les opérations sur plages, `image()` / `assign()`,
+quatre threads de l'hôte sur des éléments entrelacés en mode hybride -- à S = 256 et 1024 avec
+une taille qui finit au milieu d'un mot ; quatre mutations (une lecture-modification-écriture
+non atomique dans `elem_store`, un store simple d'un mot partiel, un settle sans la constante,
+une passe sans le masque de queue) la font chacune échouer. `device_bit_convert_validation` est
+l'aller-retour avec un `BitArray` de l'hôte.
+
 ## 9. Mémoire
 
 ### 9.1 Arènes
@@ -631,7 +676,7 @@ plages (`chunk/device/range_ops.h` : `fill_range`, `copy_range`, `transform_rang
 `device_resize_validation`, `kokkos_validation` et `arcane_validation` passent sur le GH200 et le
 MI300A (les autres validations device inchangées). Ce que les tableaux de l'hôte ont et pas ceux
 du GPU : la taille de chunk dynamique et le rechunk (étape 5), `push_back` (une phase par
-élément), les itérateurs, `BitArray` (hors périmètre).
+élément), les itérateurs, `BitArray` (hors périmètre alors ; depuis décembre 2026, 8.5).
 
 **Étapes 5 et 6 validées (novembre 2026, à 57b107372) :** `device_rechunk_validation`,
 `device_hybrid_validation`, `kokkos_validation` et `arcane_validation` (`ArcaneDynArray`, le cas
