@@ -1422,6 +1422,25 @@ window -2 to -5 % per kernel, `compress()` +1 % (zero_any) and +6 % (zero). The 
 given up (an append, then the claim's zero-byte publication, then a direct write of the same
 element by the same thread) has no test: it needs claim_spin_max polls.
 
+GH200 and MI300A, the nineteen arrays at 2^27 (2000 iterations, windows of up to 13421, `all`),
+6c5fc9b37, the take (d278503fb) and the zero-byte buffers (f3cacd996) built with the same flags,
+run in turn twice each; checksums equal everywhere, memory unchanged:
+
+| zero_any / zero_or_value / zero | GH200 | MI300A |
+|---|---|---|
+| writes around the window, take | +2.0 / +2.9 / +2.4 % | -2.5 / -2.0 / -2.1 % |
+| the same, zero-byte buffers on top | -8.6 / -9.3 / -11.2 % | -11.0 / -12.9 / -18.5 % |
+| window rewritten, take | +0.8 / +1.0 / +2.1 % | -2.2 / -3.0 / -2.4 % |
+| the same, zero-byte buffers on top | -7.2 / -8.3 / -14.3 % | -9.2 / -10.9 / -17.9 % |
+| `compress()` of the main arrays, zero-byte buffers | -0.8 / -0.8 / **+25 %** | +1.2 / +0.7 / +1.3 % |
+| loop, all arrays: both against 6c5fc9b37 | -1.7 / -1.4 / -0.9 % | -3.9 / -3.5 / -3.9 % |
+
+The take alone loses 1 to 3 % on the GH200, whose atomics are cheap: its two masks, eight
+loads, cost more there than the failed pop they spare. The zero-byte buffers pay on both,
+most on the MI300A, whose device-scope atomics cross the XCDs. The GH200's `compress()` in zero
+(134 -> 168 ms over the loop) is probably the memset of the arenas that `release_free` gives back
+and the next phase adds again (stream-ordered, it would land in the next wait): not measured.
+
 The free arena buffers at the end are not whole free arenas: the old arenas are full, the free
 buffers are the newest arena's never-used tail, the growth step (T1000, per arena, in use of its
 buffers: `320/320 4734/4734 101/1263` for an array of the zero variant). `release_free` gives
