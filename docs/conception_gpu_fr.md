@@ -522,6 +522,13 @@ l'aller-retour avec un `BitArray` de l'hôte. Les deux passent, avec les autres 
 device, sur une NVIDIA T1000, le MI300A (be8c6d3bc : le chemin HIP, chaque moitié de wavefront un
 mot) et le GH200 (400df444c), décembre 2026.
 
+Les façades l'ont aussi : `shrink_array::KokkosBitArray<S>` et `KokkosBitDynArray`
+(`kokkos_adaptor.h`), `ArcaneBitArray<S>` et `ArcaneBitDynArray` (`arcane_adaptor.h`) ; l'élément
+d'une phase d'écriture accepte `w(i) |= b`, `&=` et `^=` comme celui du `BitArray` de l'hôte.
+`rechunk_copy` ne recopie pas de seconde valeur pour `Bit` (elle vaut `true` dans tout tableau).
+`kokkos_validation` et `arcane_validation` les vérifient (écritures éparses par des threads
+consécutifs, `^=`, repli sur faux et sur vrai, la conversion, `rechunk_to()` à chaque taille).
+
 ## 9. Mémoire
 
 ### 9.1 Arènes

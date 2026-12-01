@@ -34,7 +34,8 @@
  *          The range operations (fill_range, copy_range, transform_range(s), read_range) with
  *          NumArray spans and two facade arrays; the sizing (resize, reserve, shrink_to_fit,
  *          clear); ArcaneDynArray (analyze, rechunk_to, adapt, a write phase through visit());
- *          the hybrid mode (an Array in shared memory, host_view and host_writer).
+ *          the hybrid mode (an Array in shared memory, host_view and host_writer);
+ *          ArcaneBitArray and ArcaneBitDynArray (bools packed 32 to a word).
  *          Last, a Sequential queue refused by write().
  */
 
@@ -602,6 +603,127 @@ void run_dyn(Q queue)
     expect(bad == 0 && b.chunk_size() == 512, line);
 }
 
+/// @brief Elements of @p bits that differ from @p m.
+long bits_wrong(const std::vector<shrink_array::Bit>& bits, const std::vector<char>& m)
+{
+    long bad = bits.size() == m.size() ? 0 : 1;
+    for (std::size_t i = 0; i < bits.size() && i < m.size(); ++i)
+    {
+        bad += static_cast<bool>(bits[i]) == (m[i] != 0) ? 0 : 1;
+    }
+    return bad;
+}
+
+template <typename Q>
+struct WriteBitBlocks
+{
+    Q            queue;
+    std::int64_t n;
+
+    template <typename A>
+    void operator()(A& x) const
+    {
+        const auto w = x.write(queue);
+        loop(queue, 0, n, [=] ARCCORE_HOST_DEVICE(std::int64_t i) { w(i) = shrink_array::Bit((i / 64) % 3 == 0); });
+        x.end_write(queue);
+    }
+};
+
+/// @brief ArcaneBitArray (DeviceBitArray under the facade): scattered `w(i) = b` by consecutive
+///        threads (32 on one word), `w(i) ^= true` on every third element, parallel_for_chunks of
+///        whole chunks of one value (no buffer), compress(), Array(image().state); then
+///        ArcaneBitDynArray: a write phase through visit(), rechunk_to() every size.
+template <typename Q>
+void run_bits(Q queue)
+{
+    namespace sa         = shrink_array;
+    using A              = sa::ArcaneBitArray<1024>;
+    const std::int64_t n = (1L << 18) + 45; // the last chunk ends inside a word
+    const std::int64_t S = A::chunk_size();
+    std::printf("[ArcaneBitArray<1024>] n=%lld\n", static_cast<long long>(n));
+    char              line[160];
+    A                 a(n);
+    std::vector<char> m(static_cast<std::size_t>(n), 0);
+    {
+        const auto w = a.write(queue);
+        loop(queue, 0, n,
+             [=] ARCCORE_HOST_DEVICE(std::int64_t i)
+             {
+                 if ((i / S) % 4 != 3) // a quarter of the chunks stay compressed
+                 {
+                     w(i) = sa::Bit((i * 7 + i / 5) % 3 == 0);
+                 }
+             });
+        a.end_write(queue);
+        for (std::int64_t i = 0; i < n; ++i)
+        {
+            if ((i / S) % 4 != 3)
+            {
+                m[static_cast<std::size_t>(i)] = static_cast<char>((i * 7 + i / 5) % 3 == 0);
+            }
+        }
+    }
+    std::snprintf(line, sizeof line, "w(i) = b by consecutive threads: %ld wrong", bits_wrong(a.to_host(queue), m));
+    expect(bits_wrong(a.to_host(queue), m) == 0, line);
+    {
+        const auto w = a.write(queue);
+        loop(queue, 0, (n + 2) / 3, [=] ARCCORE_HOST_DEVICE(std::int64_t k) { w(3 * k) ^= true; });
+        a.end_write(queue);
+        for (std::int64_t i = 0; i < n; i += 3)
+        {
+            m[static_cast<std::size_t>(i)] = static_cast<char>(m[static_cast<std::size_t>(i)] == 0);
+        }
+    }
+    std::snprintf(line, sizeof line, "w(i) ^= true on every third element: %ld wrong",
+                  bits_wrong(a.to_host(queue), m));
+    expect(bits_wrong(a.to_host(queue), m) == 0, line);
+    a.parallel_for_chunks(queue, 0, n, [=] ARCCORE_HOST_DEVICE(std::int64_t i) { return sa::Bit((i / S) % 8 < 4); });
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        m[static_cast<std::size_t>(i)] = static_cast<char>((i / S) % 8 < 4);
+    }
+    (void)a.compress(queue);
+    std::snprintf(line, sizeof line, "whole chunks of true / false, compress(): %llu chunks hold a buffer, %ld wrong",
+                  a.materialised(), bits_wrong(a.to_host(queue), m));
+    expect(a.materialised() == 0 && bits_wrong(a.to_host(queue), m) == 0, line);
+    {
+        const auto w = a.write(queue);
+        loop(queue, 0, n / S, [=] ARCCORE_HOST_DEVICE(std::int64_t c) { w(c * S + 17) ^= true; });
+        a.end_write(queue);
+        for (std::int64_t c = 0; c < n / S; ++c)
+        {
+            const auto i = static_cast<std::size_t>(c * S + 17);
+            m[i]         = static_cast<char>(m[i] == 0);
+        }
+    }
+    (void)a.compress(queue);
+    const auto image = a.image(queue);
+    A          b(image.state);
+    std::snprintf(line, sizeof line, "one stray bit per chunk, A(image().state): %llu/%llu chunks, %ld wrong",
+                  b.materialised(), a.materialised(), bits_wrong(b.to_host(queue), m));
+    expect(b.materialised() == a.materialised() && a.materialised() == static_cast<unsigned long long>(n / S) &&
+               bits_wrong(b.to_host(queue), m) == 0,
+           line);
+
+    using D               = sa::ArcaneBitDynArray;
+    const std::int64_t nd = 64 * 1024 + 5;
+    D                  d(nd, 256);
+    std::vector<char>  md(static_cast<std::size_t>(nd));
+    for (std::int64_t i = 0; i < nd; ++i)
+    {
+        md[static_cast<std::size_t>(i)] = static_cast<char>((i / 64) % 3 == 0);
+    }
+    d.visit(WriteBitBlocks<Q>{queue, nd});
+    (void)d.compress(queue);
+    bool kept = bits_wrong(d.to_host(queue), md) == 0;
+    for (const unsigned int sz : D::sizes)
+    {
+        d.rechunk_to(queue, sz);
+        kept = kept && d.chunk_size() == sz && bits_wrong(d.to_host(queue), md) == 0;
+    }
+    expect(kept, "ArcaneBitDynArray: visit(), rechunk_to() 256 to 2048, the elements kept");
+}
+
 /// @brief The hybrid mode through the facade: an Array in shared memory, written by a command,
 ///        read and written on the host (host_view, host_writer), read back.
 template <typename Q>
@@ -664,6 +786,7 @@ void run_all()
     run_resize(queue);
     run_dyn(queue);
     run_hybrid(queue);
+    run_bits(queue);
 
     // A host queue: write() refuses it before any command touches device memory.
     std::printf("[a Sequential queue]\n");

@@ -337,7 +337,7 @@ void restrict_best(ChunkSizeReport& rep, Allowed&& allowed)
 template <typename T, unsigned int S, Variant V, unsigned int S2>
 void rechunk_copy(const Array<T, S, V>& src, Array<T, S2, V>& dst)
 {
-    if constexpr (V == Variant::zero_or_value)
+    if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>) // Bit: true in every array
     {
         dst.set_second_value(src.second_value());
     }

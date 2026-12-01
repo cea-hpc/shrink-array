@@ -36,7 +36,9 @@
  *          copy_range, transform_range(s), read_range) with Kokkos::Views and two facade arrays,
  *          and the sizing (resize, reserve, shrink_to_fit, clear); KokkosDynArray (analyze,
  *          rechunk_to, adapt, a write phase through visit()); the hybrid mode (an Array in
- *          shared memory, host_view and host_writer).
+ *          shared memory, host_view and host_writer); KokkosBitArray and KokkosBitDynArray (bools
+ *          packed 32 to a word: scattered writes, `^=`, folds to false and true, the conversion,
+ *          rechunk_to()).
  */
 
 #include <algorithm> // std::fill
@@ -49,7 +51,8 @@
 
 #include <Kokkos_Core.hpp> // Kokkos::View, parallel_for, parallel_reduce, deep_copy
 
-#include "chunk/device/kokkos_adaptor.h" // device::kokkos::Array
+#include "chunk/device/bit_array.h"      // DeviceBitArray (buffer_bytes)
+#include "chunk/device/kokkos_adaptor.h" // device::kokkos::Array, KokkosBitArray
 
 namespace sd = shrink_array::device;
 namespace sk = shrink_array::device::kokkos;
@@ -717,6 +720,140 @@ void run_hybrid()
            "a Kokkos write phase read on the host, host writes read back by the device");
 }
 
+/// @brief Elements of @p bits that differ from @p m.
+long bits_wrong(const std::vector<shrink_array::Bit>& bits, const std::vector<char>& m)
+{
+    long bad = bits.size() == m.size() ? 0 : 1;
+    for (std::size_t i = 0; i < bits.size() && i < m.size(); ++i)
+    {
+        bad += static_cast<bool>(bits[i]) == (m[i] != 0) ? 0 : 1;
+    }
+    return bad;
+}
+
+/// @brief A write phase over the bit array of a DynArray's moment: w(i) = (i / 64) % 3 == 0.
+struct WriteBitBlocks
+{
+    std::int64_t n;
+
+    template <typename A>
+    void operator()(A& x) const
+    {
+        const auto w = x.write();
+        Kokkos::parallel_for(
+            "bits: blocks", n, KOKKOS_LAMBDA(std::int64_t i) { w(i) = shrink_array::Bit((i / 64) % 3 == 0); });
+        x.end_write();
+    }
+};
+
+/// @brief KokkosBitArray (DeviceBitArray under the facade): scattered `w(i) = b` by consecutive
+///        threads (32 on one word), `w(i) ^= true` on every third element, parallel_for_chunks
+///        of whole chunks of one value (no buffer), compress() (chunks fold to false and true), a
+///        parallel_reduce counting the true elements, Array(image().state); then
+///        KokkosBitDynArray: a write phase through visit(), rechunk_to() every size.
+void run_bits()
+{
+    namespace sa         = shrink_array;
+    using A              = sa::KokkosBitArray<1024>;
+    const std::int64_t n = (1L << 18) + 45; // the last chunk ends inside a word
+    const std::int64_t S = A::chunk_size();
+    std::printf("[KokkosBitArray<1024>] n=%lld\n", static_cast<long long>(n));
+    char              line[160];
+    A                 a(n);
+    std::vector<char> m(static_cast<std::size_t>(n), 0);
+    expect(sa::DeviceBitArray<1024>::buffer_bytes == 128, "a buffer is S / 8 bytes");
+    {
+        const auto w = a.write();
+        Kokkos::parallel_for("bits: scattered", n, KOKKOS_LAMBDA(std::int64_t i) {
+            if ((i / S) % 4 != 3) // a quarter of the chunks stay compressed
+            {
+                w(i) = sa::Bit((i * 7 + i / 5) % 3 == 0);
+            }
+        });
+        a.end_write();
+        for (std::int64_t i = 0; i < n; ++i)
+        {
+            if ((i / S) % 4 != 3)
+            {
+                m[static_cast<std::size_t>(i)] = static_cast<char>((i * 7 + i / 5) % 3 == 0);
+            }
+        }
+    }
+    std::snprintf(line, sizeof line, "w(i) = b by consecutive threads: %ld wrong", bits_wrong(a.to_host(), m));
+    expect(bits_wrong(a.to_host(), m) == 0, line);
+    {
+        const auto w = a.write();
+        Kokkos::parallel_for("bits: flip", (n + 2) / 3, KOKKOS_LAMBDA(std::int64_t k) { w(3 * k) ^= true; });
+        a.end_write();
+        for (std::int64_t i = 0; i < n; i += 3)
+        {
+            m[static_cast<std::size_t>(i)] = static_cast<char>(m[static_cast<std::size_t>(i)] == 0);
+        }
+    }
+    std::snprintf(line, sizeof line, "w(i) ^= true on every third element: %ld wrong", bits_wrong(a.to_host(), m));
+    expect(bits_wrong(a.to_host(), m) == 0, line);
+    // Whole chunks of one value: chunks 8k..8k+3 true, the others false (fold_whole, no buffer).
+    a.parallel_for_chunks(0, n, KOKKOS_LAMBDA(std::int64_t i) { return sa::Bit((i / S) % 8 < 4); });
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        m[static_cast<std::size_t>(i)] = static_cast<char>((i / S) % 8 < 4);
+    }
+    (void)a.compress();
+    std::snprintf(line, sizeof line, "whole chunks of true / false, compress(): %llu chunks hold a buffer, %ld wrong",
+                  a.materialised(), bits_wrong(a.to_host(), m));
+    expect(a.materialised() == 0 && bits_wrong(a.to_host(), m) == 0, line);
+    {
+        const auto r     = a.read();
+        long long  count = 0;
+        Kokkos::parallel_reduce(
+            "bits: count", n, KOKKOS_LAMBDA(std::int64_t i, long long& c) { c += static_cast<bool>(r(i)) ? 1 : 0; },
+            count);
+        long long want = 0;
+        for (const char c : m)
+        {
+            want += c;
+        }
+        std::snprintf(line, sizeof line, "parallel_reduce over read(): %lld true (expected %lld)", count, want);
+        expect(count == want, line);
+    }
+    {
+        const auto w = a.write();
+        Kokkos::parallel_for("bits: stray", n / S, KOKKOS_LAMBDA(std::int64_t c) { w(c * S + 17) ^= true; });
+        a.end_write();
+        for (std::int64_t c = 0; c < n / S; ++c)
+        {
+            const auto i = static_cast<std::size_t>(c * S + 17);
+            m[i]         = static_cast<char>(m[i] == 0);
+        }
+    }
+    (void)a.compress();
+    const auto image = a.image();
+    A          b(image.state);
+    std::snprintf(line, sizeof line, "one stray bit per chunk, A(image().state): %llu/%llu chunks, %ld wrong",
+                  b.materialised(), a.materialised(), bits_wrong(b.to_host(), m));
+    expect(b.materialised() == a.materialised() && a.materialised() == static_cast<unsigned long long>(n / S) &&
+               bits_wrong(b.to_host(), m) == 0,
+           line);
+
+    using D               = sa::KokkosBitDynArray;
+    const std::int64_t nd = 64 * 1024 + 5;
+    D                  d(nd, 256);
+    std::vector<char>  md(static_cast<std::size_t>(nd));
+    for (std::int64_t i = 0; i < nd; ++i)
+    {
+        md[static_cast<std::size_t>(i)] = static_cast<char>((i / 64) % 3 == 0);
+    }
+    d.visit(WriteBitBlocks{nd});
+    (void)d.compress();
+    bool kept = bits_wrong(d.to_host(), md) == 0;
+    for (const unsigned int s : D::sizes)
+    {
+        d.rechunk_to(s);
+        kept = kept && d.chunk_size() == s && bits_wrong(d.to_host(), md) == 0;
+    }
+    expect(kept, "KokkosBitDynArray: visit(), rechunk_to() 256 to 2048, the elements kept");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -745,6 +882,7 @@ int main(int argc, char** argv)
         run_resize();
         run_dyn();
         run_hybrid();
+        run_bits();
     }
     catch (const std::exception& e)
     {

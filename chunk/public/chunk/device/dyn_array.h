@@ -228,7 +228,7 @@ class DynArray
     /// @brief zero_or_value: the second value (device::Array::set_second_value), kept across
     ///        re-chunks.
     void set_second_value(T second) noexcept
-        requires(V == Variant::zero_or_value)
+        requires(V == Variant::zero_or_value && !is_packed_bit_v<T>)
     {
         visit([second](auto& x) { x.set_second_value(second); });
     }

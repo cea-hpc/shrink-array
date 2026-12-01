@@ -67,6 +67,7 @@
 
 #include "arcane/accelerator/RunQueue.h" // RunQueue::barrier(), executionPolicy(), eExecutionPolicy
 
+#include "chunk/bit.h"                  // Bit, is_packed_bit_v (the BitArray facade)
 #include "chunk/device/array.h"         // device::Array, Writer, View, Variant, ArrayState, ArrayImage
 #include "chunk/device/backend.h"       // device::synchronize
 #include "chunk/device/chunk_desc.h"    // ChunkDesc (descriptor bytes)
@@ -77,7 +78,8 @@
 namespace shrink_array::device::arcane
 {
 
-/// @brief One element in a write phase: `w(i) = v`, `w(i) += v` (and -=, *=, /=), `T x = w(i)`.
+/// @brief One element in a write phase: `w(i) = v`, `w(i) += v` (and -=, *=, /=; |=, &=, ^= for
+///        Bit), `T x = w(i)`.
 template <typename T, unsigned int S, Variant V>
 class Ref
 {
@@ -111,6 +113,28 @@ class Ref
     CHUNK_HD const Ref& operator/=(T v) const noexcept
     {
         w_.assign(i_, w_.load(i_) / v);
+        return *this;
+    }
+
+    /// @brief Bit (DeviceBitArray): `w(i) |= b`, `&=`, `^=`, as the host BitArray's element.
+    CHUNK_HD const Ref& operator|=(bool b) const noexcept
+        requires(is_packed_bit_v<T>)
+    {
+        w_.assign(i_, Bit(static_cast<bool>(w_.load(i_)) || b));
+        return *this;
+    }
+
+    CHUNK_HD const Ref& operator&=(bool b) const noexcept
+        requires(is_packed_bit_v<T>)
+    {
+        w_.assign(i_, Bit(static_cast<bool>(w_.load(i_)) && b));
+        return *this;
+    }
+
+    CHUNK_HD const Ref& operator^=(bool b) const noexcept
+        requires(is_packed_bit_v<T>)
+    {
+        w_.assign(i_, Bit(static_cast<bool>(w_.load(i_)) != b));
         return *this;
     }
 
@@ -314,7 +338,7 @@ class Array
     /// @brief zero_or_value: the value other than T{} the chunks may fold to from now on (T{}:
     ///        none), between phases (device::Array::set_second_value).
     void set_second_value(T second) noexcept
-        requires(V == Variant::zero_or_value)
+        requires(V == Variant::zero_or_value && !is_packed_bit_v<T>)
     {
         a_->set_second_value(second);
     }
@@ -789,7 +813,7 @@ class DynArray
 
     /// @brief zero_or_value: the second value, kept across re-chunks.
     void set_second_value(T second) noexcept
-        requires(V == Variant::zero_or_value)
+        requires(V == Variant::zero_or_value && !is_packed_bit_v<T>)
     {
         visit([second](auto& x) { x.set_second_value(second); });
     }
@@ -1024,3 +1048,14 @@ namespace shrink_array::pattern
 template <typename T>
 using ArcaneDynArray = device::arcane::DynArray<T, device::Variant::pattern, 256, 512, 1024, 2048>;
 } // namespace shrink_array::pattern
+
+namespace shrink_array
+{
+/// @brief The Arcane facade of a DeviceBitArray (chunk/device/bit_array.h): bools packed 32 to a
+///        word, `w(i) = true`, `w(i) ^= true`, `bool b = r(i)`.
+template <unsigned int S = 1024>
+using ArcaneBitArray = device::arcane::Array<Bit, S, device::Variant::zero_or_value>;
+
+/// @brief The Arcane facade of a DeviceBitArray whose chunk size (256 to 2048) is chosen at run time.
+using ArcaneBitDynArray = device::arcane::DynArray<Bit, device::Variant::zero_or_value, 256, 512, 1024, 2048>;
+} // namespace shrink_array
