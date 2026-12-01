@@ -209,7 +209,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
                 inc_chunk_mark_ok<ChunkT>();
             }
             internal::ArrayUsers<ChunkT>::note(array_id_, get_thr_rank_fast());
-            push_candidate(vec_tuple, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+            push_candidate(vec_tuple, &chunk_, chunk_index_, array_id_, this->candidate_elems());
         }
         else if constexpr (chunk_config::stats)
         {
@@ -285,7 +285,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
                 }
 
                 internal::ArrayUsers<ChunkT>::note(array_id_, thr);
-                push_candidate(vec, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+                push_candidate(vec, &chunk_, chunk_index_, array_id_, this->candidate_elems());
                 if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
                 {
                     Derived::note_candidate_pushed(vec); // the threshold test (zero_or_value::Proxy trigger)
@@ -301,7 +301,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
             {
                 *candidate_flag_ = 1;
                 auto& vec        = derived().serial_candidates();
-                push_candidate(vec, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+                push_candidate(vec, &chunk_, chunk_index_, array_id_, this->candidate_elems());
             }
         }
     }
@@ -761,6 +761,20 @@ unsigned int ProxyBase<Derived, T, ChunkT>::chunk_size() const noexcept
     }
 
     return ptr_on_array_->chunk_size();
+}
+
+/// @details The array's size cell, which the pass reads (ChunkElems::at()). The replay
+///          path (chunk_size_frozen_ armed) does not read ptr_on_array_: its chunk is
+///          scanned whole, as before -- a partial last chunk then folds at its next
+///          queueing by a write.
+template <typename Derived, typename T, typename ChunkT>
+ChunkElems ProxyBase<Derived, T, ChunkT>::candidate_elems() const noexcept
+{
+    if (chunk_size_frozen_ != 0U) [[unlikely]]
+    {
+        return ChunkElems{chunk_size_frozen_};
+    }
+    return ChunkElems{ptr_on_array_->chunk_size(), ptr_on_array_->size_cell()};
 }
 
 template <typename Derived, typename T, typename ChunkT>

@@ -104,4 +104,19 @@ inline void DynamicChunkSize::set_divider(unsigned int size) noexcept
     magic_shift_ = log2 - 1u;
 }
 
+// ---------------------------------------------------------------------------
+// shrink_array::ChunkElems
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] inline ChunkElems ChunkElems::at(int chunk_index) const noexcept
+{
+    if (size_cell_ == nullptr)
+    {
+        return *this;
+    }
+    const auto      cs    = static_cast<long long>(n_);
+    const long long below = size_cell_->load(std::memory_order_relaxed) - (static_cast<long long>(chunk_index) * cs);
+    return ChunkElems{n_, below > 0 && below < cs ? static_cast<unsigned int>(below) : n_};
+}
+
 } // namespace shrink_array

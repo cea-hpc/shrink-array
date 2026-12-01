@@ -705,7 +705,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
 
     /// @brief Could the chunk be uniform at @p value once this write lands?
     /// @details NECESSARY condition: two other elements of the chunk (the first
-    ///          and the last, or their neighbours when one is the element being
+    ///          and the last below size(), or their neighbours when one is the element being
     ///          written) already hold @p value, so the write completing a uniform
     ///          chunk always passes. Read with the scan accessor (counted as
     ///          internal in CHUNK_STATS). Two concurrent final writes landing on the
