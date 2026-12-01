@@ -1267,8 +1267,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::restate_coun
 template <typename Derived, typename T, typename ChunkT>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_first_value(bool pending) const
 {
-    const T first = ChunkT::first_value;
-    if (this->count_raw_equal(first, pending) != this->chunk_size())
+    if (const T first = ChunkT::first_value; this->count_raw_equal(first, pending) != this->chunk_size())
     {
         restate_counters(first, pending);
         return;
