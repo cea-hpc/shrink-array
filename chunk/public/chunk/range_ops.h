@@ -224,17 +224,18 @@ template <typename Arr, typename ChunkClass>
 {
     if constexpr (track_zero_or_value_counts_v<Arr> && has_second_value_v<Arr> && requires { arr.second_value(); })
     {
-        using IndexType  = decltype(arr.size());
-        using T          = Arr::value_type;
-        const bool first = ch.is_full_first_value(chunk_sz);
+        using IndexType = decltype(arr.size());
+        using T         = Arr::value_type;
+        auto proxy      = arr.element_proxy(static_cast<IndexType>(c_begin));
+        // counter_says_full(): a partial last chunk folds on its elements below size().
+        const bool first = proxy.counter_says_full(ch.get_n_first_value());
         if (const bool second =
-                !first && ch.is_full_second_value(chunk_sz) &&
+                !first && proxy.counter_says_full(ch.get_n_second_value()) &&
                 !same_value(static_cast<T>(arr.second_value()), static_cast<T>(ChunkClass::first_value));
             !first && !second)
         {
             return false;
         }
-        auto proxy = arr.element_proxy(static_cast<IndexType>(c_begin));
         // element_proxy() leaves the proxy's second-value index unset; the
         // write path loads it first (assign_impl), and manage_full_*() pass it
         // to clear_st(): a stale index points the chunk at ANOTHER value's
