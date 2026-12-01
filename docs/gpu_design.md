@@ -1386,7 +1386,13 @@ with one `end_write()` and compresses them with one `compress()`. GH200, 2^27, t
 writes around the window 260 -> 193 ms (zero_any), 186 -> 140 (zero), 242 -> 179 (zero_or_value);
 window rewritten 349 -> 281, 167 -> 117, 268 -> 205; read-modify-write 246 -> 209, 200 -> 160,
 231 -> 186; the loop of the fifteen arrays 1.95x -> 1.73x, 1.61x -> 1.41x, 1.81x -> 1.57x;
-checksums equal.
+checksums equal. On the MI300A, one run each at 6c5fc9b37 and at f092f8292 -- so with the take
+and the zero-byte buffers (d278503fb, f3cacd996, measured apart above: about -10 to -18 % on these
+writes there) besides the batched settle: writes around the window 493 -> 332, 391 -> 250, 457 -> 306 ms; window
+rewritten 539 -> 394, 299 -> 179, 434 -> 295; read-modify-write 409 -> 346, 350 -> 292,
+401 -> 351; the loop of the fifteen arrays 1.66x -> 1.41x, 1.44x -> 1.24x, 1.57x -> 1.35x, all
+the arrays 1.96x -> 1.74x, 1.46x -> 1.30x, 1.87x -> 1.68x; `compress()` unchanged. Not
+measured apart there.
 
 What is left of those 27 us, taken apart on the T1000 (nsys per kernel, 5 x 2^24, interval
 10737, each part switched off in turn; the largest kernels, writes around the window and the

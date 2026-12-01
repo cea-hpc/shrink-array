@@ -1456,7 +1456,14 @@ avant), et le banc termine une phase sur les quinze tableaux par un seul `end_wr
 compresse par un seul `compress()`. GH200, 2^27, deux runs chacun : écritures autour de la
 fenêtre 260 -> 193 ms (zero_any), 186 -> 140 (zero), 242 -> 179 (zero_or_value) ; fenêtre
 réécrite 349 -> 281, 167 -> 117, 268 -> 205 ; RMW 246 -> 209, 200 -> 160, 231 -> 186 ; la boucle
-des quinze tableaux 1,95x -> 1,73x, 1,61x -> 1,41x, 1,81x -> 1,57x ; sommes égales.
+des quinze tableaux 1,95x -> 1,73x, 1,61x -> 1,41x, 1,81x -> 1,57x ; sommes égales. Sur le MI300A,
+un run chacun à 6c5fc9b37 et à f092f8292 -- donc avec le take et les buffers à zéro (d278503fb,
+f3cacd996, mesurés à part plus haut : environ -10 à -18 % sur ces écritures là-bas) en plus du
+settle groupé : écritures autour de la fenêtre 493 -> 332, 391 -> 250, 457 -> 306 ms ; fenêtre
+réécrite 539 -> 394, 299 -> 179, 434 -> 295 ; RMW 409 -> 346, 350 -> 292, 401 -> 351 ; la boucle
+des quinze tableaux 1,66x -> 1,41x, 1,44x -> 1,24x, 1,57x -> 1,35x, tous les tableaux
+1,96x -> 1,74x, 1,46x -> 1,30x, 1,87x -> 1,68x ; `compress()` inchangé. Pas
+mesuré à part là-bas.
 
 Ce qui reste de ces 27 us, démonté sur la T1000 (nsys par noyau, 5 x 2^24, intervalle 10737,
 chaque partie coupée tour à tour ; les plus gros noyaux, écritures autour de la fenêtre et
