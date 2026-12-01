@@ -1393,6 +1393,31 @@ un élément en registres. `--no_others` redonne le bench à cinq tableaux, celu
 tableaux de cette section. Non portés : les équipes, les phases de stress, les opérations de plage
 du balayage de remise à zéro, les écritures différées, le rechunk.
 
+Les dix-neuf tableaux à 2^27 (2000 itérations, fenêtres jusqu'à 13421, `compress()` toutes les
+10, `all`), GH200 (nvcc 13.3) et MI300A (ROCm 10.2), décembre 2026 (93e128bf0) ; sommes de
+contrôle égales à celles du run à plat partout :
+
+| | `zero_any` | `zero_or_value` | `zero` |
+|---|---|---|---|
+| mémoire à la fin, tous les tableaux (à plat : 16,80 Go) | **1,02 Go (6,1 %)** | 2,32 Go (13,8 %) | 5,58 Go (33,2 %) |
+| boucle / à plat, tous les tableaux, GH200 / MI300A | 2,34x / 1,96x | 2,29x / 1,87x | **1,60x / 1,46x** |
+| les quinze tableaux principaux (à plat 12,48 Go) : mémoire | 0,86 Go (6,9 %) | 1,77 Go (14,2 %) | 4,32 Go (34,6 %) |
+| boucle / à plat, GH200 / MI300A | 1,96x / 1,66x | 1,83x / 1,57x | 1,59x / 1,44x |
+| la même avec `--no_others` (cinq tableaux), GH200 | 1,49x | 1,43x | 1,28x |
+| fenêtre réécrite, GH200 / MI300A | 13,4x / 19,3x | 10,4x / 15,5x | 6,8x / 10,7x |
+| écritures autour de la fenêtre | 8,5x / 13,7x | 7,9x / 12,7x | 6,2x / 10,9x |
+| 20 passes de lecture | 0,92x / 0,83x | 0,93x / 0,83x | 0,92x / 0,86x |
+| attentes de réservation | 99,5 M / 1,5 M | 91,6 M / 1,4 M | 72,5 M / 1,1 M |
+| renumérotation d'`array_conn` (pattern ; `zero` : zero) | 7,3x / 6,4x | 8,1x / 5,4x | 1,31x / 1,35x |
+
+Les lectures restent au coût des vues ou en dessous ; ce qu'ajoutent les dix autres tableaux, ce
+sont les écritures de la fenêtre, un noyau qui touche quinze tableaux et donc quinze chunks à
+matérialiser à la fois. Les ratios du MI300A sont plus bas parce que ses lectures, plus rapides
+que les vues, font la moitié de sa boucle ; ses écritures coûtent plus cher rapportées au plat que
+celles du GH200, avec soixante-dix fois moins d'attentes de réservation. Dans le bloc struct /
+mask / conn, le coût est `array_conn` en tableau `pattern` : sa renumérotation et sa passe (2 à 3
+fois le `compress()` de `zero`).
+
 Les attentes de réservation n'étaient pas le coût de ces écritures : ce qu'elles attendaient
 l'était. Un take passé un shard d'origine vide regardait les shards un par un, deux lectures
 dépendantes chacun, 29 en moyenne (T1000, petites arènes) ; chaque arène a maintenant un masque

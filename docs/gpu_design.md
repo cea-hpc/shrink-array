@@ -1325,6 +1325,30 @@ chains of operators on one element in registers. `--no_others` gives the five-ar
 the one the tables of this section measure. Not ported: the teams, the stress phases, the reset
 sweep's range operations, deferred writes, rechunking.
 
+The nineteen arrays at 2^27 (2000 iterations, windows of up to 13421, `compress()` every 10,
+`all`), GH200 (nvcc 13.3) and MI300A (ROCm 10.2), December 2026 (93e128bf0); checksums equal to
+the flat run's everywhere:
+
+| | `zero_any` | `zero_or_value` | `zero` |
+|---|---|---|---|
+| memory at the end, all arrays (flat: 16.80 GB) | **1.02 GB (6.1 %)** | 2.32 GB (13.8 %) | 5.58 GB (33.2 %) |
+| loop / flat, all arrays, GH200 / MI300A | 2.34x / 1.96x | 2.29x / 1.87x | **1.60x / 1.46x** |
+| the fifteen main arrays (flat 12.48 GB): memory | 0.86 GB (6.9 %) | 1.77 GB (14.2 %) | 4.32 GB (34.6 %) |
+| loop / flat, GH200 / MI300A | 1.96x / 1.66x | 1.83x / 1.57x | 1.59x / 1.44x |
+| the same with `--no_others` (five arrays), GH200 | 1.49x | 1.43x | 1.28x |
+| window rewritten, GH200 / MI300A | 13.4x / 19.3x | 10.4x / 15.5x | 6.8x / 10.7x |
+| writes around the window | 8.5x / 13.7x | 7.9x / 12.7x | 6.2x / 10.9x |
+| 20 read passes | 0.92x / 0.83x | 0.93x / 0.83x | 0.92x / 0.86x |
+| claim waits | 99.5 M / 1.5 M | 91.6 M / 1.4 M | 72.5 M / 1.1 M |
+| `array_conn` renumbering (pattern; `zero`: zero) | 7.3x / 6.4x | 8.1x / 5.4x | 1.31x / 1.35x |
+
+The reads stay at or under the views' cost; what the ten other arrays add is the writes of the
+window, a kernel touching fifteen arrays and so fifteen chunks to materialise at once. The
+MI300A's ratios are lower because its reads, faster than the views', are half of its loop; its
+writes cost more against the flat than the GH200's, with seventy times fewer claim waits. In the
+struct / mask / conn block the cost is `array_conn` in a `pattern` array: its renumbering and its
+pass (2 to 3 times `zero`'s `compress()`).
+
 The claim waits were not the cost of those writes: what the waiters waited for was. A take past
 an empty home shard looked at the shards one by one, two dependent loads each, 29 on average
 (T1000, small arenas); each arena now has a mask of its shards worth a try (`ArenaDesc::avail`,
