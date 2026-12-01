@@ -35,6 +35,16 @@
  *            (the last tenth of the window written); every freq_reset iterations instead, the
  *            window and 256 past it put back to zero (the reset phase's constant ranges);
  *            compress() every `compress_every` iterations.
+ *          With the ten other arrays of bench_phase_fill.cpp / bench_phase_compute.cpp
+ *          (array_int, _complex, _float, _short, _char, _long, _ulong, _quant, _bool,
+ *          _bool_bits; --no_others leaves them out and gives the five-array bench back), the
+ *          phases are the CPU's loop bodies over the fifteen arrays, fused in one kernel per
+ *          loop as on the CPU: the bands of the fill, the writes around the window, the window
+ *          rewritten (the int / long / ulong / complex operator chains past t2), the 20 read
+ *          passes (the flag from array_bool; val_sum, long_val_sum, v_real, v_im), the 2
+ *          read-modify-write passes (the last tenth, the band [4/10, 5/10)). The chains of
+ *          operators on one element run in registers, one store per element and array.
+ *          array_bool_bits is a BitArray in zero_or_value; array_complex a Kokkos::complex.
  *          And shrink_bench's other arrays (bench_phase_struct.cpp, bench_phase_mask.cpp,
  *          bench_phase_conn.cpp), with the CPU bench's types, sizes and values:
  *          - array_point (Point3, three doubles) and array_cell (Cell: int32, float) of sz
@@ -50,12 +60,12 @@
  *            k % 16 gathered, then renumbered. A pattern array in zero_or_value and zero_any,
  *            the zero variant's otherwise (bench_array.h, BenchConnArray).
  *          One thread per element (the CPU loops go by 64-bool block and by row for
- *          std::vector<bool>'s sake). Timed, measured and checked apart from the five arrays,
- *          whose lines are unchanged; a total of all the arrays after them.
+ *          std::vector<bool>'s sake). Timed, measured and checked apart from the main arrays
+ *          (the five doubles, and the ten others); a total of all the arrays after them.
  *          A write phase is one or more Kokkos kernels through write() (Writer::assign), then
- *          end_write(); a read phase reads through read(). Not ported: the other element
- *          types (complex, float, short, char, long, quant, bool), the CPU's teams, stress
- *          phases, deferred writes, rechunking and oracle files. Indices are 64-bit
+ *          end_write(); a read phase reads through read(). Not ported: the CPU's
+ *          teams, stress phases, the reset sweep's range operations (a reset here zeroes the
+ *          window and 256 past it), deferred writes, rechunking and oracle files. Indices are 64-bit
  *          (shrink_bench's int64 declination).
  *
  *          Usage: kokkos_shrink_bench [log2(sz), default 27] [iterations, default 2000]
@@ -63,7 +73,7 @@
  *                                     [compress every, default 10] [variants: zero_any, zero,
  *                                     zero_or_value, both (zero_any and zero) or all, default
  *                                     both] [arenas from 1/N of the chunks, default 64]
- *                                     [--no_struct] [--no_mask] [--no_conn]
+ *                                     [--no_others] [--no_struct] [--no_mask] [--no_conn]
  *                                     [--mask_scale x] [--conn_scale x] (shrink_bench's)
  *          zero_or_value declares the CPU bench's second values (bench_array.h): 1 for arr1 to
  *          arr3, 2 for arr4, 100 for arr5.
@@ -83,7 +93,6 @@
 #include <random>      // std::mt19937_64
 #include <string>      // std::string
 #include <type_traits> // std::type_identity, std::conditional_t
-#include <utility>     // std::pair
 #include <vector>      // std::vector
 
 #include <Kokkos_Core.hpp> // Kokkos::View, parallel_for, parallel_reduce, Timer, sin, cos, ...
@@ -1128,6 +1137,689 @@ double extras_checksum(const X& x, const ExtraSizes& n)
     return sum;
 }
 
+// ─── The ten other arrays of bench_phase_fill / bench_phase_compute ─────────
+// array_int, array_complex, array_float, array_short, array_char, array_long, array_ulong,
+// array_quant, array_bool, array_bool_bits: written in the same loops as the five doubles,
+// so with them the phases run the CPU's loop bodies whole (the fused kernels below,
+// *_all), the five's parts the bench had left out included (the read-modify-write's
+// updates of arr2 to arr5, the band [4/10, 5/10) of the window, the reads' flag from
+// array_bool). The CPU resizes array_float, array_short and array_char to sz after the fill:
+// here they are of sz from the start, filled as they stand after that resize.
+
+using Cplx = Kokkos::complex<double>;
+
+/// @name bench_array.h's constants of the ten
+/// @{
+constexpr float         second_value_f0 = 1;
+constexpr float         second_value_f1 = 12;
+constexpr short         second_value_s0 = 5;
+constexpr short         second_value_s1 = 7;
+constexpr short         second_value_s2 = 4;
+constexpr unsigned char second_value_c0 = 3;
+constexpr unsigned char second_value_c1 = 4;
+constexpr int           second_value_i  = 1;
+constexpr int           other_second_i  = 10;
+constexpr double        double_bands    = 200000;
+/// bench_phase_compute.cpp's bench_ulong_mask at its default (CHUNK_BENCH_ULONG_BANDS 4096).
+constexpr unsigned long ulong_mask = (1UL << 20) - 1UL;
+/// @}
+
+/// @name bench_utils.cpp's correlations
+/// @{
+KOKKOS_INLINE_FUNCTION Int linear_correlation(Int index, Int sz, Int sz1)
+{
+    return static_cast<Int>((static_cast<double>(sz1) / static_cast<double>(sz)) * static_cast<double>(index));
+}
+KOKKOS_INLINE_FUNCTION Int exponential_correlation(Int index, Int sz, Int sz1, double rate)
+{
+    return static_cast<Int>(static_cast<double>(sz1) *
+                            Kokkos::pow(static_cast<double>(index) / static_cast<double>(sz), rate));
+}
+KOKKOS_INLINE_FUNCTION Int interpolation(Int index, Int sz, Int sz1)
+{
+    return static_cast<Int>(static_cast<double>(sz1) *
+                            Kokkos::sqrt(static_cast<double>(index) / static_cast<double>(sz)));
+}
+/// @}
+
+/// @brief The ten arrays' accesses of one phase (array_quant aside), captured by value.
+template <typename AI,
+          typename AC,
+          typename AF,
+          typename AS,
+          typename ACH,
+          typename AL,
+          typename AUL,
+          typename AB,
+          typename ABB>
+struct TenAcc
+{
+    AI  i;
+    AC  c;
+    AF  f;
+    AS  s;
+    ACH ch;
+    AL  l;
+    AUL ul;
+    AB  b;
+    ABB bb;
+};
+
+template <typename... A>
+TenAcc<A...> ten_acc(const A&... a)
+{
+    return {a...};
+}
+
+/// @brief The ten as Kokkos::View (array_bool and array_bool_bits a byte per bool).
+struct FlatTen
+{
+    using BitsElem = bool;
+
+    FlatOne<int>           i;
+    FlatOne<Cplx>          c;
+    FlatOne<float>         f;
+    FlatOne<short>         s;
+    FlatOne<unsigned char> ch;
+    FlatOne<long>          l;
+    FlatOne<unsigned long> ul;
+    FlatOne<double>        q;
+    FlatOne<bool>          b;
+    FlatOne<bool>          bb;
+
+    explicit FlatTen(Int n) : i(n), c(n), f(n), s(n), ch(n), l(n), ul(n), q(n), b(n), bb(n) {}
+    [[nodiscard]] auto write() const
+    {
+        return ten_acc(i.write(), c.write(), f.write(), s.write(), ch.write(), l.write(), ul.write(), b.write(),
+                       bb.write());
+    }
+    [[nodiscard]] auto read() const
+    {
+        return write();
+    }
+    static void end_write()
+    {
+        Kokkos::fence();
+    }
+    static unsigned long long compress()
+    {
+        return 0;
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
+               b.bytes() + bb.bytes();
+    }
+    static double reserved()
+    {
+        return 0;
+    }
+    static void add_counters(sd::WriteCounters& /*t*/) {}
+};
+
+/// @brief The ten as device::kokkos::Array of the variant; array_bool_bits a BitArray in
+///        zero_or_value (bench_array.h, BenchBoolBitsArray), the second values of
+///        shrink_bench.cpp's maybe_set_second_value.
+template <unsigned int S, sd::Variant V>
+struct ShrinkTen
+{
+    static constexpr bool packed = V == sd::Variant::zero_or_value;
+    using BitsElem               = std::conditional_t<packed, shrink_array::Bit, bool>;
+
+    ShrinkOne<int, S, V>           i;
+    ShrinkOne<Cplx, S, V>          c;
+    ShrinkOne<float, S, V>         f;
+    ShrinkOne<short, S, V>         s;
+    ShrinkOne<unsigned char, S, V> ch;
+    ShrinkOne<long, S, V>          l;
+    ShrinkOne<unsigned long, S, V> ul;
+    ShrinkOne<double, S, V>        q;
+    ShrinkOne<bool, S, V>          b;
+    ShrinkOne<BitsElem, S, V>      bb;
+
+    /// @details The append-buffers of the five arrays (ShrinkStore).
+    explicit ShrinkTen(Int n)
+        : i(n, append())
+        , c(n, append())
+        , f(n, append())
+        , s(n, append())
+        , ch(n, append())
+        , l(n, append())
+        , ul(n, append())
+        , q(n, append())
+        , b(n, append())
+        , bb(n, append())
+    {
+        if constexpr (packed)
+        {
+            i.a->native().set_second_value(second_value_i);
+            c.a->native().set_second_value(Cplx(1., 0.));
+            f.a->native().set_second_value(second_value_f0);
+            s.a->native().set_second_value(second_value_s0);
+            ch.a->native().set_second_value(second_value_c0);
+            l.a->native().set_second_value(1L);
+            ul.a->native().set_second_value(1UL);
+        }
+    }
+    static unsigned long long append()
+    {
+        return std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024);
+    }
+    [[nodiscard]] auto write() const
+    {
+        return ten_acc(i.write(), c.write(), f.write(), s.write(), ch.write(), l.write(), ul.write(), b.write(),
+                       bb.write());
+    }
+    [[nodiscard]] auto read() const
+    {
+        return ten_acc(i.read(), c.read(), f.read(), s.read(), ch.read(), l.read(), ul.read(), b.read(), bb.read());
+    }
+    /// @brief end_write() of the ten: one fence and one wait (array_quant is not written).
+    void end_write() const
+    {
+        sk::end_write(*i.a, *c.a, *f.a, *s.a, *ch.a, *l.a, *ul.a, *b.a, *bb.a);
+    }
+    unsigned long long compress() const
+    {
+        return sk::compress(*i.a, *c.a, *f.a, *s.a, *ch.a, *l.a, *ul.a, *q.a, *b.a, *bb.a);
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
+               b.bytes() + bb.bytes();
+    }
+    [[nodiscard]] double reserved() const
+    {
+        return i.reserved() + c.reserved() + f.reserved() + s.reserved() + ch.reserved() + l.reserved() +
+               ul.reserved() + q.reserved() + b.reserved() + bb.reserved();
+    }
+    void add_counters(sd::WriteCounters& t) const
+    {
+        i.add_counters(t);
+        c.add_counters(t);
+        f.add_counters(t);
+        s.add_counters(t);
+        ch.add_counters(t);
+        l.add_counters(t);
+        ul.add_counters(t);
+        q.add_counters(t);
+        b.add_counters(t);
+        bb.add_counters(t);
+    }
+};
+
+/// @brief bench_phase_fill's bands for the ten, as they stand after the resize of
+///        array_float, array_short, array_char to sz.
+template <typename T>
+void fill_ten(const T& t, Int sz, Int interval)
+{
+    const Int b1 = sz / 2, b2 = sz - (sz / 3), b3 = sz - (sz / 4);
+    const Int b4 = std::min(b3 + interval, sz);
+    const Int b5 = std::min(b4 + interval, sz);
+    // The band of i: 0 below sz/2, 1 the second values, 2 the other constants, 3 the
+    // read-modify-writes, 4 the interval after them, 5 the rest.
+    const auto band = KOKKOS_LAMBDA(Int i)
+    {
+        return i < b1 ? 0 : i < b2 ? 1 : i < b3 ? 2 : i < b4 ? 3 : i < b5 ? 4 : 5;
+    };
+    t.i.fill(
+        sz, KOKKOS_LAMBDA(Int i) {
+            const int b = band(i);
+            return b == 1 ? second_value_i : b == 2 ? other_second_i : 0;
+        });
+    t.c.fill(
+        sz, KOKKOS_LAMBDA(Int i) {
+            const int b = band(i);
+            return b == 1 ? Cplx(1., 0.) : b == 2 ? Cplx(10., 20.) : b == 3 ? Cplx(1., 2.) : Cplx(0., 0.);
+        });
+    t.f.fill(
+        sz, KOKKOS_LAMBDA(Int i) {
+            const int b = band(i);
+            return b == 2 ? 3 * second_value_f0 : b == 3 ? second_value_f0 + 1 : b == 4 ? second_value_f1 : 0.f;
+        });
+    t.s.fill(sz, KOKKOS_LAMBDA(Int i) { return static_cast<short>(i >= sz / 4 && i < sz / 2 ? second_value_s0 : 0); });
+    t.ch.fill(
+        sz, KOKKOS_LAMBDA(Int i) {
+            const int b = band(i);
+            return static_cast<unsigned char>(b == 2 ? 2 * second_value_c0 : b == 3 ? 1 : b == 4 ? second_value_c1 : 0);
+        });
+    t.l.fill(sz, KOKKOS_LAMBDA(Int i) { return band(i) == 1 ? 1L : 0L; });
+    t.ul.fill(sz, KOKKOS_LAMBDA(Int i) { return band(i) == 1 ? 1UL : 0UL; });
+    // One level per band of 1024 elements, up to 2 x 200000 + 1 distinct values.
+    t.q.fill(
+        sz, KOKKOS_LAMBDA(Int i) {
+            return band(i) == 1
+                       ? Kokkos::round(Kokkos::sin(static_cast<double>(i / 1024)) * double_bands) / double_bands
+                       : 0.0;
+        });
+    t.b.fill(sz, KOKKOS_LAMBDA(Int i) { return band(i) == 1 || band(i) == 2; });
+    t.bb.fill(sz, KOKKOS_LAMBDA(Int i) { return band(i) == 1 || band(i) == 2; });
+}
+
+/// @brief bench_phase_compute's two loops around the window, the fifteen arrays.
+template <typename Store, typename Ten>
+void around_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& win)
+{
+    const auto w     = st.write();
+    const auto t     = ten.write();
+    const Int  dec   = k % 16;
+    const Int  begin = std::max<Int>(win.start0 - 512, 0);
+    const Int  e0    = win.end0;
+    const Int  after = std::min(e0 + 256, sz);
+    const auto kd    = static_cast<double>(k);
+    Kokkos::parallel_for(
+        "before window", Kokkos::RangePolicy<>(begin, win.start0), KOKKOS_LAMBDA(Int i) {
+            const Int    offset = i - begin;
+            const double x      = static_cast<double>(i) + kd;
+            if (offset < 60 + dec)
+            {
+                t.c(i)      = Cplx(Kokkos::sin(x), Kokkos::cos(x));
+                w.a1(i)     = 0.0;
+                w.a2(i)     = second_value_d;
+                w.a3(i)     = Kokkos::tan(x);
+                w.a4(i)     = 0.0;
+                w.a5(i)     = Kokkos::sin(x);
+                t.i(i)      = 0;
+                t.f(offset) = static_cast<float>(Kokkos::cos(static_cast<double>(i) - kd));
+                t.s(offset) = 0;
+                t.ch(i)     = 0;
+            }
+            else if (offset < 120 + dec)
+            {
+                t.c(i)      = Cplx(0., 0.);
+                w.a1(i)     = second_value_d;
+                w.a2(i)     = 0.0;
+                w.a3(i)     = 0.0;
+                w.a4(i)     = second_value_d1;
+                w.a5(i)     = 0.0;
+                t.i(i)      = 1;
+                t.f(offset) = 0.f;
+                t.s(offset) = 1;
+                t.ch(i)     = 0;
+            }
+            else if (offset < 240 + dec)
+            {
+                t.c(i)      = Cplx(1., 0.);
+                w.a1(i)     = 0.0;
+                w.a2(i)     = Kokkos::sin(x);
+                w.a3(i)     = second_value_d;
+                w.a4(i)     = 0.0;
+                w.a5(i)     = second_value_d2;
+                t.i(i)      = static_cast<int>(offset);
+                t.f(offset) = second_value_f0;
+                t.s(offset) = second_value_s0;
+                t.ch(i)     = second_value_c0;
+            }
+            else if (offset < 360 + dec)
+            {
+                t.c(i)      = Cplx(0., 0.);
+                w.a1(i)     = Kokkos::cos(x);
+                w.a2(i)     = 0.0;
+                w.a3(i)     = 0.0;
+                w.a4(i)     = 0.0;
+                w.a5(i)     = 0.0;
+                t.i(i)      = static_cast<int>(offset + 1);
+                t.f(offset) = 0.f;
+                t.s(offset) = 0;
+                t.ch(i)     = 0;
+            }
+            else
+            {
+                t.c(i)      = Cplx(1., 0.);
+                w.a1(i)     = 0.0;
+                w.a2(i)     = second_value_d;
+                w.a3(i)     = second_value_d;
+                w.a4(i)     = second_value_d1;
+                w.a5(i)     = second_value_d2;
+                t.f(offset) = second_value_f1;
+                t.s(offset) = second_value_s2;
+                t.ch(i)     = 0;
+                t.i(i)      = 0;
+            }
+        });
+    Kokkos::parallel_for(
+        "after window", Kokkos::RangePolicy<>(e0, after), KOKKOS_LAMBDA(Int i) {
+            const double x = static_cast<double>(i);
+            if (i % 3 == 0)
+            {
+                w.a1(i) = second_value_d;
+                w.a2(i) = Kokkos::sin(x + kd);
+                w.a3(i) = 0.0;
+                w.a4(i) = second_value_d1;
+                w.a5(i) = Kokkos::cos(x - kd);
+                t.c(i)  = Cplx(0., 0.);
+                t.i(i)  = 0;
+                t.f(i)  = static_cast<float>(Kokkos::tan(x));
+                t.s(i)  = 0;
+                t.ch(i) = static_cast<unsigned char>(interpolation(i, sz, 128));
+            }
+            else
+            {
+                w.a1(i) = 0.0;
+                w.a2(i) = 0.0;
+                w.a3(i) = Kokkos::sin(x + kd);
+                w.a4(i) = 0.0;
+                w.a5(i) = Kokkos::cos(x + 2 * kd);
+                t.c(i)  = Cplx(Kokkos::tan(x + (2 * kd)), Kokkos::cos(x - kd));
+                t.i(i)  = static_cast<int>(i - k);
+                t.f(i)  = 0.f;
+                t.s(i)  = static_cast<short>(interpolation(i, sz, 32767));
+                t.ch(i) = 0;
+            }
+        });
+    st.end_write();
+    ten.end_write();
+}
+
+/// @brief bench_phase_compute's window loop, the fifteen arrays (the operators chained on
+///        one element computed in registers, one store per element and array).
+template <typename Store, typename Ten>
+void rewrite_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& win)
+{
+    using BB      = typename Ten::BitsElem;
+    const auto w  = st.write();
+    const auto t  = ten.write();
+    const Int  t1 = win.t1, t2 = win.t2;
+    if (k % 4 != 0)
+    {
+        Kokkos::parallel_for(
+            "rewrite", Kokkos::RangePolicy<>(win.start0, win.end0), KOKKOS_LAMBDA(Int i) {
+                const double x  = static_cast<double>(i);
+                const double a1 = Kokkos::sqrt(x);
+                w.a1(i)         = a1;
+                float f         = static_cast<float>(t.f(i)) + 1;
+                Cplx  c(Kokkos::sqrt(static_cast<double>(i + 1)), Kokkos::sqrt(static_cast<double>(i - 1)));
+                if (i > t1)
+                {
+                    w.a2(i) = Kokkos::cos(2 * x);
+                    t.ch(i) = static_cast<unsigned char>(exponential_correlation(i, sz, 127, 2));
+                    t.s(i)  = static_cast<short>(exponential_correlation(i, sz, 32767, 2));
+                }
+                if (i > t2)
+                {
+                    const double a2 = w.a2(i);
+                    w.a3(i)         = Kokkos::sin(a1 + a2);
+                    w.a4(i) *= static_cast<double>(w.a5(i)) + 1;
+                    t.b(i)  = true;
+                    t.bb(i) = BB(true);
+                    int n   = static_cast<int>(i + 1);
+                    n       = static_cast<int>(Kokkos::floor(Kokkos::log10(static_cast<double>(n))));
+                    n *= n;
+                    n       = -(n - 1) + 1;
+                    t.i(i)  = n < 0 ? -n : n;
+                    t.l(i)  = (2 * (static_cast<long>(i) + 1L)) - 1;
+                    t.ul(i) = ((static_cast<unsigned long>(i) & ulong_mask) | 0xFFUL) & ~0x0FUL;
+                    f -= 1.5f;
+                    t.ch(i) = static_cast<unsigned char>(linear_correlation(i, sz, 127));
+                    t.s(i)  = static_cast<short>(linear_correlation(i, sz, 32767));
+                    c       = Cplx(a1, a2);
+                    c       = 3. * c;
+                    c       = c + Cplx(1., 3.);
+                    c *= 2.;
+                    c = Cplx(2., 3.) * c;
+                    c = 2. / c;
+                    c = 2. - c;
+                    c = c - Cplx(4., 3.);
+                    c = -c;
+                }
+                t.f(i) = f;
+                t.c(i) = c;
+            });
+    }
+    else
+    {
+        Kokkos::parallel_for(
+            "rewrite constants", Kokkos::RangePolicy<>(win.start0, win.end0), KOKKOS_LAMBDA(Int i) {
+                t.i(i)  = second_value_i;
+                t.b(i)  = true;
+                t.bb(i) = BB(true);
+                w.a2(i) = .5;
+                w.a3(i) = 2;
+                w.a1(i) = static_cast<double>(w.a2(i)) * static_cast<double>(w.a3(i));
+                w.a2(i) = second_value_d;
+                w.a3(i) = second_value_d;
+                w.a4(i) = second_value_d1;
+                w.a5(i) = second_value_d2;
+                w.a1(i) *= second_value_d;
+                t.f(i)  = second_value_f1;
+                t.ch(i) = second_value_c1;
+                t.s(i)  = second_value_s1;
+                t.c(i)  = Cplx(1., 0.);
+            });
+    }
+    st.end_write();
+    ten.end_write();
+}
+
+/// @brief The sums of the read passes (bench_phase_compute's val_sum, long_val_sum, v_real, v_im).
+struct ReadSums
+{
+    double    val      = 0;
+    long long long_val = 0;
+    double    v_real   = 0;
+    double    v_im     = 0;
+};
+
+/// @brief bench_phase_compute's 20 read passes, the fifteen arrays: the flag from array_bool.
+template <typename Store, typename Ten>
+void reads_all(const Store& st, const Ten& ten, const Window& win, ReadSums& out)
+{
+    const auto r = st.read();
+    const auto t = ten.read();
+    for (int p = 0; p < 20; ++p)
+    {
+        const double val = static_cast<double>(p);
+        double       s = 0, vr = 0, vi = 0;
+        long long    lv = 0;
+        Kokkos::parallel_reduce(
+            "reads", Kokkos::RangePolicy<>(win.start0, win.end0),
+            KOKKOS_LAMBDA(Int i, double& sp, long long& lp, double& rp, double& ip) {
+                const double t1     = r.a1(i);
+                const double t2     = r.a2(i);
+                const double t3     = r.a3(i);
+                const double t5     = r.a5(i);
+                const Cplx   valc   = t.c(i);
+                const bool   flag   = t.b(i);
+                const int    ti     = t.i(i);
+                const double common = Kokkos::cos(t1) + Kokkos::sin(t2) + Kokkos::atan(t3) + Kokkos::cos(val);
+                const double arm    = flag ? common - (Kokkos::tan(t3) + Kokkos::cos(t5))
+                                           : (Kokkos::sin(t1) + Kokkos::atan(t2) + Kokkos::cos(t3) + Kokkos::sin(val)) -
+                                                 (Kokkos::sin(t3) + Kokkos::atan(t5));
+                sp += common + arm;
+                rp += Kokkos::cos(valc.real()) - static_cast<float>(t.f(i));
+                ip += Kokkos::sin(valc.imag()) - static_cast<short>(t.s(i)) - static_cast<unsigned char>(t.ch(i));
+                lp += ti > 0 ? ti : 0;
+            },
+            s, lv, vr, vi);
+        out.val += s;
+        out.long_val += lv;
+        out.v_real += vr;
+        out.v_im += vi;
+    }
+}
+
+/// @brief bench_phase_compute's 2 read-modify-write passes, the fifteen arrays: the last
+///        tenth of the window rewritten, the band [4/10, 5/10) put to constants.
+template <typename Store, typename Ten>
+double rmw_all(const Store& st, const Ten& ten, const Window& win)
+{
+    using BB            = typename Ten::BitsElem;
+    double     sum      = 0;
+    const Int  s0       = win.start0;
+    const Int  e0       = win.end0;
+    const Int  tenth    = (e0 - s0) / 10;
+    const Int  beg_loc  = s0 + (4 * tenth);
+    const Int  end_loc  = s0 + (5 * tenth);
+    const auto beg_loc0 = static_cast<Int>(static_cast<double>(s0) + (4.8 * static_cast<double>(tenth)));
+    for (int p = 0; p < 2; ++p)
+    {
+        const auto   w    = st.write();
+        const auto   t    = ten.write();
+        const double val  = static_cast<double>(p);
+        double       part = 0;
+        Kokkos::parallel_reduce(
+            "rmw", Kokkos::RangePolicy<>(s0, e0),
+            KOKKOS_LAMBDA(Int i, double& s) {
+                double a1 = w.a1(i);
+                double a2 = w.a2(i);
+                double a3 = w.a3(i);
+                double a4 = w.a4(i);
+                double a5 = w.a5(i);
+                float  f  = t.f(i);
+                s += Kokkos::cos(a1) + Kokkos::sin(a2) + Kokkos::atan(a3) + Kokkos::cos(val);
+                s += Kokkos::sin(a4) * Kokkos::cos(a5);
+                s -= f + static_cast<short>(t.s(i)) - static_cast<unsigned char>(t.ch(i));
+                if (i > e0 - tenth)
+                {
+                    a1 = (a2 * a3 * Kokkos::sin(a1)) + Kokkos::cos(val);
+                    a1 += a2 - Kokkos::exp(Kokkos::fmod(a3, 700.0));
+                    a1 -= a3 + Kokkos::tan(a2);
+                    a1 += 1;
+                    a2 = -(a2 - 1) + 1;
+                    a2 *= a3;
+                    a2 /= a1;
+                    a4 += 1;
+                    a5 *= 2;
+                    f /= 1.01f;
+                    f -= .5f;
+                    Cplx c = t.c(i);
+                    c /= Cplx(2., 3.);
+                    c -= a1;
+                    c *= a1;
+                    c = Cplx(3., 2.) * a1 + a2 / Cplx(2., 2.);
+                    c = a1 - Cplx(1., 2.) + a3 + Cplx(3., 1.);
+                    c *= a1;
+                    a1 = Kokkos::fmod(a1, 1e6);
+                    a2 = Kokkos::fmod(a2, 1e6);
+                    a3 = Kokkos::fmod(a3, 1e6);
+                    a5 = Kokkos::fmod(a5, 1e6);
+                    c  = Cplx(Kokkos::fmod(c.real(), 1e6), Kokkos::fmod(c.imag(), 1e6));
+                    if (a2 >= 0)
+                    {
+                        a2 = Kokkos::sqrt(a2);
+                    }
+                    w.a1(i) = a1;
+                    w.a2(i) = a2;
+                    w.a3(i) = a3;
+                    w.a4(i) = a4;
+                    w.a5(i) = a5;
+                    t.f(i)  = f;
+                    t.c(i)  = c;
+                    t.b(i)  = true;
+                    t.bb(i) = BB(true);
+                    t.i(i)  = static_cast<int>(i);
+                }
+                if (i > beg_loc && i < end_loc)
+                {
+                    w.a2(i) = 0.0;
+                    w.a3(i) = 1.0;
+                    w.a4(i) = 0.0;
+                    w.a5(i) = 1.0;
+                    // The CPU's chain of integer operators ((i & 0xF), |, ^, <<, >>, &, |, %, ~)
+                    // ends on array_int[i] = 1: its intermediate values are never read.
+                    int n = 1;
+                    if (i > beg_loc0)
+                    {
+                        bool b = t.b(i);
+                        n      = b ? 1 : 0;
+                        f      = static_cast<float>(n) + 0.5f;
+                        n      = static_cast<int>(f * 2);
+                        // The four tests of the CPU: n < 10 always holds (n is 1 or 3).
+                        b = b || n == 0 || n != 1 || n < 10 || n <= 100;
+                        if (!b)
+                        {
+                            n++;
+                        }
+                        if (b && n > 0)
+                        {
+                            --n;
+                        }
+                        if (b || n < 0)
+                        {
+                            n--;
+                        }
+                        f       = -f;
+                        n       = n + 1;
+                        f       = f - 0.5f;
+                        n       = n * 2;
+                        n       = n / 3;
+                        n       = b ? (f > 0 ? 1 : 2) : 0;
+                        f       = static_cast<float>(n) + 0.5f;
+                        n       = static_cast<int>(f * static_cast<double>(w.a1(i)));
+                        t.b(i)  = b;
+                        t.bb(i) = BB(b);
+                        t.f(i)  = f;
+                    }
+                    else
+                    {
+                        t.c(i)  = Cplx(0., 0.);
+                        t.f(i)  = 0.f;
+                        t.ch(i) = 0;
+                        t.s(i)  = 0;
+                    }
+                    t.i(i) = n;
+                }
+            },
+            part);
+        st.end_write();
+        ten.end_write();
+        sum += part;
+    }
+    return sum;
+}
+
+/// @brief The window and 256 past it back to zero, the fifteen arrays (array_quant aside).
+template <typename Store, typename Ten>
+void reset_all(const Store& st, const Ten& ten, Int sz, const Window& win)
+{
+    using BB       = typename Ten::BitsElem;
+    const auto w   = st.write();
+    const auto t   = ten.write();
+    const Int  end = std::min(win.end0 + 256, sz);
+    Kokkos::parallel_for(
+        "reset", Kokkos::RangePolicy<>(win.start0, end), KOKKOS_LAMBDA(Int i) {
+            w.a1(i) = 0.0;
+            w.a2(i) = 0.0;
+            w.a3(i) = 0.0;
+            w.a4(i) = 0.0;
+            w.a5(i) = 0.0;
+            t.i(i)  = 0;
+            t.c(i)  = Cplx(0., 0.);
+            t.f(i)  = 0.f;
+            t.s(i)  = 0;
+            t.ch(i) = 0;
+            t.l(i)  = 0L;
+            t.ul(i) = 0UL;
+            t.b(i)  = false;
+            t.bb(i) = BB(false);
+        });
+    st.end_write();
+    ten.end_write();
+}
+
+/// @brief The ten's checksum: every element as a double (a complex its two parts).
+template <typename Ten>
+double ten_checksum(const Ten& ten, Int sz)
+{
+    using BB     = typename Ten::BitsElem;
+    const auto t = ten.read();
+    const auto q = ten.q.read();
+    double     s = 0;
+    Kokkos::parallel_reduce(
+        "ten checksum", sz,
+        KOKKOS_LAMBDA(Int i, double& x) {
+            const Cplx c = t.c(i);
+            x += static_cast<double>(static_cast<int>(t.i(i))) + c.real() + c.imag() +
+                 static_cast<double>(static_cast<float>(t.f(i))) + static_cast<double>(static_cast<short>(t.s(i))) +
+                 static_cast<double>(static_cast<unsigned char>(t.ch(i))) +
+                 static_cast<double>(static_cast<long>(t.l(i))) +
+                 static_cast<double>(static_cast<unsigned long>(t.ul(i))) + static_cast<double>(q(i)) +
+                 (static_cast<bool>(t.b(i)) ? 1.0 : 0.0) + (static_cast<bool>(static_cast<BB>(t.bb(i))) ? 1.0 : 0.0);
+        },
+        s);
+    return s;
+}
+
 /// @brief Seconds of @p f, fenced on both sides.
 template <typename F>
 double timed(F&& f)
@@ -1172,30 +1864,66 @@ struct Result
     double     extras_gb_after_init;
     double     extras_gb_end;
     double     extras_reserved_end;
+    bool       ten;   ///< the ten other arrays in (the fused phases)
+    ReadSums   reads; ///< the read passes' sums, with the ten
 };
 
-template <typename Store, typename Extras>
-Result
-run(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Window>& windows, const ExtraSizes& xn)
+template <typename Store, typename Extras, typename Ten>
+Result run(Int                        sz,
+           Int                        interval,
+           Int                        iters,
+           Int                        compress_every,
+           const std::vector<Window>& windows,
+           const ExtraSizes&          xn,
+           bool                       with_ten)
 {
     std::printf("\n== %s ==\n", Store::name());
     Result                r{};
     std::optional<Store>  held;
     std::optional<Extras> xheld;
+    std::optional<Ten>    theld;
+    r.ten = with_ten;
     // The allocation timed too: the views' (and their zero-initialisation) against the arenas'
     // first buffers, while the growth of the arenas falls in the fill.
-    r.t.alloc              = timed([&] { held.emplace(sz); });
-    r.x.alloc              = timed([&] { xheld.emplace(xn); });
-    Store&        st       = *held;
-    const Extras& xs       = *xheld;
-    r.t.fill               = timed([&] { fill(st, sz, interval); });
-    r.x.fill               = timed([&] { fill_extras(xs, xn, interval); });
-    r.t.init_compress      = timed([&] { (void)st.compress(); });
+    r.t.alloc = timed(
+        [&]
+        {
+            held.emplace(sz);
+            if (with_ten)
+            {
+                theld.emplace(sz);
+            }
+        });
+    r.x.alloc         = timed([&] { xheld.emplace(xn); });
+    Store&        st  = *held;
+    const Extras& xs  = *xheld;
+    const auto    ten = [&]() -> const Ten& { return *theld; };
+    r.t.fill          = timed(
+        [&]
+        {
+            fill(st, sz, interval);
+            if (with_ten)
+            {
+                fill_ten(ten(), sz, interval);
+            }
+        });
+    r.x.fill = timed([&] { fill_extras(xs, xn, interval); });
+    // compress() of the five, and of the ten when they are in.
+    const auto squeeze = [&]
+    {
+        (void)st.compress();
+        if (with_ten)
+        {
+            (void)ten().compress();
+        }
+    };
+    r.t.init_compress      = timed(squeeze);
     r.x.init_compress      = timed([&] { (void)xs.compress(); });
-    r.gb_after_init        = st.bytes() / 1e9;
+    const auto main_bytes  = [&] { return st.bytes() + (with_ten ? ten().bytes() : 0.0); };
+    r.gb_after_init        = main_bytes() / 1e9;
     r.extras_gb_after_init = xs.bytes() / 1e9;
-    std::printf("  after init: %.3f GB held (five arrays), %.3f GB (struct, mask, conn)\n", r.gb_after_init,
-                r.extras_gb_after_init);
+    std::printf("  after init: %.3f GB held (%s arrays), %.3f GB (struct, mask, conn)\n", r.gb_after_init,
+                with_ten ? "fifteen" : "five", r.extras_gb_after_init);
     const Int freq_reset = std::max<Int>(iters / 10, 1);
     double    val_sum    = 0;
     for (Int k = 0; k < iters; ++k)
@@ -1203,7 +1931,18 @@ run(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Windo
         const Window& win = windows[static_cast<std::size_t>(k)];
         if (k % freq_reset == 0)
         {
-            r.t.reset += timed([&] { reset(st, sz, win); });
+            r.t.reset += timed(
+                [&]
+                {
+                    if (with_ten)
+                    {
+                        reset_all(st, ten(), sz, win);
+                    }
+                    else
+                    {
+                        reset(st, sz, win);
+                    }
+                });
             if (xn.point > 0)
             {
                 r.x.reset += timed([&] { struct_reset(xs, win); });
@@ -1211,10 +1950,20 @@ run(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Windo
         }
         else
         {
-            r.t.around += timed([&] { around(st, sz, k, win); });
-            r.t.rewrite += timed([&] { rewrite(st, k, win); });
-            r.t.reads += timed([&] { val_sum += reads(st, win); });
-            r.t.rmw += timed([&] { val_sum += rmw(st, win); });
+            if (with_ten)
+            {
+                r.t.around += timed([&] { around_all(st, ten(), sz, k, win); });
+                r.t.rewrite += timed([&] { rewrite_all(st, ten(), sz, k, win); });
+                r.t.reads += timed([&] { reads_all(st, ten(), win, r.reads); });
+                r.t.rmw += timed([&] { val_sum += rmw_all(st, ten(), win); });
+            }
+            else
+            {
+                r.t.around += timed([&] { around(st, sz, k, win); });
+                r.t.rewrite += timed([&] { rewrite(st, k, win); });
+                r.t.reads += timed([&] { val_sum += reads(st, win); });
+                r.t.rmw += timed([&] { val_sum += rmw(st, win); });
+            }
             if (xn.point > 0)
             {
                 r.x.structs += timed([&] { r.point_sum += struct_compute(xs, k, win); });
@@ -1230,21 +1979,25 @@ run(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Windo
         }
         if ((k + 1) % compress_every == 0)
         {
-            r.t.compress += timed([&] { (void)st.compress(); });
+            r.t.compress += timed(squeeze);
             if (xn.point + xn.mask + xn.conn > 0)
             {
                 r.x.compress += timed([&] { (void)xs.compress(); });
             }
         }
     }
-    r.val_sum                  = val_sum;
-    r.check                    = checksum(st, sz);
-    r.extras_check             = extras_checksum(xs, xn);
-    r.gb_end                   = st.bytes() / 1e9;
-    r.reserved_end             = st.reserved() / 1e9;
-    r.extras_gb_end            = xs.bytes() / 1e9;
-    r.extras_reserved_end      = xs.reserved() / 1e9;
-    const sd::WriteCounters wc = st.counters();
+    r.val_sum             = val_sum + r.reads.val;
+    r.check               = checksum(st, sz) + (with_ten ? ten_checksum(ten(), sz) : 0.0);
+    r.extras_check        = extras_checksum(xs, xn);
+    r.gb_end              = main_bytes() / 1e9;
+    r.reserved_end        = (st.reserved() + (with_ten ? ten().reserved() : 0.0)) / 1e9;
+    r.extras_gb_end       = xs.bytes() / 1e9;
+    r.extras_reserved_end = xs.reserved() / 1e9;
+    sd::WriteCounters wc  = st.counters();
+    if (with_ten)
+    {
+        ten().add_counters(wc);
+    }
     std::printf("  write path: %llu claim waits, %llu given up (appended), %llu appended in all, %llu lost CAS\n",
                 wc.claim_wait, wc.claim_spin, wc.n_append, wc.cas_lost);
     const sd::WriteCounters xc = xs.counters();
@@ -1253,6 +2006,11 @@ run(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Windo
                 xc.claim_wait, xc.claim_spin, xc.n_append, xc.cas_lost);
     std::printf("  end: %.3f GB held, %.3f GB of free arena buffers; val_sum %.12g, checksum %.12g\n", r.gb_end,
                 r.reserved_end, r.val_sum, r.check);
+    if (with_ten)
+    {
+        std::printf("  read passes: long_val_sum %lld, v_real %.12g, v_im %.12g\n", r.reads.long_val, r.reads.v_real,
+                    r.reads.v_im);
+    }
     std::printf("  end (struct, mask, conn): %.3f GB held, %.3f GB of free arena buffers; point_sum %.12g, "
                 "mask_count %lld, conn_sum %lld, checksum %.12g\n",
                 r.extras_gb_end, r.extras_reserved_end, r.point_sum, r.mask_count, r.conn_sum, r.extras_check);
@@ -1266,6 +2024,7 @@ void line(const char* what, double t, double flat)
 
 void report(const Result& s, const Result& f)
 {
+    std::printf("  -- the %s arrays --\n", s.ten ? "fifteen (five doubles and the ten others)" : "five double");
     line("init: allocation", s.t.alloc, f.t.alloc);
     line("init: fill (chunk-aligned)", s.t.fill, f.t.fill);
     line("init: allocation + fill", s.t.alloc + s.t.fill, f.t.alloc + f.t.fill);
@@ -1281,9 +2040,9 @@ void report(const Result& s, const Result& f)
     line("loop: total", ls, lf);
     std::printf("  memory at the end: %.3f GB against %.3f GB flat (%.1f%%)\n", s.gb_end, f.gb_end,
                 100.0 * s.gb_end / f.gb_end);
-    const bool same =
-        s.check == f.check &&
-        (s.val_sum == f.val_sum || (s.val_sum - f.val_sum) * (s.val_sum - f.val_sum) <= 1e-20 * f.val_sum * f.val_sum);
+    const auto close = [](double a, double b) { return a == b || (a - b) * (a - b) <= 1e-20 * b * b; };
+    const bool same  = s.check == f.check && close(s.val_sum, f.val_sum) && s.reads.long_val == f.reads.long_val &&
+                       close(s.reads.v_real, f.reads.v_real) && close(s.reads.v_im, f.reads.v_im);
     std::printf("  checksums %s the flat run's\n", same ? "equal to" : "DIFFERENT from");
 
     std::printf("  -- struct (Point3, Cell), mask, conn --\n");
@@ -1307,11 +2066,19 @@ void report(const Result& s, const Result& f)
                     s.gb_end + s.extras_gb_end, f.gb_end + f.extras_gb_end,
                     100.0 * (s.gb_end + s.extras_gb_end) / (f.gb_end + f.extras_gb_end));
     }
-    const auto close = [](double a, double b) { return a == b || (a - b) * (a - b) <= 1e-20 * b * b; };
     const bool xsame = s.mask_count == f.mask_count && s.conn_sum == f.conn_sum && close(s.point_sum, f.point_sum) &&
                        close(s.extras_check, f.extras_check);
     std::printf("  checksums %s the flat run's\n", xsame ? "equal to" : "DIFFERENT from");
 }
+
+/// @brief The three stores of one chunk size and variant.
+template <unsigned int S, sd::Variant V>
+struct Stores
+{
+    using Store  = ShrinkStore<S, V>;
+    using Extras = ShrinkExtras<S, V>;
+    using Ten    = ShrinkTen<S, V>;
+};
 
 } // namespace
 
@@ -1320,7 +2087,7 @@ int main(int argc, char** argv)
     (void)std::setvbuf(stdout, nullptr, _IOLBF, 0);
     Kokkos::ScopeGuard guard(argc, argv);
     // shrink_bench's options for the extra arrays, anywhere on the line; the rest positional.
-    bool   no_struct = false, no_mask = false, no_conn = false;
+    bool   no_struct = false, no_mask = false, no_conn = false, no_others = false;
     double mask_scale = 1.0 / 32.0, conn_scale = 1.0 / 32.0;
     {
         int out = 1;
@@ -1338,6 +2105,10 @@ int main(int argc, char** argv)
             else if (a == "--no_conn")
             {
                 no_conn = true;
+            }
+            else if (a == "--no_others")
+            {
+                no_others = true;
             }
             else if ((a == "--mask_scale" || a == "--conn_scale") && k + 1 < argc)
             {
@@ -1372,10 +2143,11 @@ int main(int argc, char** argv)
         std::printf("kokkos_shrink_bench: variants zero_any, zero, zero_or_value, both or all, not '%s'\n", variants);
         return 1;
     }
-    std::printf("kokkos_shrink_bench (%s): sz = %lld doubles x 5 arrays, %lld iterations, interval %lld, "
+    std::printf("kokkos_shrink_bench (%s): sz = %lld, 5 double arrays%s, %lld iterations, interval %lld, "
                 "compress() every %lld, arenas from 1/%lld of the chunks\n",
-                Kokkos::DefaultExecutionSpace::name(), static_cast<long long>(sz), static_cast<long long>(iters),
-                static_cast<long long>(interval), static_cast<long long>(compress_every),
+                Kokkos::DefaultExecutionSpace::name(), static_cast<long long>(sz),
+                no_others ? "" : " and the ten others (int, complex, float, short, char, long, ulong, quant, bool x 2)",
+                static_cast<long long>(iters), static_cast<long long>(interval), static_cast<long long>(compress_every),
                 static_cast<long long>(g_arena_div));
     // shrink_bench.cpp's sizes: array_point / array_cell sz, array_mask mask_scale * sz,
     // array_conn whole rows of about conn_scale * sz.
@@ -1389,33 +2161,31 @@ int main(int argc, char** argv)
                 static_cast<long long>(conn_nx));
     try
     {
-        const std::vector<Window> windows = make_windows(sz, interval, iters);
-        const Result              flat = run<FlatStore, FlatExtras>(sz, interval, iters, compress_every, windows, xn);
-        const auto                one  = [&](auto tag, const char* title)
+        const std::vector<Window> windows  = make_windows(sz, interval, iters);
+        const bool                with_ten = !no_others;
+        const Result              flat =
+            run<FlatStore, FlatExtras, FlatTen>(sz, interval, iters, compress_every, windows, xn, with_ten);
+        const auto one = [&](auto tag, const char* title)
         {
-            using Store    = typename decltype(tag)::type::first_type;
-            using Extras   = typename decltype(tag)::type::second_type;
-            const Result s = run<Store, Extras>(sz, interval, iters, compress_every, windows, xn);
+            using Store    = typename decltype(tag)::type::Store;
+            using Extras   = typename decltype(tag)::type::Extras;
+            using Ten      = typename decltype(tag)::type::Ten;
+            const Result s = run<Store, Extras, Ten>(sz, interval, iters, compress_every, windows, xn, with_ten);
             std::printf("\n-- %s against the flat views --\n", title);
             report(s, flat);
         };
         using sd::Variant;
         if (any)
         {
-            one(std::type_identity<
-                    std::pair<ShrinkStore<1024, Variant::zero_any>, ShrinkExtras<1024, Variant::zero_any>>>{},
-                "zero_any, S = 1024");
+            one(std::type_identity<Stores<1024, Variant::zero_any>>{}, "zero_any, S = 1024");
         }
         if (zero)
         {
-            one(std::type_identity<std::pair<ShrinkStore<1024, Variant::zero>, ShrinkExtras<1024, Variant::zero>>>{},
-                "zero, S = 1024");
+            one(std::type_identity<Stores<1024, Variant::zero>>{}, "zero, S = 1024");
         }
         if (zov)
         {
-            one(std::type_identity<
-                    std::pair<ShrinkStore<1024, Variant::zero_or_value>, ShrinkExtras<1024, Variant::zero_or_value>>>{},
-                "zero_or_value, S = 1024");
+            one(std::type_identity<Stores<1024, Variant::zero_or_value>>{}, "zero_or_value, S = 1024");
         }
     }
     catch (const std::exception& e)
