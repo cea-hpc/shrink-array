@@ -15,6 +15,7 @@
  */
 
 #pragma once
+
 #include <vector>      // std::vector
 #include <unistd.h>    // sysconf(_SC_PAGESIZE)
 #include <map>         // std::map
@@ -86,6 +87,7 @@ static_assert(ANKERL_UNORDERED_DENSE_VERSION_MAJOR == 5,
 // below can name it unconditionally.
 #include "chunk/internal/deferred_ops_storage.h" // DeferredOpsStorage
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
+
 namespace shrink_array
 {
 // Forward declaration: only named here, in contexts that depend on T. The
@@ -243,11 +245,10 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     [[nodiscard]] bool
     foreign_pending(this const Derived& self, [[maybe_unused]] int thr, [[maybe_unused]] int offset) noexcept
     {
-        {
-            const auto packed = static_cast<uint32_t>(self.pending_ops_.load(std::memory_order_acquire));
-            return sign_extend_count(packed) > 0 && (packed >> count_bits) != static_cast<uint32_t>(thr) + 1u;
-        }
+        const auto packed = static_cast<uint32_t>(self.pending_ops_.load(std::memory_order_acquire));
+        return sign_extend_count(packed) > 0 && (packed >> count_bits) != static_cast<uint32_t>(thr) + 1u;
     }
+
     /// @brief Read-side gate check: does a reader need to wait/drain before
     ///        reading element `i`?
     /// @details Through pending_any(), never a raw `pending_ops_.load() > 0`:
@@ -620,15 +621,19 @@ class ChunkBase : public DeferredReadGate<Derived>,
     {
         /// @brief No pool to set up.
         static void init(int /*element_size*/, int /*block_size*/, int /*munmap_flag*/) noexcept {}
+
         /// @brief No pool to tear down.
         static void destroy() noexcept {}
+
         /// @brief Never allocates: std-alloc buffers come from svalloc.
         [[nodiscard]] static T* alloc() noexcept
         {
             return nullptr;
         }
+
         /// @brief Nothing to return to a pool.
         static void free_elem_pow2(const T* /*ptr*/) noexcept {}
+
         /// @brief No-op counterpart to TCTypeAllocator::set_arena, so call
         ///        sites that set the arena unconditionally (before init())
         ///        compile in std-alloc builds too.
@@ -819,7 +824,8 @@ class ChunkBase : public DeferredReadGate<Derived>,
      */
     // Forced: with the optimistic re-read loop gcc 16 kept it out of line, a call per
     // bulk block -- read-bulk +9 % (zero_or_value) and +32 % (zero), x86.
-    CHUNK_FORCE_INLINE void read_block(this const Derived& self, int first, int count, T* out) noexcept;
+    CHUNK_FORCE_INLINE void
+    read_block(this const Derived& self, int first, int count, T* out) noexcept; // NOSONAR(cpp:S3548): forced on both
 
     /// @brief read_block() for a member with the motif state, given the chunk's
     ///        second-value slot @p offset_slot (a motif chunk reads motif + offset).
@@ -1115,15 +1121,19 @@ class ChunkBase : public DeferredReadGate<Derived>,
     {
         return false;
     }
+
     /// @brief No per-chunk mark in this configuration: no-op.
     static void steal_mark() noexcept {}
+
     /// @copydoc steal_mark()
     static void steal_commit() noexcept {}
+
     /// @brief No per-chunk mark in this configuration: never committed.
     [[nodiscard]] static constexpr bool steal_committed() noexcept
     {
         return false;
     }
+
     /// @copydoc steal_mark()
     static void steal_unmark() noexcept {}
 #endif
@@ -1218,7 +1228,6 @@ class ChunkBase : public DeferredReadGate<Derived>,
     template <bool Relaxed>
     [[nodiscard]] static T load_element(const T* vals, int offset) noexcept;
 };
-
 } // namespace shrink_array
 
 #include "chunk/internal/chunk_base_inline.h" // the template bodies
