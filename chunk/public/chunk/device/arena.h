@@ -37,6 +37,11 @@
  *            it a take past an empty home shard looked at the shards one by one, two
  *            dependent loads each: 29 on average in kokkos_shrink_bench (T1000, small
  *            arenas), the publication of a chunk and every writer waiting for it behind.
+ *          - The second mask (ArenaDesc::stacked(), beside the first on its line): bit s, the
+ *            free-stack segment of shard s may hold a buffer. A give back sets it, a failed pop
+ *            clears it, a growth leaves the new arena's clear. A take loads its word with the
+ *            avail word and pops only where it is set: a grown arena bumps without a failed pop
+ *            first, one device-scope atomic less on the way to every publication.
  *          - The compression pass gives back (ArenaRef::give_back): a buffer goes to the
  *            shard of its address, so a segment never overflows. Pushes only, after
  *            DeviceArena::normalise() (the failed pops of a write kernel leave a top below
@@ -75,6 +80,7 @@ inline constexpr int n_shards = 128;
 
 /// Words of an arena's mask of shards (ArenaDesc::avail).
 inline constexpr int mask_words = n_shards / 32;
+static_assert(2 * mask_words <= 32, "the two masks share one 32-word line");
 
 /// Most arenas a DeviceArena may have (grow() adds one).
 inline constexpr int max_arenas = 64;
@@ -96,6 +102,16 @@ struct ArenaDesc
     unsigned long long stack_offset; ///< first free-stack entry of this arena
     Shard*             shards;       ///< n_shards counters
     unsigned*          avail;        ///< mask_words words: bit s, shard s may hold a buffer
+                                     ///< (bumped or stacked); then mask_words words: bit s,
+                                     ///< shard s's free-stack segment may hold one (stacked())
+
+    /// @brief The mask of the shards whose free-stack segment may hold a buffer: set by
+    ///        give_back(), cleared by a take() that found the segment empty. A grown arena's
+    ///        is empty: its take()s bump without a failed pop first.
+    [[nodiscard]] CHUNK_HD unsigned* stacked() const noexcept
+    {
+        return avail + mask_words;
+    }
 
     /// @brief Buffers of shard @p s.
     [[nodiscard]] CHUNK_HD unsigned long long shard_len(int s) const noexcept
@@ -124,7 +140,9 @@ struct ArenaRef
     [[nodiscard]] __device__ T* take(long long home) const noexcept;
 
     /// @brief A buffer from shard @p s of arena @p ar, or nullptr: the shard is empty.
-    [[nodiscard]] __device__ T* take_from(const ArenaDesc<T, S>& ar, int s) const noexcept;
+    ///        @p stack_bits: the word of ar.stacked() that holds s's bit, loaded by the caller
+    ///        with the avail word (no round trip of its own): a clear bit skips the pop.
+    [[nodiscard]] __device__ T* take_from(const ArenaDesc<T, S>& ar, int s, unsigned stack_bits) const noexcept;
 
     /// @brief @p buf back to the free-stack segment of its shard. The compression pass
     ///        only, after DeviceArena::normalise(); no take() runs meanwhile.
@@ -260,10 +278,12 @@ __global__ void normalise_shards(ArenaRef<T, S> r)
 // ArenaRef
 
 /**
- * @details The home shard is tried with its atomics directly (two at most, on counters that
- *          the neighbouring chunks do not share); past it, the arena's mask names the next
- *          shards worth a try, a shard found empty clears its bit. An arena whose mask is
- *          empty costs mask_words loads.
+ * @details Per arena, the newest first: its two masks loaded at once (2 x mask_words words on
+ *          one line, independent loads: one round trip), then the home shard if marked, then
+ *          the next marked shards circularly, from these copies. A shard found empty clears
+ *          its bit in the copy and in the arena. Before, the home shard's word was loaded,
+ *          then each word of the scan again, one round trip after the other, on the way to
+ *          the publication every writer of the chunk waits for.
  */
 template <typename T, unsigned int S>
 [[nodiscard]] __device__ T* ArenaRef<T, S>::take(long long home) const noexcept
@@ -272,41 +292,41 @@ template <typename T, unsigned int S>
     for (int a = n_arenas - 1; a >= 0; --a)
     {
         const ArenaDesc<T, S>& ar = arenas[a];
-        if ((load(&ar.avail[s0 / 32]) >> (s0 % 32) & 1U) != 0)
+        unsigned               av[mask_words];
+        unsigned               st[mask_words];
+        for (int w = 0; w < mask_words; ++w)
         {
-            if (T* const b = take_from(ar, s0); b != nullptr)
-            {
-                return b;
-            }
-            (void)fetch_and(&ar.avail[s0 / 32], ~(1U << (s0 % 32)));
+            av[w] = load(&ar.avail[w]);
+            st[w] = load(&ar.stacked()[w]);
         }
+        int s = s0;
         for (int tries = 0; tries < n_shards; ++tries)
         {
-            // The first marked shard after s0, circularly: the words from s0's, rotated.
-            int s = -1;
-            for (int w = 0; w <= mask_words && s < 0; ++w)
+            // The first marked shard from s, circularly (s's own word last for its low bits).
+            int next = -1;
+            for (int k = 0; k <= mask_words && next < 0; ++k)
             {
-                const int      word = (s0 / 32 + w) % mask_words;
-                unsigned       bits = load(&ar.avail[word]);
-                const unsigned from = w == 0 ? static_cast<unsigned>(s0 % 32) + 1 : 0;
-                bits                = from >= 32 ? 0U : bits & (~0U << from);
-                if (w == mask_words)
+                const int word = (s / 32 + k) % mask_words;
+                unsigned  bits = av[word];
+                if (k == 0)
                 {
-                    bits &= (1U << (s0 % 32)) - 1; // back to s0's word: the bits below s0
+                    bits &= ~0U << (s % 32);
                 }
                 if (bits != 0)
                 {
-                    s = word * 32 + __ffs(static_cast<int>(bits)) - 1;
+                    next = word * 32 + __ffs(static_cast<int>(bits)) - 1;
                 }
             }
-            if (s < 0)
+            if (next < 0)
             {
                 break; // the arena's mask is empty
             }
-            if (T* const b = take_from(ar, s); b != nullptr)
+            s = next;
+            if (T* const b = take_from(ar, s, st[s / 32]); b != nullptr)
             {
                 return b;
             }
+            av[s / 32] &= ~(1U << (s % 32));
             (void)fetch_and(&ar.avail[s / 32], ~(1U << (s % 32)));
         }
     }
@@ -314,15 +334,21 @@ template <typename T, unsigned int S>
 }
 
 template <typename T, unsigned int S>
-[[nodiscard]] __device__ T* ArenaRef<T, S>::take_from(const ArenaDesc<T, S>& ar, int s) const noexcept
+[[nodiscard]] __device__ T*
+ArenaRef<T, S>::take_from(const ArenaDesc<T, S>& ar, int s, unsigned stack_bits) const noexcept
 {
     Shard&                   sh  = ar.shards[s];
     const unsigned long long len = ar.shard_len(s);
-    const long long          top = fetch_add(&sh.top, -1LL) - 1;
-    if (top >= 0)
+    if ((stack_bits >> (s % 32) & 1U) != 0)
     {
-        return free_stack[ar.stack_offset + static_cast<unsigned long long>(s) * ar.shard_size +
-                          static_cast<unsigned long long>(top)];
+        const long long top = fetch_add(&sh.top, -1LL) - 1;
+        if (top >= 0)
+        {
+            return free_stack[ar.stack_offset + static_cast<unsigned long long>(s) * ar.shard_size +
+                              static_cast<unsigned long long>(top)];
+        }
+        // Nothing is pushed while a phase takes: the segment stays empty until the next pass.
+        (void)fetch_and(&ar.stacked()[s / 32], ~(1U << (s % 32)));
     }
     const unsigned long long b = fetch_add(&sh.bump, 1ULL);
     if (b < len)
@@ -347,11 +373,16 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
             // The mask is 4 words: every buffer a pass gives back went through an atomic on
             // them (MI300A, a connectivity's 2^20 chunks into motifs). The pass only pushes,
             // so a bit it sees set stays set until its end: a load first.
-            unsigned* const    word = &ar.avail[s / 32];
-            const unsigned int bit  = 1U << (s % 32);
-            if ((load(word) & bit) == 0)
+            const unsigned int bit     = 1U << (s % 32);
+            unsigned* const    avail   = &ar.avail[s / 32];
+            unsigned* const    stacked = &ar.stacked()[s / 32];
+            if ((load(avail) & bit) == 0)
             {
-                (void)fetch_or(word, bit);
+                (void)fetch_or(avail, bit);
+            }
+            if ((load(stacked) & bit) == 0)
+            {
+                (void)fetch_or(stacked, bit);
             }
             return;
         }
@@ -407,7 +438,7 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     Shard* shards = allocate<Shard>(n_shards, where_);
     zero(shards, n_shards);
     const unsigned long long shard_size = (more + n_shards - 1) / n_shards;
-    std::vector<unsigned>    mask(32, 0U); // 32 words: the mask alone on its 128-byte line
+    std::vector<unsigned>    mask(32, 0U); // 32 words: the two masks alone on their 128-byte line
     for (int s = 0; s < n_shards; ++s)
     {
         if (static_cast<unsigned long long>(s) * shard_size < more)
@@ -617,6 +648,7 @@ void DeviceArena<T, S>::give_back_host(T* buf)
             ref_.free_stack[ar.stack_offset + s * ar.shard_size + static_cast<unsigned long long>(sh.top)] = buf;
             ++sh.top;
             ar.avail[s / 32] |= 1U << (s % 32);
+            ar.stacked()[s / 32] |= 1U << (s % 32);
             return;
         }
     }

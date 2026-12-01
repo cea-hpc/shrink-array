@@ -1447,6 +1447,25 @@ boucle 1,77x -> 1,64x (zero_any) et 1,54x -> 1,45x (zero) ; écritures autour de
 354 -> 258 ms et 255 -> 193 ms, fenêtre réécrite 450 -> 380 ms et 171 -> 135 ms, RMW 256 -> 220 ms
 et 240 -> 204 ms ; sommes égales.
 
+Ce qui reste de ces 27 us, démonté sur la T1000 (nsys par noyau, 5 x 2^24, intervalle 10737,
+chaque partie coupée tour à tour ; les plus gros noyaux, écritures autour de la fenêtre et
+constantes réécrites dans la fenêtre, 26,2 et 26,3 us contre 4,4 et 1,9 us à plat) : le bitmap
+`written` 6,5 et 10 us ; les takes d'une arène serrée 2 à 4 us (une arène pleine) ; le compteur
+d'attentes, la pause des attentes et les lectures atomiques du descripteur, 1 ou 2 us ensemble ;
+une fois les chunks matérialisés (une fenêtre fixe) 9,1 et 7,9 us. Le reste est la chaîne de la
+première écriture dans un chunk compressé : réservation, take, publication, chaque atomique
+device attendant la précédente, et cinq tableaux l'un après l'autre dans un thread. La fenêtre
+du banc se déplace au hasard, chaque phase matérialise des chunks : son pire cas.
+
+Un take charge maintenant les deux masques de l'arène d'un coup, `avail` et `stacked()` (les
+shards dont le segment de pile libre peut tenir un buffer, mis par un give back, effacé par un
+pop raté ; vide pour une arène qui vient de croître), sur une même ligne, et choisit ses shards
+dans ces copies : plus de pop raté avant un bump, plus de lecture du masque après chaque shard
+vide. T1000, les mêmes runs deux fois chacun : fenêtre réécrite 19,2 -> 16,5 us et
+26,4 -> 24,0 us par noyau (-10 à -14 %), écritures autour de la fenêtre -2 à -3 % ;
+kokkos_steps_bench, K noyaux à la main, écritures 57,9 -> 51,4 ms (K = 64) et 70,1 -> 61,7 ms
+(K = 256).
+
 Les buffers libres des arènes à la fin ne sont pas des arènes entières : les anciennes sont
 pleines, les buffers libres sont la queue jamais utilisée de la plus récente, le pas de
 croissance (T1000, par arène, utilisés sur ses buffers : `320/320 4734/4734 101/1263` pour un
