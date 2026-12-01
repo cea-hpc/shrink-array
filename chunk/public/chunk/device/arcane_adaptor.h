@@ -65,7 +65,8 @@
 #include <variant>     // std::variant, std::visit (DynArray)
 #include <vector>      // std::vector (to_host)
 
-#include "arcane/accelerator/RunQueue.h" // RunQueue::barrier(), executionPolicy(), eExecutionPolicy
+#include "arcane/accelerator/RunCommandLoop.h" // RUNCOMMAND_LOOP1 (Array::parallel_for_in_steps)
+#include "arcane/accelerator/RunQueue.h"       // RunQueue::barrier(), executionPolicy(), eExecutionPolicy, makeCommand
 
 #include "chunk/bit.h"                  // Bit, is_packed_bit_v (the BitArray facade)
 #include "chunk/device/array.h"         // device::Array, Writer, View, Variant, ArrayState, ArrayImage
@@ -206,6 +207,26 @@ void barrier(Q&& q, const char* what)
 
 } // namespace detail
 
+namespace step_detail
+{
+
+/// @brief f(w, i) for i in [@p lo, @p hi) by one RUNCOMMAND_LOOP1 on @p queue: a step of
+///        Array::parallel_for_in_steps. A free function: the macro's extended lambda is not
+///        in a member function, and captures nothing but these arguments.
+template <typename Q, typename W, typename F>
+void loop(Q&& queue, std::int64_t lo, std::int64_t hi, W w, F f)
+{
+    using namespace Arcane::Accelerator;
+    auto command = makeCommand(detail::queue_of(static_cast<Q&&>(queue)));
+    command << RUNCOMMAND_LOOP1(iter, static_cast<Arcane::Int32>(hi - lo))
+    {
+        auto [k] = iter();
+        f(w, lo + static_cast<std::int64_t>(k));
+    };
+}
+
+} // namespace step_detail
+
 /**
  * @brief A device array for Arcane codes: the device::Array it owns and the phases.
  * @tparam T element type, trivially copyable
@@ -306,6 +327,54 @@ class Array
         const unsigned long long folded = a_->compress();
         device::synchronize();
         return folded;
+    }
+
+    /// @brief The compression pass over the chunks holding an element of [@p lo, @p hi) only
+    ///        (device::Array::compress_range), between phases; returns the chunks folded back.
+    template <typename Q>
+    unsigned long long compress_range(Q&& queue, std::int64_t lo, std::int64_t hi)
+    {
+        detail::barrier(static_cast<Q&&>(queue), "compress_range");
+        const unsigned long long folded = a_->compress_range(lo, hi);
+        device::synchronize();
+        return folded;
+    }
+
+    /// @brief f(w, i) for i in [@p lo, @p hi), w this array's WriteAccess, as @p steps write
+    ///        phases over consecutive slices of whole chunks, each one a RUNCOMMAND_LOOP1 on
+    ///        @p queue, then end_write() and compress_range() of its slice: the arena holds
+    ///        about 1.25/steps of the range instead of all of it (as kokkos::Array's).
+    /// @details f: a `[=] ARCCORE_HOST_DEVICE (const WriteAccess<T, S, V>& w, std::int64_t i)`
+    ///          lambda. It may write any element; a read through w sees what earlier steps
+    ///          wrote. A step costs a command, two waits and a pass over its slice: a few tens
+    ///          of steps. @p steps < 1 is one step, more steps than chunks a chunk per step, and
+    ///          a slice holds at most 2^31 - 1 elements (RUNCOMMAND_LOOP1's Int32 index): more
+    ///          steps if needed.
+    template <typename Q, typename F>
+    void parallel_for_in_steps(Q&& queue, std::int64_t lo, std::int64_t hi, std::int64_t steps, const F& f)
+    {
+        lo = lo < 0 ? 0 : lo;
+        hi = hi > size() ? size() : hi;
+        if (hi <= lo)
+        {
+            return;
+        }
+        constexpr std::int64_t max_slice_chunks = 0x7fffffffLL / S; // whole chunks per Int32 loop
+        const std::int64_t     c_lo             = lo / S;
+        const std::int64_t     chunks           = (hi + S - 1) / S - c_lo;
+        const std::int64_t     at_least         = (chunks + max_slice_chunks - 1) / max_slice_chunks;
+        steps                                   = steps < at_least ? at_least : steps;
+        steps                                   = steps > chunks ? chunks : steps;
+        const std::int64_t per                  = (chunks + steps - 1) / steps; // chunks per step
+        a_->expect_phase_demand(static_cast<unsigned long long>(per));
+        for (std::int64_t c = c_lo; c < c_lo + chunks; c += per)
+        {
+            const std::int64_t s_lo = c * std::int64_t{S} > lo ? c * std::int64_t{S} : lo;
+            const std::int64_t s_hi = (c + per) * std::int64_t{S} < hi ? (c + per) * std::int64_t{S} : hi;
+            step_detail::loop(queue, s_lo, s_hi, write(queue), f);
+            end_write(queue);
+            (void)compress_range(queue, s_lo, s_hi);
+        }
     }
 
     /// @brief Makes this array the one @p state describes, between phases (waits for @p queue).

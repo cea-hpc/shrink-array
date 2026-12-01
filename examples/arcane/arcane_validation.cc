@@ -311,6 +311,114 @@ void run(Q queue, std::int64_t n, unsigned long long arena_buffers, const char* 
     }
 }
 
+/// @brief Chunks @p mirror keeps materialised once compressed: not one value, or (zero) one
+///        value other than +0.0.
+template <unsigned int S, sd::Variant V>
+unsigned long long kept_chunks(const std::vector<double>& mirror)
+{
+    const auto         n    = static_cast<std::int64_t>(mirror.size());
+    unsigned long long kept = 0;
+    for (std::int64_t c = 0; c * S < n; ++c)
+    {
+        const std::int64_t e    = (c + 1) * S < n ? (c + 1) * S : n;
+        const double       head = mirror[static_cast<std::size_t>(c * S)];
+        bool               one  = V != sd::Variant::zero || same_bits(head, 0.0);
+        for (std::int64_t i = c * S; i < e && one; ++i)
+        {
+            one = same_bits(mirror[static_cast<std::size_t>(i)], head);
+        }
+        kept += one ? 0 : 1;
+    }
+    return kept;
+}
+
+/// @brief parallel_for_in_steps and compress_range, as kokkos_validation's run_steps: the
+///        values, each slice's compression folding its own chunks, the edge cases, and the
+///        arena a whole-array write in 16 steps holds.
+template <unsigned int S, sd::Variant V, typename Q>
+void run_steps(Q queue, const char* label)
+{
+    using W                 = sc::WriteAccess<double, S, V>;
+    const std::int64_t n    = (1L << 20) + 77;
+    const double       fold = V == sd::Variant::zero ? 0.0 : 2.5; // a value the variant folds to
+    std::printf("[steps, %s] S=%u n=%lld\n", label, S, static_cast<long long>(n));
+    sc::Array<double, S, V> a(n, 64, 0.0, static_cast<unsigned long long>(n));
+    std::vector<double>     mirror(static_cast<std::size_t>(n), 0.0);
+    char                    line[160];
+
+    // 1. Every element varied, in 8 steps.
+    a.parallel_for_in_steps(queue, 0, n, 8, [=] ARCCORE_HOST_DEVICE(const W& w, std::int64_t i) { w(i) = value_of(i, 1); });
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        mirror[static_cast<std::size_t>(i)] = value_of(i, 1);
+    }
+    check(queue, a, mirror, "parallel_for_in_steps, 8 steps, varied values");
+
+    // 2. The fold value over an unaligned range in 16 steps: the chunks inside it fold, each by
+    //    its own slice's compression.
+    const std::int64_t lo = n / 9 + 3, hi = n - n / 11;
+    a.parallel_for_in_steps(queue, lo, hi, 16, [=] ARCCORE_HOST_DEVICE(const W& w, std::int64_t i) { w(i) = fold; });
+    for (std::int64_t i = lo; i < hi; ++i)
+    {
+        mirror[static_cast<std::size_t>(i)] = fold;
+    }
+    check(queue, a, mirror, "parallel_for_in_steps, 16 steps, unaligned range");
+    {
+        const unsigned long long want = kept_chunks<S, V>(mirror);
+        std::snprintf(line, sizeof line, "after the steps: %llu materialised, %llu expected", a.materialised(), want);
+        expect(a.materialised() == want, line);
+    }
+
+    // 3. Read-modify-write through w, more steps than chunks (a chunk per step), unaligned.
+    a.parallel_for_in_steps(queue, 5, 7 * S + 9, 1L << 30, [=] ARCCORE_HOST_DEVICE(const W& w, std::int64_t i) { w(i) += 1.0; });
+    for (std::int64_t i = 5; i < 7 * S + 9; ++i)
+    {
+        mirror[static_cast<std::size_t>(i)] += 1.0;
+    }
+    check(queue, a, mirror, "w(i) += 1.0, a chunk per step");
+
+    // 4. Nothing to do: an empty range, a reversed one; steps = 0 is one step, hi past size().
+    a.parallel_for_in_steps(queue, 100, 100, 4, [=] ARCCORE_HOST_DEVICE(const W& w, std::int64_t i) { w(i) = -1.0; });
+    a.parallel_for_in_steps(queue, 200, 100, 4, [=] ARCCORE_HOST_DEVICE(const W& w, std::int64_t i) { w(i) = -1.0; });
+    a.parallel_for_in_steps(queue, n - 3, n + 50, 0, [=] ARCCORE_HOST_DEVICE(const W& w, std::int64_t i) { w(i) = 7.0; });
+    for (std::int64_t i = n - 3; i < n; ++i)
+    {
+        mirror[static_cast<std::size_t>(i)] = 7.0;
+    }
+    check(queue, a, mirror, "empty and reversed ranges, steps = 0, hi past size()");
+
+    // 5. compress_range folds its own chunks only: the fold value everywhere by one ordinary
+    //    phase, then compress_range over [S + 1, 4 S + 1) (chunks 1 to 4), then compress().
+    {
+        const auto w = a.write(queue);
+        loop(queue, 0, n, [=] ARCCORE_HOST_DEVICE(std::int64_t i) { w(i) = fold; });
+        a.end_write(queue);
+        std::fill(mirror.begin(), mirror.end(), fold);
+        const unsigned long long before = a.materialised();
+        const unsigned long long got    = a.compress_range(queue, S + 1, 4 * S + 1);
+        const unsigned long long rest   = a.compress(queue);
+        std::snprintf(line, sizeof line, "compress_range: %llu folded (4 expected), then compress() %llu of %llu",
+                      got, rest, before);
+        expect(got == 4 && got + rest == before && a.materialised() == 0, line);
+        check(queue, a, mirror, "after compress_range and compress()");
+    }
+
+    // 6. The arena a whole-array write in 16 steps holds, from 64 buffers: about 1.25/16 of the
+    //    flat bytes, and no transient chunk.
+    {
+        sc::Array<double, S, V> b(n, 64, 0.0, static_cast<unsigned long long>(n));
+        const double            other = V == sd::Variant::zero ? 0.0 : 1.5; // zero: T{}, nothing to hold
+        b.parallel_for_in_steps(queue, 0, n, 16, [=] ARCCORE_HOST_DEVICE(const W& w, std::int64_t i) { w(i) = other; });
+        const double flat  = static_cast<double>(n) * sizeof(double);
+        const double share = static_cast<double>(b.arena_bytes()) / flat;
+        std::snprintf(line, sizeof line, "16 steps from 64 buffers: arena %.1f %% of the flat bytes (<= 11 %%), %llu kept",
+                      100.0 * share, b.materialised());
+        expect(share <= 0.11 && b.materialised() == 0, line);
+        std::snprintf(line, sizeof line, "16 steps: %llu transient chunks (0 expected)", b.transient_chunks());
+        expect(b.transient_chunks() == 0, line);
+    }
+}
+
 /// @brief The facade under a variant's name (zero::ArcaneArray, ...): Array(n) and its
 ///        default arena, a write phase, compress() by the variant's rule (a value 3 everywhere
 ///        folds in zero_any, in zero_or_value once 3 is the second value, never in zero),
@@ -777,6 +885,8 @@ void run_all()
     namespace sa = shrink_array;
     static_assert(std::is_same_v<sa::zero_any::ArcaneArray<double, 256>, sc::Array<double, 256, sd::Variant::zero_any>>,
                   "the per-variant names are the facade");
+    run_steps<256, sd::Variant::zero_any>(queue, "zero_any");
+    run_steps<1024, sd::Variant::zero>(queue, "zero");
     run_alias<sa::zero::ArcaneArray<double>>(queue, "zero");
     run_alias<sa::zero_any::ArcaneArray<double>>(queue, "zero_any");
     run_alias<sa::zero_or_value::ArcaneArray<double>>(queue, "zero_or_value");
