@@ -1517,9 +1517,12 @@ lancés tour à tour deux fois chacun ; sommes égales partout, mémoire inchang
 Le take seul perd 1 à 3 % sur le GH200, dont les atomiques sont bon marché : ses deux masques,
 huit lectures, y coûtent plus que le pop raté qu'ils évitent. Les buffers à zéro paient sur les
 deux, surtout sur le MI300A, dont les atomiques device traversent les XCD. Le `compress()` du
-GH200 en zero (134 -> 168 ms sur la boucle) vient sans doute du memset des arènes que
-`release_free` rend et que la phase suivante rajoute (ordonné sur le flux, il tomberait dans
-l'attente suivante) : pas mesuré.
+GH200 en zero (134 -> 168 ms sur la boucle) est du travail déplacé, pas ajouté (nsys, zero, 2^27,
+400 itérations, noyaux de la boucle) : `settle_listed` 22,6 -> 11,4 ms, `compress_chunks`
+23,7 -> 30,2 ms, tous les noyaux 185,0 -> 181,2 ms. Le settle n'écrit plus la constante dans les
+éléments que personne n'a écrits, et la passe qui les lit après lui les trouve en mémoire, plus
+dans le L2 que le settle venait de remplir (la raison probable, non mesurée par compteurs). Les
+memsets des arènes n'y sont pour rien : trois dans la boucle, 7 us.
 
 Les buffers libres des arènes à la fin ne sont pas des arènes entières : les anciennes sont
 pleines, les buffers libres sont la queue jamais utilisée de la plus récente, le pas de
