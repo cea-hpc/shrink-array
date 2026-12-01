@@ -38,7 +38,8 @@
  *          scan, not at the enqueue); a resize() up then reads T{} past the old size,
  *          and the old elements keep their value.
  *          zero_or_value's serial build folds by counters, which count the whole
- *          chunk: there the last chunk keeps its buffer (reported, not a failure).
+ *          chunk: there a counter that reaches the elements below size() is
+ *          confirmed on the buffer (counter_says_full()).
  */
 
 #include <type_traits> // std::conditional_t
@@ -125,8 +126,8 @@ int one_case(int n_chunks)
 }
 
 /// A size of @p n_full chunks plus a partial one, every element written to the
-/// fold value, then shrink_to_fit(): the chunks still holding a buffer (the last
-/// one tolerated where it cannot fold), plus the elements that read back wrong,
+/// fold value, then shrink_to_fit(): the chunks still holding a buffer, plus the
+/// elements that read back wrong,
 /// before and after a resize() up by one chunk. A template, so that the
 /// set_second_value() branch is discarded for the variants without it.
 template <typename A = Arr>
@@ -145,12 +146,9 @@ int tail_case(int n_full)
     parallel_phase([&] { pmp::current_team().for_static(0, count, [&](int index) { arr[index] = value; }); });
     arr.shrink_to_fit();
 
-    // Folding by counters (zero_or_value, serial): the counters include the tail.
-    constexpr bool counters  = chunk_config::use_zero_or_value && chunk_config::use_compression_with_counter;
-    const int      written   = arr.written_chunk_count();
-    const int      tolerated = counters ? 1 : 0;
-    int            wrong     = 0;
-    const auto&    carr      = std::as_const(arr);
+    const int   written = arr.written_chunk_count();
+    int         wrong   = 0;
+    const auto& carr    = std::as_const(arr);
     for (int index = 0; index < count; ++index)
     {
         wrong += carr[index] != value ? 1 : 0;
@@ -171,10 +169,9 @@ int tail_case(int n_full)
     {
         wrong += carr[index] != (index < count ? value : 0.0) ? 1 : 0;
     }
-    const bool ok = written <= tolerated && wrong == 0;
-    println("[{}/shrink-to-fit] {:4} chunks + a partial one: {} still hold a buffer{}, {} wrong element(s)  {}",
-            variant_name(), n_full, written, counters ? " (counters: the last one may)" : "", wrong,
-            ok ? "ok" : "FAIL");
+    const bool ok = written == 0 && wrong == 0;
+    println("[{}/shrink-to-fit] {:4} chunks + a partial one: {} still hold a buffer, {} wrong element(s)  {}",
+            variant_name(), n_full, written, wrong, ok ? "ok" : "FAIL");
     return ok ? 0 : 1;
 }
 
