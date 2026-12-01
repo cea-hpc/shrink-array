@@ -518,7 +518,9 @@ quatre threads de l'hôte sur des éléments entrelacés en mode hybride -- à S
 une taille qui finit au milieu d'un mot ; quatre mutations (une lecture-modification-écriture
 non atomique dans `elem_store`, un store simple d'un mot partiel, un settle sans la constante,
 une passe sans le masque de queue) la font chacune échouer. `device_bit_convert_validation` est
-l'aller-retour avec un `BitArray` de l'hôte.
+l'aller-retour avec un `BitArray` de l'hôte. Les deux passent, avec les autres validations
+device, sur une NVIDIA T1000, le MI300A (be8c6d3bc : le chemin HIP, chaque moitié de wavefront un
+mot) et le GH200 (400df444c), décembre 2026.
 
 ## 9. Mémoire
 
