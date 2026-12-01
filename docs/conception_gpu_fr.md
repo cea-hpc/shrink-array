@@ -1465,6 +1465,21 @@ des quinze tableaux 1,66x -> 1,41x, 1,44x -> 1,24x, 1,57x -> 1,35x, tous les tab
 1,96x -> 1,74x, 1,46x -> 1,30x, 1,87x -> 1,68x ; `compress()` inchangé. Pas
 mesuré à part là-bas.
 
+`array_conn` en tableau `pattern` (zero_any et zero_or_value) coûtait 7,8x à 8,6x le run à plat
+contre 1,3x en zero : chaque itération renumérote une bande, 256 chunks matérialisés depuis leurs
+motifs, que la passe d'une itération sur dix replie en motifs. `compress()` gardait libres 1,25
+fois la plus grosse phase et rendait les arènes vidées, si bien que les neuf phases suivant chaque
+passe faisaient regrandir l'arène l'une après l'autre : un comptage de l'arène (un noyau, une
+attente, une copie par arène), une allocation, son memset, la liste des perdus réajustée --
+environ 90 us de temps hôte par phase sur le GH200 contre un noyau de 34 us. La passe garde
+maintenant ce qu'ont pris les phases entre deux passes (`peak_cycle_`), qu'elles tenaient juste
+avant elle : le pic ne change pas. GH200, 2^27, deux runs chacun contre d5218acd1 : `array_conn`
+renuméroté 439 -> 246 ms (zero_any) et 480 -> 246 ms (zero_or_value), le `compress()` du bloc
+struct / mask / conn 118 -> 54 et 135 -> 56 ms, sa mise à jour de mask 211 -> 192 et 214 -> 194 ms ;
+la boucle de tous les tableaux 2,19x -> 1,93x et 2,14x -> 1,82x ; zero et les quinze tableaux
+principaux inchangés ; 10 Mo de buffers d'arène libres en plus à la fin dans le bloc struct /
+mask / conn (0,013 -> 0,023 Go, 0,014 -> 0,024 Go) ; sommes égales.
+
 Ce qui reste de ces 27 us, démonté sur la T1000 (nsys par noyau, 5 x 2^24, intervalle 10737,
 chaque partie coupée tour à tour ; les plus gros noyaux, écritures autour de la fenêtre et
 constantes réécrites dans la fenêtre, 26,2 et 26,3 us contre 4,4 et 1,9 us à plat) : le bitmap
