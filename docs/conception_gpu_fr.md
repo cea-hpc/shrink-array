@@ -1494,6 +1494,26 @@ par noyau, `compress()` +1 % (zero_any) et +6 % (zero). Le cas d'une attente aba
 puis la publication à zéro de la réservation, puis une écriture directe du même élément par le même
 thread) n'a pas de test : il demande claim_spin_max sondages.
 
+GH200 et MI300A, les dix-neuf tableaux à 2^27 (2000 itérations, fenêtres jusqu'à 13421, `all`),
+6c5fc9b37, le take (d278503fb) et les buffers à zéro (f3cacd996) compilés avec les mêmes options,
+lancés tour à tour deux fois chacun ; sommes égales partout, mémoire inchangée :
+
+| zero_any / zero_or_value / zero | GH200 | MI300A |
+|---|---|---|
+| écritures autour de la fenêtre, take | +2,0 / +2,9 / +2,4 % | -2,5 / -2,0 / -2,1 % |
+| les mêmes, buffers à zéro en plus | -8,6 / -9,3 / -11,2 % | -11,0 / -12,9 / -18,5 % |
+| fenêtre réécrite, take | +0,8 / +1,0 / +2,1 % | -2,2 / -3,0 / -2,4 % |
+| la même, buffers à zéro en plus | -7,2 / -8,3 / -14,3 % | -9,2 / -10,9 / -17,9 % |
+| `compress()` des tableaux principaux, buffers à zéro | -0,8 / -0,8 / **+25 %** | +1,2 / +0,7 / +1,3 % |
+| boucle, tous les tableaux : les deux contre 6c5fc9b37 | -1,7 / -1,4 / -0,9 % | -3,9 / -3,5 / -3,9 % |
+
+Le take seul perd 1 à 3 % sur le GH200, dont les atomiques sont bon marché : ses deux masques,
+huit lectures, y coûtent plus que le pop raté qu'ils évitent. Les buffers à zéro paient sur les
+deux, surtout sur le MI300A, dont les atomiques device traversent les XCD. Le `compress()` du
+GH200 en zero (134 -> 168 ms sur la boucle) vient sans doute du memset des arènes que
+`release_free` rend et que la phase suivante rajoute (ordonné sur le flux, il tomberait dans
+l'attente suivante) : pas mesuré.
+
 Les buffers libres des arènes à la fin ne sont pas des arènes entières : les anciennes sont
 pleines, les buffers libres sont la queue jamais utilisée de la plus récente, le pas de
 croissance (T1000, par arène, utilisés sur ses buffers : `320/320 4734/4734 101/1263` pour un
