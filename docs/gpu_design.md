@@ -499,6 +499,13 @@ fail. `device_bit_convert_validation` is the round trip with a host `BitArray`. 
 the other device validations, on an NVIDIA T1000, the MI300A (be8c6d3bc: the HIP path, each half
 of a wavefront a word) and the GH200 (400df444c), December 2026.
 
+The facades have it too: `shrink_array::KokkosBitArray<S>` and `KokkosBitDynArray`
+(`kokkos_adaptor.h`), `ArcaneBitArray<S>` and `ArcaneBitDynArray` (`arcane_adaptor.h`); the
+element of a write phase takes `w(i) |= b`, `&=` and `^=` as the host `BitArray`'s does.
+`rechunk_copy` does not carry a second value for `Bit` (it is `true` in every array).
+`kokkos_validation` and `arcane_validation` check them (scattered writes by consecutive threads,
+`^=`, folds to false and true, the conversion, `rechunk_to()` every size).
+
 ## 9. Memory
 
 ### 9.1 Arenas
