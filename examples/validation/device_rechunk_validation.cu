@@ -33,7 +33,10 @@
  *            instantiated: invalid_argument;
  *          - DynArray(image().state) and assign(state) take the state's chunk size;
  *          - zero_or_value keeps its second value across re-chunks;
- *          - the range operations through the DynArray overloads, and a kernel through visit().
+ *          - the range operations through the DynArray overloads, and a kernel through visit();
+ *          - RechunkDecider (rechunk_decider.h) on reports made up for each rule -- stability,
+ *            deadbands, the coarsening's multiple and cap, cooldown, anti-reversal, back-off --
+ *            then consider() on a DynArray, applied and under dry_run.
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -44,7 +47,8 @@
 #include <vector>    // std::vector
 
 #include "chunk/device/backend.h"   // allocate, copy, release, synchronize
-#include "chunk/device/dyn_array.h" // DynArray, the per-variant DeviceDynArray
+#include "chunk/device/dyn_array.h"        // DynArray, the per-variant DeviceDynArray
+#include "chunk/device/rechunk_decider.h" // RechunkDecider, RechunkPolicy
 
 namespace sa = shrink_array;
 namespace sd = shrink_array::device;
@@ -263,6 +267,123 @@ void run(const char* name, unsigned int start)
     sd::release(d);
 }
 
+/// @brief A report at current size @p cur over 256..2048 whose model memory is @p mib (MiB)
+///        per size; best: the least.
+sd::ChunkSizeReport report(unsigned int cur, const double (&mib)[4])
+{
+    sd::ChunkSizeReport rep;
+    rep.current_size = cur;
+    for (int k = 0; k < 4; ++k)
+    {
+        sd::ChunkSizeEstimate e;
+        e.size  = 256U << k;
+        e.bytes = mib[k] * 1048576.0;
+        rep.table.push_back(e);
+        rep.cur  = e.size == cur ? k : rep.cur;
+        rep.best = rep.best < 0 || e.bytes < rep.table[static_cast<std::size_t>(rep.best)].bytes ? k : rep.best;
+    }
+    return rep;
+}
+
+/// @brief The decider's rules, one report sequence each, then consider() on a DynArray.
+void run_decider()
+{
+    std::printf("[RechunkDecider]\n");
+    const double fine[4]   = {100, 200, 400, 800}; // 256 the best by far
+    const double coarse[4] = {800, 400, 200, 100}; // 2048 the best by far
+    {
+        sd::RechunkDecider d;
+        const int          key = 0;
+        const bool a0 = d.observe(&key, 0, report(1024, fine)).act, a1 = d.observe(&key, 1, report(1024, fine)).act;
+        const sd::RechunkDecider::Verdict v2 = d.observe(&key, 2, report(1024, fine));
+        expect(!a0 && !a1 && v2.act && v2.target == 256, "stability: the third report in a row moves, to the best");
+        // Now at 256, the best 512 at once: no move within the cooldown (5 ticks), then the move.
+        const double to512[4] = {800, 100, 400, 800};
+        bool         early    = false;
+        for (int t = 3; t < 7; ++t)
+        {
+            early = early || d.observe(&key, t, report(256, to512)).act;
+        }
+        const sd::RechunkDecider::Verdict v7 = d.observe(&key, 7, report(256, to512));
+        expect(!early && v7.act && v7.target == 512, "cooldown: no move within 5 ticks of the last, then the move");
+        // Now at 512, the best 256 again, the size left at tick 7: held until tick 37.
+        bool held = true;
+        for (int t = 8; t < 37; ++t)
+        {
+            held = held && !d.observe(&key, t, report(512, fine)).act;
+        }
+        const sd::RechunkDecider::Verdict v37 = d.observe(&key, 37, report(512, fine));
+        expect(held && v37.act && v37.target == 256, "anti-reversal: no move back to a size left within 30 ticks");
+    }
+    {
+        sd::RechunkDecider d;
+        const int          key      = 0;
+        const double       small[4] = {95, 100, 100, 100}; // 5 % from 512: under the 15 % deadband
+        const bool         moved    = d.observe(&key, 0, report(512, small)).act;
+        const bool due1 = d.due(&key, 1), due2 = d.due(&key, 2);
+        (void)d.observe(&key, 2, report(512, small)); // settled again: next look 4 ticks on
+        const bool due5 = d.due(&key, 5), due6 = d.due(&key, 6);
+        expect(!moved && !due1 && due2 && !due5 && due6, "deadband: no move; back-off 2 then 4 ticks between analyses");
+    }
+    {
+        sd::RechunkDecider d;
+        const int          key = 0;
+        // Coarsening from 256, capped at 1024: a gain of 20 % of 100 MiB clears the fining
+        // gate (15 %), not three times it (45 %).
+        const double mid[4] = {100, 90, 80, 70};
+        bool         m      = false;
+        for (int t = 0; t < 4; ++t)
+        {
+            m = m || d.observe(&key, t, report(256, mid)).act;
+        }
+        sd::RechunkDecider d2;
+        sd::RechunkDecider::Verdict v{};
+        for (int t = 0; t < 3; ++t)
+        {
+            v = d2.observe(&key, t, report(256, coarse));
+        }
+        expect(!m && v.act && v.target == 1024,
+               "coarsening: three times the deadband; a step capped at 4x the size (2048 -> 1024)");
+    }
+    {
+        // consider() on a DynArray of 2^20 ints, half constant runs of 300 (uniform at 256,
+        // not above), half materialised: the best is a fine size; applied, then under dry run.
+        using A               = sa::zero_any::DeviceDynArray<int>;
+        const std::int64_t n  = std::int64_t{1} << 20;
+        std::vector<int>   m(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i)
+        {
+            m[static_cast<std::size_t>(i)] = i < n / 2 ? static_cast<int>((i / 256) % 7) : static_cast<int>(i * 7919 % 1000);
+        }
+        sd::RechunkPolicy pol;
+        pol.stability_ticks = 1;
+        pol.cooldown_ticks  = 0;
+        pol.min_gain_bytes  = 0;
+        pol.min_gain_frac   = 0;
+        for (const bool dry : {false, true})
+        {
+            pol.dry_run = dry;
+            A    a(n, 1024);
+            int* d      = sd::allocate<int>(static_cast<std::size_t>(n));
+            sd::copy(d, m.data(), static_cast<std::size_t>(n));
+            sd::copy_range(a, 0, n, d);
+            (void)a.compress();
+            sd::release(d);
+            const sd::ChunkSizeReport rep  = a.analyze();
+            const unsigned int        best = rep.table[static_cast<std::size_t>(rep.best)].size;
+            sd::RechunkDecider        dec(pol);
+            const bool                act = dec.consider(a, 0, "a");
+            const unsigned int        now = a.chunk_size();
+            char line[200];
+            std::snprintf(line, sizeof line, "consider()%s: best %u, decided %d, chunk size now %u, %zu event(s)",
+                          dry ? " under dry_run" : "", best, act ? 1 : 0, now, dec.events().size());
+            expect(best != 1024 && act && dec.events().size() == 1 && now == (dry ? 1024U : best) &&
+                       a.to_host() == m && dec.analyses() == 1,
+                   line);
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -279,6 +400,7 @@ int main()
             run<sa::zero_any::DeviceDynArray<double>>("zero_any", start);
             run<sa::pattern::DeviceDynArray<int>>("pattern", start);
         }
+        run_decider();
     }
     catch (const std::exception& e)
     {

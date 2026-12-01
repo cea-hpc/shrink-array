@@ -642,6 +642,24 @@ class DynArray
     {
     }
 
+    /// @brief Array(n, arena_buffers, constant, append_capacity, where) at @p chunk_size: a
+    ///        first arena of @p arena_buffers buffers instead of one per chunk. A re-chunk sizes
+    ///        the new array's arena from the chunks then materialised, its append-buffer by
+    ///        default.
+    /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
+    DynArray(std::int64_t       n,
+             unsigned int       chunk_size,
+             unsigned long long arena_buffers,
+             T                  constant        = T{},
+             unsigned long long append_capacity = 0,
+             Memory             where           = Memory::device)
+        : where_(where)
+        , a_(make(chunk_size,
+                  [&](auto c)
+                  { return Array<T, decltype(c)::value, V>(n, arena_buffers, constant, append_capacity, where); }))
+    {
+    }
+
     /// @brief The array @p state describes, at its chunk size.
     /// @throws std::invalid_argument if @p state's chunk size is not one of the sizes.
     explicit DynArray(const ArrayState<T>& state, Memory where = Memory::device)
