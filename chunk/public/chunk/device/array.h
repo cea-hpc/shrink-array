@@ -782,6 +782,8 @@ class Array
     unsigned long long              transient_total_  = 0;       ///< transient_chunks()
     bool                            warned_transient_ = false;   ///< this array's warning written
     unsigned long long              peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
+    unsigned long long              cycle_demand_     = 0;       ///< buffers the phases since the last pass needed
+    unsigned long long              peak_cycle_       = 0;       ///< most buffers the phases between two passes needed
     unsigned long long              free_hint_        = 0;       ///< free buffers at most, while free_known_
     bool                            free_known_       = false;   ///< free_hint_ counted since the last in_use()
     bool                            headroom_due_     = false; ///< a phase ended: the next writer() checks the headroom
@@ -1109,7 +1111,8 @@ template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::keep_headroom(unsigned long long taken, unsigned long long demand, bool exact)
 {
     peak_demand_ = demand > peak_demand_ ? demand : peak_demand_;
-    free_hint_   = free_hint_ > taken ? free_hint_ - taken : 0;
+    cycle_demand_ += demand;
+    free_hint_ = free_hint_ > taken ? free_hint_ - taken : 0;
     if (exact)
     {
         free_known_ = false;
@@ -1433,11 +1436,21 @@ unsigned long long Array<T, S, V>::compress_end(FoldCounts counts)
             folded += more.folded;
         }
     }
+    // The reserve kept: what the phases between two passes took, not one phase's headroom only.
+    // Phases that each materialise new chunks until the pass folds them all back (a band of a
+    // connectivity renumbered per iteration into motif chunks, compress() every 10) gave the
+    // emptied arenas back at each pass and grew them again at nearly every phase after it: a
+    // count of the arena, an allocation, its memset and the lost list refitted, about 90 us of
+    // host time per phase (GH200, kokkos_shrink_bench's array_conn, against a 34 us kernel). The
+    // peak is unchanged: those buffers were held just before the pass.
+    peak_cycle_   = cycle_demand_ > peak_cycle_ ? cycle_demand_ : peak_cycle_;
+    cycle_demand_ = 0;
     if (folded > 0)
     {
-        const auto chunks = static_cast<unsigned long long>(n_chunks_);
-        (void)arena_.release_free(headroom() < chunks ? headroom() : chunks); // the emptied arenas, back to the device
-        free_known_ = false;                                                  // counted again at the next finish()
+        const auto               chunks = static_cast<unsigned long long>(n_chunks_);
+        const unsigned long long keep   = headroom() > peak_cycle_ ? headroom() : peak_cycle_;
+        (void)arena_.release_free(keep < chunks ? keep : chunks); // the emptied arenas, back to the device
+        free_known_ = false;                                      // counted again at the next finish()
     }
     note_transient(counts.transient);
     return folded;

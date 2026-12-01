@@ -1394,6 +1394,20 @@ rewritten 539 -> 394, 299 -> 179, 434 -> 295; read-modify-write 409 -> 346, 350 
 the arrays 1.96x -> 1.74x, 1.46x -> 1.30x, 1.87x -> 1.68x; `compress()` unchanged. Not
 measured apart there.
 
+`array_conn` in a `pattern` array (zero_any and zero_or_value) cost 7.8x to 8.6x the flat run
+against 1.3x in zero: each iteration renumbers a band, 256 chunks materialised from their motifs,
+which the pass every tenth iteration folds back to motifs. `compress()` kept free 1.25 times the
+largest phase and gave the emptied arenas back, so the nine phases after each pass grew the arena
+again, one after the other: a count of the arena (a kernel, a wait, a copy per arena), an
+allocation, its memset, the lost list refitted -- about 90 us of host time per phase on the GH200
+against a 34 us kernel. The pass now keeps what the phases between two passes took
+(`peak_cycle_`), which they held just before it: the peak does not change. GH200, 2^27, two runs
+each against d5218acd1: `array_conn` renumbered 439 -> 246 ms (zero_any) and 480 -> 246 ms
+(zero_or_value), the struct / mask / conn block's `compress()` 118 -> 54 and 135 -> 56 ms, its
+mask update 211 -> 192 and 214 -> 194 ms; the loop of all the arrays 2.19x -> 1.93x and 2.14x ->
+1.82x; zero and the fifteen main arrays unchanged; 10 MB more of free arena buffers at the end in
+the struct / mask / conn block (0.013 -> 0.023 GB, 0.014 -> 0.024 GB); checksums equal.
+
 What is left of those 27 us, taken apart on the T1000 (nsys per kernel, 5 x 2^24, interval
 10737, each part switched off in turn; the largest kernels, writes around the window and the
 window's constants rewritten, 26.2 and 26.3 us against 4.4 and 1.9 us flat): the `written` bitmap
