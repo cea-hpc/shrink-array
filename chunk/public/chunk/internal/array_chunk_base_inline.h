@@ -257,7 +257,7 @@ void ArrayChunkBase<Derived>::reserve(IndexType new_capacity)
     // resize() builds the storage; reserve() then restores the size.
     const IndexType keep = m_size_;
     derived().resize(new_capacity);
-    m_size_ = keep;
+    set_element_count(keep);
 }
 
 template <typename Derived>
@@ -451,7 +451,7 @@ void ArrayChunkBase<Derived>::push_back(InT<T> val)
 {
     if (static_cast<size_type>(m_size_) < capacity()) [[likely]]
     {
-        ++m_size_;
+        set_element_count(m_size_ + 1);
         (*this)[m_size_ - 1] = val;
         return;
     }
@@ -779,6 +779,7 @@ void ArrayChunkBase<Derived>::swap_storage_and_identity(Derived& other)
     swap(alloc_key_, other.alloc_key_);
     swap_dirty_bitset(other);
     swap(m_size_, other.m_size_);
+    swap(this->elem_count_, other.elem_count_);
     swap(chunk_count_, other.chunk_count_);
     swap(size_policy_, other.size_policy_);
     derived().swap_identity(other);

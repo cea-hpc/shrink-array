@@ -641,7 +641,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     {
         if (!empty())
         {
-            --m_size_;
+            set_element_count(m_size_ - 1);
         }
     }
 
@@ -953,7 +953,15 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      */
     void swap_storage_and_identity(Derived& other);
 
-    IndexType m_size_ = 0; ///< Number of elements exposed by size().
+    IndexType m_size_ = 0; ///< Number of elements exposed by size(); written through set_element_count().
+
+    /// @brief size() becomes @p n: m_size_ and the core's copy (ArrayChunkCore::scan_elems(),
+    ///        the scan of a partial last chunk). Every write of m_size_ goes through it.
+    void set_element_count(IndexType n) noexcept
+    {
+        m_size_ = n;
+        this->elem_count_.store(static_cast<long long>(n));
+    }
 
     /// @brief Bumped by every operation that invalidates a proxy (see operator[]).
     ///        Check builds' proxies abort on use when it changed

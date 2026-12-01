@@ -30,9 +30,8 @@
  *          Variant::zero). The rounds alternate the device's two write paths (Writer::write
  *          per span, Writer::assign per element) and the values that decide a fold: 0.0 and
  *          -0.0, a constant per chunk (distinct second values), NaN with a payload, the
- *          partial last chunk, and a round of zeros everywhere. One difference is known and
- *          accepted, and only that one (known_tail_fold): the partial last chunk, uniform over
- *          its valid elements, folds on the device and keeps its buffer on the host.
+ *          partial last chunk, and a round of zeros everywhere. The layouts must match exactly,
+ *          the partial last chunk included: it folds on both sides.
  */
 
 #include <algorithm> // std::min
@@ -228,45 +227,12 @@ void host_round(HostArray& a, const device_memory::Round& r)
     a.shrink_to_fit();
 }
 
-/**
- * @brief Whether chunk @p c is the one known difference: the partial last chunk, uniform over
- *        its valid elements, folded on the device and materialised on the host.
- * @details The host tests a chunk over its chunk_size() elements, the tail past size() included
- *          (a chunk knows neither its rank nor the array's size; ChunkElems carries
- *          chunk_size() through the compression pipeline); the tail holds the constant of the
- *          chunk's materialisation, so a last chunk uniform at another value keeps its buffer
- *          there. The device compares the elements below n only (compress.h). One buffer more on
- *          the host, the device's memory below it: a CPU fix for develop, not done (it touches
- *          the incremental compression queue, see docs/gpu_design.md stage 1).
- */
-bool known_tail_fold(const sa::ArrayState<double>& host, const sa::ArrayState<double>& dev, std::size_t c)
-{
-    const std::size_t s     = host.chunk_size;
-    const std::size_t used  = (host.size + s - 1) / s;
-    const std::size_t valid = host.size - (c * s);
-    const auto&       h     = host.chunks[c];
-    const auto&       d     = dev.chunks[c];
-    if (c + 1 != used || valid >= s || h.kind != sa::ChunkKind::materialised ||
-        (d.kind != sa::ChunkKind::first_value && d.kind != sa::ChunkKind::second_value))
-    {
-        return false;
-    }
-    for (std::size_t e = 0; e < valid; ++e)
-    {
-        if (!same_bits(h.data[e], d.value))
-        {
-            return false;
-        }
-    }
-    return true;
-}
-
 /// @brief The host layout against the device's, chunk by chunk.
 void compare(const sa::ArrayState<double>& host, const sa::ArrayState<double>& dev, int round)
 {
     const std::size_t s     = host.chunk_size;
     const std::size_t used  = (host.size + s - 1) / s;
-    long              kinds = 0, values = 0, elements = 0, mat_host = 0, mat_dev = 0, tail_folds = 0;
+    long              kinds = 0, values = 0, elements = 0, mat_host = 0, mat_dev = 0;
     for (std::size_t c = 0; c < used; ++c)
     {
         const auto& h = host.chunks[c];
@@ -275,14 +241,7 @@ void compare(const sa::ArrayState<double>& host, const sa::ArrayState<double>& d
         mat_dev += d.kind == sa::ChunkKind::materialised ? 1 : 0;
         if (h.kind != d.kind)
         {
-            if (known_tail_fold(host, dev, c))
-            {
-                ++tail_folds;
-            }
-            else
-            {
-                ++kinds;
-            }
+            ++kinds;
             continue;
         }
         if (h.kind != sa::ChunkKind::materialised)
@@ -299,11 +258,11 @@ void compare(const sa::ArrayState<double>& host, const sa::ArrayState<double>& d
     char line[240];
     std::snprintf(line, sizeof line,
                   "round %d: %ld/%ld materialised (%ld KiB of buffers on the host), %ld kinds, %ld constants, %ld "
-                  "elements differ%s",
+                  "elements differ",
                   round, mat_host, mat_dev, mat_host * static_cast<long>(s * sizeof(double)) / 1024, kinds, values,
-                  elements, tail_folds != 0 ? "; the last chunk folded on the device only (known)" : "");
+                  elements);
     expect(host.size == dev.size && host.chunk_size == dev.chunk_size && kinds == 0 && values == 0 && elements == 0 &&
-               mat_host == mat_dev + tail_folds,
+               mat_host == mat_dev,
            line);
 }
 

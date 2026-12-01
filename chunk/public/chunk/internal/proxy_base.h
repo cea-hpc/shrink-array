@@ -47,6 +47,7 @@
 #include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, make_filled: the candidate-flag rows
 #include "chunk/internal/same_value.h"                  // same_value
+#include "chunk/internal/chunk_size_policy.h"           // ChunkElems (candidate_elems)
 
 namespace shrink_array
 {
@@ -503,7 +504,37 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @details The check of a counter that says "full" before the chunk is compressed:
     ///          a raw store (arr(i) = v after alloc_chunk(), a bulk fill) bypasses the
     ///          counters, which then claim a chunk all-constant that is not.
-    [[nodiscard]] unsigned int count_raw_equal(InT<T> value, bool pending) const noexcept;
+    [[nodiscard]] unsigned int count_raw_equal(InT<T> value, bool pending) const noexcept
+    {
+        return count_raw_equal(value, pending, this->chunk_size());
+    }
+
+    /// @brief count_raw_equal() over the first @p extent elements of the buffer only.
+    [[nodiscard]] unsigned int count_raw_equal(InT<T> value, bool pending, unsigned int extent) const noexcept;
+
+    /// @brief The elements a fold of this chunk compares: chunk_size(), less the tail
+    ///        past size() of an array's partial last chunk (ChunkElems::at(); the replay
+    ///        path, which does not read ptr_on_array_, says chunk_size()).
+    [[nodiscard]] unsigned int fold_extent() const noexcept
+    {
+        return candidate_elems().at(chunk_index_).scan_count();
+    }
+
+  public:
+    /// @brief Serial counter mode: does a constant's counter @p n say the chunk may fold?
+    ///        n == chunk_size(), or, on an array's partial last chunk, n at least the
+    ///        elements below size(): the counters count the whole buffer, and the tail
+    ///        keeps the old constant. manage_full_*() then confirms on the buffer.
+    ///        Public for range_ops' fold_if_full(), as manage_full_*().
+    [[nodiscard]] bool counter_says_full(unsigned int n) const noexcept
+    {
+        return n == this->chunk_size() || counter_says_full_partial(n);
+    }
+
+  protected:
+    /// @brief counter_says_full() once n != chunk_size(): the partial last chunk's case,
+    ///        out of line (the write path's common case pays one compare).
+    [[gnu::cold, gnu::noinline]] bool counter_says_full_partial(unsigned int n) const noexcept;
 
     /// @brief This element, written raw: `values[elem_offset] = value`, or an atomic RMW
     ///        of its word for Bit. No sync; the NaN check of CHUNK_DO_CHECK builds.
@@ -767,6 +798,11 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *       during a re-chunk the two disagree.
      */
     [[nodiscard]] unsigned int chunk_size() const noexcept;
+    /// @brief The ChunkElems a queued candidate carries: chunk_size() and the array's
+    ///        size cell, from which the pass reads the elements of the chunk below size()
+    ///        when it scans it (ChunkElems::at()): push_back() grows the size without
+    ///        emptying the lists, so a count taken here could go stale.
+    [[nodiscard]] ChunkElems candidate_elems() const noexcept;
     /// @brief The owning array's slab-affinity key (0 = shared pool); frozen
     ///        twin on the replay path like chunk_size().
     [[nodiscard]] unsigned int alloc_key() const noexcept;

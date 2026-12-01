@@ -192,6 +192,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         swap(self().alloc_key_, tmp.alloc_key_);
         self().swap_dirty_bitset(tmp);
         swap(self().m_size_, tmp.m_size_);
+        swap(self().elem_count_, tmp.elem_count_);
         swap(self().chunk_count_, tmp.chunk_count_);
         swap(self().size_policy_, tmp.size_policy_);
         self().invalidate_proxies();

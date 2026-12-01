@@ -160,7 +160,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      l
 
         // The first element is the candidate second constant.
         const InT<T> second_v = Base::read_value_scan(0);
-        const auto   scan     = Base::scan_constants(first_value, second_v, size.count());
+        const auto   scan     = Base::scan_constants(first_value, second_v, size.at(chunk_index).scan_count());
 
         if (scan.first)
         {
@@ -429,7 +429,7 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
             const SecondValueRef<T> ptr_second_value =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
             const InT<T> second_v = Base::read_value_scan(0);
-            const auto   scan     = Base::scan_constants(first_value, second_v, size.count());
+            const auto   scan     = Base::scan_constants(first_value, second_v, size.at(chunk_index).scan_count());
             compact1              = scan.first;
             compact2              = scan.second;
             if (compact2)
@@ -447,9 +447,10 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
         }
         else
         {
-            const auto scan = Base::scan_constants(static_cast<T>(false), static_cast<T>(true), size.count());
-            compact1        = scan.first;
-            compact2        = scan.second;
+            const auto scan =
+                Base::scan_constants(static_cast<T>(false), static_cast<T>(true), size.at(chunk_index).scan_count());
+            compact1 = scan.first;
+            compact2 = scan.second;
             // new_second_value_ptr stays nullptr: clear_int_st() takes bool's one
             // shared array from Holder::find_second_value_ptr().
         }
