@@ -1444,8 +1444,12 @@ run in turn twice each; checksums equal everywhere, memory unchanged:
 The take alone loses 1 to 3 % on the GH200, whose atomics are cheap: its two masks, eight
 loads, cost more there than the failed pop they spare. The zero-byte buffers pay on both,
 most on the MI300A, whose device-scope atomics cross the XCDs. The GH200's `compress()` in zero
-(134 -> 168 ms over the loop) is probably the memset of the arenas that `release_free` gives back
-and the next phase adds again (stream-ordered, it would land in the next wait): not measured.
+(134 -> 168 ms over the loop) is work moved, not added (nsys, zero, 2^27, 400 iterations, kernels
+of the loop): `settle_listed` 22.6 -> 11.4 ms, `compress_chunks` 23.7 -> 30.2 ms, every kernel
+185.0 -> 181.2 ms. The settle no longer writes the constant into the elements nobody wrote, and
+the pass that reads them after it now finds them in memory, not in the L2 the settle had just
+filled (the likely reason, not measured by counters). The arenas' memsets are not it: three in
+the loop, 7 us.
 
 The free arena buffers at the end are not whole free arenas: the old arenas are full, the free
 buffers are the newest arena's never-used tail, the growth step (T1000, per arena, in use of its
