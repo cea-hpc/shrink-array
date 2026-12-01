@@ -379,24 +379,31 @@ de préférence :
    par le `writer()` suivant et non plus par `finish()` : elle compte ainsi les tampons qu'un
    `compress()` entre les deux phases a rendus. Agrandie en fin de phase, elle gardait les
    tampons de la phase et autant de libres : une crête de 2,25/K du tableau, 1,25/K maintenant.
-   `kokkos_steps_bench`, T1000, 2^26 doubles, S = 1024, a(i) = 2,5, zero_any (zero_or_value
-   pareil), temps compressions comprises :
+   `kokkos_steps_bench` (a(i) = 2,5, S = 1024 ; T1000 2^26 doubles, GH200 et MI300A 2^30
+   doubles = 8 Gio), zero_any (zero_or_value pareil), allocation du tableau comprise (un kernel :
+   son arène réservée à la construction ; par étapes : agrandie pendant l'appel), compressions
+   comprises :
 
-   | | total | x plat | crête d'arène |
-   |---|---|---|---|
-   | `parallel_for_chunks` (comme `fill_range`) | 3,5 ms | 0,83x | 0,1 % |
-   | un kernel + `compress()` | 52,6 ms | 12,5x | 100 % |
-   | `parallel_for_in_steps`, K = 16 | 44,4 ms | 10,6x | 7,8 % |
-   | `parallel_for_in_steps`, K = 64 | 53,6 ms | 12,7x | 2,0 % |
-   | `parallel_for_in_steps`, K = 256 | 62,5 ms | 14,9x | 0,5 % |
+   | | T1000 | GH200 | MI300A | crête d'arène |
+   |---|---|---|---|---|
+   | View plate : allocation + mise à zéro, écriture | 4,2 + 4,1 ms | 16,1 + 5,1 ms | 443 + 2,1 ms | 100 % |
+   | `parallel_for_chunks` (comme `fill_range`) | 3,2 ms | 2,2 ms | 1,9 ms | 0 % |
+   | un kernel + `compress()` | 46,9 ms | 55,7 ms | 602,7 ms | 100 % |
+   | `parallel_for_in_steps`, K = 16 | 47,1 ms | 47,4 ms | 212,1 ms | 7,8 % |
+   | `parallel_for_in_steps`, K = 64 | 51,9 ms | 51,9 ms | 194,8 ms | 2,0 % |
 
-   Les mêmes K phases écrites à la main avec `compress()` de tout le tableau : 55,6 ms à
-   K = 16, 74,6 ms à K = 64. Avec la réserve agrandie plus tard, leurs écritures prennent environ
-   1 ms de plus par phase qu'avant (K = 16 : 38 -> 54 ms pour 14,1 -> 7,8 % du tableau),
-   probablement parce que les prises trouvent plus de shards vides dans une arène plus juste
-   (non mesuré). `kokkos_shrink_bench` est inchangé (T1000, 24 200 : boucle 1,24x -> 1,25x
-   zero_any, 1,16x zero, même mémoire et mêmes checksums). Une écriture uniforme de toute une
-   plage reste l'affaire de `fill_range` ou `parallel_for_chunks`, qui ne prennent aucun tampon.
+   Par étapes n'est pas plus lent qu'un kernel dès que l'allocation compte : le MI300A paie
+   447 ms de `hipMalloc` pour une arène de 8 Gio (la View plate autant), 12 ms pour les 640 Mio
+   des étapes. Sans l'allocation, un kernel coûte 41,4 ms sur le GH200 et 155,6 ms sur le
+   MI300A. Les mêmes K phases écrites à la main avec `compress()` de tout le tableau : GH200
+   53,4 ms à K = 16, MI300A 213,6 ms ; T1000 65,9 ms. Avec la réserve agrandie plus tard, leurs
+   écritures prennent environ 1 ms de plus par phase sur la T1000 qu'avant (K = 16 : 38 -> 54 ms
+   pour 14,1 -> 7,8 % du tableau), probablement parce que les prises trouvent plus de shards
+   vides dans une arène plus juste (non mesuré). `kokkos_shrink_bench` est inchangé (T1000,
+   24 200 : boucle 1,24x -> 1,25x zero_any, 1,16x zero, même mémoire et mêmes checksums) ; les
+   validations device et Kokkos passent sur la T1000, le GH200 et le MI300A. Une écriture
+   uniforme de toute une plage reste l'affaire de `fill_range` ou `parallel_for_chunks`, qui ne
+   prennent aucun tampon.
 
 ## 8. Les variantes
 

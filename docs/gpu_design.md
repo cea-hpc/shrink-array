@@ -362,25 +362,30 @@ order of preference:
    The arena's headroom (the largest phase's demand and a quarter more) is grown by the
    next `writer()` and no longer by `finish()`, so it counts the buffers a `compress()` between
    the two phases gave back. Grown at the end of the phase, it kept the phase's buffers and as
-   many again free: a peak of 2.25/K of the array, 1.25/K now. `kokkos_steps_bench`, T1000,
-   2^26 doubles, S = 1024, a(i) = 2.5, zero_any (zero_or_value the same), times with the
-   compressions:
+   many again free: a peak of 2.25/K of the array, 1.25/K now. `kokkos_steps_bench`
+   (a(i) = 2.5, S = 1024; T1000 2^26 doubles, GH200 and MI300A 2^30 doubles = 8 GiB),
+   zero_any (zero_or_value the same), the array's allocation included (one kernel: its arena
+   reserved at construction; in steps: grown inside the call), compressions included:
 
-   | | total | x flat | arena peak |
-   |---|---|---|---|
-   | `parallel_for_chunks` (as `fill_range`) | 3.5 ms | 0.83x | 0.1 % |
-   | one kernel + `compress()` | 52.6 ms | 12.5x | 100 % |
-   | `parallel_for_in_steps`, K = 16 | 44.4 ms | 10.6x | 7.8 % |
-   | `parallel_for_in_steps`, K = 64 | 53.6 ms | 12.7x | 2.0 % |
-   | `parallel_for_in_steps`, K = 256 | 62.5 ms | 14.9x | 0.5 % |
+   | | T1000 | GH200 | MI300A | arena peak |
+   |---|---|---|---|---|
+   | flat View: allocation + zero-init, write | 4.2 + 4.1 ms | 16.1 + 5.1 ms | 443 + 2.1 ms | 100 % |
+   | `parallel_for_chunks` (as `fill_range`) | 3.2 ms | 2.2 ms | 1.9 ms | 0 % |
+   | one kernel + `compress()` | 46.9 ms | 55.7 ms | 602.7 ms | 100 % |
+   | `parallel_for_in_steps`, K = 16 | 47.1 ms | 47.4 ms | 212.1 ms | 7.8 % |
+   | `parallel_for_in_steps`, K = 64 | 51.9 ms | 51.9 ms | 194.8 ms | 2.0 % |
 
-   The same K phases written by hand with `compress()` of the whole array: 55.6 ms at K = 16,
-   74.6 ms at K = 64. With the headroom grown later, their writes are about 1 ms slower per
-   phase than before (K = 16: 38 -> 54 ms for 14.1 -> 7.8 % of the array), probably because the
-   takes find more shards empty in a tighter arena (not measured). `kokkos_shrink_bench` is
-   unchanged (T1000, 24 200: loop 1.24x -> 1.25x zero_any, 1.16x zero, same memory and
-   checksums). A uniform write of a whole range still belongs in `fill_range` or
-   `parallel_for_chunks`, which take no buffer at all.
+   In steps is no slower than one kernel once the allocation counts: the MI300A pays
+   447 ms of `hipMalloc` for an 8 GiB arena (the flat View as much), 12 ms for the steps'
+   640 MiB. Without the allocation, one kernel costs 41.4 ms on the GH200 and 155.6 ms on
+   the MI300A. The same K phases written by hand with `compress()` of the whole array: GH200
+   53.4 ms at K = 16, MI300A 213.6 ms; T1000 65.9 ms. With the headroom grown later their
+   writes are about 1 ms slower per phase on the T1000 than before (K = 16: 38 -> 54 ms for
+   14.1 -> 7.8 % of the array), probably because the takes find more shards empty in a tighter
+   arena (not measured). `kokkos_shrink_bench` is unchanged (T1000, 24 200: loop 1.24x ->
+   1.25x zero_any, 1.16x zero, same memory and checksums); the device and Kokkos validations
+   pass on the T1000, the GH200 and the MI300A. A uniform write of a whole range still belongs
+   in `fill_range` or `parallel_for_chunks`, which take no buffer at all.
 
 ## 8. The variants
 

@@ -30,7 +30,10 @@
  *            chunks/K + 64 buffers (what the split needs; the peak is the largest arena seen);
  *          - kokkos::Array::parallel_for_in_steps(K), from an arena of 64 buffers (its time
  *            includes the compressions; the peak is the arena at the end).
- *          Every run checks the sum of the elements read back.
+ *          The arrays' construction (their first arena) is timed apart ("alloc"; "+ alloc" adds
+ *          it): by hand the arena is reserved there, in steps it grows inside the call (on the
+ *          MI300A a hipMalloc of gigabytes costs hundreds of milliseconds). Every run checks the
+ *          sum of the elements read back.
  *          Usage: kokkos_steps_bench [log2 of the elements, 26] [repetitions, best kept, 3]
  */
 
@@ -38,6 +41,7 @@
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::setvbuf
 #include <cstdlib>   // std::atoi
+#include <optional>  // std::optional (the allocations timed)
 
 #include <Kokkos_Core.hpp> // Kokkos::View, parallel_for, parallel_reduce, Timer
 
@@ -67,7 +71,8 @@ double timed(F&& f)
 
 struct Result
 {
-    double write   = 1e30; ///< the write phases (and, in steps, their compressions), best run
+    double alloc   = 0;    ///< the array's construction (its first arena), best run
+    double write   = 1e30; ///< the write phases (and, in steps, their compressions and the arena's growth)
     double comp    = 0;    ///< the compressions by hand, same run
     double peak_mb = 0;
     double held_mb = 0;
@@ -102,7 +107,10 @@ Result run(Int n, int k_steps, bool by_hand, int reps)
     const unsigned long long chunks = static_cast<unsigned long long>((n + S - 1) / S);
     for (int r = 0; r < reps; ++r)
     {
-        auto   a    = make<V>(n, by_hand ? chunks / static_cast<unsigned long long>(k_steps) + 64 : 64);
+        std::optional<sk::Array<double, S, V>> held;
+        const double                            ta =
+            timed([&] { held.emplace(make<V>(n, by_hand ? chunks / static_cast<unsigned long long>(k_steps) + 64 : 64)); });
+        auto&  a    = *held;
         double peak = static_cast<double>(a.arena_bytes());
         double tw   = 0;
         double tc   = 0;
@@ -131,8 +139,9 @@ Result run(Int n, int k_steps, bool by_hand, int reps)
             peak = std::max(peak, static_cast<double>(a.arena_bytes()));
         }
         best.ok = best.ok && sum_ok(a, n);
-        if (tw + tc < best.write + best.comp)
+        if (ta + tw + tc < best.alloc + best.write + best.comp)
         {
+            best.alloc   = ta;
             best.write   = tw;
             best.comp    = tc;
             best.peak_mb = peak / 1048576.0;
@@ -160,14 +169,14 @@ void variant(const char* name, Int n, int reps, double flat)
     {
         std::printf("  %s\n", by_hand ? "K kernels by hand, compress() after each, arena from chunks/K + 64"
                                       : "parallel_for_in_steps(K), arena from 64 buffers (compressions included)");
-        std::printf("  %5s %10s %12s %10s %8s %10s %7s %4s\n", "K", "write ms", "compress ms", "total ms", "x flat",
-                    "peak MB", "% flat", "ok");
+        std::printf("  %5s %9s %10s %12s %10s %8s %13s %10s %7s %4s\n", "K", "alloc ms", "write ms", "compress ms",
+                    "total ms", "x flat", "+ alloc ms", "peak MB", "% flat", "ok");
         for (const int k : steps_list)
         {
             const Result x = run<V>(n, k, by_hand, reps);
-            std::printf("  %5d %10.2f %12.2f %10.2f %8.2f %10.1f %6.1f%% %4s\n", k, x.write * 1e3, x.comp * 1e3,
-                        (x.write + x.comp) * 1e3, (x.write + x.comp) / flat, x.peak_mb, 100.0 * x.peak_mb / flat_mb,
-                        x.ok ? "yes" : "NO");
+            std::printf("  %5d %9.2f %10.2f %12.2f %10.2f %8.2f %13.2f %10.1f %6.1f%% %4s\n", k, x.alloc * 1e3,
+                        x.write * 1e3, x.comp * 1e3, (x.write + x.comp) * 1e3, (x.write + x.comp) / flat,
+                        (x.alloc + x.write + x.comp) * 1e3, x.peak_mb, 100.0 * x.peak_mb / flat_mb, x.ok ? "yes" : "NO");
         }
     }
 }
@@ -180,17 +189,21 @@ int main(int argc, char** argv)
     Kokkos::ScopeGuard guard(argc, argv);
     const Int n    = Int{1} << (argc > 1 ? std::atoi(argv[1]) : 26);
     const int reps = argc > 2 ? std::max(std::atoi(argv[2]), 1) : 3;
-    double    flat = 1e30;
+    double    flat       = 1e30;
+    double    flat_alloc = 0;
     {
-        Kokkos::View<double*> v("flat", n);
+        std::optional<Kokkos::View<double*>> held;
+        flat_alloc = timed([&] { held.emplace("flat", n); }); // allocation and zero-initialisation
+        auto& v    = *held;
         for (int r = 0; r < reps; ++r)
         {
             flat = std::min(flat, timed([&] { Kokkos::parallel_for("flat", n, KOKKOS_LAMBDA(Int i) { v(i) = value; }); }));
         }
     }
-    std::printf("kokkos_steps_bench: n = %lld doubles (%.0f MB flat), S = %u, %s; flat write %.2f ms\n",
+    std::printf("kokkos_steps_bench: n = %lld doubles (%.0f MB flat), S = %u, %s; flat write %.2f ms, "
+                "the View's allocation and zero-initialisation %.2f ms\n",
                 static_cast<long long>(n), static_cast<double>(n) * sizeof(double) / 1048576.0, S,
-                Kokkos::DefaultExecutionSpace::name(), flat * 1e3);
+                Kokkos::DefaultExecutionSpace::name(), flat * 1e3, flat_alloc * 1e3);
     variant<sd::Variant::zero_any>("zero_any", n, reps, flat);
     variant<sd::Variant::zero_or_value>("zero_or_value (second value = v)", n, reps, flat);
     return 0;
