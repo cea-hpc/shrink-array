@@ -1312,11 +1312,18 @@ segments of 4096 all false, all true, random or scattered (a `KokkosBitArray` in
 the variant's `Array<bool>` otherwise, 32 bools per word against the flat run, as
 `std::vector<bool>`); `array_conn`, the 8 node numbers of about sz/32 / 8 hexahedra, a band in 16
 renumbered every iteration (a `pattern` array in `zero_or_value` and `zero_any`, `zero`
-otherwise). One thread per element; timed, measured and checked apart from the five arrays,
-whose lines do not change, then a total of all the arrays. `--no_struct`, `--no_mask`,
+otherwise). One thread per element; timed, measured and checked apart from the main arrays
+(below), then a total of all the arrays. `--no_struct`, `--no_mask`,
 `--no_conn`, `--mask_scale x` and `--conn_scale x` as on the CPU. The indices are 64-bit, as in
-shrink_bench's int64 declination. Not ported: the other element types (complex, float, short,
-char, long, quant, bool), the teams, the stress phases, deferred writes, rechunking.
+shrink_bench's int64 declination. And the ten other arrays of `bench_phase_fill.cpp` /
+`bench_phase_compute.cpp` (`array_int`, `_complex` as `Kokkos::complex`, `_float`, `_short`,
+`_char`, `_long`, `_ulong`, `_quant`, `_bool`, `_bool_bits`, a `BitArray` in `zero_or_value`): the
+phases then run the CPU's loop bodies over the fifteen arrays, one fused kernel per CPU loop -- the
+parts of the five the bench had left out included (the read-modify-write's updates of arr2 to
+arr5, the band [4/10, 5/10) of the window, the read passes' flag from `array_bool`) -- with the
+chains of operators on one element in registers. `--no_others` gives the five-array bench back,
+the one the tables of this section measure. Not ported: the teams, the stress phases, the reset
+sweep's range operations, deferred writes, rechunking.
 
 The claim waits were not the cost of those writes: what the waiters waited for was. A take past
 an empty home shard looked at the shards one by one, two dependent loads each, 29 on average

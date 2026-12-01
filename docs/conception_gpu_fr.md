@@ -1380,11 +1380,18 @@ float) de sz éléments, leur fenêtre écrite à chaque itération et remise à
 pour le run à plat, comme `std::vector<bool>`) ; `array_conn`, les 8 numéros de nœuds d'environ
 sz/32 / 8 hexaèdres, une bande sur 16 renumérotée à chaque itération (un tableau `pattern` en
 `zero_or_value` et `zero_any`, `zero` sinon). Un thread par élément ; chronométrés, mesurés et
-vérifiés à part des cinq tableaux, dont les lignes ne changent pas, puis un total de tous les
+vérifiés à part des tableaux principaux (plus bas), puis un total de tous les
 tableaux. `--no_struct`, `--no_mask`, `--no_conn`, `--mask_scale x` et `--conn_scale x` comme sur
-le CPU. Les indices sont sur 64 bits, comme dans la déclinaison int64 de shrink_bench. Non portés :
-les autres types d'éléments (complex, float, short, char, long, quant, bool), les équipes, les
-phases de stress, les écritures différées, le rechunk.
+le CPU. Les indices sont sur 64 bits, comme dans la déclinaison int64 de shrink_bench. Et les dix autres tableaux de
+`bench_phase_fill.cpp` / `bench_phase_compute.cpp` (`array_int`, `_complex` en `Kokkos::complex`,
+`_float`, `_short`, `_char`, `_long`, `_ulong`, `_quant`, `_bool`, `_bool_bits`, un `BitArray` en
+`zero_or_value`) : les phases exécutent alors les corps de boucle du CPU sur les quinze tableaux, un
+noyau fusionné par boucle du CPU -- y compris les parties des cinq que le bench avait laissées (les
+mises à jour d'arr2 à arr5 de la lecture-modification-écriture, la bande [4/10, 5/10) de la
+fenêtre, le drapeau des passes de lecture tiré d'`array_bool`) -- avec les chaînes d'opérateurs sur
+un élément en registres. `--no_others` redonne le bench à cinq tableaux, celui que mesurent les
+tableaux de cette section. Non portés : les équipes, les phases de stress, les opérations de plage
+du balayage de remise à zéro, les écritures différées, le rechunk.
 
 Les attentes de réservation n'étaient pas le coût de ces écritures : ce qu'elles attendaient
 l'était. Un take passé un shard d'origine vide regardait les shards un par un, deux lectures
