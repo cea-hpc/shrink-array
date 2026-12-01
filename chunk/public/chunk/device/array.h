@@ -157,7 +157,12 @@ __global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaR
     {
         if (desc[c].buf != nullptr)
         {
-            arena.give_back(untag(desc[c].buf));
+            unit_t<T>* const buf = untag(desc[c].buf);
+            if constexpr (zero_filled_v<T, S, V>)
+            {
+                clear_elements(buf, 0, S); // the arena's free buffers are zero bytes
+            }
+            arena.give_back(buf);
             desc[c].buf = nullptr;
         }
     }
@@ -805,7 +810,7 @@ Array<T, S, V>::Array(std::int64_t       n,
     , append_capacity_(append_capacity != 0                ? append_capacity
                        : arena_buffers * S / 100 > 4096ULL ? arena_buffers * S / 100
                                                            : 4096ULL)
-    , arena_(arena_buffers, where)
+    , arena_(arena_buffers, where, zero_filled_v<T, S, V>)
 {
     if (V == Variant::zero && !same_value(constant, T{}))
     {
@@ -1924,6 +1929,10 @@ void Array<T, S, V>::end_host_write()
     arena_.normalise_host();
     for (P* const buf : host_lost_)
     {
+        if constexpr (zero_filled_v<T, S, V>)
+        {
+            std::fill_n(buf, units, P{}); // filled before its publication was lost
+        }
         arena_.give_back_host(buf);
     }
     host_lost_.clear();

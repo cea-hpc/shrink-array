@@ -136,7 +136,8 @@ struct ArenaRef
     T**                    free_stack = nullptr; ///< one segment per shard of every arena
 
     /// @brief A buffer for chunk @p home, or nullptr when every arena is exhausted. Write
-    ///        kernels only. Its contents are whatever its last owner left.
+    ///        kernels only. Its contents are whatever its last owner left (zero bytes in an
+    ///        arena of zero_fill: every giver back clears it first).
     [[nodiscard]] __device__ T* take(long long home) const noexcept;
 
     /// @brief A buffer from shard @p s of arena @p ar, or nullptr: the shard is empty.
@@ -163,7 +164,9 @@ class DeviceArena
   public:
     /// @brief A first arena of @p n_buffers buffers (none if 0: take() returns nullptr), its
     ///        buffers and bookkeeping in @p where memory (shared: take_host(), give_back_host()).
-    explicit DeviceArena(unsigned long long n_buffers, Memory where = Memory::device);
+    ///        @p zero_fill: every arena's buffers of zero bytes when it is added (zero_filled_v;
+    ///        the givers back keep them so).
+    explicit DeviceArena(unsigned long long n_buffers, Memory where = Memory::device, bool zero_fill = false);
     ~DeviceArena();
     DeviceArena(const DeviceArena&)            = delete;
     DeviceArena& operator=(const DeviceArena&) = delete;
@@ -233,7 +236,8 @@ class DeviceArena
     unsigned long long*          d_used_  = nullptr; ///< max_arenas counts (release_free)
     unsigned long long           total_   = 0;
     ArenaRef<T, S>               ref_{};
-    Memory                       where_ = Memory::device;
+    Memory                       where_     = Memory::device;
+    bool                         zero_fill_ = false;
 };
 
 namespace kernels
@@ -393,7 +397,8 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
 // DeviceArena
 
 template <typename T, unsigned int S>
-DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers, Memory where) : where_(where)
+DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers, Memory where, bool zero_fill)
+    : where_(where), zero_fill_(zero_fill)
 {
     d_descs_    = allocate<ArenaDesc<T, S>>(max_arenas, where_);
     d_used_     = allocate<unsigned long long>(max_arenas);
@@ -434,7 +439,15 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     {
         throw std::runtime_error("shrink_array::device::DeviceArena::grow: more than max_arenas arenas");
     }
-    T*     base   = allocate<T>(static_cast<std::size_t>(more) * S, where_);
+    T* base = allocate<T>(static_cast<std::size_t>(more) * S, where_);
+    if (zero_fill_)
+    {
+        zero(base, static_cast<std::size_t>(more) * S); // stream-ordered before any kernel that takes
+        if (where_ == Memory::shared)
+        {
+            synchronize(); // a host phase grows and fills a buffer at once (Array::host_take)
+        }
+    }
     Shard* shards = allocate<Shard>(n_shards, where_);
     zero(shards, n_shards);
     const unsigned long long shard_size = (more + n_shards - 1) / n_shards;

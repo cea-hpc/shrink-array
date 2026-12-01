@@ -1395,6 +1395,22 @@ load of the mask after each empty shard. T1000, the same runs twice each: window
 -3 %; kokkos_steps_bench, K kernels by hand, writes 57.9 -> 51.4 ms (K = 64) and 70.1 -> 61.7 ms
 (K = 256).
 
+After it, the bitmap weighs less: switched off altogether, 1 to 3 us per kernel. Those writes of
+`Writer::assign` into a chunk whose constant is zero bytes now set no bit: the arena's free
+buffers are kept of zero bytes (`zero_filled_v`: integers, float, double; not pattern, not Bit),
+by a memset when an arena is added and by every giver back (`compress()` clears a buffer that
+folds to a nonzero constant, and the tail of the last chunk; `release_all`, `reclaim_lost` and
+the host phase's lost buffers clear theirs), so a buffer published over such a chunk
+(`zeroed_tag`) reads the constant wherever nothing was written, and its settle fills nothing. A
+chunk that appended in the phase keeps the bit (the replay must see a write after an append);
+its `appended` word is loaded with the descriptor, one round trip for both: loaded after it, the
+check cost what the bit costs. In kokkos_shrink_bench half of those writes take the new path in
+zero_any, all of them in zero. T1000, against the take above, two runs each: window rewritten
+-6 to -13 % per kernel (zero_any 3.45 -> 3.23 ms in all, zero 2.10 -> 1.90 ms), writes around the
+window -2 to -5 % per kernel, `compress()` +1 % (zero_any) and +6 % (zero). The case of a wait
+given up (an append, then the claim's zero-byte publication, then a direct write of the same
+element by the same thread) has no test: it needs claim_spin_max polls.
+
 The free arena buffers at the end are not whole free arenas: the old arenas are full, the free
 buffers are the newest arena's never-used tail, the growth step (T1000, per arena, in use of its
 buffers: `320/320 4734/4734 101/1263` for an array of the zero variant). `release_free` gives

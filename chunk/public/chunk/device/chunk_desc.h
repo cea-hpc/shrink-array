@@ -34,11 +34,11 @@
 #include <array>       // std::array
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uintptr_t
-#include <type_traits> // std::is_arithmetic_v, std::make_unsigned_t
+#include <type_traits> // std::is_arithmetic_v, std::is_integral_v, std::make_unsigned_t
 
 #include "chunk/device/packed.h"        // unit_t: a buffer of Bit is words of bits
 #include "chunk/internal/host_device.h" // CHUNK_HD
-#include "chunk/internal/same_value.h"  // internal::is_std_complex, same_value
+#include "chunk/internal/same_value.h"  // internal::is_std_complex, same_value, internal::bitwise_float_v
 
 namespace shrink_array::device
 {
@@ -211,7 +211,8 @@ template <typename T>
 }
 
 /// The bit of ChunkDesc::buf that marks a fresh buffer: its elements are valid only where the
-/// chunk's `written` bitmap says so, the others take the constant when it is settled. Bit 1:
+/// chunk's `written` bitmap says so, the others take the constant when it is settled (unless
+/// zeroed_tag: then every element of the buffer is valid). Bit 1:
 /// a buffer is aligned on its elements (4 bytes at least) and busy_mark() is bit 0.
 inline constexpr std::uintptr_t fresh_tag = 2;
 
@@ -229,11 +230,55 @@ template <typename T>
     return reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(p) | fresh_tag);
 }
 
+/// The bit of ChunkDesc::buf, with fresh_tag, that marks a fresh buffer of zero bytes over a
+/// chunk whose constant is zero bytes (zero_filled_v): an element never written reads the
+/// constant from the buffer itself, so writers set no `written` bit (unless the chunk appended)
+/// and the settle fills nothing. Bit 2: such a buffer is 8 bytes aligned (zero_filled_v).
+inline constexpr std::uintptr_t zeroed_tag = 4;
+
+/// @brief Whether @p p is a fresh buffer of zero bytes (tag_zeroed()).
+template <typename T>
+[[nodiscard]] CHUNK_HD inline bool is_zeroed(const T* p) noexcept
+{
+    return (reinterpret_cast<std::uintptr_t>(p) & zeroed_tag) != 0;
+}
+
+/// @brief Buffer @p p marked fresh, of zero bytes.
+template <typename T>
+[[nodiscard]] CHUNK_HD inline T* tag_zeroed(T* p) noexcept
+{
+    return reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(p) | fresh_tag | zeroed_tag);
+}
+
 /// @brief The buffer behind a fresh mark (identity on an unmarked one).
 template <typename T>
 [[nodiscard]] CHUNK_HD inline T* untag(T* p) noexcept
 {
-    return reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(p) & ~fresh_tag);
+    return reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(p) & ~(fresh_tag | zeroed_tag));
+}
+
+/**
+ * @brief Whether the free buffers of an array's arena are kept of zero bytes: a buffer
+ *        published by Writer::assign over a chunk whose constant is zero bytes then needs no
+ *        `written` bit (docs/gpu_design.md 13).
+ * @details Element types whose same_value() compares the bits (integers, float, double): a
+ *          chunk folded to zero is zero bytes. Not pattern (its motif chunks), not the packed
+ *          Bit (a word per 32 elements, its own settle), and buffers 8 bytes aligned (zeroed_tag).
+ */
+template <typename T, unsigned int S, Variant V>
+inline constexpr bool zero_filled_v =
+    V != Variant::pattern && !is_packed_bit_v<T> && (std::is_integral_v<T> || internal::bitwise_float_v<T>) &&
+    (S * sizeof(T)) % 8 == 0;
+
+/// @brief Elements [@p from, @p to) of buffer @p buf back to zero bytes, by one thread: a buffer
+///        given back to an arena of zero_filled_v off the compression pass (rare paths).
+template <typename T>
+CHUNK_HD inline void clear_elements(T* buf, unsigned int from, unsigned int to) noexcept
+{
+    for (unsigned int k = from; k < to; ++k)
+    {
+        buf[k] = T{};
+    }
 }
 
 } // namespace shrink_array::device

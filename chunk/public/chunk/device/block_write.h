@@ -38,6 +38,10 @@
  *          - A fresh buffer (published by another block of the same kernel, or of an earlier
  *            one not settled yet): the block writes its elements and sets their bits in the
  *            chunk's `written` bitmap (one relaxed atomic or per 32 elements).
+ *          - Writer::assign over a chunk whose constant is zero bytes (zero_filled_v): the arena's
+ *            free buffers are kept of zero bytes, so the buffer it publishes (zeroed_tag) reads
+ *            the constant wherever nothing was written, and its writes set no bit -- unless the
+ *            chunk appended in the phase (replay_appends needs to see a write after an append).
  *          - After the kernel, settle_fresh puts the constant where no bit is set, clears the
  *            bitmap and removes the tag. Read kernels never see a tag.
  *
@@ -245,7 +249,11 @@ __device__ void settle_chunk(const Writer<T, S, V>& w, std::int64_t c, int lane)
     P* const        p        = untag(buf);
     const T         constant = constant_of(d);
     unsigned* const bits     = w.written + c * Writer<T, S, V>::words;
-    if constexpr (is_packed_bit_v<T>)
+    if (is_zeroed(buf))
+    {
+        // Zero bytes where nothing was written: the constant already (uniform per warp).
+    }
+    else if constexpr (is_packed_bit_v<T>)
     {
         // A word of the buffer per word of the bitmap: the written bits kept, the constant elsewhere.
         const unsigned fill = unit_of(constant);
@@ -327,14 +335,23 @@ __global__ void reclaim_lost(Writer<T, S, V> w, unsigned long long n)
 {
     const unsigned long long stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
     const unsigned long long first  = blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x;
+    // Written by a block before its publication was lost: back to zero bytes first.
     for (unsigned long long k = first; k < n; k += stride)
     {
+        if constexpr (zero_filled_v<T, S, V>)
+        {
+            clear_elements(w.lost[k], 0, S);
+        }
         w.arena.give_back(w.lost[k]);
     }
     for (unsigned long long k = first; k < w.spare_slots; k += stride)
     {
         if (w.spare[k] != nullptr)
         {
+            if constexpr (zero_filled_v<T, S, V>)
+            {
+                clear_elements(w.spare[k], 0, S);
+            }
             w.arena.give_back(w.spare[k]);
             w.spare[k] = nullptr;
         }
@@ -666,7 +683,17 @@ template <typename T, unsigned int S, Variant V>
 __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept
 {
     P* const mine = arena.take(c);
-    P* const publ = mine != nullptr ? tag_fresh(mine) : nullptr;
+    P*       publ = nullptr;
+    if (mine != nullptr)
+    {
+        // An arena buffer is zero bytes there: over a constant of zero bytes, no `written` bit.
+        bool zeroed = false;
+        if constexpr (zero_filled_v<T, S, V>)
+        {
+            zeroed = same_value(constant_of(d), zero_value<T>());
+        }
+        publ = zeroed ? tag_zeroed(mine) : tag_fresh(mine);
+    }
     (void)exchange_ptr(&d.buf, publ);
     if (publ != nullptr)
     {
@@ -916,10 +943,16 @@ __device__ void Writer<T, S, V>::mark_written(std::int64_t c, unsigned int e) co
 template <typename T, unsigned int S, Variant V>
 __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexcept
 {
-    const std::int64_t c   = i / S;
-    const auto         e   = static_cast<unsigned int>(i % S);
-    ChunkDesc<T, V>&   d   = desc[c];
-    P*                 buf = load_ptr(&d.buf);
+    const std::int64_t c = i / S;
+    const auto         e = static_cast<unsigned int>(i % S);
+    // The chunk's `appended` bit, loaded with the descriptor (two independent loads: one round
+    // trip): what it must show is this thread's own earlier appends, done before this call. A
+    // load after the descriptor's, on the way to the write, cost what the `written` bit it
+    // spares a zero-byte buffer costs (T1000, kokkos_shrink_bench: writes around the window
+    // +1 to +2 us per kernel).
+    const bool       app = ((device::load(&appended[c >> 5]) >> (c & 31)) & 1U) != 0;
+    ChunkDesc<T, V>& d   = desc[c];
+    P*               buf = load_ptr(&d.buf);
     if (buf == nullptr || buf == busy_mark<P>())
     {
         if (same_value(v, unwritten_of(d, e)))
@@ -932,7 +965,7 @@ __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexce
             //    run to run). Not the phase's append count: one wait given up made every write of
             //    a constant append, millions on windows of 10^7 elements (GH200: the append-buffer
             //    overflowed, the rewrite 591x flat).
-            if (chunk_appended(c))
+            if (app)
             {
                 append(i, v);
             }
@@ -948,7 +981,13 @@ __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexce
     if (is_fresh(buf))
     {
         elem_store<T>(untag(buf), e, v); // 3. the element, then its bit
-        mark_written(c, e);
+        // A zero-byte buffer over a zero constant reads right without it -- unless the chunk
+        // appended: replay_appends must see that this write came after an append of the same
+        // element (this thread's own appends, the only ones of this element: its bit is seen).
+        if (!is_zeroed(buf) || app)
+        {
+            mark_written(c, e);
+        }
         return;
     }
     elem_store<T>(buf, e, v); // 4. a buffer of an earlier kernel
@@ -959,20 +998,31 @@ template <typename T, unsigned int S, Variant V>
 {
     const std::int64_t     c   = i / S;
     const auto             e   = static_cast<unsigned int>(i % S);
+    const bool             app = chunk_appended(c); // with the descriptor's load, as in assign_device
     const ChunkDesc<T, V>& d   = desc[c];
     P* const               buf = load_ptr(&d.buf);
     if (buf == nullptr || buf == busy_mark<P>())
     {
         // claimed: no element written yet but appends, only in a chunk that appended
-        return chunk_appended(c) ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
+        return app ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
+    }
+    if (is_zeroed(buf))
+    {
+        // The buffer reads right where nothing was written (zero bytes, the constant), and where
+        // a write set no bit; only an append not written over since is elsewhere.
+        const T here = elem_load<T>(untag(buf), e);
+        if (!app)
+        {
+            return here;
+        }
+        const bool set = ((device::load(&written[c * words + (e >> 5)]) >> (e & 31)) & 1U) != 0;
+        return set ? here : appended_or(i, here);
     }
     if (is_fresh(buf))
     {
         // device::load: the member load(i) hides the atomic load inside the class.
         const bool set = ((device::load(&written[c * words + (e >> 5)]) >> (e & 31)) & 1U) != 0;
-        return set                 ? elem_load<T>(untag(buf), e)
-               : chunk_appended(c) ? appended_or(i, unwritten_of(d, e))
-                                   : unwritten_of(d, e);
+        return set ? elem_load<T>(untag(buf), e) : app ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
     }
     return elem_load<T>(buf, e); // a buffer of an earlier kernel: no append to its chunk in this one
 }
