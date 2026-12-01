@@ -1376,7 +1376,7 @@ template <typename Derived, typename T, typename ChunkT>
                   "count_raw_equal(): serial counter mode only -- no concurrent pass may release the buffer");
     const auto   size = static_cast<std::size_t>(this->chunk_size());
     const auto   own  = static_cast<std::size_t>(elem_offset_);
-    const T*     vals = static_cast<const T*>(values_);
+    const auto*  vals = static_cast<const T*>(values_);
     unsigned int n    = 0;
     for (std::size_t i = 0; i < size; ++i)
     {

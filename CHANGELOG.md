@@ -65,8 +65,8 @@ the tag's checksum to the recipe.
   announces itself to the compression passes (a store and a fence per read). It re-checks a
   reclaim epoch after its loads, ordered there by an address dependency on the value, and reads
   again if a pass began meanwhile. The passes release their buffers as before: no memory held
-  longer. Grace, against the announce, 1 and 72 threads: element reads 27 to 53 % faster,
-  read-bulk, read-modify-write and writes unchanged, random reads 1 to 7 % slower; shrink_bench:
+  longer. Grace, against the announce, 1 and 72 threads: element reads 27 to 54 % faster,
+  read-bulk, read-modify-write and writes unchanged, random reads 1 to 6 % slower; shrink_bench:
   the same peak memory within 1 %. `OFF`, and on other architectures, the announce as before.
   The ordering is the hardware's, not C++'s: `formal/optimistic_read.c` checks it with GenMC under
   ARMv8 and TSO, and shows it fails under RC11 and IMM, as it must. With them, the passes'

@@ -137,9 +137,10 @@ element:
 - **What came of it**: the read section is now optimistic on x86-64 and AArch64 (no store, no
   fence: a dependent re-check of an epoch, `CHUNK_OPTIMISTIC_READS`), and the dirty bit is read
   relaxed, its acquire fence taken out of line when it is set. Grace, against the announce, 1 and
-  72 threads: element reads gcc -27 to -37 %, llvm -38 to -53 %; read-bulk, rmw and write within
+  72 threads: element reads gcc -27 to -37 %, llvm -41 to -54 %; read-bulk, rmw and write within
   noise; read-random gcc +1 to 2 % (the re-check's dependent load after the miss), llvm +5 to
-  7 %: clang's dependency-ordered entry also makes the element's address wait for the epoch.
+  6 % (zero, zero_or_value) and +1 % (zero_any): clang's dependency-ordered entry also makes the
+  element's address wait for the epoch.
   With the acquire entry llvm's random reads are 1 to 8 % faster than the announce, but its
   element reads lose their gain (`chunk_config::optimistic_dep_entry`).
 - **The memory orders are already the cheapest ones**: GCC 16 emits ldapr (RCpc) for the
