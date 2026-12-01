@@ -27,6 +27,19 @@
  *          in zero_any (the first one, or a second one per chunk; the first one
  *          in the other variants), then shrink_to_fit(): every chunk must be
  *          compressed and read back its value.
+ *
+ *          Then the partial last chunk: a size that is not a multiple of the chunk
+ *          size, every element written to a constant other than the one the chunk
+ *          held (zero_any: a second constant; zero_or_value: its declared second
+ *          value; zero: nothing to fold, the case passes trivially). The elements
+ *          past size() keep the old constant; the scan compares only the elements
+ *          below size(), so the last chunk folds too. A push_back() into the tail of
+ *          that chunk, queued again, keeps its value (the pass reads the size at the
+ *          scan, not at the enqueue); a resize() up then reads T{} past the old size,
+ *          and the old elements keep their value.
+ *          zero_or_value's serial build folds by counters, which count the whole
+ *          chunk: there a counter that reaches the elements below size() is
+ *          confirmed on the buffer (counter_says_full()).
  */
 
 #include <type_traits> // std::conditional_t
@@ -112,6 +125,56 @@ int one_case(int n_chunks)
     return written + wrong;
 }
 
+/// A size of @p n_full chunks plus a partial one, every element written to the
+/// fold value, then shrink_to_fit(): the chunks still holding a buffer, plus the
+/// elements that read back wrong,
+/// before and after a resize() up by one chunk. A template, so that the
+/// set_second_value() branch is discarded for the variants without it.
+template <typename A = Arr>
+int tail_case(int n_full)
+{
+    A          arr(0);
+    const auto chunk_size = static_cast<int>(arr.chunk_size());
+    const int  count      = (n_full * chunk_size) + (chunk_size / 2) + 3;
+    // zero folds to zero only: written zero, nothing to fold.
+    const double value = chunk_config::use_zero_any || chunk_config::use_zero_or_value ? 2.5 : 0.0;
+    arr.resize(count);
+    if constexpr (chunk_config::use_zero_or_value)
+    {
+        arr.set_second_value(value, /*message=*/false);
+    }
+    parallel_phase([&] { pmp::current_team().for_static(0, count, [&](int index) { arr[index] = value; }); });
+    arr.shrink_to_fit();
+
+    const int   written = arr.written_chunk_count();
+    int         wrong   = 0;
+    const auto& carr    = std::as_const(arr);
+    for (int index = 0; index < count; ++index)
+    {
+        wrong += carr[index] != value ? 1 : 0;
+    }
+    // The last chunk queued again (its last element changed and changed back), then a
+    // push_back() of another value into its tail before any pass: the pass must
+    // scan the size it reads then, not the one of the enqueue, or it folds the
+    // pushed element away. push_back() does not empty the candidate lists.
+    const double pushed = value + 4.0;
+    arr[count - 1]      = pushed;
+    arr[count - 1]      = value;
+    arr.push_back(pushed);
+    arr.shrink_to_fit();
+    wrong += carr[count] != pushed ? 1 : 0;
+    arr.pop_back();
+    arr.resize(count + chunk_size);
+    for (int index = 0; index < count + chunk_size; ++index)
+    {
+        wrong += carr[index] != (index < count ? value : 0.0) ? 1 : 0;
+    }
+    const bool ok = written == 0 && wrong == 0;
+    println("[{}/shrink-to-fit] {:4} chunks + a partial one: {} still hold a buffer, {} wrong element(s)  {}",
+            variant_name(), n_full, written, wrong, ok ? "ok" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int run(int /*argc*/, char** /*argv*/)
@@ -121,6 +184,10 @@ int run(int /*argc*/, char** /*argv*/)
     for (const int n_chunks : {1, 10, 100})
     {
         fails += one_case(n_chunks) != 0 ? 1 : 0;
+    }
+    for (const int n_full : {0, 1, 10})
+    {
+        fails += tail_case(n_full);
     }
     println("{}", fails ? "shrink_to_fit_validation: FAILED" : "shrink_to_fit_validation: OK");
     return fails ? 1 : 0;

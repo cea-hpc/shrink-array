@@ -340,7 +340,7 @@ void zero_or_value::Proxy<T>::perform_core_assignment(InT<T> value) const noexce
                     chunk_.inc_n_val_eq_first_value();
                 }
 
-                if (chunk_.is_full_first_value(this->chunk_size()))
+                if (this->counter_says_full(chunk_.get_n_first_value()))
                 {
                     this->manage_full_first_value(/*pending=*/true);
                     return;
@@ -382,7 +382,7 @@ void zero_or_value::Proxy<T>::perform_core_assignment(InT<T> value) const noexce
         {
             chunk_.inc_n_val_eq_second_value();
 
-            if (chunk_.is_full_second_value(this->chunk_size()))
+            if (this->counter_says_full(chunk_.get_n_second_value()))
             {
                 this->manage_full_second_value(/*pending=*/true);
                 return;
@@ -736,13 +736,13 @@ void zero_or_value::Proxy<T>::count_constant_transitions([[maybe_unused]] bool w
             chunk_.inc_n_val_eq_first_value();
             // The first constant first, as perform_core_assignment() does:
             // with both constants T{}, the chunk folds to the first one.
-            if (chunk_.is_full_first_value(this->chunk_size()))
+            if (this->counter_says_full(chunk_.get_n_first_value()))
             {
                 this->manage_full_first_value();
                 return;
             }
         }
-        if (!was_second_value && now_second && chunk_.is_full_second_value(this->chunk_size()))
+        if (!was_second_value && now_second && this->counter_says_full(chunk_.get_n_second_value()))
         {
             this->manage_full_second_value();
         }
@@ -1131,7 +1131,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
             if (Base::is_not_first_value() && same_value(v_new, Chunk<T>::first_value))
             {
                 chunk_.inc_n_val_eq_first_value();
-                if (chunk_.is_full_first_value(this->chunk_size()))
+                if (this->counter_says_full(chunk_.get_n_first_value()))
                 {
                     this->manage_full_first_value();
                 }
@@ -1139,7 +1139,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
             else if (!was_second_value && same_value(v_new, second_value_))
             {
                 chunk_.inc_n_val_eq_second_value();
-                if (chunk_.is_full_second_value(this->chunk_size()))
+                if (this->counter_says_full(chunk_.get_n_second_value()))
                 {
                     this->manage_full_second_value();
                 }
@@ -1277,7 +1277,10 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::restate_coun
 template <typename Derived, typename T, typename ChunkT>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_first_value(bool pending) const
 {
-    if (const T first = ChunkT::first_value; this->count_raw_equal(first, pending) != this->chunk_size())
+    // Over the elements below size() (fold_extent()): the tail of a partial last chunk
+    // keeps the old constant. The counters stay whole-buffer counts (restate_counters()).
+    const unsigned int extent = this->fold_extent();
+    if (const T first = ChunkT::first_value; this->count_raw_equal(first, pending, extent) != extent)
     {
         restate_counters(first, pending);
         return;
@@ -1305,7 +1308,8 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
 template <typename Derived, typename T, typename ChunkT>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_second_value(bool pending) const
 {
-    if (this->count_raw_equal(second_value_, pending) != this->chunk_size())
+    if (const unsigned int extent = this->fold_extent();
+        this->count_raw_equal(second_value_, pending, extent) != extent)
     {
         restate_counters(second_value_, pending);
         return;

@@ -234,6 +234,24 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- The last chunk of an array whose size is not a multiple of the chunk size never folded back
+  when its elements became uniform at a constant other than the one it held, because the
+  compression scan compared the whole buffer, the elements past `size()` included, and those
+  keep the old constant. At most one buffer per array stayed materialised; the GPU arrays,
+  which compare only the elements below the size, fold it. The scan now stops at `size()`.
+  A candidate carries the array's size cell next to its geometry, and the pass reads the size
+  when it scans the chunk (`ChunkElems::at()`): `push_back()` grows the size without emptying
+  the candidate lists, so a count taken at the enqueue would fold a pushed element away. The
+  cell lives on the heap and goes with the chunks (`swap()`, `rechunk_to()`). `zero_any` also
+  queued no such chunk: its filter compared the chunk's last element, one of the tail. The
+  re-chunk's fold and the check builds' sweeps stop at the size too. `zero_or_value`'s serial
+  build folds by per-chunk counters, which count the whole buffer: on a partial last chunk a
+  counter that reaches the elements below the size is now enough to try the fold, which is
+  confirmed on those elements (`counter_says_full()`, out of line: the write path's common
+  case still pays one compare; serial `access_cost` writes unchanged). Covered: `zero_any` and
+  `zero_or_value` in every build. `shrink_to_fit_validation` gains the case, with
+  a `push_back()` into the queued chunk and a `resize()` up that must read `T{}` past the old
+  size.
 - `swap()` between two arrays of different chunk sizes (a run-time geometry build, one of them
   rechunked by `rechunk_to()` or the decider) aborted a check build ("mismatched chunk
   geometry") while a release build did it right, and while a move -- the same exchange, geometry
