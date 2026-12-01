@@ -84,6 +84,7 @@ from pathlib import Path
 # bench_runner's lookup tries the three, the --bindir holding one.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bench_runner.settings import find_bench_exe  # noqa: E402
+from numa_launch import binding_line, pinned_env  # noqa: E402
 
 ITER_RE = re.compile(r"^iter (\d+) : time : ")
 # The re-chunk's phase line, as the log writes it (rechunk=debug) and as it was printed before.
@@ -180,8 +181,7 @@ class Run:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.env = os.environ.copy()
         self.env.update({"OMP_NUM_THREADS": str(threads), "NO_IO": "1", "CHUNK_LOG": "warn,rechunk=debug"})
-        self.env.setdefault("OMP_PROC_BIND", "close")
-        self.env.setdefault("OMP_PLACES", "cores")
+        self.env = pinned_env(self.env)  # `true` (a module's) read as close
         self.env.update(env_extra)
         self.probe_iter, self.probes, self.window = probe_iter, probes or [], window
         self.iter_t = {}  # iteration -> timestamp of its line
@@ -338,8 +338,7 @@ def main():
         print(f"error: not found in {bindir}: {', '.join(missing)}", file=sys.stderr)
         return 1
     summary = [f"# {time.strftime('%Y-%m-%d %H:%M:%S')}  threads={a.threads}  args='{' '.join(args)}'  "
-               f"OMP_PROC_BIND={os.environ.get('OMP_PROC_BIND', 'close')} "
-               f"OMP_PLACES={os.environ.get('OMP_PLACES', 'cores')}  host={os.uname().nodename}"]
+               f"{binding_line(pinned_env(os.environ))}  host={os.uname().nodename}"]
 
     # ---- part 1
     runs = {}

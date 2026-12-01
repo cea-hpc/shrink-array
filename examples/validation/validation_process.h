@@ -38,7 +38,7 @@
 #include <chrono>         // std::chrono::steady_clock, milliseconds (the timeout)
 #include <csignal>        // SIGKILL, kill
 #include <cstdio>         // std::fopen, std::fread, std::fclose, std::remove
-#include <cstring>        // std::strerror, std::strchr
+#include <cstring>        // std::strerror
 #include <string>         // std::string
 #include <string_view>    // std::string_view
 #include <thread>         // std::this_thread::sleep_for (the timeout's poll)
@@ -191,7 +191,7 @@ inline ProcessResult run_process(std::vector<std::string> argv, const ProcessOpt
     std::vector<std::string> env      = process_detail::merged_environment(opt.env);
     std::vector<char*>       argv_c   = process_detail::c_array(argv);
     std::vector<char*>       envp_c   = process_detail::c_array(env);
-    const bool               use_path = std::strchr(argv[0].c_str(), '/') == nullptr;
+    const bool               use_path = argv[0].find('/') == std::string::npos;
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);

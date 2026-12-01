@@ -433,7 +433,7 @@ inline constexpr bool optimistic_dep_entry = false;
  *        integer register the load wrote.
  * @details Otherwise a double goes through an FP -> integer move (fmov, vmovq) on the
  *          chain from a missed element to the re-check: 90 % of a random-read loop's
- *          samples on Grace. Element reads, Grace, llvm 22: 2 to 6 points faster against
+ *          samples on Grace. Element reads, Grace, llvm 22: 1 to 5 points faster against
  *          the announce; x86, gcc 14: read-varied -2..-4 %. Not under clang on x86, where
  *          it flipped inlining elsewhere (zero_any rmw 7.7 -> 14.1 ns, read-bulk +11..22 %).
  */
