@@ -426,6 +426,32 @@ void run(unsigned seed, std::int64_t n, unsigned long long arena_buffers, double
         }
         check(a, model, "chunk-aligned write, compress(), then += twice");
     }
+
+    // 5. assign(state) of an array of compressed chunks: every buffer, full of step 4's values,
+    //    goes back to the arena (release_all). Then one element per chunk by assign(): a
+    //    buffer taken over a constant of zero bytes is published without `written` bits
+    //    (zeroed_tag), so it must come back as zero bytes, or the other elements read old values.
+    {
+        sd::Array<double, S, V> blank(n, 64, constant);
+        a.assign(blank.image().state);
+        std::fill(model.mirror.begin(), model.mirror.end(), constant);
+        std::fill(model.mat.begin(), model.mat.end(), 0);
+        std::fill(model.cst.begin(), model.cst.end(), constant);
+        std::vector<std::int64_t> index;
+        std::vector<double>       value;
+        for (std::int64_t c = 0; c < a.n_chunks(); ++c)
+        {
+            const std::int64_t valid = std::min<std::int64_t>(S, n - c * S);
+            index.push_back(c * S + (c * 37) % valid);
+            value.push_back(1.5 + static_cast<double>(c % 5));
+            model.write(index.back(), value.back());
+        }
+        sd::copy(d_index, index.data(), index.size());
+        sd::copy(d_v1, value.data(), value.size());
+        scatter<S, V><<<512, 256>>>(a.writer(), d_index, d_v1, static_cast<std::int64_t>(index.size()));
+        a.finish();
+        check(a, model, "assign(state) gives every buffer back, then one element per chunk");
+    }
     const sd::WriteCounters wc = a.write_counters();
     std::printf("  arena %llu buffers in %d arena(s); %llu claim waits, %llu given up, %llu lost CAS\n",
                 a.arena().buffers(), a.arena().arenas(), wc.claim_wait, wc.claim_spin, wc.cas_lost);

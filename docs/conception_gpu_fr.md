@@ -1466,6 +1466,23 @@ vide. T1000, les mêmes runs deux fois chacun : fenêtre réécrite 19,2 -> 16,5
 kokkos_steps_bench, K noyaux à la main, écritures 57,9 -> 51,4 ms (K = 64) et 70,1 -> 61,7 ms
 (K = 256).
 
+Après lui, le bitmap pèse moins : supprimé tout à fait, 1 à 3 us par noyau. Les écritures de
+`Writer::assign` dans un chunk dont la constante est faite d'octets nuls ne posent plus de bit :
+les buffers libres de l'arène sont gardés à zéro (`zero_filled_v` : entiers, float, double ; ni
+pattern, ni Bit), par un memset quand une arène est ajoutée et par chaque restitution
+(`compress()` efface un buffer qui se replie sur une constante non nulle, et la queue du dernier
+chunk ; `release_all`, `reclaim_lost` et les buffers perdus de la phase hôte effacent les leurs).
+Un buffer publié sur un tel chunk (`zeroed_tag`) lit donc la constante partout où rien n'a été
+écrit, et son settle ne remplit rien. Un chunk qui a fait un ajout dans la phase garde le bit (le
+replay doit voir une écriture postérieure à un ajout) ; son mot `appended` est lu avec le
+descripteur, un seul aller-retour pour les deux : lu après, le test coûtait ce que coûte le bit.
+Dans kokkos_shrink_bench, la moitié de ces écritures prend le nouveau chemin en zero_any, toutes en
+zero. T1000, contre le take ci-dessus, deux runs chacun : fenêtre réécrite -6 à -13 % par noyau
+(zero_any 3,45 -> 3,23 ms en tout, zero 2,10 -> 1,90 ms), écritures autour de la fenêtre -2 à -5 %
+par noyau, `compress()` +1 % (zero_any) et +6 % (zero). Le cas d'une attente abandonnée (un ajout,
+puis la publication à zéro de la réservation, puis une écriture directe du même élément par le même
+thread) n'a pas de test : il demande claim_spin_max sondages.
+
 Les buffers libres des arènes à la fin ne sont pas des arènes entières : les anciennes sont
 pleines, les buffers libres sont la queue jamais utilisée de la plus récente, le pas de
 croissance (T1000, par arène, utilisés sur ses buffers : `320/320 4734/4734 101/1263` pour un

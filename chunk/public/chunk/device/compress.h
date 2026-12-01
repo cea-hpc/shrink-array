@@ -111,6 +111,20 @@ __global__ void compress_chunks(ChunkDesc<T, V>*                   desc,
             }
         }
         const bool folds = ballot(full_warp, !uniform) == 0;
+        if constexpr (zero_filled_v<T, S, V>)
+        {
+            // Back to the arena as zero bytes: the whole buffer for a nonzero constant, else
+            // only the tail past n of the last chunk (never compared, whatever was there).
+            if (folds)
+            {
+                const bool         zero = same_value(head, zero_value<T>());
+                const std::int64_t from = zero ? valid : 0;
+                for (std::int64_t k = from + lane; k < static_cast<std::int64_t>(S); k += warp_size)
+                {
+                    buf[k] = T{};
+                }
+            }
+        }
         if (lane == 0)
         {
             const unsigned bit = 1U << (c & 31);
