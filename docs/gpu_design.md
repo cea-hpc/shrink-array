@@ -532,7 +532,9 @@ The facades have it too: `shrink_array::KokkosBitArray<S>` and `KokkosBitDynArra
 element of a write phase takes `w(i) |= b`, `&=` and `^=` as the host `BitArray`'s does.
 `rechunk_copy` does not carry a second value for `Bit` (it is `true` in every array).
 `kokkos_validation` and `arcane_validation` check them (scattered writes by consecutive threads,
-`^=`, folds to false and true, the conversion, `rechunk_to()` every size).
+`^=`, folds to false and true, the conversion, `rechunk_to()` every size). Both pass on the
+T1000 (Kokkos only: no Arcane there), the MI300A (9f16917a6) and the GH200 (a0f24f98c), December
+2026.
 
 ## 9. Memory
 
