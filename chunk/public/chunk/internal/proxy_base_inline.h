@@ -1385,11 +1385,12 @@ template <typename Derived, typename T, typename ChunkT>
 }
 
 template <typename Derived, typename T, typename ChunkT>
-[[nodiscard]] unsigned int ProxyBase<Derived, T, ChunkT>::count_raw_equal(InT<T> value, bool pending) const noexcept
+[[nodiscard]] unsigned int
+ProxyBase<Derived, T, ChunkT>::count_raw_equal(InT<T> value, bool pending, unsigned int extent) const noexcept
 {
     static_assert(chunk_config::use_compression_with_counter || sizeof(T) == 0,
                   "count_raw_equal(): serial counter mode only -- no concurrent pass may release the buffer");
-    const auto   size = static_cast<std::size_t>(this->chunk_size());
+    const auto   size = static_cast<std::size_t>(extent);
     const auto   own  = static_cast<std::size_t>(elem_offset_);
     const auto*  vals = static_cast<const T*>(values_);
     unsigned int n    = 0;
@@ -1400,6 +1401,13 @@ template <typename Derived, typename T, typename ChunkT>
         n += holds ? 1U : 0U;
     }
     return n;
+}
+
+template <typename Derived, typename T, typename ChunkT>
+bool ProxyBase<Derived, T, ChunkT>::counter_says_full_partial(unsigned int n) const noexcept
+{
+    const unsigned int extent = fold_extent();
+    return extent < this->chunk_size() && n >= extent;
 }
 
 template <typename Derived, typename T, typename ChunkT>
