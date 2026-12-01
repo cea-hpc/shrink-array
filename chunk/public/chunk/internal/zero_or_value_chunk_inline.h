@@ -124,7 +124,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
                                                                                  const ArrayInfo& array_info,
                                                                                  int              chunk_index,
                                                                                  int              array_id,
-                                                                                 unsigned int     n_elems)
+                                                                                 ChunkElems       n_elems)
 {
     // InT: a reference into the (const, caller-owned) tuple when T is large.
     const InT<T> second_v = array_info.second_value;
@@ -166,7 +166,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
     int               array_id,
     SecondValueFunc&& get_second_value,
     bool              check_second_value,
-    unsigned int      n_elems)
+    ChunkElems        n_elems)
 {
     // Skip a chunk already compressed to either constant.
     if (self.Base::is_not_first_value() && check_second_value)
@@ -176,15 +176,16 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
 
         // n_elems: see zero_or_value::Chunk<T>::compress() -- the chunk's own geometry,
         // captured at enqueue, never the ambient alloc_chunk_count().
-        const auto scan = self.Base::scan_constants(first_value, get_second_value(), n_elems);
+        const auto scan =
+            self.Base::scan_constants(first_value, get_second_value(), n_elems.at(chunk_index).scan_count());
 
         if (scan.first)
         {
-            ll_compt1.emplace_back(std::make_tuple(&self, chunk_index, array_id, n_elems));
+            ll_compt1.emplace_back(std::make_tuple(&self, chunk_index, array_id, n_elems.count()));
         }
         if (scan.second)
         {
-            ll_compt2.emplace_back(std::make_tuple(&self, chunk_index, array_id, n_elems));
+            ll_compt2.emplace_back(std::make_tuple(&self, chunk_index, array_id, n_elems.count()));
         }
     }
 }
@@ -212,7 +213,7 @@ template <typename T, typename Derived, bool Enabled>
 template <typename SecondValueFunc, typename ClearFunc>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_impl(this Derived&   self,
                                                                             bool            apply,
-                                                                            unsigned int    n_elems,
+                                                                            ChunkElems      n_elems,
                                                                             SecondValueFunc get_second_value,
                                                                             ClearFunc&&     clear_one)
 {
@@ -231,7 +232,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_impl(this
         // Always scan, even when the second value equals first_value: skipping
         // would leave BOTH verdicts `true` and clear the chunk twice.
         // scan_constants reports such a run as `first` only.
-        const auto scan = self.Base::scan_constants(first_value, get_second_value(), n_elems);
+        const auto scan = self.Base::scan_constants(first_value, get_second_value(), n_elems.scan_count());
 
         if (apply)
         {
@@ -252,7 +253,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress(this Deri
                                                                        [[maybe_unused]] int thr_rank,
                                                                        const ArrayInfo&     array_info,
                                                                        bool                 apply,
-                                                                       unsigned int         n_elems)
+                                                                       ChunkElems           n_elems)
 {
     // Only a MATERIALISED chunk can be compressed. A queued entry can outlive
     // the chunk's materialisation: make_block_compression (or a previous
@@ -284,7 +285,7 @@ template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_bool(this Derived&        self,
                                                                             [[maybe_unused]] int thr_rank,
                                                                             bool                 apply,
-                                                                            unsigned int         n_elems)
+                                                                            ChunkElems           n_elems)
 {
     if constexpr (is_bool)
     {
@@ -359,7 +360,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
  * !CHUNK_PMP_IN_PARALLEL_REGION), so either order works; this one stays
  * correct if that precondition slips, as on zero_any.
  *
- * @tparam CompressFn callable `(ChunkType*, unsigned int n_elems)`.
+ * @tparam CompressFn callable `(ChunkType*, ChunkElems n_elems)`.
  * @param thr_rank     Rank whose list is drained.
  * @param key          Second value indexing the per-rank candidate map.
  * @param compress_one Per-chunk compression.
@@ -409,7 +410,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
                 shrink_array::set_thread_chunk_size(std::get<3>(tup).count());
             }
 
-            compress_one(chunk_t, std::get<3>(tup).count());
+            compress_one(chunk_t, std::get<3>(tup).at(chunk_index));
 
             // AFTER the compression, never before -- see the ORDER note above.
             Proxy<T>::clear_candidate_flag(array_id, chunk_index);
@@ -438,7 +439,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
                                                                                   bool             apply)
 {
     compress_rank_queue_impl(thr_rank, array_info.second_value,
-                             [thr_rank, &array_info, apply](auto* chunk_t, unsigned int n_elems)
+                             [thr_rank, &array_info, apply](auto* chunk_t, ChunkElems n_elems)
                              { chunk_t->compress(thr_rank, array_info, apply, n_elems); });
 }
 
@@ -452,7 +453,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
 {
     if constexpr (is_bool)
     {
-        compress_rank_queue_impl(thr_rank, true, [thr_rank, apply](auto* chunk_t, unsigned int n_elems)
+        compress_rank_queue_impl(thr_rank, true, [thr_rank, apply](auto* chunk_t, ChunkElems n_elems)
                                  { chunk_t->compress_bool(thr_rank, apply, n_elems); });
     }
 }
@@ -496,7 +497,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
             const int  array_id    = std::get<2>(tup);
             // Per-entry geometry (see zero_or_value_chunk.h): in dynamic builds each
             // queued chunk carries the chunk size of its owning array.
-            scan_one(chunk_t, chunk_index, array_id, std::get<3>(tup).count());
+            scan_one(chunk_t, chunk_index, array_id, std::get<3>(tup));
         }
     }
 }
@@ -516,7 +517,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
 {
     classify_rank_candidates_impl(
         thr_rank, array_info.second_value,
-        [&ll_compt1, &ll_compt2, &array_info](auto* chunk_t, int chunk_index, int array_id, unsigned int n_elems)
+        [&ll_compt1, &ll_compt2, &array_info](auto* chunk_t, int chunk_index, int array_id, ChunkElems n_elems)
         {
             const auto n1 = ll_compt1.size();
             const auto n2 = ll_compt2.size();
@@ -545,7 +546,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
 {
     classify_rank_candidates_impl(
         thr_rank, static_cast<T>(true),
-        [&ll_compt1, &ll_compt2](auto* chunk_t, int chunk_index, int array_id, unsigned int n_elems)
+        [&ll_compt1, &ll_compt2](auto* chunk_t, int chunk_index, int array_id, ChunkElems n_elems)
         {
             const auto n1 = ll_compt1.size();
             const auto n2 = ll_compt2.size();

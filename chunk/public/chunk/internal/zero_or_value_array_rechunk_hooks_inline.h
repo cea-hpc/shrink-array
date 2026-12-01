@@ -59,7 +59,8 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_drop_candidates(this De
                     {
                         if (std::get<2>(tup) == array_id)
                         {
-                            std::get<0>(tup)->compress(thr, array_info, /*apply=*/true, std::get<3>(tup).count());
+                            std::get<0>(tup)->compress(thr, array_info, /*apply=*/true,
+                                                       std::get<3>(tup).at(std::get<1>(tup)));
                         }
                     }
                 }

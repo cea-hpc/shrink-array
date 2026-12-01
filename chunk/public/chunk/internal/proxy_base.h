@@ -46,6 +46,7 @@
 #include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, make_filled: the candidate-flag rows
 #include "chunk/internal/same_value.h"                  // same_value
+#include "chunk/internal/chunk_size_policy.h"           // ChunkElems (candidate_elems)
 
 namespace shrink_array
 {
@@ -772,6 +773,11 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *       during a re-chunk the two disagree.
      */
     [[nodiscard]] unsigned int chunk_size() const noexcept;
+    /// @brief The ChunkElems a queued candidate carries: chunk_size() and the array's
+    ///        size cell, from which the pass reads the elements of the chunk below size()
+    ///        when it scans it (ChunkElems::at()): push_back() grows the size without
+    ///        emptying the lists, so a count taken here could go stale.
+    [[nodiscard]] ChunkElems candidate_elems() const noexcept;
     /// @brief The owning array's slab-affinity key (0 = shared pool); frozen
     ///        twin on the replay path like chunk_size().
     [[nodiscard]] unsigned int alloc_key() const noexcept;
