@@ -1237,8 +1237,8 @@ In `chunk/public/chunk/device/`, from the prototype (`gpu/proto/zero_any_device.
   `shrink_to_fit()` / `compress()`: kinds, constants bit for bit, elements. They must be
   equal, the partial last chunk included: since develop d71a48bd7 the host's compression scan
   stops at `size()` too, so a last chunk uniform over its valid elements folds on both sides
-  (the former `known_tail_fold` tolerance is gone). Both passed on the T1000 and the MI300A
-  with that tolerance; to re-run without it.
+  (the former `known_tail_fold` tolerance is gone). Without it, both pass on the T1000, the
+  GH200 and the MI300A (gpu 9f18ad299, 2026-12-01): identical layouts in all six rounds.
 
 - CI (`.github/workflows/device.yml`, on the `gpu` branch): compilation only, the hosted runners
   have no GPU. nvcc 13.1 for sm_75 and sm_90, and ROCm 7.2.4 for gfx942, build every device
