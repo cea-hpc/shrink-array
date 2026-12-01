@@ -236,13 +236,13 @@ std::string g_log_path; // CHUNK_LOG_FILE, expanded
 void check_environment()
 {
     using enum Channel;
-    check(logging::enabled(rechunk, Level::debug), "env: CHUNK_LOG rechunk=debug applies");
-    check(!logging::enabled(rechunk, Level::trace), "env: rechunk stops at debug");
-    check(logging::enabled(pool, Level::warn), "env: the bare level warn applies to pool");
-    check(!logging::enabled(pool, Level::info), "env: pool stops at warn");
-    check(!logging::enabled(alloc, Level::info), "env: alloc stays at warn (FAST_ALLOC_TRACE=1 is no longer read)");
-    check(!logging::enabled(ledger, Level::info),
-          "env: ledger stays at warn (CHUNK_LEDGER_REPORT=1 is no longer read)");
+    using enum Level;
+    check(logging::enabled(rechunk, debug), "env: CHUNK_LOG rechunk=debug applies");
+    check(!logging::enabled(rechunk, trace), "env: rechunk stops at debug");
+    check(logging::enabled(pool, warn), "env: the bare level warn applies to pool");
+    check(!logging::enabled(pool, info), "env: pool stops at warn");
+    check(!logging::enabled(alloc, info), "env: alloc stays at warn (FAST_ALLOC_TRACE=1 is no longer read)");
+    check(!logging::enabled(ledger, info), "env: ledger stays at warn (CHUNK_LEDGER_REPORT=1 is no longer read)");
 
     CHUNK_LOG(warn, general, "first line through the default sink");
     const auto lines             = read_lines(g_log_path);

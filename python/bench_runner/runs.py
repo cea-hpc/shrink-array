@@ -71,6 +71,7 @@ def _write_full_log(cmd, child_env, returncode, stdout_text, stderr_text, status
         path = os.path.join(state._FULL_LOG_DIR, f"{binary}__omp{omp}__{idx:05d}__{status}.log")
         with open(path, "w") as fh:
             fh.write(f"# cmd: {' '.join(map(str, cmd))}\n")
+            fh.write(f"# binding: {_numa.binding_line(child_env)}\n")
             fh.write(f"# returncode: {returncode}\n")
             fh.write("# ===== STDOUT =====\n")
             fh.write(stdout_text or "")
@@ -101,9 +102,10 @@ def _run_cmd_impl(cmd, env_vars, timeout, extra_ld_library_path=None, cwd=None, 
     start = time.perf_counter()
     # NUMA binding: pin OpenMP threads to cores (local-socket memory).
     # Unbound threads on a multi-socket node migrate and hit remote RAM,
-    # which dominates and hides real scaling. Caller/outer env can override.
-    _bind = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
-    child_env = {**_bind, **os.environ, **env_vars}
+    # which dominates and hides real scaling. A policy the caller/outer env
+    # names is kept; an unspecific `true` (a module's) is read as close
+    # (numa_launch.pinned_env).
+    child_env = _numa.pinned_env({**os.environ, **env_vars})
     if extra_ld_library_path:
         prev = child_env.get("LD_LIBRARY_PATH", "")
         child_env["LD_LIBRARY_PATH"] = (
@@ -284,8 +286,7 @@ def _run_capture_stdout_streaming_impl(cmd, env_vars, timeout, on_line, on_tick,
     run_capture_stdout_streaming). stderr is drained by its own thread so a
     child that fills the stderr pipe cannot block on it."""
     start = time.perf_counter()
-    _bind = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
-    child_env = {**_bind, **os.environ, **env_vars}
+    child_env = _numa.pinned_env({**os.environ, **env_vars})  # see _run_cmd_impl
     if extra_ld_library_path:
         prev = child_env.get("LD_LIBRARY_PATH", "")
         child_env["LD_LIBRARY_PATH"] = (
@@ -567,12 +568,11 @@ def _run_capture_stdout_impl(cmd, env_vars, timeout, extra_ld_library_path=None,
     then readable by the caller too.
     """
     start = time.perf_counter()
-    _bind = {"OMP_PROC_BIND": "close", "OMP_PLACES": "cores"}
     # The decider's applied re-chunks (parsing._parse_applied_rechunks) are
     # log messages of level info, not written by default: ask for them,
     # unless the caller's environment says otherwise.
     _log = {"CHUNK_LOG": "warn,rechunk=info"}
-    child_env = {**_bind, **_log, **os.environ, **env_vars}
+    child_env = _numa.pinned_env({**_log, **os.environ, **env_vars})  # binding: see _run_cmd_impl
     if extra_ld_library_path:
         prev = child_env.get("LD_LIBRARY_PATH", "")
         child_env["LD_LIBRARY_PATH"] = (

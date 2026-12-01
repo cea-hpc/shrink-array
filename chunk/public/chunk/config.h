@@ -373,11 +373,26 @@ inline constexpr bool tsan_build = false;
  *          - x86-64 or AArch64: the re-check is ordered after the element load by an
  *            address dependency, which the hardware honours and C++ does not
  *            (formal/optimistic_read.c: correct under ARMv8 and TSO, not under RC11 / IMM);
- *          - the fast allocator: a released value buffer stays mapped, so a read that
- *            loses the race returns garbage the re-check discards, never a fault;
+ *          - the fast allocator: a released value buffer stays mapped
+ *            (value_slab_reserve), so a read that loses the race returns garbage the
+ *            re-check discards, never a fault;
  *          - no ThreadSanitizer: the losing read is a data race, which TSan reports.
  *          Elsewhere every pure read announces itself (a store and a fence each).
  */
+/**
+ * @brief The emptied-slab reserve every value allocator is initialised with
+ *        (TCSlabPool::init): negative, so a value slab is never unmapped while the
+ *        library runs. An emptied one stays mapped (on_kept: MADV_DONTNEED, which
+ *        reads back zeros), as does one an EmptySlabSweep gives back.
+ * @details Two things depend on it: the optimistic reads (optimistic_reads, below),
+ *          whose losing read loads from a buffer a pass has just released, and must
+ *          not fault there; and the deferred-op pool, which shares the arena and
+ *          must never reobtain a freed value slab's address. A positive reserve
+ *          would munmap the slabs past it (sl_manage_full_empty).
+ */
+inline constexpr int value_slab_reserve = -1;
+static_assert(value_slab_reserve < 0, "optimistic_reads and the op pool need value slabs that are never unmapped");
+
 #if CHUNK_OPT_OPTIMISTIC_READS && CHUNK_OPT_FAST_ALLOC && (defined(__x86_64__) || defined(__aarch64__)) && \
     !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool optimistic_reads = true;
@@ -397,6 +412,14 @@ inline constexpr bool optimistic_reads = false;
  *          2.40 -> 1.17 ns; x86, clang 23, zero_or_value read-varied 2.19 -> 1.09 ns.
  *          gcc keeps the acquire entry: it keeps `sum` in a register regardless, and
  *          reads faster with it (Grace 1.38 against 1.53 ns).
+ *          Its price is the random reads: the element's address waits for the epoch's
+ *          load, where an acquire entry lets the core issue it early, so fewer misses are
+ *          in flight. Grace, llvm 22, access_cost against the announce: read-random +6 %
+ *          (zero, zero_or_value), +1 % (zero_any); with the acquire entry -1 % and -8 %,
+ *          but element reads back at the announce's (-54 % -> -1 %). x86, clang 23, one
+ *          thread: read-random +9 / +10 / +3 %, with the acquire entry +5 / +4 / +1 % (an
+ *          acquire load is a plain load there: the rest is the re-check after the miss),
+ *          element reads -35..-38 % against about 0 %. Kept for that.
  */
 #if defined(__clang__)
 inline constexpr bool optimistic_dep_entry = optimistic_reads;

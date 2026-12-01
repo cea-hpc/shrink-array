@@ -210,7 +210,7 @@ bool same(const Run<T>& run, const Array<T>& arr, const std::vector<T>& ref, con
 template <typename T>
 void op_writes(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     for (int k = draw(run, 50); count != 0 && k >= 0; --k)
     {
         const int i = draw(run, count);
@@ -224,7 +224,7 @@ void op_writes(Run<T>& run)
 template <typename T>
 void op_run_of_one_value(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     if (count == 0)
     {
         return;
@@ -246,11 +246,11 @@ bool op_compound(Run<T>& run)
 {
     if constexpr (!std::is_same_v<T, bool>)
     {
-        const int count = static_cast<int>(run.ra.size());
+        const auto count = static_cast<int>(run.ra.size());
         for (int k = draw(run, 30); count != 0 && k >= 0; --k)
         {
-            const int i = draw(run, count);
-            const T   v = static_cast<T>(draw(run, 5) - 2);
+            const int  i = draw(run, count);
+            const auto v = static_cast<T>(draw(run, 5) - 2);
             switch (draw(run, 6))
             {
                 case 0:
@@ -294,8 +294,8 @@ bool op_compound(Run<T>& run)
 template <typename T>
 void op_copy_elements(Run<T>& run, bool from_b)
 {
-    const int count  = static_cast<int>(run.ra.size());
-    const int source = static_cast<int>(from_b ? run.rb.size() : run.ra.size());
+    const auto count  = static_cast<int>(run.ra.size());
+    const auto source = static_cast<int>(from_b ? run.rb.size() : run.ra.size());
     for (int k = draw(run, 30); count != 0 && source != 0 && k >= 0; --k)
     {
         const int i = draw(run, count);
@@ -317,7 +317,7 @@ void op_copy_elements(Run<T>& run, bool from_b)
 template <typename T>
 void op_ends_and_at(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     if (count == 0)
     {
         return;
@@ -504,7 +504,7 @@ void op_compress(Run<T>& run)
 template <typename T>
 void op_fill_range(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     if (count == 0)
     {
         return;
@@ -538,7 +538,7 @@ std::vector<T> draw_source(Run<T>& run, int count)
 template <typename T>
 void op_copy_range(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     if (count == 0)
     {
         return;
@@ -558,7 +558,7 @@ void op_copy_range(Run<T>& run)
 template <typename T>
 bool op_bulk_reads(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     if (count == 0)
     {
         return true;
@@ -592,7 +592,7 @@ bool op_bulk_reads(Run<T>& run)
 template <typename T>
 void op_ranges_mt(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     if (count < 2)
     {
         return;
@@ -640,7 +640,7 @@ void op_ranges_mt(Run<T>& run)
 template <typename T>
 void op_transform_ranges(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     if (count < 2)
     {
         return;
@@ -699,7 +699,7 @@ void op_transform_ranges(Run<T>& run)
 template <typename T>
 void op_alloc_chunk(Run<T>& run)
 {
-    const int count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     for (int k = draw(run, 4); count != 0 && k >= 0; --k)
     {
         const int i = draw(run, count);
@@ -740,7 +740,7 @@ T phase_value(const Run<T>& run, int index)
 template <typename T>
 void op_parallel_phase(Run<T>& run)
 {
-    const int  count = static_cast<int>(run.ra.size());
+    const auto count = static_cast<int>(run.ra.size());
     const bool every = draw(run, 2) == 0;
     const T    v     = draw_value(run);
 #pragma omp parallel

@@ -19,7 +19,18 @@ except ImportError:
     # or run the script from python/, to get it back.
     import types as _types  # noqa: E402
 
-    _numa = _types.SimpleNamespace(MODES=("auto", "off"), interleave_prefix=lambda env, mode="auto": [])
+    def _pinned_env(env):  # numa_launch.pinned_env's rule: `true` (a module's) read as close
+        out = dict(env)
+        if str(out.get("OMP_PROC_BIND", "")).strip().lower() in ("", "true"):
+            out["OMP_PROC_BIND"] = "close"
+        if not str(out.get("OMP_PLACES", "")).strip():
+            out["OMP_PLACES"] = "cores"
+        return out
+
+    _numa = _types.SimpleNamespace(MODES=("auto", "off"), interleave_prefix=lambda env, mode="auto": [],
+                                   pinned_env=_pinned_env,
+                                   binding_line=lambda env: f"OMP_PROC_BIND={env.get('OMP_PROC_BIND', '')} "
+                                   f"OMP_PLACES={env.get('OMP_PLACES', '')}")
     print(f"[{os.path.basename(sys.argv[0])}] numa_launch.py not found next to the script: "
           "--numa-interleave has no effect", file=sys.stderr)
 _NUMA_MODE = "auto"  # set from --numa-interleave in main()
