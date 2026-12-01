@@ -1377,6 +1377,24 @@ counters of up to 16 arrays with one kernel (7381cc5ba): loop 1.77x -> 1.64x (ze
 450 -> 380 ms and 171 -> 135 ms, read-modify-write 256 -> 220 ms and 240 -> 204 ms; checksums
 equal.
 
+What is left of those 27 us, taken apart on the T1000 (nsys per kernel, 5 x 2^24, interval
+10737, each part switched off in turn; the largest kernels, writes around the window and the
+window's constants rewritten, 26.2 and 26.3 us against 4.4 and 1.9 us flat): the `written` bitmap
+6.5 and 10 us; a tight arena's takes 2 to 4 us (a full arena); the claim's wait counter, the
+waiters' pause and the descriptor's atomic loads, 1 or 2 us together; once the chunks are
+materialised (a fixed window) 9.1 and 7.9 us. The rest is the chain of the first write into a
+compressed chunk: claim, take, publication, each device-scope atomic waiting for the one before,
+and five arrays one after the other in a thread. The window of the bench moves at random, every
+phase materialises chunks: its worst case.
+
+A take now loads the arena's two masks at once, `avail` and `stacked()` (shards whose free-stack
+segment may hold a buffer, set by a give back, cleared by a failed pop; a grown arena's is
+empty), on one line, and chooses its shards from these copies: no failed pop before a bump, no
+load of the mask after each empty shard. T1000, the same runs twice each: window rewritten
+19.2 -> 16.5 us and 26.4 -> 24.0 us per kernel (-10 to -14 %), writes around the window -2 to
+-3 %; kokkos_steps_bench, K kernels by hand, writes 57.9 -> 51.4 ms (K = 64) and 70.1 -> 61.7 ms
+(K = 256).
+
 The free arena buffers at the end are not whole free arenas: the old arenas are full, the free
 buffers are the newest arena's never-used tail, the growth step (T1000, per arena, in use of its
 buffers: `320/320 4734/4734 101/1263` for an array of the zero variant). `release_free` gives

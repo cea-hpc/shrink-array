@@ -40,7 +40,7 @@
 #include <algorithm> // std::min, std::max
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::setvbuf
-#include <cstdlib>   // std::atoi
+#include <cstdlib>   // std::atoi, setenv
 #include <optional>  // std::optional (the allocations timed)
 
 #include <Kokkos_Core.hpp> // Kokkos::View, parallel_for, parallel_reduce, Timer
@@ -186,6 +186,8 @@ void variant(const char* name, Int n, int reps, double flat)
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    // K = 1 and 2 are the trap of one kernel on purpose: its warning would cut the tables.
+    (void)setenv("CHUNK_LOG", "compress=error", 0); // unless CHUNK_LOG says otherwise
     Kokkos::ScopeGuard guard(argc, argv);
     const Int n    = Int{1} << (argc > 1 ? std::atoi(argv[1]) : 26);
     const int reps = argc > 2 ? std::max(std::atoi(argv[2]), 1) : 3;
