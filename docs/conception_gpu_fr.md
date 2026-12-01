@@ -375,6 +375,12 @@ de préférence :
    tranche (`device::Array::expect_phase_demand`) : depuis une petite arène, la première tranche
    partirait sinon dans l'append-buffer (2^26 doubles depuis 64 tampons : 281 ms pour 16 étapes,
    4,3 s pour une).
+   `arcane::Array::parallel_for_in_steps(queue, lo, hi, K, f)` fait de même, un
+   `RUNCOMMAND_LOOP1` par étape sur la queue du code (f : `[=] ARCCORE_HOST_DEVICE (const
+   WriteAccess&, i)` ; une tranche de 2^31 - 1 éléments au plus, l'indice Int32 de la boucle,
+   d'autres étapes sinon), avec `compress_range(queue, lo, hi)` ; arcane_validation les vérifie
+   sur le GH200 et le MI300A (arène 7,8 % des octets à plat pour 16 étapes, aucun chunk
+   transitoire).
    La réserve de l'arène (la demande de la plus grosse phase et un quart de plus) est agrandie
    par le `writer()` suivant et non plus par `finish()` : elle compte ainsi les tampons qu'un
    `compress()` entre les deux phases a rendus. Agrandie en fin de phase, elle gardait les
@@ -419,8 +425,8 @@ de préférence :
    array) that the phases since the previous compress() had materialised: their arena held a
    buffer for each only to give it back. A uniform write over a range takes no buffer by
    fill_range / parallel_for_chunks; a loop through the proxy holds 1.25/K of it by
-   kokkos::Array::parallel_for_in_steps(lo, hi, K, f) (docs/gpu_design.md 7.3).
-   CHUNK_LOG=compress=error silences this.
+   parallel_for_in_steps(lo, hi, K, f) of the kokkos:: or arcane::Array facade
+   (docs/gpu_design.md 7.3). CHUNK_LOG=compress=error silences this.
    ```
 
    `CHUNK_LOG` est lu comme le lit le log de l'hôte (un niveau par défaut sous warn, ou

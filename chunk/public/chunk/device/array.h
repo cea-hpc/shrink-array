@@ -522,7 +522,7 @@ class Array
 
     /// @brief compress() of the chunks that hold an element of [@p lo, @p hi) only: a pass in
     ///        proportion to the range, not to the array (a loop split into phases, each followed
-    ///        by the compression of its own range: kokkos::Array::parallel_for_in_steps).
+    ///        by the compression of its own range: the facades' parallel_for_in_steps).
     ///        pattern: compress(). Returns the chunks folded back.
     unsigned long long compress_range(std::int64_t lo, std::int64_t hi);
 
@@ -701,7 +701,7 @@ class Array
     ///        counted). Such a phase held a buffer for every chunk it reached only to give it
     ///        back: an arena peak the size of what it wrote, where a uniform write takes no
     ///        buffer by fill_range / parallel_for_chunks, and a loop through the proxy holds
-    ///        1.25/K of it by kokkos::Array::parallel_for_in_steps (docs/gpu_design.md 7.3).
+    ///        1.25/K of it by the facades' parallel_for_in_steps (docs/gpu_design.md 7.3).
     ///        The first such compression of 64 MiB or more writes a warning to stderr (CHUNK_LOG
     ///        "compress=error" silences it).
     [[nodiscard]] unsigned long long transient_chunks() const noexcept
@@ -1478,8 +1478,9 @@ void Array<T, S, V>::note_transient(unsigned long long transient)
                   "compress() folded back %llu chunks (%.0f MiB, %.0f %% of the array) that the phases since the "
                   "previous compress() had materialised: their arena held a buffer for each only to give it "
                   "back. A uniform write over a range takes no buffer by fill_range / parallel_for_chunks; a "
-                  "loop through the proxy holds 1.25/K of it by kokkos::Array::parallel_for_in_steps(lo, hi, K, "
-                  "f) (docs/gpu_design.md 7.3). CHUNK_LOG=compress=error silences this.",
+                  "loop through the proxy holds 1.25/K of it by parallel_for_in_steps(lo, hi, K, f) of the "
+                  "kokkos:: or arcane::Array facade (docs/gpu_design.md 7.3). CHUNK_LOG=compress=error "
+                  "silences this.",
                   transient, mib, 100.0 * static_cast<double>(transient) / static_cast<double>(n_chunks_));
     warning_detail::device_warning(text);
 }
