@@ -1377,6 +1377,17 @@ counters of up to 16 arrays with one kernel (7381cc5ba): loop 1.77x -> 1.64x (ze
 450 -> 380 ms and 171 -> 135 ms, read-modify-write 256 -> 220 ms and 240 -> 204 ms; checksums
 equal.
 
+With fifteen arrays (the bench's ten others, December 2026) a phase still launched a
+`settle_listed` per array, each about 2.5 us of host time and 3 us of device time, one after the
+other (nsys, GH200: a window rewritten in about 130 us, its kernel 45 of them). `finish_all` now
+settles in one `settle_listed_all` launch every array whose phase only published fresh buffers
+(the others run `finish_end()` as before), and the bench ends a phase over the fifteen arrays
+with one `end_write()` and compresses them with one `compress()`. GH200, 2^27, two runs each:
+writes around the window 260 -> 193 ms (zero_any), 186 -> 140 (zero), 242 -> 179 (zero_or_value);
+window rewritten 349 -> 281, 167 -> 117, 268 -> 205; read-modify-write 246 -> 209, 200 -> 160,
+231 -> 186; the loop of the fifteen arrays 1.95x -> 1.73x, 1.61x -> 1.41x, 1.81x -> 1.57x;
+checksums equal.
+
 What is left of those 27 us, taken apart on the T1000 (nsys per kernel, 5 x 2^24, interval
 10737, each part switched off in turn; the largest kernels, writes around the window and the
 window's constants rewritten, 26.2 and 26.3 us against 4.4 and 1.9 us flat): the `written` bitmap
