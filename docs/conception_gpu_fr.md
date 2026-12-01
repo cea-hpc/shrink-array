@@ -1447,6 +1447,17 @@ boucle 1,77x -> 1,64x (zero_any) et 1,54x -> 1,45x (zero) ; écritures autour de
 354 -> 258 ms et 255 -> 193 ms, fenêtre réécrite 450 -> 380 ms et 171 -> 135 ms, RMW 256 -> 220 ms
 et 240 -> 204 ms ; sommes égales.
 
+Avec quinze tableaux (les dix autres du banc, décembre 2026), une phase lançait encore un
+`settle_listed` par tableau, chacun environ 2,5 us de temps hôte et 3 us de temps GPU, l'un après
+l'autre (nsys, GH200 : une fenêtre réécrite en environ 130 us, dont 45 pour son noyau).
+`finish_all` règle maintenant en un seul lancement de `settle_listed_all` tous les tableaux dont
+la phase n'a fait que publier des buffers frais (les autres passent par `finish_end()` comme
+avant), et le banc termine une phase sur les quinze tableaux par un seul `end_write()` et les
+compresse par un seul `compress()`. GH200, 2^27, deux runs chacun : écritures autour de la
+fenêtre 260 -> 193 ms (zero_any), 186 -> 140 (zero), 242 -> 179 (zero_or_value) ; fenêtre
+réécrite 349 -> 281, 167 -> 117, 268 -> 205 ; RMW 246 -> 209, 200 -> 160, 231 -> 186 ; la boucle
+des quinze tableaux 1,95x -> 1,73x, 1,61x -> 1,41x, 1,81x -> 1,57x ; sommes égales.
+
 Ce qui reste de ces 27 us, démonté sur la T1000 (nsys par noyau, 5 x 2^24, intervalle 10737,
 chaque partie coupée tour à tour ; les plus gros noyaux, écritures autour de la fenêtre et
 constantes réécrites dans la fenêtre, 26,2 et 26,3 us contre 4,4 et 1,9 us à plat) : le bitmap

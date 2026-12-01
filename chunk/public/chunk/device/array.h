@@ -479,6 +479,22 @@ class Array
     ///        parked buffers).
     void finish_end();
 
+    /// @brief For finish_all(), after the synchronize(): the fresh buffers whose settle it
+    ///        may launch with the other arrays' in one kernel, when the phase did nothing
+    ///        else (no append, no failed span, no parked buffer, the fresh list not
+    ///        overflowed); 0 otherwise -- then finish_end(), as before.
+    [[nodiscard]] unsigned long long batch_settle_count() const noexcept;
+
+    /// @brief For finish_all(): the Writer its batched settle kernel takes for this array.
+    [[nodiscard]] Writer<T, S, V> settle_writer() const noexcept
+    {
+        return make_writer();
+    }
+
+    /// @brief For finish_all(): the end of finish_end() for an array whose @p count fresh
+    ///        buffers its batched kernel settles (batch_settle_count()).
+    void batch_settle_done(unsigned long long count);
+
     /// @brief For compress_all(): where the counts of folded chunks are and where their copy goes.
     [[nodiscard]] FoldSlot fold_slot() const noexcept
     {
@@ -980,6 +996,22 @@ void Array<T, S, V>::finish_end()
 {
     const WriteCounters first = *seen_;
     finish_from<default_block>(first, static_cast<const NoFunction*>(nullptr));
+}
+
+template <typename T, unsigned int S, Variant V>
+unsigned long long Array<T, S, V>::batch_settle_count() const noexcept
+{
+    const WriteCounters& c      = *seen_;
+    const bool           parked = c.n_lost != 0 || c.cas_lost != cas_lost_seen_;
+    const bool only_fresh = c.n_append == 0 && c.n_failed == 0 && !parked && c.fresh != 0 && c.fresh <= lost_capacity_;
+    return only_fresh ? c.fresh : 0;
+}
+
+/// @details What finish_from() does after settle_listed() on that path.
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::batch_settle_done(unsigned long long count)
+{
+    keep_headroom(count, count, false);
 }
 
 /// @details Every step from @p first, the counters read once after the phase's kernels.
@@ -2117,7 +2149,48 @@ void finish_all(A&... a)
         kernels::gather_counters<<<1, 32>>>(g);
     }
     synchronize();
-    (a.finish_end(), ...);
+    if constexpr (n <= kernels::settle_batch_max)
+    {
+        // The arrays whose phase only published fresh buffers: one settle kernel for all of
+        // them, not one each (GH200, kokkos_shrink_bench's fifteen arrays: a launch of about
+        // 2.5 us of host time and 3 us of device time per array and per phase, run one after
+        // the other, against a window's kernel of 30 us).
+        const unsigned long long counts[] = {a.batch_settle_count()...};
+        kernels::SettleBatch     batch{};
+        unsigned long long       total = 0;
+        for (int j = 0; j < n; ++j)
+        {
+            batch.first[j] = total;
+            total += counts[j];
+        }
+        batch.first[n] = total;
+        if (total != 0)
+        {
+            const unsigned long long warps_per_block = 256 / warp_size;
+            const unsigned long long blocks          = (total + warps_per_block - 1) / warps_per_block;
+            kernels::settle_listed_all<<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
+                batch, a.settle_writer()...);
+        }
+        int j = 0;
+        (
+            [&]
+            {
+                if (counts[j] != 0)
+                {
+                    a.batch_settle_done(counts[j]);
+                }
+                else
+                {
+                    a.finish_end();
+                }
+                ++j;
+            }(),
+            ...);
+    }
+    else
+    {
+        (a.finish_end(), ...);
+    }
 }
 
 /// @brief compress() of every array of @p a with two waits for all instead of two each: their

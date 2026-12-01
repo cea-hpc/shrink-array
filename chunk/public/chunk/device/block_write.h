@@ -329,6 +329,58 @@ __global__ void settle_listed(Writer<T, S, V> w, unsigned long long count)
     }
 }
 
+/// @brief Arrays whose fresh lists settle_listed_all settles in one launch (finish_all()).
+inline constexpr int settle_batch_max = 16;
+
+/// @brief Where each array's entries start in settle_listed_all's sequence of warps:
+///        first[j] for array j, first[n] the total.
+struct SettleBatch
+{
+    unsigned long long first[settle_batch_max + 1];
+};
+
+/// @brief settle_listed for several arrays (@p w, one Writer each) in one launch: the
+///        entries of array j are warps [batch.first[j], batch.first[j + 1]) of the sequence;
+///        an array with no entry is left alone (its fresh count included).
+template <typename... W>
+__global__ void settle_listed_all(SettleBatch batch, W... w)
+{
+    constexpr int            n     = static_cast<int>(sizeof...(W));
+    const int                lane  = lane_id();
+    const unsigned long long warps = static_cast<unsigned long long>(gridDim.x) * (blockDim.x / warp_size);
+    const unsigned long long first =
+        (blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x) / warp_size;
+    for (unsigned long long k = first; k < batch.first[n]; k += warps)
+    {
+        int j = 0;
+        // Array j's entry k - first[j]: the fold visits each Writer, the one whose range holds k settles.
+        (
+            [&]
+            {
+                if (k >= batch.first[j] && k < batch.first[j + 1])
+                {
+                    settle_chunk(w, w.fresh_list[k - batch.first[j]], lane);
+                }
+                ++j;
+            }(),
+            ...);
+    }
+    if (blockIdx.x == 0 && threadIdx.x == 0)
+    {
+        int j = 0;
+        (
+            [&]
+            {
+                if (batch.first[j + 1] != batch.first[j])
+                {
+                    w.counters->fresh = 0; // as settle_listed: the list emptied for the next phase
+                }
+                ++j;
+            }(),
+            ...);
+    }
+}
+
 /// @brief The lost list and the spare slots back to the arena (after DeviceArena::normalise()).
 template <typename T, unsigned int S, Variant V>
 __global__ void reclaim_lost(Writer<T, S, V> w, unsigned long long n)

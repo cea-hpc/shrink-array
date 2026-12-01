@@ -1237,14 +1237,6 @@ struct FlatTen
     {
         return write();
     }
-    static void end_write()
-    {
-        Kokkos::fence();
-    }
-    static unsigned long long compress()
-    {
-        return 0;
-    }
     [[nodiscard]] double bytes() const
     {
         return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
@@ -1314,15 +1306,6 @@ struct ShrinkTen
     {
         return ten_acc(i.read(), c.read(), f.read(), s.read(), ch.read(), l.read(), ul.read(), b.read(), bb.read());
     }
-    /// @brief end_write() of the ten: one fence and one wait (array_quant is not written).
-    void end_write() const
-    {
-        sk::end_write(*i.a, *c.a, *f.a, *s.a, *ch.a, *l.a, *ul.a, *b.a, *bb.a);
-    }
-    unsigned long long compress() const
-    {
-        return sk::compress(*i.a, *c.a, *f.a, *s.a, *ch.a, *l.a, *ul.a, *q.a, *b.a, *bb.a);
-    }
     [[nodiscard]] double bytes() const
     {
         return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
@@ -1347,6 +1330,33 @@ struct ShrinkTen
         bb.add_counters(t);
     }
 };
+
+/// @brief The end of a write phase over the fifteen arrays: one end_write() for all of them
+///        (one fence, one wait, one settle kernel), as a code writing them in one kernel would.
+inline void end_write_all(const FlatStore& /*st*/, const FlatTen& /*ten*/)
+{
+    Kokkos::fence();
+}
+template <unsigned int S, sd::Variant V>
+void end_write_all(const ShrinkStore<S, V>& st, const ShrinkTen<S, V>& t)
+{
+    const auto& a = st.a;
+    sk::end_write(*a[0], *a[1], *a[2], *a[3], *a[4], *t.i.a, *t.c.a, *t.f.a, *t.s.a, *t.ch.a, *t.l.a, *t.ul.a, *t.b.a,
+                  *t.bb.a);
+}
+
+/// @brief compress() of the fifteen arrays: one call for all of them.
+inline unsigned long long compress_all15(const FlatStore& /*st*/, const FlatTen& /*ten*/)
+{
+    return 0;
+}
+template <unsigned int S, sd::Variant V>
+unsigned long long compress_all15(const ShrinkStore<S, V>& st, const ShrinkTen<S, V>& t)
+{
+    const auto& a = st.a;
+    return sk::compress(*a[0], *a[1], *a[2], *a[3], *a[4], *t.i.a, *t.c.a, *t.f.a, *t.s.a, *t.ch.a, *t.l.a, *t.ul.a,
+                        *t.q.a, *t.b.a, *t.bb.a);
+}
 
 /// @brief bench_phase_fill's bands for the ten, as they stand after the resize of
 ///        array_float, array_short, array_char to sz.
@@ -1507,8 +1517,7 @@ void around_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& wi
                 t.ch(i) = 0;
             }
         });
-    st.end_write();
-    ten.end_write();
+    end_write_all(st, ten);
 }
 
 /// @brief bench_phase_compute's window loop, the fifteen arrays (the operators chained on
@@ -1587,8 +1596,7 @@ void rewrite_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& w
                 t.c(i)  = Cplx(1., 0.);
             });
     }
-    st.end_write();
-    ten.end_write();
+    end_write_all(st, ten);
 }
 
 /// @brief The sums of the read passes (bench_phase_compute's val_sum, long_val_sum, v_real, v_im).
@@ -1761,8 +1769,7 @@ double rmw_all(const Store& st, const Ten& ten, const Window& win)
                 }
             },
             part);
-        st.end_write();
-        ten.end_write();
+        end_write_all(st, ten);
         sum += part;
     }
     return sum;
@@ -1793,8 +1800,7 @@ void reset_all(const Store& st, const Ten& ten, Int sz, const Window& win)
             t.b(i)  = false;
             t.bb(i) = BB(false);
         });
-    st.end_write();
-    ten.end_write();
+    end_write_all(st, ten);
 }
 
 /// @brief The ten's checksum: every element as a double (a complex its two parts).
@@ -1911,10 +1917,13 @@ Result run(Int                        sz,
     // compress() of the five, and of the ten when they are in.
     const auto squeeze = [&]
     {
-        (void)st.compress();
         if (with_ten)
         {
-            (void)ten().compress();
+            (void)compress_all15(st, ten());
+        }
+        else
+        {
+            (void)st.compress();
         }
     };
     r.t.init_compress      = timed(squeeze);
