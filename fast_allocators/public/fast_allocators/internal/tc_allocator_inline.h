@@ -621,16 +621,17 @@ void TCTypeAllocator<ElemT>::add_allocated_size(size_t& sum_used_size,
     size_t s_used_size = 0;
     size_t s_nn_ref    = 0;
 
-    for (const TCAllocator* node = this->block; node != nullptr; node = node->next)
+    // Both lists: a full slab's elements are carved and out too. Walking only
+    // #block left them out of the used and live totals, so the figures fell
+    // the fuller the pools got.
+    for (const TCAllocator* head : {this->block, this->block_full})
     {
-        s_used_size += static_cast<size_t>(node->used_size) * node->element_size;
-        s_nn_ref += static_cast<size_t>(node->nn_ref) * node->element_size;
-        s_blocks += node->block_size;
-    }
-
-    for (const TCAllocator* node = this->block_full; node != nullptr; node = node->next)
-    {
-        s_blocks += node->block_size;
+        for (const TCAllocator* node = head; node != nullptr; node = node->next)
+        {
+            s_used_size += static_cast<size_t>(node->used_size) * node->element_size;
+            s_nn_ref += static_cast<size_t>(node->nn_ref) * node->element_size;
+            s_blocks += node->block_size;
+        }
     }
 
     sum_used_size += s_used_size;
@@ -859,27 +860,16 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::add_allocated_size(size_t& sum_
     size_t s_used_size = 0;
     size_t s_nn_ref    = 0;
 
-    // const: this walk only totals, it never touches a slab.
-    const TCAllocatorEBT* node = block_;
-
-    while (node != nullptr)
+    // const: this walk only totals, it never touches a slab. Both lists: a
+    // full slab's elements are carved and out too (see TCTypeAllocator's).
+    for (const TCAllocatorEBT* head : {block_, block_full_})
     {
-        s_used_size += node->used_size;
-        s_nn_ref += node->nn_ref;
-        n_blocks++;
-
-        const TCAllocatorEBT* next = node->next;
-        node                       = next;
-    }
-
-    node = block_full_;
-
-    while (node != nullptr)
-    {
-        n_blocks++;
-
-        const TCAllocatorEBT* next = node->next;
-        node                       = next;
+        for (const TCAllocatorEBT* node = head; node != nullptr; node = node->next)
+        {
+            s_used_size += node->used_size;
+            s_nn_ref += node->nn_ref;
+            n_blocks++;
+        }
     }
 
     sum_used_size += s_used_size * size_t(ElementSize);

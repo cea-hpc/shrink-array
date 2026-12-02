@@ -145,6 +145,14 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
     Derived operator/=(const U& operand) noexcept
     {
         internal::check_integer_divisor<T>(operand, "/=");
+        if constexpr (std::is_integral_v<T> && std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                derived() = static_cast<T>(static_cast<T>(derived()) / divisor);
+                return derived();
+            }
+        }
 
         // Early-out: dividing by 1 changes nothing -- nothing to write, and
         // nothing to read: reading the returned proxy goes through
@@ -187,6 +195,14 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
         if constexpr (std::is_integral_v<T>)
         {
             internal::check_integer_divisor<T>(operand, "%=");
+            if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+            {
+                if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+                {
+                    derived() = static_cast<T>(static_cast<T>(derived()) % divisor);
+                    return derived();
+                }
+            }
             // A non-zero slot can land on zero (4 % 2): apply_compound_operation
             // counts a result equal to the first value, so the chunk can reach
             // "full first value" and fold.
