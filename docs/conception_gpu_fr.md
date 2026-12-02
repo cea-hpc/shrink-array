@@ -1805,6 +1805,57 @@ que les débuts de tampon des chunks matérialisés non touchés (environ un dix
 le memset du MI300A coûtait environ 25 us par tableau ; l'écriture de l'octet à chaque écriture
 coûtait 5 à 8 % aux écritures dispersées à S = 256 (RTX A1000). Tranché : pas de bit « touché ».
 
+**Le MI250 (décembre 2026, à 768a391dd).** gfx90a, un GPU séparé du CPU : un MI250 apparaît
+comme deux GCD de 64 Go de HBM2e, le bench en utilise un. Build : celui du MI300A, avec
+`-DCMAKE_HIP_ARCHITECTURES=gfx90a -DCHUNK_KOKKOS_ARCH=AMD_GFX90A` et, configuré depuis le nœud de
+login en RHEL 8, `-DCMAKE_PREFIX_PATH=/ccc/products2/rocm-10.2.0/Rhel_9__x86_64/system/default` (ce
+nœud ne voit pas `/ccc/products/rocm-10.2.0`, où le build du MI300A avait trouvé `hip`) ;
+compilé et lancé sur la partition `mi250`, `HSA_XNACK=1`. Les 17 tests `device_|kokkos_`
+passent, les sommes de contrôle sont égales à celles du plat dans tous les runs ci-dessous.
+2^30 éléments ne tiennent pas dans un GCD (les vues plates seules demandent plus de 64 Go) :
+2^29 au plus.
+
+zero_or_value, 2^26, 200 itérations, intervalle 6710, la première arène à 1/64 et à 1/2 des
+chunks (runs sous rocprofv3) :
+
+| | 1/64 | 1/2 |
+|---|---|---|
+| init : allocation | 8,5 ms | 11,0 ms |
+| écritures autour de la fenêtre | 84,8 ms (6,7x) | 83,7 ms (6,2x) |
+| fenêtre réécrite | 54,8 ms (7,1x) | 49,4 ms (6,2x) |
+| 20 passes de lecture | 240 ms (0,76x) | 242 ms (0,79x) |
+| 2 passes de lecture-modification-écriture | 77,3 ms (2,42x) | 76,2 ms (2,39x) |
+| `compress()` dans la boucle | 24,8 ms | 13,9 ms |
+| boucle, les quinze tableaux | 485 ms (1,31x) | 467 ms (1,29x) |
+| renumérotation de conn | 76 ms (5,2x), 32768 ajouts | 44 ms (3,0x), aucun ajout |
+| boucle, tous les tableaux | 662 ms (1,56x) | 606 ms (1,46x) |
+| mémoire à la fin, tous les tableaux | 8,8 % du plat | la même |
+
+Le coût de croissance des arènes du MI300A n'est pas là : `hipMalloc` n'est pas dans les neuf
+appels HIP les plus coûteux de rocprofv3, une première arène 32 fois plus grande coûte 2,5 ms de
+plus, et la réécriture est au rapport du GH200 (7,1x à 1/64). Ce coût est le mappage des pages
+de la mémoire que le MI300A partage avec le CPU, pas celui de ROCm. La petite arène coûte les
+ajouts de conn et environ 840 `hipMemcpy` synchrones de plus (85,6 contre 26,8 ms). Les lectures
+sont limitées par le lancement : 63 us par réduction dans le bench pour un noyau de 26,6 us (plat
+18,2 us), le reste est le lancement et la copie du résultat (`hipMemcpyAsync`, 49 us par appel) ;
+environ 16500 petites copies (`__amd_rocclr_copyBuffer`, 5,4 us chacune, plat et compressé de
+même) prennent 90 ms de GPU.
+
+Noyau par noyau (rocprofv3, un appel en us, compressé / plat) : `rmw` 80,9 / 20,9 (3,9x) à
+l'intervalle 6710 et 187 / 65,2 (2,9x) à l'intervalle 10^6, `rewrite` 310 / 55,3 (5,6x) à 10^6,
+`around` 169 et 111 quel que soit l'intervalle, `reads` 26,6 / 18,2. Le `rmw` compressé ajoute
+environ 2,3 fois le coût du plat par élément plus environ 35 us par lancement. Kokkos HIP
+compile un noyau sans `LaunchBounds` pour des blocs jusqu'à 1024 threads
+(`HIPTraits::MaxThreadsPerBlock`), ce qui le plafonne à 128 VGPR sur gfx90a ;
+`-Rpass-analysis=kernel-resource-usage`, S = 1024 : `rmw` déborde de 38 VGPR en zero_or_value
+(160 octets de scratch par lane ; zero_any 34, zero 26 ; plat 4, 20 octets), `around` de 26
+(108 octets), occupation 4 vagues par SIMD. `Kokkos::LaunchBounds<256, 1>` sur toutes les
+politiques du bench (essayé, pas gardé) : `rmw` 187 -> 205 us, `rewrite` 310 -> 457 us, `around`
+167 -> 158 us, `rmw` plat 65 -> 62 us. Ce ne sont pas les débordements que `rmw` paie, c'est le
+chemin d'écriture par élément. Savoir si ce 2,9x est propre au MI250 (le `rmw` du MI300A allait à
+la vitesse du plat à l'intervalle 10^7, 1/2) demande le même run sur le MI300A
+(`26 200 1000000 10 zero_or_value 2`).
+
 Suite : les noyaux de réécriture du MI300A sur les grandes fenêtres ; les noyaux d'écriture eux-mêmes (27 us
 contre 3,4) ; `compress()` dans la boucle ; puis Arcane.
 

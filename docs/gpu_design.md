@@ -1716,6 +1716,53 @@ untouched materialised chunks (about a tenth of the chunks), and the MI300A's me
 25 us an array; the store per write cost scattered writes 5-8 % at S = 256 (RTX A1000). Settled:
 no touched bit.
 
+**The MI250 (December 2026, at 768a391dd).** gfx90a, a discrete GPU: one MI250 shows as two
+GCDs of 64 GB of HBM2e, the bench uses one. Build: as the MI300A's, with
+`-DCMAKE_HIP_ARCHITECTURES=gfx90a -DCHUNK_KOKKOS_ARCH=AMD_GFX90A`, and, configured from the RHEL 8
+login node, `-DCMAKE_PREFIX_PATH=/ccc/products2/rocm-10.2.0/Rhel_9__x86_64/system/default` (that
+node does not see `/ccc/products/rocm-10.2.0`, where the MI300A's build found `hip`); built and
+run on the `mi250` partition, `HSA_XNACK=1`. The 17 `device_|kokkos_` tests pass, the checksums
+equal flat's in every run below. 2^30 elements do not fit a GCD (the flat views alone ask for
+more than 64 GB): 2^29 at most.
+
+zero_or_value, 2^26, 200 iterations, interval 6710, the first arena from 1/64 and 1/2 of the
+chunks (rocprofv3 runs):
+
+| | 1/64 | 1/2 |
+|---|---|---|
+| init: allocation | 8.5 ms | 11.0 ms |
+| writes around the window | 84.8 ms (6.7x) | 83.7 ms (6.2x) |
+| window rewritten | 54.8 ms (7.1x) | 49.4 ms (6.2x) |
+| 20 read passes | 240 ms (0.76x) | 242 ms (0.79x) |
+| 2 read-modify-write passes | 77.3 ms (2.42x) | 76.2 ms (2.39x) |
+| `compress()` in the loop | 24.8 ms | 13.9 ms |
+| loop total, the fifteen arrays | 485 ms (1.31x) | 467 ms (1.29x) |
+| conn renumbering | 76 ms (5.2x), 32768 appended | 44 ms (3.0x), none appended |
+| loop total, all arrays | 662 ms (1.56x) | 606 ms (1.46x) |
+| memory at the end, all arrays | 8.8 % of flat | the same |
+
+The MI300A's arena-growth cost is not there: `hipMalloc` is not in rocprofv3's top nine HIP
+calls, a first arena 32 times larger costs 2.5 ms more, and the rewrite is at the GH200's ratio
+(7.1x at 1/64). That cost is the MI300A's page mapping of its memory shared with the CPU, not
+ROCm's. The small arena costs conn's appends and about 840 more synchronous `hipMemcpy` (85.6
+against 26.8 ms). The reads are launch-bound: 63 us a reduction in the bench for a 26.6 us
+kernel (flat 18.2 us), the rest the launch and the result's copy back (`hipMemcpyAsync`, 49 us
+a call); about 16500 small copies (`__amd_rocclr_copyBuffer`, 5.4 us each, flat and shrink
+alike) take 90 ms of GPU time.
+
+Kernel by kernel (rocprofv3, a call in us, shrink / flat): `rmw` 80.9 / 20.9 (3.9x) at interval
+6710 and 187 / 65.2 (2.9x) at interval 10^6, `rewrite` 310 / 55.3 (5.6x) at 10^6, `around`
+169 and 111 whatever the interval, `reads` 26.6 / 18.2. Shrink's `rmw` adds about 2.3x flat's
+cost an element plus about 35 us a launch. Kokkos HIP compiles a kernel without
+`LaunchBounds` for blocks of up to 1024 threads (`HIPTraits::MaxThreadsPerBlock`), which caps
+it at 128 VGPRs on gfx90a; `-Rpass-analysis=kernel-resource-usage`, S = 1024: `rmw` spills 38
+VGPRs in zero_or_value (160 bytes of scratch a lane; zero_any 34, zero 26; flat 4, 20 bytes),
+`around` 26 (108 bytes), occupancy 4 waves a SIMD. `Kokkos::LaunchBounds<256, 1>` on every
+policy of the bench (tested, not kept): `rmw` 187 -> 205 us, `rewrite` 310 -> 457 us, `around`
+167 -> 158 us, flat `rmw` 65 -> 62 us. The spills are not what `rmw` pays: the write path an
+element is. Whether that 2.9x is the MI250's own (the MI300A's `rmw` ran at flat's speed at
+interval 10^7, 1/2) needs the same run on the MI300A (`26 200 1000000 10 zero_or_value 2`).
+
 Next: the MI300A's rewrite kernels on large windows; the write kernels themselves (27 us against 3.4);
 `compress()` in the loop; then Arcane.
 
