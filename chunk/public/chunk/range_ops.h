@@ -653,18 +653,17 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
         // zero only. zero_any's clear_st also takes the compression state, which
         // this loop must not synthesise (as rechunk_refill); the other variants
         // take the paths below, without the free-the-buffer shortcut.
-        // Require BOTH spellings: zero_or_value's clear_st(int const_index, int
-        // idx) accepts (thr, n) by conversion and would take a THREAD RANK as
-        // the constant to compress to. Only zero offers both.
-        constexpr bool can_release = requires(ChunkType& chunk, int thr, unsigned int count) {
-            chunk.clear_st(thr, count);
-        } && requires(ChunkType& chunk) { chunk.clear_st(); };
-
-        if constexpr (can_release) // NOSONAR(cpp:S6004): the named requires-expression documents the test
+        // Dispatch on the chunk type, not on a clear_st signature:
+        // zero_or_value's clear_st(int const_index, int idx) accepts (thr, n) by
+        // conversion and would take a THREAD RANK as the constant to compress
+        // to. (Requiring both clear_st spellings, as before, never held: zero
+        // has clear_st(thr, n) when threaded and clear_st() when serial, so
+        // the shortcut was dead code.)
+        if constexpr (internal::is_zero_array_v<Arr>)
         {
             if (whole && value_is_first)
             {
-                if (!ch.is_first_value())
+                if (ch.written()) // clear_st's precondition
                 {
                     // CHUNK_STATS: a compression reached without a scan -- count
                     // its (trivially successful) attempt with it, so the

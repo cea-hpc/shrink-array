@@ -108,13 +108,6 @@ class ChunkSpec
 
     static inline constinit internal::LazyImmortal<VecArrayChunkSizeMax> second_value_buffers;
 
-    // mm_protect mode only: element count allocated at (*second_value_buffers)[idx] (a raw
-    // mmap'd T*; the plain mode uses fixed const_buffer_size arrays). Lets set_second_value's
-    // reuse path (a known second_value registered at a LARGER geometry) grow an undersized
-    // allocation instead of overrunning it. Declared but unused in the other builds.
-    static inline constinit internal::Immortal<std::vector<std::size_t>> second_value_buffers_mm_elems_storage_{};
-    static inline std::vector<std::size_t>&                              second_value_buffers_mm_elems =
-        second_value_buffers_mm_elems_storage_.value;
 
   protected:
     /*!

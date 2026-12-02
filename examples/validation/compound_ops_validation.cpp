@@ -127,6 +127,91 @@ int integer_ops()
     return report("int *= /= %= vs std::vector", bad);
 }
 
+/// `/=` and `%=` on short / unsigned char by an int divisor that does not fit
+/// the element (70000, 65536, -1 on unsigned char ...): the clean int operand
+/// was once converted to the element type first, so `s /= 70000` divided by
+/// 4464 and `s /= 65536` by zero. Built-in semantics expected: computed in
+/// int, then converted back. Serially, then from a team (the write paths of a
+/// region, deferred ones included).
+template <typename T>
+long narrow_divisor_case(const std::vector<int>& divisors, bool in_team)
+{
+    const int   count = 4096;
+    Arr<T>      arr(count);
+    std::vector ref(static_cast<std::size_t>(count), T{});
+    const auto  value_at = [](int i)
+    {
+        if constexpr (std::is_signed_v<T>)
+        {
+            return static_cast<T>(i % 7 == 0 ? std::numeric_limits<T>::min() : (i * 37) % 30000 - 15000);
+        }
+        else
+        {
+            return static_cast<T>((i * 37) % 256);
+        }
+    };
+    for (int i = 0; i < count; ++i)
+    {
+        arr[i]                           = value_at(i);
+        ref[static_cast<std::size_t>(i)] = value_at(i);
+    }
+    const auto n_div = static_cast<int>(divisors.size());
+    for (int i = 0; i < count; ++i)
+    {
+        const int d = divisors[static_cast<std::size_t>(i % n_div)];
+        auto&     r = ref[static_cast<std::size_t>(i)];
+        r           = static_cast<T>((i / n_div) % 2 == 0 ? r / d : r % d);
+    }
+    const auto apply = [&](int i)
+    {
+        const int d = divisors[static_cast<std::size_t>(i % n_div)];
+        if ((i / n_div) % 2 == 0)
+        {
+            arr[i] /= d;
+        }
+        else
+        {
+            arr[i] %= d;
+        }
+    };
+    if (in_team)
+    {
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp for schedule(static, 64)
+            for (int i = 0; i < count; ++i)
+            {
+                apply(i);
+            }
+        }
+        end_phase();
+    }
+    else
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            apply(i);
+        }
+    }
+    return mismatches(arr, ref);
+}
+
+int narrow_divisor()
+{
+    const std::vector<int> short_div{70000, -70000, 65536, 32768, -32769, 100000, 3};
+    const std::vector<int> uchar_div{-1, 256, 300, -7, 70000, 5};
+    const std::vector<int> char_div{200, -200, 128, -129, 256, 3};
+    long                   bad = 0;
+    for (const bool in_team : {false, true})
+    {
+        bad += narrow_divisor_case<short>(short_div, in_team);
+        bad += narrow_divisor_case<unsigned char>(uchar_div, in_team);
+        bad += narrow_divisor_case<char>(char_div, in_team); // signed or not, as the platform says
+    }
+    return report("short/char/uchar /= %= by a wide int", bad);
+}
+
 /// One chunk per operator: a zero element leaves zero through it, another
 /// element of the chunk goes away from zero and back by plain writes -- the
 /// transition that folds a chunk whose every element is counted zero.
@@ -272,7 +357,7 @@ int run(int argc, char** argv)
     Runtime::init(true);
     println("=== compound_ops_validation [variant = {}] ===", variant_name());
 
-    int fails = integer_ops() + leave_zero_by_operator() + float_div_by_zero() + second_value_zero();
+    int fails = integer_ops() + narrow_divisor() + leave_zero_by_operator() + float_div_by_zero() + second_value_zero();
     if constexpr (build_config::any_check)
     {
         fails += check_stops(argv[0], 0) + check_stops(argv[0], 1);
