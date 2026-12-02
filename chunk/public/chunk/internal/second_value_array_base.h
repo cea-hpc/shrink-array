@@ -158,7 +158,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
 
             // Fewer chunks alive: so is the count the compression threshold and reuse budget use.
             ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-            ManagerType::compute_size_buffer_reuse();
+            ManagerType::compute_max_parked_buffers();
             ManagerType::compute_size_max_number_of_chunk_to_check_compress();
             return;
         }
@@ -172,7 +172,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
 
         ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-        ManagerType::compute_size_buffer_reuse();
+        ManagerType::compute_max_parked_buffers();
         ManagerType::compute_size_max_number_of_chunk_to_check_compress();
         // An array built empty (the default) only becomes worth its own slabs
         // here; idempotent for one that already has a key.

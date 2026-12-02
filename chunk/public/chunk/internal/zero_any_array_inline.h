@@ -77,7 +77,7 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
         if (chunk_count_)
         {
             Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_size_buffer_reuse();
+            Manager::compute_max_parked_buffers();
             Manager::compute_size_max_number_of_chunk_to_check_compress();
 
             acquire_second_value_registry();
@@ -87,7 +87,7 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
 
             // old=0: full (re)build of the metadata tables. Correct because every
             // entry is reinitialised just below, BEFORE any refill, so no proxy
-            // holds a cached ptr_second_value into a table being reallocated.
+            // holds a cached second_value_slot into a table being reallocated.
             ProxyType::resize_array_is_int(array_id_, 0, chunk_count_);
             this->assign_alloc_key(); // own slabs if large enough (see alloc_key_)
 
@@ -324,7 +324,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     Manager::dec_total_chunk_create(chunk_count_);
     // Recompute what derives from the total -- see zero::Array::clear_core():
     // otherwise a re-chunk leaves the threshold sized for the geometry it just left.
-    Manager::compute_size_buffer_reuse();
+    Manager::compute_max_parked_buffers();
     Manager::compute_size_max_number_of_chunk_to_check_compress();
 
     if constexpr (chunk_config::not_use_compression_with_ompt)

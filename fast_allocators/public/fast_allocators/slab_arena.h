@@ -285,7 +285,7 @@ std::size_t reclaimable_bytes(const Slab* slab) noexcept
         return 0;
     }
     const void* base = slab->data;
-    const auto  len  = static_cast<std::size_t>(slab->block_allocator);
+    const auto  len  = static_cast<std::size_t>(slab->slab_bytes());
     if (base == nullptr || len == 0)
     {
         return 0;
@@ -340,7 +340,7 @@ bool advise_one_slab(Slab* slab) noexcept
  * @brief Give emptied slabs' resident pages back, the last page included, with
  *        ONE madvise() per run of adjacent slabs.
  *
- * @tparam Slab Duck-typed on `nn_ref`, `data`, `block_allocator` and
+ * @tparam Slab Duck-typed on `nn_ref`, `data`, `slab_bytes()` and
  *         `backptr_dropped`. A template so those members need only be complete
  *         at instantiation.
  *

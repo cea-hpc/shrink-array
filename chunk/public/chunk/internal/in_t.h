@@ -77,7 +77,7 @@ namespace shrink_array
 // const read returns a VALUE, never a reference into a chunk buffer).
 //
 // Canonical alias site — writes the chunk's second-value slot through
-// `ptr_second_value` (a SecondValueRef) after reading `second_v`, so a
+// `second_value_slot` (a SecondValueRef) after reading `second_v`, so a
 // `const T&` bound to that slot would change under it:
 //
 //     SecondValueRegistry::find_or_register_second_value      (second_value_registry.h)

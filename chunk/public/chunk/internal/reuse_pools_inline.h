@@ -370,17 +370,17 @@ template <template <typename> class ChunkT, typename T>
 }
 
 template <template <typename> class ChunkT, typename T>
-[[nodiscard]] int ReusePools<ChunkT, T>::get_size_buffer_reuse(unsigned int key) noexcept
+[[nodiscard]] int ReusePools<ChunkT, T>::get_max_parked_buffers(unsigned int key) noexcept
 {
     if (key != 0)
     {
-        const auto it = size_buffer_reuse_by_key_->find(key);
-        if (it != size_buffer_reuse_by_key_->end())
+        const auto it = max_parked_buffers_by_key_->find(key);
+        if (it != max_parked_buffers_by_key_->end())
         {
             return it->second;
         }
     }
-    return size_buffer_reuse.load(std::memory_order_relaxed);
+    return max_parked_buffers.load(std::memory_order_relaxed);
 }
 
 template <template <typename> class ChunkT, typename T>
@@ -516,7 +516,7 @@ void ReusePools<ChunkT, T>::drain_reuse_list_for_size([[maybe_unused]] unsigned 
                 // (clear_st parks in the FREEING thread's list).
                 //
                 // Every slab names its owning instance and rank in its header
-                // (TCAllocator::owner / owner_rank), whatever affinity key it
+                // (InPayloadSlab::owner / owner_rank), whatever affinity key it
                 // serves, and slab_of() is O(1). So:
                 //   1. parallel over q: rank q buckets ITS list by owner into
                 //      row q of a q x r matrix (no two ranks write one cell);

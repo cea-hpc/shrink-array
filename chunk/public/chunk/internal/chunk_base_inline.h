@@ -67,7 +67,7 @@ void ChunkBase<T, Derived>::free_block_to_pool([[maybe_unused]] int thr_rank, T*
         const unsigned key               = slab ? slab->owner_key : 0u;
         auto&          ll_block_free_thr = mgr.get_list_block_free_thr(thr_rank, key);
 
-        if (static_cast<int>(ll_block_free_thr.size()) < mgr.get_size_buffer_reuse(key))
+        if (static_cast<int>(ll_block_free_thr.size()) < mgr.get_max_parked_buffers(key))
         {
             // Ledger: LIVE -> parked (own free-list). Trips on double-park.
             CHUNK_LEDGER_PARK(val, "free_block_to_pool.park_own");
@@ -540,7 +540,7 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size_serial(unsig
         return; // already registered
     }
     auto allocator = std::make_unique<TCTypeAllocator<T>>();
-    // Value arena, explicitly: TCAllocator defaults to the Op arena, and a
+    // Value arena, explicitly: InPayloadSlab defaults to the Op arena, and a
     // value pool sharing it with the deferred-op pool lets a freed slab of
     // one be reobtained by the other, corrupting both pools' slab lists.
     allocator->set_arena(fast_alloc::ArenaKind::value);

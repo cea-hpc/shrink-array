@@ -184,13 +184,13 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
      *          pass (make_block_compression()), or, on the OMPT pass (compress_to_motif()),
      *          in that rank's list alone with no writer: no other pass compresses it and
      *          no writer swaps its buffer, so the CAS cannot fail.
-     * @param ptr_type_const The chunk's type slot: set to ConstSlot::motif.
+     * @param const_slot The chunk's type slot: set to ConstSlot::motif.
      * @param slot         The chunk's second-value slot: receives the offset.
      * @param motif        The registered motif.
      * @param offset       The chunk's offset (its element 0).
      * @param thr_rank     Rank whose pool receives the buffer.
      */
-    void block_clear_motif(ConstSlot* ptr_type_const, SecondValueRef<T> slot, const T* motif, T offset, int thr_rank);
+    void block_clear_motif(ConstSlot* const_slot, SecondValueRef<T> slot, const T* motif, T offset, int thr_rank);
 
   private:
     /// @brief This materialised chunk's registered motif (null: none, or a first

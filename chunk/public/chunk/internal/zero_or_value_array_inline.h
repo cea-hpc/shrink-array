@@ -182,7 +182,7 @@ void zero_or_value::Array<T, IntType>::rebuild_storage(IntType sz)
         if (chunk_count_)
         {
             Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_size_buffer_reuse();
+            Manager::compute_max_parked_buffers();
             Manager::compute_size_max_number_of_chunk_to_check_compress();
 
             // Chunks start at first_value (the first value).
@@ -662,7 +662,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
     TypeState<Chunk, T>::dec_total_chunk_create(chunk_count_);
     // Recompute what derives from the total -- see zero::Array::clear_core():
     // otherwise a re-chunk leaves the threshold sized for the geometry it just left.
-    TypeState<Chunk, T>::compute_size_buffer_reuse();
+    TypeState<Chunk, T>::compute_max_parked_buffers();
     TypeState<Chunk, T>::compute_size_max_number_of_chunk_to_check_compress();
     probe.mark(internal::TeardownStep::terminal);
 

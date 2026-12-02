@@ -572,7 +572,7 @@ inline void reset_ctx_allocators()
  *  - allocs() is thread_local: only the calling thread's descriptor
  *    vector is cleared. Worker threads' registries are untouched.
  *  - FastAllocatorConcrete descriptors do not own the memory:
- *    allocator() (TCAllocator pool) and free_list() are STATIC
+ *    allocator() (InPayloadSlab pool) and free_list() are STATIC
  *    thread_local, independent of descriptor lifetime. Destroying
  *    descriptors releases nothing; blocks live for program lifetime.
  *
