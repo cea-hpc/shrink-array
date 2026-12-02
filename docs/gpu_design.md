@@ -587,8 +587,47 @@ each size. `ChunkSizeAdvisor::analyze` counts, in one pass, the windows that sta
 S/2^l (sub-windows of every materialised chunk, a block per chunk) and at S*2^k (runs of chunks
 that read one foldable value), exact where the host samples; `adapt()` re-chunks to the least
 memory when it clears the host RechunkPolicy's two deadbands, without its hysteresis across
-ticks. Not done: freeing the old array's chunks as the copy goes, which would not lower the peak
-while an arena is freed whole (the peak is both arrays).
+ticks (since December 2026: `RechunkDecider`, below). Not done: freeing the old array's chunks as
+the copy goes, which would not lower the peak while an arena is freed whole (the peak is both
+arrays).
+
+**The hysteresis, and the rechunk in `kokkos_shrink_bench` (December 2026, at 22f423f70,
+0f16fc94a, e8064c4e8):** `RechunkDecider` (`chunk/device/rechunk_decider.h`) keeps per array what
+the host decider keeps across the advisor's ticks: the best size stable over 3 reports; the
+deadbands (8 MiB and 15 % of the current model memory, three times that for a coarsening); 5
+ticks between two moves; no move back within 30 ticks to a size left; a coarsening capped at 4x;
+the analyses of a settled array spaced out to 2, 4, 8 ticks. `consider()` analyses one
+`DynArray`, decides and re-chunks; under `dry_run` it decides as if it had applied (0f16fc94a).
+Not taken from the host: its cost model (it counts CPU threads), the trust ratio, the forced
+re-chunks. `kokkos_shrink_bench` calls it every `max(10, iters/20)` iterations, as shrink_bench's
+`advisor_tick` (`--advisor_period`, `--rechunk_dry_run`), on struct (`array_point`,
+`array_cell`), mask and conn, which have their own kernels. The fifteen main arrays stay at S:
+one fused kernel writes them, which would have to be instantiated for every combination of
+sizes (4^15).
+
+GH200, 2^27, 2000 iterations, zero_any, against the same run under `--rechunk_dry_run`;
+checksums equal to the flat run's in both:
+
+| | dry run | re-chunk |
+|---|---|---|
+| struct, mask, conn held at the end | 0.155 GB | **0.069 GB** (-55 %) |
+| all nineteen arrays (flat 16.8 GB) | 1.018 GB (6.1 %) | **0.932 GB** (5.5 %) |
+| advisor and re-chunks | 7.5 ms | 10.0 ms, of which 2 re-chunks 2.1 and 2.3 ms |
+| loop of struct, mask, conn | 666 ms | 664 ms |
+
+`array_point` and `array_cell` go from 1024 to 256 (ticks 8 and 16; model memory 52.6 -> 29.8 MB
+and 31.9 -> 16.5 MB); mask and conn stay at 1024. In zero nothing moves: 1024 is the least memory
+for the four. `--advisor_period 20` reaches the same sizes with five times the analyses (20 ms,
+the loop 691 ms): the default period is enough.
+
+That first run left 53 MB of free arena in struct, mask and conn after the re-chunks, 23 MB
+without: `rechunk_to()` gave the new array a first arena of `materialised() x old/new + 1`
+buffers, every new chunk inside a materialised one, whereas a move to a finer size is chosen
+because many of them fold back; and `release_free()` never gives back an arena in use. Since
+e8064c4e8 the first arena comes from the report, `rechunk_buffers()`: the chunks materialised at
+the new size (`ChunkSizeEstimate::mat`) and an eighth, as `grow_arena`; a copy that needs more
+grows it. T1000, 2^25, zero_any: 6 MB free after the re-chunks, 13 MB without (the GH200 to
+measure again).
 
 ## 10. Memory model and device code rules
 
@@ -1323,7 +1362,8 @@ parts of the five the bench had left out included (the read-modify-write's updat
 arr5, the band [4/10, 5/10) of the window, the read passes' flag from `array_bool`) -- with the
 chains of operators on one element in registers. `--no_others` gives the five-array bench back,
 the one the tables of this section measure. Not ported: the teams, the stress phases, the reset
-sweep's range operations, deferred writes, rechunking.
+sweep's range operations, deferred writes, the rechunk of the fifteen main arrays (struct, mask
+and conn re-chunk, 9.3).
 
 The nineteen arrays at 2^27 (2000 iterations, windows of up to 13421, `compress()` every 10,
 `all`), GH200 (nvcc 13.3) and MI300A (ROCm 10.2), December 2026 (93e128bf0); checksums equal to
