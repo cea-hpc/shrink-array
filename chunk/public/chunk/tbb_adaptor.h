@@ -106,7 +106,7 @@
 
 namespace shrink_array::tbb
 {
-namespace detail
+namespace internal
 {
 /// @brief True; a dependent false for the OpenMP backend, so the refusal fires
 ///        only when the adaptor is called, not when the header is included.
@@ -200,7 +200,7 @@ inline void launch_team_tasks(int count, void (*task)(std::uint64_t), std::uint6
     }
 #endif
 }
-} // namespace detail
+} // namespace internal
 
 /**
  * @brief Std backend: the library's own teams (the flush and compression
@@ -224,7 +224,7 @@ inline void use_tbb_for_library_teams()
     if constexpr (pmp::backend == pmp::BackendKind::std_threads)
     {
         static std::once_flag once;
-        std::call_once(once, [] { (void)pmp::set_team_launcher(&detail::launch_team_tasks); });
+        std::call_once(once, [] { (void)pmp::set_team_launcher(&internal::launch_team_tasks); });
     }
 }
 
@@ -238,7 +238,7 @@ inline void use_tbb_for_library_teams()
  */
 inline void use_tbb_for_library_teams(oneapi::tbb::task_arena& arena)
 {
-    detail::team_arena().store(&arena, std::memory_order_release);
+    internal::team_arena().store(&arena, std::memory_order_release);
     use_tbb_for_library_teams();
 }
 
@@ -284,7 +284,7 @@ template <typename Range, typename Body, typename... Extra>
     requires(!std::integral<Range>)
 void parallel_for(const Range& range, const Body& body, Extra&&... extra)
 {
-    static_assert(detail::backend_supported<Body>, SHRINK_TBB_ADAPTOR_OPENMP_REFUSED);
+    static_assert(internal::backend_supported<Body>, SHRINK_TBB_ADAPTOR_OPENMP_REFUSED);
     if constexpr (pmp::backend == pmp::BackendKind::serial)
     {
         Range whole = range;
@@ -294,7 +294,7 @@ void parallel_for(const Range& range, const Body& body, Extra&&... extra)
     else
     {
         shrink_array::tbb::use_tbb_for_library_teams();
-        const detail::PhaseEnd end;
+        const internal::PhaseEnd end;
         oneapi::tbb::parallel_for(range, shrink_array::tbb::phase_body(body), std::forward<Extra>(extra)...);
     }
 }
@@ -315,12 +315,12 @@ template <std::integral Index, typename Function, typename... Extra>
     requires std::invocable<const Function&, Index>
 void parallel_for(Index first, Index last, Index step, const Function& f, Extra&&... extra)
 {
-    static_assert(detail::backend_supported<Function>, SHRINK_TBB_ADAPTOR_OPENMP_REFUSED);
+    static_assert(internal::backend_supported<Function>, SHRINK_TBB_ADAPTOR_OPENMP_REFUSED);
     if (step <= Index(0))
     {
         throw std::invalid_argument("shrink_array::tbb::parallel_for: step must be positive"); // as TBB
     }
-    const Index n = detail::iterations(first, last, step);
+    const Index n = internal::iterations(first, last, step);
     if constexpr (pmp::backend == pmp::BackendKind::serial)
     {
         for (Index k = 0; k < n; ++k)
@@ -339,7 +339,7 @@ void parallel_for(Index first, Index last, Index step, const Function& f, Extra&
         // oneapi::tbb::parallel_for (blocked_range is TBB's), which wins the
         // overload resolution -- and the phase would neither begin nor end.
         shrink_array::tbb::parallel_for(oneapi::tbb::blocked_range<Index>(Index(0), n),
-                                        detail::IndexBody<Index, Function>{.first = first, .step = step, .f = f},
+                                        internal::IndexBody<Index, Function>{.first = first, .step = step, .f = f},
                                         std::forward<Extra>(extra)...);
     }
 }

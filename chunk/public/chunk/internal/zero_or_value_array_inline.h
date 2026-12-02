@@ -16,8 +16,10 @@
 
 #pragma once
 
-#include <algorithm>   // std::ranges::contains (the healed-chunk report), std::min (the birth size of bits)
+#include <algorithm>   // std::ranges::contains (healed-chunk report), std::min, std::fill_n (mm_protect blocks)
 #include <array>       // std::array (the residual's sample)
+#include <cerrno>      // errno (the second_value blocks' mmap)
+#include <cstring>     // std::strerror (same)
 #include <atomic>      // std::memory_order
 #include <cstddef>     // std::size_t
 #include <ostream>     // print_compression_stats(std::ostream&)
@@ -275,28 +277,29 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
 
             if constexpr (build_config::use_mm_protect)
             {
-                const size_t bytes = this->size_policy_.size() * sizeof(T);
+                // Mapped at const_buffer_size, the widest chunk any geometry can
+                // have (as the first-value buffer and the plain mode's arrays),
+                // filled once, then read-only for good. Never grown: a chunk
+                // compressed to this second value holds the block's ADDRESS, and
+                // a block replaced by a wider one at a rechunk (dynamic builds)
+                // left those chunks pointing at an address second_value_ptr()
+                // no longer returned -- no longer seen as compressed, written
+                // or released as a buffer of their own.
+                const std::size_t bytes    = const_buffer_size * sizeof(T);
+                const auto        pagesize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+                const std::size_t alloc_sz = (bytes + pagesize - 1) / pagesize * pagesize;
 
-                const size_t pagesize   = sysconf(_SC_PAGESIZE);
-                size_t       alloc_size = (bytes + pagesize - 1) / pagesize * pagesize;
-
-                void* ptr = mmap(nullptr, alloc_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
-                auto* arr = static_cast<T*>(ptr);
-
-                for (int i = 0; i < static_cast<int>(this->size_policy_.size()); ++i)
+                void* ptr = mmap(nullptr, alloc_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (ptr == MAP_FAILED) [[unlikely]]
                 {
-                    arr[i] = sec_value;
+                    CHUNK_INVARIANT_FAILED("mmap of a read-only second-value buffer ({} bytes) failed: {}", alloc_sz,
+                                           std::strerror(errno));
                 }
-
-                mprotect(ptr, alloc_size, PROT_READ);
+                auto* arr = static_cast<T*>(ptr);
+                std::fill_n(arr, const_buffer_size, sec_value);
+                mprotect(ptr, alloc_sz, PROT_READ);
 
                 Chunk<T>::second_value_buffers->push_back(arr);
-                if (Chunk<T>::second_value_buffers_mm_elems.size() <= static_cast<std::size_t>(idx))
-                {
-                    Chunk<T>::second_value_buffers_mm_elems.resize(idx + 1, 0);
-                }
-                Chunk<T>::second_value_buffers_mm_elems[idx] = this->size_policy_.size();
             }
             else
             {
@@ -345,39 +348,9 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
             // CURRENT geometry is idempotent (same value) and grow-only (never
             // shrinks or reallocates under another array's second_value pointer), so
             // it is always safe to redo here.
-            if constexpr (build_config::use_mm_protect)
-            {
-                const std::size_t cur_elems =
-                    Chunk<T>::second_value_buffers_mm_elems.size() > static_cast<std::size_t>(idx)
-                        ? Chunk<T>::second_value_buffers_mm_elems[idx]
-                        : 0;
-                const std::size_t need_elems = this->size_policy_.size();
-
-                if (need_elems > cur_elems)
-                {
-                    const size_t bytes    = need_elems * sizeof(T);
-                    const size_t pagesize = sysconf(_SC_PAGESIZE);
-                    const size_t alloc_sz = (bytes + pagesize - 1) / pagesize * pagesize;
-
-                    void* ptr = mmap(nullptr, alloc_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                    auto* arr = static_cast<T*>(ptr);
-                    for (std::size_t i = 0; i < need_elems; ++i)
-                    {
-                        arr[i] = sec_value;
-                    }
-                    mprotect(ptr, alloc_sz, PROT_READ);
-
-                    // Do NOT unmap the old buffer: a live array's chunk may hold its
-                    // address as `values` (immortal-arena discipline).
-                    (*Chunk<T>::second_value_buffers)[idx] = arr;
-                    if (Chunk<T>::second_value_buffers_mm_elems.size() <= static_cast<std::size_t>(idx))
-                    {
-                        Chunk<T>::second_value_buffers_mm_elems.resize(idx + 1, 0);
-                    }
-                    Chunk<T>::second_value_buffers_mm_elems[idx] = need_elems;
-                }
-            }
-            else
+            // MM_PROTECT: nothing to do, the read-only block was filled to
+            // const_buffer_size when first mapped (above).
+            if constexpr (!build_config::use_mm_protect)
             {
                 for (int i = 0; i < static_cast<int>(this->size_policy_.size()); ++i)
                 {

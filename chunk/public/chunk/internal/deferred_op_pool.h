@@ -170,7 +170,7 @@ struct FastAllocatorBase
 inline constexpr bool deferred_pools_outlive_thread =
     build_config::use_fast_alloc && ::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads;
 
-namespace detail
+namespace internal
 {
 /// @brief The op / ctx byte allocators of the threads that exited since the
 ///        last phase end (std backend; see deferred_pools_outlive_thread).
@@ -191,7 +191,7 @@ struct ExitedThreadPools
 struct NoInlineAlloc
 {
 };
-} // namespace detail
+} // namespace internal
 
 /**
  * @brief Per-element-type storage slot for the byte allocator of allocator().
@@ -231,7 +231,7 @@ struct DeferredByteAllocSlot
 
   private:
     /// The allocator, in the thread_local itself (OpenMP, serial).
-    [[no_unique_address]] std::conditional_t<on_heap, detail::NoInlineAlloc, Alloc> inline_{};
+    [[no_unique_address]] std::conditional_t<on_heap, internal::NoInlineAlloc, Alloc> inline_{};
     Alloc* heap_ = nullptr; ///< std backend: the allocator, on the heap
 };
 
@@ -246,7 +246,7 @@ inline void retire_exited_thread_pools()
     {
         std::vector<fast_alloc::TCTypeAllocator<std::byte>*> retired;
         {
-            auto&                  ex = detail::exited_thread_pools();
+            auto&                  ex = internal::exited_thread_pools();
             const std::scoped_lock lock(ex.mutex);
             retired.swap(ex.list);
         }

@@ -39,6 +39,11 @@ namespace shrink_array
 template <template <typename> typename ChunkT, typename T>
 class TypeState;
 
+namespace internal
+{
+struct RangeOpsAccess; // range_ops.h: reads registry_mirror() (second_value_info)
+} // namespace internal
+
 namespace zero_or_value
 {
 
@@ -81,8 +86,9 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     using FastBlock2 = FastBlockSupport<Array>; ///< Fast-block compression pass.
     using Hooks2     = RechunkHooks<Array>;     ///< Re-chunk hooks (dynamic geometry).
 
-    friend SecondValueBase;       ///< The CRTP base reaches this class's private members.
-    friend ArrayChunkBase<Array>; ///< For swap_identity().
+    friend SecondValueBase;          ///< The CRTP base reaches this class's private members.
+    friend ArrayChunkBase<Array>;    ///< For swap_identity().
+    friend internal::RangeOpsAccess; ///< range_ops.h reads registry_mirror(): no registry lock per chunk.
 
     // RechunkHooks::rechunk_reown_after_swap copies the private second_value_idx_.
     template <typename, bool>
