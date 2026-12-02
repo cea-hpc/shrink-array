@@ -620,6 +620,13 @@ and 31.9 -> 16.5 MB); mask and conn stay at 1024. In zero nothing moves: 1024 is
 for the four. `--advisor_period 20` reaches the same sizes with five times the analyses (20 ms,
 the loop 691 ms): the default period is enough.
 
+MI300A, same run (at 22f423f70, before e8064c4e8): the same decisions at the same ticks, and the
+same memory, 0.155 -> 0.069 GB (the bench is deterministic). A re-chunk costs 5.3 and 6.6 ms,
+nearly 3x the GH200's (2.1 and 2.3 ms), likely the new array's `hipMalloc` (slow in the earlier
+profiles, section 13); advisor and re-chunks 19.6 ms against 9.0 under dry run, the loop of
+struct, mask, conn 1304 ms against 1334. In zero and zero_or_value nothing moves on either
+machine: 16 analyses over 19 ticks (the back-off), 3.7 to 6.5 ms over 2000 iterations.
+
 That first run left 53 MB of free arena in struct, mask and conn after the re-chunks, 23 MB
 without: `rechunk_to()` gave the new array a first arena of `materialised() x old/new + 1`
 buffers, every new chunk inside a materialised one, whereas a move to a finer size is chosen
