@@ -847,6 +847,15 @@ se réchauffent après que l'hôte a écrit les pages par NVLink-C2C ou la HBM u
 par phase sur 1 Gio. Un `cudaMemPrefetchAsync` avant la phase GPU l'aggravait (7,8x sur le GH200 :
 il remanie les pages que l'hôte projette ; 2,0x sur le MI300A) : les tableaux ne préchargent pas.
 
+**Ce que les deux façades partagent (décembre 2026) :** `chunk/device/facade.h` contient
+l'élément d'une phase d'écriture (`facade::Ref`), l'accès en écriture (`facade::WriteAccess`), le
+découpage d'une boucle en étapes (`facade::for_each_step`) et les appels qui n'ordonnent rien
+(`facade::ArrayCore`, `facade::DynArrayCore` : construction, tailles, compteurs, `visit`, la copie
+du re-chunk). `kokkos::Array` et `arcane::Array` en dérivent et n'ajoutent que l'ordonnancement :
+`Kokkos::fence` avant les noyaux de la bibliothèque d'un côté, la barrière de la queue avant et une
+synchronisation du GPU après de l'autre. Une correction de la partie commune vaut pour les deux
+façades.
+
 **La façade Arcane (novembre 2026) :** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, les mêmes
 phases sur la `RunQueue` et le `RUNCOMMAND_LOOP1` d'Arcane) et
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) passent

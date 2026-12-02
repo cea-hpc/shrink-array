@@ -46,112 +46,27 @@
  *          write() and read() launch nothing and do not.
  */
 
-#include <array>       // std::array (DynArray::sizes)
-#include <cstddef>     // std::size_t
-#include <cstdint>     // std::int64_t
-#include <memory>      // std::unique_ptr, std::make_unique
-#include <optional>    // std::optional (DynArray::make)
-#include <stdexcept>   // std::invalid_argument (DynArray)
-#include <string>      // std::to_string (DynArray)
-#include <type_traits> // std::is_trivially_copyable_v, std::integral_constant
-#include <utility>     // std::as_const, std::move
-#include <variant>     // std::variant, std::visit (DynArray)
-#include <vector>      // std::vector (to_host)
+#include <cstdint> // std::int64_t
+#include <limits>  // std::numeric_limits (parallel_for_in_steps: no slice cap)
+#include <vector>  // std::vector (to_host)
 
-#include <Kokkos_Core.hpp> // Kokkos::fence, KOKKOS_INLINE_FUNCTION
+#include <Kokkos_Core.hpp> // Kokkos::fence, Kokkos::parallel_for, KOKKOS_INLINE_FUNCTION
 
-#include "chunk/bit.h"               // Bit, is_packed_bit_v (the BitArray facade)
-#include "chunk/device/array.h"      // device::Array, Writer, View, Variant, ArrayState, ArrayImage
-#include "chunk/device/chunk_desc.h" // ChunkDesc (descriptor bytes)
-#include "chunk/device/range_ops.h"  // device::fill_range, copy_range, transform_range(s), read_range
-#include "chunk/device/rechunk.h"    // ChunkSizeAdvisor, rechunk_copy, restrict_best, adapt_size (DynArray)
+#include "chunk/device/array.h"     // device::Array, Writer, View, Variant, ArrayState, ArrayImage
+#include "chunk/device/facade.h"    // facade::Ref, WriteAccess, ArrayCore, DynArrayCore, for_each_step
+#include "chunk/device/range_ops.h" // device::fill_range, copy_range, transform_range(s), read_range
+#include "chunk/device/rechunk.h"   // ChunkSizeAdvisor, adapt_size, rechunk_buffers (DynArray)
 
 namespace shrink_array::device::kokkos
 {
 
-/// @brief One element in a write phase: `w(i) = v`, `w(i) += v` (and -=, *=, /=; |=, &=, ^= for
-///        Bit), `T x = w(i)`.
+/// @brief One element in a write phase (facade::Ref): `w(i) = v`, `w(i) += v`, `T x = w(i)`.
 template <typename T, unsigned int S, Variant V>
-class Ref
-{
-  public:
-    KOKKOS_INLINE_FUNCTION Ref(const Writer<T, S, V>& w, std::int64_t i) noexcept : w_(w), i_(i) {}
+using Ref = facade::Ref<T, S, V>;
 
-    KOKKOS_INLINE_FUNCTION const Ref& operator=(T v) const noexcept
-    {
-        w_.assign(i_, v);
-        return *this;
-    }
-
-    KOKKOS_INLINE_FUNCTION const Ref& operator+=(T v) const noexcept
-    {
-        w_.assign(i_, w_.load(i_) + v);
-        return *this;
-    }
-
-    KOKKOS_INLINE_FUNCTION const Ref& operator-=(T v) const noexcept
-    {
-        w_.assign(i_, w_.load(i_) - v);
-        return *this;
-    }
-
-    KOKKOS_INLINE_FUNCTION const Ref& operator*=(T v) const noexcept
-    {
-        w_.assign(i_, w_.load(i_) * v);
-        return *this;
-    }
-
-    KOKKOS_INLINE_FUNCTION const Ref& operator/=(T v) const noexcept
-    {
-        w_.assign(i_, w_.load(i_) / v);
-        return *this;
-    }
-
-    /// @brief Bit (DeviceBitArray): `w(i) |= b`, `&=`, `^=`, as the host BitArray's element.
-    KOKKOS_INLINE_FUNCTION const Ref& operator|=(bool b) const noexcept
-        requires(is_packed_bit_v<T>)
-    {
-        w_.assign(i_, Bit(static_cast<bool>(w_.load(i_)) || b));
-        return *this;
-    }
-
-    KOKKOS_INLINE_FUNCTION const Ref& operator&=(bool b) const noexcept
-        requires(is_packed_bit_v<T>)
-    {
-        w_.assign(i_, Bit(static_cast<bool>(w_.load(i_)) && b));
-        return *this;
-    }
-
-    KOKKOS_INLINE_FUNCTION const Ref& operator^=(bool b) const noexcept
-        requires(is_packed_bit_v<T>)
-    {
-        w_.assign(i_, Bit(static_cast<bool>(w_.load(i_)) != b));
-        return *this;
-    }
-
-    /// @brief What this thread wrote, or the element as the phase found it (Writer::load).
-    KOKKOS_INLINE_FUNCTION operator T() const noexcept
-    {
-        return w_.load(i_);
-    }
-
-  private:
-    const Writer<T, S, V>& w_;
-    std::int64_t           i_;
-};
-
-/// @brief The write access of a phase: trivially copyable, captured by value by a lambda.
+/// @brief The write access of a phase (facade::WriteAccess): captured by value by a KOKKOS_LAMBDA.
 template <typename T, unsigned int S, Variant V>
-struct WriteAccess
-{
-    Writer<T, S, V> w;
-
-    /// @brief Element @p i (0 <= i < size()).
-    KOKKOS_INLINE_FUNCTION Ref<T, S, V> operator()(std::int64_t i) const noexcept
-    {
-        return Ref<T, S, V>(w, i);
-    }
-};
+using WriteAccess = facade::WriteAccess<T, S, V>;
 
 namespace step_detail
 {
@@ -170,58 +85,21 @@ struct Body
 } // namespace step_detail
 
 /**
- * @brief A device array for Kokkos codes: the device::Array it owns and the phases.
+ * @brief A device array for Kokkos codes: the device::Array it owns and the phases. The calls
+ *        that order nothing come from facade::ArrayCore; the ones here fence Kokkos first.
  * @tparam T element type, trivially copyable
  * @tparam S chunk size, a power of two, 32 at least (1024 on GPU)
  * @tparam V the variant (chunk_desc.h)
  */
 template <typename T, unsigned int S, Variant V = Variant::zero_any>
-class Array
+class Array : public facade::ArrayCore<T, S, V>
 {
-    static_assert(std::is_trivially_copyable_v<T>, "kokkos::Array: trivially copyable elements");
+    using Core = facade::ArrayCore<T, S, V>;
 
   public:
-    using value_type                 = T; ///< The element type, as the host arrays'.
-    static constexpr Variant variant = V; ///< The variant (chunk_desc.h).
-
-    /// @brief Elements per chunk: S (the host arrays' chunk_size()).
-    [[nodiscard]] static constexpr unsigned int chunk_size() noexcept
-    {
-        return S;
-    }
-
-    /// @brief @p n elements reading @p constant (T{} in the zero variant); an arena of
-    ///        @p arena_buffers buffers to start, grown by the phases that need more; an
-    ///        append-buffer of @p append_capacity entries for the writes of a phase that finds
-    ///        the arena exhausted (0: device::Array's default, 1% of the arena's elements).
-    explicit Array(std::int64_t       n,
-                   unsigned long long arena_buffers,
-                   T                  constant        = T{},
-                   unsigned long long append_capacity = 0,
-                   Memory             where           = Memory::device)
-        : a_(std::make_unique<device::Array<T, S, V>>(n, arena_buffers, constant, append_capacity, where))
-    {
-    }
-
-    /// @brief Array(n) in @p where memory (Memory::shared: the hybrid mode, host_view() and
-    ///        host_writer() between phases).
-    Array(std::int64_t n, Memory where) : a_(std::make_unique<device::Array<T, S, V>>(n, where)) {}
-
-    /// @brief @p n elements at T{}, device::Array's default first arena (default_arena(): a
-    ///        buffer per chunk, no write lost).
-    explicit Array(std::int64_t n) : a_(std::make_unique<device::Array<T, S, V>>(n)) {}
-
-    /// @brief The array @p state describes: export_array() of a host array at chunk size S, or
-    ///        image().state of a device one (device::Array(state)).
-    /// @throws std::runtime_error if @p state is at another chunk size.
-    explicit Array(const ArrayState<T>& state, Memory where = Memory::device)
-        : a_(std::make_unique<device::Array<T, S, V>>(state, where))
-    {
-    }
-
-    /// @brief The facade of @p a, which it takes over (DynArray::rechunk_to: an array built
-    ///        by device::rechunk_copy).
-    explicit Array(std::unique_ptr<device::Array<T, S, V>> a) noexcept : a_(std::move(a)) {}
+    /// The constructors of facade::ArrayCore: (n), (n, where), (n, arena_buffers, constant,
+    /// append_capacity, where), (state, where), (unique_ptr<device::Array>).
+    using Core::Core;
 
     /// @brief Makes this array the one @p state describes, between phases: fences Kokkos, then
     ///        device::Array::assign(state).
@@ -229,7 +107,7 @@ class Array
     void assign(const ArrayState<T>& state)
     {
         Kokkos::fence("shrink_array::kokkos::Array::assign");
-        a_->assign(state);
+        this->a_->assign(state);
     }
 
     /// @brief This array as an ArrayState owning the materialised chunks' elements, for
@@ -238,42 +116,20 @@ class Array
     [[nodiscard]] ArrayImage<T> image() const
     {
         Kokkos::fence("shrink_array::kokkos::Array::image");
-        return a_->image();
+        return this->a_->image();
     }
 
     /// @brief Every element, on the host, between phases (fences Kokkos).
     [[nodiscard]] std::vector<T> to_host() const
     {
         Kokkos::fence("shrink_array::kokkos::Array::to_host");
-        return a_->to_host();
-    }
-
-    /// @brief zero_or_value: the value other than T{} the chunks may fold to from now on (T{}:
-    ///        none), between phases (device::Array::set_second_value).
-    void set_second_value(T second) noexcept
-        requires(V == Variant::zero_or_value && !is_packed_bit_v<T>)
-    {
-        a_->set_second_value(second);
-    }
-
-    /// @brief zero_or_value: the second value, T{} while none is declared.
-    [[nodiscard]] T second_value() const noexcept
-        requires(V == Variant::zero_or_value)
-    {
-        return a_->second_value();
-    }
-
-    /// @brief pattern: motifs in the table (found by compress() or come with a state).
-    [[nodiscard]] int motif_count() const noexcept
-        requires(V == Variant::pattern)
-    {
-        return a_->motif_count();
+        return this->a_->to_host();
     }
 
     /// @brief The access of a write phase, for the caller's Kokkos kernels; end_write() after them.
     [[nodiscard]] WriteAccess<T, S, V> write() const
     {
-        return WriteAccess<T, S, V>{a_->writer()}; // no fence: nothing runs on the device here
+        return WriteAccess<T, S, V>{this->a_->writer()}; // no fence: nothing runs on the device here
     }
 
     /// @brief The end of a write phase: fences Kokkos, replays the appends, settles the fresh
@@ -281,13 +137,13 @@ class Array
     void end_write()
     {
         Kokkos::fence("shrink_array::kokkos::Array::end_write");
-        a_->finish();
+        this->a_->finish();
     }
 
     /// @brief The access of a read phase (device::View): any kernel, until the next write phase.
     [[nodiscard]] View<T, S, V> read() const noexcept
     {
-        return a_->view();
+        return this->a_->view();
     }
 
     /// @brief a(i) = f(i) for i in [@p lo, @p hi) by the chunk-aligned loop, a phase of its own.
@@ -296,14 +152,14 @@ class Array
     void parallel_for_chunks(std::int64_t lo, std::int64_t hi, const F& f)
     {
         Kokkos::fence("shrink_array::kokkos::Array::parallel_for_chunks");
-        a_->parallel_for_chunks(lo, hi, f);
+        this->a_->parallel_for_chunks(lo, hi, f);
     }
 
     /// @brief The compression pass, between phases; returns the chunks folded back.
     unsigned long long compress()
     {
         Kokkos::fence("shrink_array::kokkos::Array::compress");
-        return a_->compress();
+        return this->a_->compress();
     }
 
     /// @brief The compression pass over the chunks holding an element of [@p lo, @p hi) only
@@ -311,17 +167,17 @@ class Array
     unsigned long long compress_range(std::int64_t lo, std::int64_t hi)
     {
         Kokkos::fence("shrink_array::kokkos::Array::compress_range");
-        return a_->compress_range(lo, hi);
+        return this->a_->compress_range(lo, hi);
     }
 
     /// @brief f(w, i) for i in [@p lo, @p hi), w this array's WriteAccess, as @p steps write
     ///        phases over consecutive slices of whole chunks, each one a Kokkos kernel, then
-    ///        end_write() and compress_range() of its slice. A loop that writes every element
-    ///        through the proxy materialises each chunk it reaches before a compression can
-    ///        fold it: in one kernel, all of them at once; in steps, the buffers of a slice
-    ///        come back before the next slice takes its own, so the arena holds about
-    ///        1.25/steps of the range instead of all of it (a slice's chunks and a quarter
-    ///        more, reserved before the first step: device::Array::expect_phase_demand).
+    ///        end_write() and compress_range() of its slice (facade::for_each_step). A loop that
+    ///        writes every element through the proxy materialises each chunk it reaches before
+    ///        a compression can fold it: in one kernel, all of them at once; in steps, the
+    ///        buffers of a slice come back before the next slice takes its own, so the arena
+    ///        holds about 1.25/steps of the range instead of all of it (a slice's chunks and a
+    ///        quarter more, reserved before the first step: device::Array::expect_phase_demand).
     /// @details f: a KOKKOS_LAMBDA `void (const WriteAccess<T, S, V>& w, std::int64_t i)`. It
     ///          may write any element (the slice's compression folds only its own chunks,
     ///          the others fold at the next compress()); a read through w sees what earlier
@@ -331,47 +187,15 @@ class Array
     template <typename F>
     void parallel_for_in_steps(std::int64_t lo, std::int64_t hi, std::int64_t steps, const F& f)
     {
-        lo = lo < 0 ? 0 : lo;
-        hi = hi > size() ? size() : hi;
-        if (hi <= lo)
-        {
-            return;
-        }
-        const std::int64_t c_lo   = lo / S;
-        const std::int64_t chunks = (hi + S - 1) / S - c_lo;
-        steps                     = steps < 1 ? 1 : (steps > chunks ? chunks : steps);
-        const std::int64_t per    = (chunks + steps - 1) / steps; // chunks per step
-        // Room for a whole slice before the first step: from a small arena, its writes would
-        // otherwise go to the append-buffer (T1000: 2^26 doubles from 64 buffers, 16 steps,
-        // 281 ms against 47; one step, 4.3 s).
-        a_->expect_phase_demand(static_cast<unsigned long long>(per));
-        for (std::int64_t c = c_lo; c < c_lo + chunks; c += per)
-        {
-            const std::int64_t s_lo = c * std::int64_t{S} > lo ? c * std::int64_t{S} : lo;
-            const std::int64_t s_hi = (c + per) * std::int64_t{S} < hi ? (c + per) * std::int64_t{S} : hi;
-            Kokkos::parallel_for("shrink_array::kokkos::Array::parallel_for_in_steps",
-                                 Kokkos::RangePolicy<>(s_lo, s_hi), step_detail::Body<T, S, V, F>{write(), f});
-            end_write();
-            (void)compress_range(s_lo, s_hi);
-        }
-    }
-
-    /// @brief Elements.
-    [[nodiscard]] std::int64_t size() const noexcept
-    {
-        return a_->size();
-    }
-
-    /// @brief No element.
-    [[nodiscard]] bool empty() const noexcept
-    {
-        return a_->empty();
-    }
-
-    /// @brief Where the descriptors and buffers live.
-    [[nodiscard]] Memory memory() const noexcept
-    {
-        return a_->memory();
+        facade::for_each_step(*this->a_, lo, hi, steps, std::numeric_limits<std::int64_t>::max(),
+                              [this, &f](std::int64_t s_lo, std::int64_t s_hi)
+                              {
+                                  Kokkos::parallel_for("shrink_array::kokkos::Array::parallel_for_in_steps",
+                                                       Kokkos::RangePolicy<>(s_lo, s_hi),
+                                                       step_detail::Body<T, S, V, F>{write(), f});
+                                  end_write();
+                                  (void)compress_range(s_lo, s_hi);
+                              });
     }
 
     /// @brief The read access of a host phase (fences Kokkos, then
@@ -380,7 +204,7 @@ class Array
     [[nodiscard]] View<T, S, V> host_view() const
     {
         Kokkos::fence("shrink_array::kokkos::Array::host_view");
-        return a_->host_view();
+        return this->a_->host_view();
     }
 
     /// @brief The write access of a host phase (fences Kokkos, then
@@ -389,19 +213,7 @@ class Array
     [[nodiscard]] HostWriter<T, S, V> host_writer()
     {
         Kokkos::fence("shrink_array::kokkos::Array::host_writer");
-        return a_->host_writer();
-    }
-
-    /// @brief The end of a host write phase (device::Array::end_host_write()).
-    void end_host_write()
-    {
-        a_->end_host_write();
-    }
-
-    /// @brief Elements the chunk tables hold without growing (device::Array::capacity()).
-    [[nodiscard]] std::int64_t capacity() const noexcept
-    {
-        return a_->capacity();
+        return this->a_->host_writer();
     }
 
     /// @brief @p n elements, the new ones reading @p value (std::vector's resize), between
@@ -411,7 +223,7 @@ class Array
     void resize(std::int64_t n, T value = T{})
     {
         Kokkos::fence("shrink_array::kokkos::Array::resize");
-        a_->resize(n, value);
+        this->a_->resize(n, value);
     }
 
     /// @brief capacity() of @p n elements at least, between phases (fences Kokkos).
@@ -419,7 +231,7 @@ class Array
     void reserve(std::int64_t n)
     {
         Kokkos::fence("shrink_array::kokkos::Array::reserve");
-        a_->reserve(n);
+        this->a_->reserve(n);
     }
 
     /// @brief resize(0): every buffer back to the arena, capacity() kept.
@@ -433,74 +245,9 @@ class Array
     void shrink_to_fit()
     {
         Kokkos::fence("shrink_array::kokkos::Array::shrink_to_fit");
-        a_->shrink_to_fit();
+        this->a_->shrink_to_fit();
     }
-
-    /// @brief Chunks holding a buffer (waits).
-    [[nodiscard]] unsigned long long materialised() const
-    {
-        return a_->materialised();
-    }
-
-    /// @brief Chunks a compression folded back right after the phases that materialised them,
-    ///        more than a quarter of the array at once (device::Array::transient_chunks): writes
-    ///        through the proxy that fill_range, parallel_for_chunks or a loop in steps would
-    ///        have done without the arena peak.
-    [[nodiscard]] unsigned long long transient_chunks() const noexcept
-    {
-        return a_->transient_chunks();
-    }
-
-    /// @brief Chunks holding a buffer, as the host arrays' written_chunk_count() (waits).
-    [[nodiscard]] unsigned long long written_chunk_count() const
-    {
-        return a_->written_chunk_count();
-    }
-
-    /// @brief Percentage of the chunks holding a buffer, the host arrays' stats() (waits).
-    [[nodiscard]] double stats() const
-    {
-        return a_->stats();
-    }
-
-    /// @brief Bytes the array holds now: the buffers of its materialised chunks and its
-    ///        descriptors, and in pattern its motifs (the arena's free buffers apart: see
-    ///        arena_bytes()).
-    [[nodiscard]] std::size_t bytes() const;
-
-    /// @brief Bytes of buffers the arena has reserved, in use or free.
-    [[nodiscard]] std::size_t arena_bytes() noexcept
-    {
-        return static_cast<std::size_t>(a_->arena().buffers()) * device::Array<T, S, V>::buffer_bytes;
-    }
-
-    /// @brief The device::Array underneath (counters, conversion, the native API).
-    [[nodiscard]] device::Array<T, S, V>& native() noexcept
-    {
-        return *a_;
-    }
-
-    /// @brief The device::Array underneath, read only.
-    [[nodiscard]] const device::Array<T, S, V>& native() const noexcept
-    {
-        return *a_;
-    }
-
-  private:
-    std::unique_ptr<device::Array<T, S, V>> a_; ///< not movable itself: held by pointer
 };
-
-template <typename T, unsigned int S, Variant V>
-std::size_t Array<T, S, V>::bytes() const
-{
-    std::size_t motifs = 0;
-    if constexpr (V == Variant::pattern)
-    {
-        motifs = a_->motif_bytes(); // the motif table's entries in use
-    }
-    return static_cast<std::size_t>(materialised()) * device::Array<T, S, V>::buffer_bytes +
-           static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>) + motifs;
-}
 
 /// @brief end_write() of every array of @p a: one Kokkos fence and one wait for all
 ///        (device::finish_all), for a write phase over several arrays.
@@ -609,110 +356,19 @@ void read_range(const Array<T, S, V>& a, std::int64_t first, std::int64_t last, 
  *        functor whose templated operator() takes the Array, e.g.
  *        `struct Step { template <typename A> void operator()(A& x) const { ... } };`.
  *        rechunk_to(), assign() at another chunk size and set_chunk_size() invalidate the
- *        accesses taken before.
+ *        accesses taken before. The calls that order nothing come from facade::DynArrayCore.
  */
 template <typename T, Variant V, unsigned int... Sizes>
-class DynArray
+class DynArray : public facade::DynArrayCore<Array, T, V, Sizes...>
 {
-    static_assert(sizeof...(Sizes) > 0, "DynArray: one chunk size at least");
+    using Core = facade::DynArrayCore<Array, T, V, Sizes...>;
 
   public:
-    using value_type                 = T; ///< The element type, as the host arrays'.
-    static constexpr Variant variant = V; ///< The variant (chunk_desc.h).
-
-    /// The chunk sizes this array can take, as given.
-    static constexpr std::array<unsigned int, sizeof...(Sizes)> sizes{Sizes...};
-
-    /// @brief Whether @p s is one of the sizes.
-    [[nodiscard]] static constexpr bool supports(unsigned int s) noexcept
-    {
-        return ((s == Sizes) || ...);
-    }
-
-    /// @brief The chunk size of a new array: 1024 if it is one of the sizes, else the first.
-    [[nodiscard]] static constexpr unsigned int default_size() noexcept
-    {
-        return supports(1024) ? 1024 : sizes[0];
-    }
-
-    /// @brief @p n elements at T{}, chunks of @p chunk_size.
-    /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
-    explicit DynArray(std::int64_t n, unsigned int chunk_size = default_size(), Memory where = Memory::device)
-        : where_(where), a_(make(chunk_size, [n, where](auto c) { return Array<T, decltype(c)::value, V>(n, where); }))
-    {
-    }
-
-    /// @brief Array(n, arena_buffers, constant, append_capacity, where) at @p chunk_size: a
-    ///        first arena of @p arena_buffers buffers instead of one per chunk. A re-chunk sizes
-    ///        the new array's arena from the chunks then materialised, its append-buffer by
-    ///        default.
-    /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
-    DynArray(std::int64_t       n,
-             unsigned int       chunk_size,
-             unsigned long long arena_buffers,
-             T                  constant        = T{},
-             unsigned long long append_capacity = 0,
-             Memory             where           = Memory::device)
-        : where_(where)
-        , a_(make(chunk_size,
-                  [&](auto c)
-                  { return Array<T, decltype(c)::value, V>(n, arena_buffers, constant, append_capacity, where); }))
-    {
-    }
-
-    /// @brief The array @p state describes, at its chunk size.
-    /// @throws std::invalid_argument if @p state's chunk size is not one of the sizes.
-    explicit DynArray(const ArrayState<T>& state, Memory where = Memory::device)
-        : where_(where)
-        , a_(make(static_cast<unsigned int>(state.chunk_size),
-                  [&state, where](auto c) { return Array<T, decltype(c)::value, V>(state, where); }))
-    {
-    }
-
-    /// @brief Where the descriptors and buffers live (kept across re-chunks).
-    [[nodiscard]] Memory memory() const noexcept
-    {
-        return where_;
-    }
-
-    /// @brief Calls @p f with the facade Array of the moment (`Array<T, S, V>&`). Returns what
-    ///        f does.
-    template <typename F>
-    decltype(auto) visit(F&& f)
-    {
-        return std::visit([&f](auto& x) -> decltype(auto) { return f(x); }, a_);
-    }
-
-    /// @brief visit() for reading: f gets a `const Array<T, S, V>&`.
-    template <typename F>
-    decltype(auto) visit(F&& f) const
-    {
-        return std::visit([&f](const auto& x) -> decltype(auto) { return f(x); }, a_);
-    }
-
-    /// @brief Elements per chunk now.
-    [[nodiscard]] unsigned int chunk_size() const noexcept
-    {
-        return visit([](const auto& x) { return x.chunk_size(); });
-    }
-
-    /// @brief Elements.
-    [[nodiscard]] std::int64_t size() const noexcept
-    {
-        return visit([](const auto& x) { return x.size(); });
-    }
-
-    /// @brief No element.
-    [[nodiscard]] bool empty() const noexcept
-    {
-        return size() == 0;
-    }
-
-    /// @brief Array::capacity() at the current size.
-    [[nodiscard]] std::int64_t capacity() const noexcept
-    {
-        return visit([](const auto& x) { return x.capacity(); });
-    }
+    /// The constructors of facade::DynArrayCore: (n, chunk_size, where), (n, chunk_size,
+    /// arena_buffers, constant, append_capacity, where), (state, where).
+    using Core::chunk_size;
+    using Core::Core;
+    using Core::visit;
 
     /// @brief Array::resize().
     void resize(std::int64_t n, T value = T{})
@@ -757,36 +413,6 @@ class DynArray
         return visit([&](auto& x) { return x.compress(); });
     }
 
-    /// @brief Chunks holding a buffer (waits).
-    [[nodiscard]] unsigned long long materialised() const
-    {
-        return visit([](const auto& x) { return x.materialised(); });
-    }
-
-    /// @brief Array::transient_chunks() of the array of the moment (a rechunk starts again at 0).
-    [[nodiscard]] unsigned long long transient_chunks() const
-    {
-        return visit([](const auto& x) { return x.transient_chunks(); });
-    }
-
-    /// @brief materialised(), as the host arrays' written_chunk_count().
-    [[nodiscard]] unsigned long long written_chunk_count() const
-    {
-        return materialised();
-    }
-
-    /// @brief Percentage of the chunks holding a buffer (waits).
-    [[nodiscard]] double stats() const
-    {
-        return visit([](const auto& x) { return x.stats(); });
-    }
-
-    /// @brief Array::bytes() at the current chunk size.
-    [[nodiscard]] std::size_t bytes() const
-    {
-        return visit([](const auto& x) { return x.bytes(); });
-    }
-
     /// @brief Every element, on the host.
     [[nodiscard]] std::vector<T> to_host() const
     {
@@ -803,32 +429,6 @@ class DynArray
     /// @throws std::invalid_argument if that size is not one of the sizes.
     void assign(const ArrayState<T>& state);
 
-    /// @brief zero_or_value: the second value, kept across re-chunks.
-    void set_second_value(T second) noexcept
-        requires(V == Variant::zero_or_value && !is_packed_bit_v<T>)
-    {
-        visit([second](auto& x) { x.set_second_value(second); });
-    }
-
-    /// @brief zero_or_value: the second value.
-    [[nodiscard]] T second_value() const noexcept
-        requires(V == Variant::zero_or_value)
-    {
-        return visit([](const auto& x) { return x.second_value(); });
-    }
-
-    /// @brief pattern: motifs in the table.
-    [[nodiscard]] int motif_count() const noexcept
-        requires(V == Variant::pattern)
-    {
-        return visit([](const auto& x) { return x.motif_count(); });
-    }
-
-    /// @brief The geometry of an EMPTY array: true if it is now @p s; false, nothing changed,
-    ///        if the array has elements.
-    /// @throws std::invalid_argument if @p s is not one of the sizes.
-    bool set_chunk_size(unsigned int s);
-
     /// @brief The same elements in chunks of @p s: fences Kokkos, then device::rechunk_copy into a
     ///        new array, which replaces this one (device::DynArray::rechunk_to; @p buffers: its
     ///        first arena, rechunk_buffers()). Waits.
@@ -840,9 +440,7 @@ class DynArray
     [[nodiscard]] ChunkSizeReport analyze(const ChunkSizeAdvisor::Options& opt = {}) const
     {
         Kokkos::fence("shrink_array::kokkos::DynArray::analyze");
-        ChunkSizeReport rep = visit([&opt](const auto& x) { return ChunkSizeAdvisor::analyze(x.native(), opt); });
-        restrict_best(rep, [](unsigned int s) { return supports(s); });
-        return rep;
+        return this->analyze_now(opt);
     }
 
     /// @brief analyze(), then rechunk_to() the best size if the gain clears both deadbands
@@ -856,31 +454,6 @@ class DynArray
         rechunk_to(s, rechunk_buffers(rep, s));
         return chunk_size();
     }
-
-  private:
-    using Holder = std::variant<Array<T, Sizes, V>...>;
-
-    static void check_size(unsigned int s)
-    {
-        if (!supports(s))
-        {
-            throw std::invalid_argument("shrink_array::device::kokkos::DynArray: chunk size " + std::to_string(s) +
-                                        " is not one of the array's");
-        }
-    }
-
-    /// @brief The alternative of chunk size @p s: @p f(std::integral_constant<unsigned int, s>).
-    template <typename F>
-    static Holder make(unsigned int s, F&& f)
-    {
-        check_size(s);
-        std::optional<Holder> h;
-        (void)((s == Sizes ? (h.emplace(f(std::integral_constant<unsigned int, Sizes>{})), true) : false) || ...);
-        return std::move(*h);
-    }
-
-    Memory where_;
-    Holder a_;
 };
 
 template <typename T, Variant V, unsigned int... Sizes>
@@ -892,44 +465,19 @@ void DynArray<T, V, Sizes...>::assign(const ArrayState<T>& state)
         return;
     }
     Kokkos::fence("shrink_array::kokkos::DynArray::assign");
-    a_ = make(static_cast<unsigned int>(state.chunk_size),
-              [this, &state](auto c) { return Array<T, decltype(c)::value, V>(state, where_); });
-}
-
-template <typename T, Variant V, unsigned int... Sizes>
-bool DynArray<T, V, Sizes...>::set_chunk_size(unsigned int s)
-{
-    check_size(s);
-    if (s == chunk_size())
-    {
-        return true;
-    }
-    if (!empty())
-    {
-        return false;
-    }
-    a_ = make(s, [this](auto c) { return Array<T, decltype(c)::value, V>(0, where_); });
-    return true;
+    this->replace_with(state);
 }
 
 template <typename T, Variant V, unsigned int... Sizes>
 void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s, unsigned long long buffers)
 {
-    check_size(s);
+    Core::check_size(s);
     if (s == chunk_size())
     {
         return;
     }
     Kokkos::fence("shrink_array::kokkos::DynArray::rechunk_to");
-    const unsigned long long held = buffers > 0 ? buffers : materialised() * chunk_size() / s + 1;
-    Holder                   next = make(s,
-                                         [this, held](auto c)
-                                         {
-                           auto p = std::make_unique<device::Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_);
-                           std::visit([&p](auto& src) { rechunk_copy(std::as_const(src.native()), *p); }, a_);
-                           return Array<T, decltype(c)::value, V>(std::move(p));
-                                         });
-    a_                            = std::move(next);
+    this->rechunk_now(s, buffers);
 }
 
 /// @brief fill_range() on the Array of the moment of a DynArray.
