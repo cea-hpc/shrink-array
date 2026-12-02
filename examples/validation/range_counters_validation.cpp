@@ -281,6 +281,15 @@ int run_fill_constant_case()
     check("second value onto a first-value chunk");
     fill(3 * csz + 1, 3 * csz + csz / 2, 0.0);
     check("first value onto a mixed chunk");
+    // zero: the first value over a WHOLE materialised chunk releases its buffer
+    // at once, no pass needed (fill_range's release shortcut, once dead code:
+    // its guard asked for both clear_st spellings, which no build has).
+    fill(2 * csz, 3 * csz, 0.0);
+    check("first value, whole materialised chunk");
+    if constexpr (shrink_array::internal::is_zero_array_v<Array<double>>)
+    {
+        expect_constant(2, "first value, whole materialised chunk (released, no pass)");
+    }
 
     compress_in_region(arr);
     check("after the pass");
