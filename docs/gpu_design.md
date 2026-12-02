@@ -1779,10 +1779,14 @@ checksums equal), a call in us:
 Flat, the MI250 is 1.37x the MI300A (`rmw` 65 against 48 us: bandwidth and FP64); shrink's
 write path, 1.9 to 2.7x, in every writing phase: part of the gap is the MI250's own (`rmw` 2.9x
 flat against 2.0x). The MI300A's `rmw` is not at flat's speed at this interval either (the 1x
-above was at interval 10^7, 20 iterations). Not measured: whether the MI300A spills as much
-(`-Rpass-analysis` on gfx942) -- if it does, the gap is the memory hierarchy (the write path's
-scattered loads, atomics and scratch, which the MI300A's 256 MB Infinity Cache absorbs and the
-MI250 sends to HBM), not the code.
+above was at interval 10^7, 20 iterations). The MI300A spills almost as much
+(`-Rpass-analysis`, gfx942, S = 1024, VGPRs spilled / scratch bytes a lane, MI300A against
+MI250): `rmw` 34 / 144 against 38 / 160 in zero_or_value, 22 / 96 against 34 / 128 in
+zero_any, 20 / 96 against 26 / 112 in zero, flat 4 / 20 on both; `around` 22 / 92 against
+26 / 108; 128 VGPRs and 4 waves a SIMD on both. The same code, then: the gap is most likely
+the memory hierarchy (the write path's scattered loads, atomics and scratch, which the
+MI300A's 256 MB Infinity Cache absorbs and the MI250 sends to HBM; not measured with the
+hardware counters).
 
 Next: the MI300A's rewrite kernels on large windows; the write kernels themselves (27 us against 3.4);
 `compress()` in the loop; then Arcane.
