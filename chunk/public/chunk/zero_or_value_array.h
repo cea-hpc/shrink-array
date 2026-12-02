@@ -90,7 +90,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     friend ArrayChunkBase<Array>;    ///< For swap_identity().
     friend internal::RangeOpsAccess; ///< range_ops.h reads registry_mirror(): no registry lock per chunk.
 
-    // RechunkHooks::rechunk_reown_after_swap copies the private second_value_idx_.
+    // RechunkHooks::rechunk_reown_after_swap copies the private second_index_.
     template <typename, bool>
     friend class shrink_array::zero_or_value::RechunkHooks;
 
@@ -448,7 +448,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
     /// Index of the second value in the shared value table;
     /// chunk_config::no_second_value_index until set_second_value().
-    int second_value_idx_ = chunk_config::no_second_value_index;
+    int second_index_ = chunk_config::no_second_value_index;
 };
 
 } // namespace zero_or_value

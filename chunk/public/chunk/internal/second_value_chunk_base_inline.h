@@ -180,8 +180,9 @@ void SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(T* values_loc, int t
 }
 
 template <typename T, typename Derived>
-void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(int                const_index,
-                                                                       std::optional<int> idx_opt) const noexcept
+void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(
+    int                const_index,
+    std::optional<int> second_index_opt) const noexcept
 {
     if constexpr (build_config::any_check)
     {
@@ -203,12 +204,12 @@ void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(int      
         bool        is_violating = false;
         const void* second_ptr   = nullptr;
 
-        if (idx_opt.has_value())
+        if (second_index_opt.has_value())
         {
             // Path for zero_or_value (Table indexed)
             if constexpr (is_zero_or_value_derived)
             {
-                const int idx = *idx_opt;
+                const int second_index = *second_index_opt;
                 if constexpr (is_bool)
                 {
                     is_violating = derived().is_second_value();
@@ -216,8 +217,8 @@ void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(int      
                 }
                 else
                 {
-                    is_violating = derived().is_second_value(idx);
-                    second_ptr   = static_cast<const void*>(Derived::BaseSpec::second_value_ptr(idx));
+                    is_violating = derived().is_second_value(second_index);
+                    second_ptr   = static_cast<const void*>(Derived::BaseSpec::second_value_ptr(second_index));
                 }
             }
         }

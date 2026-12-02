@@ -76,20 +76,20 @@ class ChunkSpec
 
     /*!
      * \brief Gets the pointer to the second constant value.
-     * \param idx Index of the second value.
+     * \param second_index Index of the second value.
      * \return Pointer to the constant value array.
      */
-    [[nodiscard]] static T* second_value_ptr(int idx) noexcept;
+    [[nodiscard]] static T* second_value_ptr(int second_index) noexcept;
     /*!
      * \brief Checks whether `values` IS the second constant's pointer at
-     *        index `idx` (i.e. the chunk is currently compressed to it).
+     *        index `second_index` (i.e. the chunk is currently compressed to it).
      * \param values Pointer to compare.
-     * \param idx Index of the second value.
-     * \return True if values equals the second constant at idx.
+     * \param second_index Index of the second value.
+     * \return True if values equals the second constant at second_index.
      */
-    [[nodiscard]] bool is_second_value(const T* values, int idx) const noexcept
+    [[nodiscard]] bool is_second_value(const T* values, int second_index) const noexcept
     {
-        return values == second_value_ptr(idx);
+        return values == second_value_ptr(second_index);
     }
 
 
@@ -113,7 +113,7 @@ class ChunkSpec
     /*!
      * \brief Whether `vals` is ANY of the registered second-constant pointers,
      *        regardless of index. For teardown, where the chunk's own index is not
-     *        to hand: is_second_value(vals, idx) with a wrong index would read the marker
+     *        to hand: is_second_value(vals, second_index) with a wrong index would read the marker
      *        of a chunk compressed at another index as a live buffer.
      * \param vals Pointer to test.
      * \return True if vals matches the second constant at some index.
@@ -125,14 +125,14 @@ class ChunkSpec
 
     /*!
      * \brief Checks that this chunk is NOT currently compressed to the
-     *        second constant at index `idx`.
-     * \param idx Index of the second value.
+     *        second constant at index `second_index`.
+     * \param second_index Index of the second value.
      * \return True if the chunk's own values pointer differs from the
-     *         second constant at idx.
+     *         second constant at second_index.
      */
-    [[nodiscard]] bool is_not_second_value(int idx) const noexcept
+    [[nodiscard]] bool is_not_second_value(int second_index) const noexcept
     {
-        return !is_second_value(idx);
+        return !is_second_value(second_index);
     }
 };
 
@@ -381,24 +381,24 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
     /*!
      * \brief Install the constant and release the old buffer (every compression path).
      * \param const_index 0 for the first constant, non-zero for the second.
-     * \param idx Index of the second constant (unused when const_index == 0).
+     * \param second_index Index of the second constant (unused when const_index == 0).
      * \param thr_rank Calling thread's rank (selects the allocator pool).
      */
-    void block_clear(int const_index, int idx, int thr_rank);
+    void block_clear(int const_index, int second_index, int thr_rank);
 
     /*!
      * \brief Compress this chunk to a constant, for a specific thread. Non-bool.
      *        Called by make_block_compression_impl()'s clear_func.
-     * \param const_index 0 for the first constant, non-zero for the second at `idx`.
-     * \param idx Index of the second constant (unused when const_index == 0).
+     * \param const_index 0 for the first constant, non-zero for the second at `second_index`.
+     * \param second_index Index of the second constant (unused when const_index == 0).
      * \param thr_rank Calling thread's rank (selects the allocator pool).
      * \pre The chunk is materialised -- compressing an already-constant chunk would
      *      release a shared constant block. Checked by check_not_constant_before_clear().
      */
-    void compress_to_constant(int const_index, int idx, int thr_rank)
+    void compress_to_constant(int const_index, int second_index, int thr_rank)
     {
-        Base::check_not_constant_before_clear(const_index, idx);
-        block_clear(const_index, idx, thr_rank);
+        Base::check_not_constant_before_clear(const_index, second_index);
+        block_clear(const_index, second_index, thr_rank);
     }
 
     /*!
@@ -410,25 +410,25 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
 
     /*!
      * \brief Compress this chunk to a constant, with the calling thread's rank.
-     * \param const_index 0 for the first constant, non-zero for the second at `idx`.
-     * \param idx Index of the second constant (unused when const_index == 0).
+     * \param const_index 0 for the first constant, non-zero for the second at `second_index`.
+     * \param second_index Index of the second constant (unused when const_index == 0).
      */
-    void compress_to_constant(int const_index, int idx)
+    void compress_to_constant(int const_index, int second_index)
     {
-        compress_to_constant(const_index, idx, CHUNK_PMP_THREAD_RANK);
+        compress_to_constant(const_index, second_index, CHUNK_PMP_THREAD_RANK);
     }
 
     /*!
      * \brief Release this chunk's buffer to @p thr_rank's pool and point it at the
      *        first constant, WITHOUT counting a compression: the re-chunk rebuild
      *        releasing an old chunk it has transcribed (as zero::Chunk::release_buffer).
-     * \param idx      the array's second-value index (the chunk is not compressed
+     * \param second_index      the array's second-value index (the chunk is not compressed
      *                 to it: the caller checked owns_live_buffer())
      * \param thr_rank rank whose pool receives the buffer
      * \pre The chunk owns a live buffer, and the array is quiescent (no writer, no
      *      pass): the refill's source.
      */
-    void release_buffer(int idx, int thr_rank);
+    void release_buffer(int second_index, int thr_rank);
 
   private:
     /// @brief Point @p count freshly allocated chunks at the first constant.
@@ -449,17 +449,17 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \tparam InitFn callable (T*) pre-filling the allocated block.
      */
     template <bool IsBoolCas, typename InitFn>
-    void create_value_impl(int thr_rank, InitFn&& init_func, int idx, bool need_set_second_value) noexcept;
+    void create_value_impl(int thr_rank, InitFn&& init_func, int second_index, bool need_set_second_value) noexcept;
 
     /*!
-     * \brief Compress this chunk to its second constant at index `idx`
+     * \brief Compress this chunk to its second constant at index `second_index`
      *        (OpenMP/deferred-queue algorithm). Non-bool.
-     * \param idx Index of the second constant to compress to.
+     * \param second_index Index of the second constant to compress to.
      * \param thr_rank Calling thread's rank.
      */
-    void clear(int idx, int thr_rank)
+    void clear(int second_index, int thr_rank)
     {
-        Base::clear_impl(idx, thr_rank);
+        Base::clear_impl(second_index, thr_rank);
     }
 };
 
@@ -498,18 +498,18 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
 
     /*!
      * \brief Compress this chunk to a constant (serial/counter algorithm: eager, no queue).
-     * \param const_index 0 for the first constant, non-zero for the second at `idx`.
-     * \param idx Index of the second constant (unused when const_index == 0, and for bool).
+     * \param const_index 0 for the first constant, non-zero for the second at `second_index`.
+     * \param second_index Index of the second constant (unused when const_index == 0, and for bool).
      */
-    void compress_to_constant(int const_index, int idx);
+    void compress_to_constant(int const_index, int second_index);
 
     /*!
      * \brief Install the constant and free the old buffer outright (no rank pool);
      *        resets the per-chunk element counters.
      * \param const_index 0 for the first constant, non-zero for the second.
-     * \param idx Index of the second constant (unused when const_index == 0).
+     * \param second_index Index of the second constant (unused when const_index == 0).
      */
-    void block_clear(int const_index, int idx, int /*thr_rank*/);
+    void block_clear(int const_index, int second_index, int /*thr_rank*/);
 
   private:
     /**
@@ -559,15 +559,15 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * @brief CAS a chunk's second-value slot from its expected constant state
      *        to a newly materialised buffer.
      * @param values_loc New buffer to install on success.
-     * @param idx Index used to resolve the expected second-value constant.
+     * @param second_index Index used to resolve the expected second-value constant.
      * @param expected_second_value Whether the expected current state is the
      *                             second constant (vs the first).
      * @return true on failure (caller owns values_loc), false on success.
      */
-    [[nodiscard]] bool compare_and_swap(T* values_loc, int idx, bool expected_second_value) noexcept;
+    [[nodiscard]] bool compare_and_swap(T* values_loc, int second_index, bool expected_second_value) noexcept;
 
     /**
-     * @brief Bool path of compare_and_swap() -- no idx (bool has a single shared array).
+     * @brief Bool path of compare_and_swap() -- no second_index (bool has a single shared array).
      * @param values_loc New buffer to install on success.
      * @param expected_second_value Whether the expected current state is the second constant.
      * @return true on failure (caller owns values_loc), false on success.
@@ -578,16 +578,16 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * @brief Compress every non-bool candidate chunk of (thr_rank, array_info's second value).
      * @param thr_rank Thread whose candidate list to drain.
      * @param array_info (second_value, ...) identifying the candidate list.
-     * @param proxy2 Owning proxy, or nullptr for the thread-only sweep.
+     * @param trigger_proxy Owning proxy, or nullptr for the thread-only sweep.
      */
-    static void make_block_compression(int thr_rank, const ArrayInfo& array_info, Proxy<T>* proxy2);
+    static void make_block_compression(int thr_rank, const ArrayInfo& array_info, Proxy<T>* trigger_proxy);
 
     /**
      * @brief Bool specialization of make_block_compression().
      * @param thr_rank Thread whose candidate list to drain.
-     * @param proxy2 Owning proxy, or nullptr for the thread-only sweep.
+     * @param trigger_proxy Owning proxy, or nullptr for the thread-only sweep.
      */
-    static void make_block_compression_bool(int thr_rank, Proxy<T>* proxy2);
+    static void make_block_compression_bool(int thr_rank, Proxy<T>* trigger_proxy);
 
     /**
      * @brief Thread-only sweep: drain every second_value candidate list of thr_rank.
@@ -666,7 +666,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * @tparam ClearFunc Clears one candidate chunk's constant slot.
      * @param thr_rank Thread whose candidate list to drain.
      * @param second_value The constant value candidates are being compressed to.
-     * @param proxy2 Owning proxy (null for the thread-only sweep); pins the active chunk
+     * @param trigger_proxy Owning proxy (null for the thread-only sweep); pins the active chunk
      *               size and runs the compression-manager start/finish protocol.
      * @param fill_func Fills the candidate buckets (bool vs non-bool).
      * @param clear_func Clears one candidate's slot (bool vs non-bool).
@@ -674,7 +674,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     template <typename FillFunc, typename ClearFunc>
     static void make_block_compression_impl(int         thr_rank,
                                             T           second_value,
-                                            Proxy<T>*   proxy2,
+                                            Proxy<T>*   trigger_proxy,
                                             FillFunc&&  fill_func,
                                             ClearFunc&& clear_func);
 
@@ -841,9 +841,11 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
         return false;
     }
 
-    static void make_block_compression(int /*thr_rank*/, const ArrayInfo& /*array_info*/, Proxy<T>* /*proxy2*/) {}
+    static void make_block_compression(int /*thr_rank*/, const ArrayInfo& /*array_info*/, Proxy<T>* /*trigger_proxy*/)
+    {
+    }
 
-    static void make_block_compression_bool(int /*thr_rank*/, Proxy<T>* /*proxy2*/) {}
+    static void make_block_compression_bool(int /*thr_rank*/, Proxy<T>* /*trigger_proxy*/) {}
 
     static void make_block_compression(int /*thr_rank*/) {}
     /// @}
@@ -862,7 +864,7 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
     template <typename FillFunc, typename ClearFunc>
     static void make_block_compression_impl(int /*thr_rank*/,
                                             T /*second_value*/,
-                                            Proxy<T>* /*proxy2*/,
+                                            Proxy<T>* /*trigger_proxy*/,
                                             FillFunc&& /*fill_func*/,
                                             ClearFunc&& /*clear_func*/)
     {
@@ -979,10 +981,10 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
 
     /*!
      * \brief Non-bool: point this chunk's values at the requested constant.
-     * \param const_index 0 for the first constant, non-zero for the second at `idx`.
-     * \param idx Index of the second constant (unused when const_index == 0).
+     * \param const_index 0 for the first constant, non-zero for the second at `second_index`.
+     * \param second_index Index of the second constant (unused when const_index == 0).
      */
-    void init_values_const_val(int const_index, int idx);
+    void init_values_const_val(int const_index, int second_index);
 
     /*!
      * \brief Bool-only: point this chunk's values at the requested constant.
@@ -1003,7 +1005,7 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
      * \brief Whether this chunk owns a real heap buffer that must be
      *        parked/freed at teardown, as opposed to pointing at first_value or
      *        ANY second_value marker.
-     * \note clear_core must key on THIS, not written(idx): a single index misclassifies
+     * \note clear_core must key on THIS, not written(second_index): a single index misclassifies
      *       chunks compressed at other indices, and their static markers would be
      *       parked/freed as if allocated.
      * \return True if the chunk's values pointer is a live, owned buffer.
@@ -1012,19 +1014,19 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
 
     /*!
      * \brief Non-bool: whether this chunk is currently materialised (holds
-     *        real data, neither constant) at second-value index `idx`.
-     * \param idx Index of the second constant value.
+     *        real data, neither constant) at second-value index `second_index`.
+     * \param second_index Index of the second constant value.
      * \return True if values differs from both constants.
      */
-    [[nodiscard]] bool written(int idx) const;
+    [[nodiscard]] bool written(int second_index) const;
 
     /*!
      * \brief Checks whether the chunk IS currently compressed to the second
-     *        constant at index `idx`.
-     * \param idx Index of the second value.
-     * \return True if values equals the second constant at idx.
+     *        constant at index `second_index`.
+     * \param second_index Index of the second value.
+     * \return True if values equals the second constant at second_index.
      */
-    [[nodiscard]] bool is_second_value(int idx) const noexcept;
+    [[nodiscard]] bool is_second_value(int second_index) const noexcept;
 
     /*!
      * \brief Bool-only: checks whether the chunk IS currently compressed to
@@ -1035,11 +1037,11 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
 
     /*!
      * \brief Checks that the chunk does NOT use the second constant at
-     *        index `idx`.
-     * \param idx Index of the second value.
-     * \return True if values differs from the second constant at idx.
+     *        index `second_index`.
+     * \param second_index Index of the second value.
+     * \return True if values differs from the second constant at second_index.
      */
-    [[nodiscard]] bool is_not_second_value(int idx) const noexcept;
+    [[nodiscard]] bool is_not_second_value(int second_index) const noexcept;
 
     /*!
      * \brief Bool-only: negation of is_second_value().
@@ -1093,14 +1095,14 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
 
     /*!
      * \brief Attempt to atomically compress the chunk to either first_value or
-     *        second_value(idx).
-     * \param const_index 0 to target first_value, non-zero for the second at `idx`.
-     * \param idx Index of the second constant (unused when const_index == 0).
+     *        second_value(second_index).
+     * \param const_index 0 to target first_value, non-zero for the second at `second_index`.
+     * \param second_index Index of the second constant (unused when const_index == 0).
      * \return nullptr if the chunk was already compressed or another thread
      *         won the race (caller must not free anything); otherwise the
      *         old pointer, which the caller now owns and must free/recycle.
      */
-    [[nodiscard]] T* try_mark_const_and_get_old(int const_index, int idx);
+    [[nodiscard]] T* try_mark_const_and_get_old(int const_index, int second_index);
 
     /*!
      * \brief Bool-only: whether the chunk is currently compressed to EITHER
@@ -1111,11 +1113,11 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
 
     /*!
      * \brief Whether the chunk is currently compressed to EITHER constant
-     *        (first value or second value). Valid for bool too: `idx` is then ignored.
-     * \param idx Index of the second constant (used only for non-bool chunks).
+     *        (first value or second value). Valid for bool too: `second_index` is then ignored.
+     * \param second_index Index of the second constant (used only for non-bool chunks).
      * \return true if the chunk is compressed to either constant.
      */
-    [[nodiscard]] bool is_constant(int idx) const noexcept;
+    [[nodiscard]] bool is_constant(int second_index) const noexcept;
 
     static inline constinit internal::LazyImmortal<Manager> s_manager_;
 };

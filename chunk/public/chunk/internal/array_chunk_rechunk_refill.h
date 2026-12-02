@@ -185,7 +185,7 @@ class RechunkSupport<Derived, true>::Refill
 
     /// zero_or_value folds through its second-value index; the zero_any
     /// family carries its constants implicitly.
-    static constexpr bool second_index = internal::rechunk_second_index_v<Derived, ChunkType>;
+    static constexpr bool has_second_index = internal::rechunk_second_index_v<Derived, ChunkType>;
     /// The refill frees each old chunk once transcribed (release_sources()):
     /// threaded builds, every variant and element type but Bit. An
     /// BitArray (zero_or_value::Array<Bit>) packs 8 elements per byte
@@ -292,8 +292,8 @@ class RechunkSupport<Derived, true>::Refill
     // zero_or_value's second-value predicate and its compress() both need the array's
     // second-value registry entry; the lookups are hoisted here, once per
     // re-chunk.
-    [[maybe_unused]] const int        idx_old2_; ///< src_'s second-value index (the scan)
-    [[maybe_unused]] const SecondInfo inf_new2_; ///< tmp_'s second-value record (the fold)
+    [[maybe_unused]] const int        src_second_index_; ///< src_'s second-value index (the scan)
+    [[maybe_unused]] const SecondInfo inf_new2_;         ///< tmp_'s second-value record (the fold)
 
     /// releases_sources: every old chunk lies inside one new chunk (the new size
     /// is a multiple of the old one), so old_done_ is not needed.

@@ -97,17 +97,17 @@ the chunk is in one of three states:
 | state | `values` points to | test |
 |---|---|---|
 | compressed to the first value | the constant buffer `first_value_buffer_` (all 0) | `is_first_value()` |
-| compressed to the second value | the constant buffer `second_value_buffers[idx]` | `is_second_value(idx)` |
-| materialised | a private buffer, allocated for this chunk | `written(idx)` |
+| compressed to the second value | the constant buffer `second_value_buffers[second_index]` | `is_second_value(second_index)` |
+| materialised | a private buffer, allocated for this chunk | `written(second_index)` |
 
 The constant buffers are **allocated only once** and shared by all the chunks
 concerned. Their size is `const_buffer_size` (the chunk size in fixed geometry,
 `chunk_dyn_max_size` in dynamic geometry). There is one `second_value_buffer_` buffer per declared second
-value, identified by an **index** `idx`.
+value, identified by an **index** `second_index`.
 
 > Warning: `zero_or_value::Chunk::written()` **without an argument** is reserved for `bool` and returns `false`
 > for any other type. To know whether a non-boolean chunk is materialised, you need
-> `written(idx)` with the index of the array's second value
+> `written(second_index)` with the index of the array's second value
 > (`zero_or_value::Array::chunk_written(j)` does it).
 
 ### 4.2 The second value registry
@@ -117,10 +117,10 @@ The second value **is not stored in the array**: it lives in the shared registry
 `ArrayInfo` triplet:
 
 ```
-(second_value, idx, array_id)
+(second_value, second_index, array_id)
 ```
 
-- `idx`: the index of the `second_value_buffer_` constant buffer for this value;
+- `second_index`: the index of the `second_value_buffer_` constant buffer for this value;
 - `array_id`: the array number, which indexes the per-array metadata tables
   (for example the "already a compression candidate" flags).
 
@@ -195,13 +195,13 @@ const T* values_loc = chunk.values_load();
 // 1. first_value on a chunk already at first_value: nothing to do
 if (is_first_value_equal_to(values_loc, v)) return v;
 
-set_info_second_value_idx();   // second_value and idx, from the mirror
+set_info_second_value_idx();   // second_value and second_index, from the mirror
 
 // 2. second_value on a chunk at second_value_buffer_, or on an element that already holds it:
 //    nothing to do -- unless deferred writes are pending on the chunk
 //    (an older op replayed later would overwrite the value left in place)
 if (!chunk.pending_any())
-    if (v == second_value && (values_loc == chunk.second_value_ptr(idx) || values_loc[elem_offset] == second_value))
+    if (v == second_value && (values_loc == chunk.second_value_ptr(second_index) || values_loc[elem_offset] == second_value))
         return v;
 
 // 3. otherwise: the write body, handed to the write engine
@@ -398,7 +398,7 @@ flowchart TD
     D -->|"all = second_value"| F["list compressible_to_second"]
     D -->|"otherwise"| G["nothing (flag reset to zero)"]
     E --> H["clear : return the buffer,<br/>values -> first_value_buffer_"]
-    F --> I["clear : return the buffer,<br/>values -> second_value_buffers[idx]"]
+    F --> I["clear : return the buffer,<br/>values -> second_value_buffers[second_index]"]
     H --> J["reset the flags to zero,<br/>empty the list, finish()"]
     I --> J
     G --> J
@@ -518,8 +518,8 @@ can compress (a fill is such a piece, so the rule is `fill_range_mt`'s).
 **Three points specific to `zero_or_value`**, fixed in September 2026, which previously justified
 keeping it on the element-by-element path:
 
-- the test "is this chunk materialised?" must call `written(idx)` with the array's second
-  value index (`internal::materialised(a, ch, idx2)`): `written()` without an argument
+- the test "is this chunk materialised?" must call `written(second_index)` with the array's second
+  value index (`internal::materialised(a, ch, second_index)`): `written()` without an argument
   is reserved for `bool` and returns `false` for other types;
 - queuing (`internal::queue_for_compression`) must **load the second value** before
   adding the chunk (`set_info_on_chunk()`), since `zero_or_value`'s lists are indexed by

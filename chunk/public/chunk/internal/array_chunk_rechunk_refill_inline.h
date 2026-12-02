@@ -65,7 +65,7 @@ RechunkSupport<Derived, true>::Refill::Refill(Derived&     src,
     , trace_on_(internal::rechunk_trace_on())
     , trace_mem_on_(internal::rechunk_trace_mem_on())
     , slice_trace_(internal::rechunk_slice_trace_on())
-    , idx_old2_(internal::rechunk_second_idx<Derived, ChunkType>(src))
+    , src_second_index_(internal::rechunk_second_idx<Derived, ChunkType>(src))
     , inf_new2_(internal::rechunk_second_info<Derived, ChunkType>(tmp))
     , aligned_coarsening_(new_size % old_size == 0)
     , n_slices_(slice_count())
@@ -478,11 +478,11 @@ auto RechunkSupport<Derived, true>::Refill::scan_sources(const Span& span) const
                 sources.same_second_value = false;
             }
         }
-        else if constexpr (second_index)
+        else if constexpr (has_second_index)
         {
             // Same test as zero_any, with the second-value index
             // zero_or_value needs and zero_any carries implicitly.
-            if (!och.is_second_value(idx_old2_))
+            if (!och.is_second_value(src_second_index_))
             {
                 sources.all_folded = false;
             }
@@ -734,7 +734,7 @@ void RechunkSupport<Derived, true>::Refill::release_sources([[maybe_unused]] con
                 // owns_live_buffer(): neither first value nor the second constant.
                 if (och.owns_live_buffer())
                 {
-                    och.release_buffer(idx_old2_, thr);
+                    och.release_buffer(src_second_index_, thr);
                 }
             }
         }
@@ -792,7 +792,7 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
     // keeps the guard that a second visit to a first-value chunk must not park the
     // zero sentinel -- load-bearing for the sweep regardless of this loop.
     //
-    // zero_or_value: bool has no second value to fold to (second_index is
+    // zero_or_value: bool has no second value to fold to (has_second_index is
     // false), so it simply does nothing here. Also gated on
     // use_fast_block_compression: this four-argument compress() lives in
     // zero_or_value::ChunkFastCompPolicy<..., Enabled>, which zero_or_value
@@ -800,7 +800,7 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
     // SERIAL build has no such overload. There, copy_range() already folded
     // every chunk it left uniform, through the counters
     // (internal::fold_if_full).
-    else if constexpr (second_index && chunk_config::use_fast_block_compression)
+    else if constexpr (has_second_index && chunk_config::use_fast_block_compression)
     {
         if (sources.all_folded)
         {
@@ -808,7 +808,7 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
             auto& nch = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
             nch.compress(get_thr_rank_fast(), inf_new2_,
                          /*apply=*/true, ChunkElems{static_cast<unsigned>(new_size_), tmp_.scan_elems(new_chunk)});
-            if (!nch.is_first_value() && !nch.is_second_value(inf_new2_.idx))
+            if (!nch.is_first_value() && !nch.is_second_value(inf_new2_.second_index))
             {
                 ++tally.refused;
             }
@@ -848,9 +848,9 @@ void RechunkSupport<Derived, true>::Refill::log_census() const
         {
             compressed = compressed || ch.is_second_value();
         }
-        else if constexpr (second_index)
+        else if constexpr (has_second_index)
         {
-            compressed = compressed || ch.is_second_value(inf_new2_.idx);
+            compressed = compressed || ch.is_second_value(inf_new2_.second_index);
         }
         if (!compressed)
         {

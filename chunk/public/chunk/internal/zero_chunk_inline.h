@@ -253,7 +253,8 @@ void zero::ChunkThreadPolicy<T, Derived, false>::create_value() noexcept
 
 // No guard needed: the primary template is only instantiated with Enabled=true.
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int thr, const zero::Proxy<T>* proxy)
+void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int                   thr,
+                                                                            const zero::Proxy<T>* trigger_proxy)
 {
     // Before the first parallel region the per-rank lists do not exist (sized at region
     // begin), yet zero::Array::resize() calls this from create(): do not index them.
@@ -282,7 +283,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     // std backend -- an application phase, whose threads no team counts (a
     // team of one there still has the application's writers around it). Taken
     // once: the start() below and its finish() at the end must agree.
-    const bool guarded = proxy != nullptr && (max_thr > 1 || pmp::in_application_phase());
+    const bool guarded = trigger_proxy != nullptr && (max_thr > 1 || pmp::in_application_phase());
 
     if (guarded)
     {
@@ -302,7 +303,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
                 chunk_t->steal_mark();
             }
         }
-        if (const bool ret = proxy->compression_mgr.template start<Proxy<T>>(); !ret)
+        if (const bool ret = trigger_proxy->compression_mgr.template start<Proxy<T>>(); !ret)
         {
             for (int k = 0; k < sz; ++k)
             {
@@ -362,12 +363,12 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
 
     if (guarded)
     {
-        if (proxy->is_not_constant())
+        if (trigger_proxy->is_not_constant())
         {
-            proxy->queue_as_candidate(candidates);
+            trigger_proxy->queue_as_candidate(candidates);
         }
 
-        proxy->compression_mgr.template finish<Proxy<T>>();
+        trigger_proxy->compression_mgr.template finish<Proxy<T>>();
     }
 }
 

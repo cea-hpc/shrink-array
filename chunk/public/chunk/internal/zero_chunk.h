@@ -356,9 +356,9 @@ class ChunkFastCompPolicy : public ChunkThreadPolicy<T, Derived>
     /**
      * @brief Compress every chunk @p thr has queued, in one batch.
      * @param thr   rank whose candidates are compressed
-     * @param proxy proxy driving the pass; may be null for a generic sweep
+     * @param trigger_proxy proxy of the write driving the pass; may be null for a generic sweep
      */
-    static void make_block_compression(int thr, const Proxy<T>* proxy);
+    static void make_block_compression(int thr, const Proxy<T>* trigger_proxy);
 
     /**
      * @brief Is any thread holding chunks queued for compression?
@@ -403,7 +403,7 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
     using CandidateTuples = std::vector<std::tuple<Chunk<T>*, int, int, ChunkElems>>;
 
     /// @brief No block compression in this mode.
-    static void make_block_compression(int /*thr*/, const Proxy<T>* /*proxy*/) {}
+    static void make_block_compression(int /*thr*/, const Proxy<T>* /*trigger_proxy*/) {}
 
     /// No candidate lists exist in this mode, so there is never anything queued.
     static bool has_queued(int /*max_thr*/)
