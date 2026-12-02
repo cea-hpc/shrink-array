@@ -948,7 +948,7 @@ class DynArray
                        const ChunkSizeAdvisor::Options& opt            = {})
     {
         const ChunkSizeReport rep = analyze(static_cast<Q&&>(queue), opt);
-        const unsigned int s = adapt_size(rep, min_gain_frac, min_gain_bytes);
+        const unsigned int    s   = adapt_size(rep, min_gain_frac, min_gain_bytes);
         rechunk_to(static_cast<Q&&>(queue), s, rechunk_buffers(rep, s));
         return chunk_size();
     }
