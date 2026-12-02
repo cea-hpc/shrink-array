@@ -172,6 +172,10 @@ struct FlatStore
     {
         return 5.0 * static_cast<double>(v[0].extent(0)) * sizeof(double);
     }
+    [[nodiscard]] static double tables()
+    {
+        return 0;
+    }
     [[nodiscard]] static double reserved()
     {
         return 0;
@@ -252,6 +256,16 @@ struct ShrinkStore
         for (auto* x : a)
         {
             b += static_cast<double>(x->bytes());
+        }
+        return b;
+    }
+    /// @brief The part of bytes() in the arrays' tables (written bits, failed spans, ...).
+    [[nodiscard]] double tables() const
+    {
+        double b = 0;
+        for (auto* x : a)
+        {
+            b += static_cast<double>(x->table_bytes());
         }
         return b;
     }
@@ -806,6 +820,10 @@ struct FlatExtras
     {
         return point.bytes() + cell.bytes() + mask.bytes() + conn.bytes();
     }
+    static double tables()
+    {
+        return 0;
+    }
     static double reserved()
     {
         return 0;
@@ -866,6 +884,10 @@ struct ShrinkDynOne
     [[nodiscard]] double bytes() const
     {
         return static_cast<double>(a->bytes());
+    }
+    [[nodiscard]] double tables() const
+    {
+        return static_cast<double>(a->table_bytes());
     }
     [[nodiscard]] double reserved() const
     {
@@ -945,6 +967,10 @@ struct ShrinkExtras
     [[nodiscard]] double bytes() const
     {
         return point.bytes() + cell.bytes() + mask.bytes() + conn.bytes();
+    }
+    [[nodiscard]] double tables() const
+    {
+        return point.tables() + cell.tables() + mask.tables() + conn.tables();
     }
     [[nodiscard]] double reserved() const
     {
@@ -1277,6 +1303,10 @@ struct ShrinkOne
     {
         return static_cast<double>(a->bytes());
     }
+    [[nodiscard]] double tables() const
+    {
+        return static_cast<double>(a->table_bytes());
+    }
     [[nodiscard]] double reserved() const
     {
         return static_cast<double>(a->arena_bytes()) -
@@ -1397,6 +1427,10 @@ struct FlatTen
         return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
                b.bytes() + bb.bytes();
     }
+    static double tables()
+    {
+        return 0;
+    }
     static double reserved()
     {
         return 0;
@@ -1465,6 +1499,11 @@ struct ShrinkTen
     {
         return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
                b.bytes() + bb.bytes();
+    }
+    [[nodiscard]] double tables() const
+    {
+        return i.tables() + c.tables() + f.tables() + s.tables() + ch.tables() + l.tables() + ul.tables() + q.tables() +
+               b.tables() + bb.tables();
     }
     [[nodiscard]] double reserved() const
     {
@@ -2315,6 +2354,10 @@ struct SplitStore
                                     sizeof(unsigned char) + sizeof(long) + sizeof(unsigned long) + 2 * sizeof(bool));
         return a1.bytes() + a2.bytes() + a3.bytes() + a4.bytes() + a5.bytes() + scratch;
     }
+    [[nodiscard]] double tables() const
+    {
+        return a1.tables() + a2.tables() + a3.tables() + a4.tables() + a5.tables();
+    }
     [[nodiscard]] double reserved() const
     {
         return a1.reserved() + a2.reserved() + a3.reserved() + a4.reserved() + a5.reserved();
@@ -2382,6 +2425,11 @@ struct SplitTen
     {
         return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
                b.bytes() + bb.bytes();
+    }
+    [[nodiscard]] double tables() const
+    {
+        return i.tables() + c.tables() + f.tables() + s.tables() + ch.tables() + l.tables() + ul.tables() + q.tables() +
+               b.tables() + bb.tables();
     }
     [[nodiscard]] double reserved() const
     {
@@ -3390,6 +3438,8 @@ Result run(Int                        sz,
     r.check               = checksum(st, sz) + (with_ten ? ten_checksum(ten(), sz) : 0.0);
     r.extras_check        = extras_checksum(xs, xn);
     r.gb_end              = main_bytes() / 1e9;
+    r.tables_end          = (st.tables() + (with_ten ? ten().tables() : 0.0)) / 1e9;
+    r.extras_tables_end   = xs.tables() / 1e9;
     r.reserved_end        = (st.reserved() + (with_ten ? ten().reserved() : 0.0)) / 1e9;
     r.extras_gb_end       = xs.bytes() / 1e9;
     r.extras_reserved_end = xs.reserved() / 1e9;
@@ -3417,16 +3467,18 @@ Result run(Int                        sz,
     std::printf("  write path (struct, mask, conn): %llu claim waits, %llu given up, %llu appended in all, "
                 "%llu lost CAS\n",
                 xc.claim_wait, xc.claim_spin, xc.n_append, xc.cas_lost);
-    std::printf("  end: %.3f GB held, %.3f GB of free arena buffers; val_sum %.12g, checksum %.12g\n", r.gb_end,
-                r.reserved_end, r.val_sum, r.check);
+    std::printf("  end: %.3f GB held (%.3f GB of it tables), %.3f GB of free arena buffers; val_sum %.12g, "
+                "checksum %.12g\n",
+                r.gb_end, r.tables_end, r.reserved_end, r.val_sum, r.check);
     if (with_ten)
     {
         std::printf("  read passes: long_val_sum %lld, v_real %.12g, v_im %.12g\n", r.reads.long_val, r.reads.v_real,
                     r.reads.v_im);
     }
-    std::printf("  end (struct, mask, conn): %.3f GB held, %.3f GB of free arena buffers; point_sum %.12g, "
-                "mask_count %lld, conn_sum %lld, checksum %.12g\n",
-                r.extras_gb_end, r.extras_reserved_end, r.point_sum, r.mask_count, r.conn_sum, r.extras_check);
+    std::printf("  end (struct, mask, conn): %.3f GB held (%.3f GB of it tables), %.3f GB of free arena buffers; "
+                "point_sum %.12g, mask_count %lld, conn_sum %lld, checksum %.12g\n",
+                r.extras_gb_end, r.extras_tables_end, r.extras_reserved_end, r.point_sum, r.mask_count, r.conn_sum,
+                r.extras_check);
     return r;
 }
 

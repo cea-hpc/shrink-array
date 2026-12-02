@@ -90,6 +90,7 @@ struct Result
     double     check;
     double     gb_after_init;
     double     gb_end;
+    double     tables_end; ///< the part of gb_end in the arrays' tables (table_bytes())
     double     reserved_end;
     double     point_sum;    ///< the struct read sweeps
     long long  mask_count;   ///< the mask read sweeps
@@ -97,6 +98,7 @@ struct Result
     double     extras_check; ///< extras_checksum at the end
     double     extras_gb_after_init;
     double     extras_gb_end;
+    double     extras_tables_end;
     double     extras_reserved_end;
     bool       ten;   ///< the ten other arrays in (the fused phases)
     ReadSums   reads; ///< the read passes' sums, with the ten

@@ -217,8 +217,8 @@ void run(std::int64_t n, unsigned long long arena_buffers, const char* label)
         char line[160];
         std::snprintf(line, sizeof line, "parallel_reduce over read(): %.6g, %.6g expected", sum, want);
         expect(sum == want || (sum - want) * (sum - want) <= 1e-18 * want * want, line);
-        std::printf("  %zu bytes held (%llu materialised chunks), %zu bytes of arena\n", a.bytes(), a.materialised(),
-                    a.arena_bytes());
+        std::printf("  %zu bytes held (%llu materialised chunks; %zu of them tables), %zu bytes of arena\n", a.bytes(),
+                    a.materialised(), a.table_bytes(), a.arena_bytes());
     }
 
     // 6. One phase over a and a second array, ended by one end_write(a, b).
@@ -521,9 +521,12 @@ void run_pattern()
         std::snprintf(line, sizeof line, "read back in a Kokkos kernel: %ld wrong", wrong);
         expect(wrong == 0, line);
     }
-    std::snprintf(line, sizeof line, "bytes(): %zu, under a tenth of the flat array's %zu", a.bytes(),
-                  static_cast<std::size_t>(n) * sizeof(int));
-    expect(a.bytes() * 10 < static_cast<std::size_t>(n) * sizeof(int), line);
+    // The buffers and descriptors: the tables (a fixed part, the spare slots, the append-buffer)
+    // outweigh an array this small, they are printed apart.
+    const std::size_t held = a.bytes() - a.table_bytes();
+    std::snprintf(line, sizeof line, "bytes() - table_bytes(): %zu, under a tenth of the flat array's %zu (tables %zu)",
+                  held, static_cast<std::size_t>(n) * sizeof(int), a.table_bytes());
+    expect(held * 10 < static_cast<std::size_t>(n) * sizeof(int), line);
     A b(a.image().state);
     std::snprintf(line, sizeof line, "A(image().state): %llu chunk(s) hold a buffer, %d motif(s)", b.materialised(),
                   b.motif_count());

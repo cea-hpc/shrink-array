@@ -306,10 +306,17 @@ class ArrayCore
         return a_->stats();
     }
 
-    /// @brief Bytes the array holds now: the buffers of its materialised chunks and its
-    ///        descriptors, and in pattern its motifs (the arena's free buffers apart: see
-    ///        arena_bytes()).
+    /// @brief Bytes the array holds now: the buffers of its materialised chunks, its
+    ///        descriptors, its other tables (table_bytes()), and in pattern its motifs (the
+    ///        arena's free buffers apart: see arena_bytes()).
     [[nodiscard]] std::size_t bytes() const;
+
+    /// @brief Bytes of the tables besides the descriptors and buffers (Array::table_bytes()):
+    ///        the `written` bitmap, the failed-span list, the arena's bookkeeping, ...
+    [[nodiscard]] std::size_t table_bytes() const noexcept
+    {
+        return a_->table_bytes();
+    }
 
     /// @brief Bytes of buffers the arena has reserved, in use or free.
     [[nodiscard]] std::size_t arena_bytes() noexcept
@@ -342,7 +349,7 @@ std::size_t ArrayCore<T, S, V>::bytes() const
         motifs = a_->motif_bytes(); // the motif table's entries in use
     }
     return static_cast<std::size_t>(materialised()) * device::Array<T, S, V>::buffer_bytes +
-           static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>) + motifs;
+           static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>) + a_->table_bytes() + motifs;
 }
 
 /**
@@ -483,6 +490,12 @@ class DynArrayCore
     [[nodiscard]] std::size_t bytes() const
     {
         return visit([](const auto& x) { return x.bytes(); });
+    }
+
+    /// @brief Array::table_bytes() at the current chunk size.
+    [[nodiscard]] std::size_t table_bytes() const
+    {
+        return visit([](const auto& x) { return x.table_bytes(); });
     }
 
     /// @brief zero_or_value: the second value, kept across re-chunks.
