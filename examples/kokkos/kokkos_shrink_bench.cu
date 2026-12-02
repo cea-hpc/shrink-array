@@ -80,14 +80,17 @@
  *                                     zero_or_value, both (zero_any and zero) or all, default
  *                                     both] [arenas from 1/N of the chunks, default 64]
  *                                     [--no_others] [--no_struct] [--no_mask] [--no_conn]
- *                                     [--advisor_period n] [--rechunk_dry_run]
+ *                                     [--advisor_period n] [--rechunk_dry_run] [--advise_main]
  *                                     [--mask_scale x] [--conn_scale x] (shrink_bench's)
  *          zero_or_value declares the CPU bench's second values (bench_array.h): 1 for arr1 to
  *          arr3, 2 for arr4, 100 for arr5.
  *          The flat run comes first; each run frees its arrays before the next.
+ *          --advise_main: at each advisor tick, the fifteen main arrays analysed, not re-chunked
+ *          (MainAdvice): the memory at S, at the best common size, each at its own best.
  */
 
 #include <algorithm>   // std::max, std::min
+#include <chrono>      // std::chrono::steady_clock (MainAdvice)
 #include <cmath>       // std::llround
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::int64_t
@@ -2052,6 +2055,194 @@ struct Result
     ReadSums   reads; ///< the read passes' sums, with the ten
 };
 
+// ─── The fifteen main arrays' advisor, analysis only (--advise_main) ─────────────────────
+//
+// The fifteen are written by one fused kernel: they can only move together (one common size,
+// the kernels instantiated once per size) or with a kernel each. Before choosing, this measures
+// what each would bring: at every advisor tick, the ChunkSizeAdvisor's report of each of the
+// fifteen, then the memory at S, at the best common size, and with each at its own best; and a
+// dry-run RechunkDecider on the summed report, for when a common move would be decided.
+
+bool g_advise_main = false;
+
+/// @brief The fifteen's reports over the advisor's ticks (analysis only, nothing re-chunked).
+class MainAdvice
+{
+  public:
+    static constexpr int      n_sizes         = 4;
+    static constexpr unsigned sizes[n_sizes] = {256, 512, 1024, 2048};
+
+    /// @brief One array's model memory at each size (-1: not a candidate of its report).
+    struct Row
+    {
+        const char* name;
+        unsigned    cur;
+        double      at[n_sizes];
+    };
+
+    MainAdvice() : common_(dry_policy()) {}
+
+    /// @brief Analyses the fifteen (or the five) of @p st and @p ten at @p tick.
+    template <unsigned int S, sd::Variant V>
+    void tick(int tick, const ShrinkStore<S, V>& st, const ShrinkTen<S, V>* ten)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        rows_.clear();
+        static const char* const five[5] = {"array_1", "array_2", "array_3", "array_4", "array_5"};
+        for (int k = 0; k < 5; ++k)
+        {
+            add(*st.a[static_cast<std::size_t>(k)], five[k]);
+        }
+        if (ten != nullptr)
+        {
+            add(*ten->i.a, "array_int");
+            add(*ten->c.a, "array_complex");
+            add(*ten->f.a, "array_float");
+            add(*ten->s.a, "array_short");
+            add(*ten->ch.a, "array_char");
+            add(*ten->l.a, "array_long");
+            add(*ten->ul.a, "array_ulong");
+            add(*ten->q.a, "array_quant");
+            add(*ten->b.a, "array_bool");
+            add(*ten->bb.a, "array_bool_bits");
+        }
+        seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        ++ticks_;
+
+        // The summed report: a size is a common candidate if every array has a row for it.
+        sd::ChunkSizeReport sum;
+        sum.current_size = S;
+        double each      = 0; // each array at its own best
+        for (int j = 0; j < n_sizes; ++j)
+        {
+            double tot = 0;
+            bool   all = true;
+            for (const Row& r : rows_)
+            {
+                all = all && r.at[j] >= 0;
+                tot += r.at[j];
+            }
+            if (all)
+            {
+                sum.table.push_back(sd::ChunkSizeEstimate{sizes[j], 0, 0, 0, tot});
+            }
+        }
+        for (const Row& r : rows_)
+        {
+            double m = -1;
+            for (int j = 0; j < n_sizes; ++j)
+            {
+                m = r.at[j] >= 0 && (m < 0 || r.at[j] < m) ? r.at[j] : m;
+            }
+            each += m;
+        }
+        for (std::size_t i = 0; i < sum.table.size(); ++i)
+        {
+            sum.cur  = sum.table[i].size == S ? static_cast<int>(i) : sum.cur;
+            sum.best = sum.best < 0 || sum.table[i].bytes < sum.table[static_cast<std::size_t>(sum.best)].bytes
+                           ? static_cast<int>(i)
+                           : sum.best;
+        }
+        if (sum.cur < 0)
+        {
+            return;
+        }
+        const double at_s = sum.table[static_cast<std::size_t>(sum.cur)].bytes;
+        const double best = sum.table[static_cast<std::size_t>(sum.best)].bytes;
+        char         line[256];
+        std::snprintf(line, sizeof line,
+                      "  tick %3d: at S=%u %8.2f MB; common best %4u %8.2f MB (%+6.1f %%); each its own best %8.2f MB "
+                      "(%+6.1f %%)",
+                      tick, S, at_s / 1048576.0, sum.table[static_cast<std::size_t>(sum.best)].size, best / 1048576.0,
+                      100.0 * (best - at_s) / at_s, each / 1048576.0, 100.0 * (each - at_s) / at_s);
+        lines_.emplace_back(line);
+        const sd::RechunkDecider::Verdict v = common_.observe(this, tick, sum);
+        if (v.act)
+        {
+            std::snprintf(line, sizeof line, "           common decider (dry run): S=%u -> %u", v.from, v.target);
+            lines_.emplace_back(line);
+        }
+    }
+
+    /// @brief The ticks, then each array at the last tick.
+    void print() const
+    {
+        if (ticks_ == 0)
+        {
+            return;
+        }
+        std::printf("  main arrays' advisor (analysis only, not in the loop's times): %d ticks, %.3f ms\n", ticks_,
+                    seconds_ * 1e3);
+        for (const std::string& l : lines_)
+        {
+            std::printf("%s\n", l.c_str());
+        }
+        std::printf("  last tick, MB at   256      512     1024     2048   best\n");
+        for (const Row& r : rows_)
+        {
+            int b = -1;
+            for (int j = 0; j < n_sizes; ++j)
+            {
+                b = r.at[j] >= 0 && (b < 0 || r.at[j] < r.at[b]) ? j : b;
+            }
+            std::printf("  %-16s", r.name);
+            for (int j = 0; j < n_sizes; ++j)
+            {
+                if (r.at[j] >= 0)
+                {
+                    std::printf(" %8.2f", r.at[j] / 1048576.0);
+                }
+                else
+                {
+                    std::printf("        -");
+                }
+            }
+            std::printf("   %u\n", b >= 0 ? sizes[b] : 0U);
+        }
+    }
+
+  private:
+    static sd::RechunkPolicy dry_policy()
+    {
+        sd::RechunkPolicy p;
+        p.dry_run = true;
+        return p;
+    }
+
+    template <typename A>
+    void add(const A& a, const char* name)
+    {
+        const sd::ChunkSizeReport rep = sd::ChunkSizeAdvisor::analyze(a.native());
+        Row                       r{name, rep.current_size, {-1, -1, -1, -1}};
+        for (const sd::ChunkSizeEstimate& e : rep.table)
+        {
+            for (int j = 0; j < n_sizes; ++j)
+            {
+                r.at[j] = e.size == sizes[j] ? e.bytes : r.at[j];
+            }
+        }
+        rows_.push_back(r);
+    }
+
+    std::vector<Row>         rows_;
+    std::vector<std::string> lines_;
+    sd::RechunkDecider       common_;
+    int                      ticks_   = 0;
+    double                   seconds_ = 0;
+};
+
+/// @brief The flat views: nothing to analyse.
+template <typename Store, typename Ten>
+void advise_main(MainAdvice& /*m*/, int /*tick*/, const Store& /*st*/, const Ten* /*ten*/)
+{
+}
+
+template <unsigned int S, sd::Variant V>
+void advise_main(MainAdvice& m, int tick, const ShrinkStore<S, V>& st, const ShrinkTen<S, V>* ten)
+{
+    m.tick(tick, st, ten);
+}
+
 template <typename Store, typename Extras, typename Ten>
 Result run(Int                        sz,
            Int                        interval,
@@ -2120,11 +2311,16 @@ Result run(Int                        sz,
     policy.dry_run = g_rechunk_dry;
     sd::RechunkDecider decider(policy);
     int                tick = 0;
+    MainAdvice         main_advice;
     for (Int k = 0; k < iters; ++k)
     {
         const Window& win = windows[static_cast<std::size_t>(k)];
         if (k > 0 && period > 0 && k % period == 0)
         {
+            if (g_advise_main)
+            {
+                advise_main(main_advice, tick, st, with_ten ? &ten() : static_cast<const Ten*>(nullptr));
+            }
             r.x.advise += timed([&] { xs.advise(decider, tick++, xn); });
         }
         if (k % freq_reset == 0)
@@ -2198,6 +2394,7 @@ Result run(Int                        sz,
                     decider.rechunk_seconds() * 1e3, g_rechunk_dry ? ", dry run" : "", xs.sizes().c_str());
         decider.print_log(stdout);
     }
+    main_advice.print();
     sd::WriteCounters wc  = st.counters();
     if (with_ten)
     {
@@ -2316,6 +2513,10 @@ int main(int argc, char** argv)
             else if (a == "--advisor_period" && k + 1 < argc)
             {
                 g_advisor_period = std::max<Int>(std::atoll(argv[++k]), 0);
+            }
+            else if (a == "--advise_main")
+            {
+                g_advise_main = true;
             }
             else if (a == "--rechunk_dry_run")
             {
