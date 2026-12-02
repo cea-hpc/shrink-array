@@ -151,7 +151,7 @@ count_compressed(const ChunkDesc<T, V>* desc, const std::int64_t* chunks, unsign
 
 /// @brief Every buffer back to the arena (after normalise()), every descriptor compressed.
 template <typename T, unsigned int S, Variant V>
-__global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaRef<unit_t<T>, units_v<T, S>> arena)
+__global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaRef<unit_t<T>, slot_units_v<T, S>> arena)
 {
     const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
     for (std::int64_t c = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; c < n_chunks; c += stride)
@@ -173,12 +173,12 @@ __global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaR
 ///        (the units of a buffer, packed.h), published. One block per entry, grid-stride; @p fail
 ///        set if the arena runs out.
 template <typename T, unsigned int S, Variant V>
-__global__ void upload_chunks(ChunkDesc<T, V>*                   desc,
-                              ArenaRef<unit_t<T>, units_v<T, S>> arena,
-                              const std::int64_t*                chunks,
-                              const unit_t<T>*                   staging,
-                              unsigned long long                 count,
-                              unsigned long long*                fail)
+__global__ void upload_chunks(ChunkDesc<T, V>*                        desc,
+                              ArenaRef<unit_t<T>, slot_units_v<T, S>> arena,
+                              const std::int64_t*                     chunks,
+                              const unit_t<T>*                        staging,
+                              unsigned long long                      count,
+                              unsigned long long*                     fail)
 {
     constexpr unsigned int units = units_v<T, S>;
     __shared__ unit_t<T>* buf;
@@ -358,6 +358,9 @@ class Array
 
     /// Bytes of a chunk's buffer: S elements of T, S / 8 for Bit (packed.h).
     static constexpr std::size_t buffer_bytes = buffer_bytes_v<T, S>;
+
+    /// Bytes of an arena slot: a buffer and its `written` bits behind it (packed.h, mark_units_v).
+    static constexpr std::size_t slot_bytes = static_cast<std::size_t>(slot_units_v<T, S>) * sizeof(unit_t<T>);
 
     /// Threads per block of the write kernels: 256, or S below it.
     static constexpr int default_block = static_cast<int>(S < 256 ? S : 256);
@@ -573,7 +576,7 @@ class Array
     [[nodiscard]] std::size_t motif_bytes() const noexcept
         requires(V == Variant::pattern)
     {
-        return static_cast<std::size_t>(n_motifs_) * buffer_bytes;
+        return static_cast<std::size_t>(n_motifs_) * slot_bytes;
     }
 
     /// @brief Bytes of the tables besides the descriptors and the buffers: the `written`
@@ -584,7 +587,7 @@ class Array
     [[nodiscard]] std::size_t table_bytes() const noexcept
     {
         const auto  cap = static_cast<std::size_t>(cap_chunks_);
-        std::size_t b   = cap * Writer<T, S, V>::words * sizeof(unsigned) +           // written_
+        std::size_t b   = cap * Writer<T, S, V>::table_words * sizeof(unsigned) +     // written_ (Bit)
                           static_cast<std::size_t>(failed_capacity_) * sizeof(Span) + // failed_
                           2 * ((cap + 31) / 32 + 1) * sizeof(unsigned) +              // appended_, born_
                           static_cast<std::size_t>(spare_slots) * sizeof(P*) +        // spare_
@@ -740,7 +743,7 @@ class Array
     [[nodiscard]] std::vector<T> to_host() const;
 
     /// @brief The arena.
-    [[nodiscard]] DeviceArena<P, units>& arena() noexcept
+    [[nodiscard]] DeviceArena<P, slot_units_v<T, S>>& arena() noexcept
     {
         return arena_;
     }
@@ -824,10 +827,10 @@ class Array
     unsigned long long*             rep_hash_   = nullptr;
     unsigned long long*             rep_count_  = nullptr;
     /// host_writer(): the takes share it, growing the arena holds it alone.
-    std::shared_mutex     host_grow_;
-    std::mutex            host_lost_mutex_; ///< host_lost_
-    std::vector<P*>       host_lost_;       ///< buffers of lost publications, given back at end_host_write()
-    DeviceArena<P, units> arena_;
+    std::shared_mutex                  host_grow_;
+    std::mutex                         host_lost_mutex_; ///< host_lost_
+    std::vector<P*>                    host_lost_; ///< buffers of lost publications, given back at end_host_write()
+    DeviceArena<P, slot_units_v<T, S>> arena_;
 
     friend class HostWriter<T, S, V>;
     [[nodiscard]] P* host_take(std::int64_t c);
@@ -855,7 +858,9 @@ Array<T, S, V>::Array(std::int64_t       n,
     , append_capacity_(append_capacity != 0                ? append_capacity
                        : arena_buffers * S / 100 > 4096ULL ? arena_buffers * S / 100
                                                            : 4096ULL)
-    , arena_(arena_buffers, where, zero_filled_v<T, S, V>)
+    , arena_(arena_buffers,
+             where,
+             zero_filled_v<T, S, V> || mark_units_v<T, S> != 0) // the bits behind a buffer start clear
 {
     if (V == Variant::zero && !same_value(constant, T{}))
     {
@@ -871,7 +876,7 @@ Array<T, S, V>::Array(std::int64_t       n,
     }
     const auto nc = static_cast<std::size_t>(n_chunks_);
     desc_         = allocate<ChunkDesc<T, V>>(nc, where_);
-    written_      = allocate<unsigned>(nc * Writer<T, S, V>::words);
+    written_      = allocate<unsigned>(nc * Writer<T, S, V>::table_words);
     failed_       = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
     counters_     = allocate<WriteCounters>(1);
     seen_         = allocate_pinned<WriteCounters>(1);
@@ -883,7 +888,7 @@ Array<T, S, V>::Array(std::int64_t       n,
     append_value_ = allocate<T>(static_cast<std::size_t>(append_capacity_));
     appended_     = allocate<unsigned>((nc + 31) / 32 + 1);
     born_         = allocate<unsigned>((nc + 31) / 32 + 1);
-    zero(written_, nc * Writer<T, S, V>::words);
+    zero(written_, nc * Writer<T, S, V>::table_words);
     zero(appended_, (nc + 31) / 32 + 1);
     zero(born_, (nc + 31) / 32 + 1);
     zero(counters_, 1);
@@ -2060,14 +2065,14 @@ void Array<T, S, V>::set_table_capacity(std::int64_t chunks)
     release(desc_);
     desc_ = d;
     release(written_);
-    written_ = allocate<unsigned>(cap * Writer<T, S, V>::words);
+    written_ = allocate<unsigned>(cap * Writer<T, S, V>::table_words);
     release(appended_);
     appended_ = allocate<unsigned>((cap + 31) / 32 + 1);
     release(born_);
     born_ = allocate<unsigned>((cap + 31) / 32 + 1); // the bits of the old size dropped: a count, not a state
     if (cap > 0)
     {
-        zero(written_, cap * Writer<T, S, V>::words);
+        zero(written_, cap * Writer<T, S, V>::table_words);
     }
     zero(appended_, (cap + 31) / 32 + 1);
     zero(born_, (cap + 31) / 32 + 1);
