@@ -142,6 +142,9 @@ ALLOWED = {
     "tab_int", "tab_conn", "tab_complex", "tab_cst_val2_holder.h", "tab1", "tab",
     # renamed slab types (CHANGELOG.md, Unreleased, Changed); the released entries cite them
     "StaticConstArray", "TCAllocator", "TCCAllocator", "TCAllocatorEB", "block_allocator",
+    # renamed internals (clear/release verbs, reuse lists, free batch); the released entries cite them
+    "InfoFreeElem", "clear_info_free_elem", "release_st", "clear_st", "clear_int_st",
+    "need_load_balance_list_block_free", "clear_all_list_block_free_thr",
     # renamed TypeStateRegistry (CHANGELOG.md, Unreleased, Changed)
     "AllTypeChunk", "AllTypeChunkParallelInterface", "AllTypeChunkDynInterface", "all_type_chunk.h",
     "all_type_chunk_decl.h", "all_type_chunk_inline.h", "all_type_chunk.cpp", "chunk/private/all_type_chunk.cpp",

@@ -151,7 +151,7 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
      *        admission rule as classify_motif().
      * @details That pass compresses chunk by chunk (compress()), with no claim and no
      *          make_block_compression(), so classify_motif()'s queue is never drained there.
-     *          It runs where compress()'s clear_int_st() does: the chunk is in this rank's
+     *          It runs where compress()'s compress_to_constant() does: the chunk is in this rank's
      *          list alone (its queue flag), with no writer (parallel_end, the team joined),
      *          so block_clear_motif()'s CAS cannot fail there either.
      * @param thr       The pass's rank: whose pool receives the buffer.

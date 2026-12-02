@@ -137,7 +137,7 @@ measurement on unchanged data and the ability to go back.
 6. **old-pool drain**: drain the pools of the old size and return the
    slabs that have become empty to the system.
 
-Every variant frees each old chunk as soon as it has been copied (`release_st()`: the
+Every variant frees each old chunk as soon as it has been copied (`release_buffer()`: the
 buffer back to the pool, the chunk to the first constant; a chunk at a second constant
 points at a shared array and is left alone) and, with the fast allocator under threads,
 rebuilds **in slices** (16; `BitArray`, bit-packed, keeps one pass). Between

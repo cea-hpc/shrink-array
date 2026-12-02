@@ -283,7 +283,7 @@ int run_fill_constant_case()
     check("first value onto a mixed chunk");
     // zero: the first value over a WHOLE materialised chunk releases its buffer
     // at once, no pass needed (fill_range's release shortcut, once dead code:
-    // its guard asked for both clear_st spellings, which no build has).
+    // its guard asked for both spellings of zero's clear call, which no build has).
     fill(2 * csz, 3 * csz, 0.0);
     check("first value, whole materialised chunk");
     if constexpr (shrink_array::internal::is_zero_array_v<Array<double>>)

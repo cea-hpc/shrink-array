@@ -132,7 +132,7 @@ void SecondValueChunkBase<T, Derived>::clear_impl(IndexT            index_opt,
             type_name<T>(), this, current_ptr, get_thr_rank_fast());
     }
 
-    auto& ll_block_free_thr = derived().get_manager().get_list_block_free_thr(thr_rank);
+    auto& ll_block_free_thr = derived().get_manager().get_reuse_list(thr_rank);
     ll_block_free_thr.push_back(values_.load());
 
     // zero_any specific cleanup

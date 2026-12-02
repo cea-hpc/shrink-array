@@ -36,7 +36,7 @@ Each array has, indexed by its number (`array_id`), three rows with one entry pe
 
 | row | size per chunk | content |
 |---|---|---|
-| `array_type_const_val` | 1 byte | the constant type (0 or 1) |
+| `const_slots` | 1 byte | the constant type (0 or 1) |
 | `array_second_value` | `sizeof(T)` bytes by default | the chunk's second value |
 | `candidate_flags` | 1 byte | "already in compression list" |
 
@@ -52,7 +52,7 @@ of object, plus 2 bytes and `sizeof(T)`), and therefore the one that gains the m
 see [adaptive_rechunk.md](adaptive_rechunk.md).
 
 When a storage is destroyed (the array's end of life, or the old storage of a rechunk), its
-three rows are **freed** (`zero_any::Proxy::clear_array_is_int`), not just emptied. Until
+three rows are **freed** (`zero_any::Proxy::clear_chunk_tables`), not just emptied. Until
 September 2026, `clear()` kept their capacity, and each rechunk left the rows of
 the old storage behind: 3.5 GB on the benchmark, with 15 rechunked arrays.
 
@@ -121,7 +121,7 @@ each element with the first element of the chunk):
 - chunks **uniform at zero** are compressed to type 0: `values` goes back to `first_value_buffer_`;
 - chunks **uniform at another value** are compressed to type 1:
   `find_or_register_second_value` registers the value and returns the shared array, which
-  `clear_int_st` installs by CAS as the chunk's `values` pointer.
+  `compress_to_constant` installs by CAS as the chunk's `values` pointer.
 
 The freed buffer joins the thread's reuse list after the read sections' grace period. The
 trigger threshold is
@@ -141,8 +141,8 @@ flowchart TD
     E -->|"all = 0"| F["list compressible_to_first"]
     E -->|"all = element 0"| G["list compressible_to_second"]
     E -->|"otherwise"| N["steal_unmark at once"]
-    F --> F1["clear_int_st, type 0: slot reset,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
-    G --> G1["find_or_register_second_value: value registered,<br/>written in the slot, then clear_int_st, type 1:<br/>CAS values -> the registry array"]
+    F --> F1["compress_to_constant, type 0: slot reset,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
+    G --> G1["find_or_register_second_value: value registered,<br/>written in the slot, then compress_to_constant, type 1:<br/>CAS values -> the registry array"]
     F1 --> R["free_block_to_pool after a grace period,<br/>steal_unmark"]
     G1 --> R
     R --> K["queue flags: hand_back after the scan, release at the end,<br/>written meanwhile -> queued again,<br/>trigger's chunk queued again, finish()"]

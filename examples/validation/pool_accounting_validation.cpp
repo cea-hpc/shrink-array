@@ -43,7 +43,7 @@
 //   3. Dynamic geometry only: a rechunk_to() leaves nothing parked at the OLD
 //      geometry once its drain has run, and the count of chunks alive follows
 //      the new geometry.
-//   4. need_load_balance_list_block_free() is false once the pools are
+//   4. need_load_balance_reuse_list() is false once the pools are
 //      released (its value with blocks parked depends on the team: shown).
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
@@ -55,14 +55,14 @@
 
 #include <type_traits> // std::conditional_t
 
-#include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
-#include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown, need_load_balance_list_block_free
-#include "chunk/internal/chunk_size_policy.h"       // const_buffer_size
-#include "chunk/config.h"                           // chunk_config::use_zero*
-#include "chunk/internal/pmp_chunk.h"               // CHUNK_PMP_MAX_THREADS, pmp::current_team
-#include "chunk/phases.h"                           // parallel_phase
-#include "chunk/internal/zero_chunk_def.h"          // ChunkDef
+#include "chunk/internal/chunk_traits.h"      // forward decls + default IntType = int
+#include "chunk/runtime.h"                    // Runtime::init
+#include "chunk/internal/zero_chunk.h"        // release_chunk_pools, Runtime::shutdown, need_load_balance_reuse_list
+#include "chunk/internal/chunk_size_policy.h" // const_buffer_size
+#include "chunk/config.h"                     // chunk_config::use_zero*
+#include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_MAX_THREADS, pmp::current_team
+#include "chunk/phases.h"                     // parallel_phase
+#include "chunk/internal/zero_chunk_def.h"    // ChunkDef
 #include "chunk/internal/zero_or_value_chunk_def.h" // zero_or_value::ChunkDef
 #include "chunk/internal/zero_any_chunk_def.h"      // zero_any::ChunkDef
 #include "chunk/internal/env_parse.h"               // env_number / arg_number (checked, not atoi)
@@ -224,16 +224,16 @@ int run(int argc, char** argv)
     // No #ifdef: release_chunk_pools() does whichever half this build needs --
     // the per-rank lists under OpenMP, the single allocator otherwise. See
     // ChunkPoolParallelInterface in zero_chunk.h.
-    // need_load_balance_list_block_free(): whether the per-rank free-block
-    // lists are uneven enough for load_balance_list_block_free(). With blocks
+    // need_load_balance_reuse_list(): whether the per-rank free-block
+    // lists are uneven enough for load_balance_reuse_list(). With blocks
     // parked the answer depends on how the team spread them, so it is only
     // shown; once the pools are released the lists are empty, and empty lists
     // are never uneven. The coverage report had this public call at 0 %.
-    println("[{}]      need_load_balance_list_block_free() with the pools held: {}", variant_name(),
-            need_load_balance_list_block_free());
+    println("[{}]      need_load_balance_reuse_list() with the pools held: {}", variant_name(),
+            need_load_balance_reuse_list());
     release_chunk_pools();
-    expect(!need_load_balance_list_block_free(), "need_load_balance_list_block_free() false, pools released",
-           need_load_balance_list_block_free() ? 1 : 0, 0);
+    expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false, pools released",
+           need_load_balance_reuse_list() ? 1 : 0, 0);
     Runtime::shutdown();
 
     println("\n[{}] {}", variant_name(),

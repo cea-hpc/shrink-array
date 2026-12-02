@@ -315,7 +315,7 @@ only to a declared value), **(to be decided)** whether it deserves separate code
 
 The descriptor carries the constant: it is the natural shape of `zero_any`, and the variant to
 prototype first. What disappears: the second-value registry (`second_value_registry.h`), its
-segments, its hash index, `reclaim_second_values()`, the `array_type_const_val` and
+segments, its hash index, `reclaim_second_values()`, the `const_slots` and
 `array_second_value` lines, `CHUNK_SECOND_VALUE_INDEXED`. The cost per chunk becomes uniform
 again: the descriptor.
 

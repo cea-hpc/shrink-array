@@ -155,7 +155,7 @@ class ChunkStateQueries
 
     /// @brief Is @p ptr one of the constant arrays (first or a second one)?
     /// @note For a values pointer the caller already loaded -- the pre-store
-    ///       guards of the proxy -- where is_const_val() would load it again.
+    ///       guards of the proxy -- where is_constant() would load it again.
     [[nodiscard]] static bool is_constant_ptr(const T* ptr) noexcept;
 
     /// @brief Materialised (owns a buffer, i.e. compressed to neither constant)?
@@ -174,7 +174,7 @@ class ChunkStateQueries
 
   protected:
     /// @brief Compressed to either constant?
-    [[nodiscard]] bool is_const_val() const noexcept
+    [[nodiscard]] bool is_constant() const noexcept
     {
         return base()->is_first_value() || is_second_value();
     }
@@ -303,34 +303,34 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      * \param new_second_value_ptr   Pointer returned by find_or_register_second_value();
      *                           required when @p const_index is 1.
      */
-    void clear_int_st(int               const_index,
-                      ConstSlot*        const_slot,
-                      SecondValueRef<T> second_value_slot,
-                      int               thr_rank,
-                      T*                new_second_value_ptr = nullptr);
+    void compress_to_constant(int               const_index,
+                              ConstSlot*        const_slot,
+                              SecondValueRef<T> second_value_slot,
+                              int               thr_rank,
+                              T*                new_second_value_ptr = nullptr);
 
     /*!
-     * \brief clear_int_st() on the calling thread's rank.
+     * \brief compress_to_constant() on the calling thread's rank.
      * \param const_index 0 for the first constant, otherwise the second.
      * \param const_slot       Slot of the per-chunk type table to update.
      * \param second_value_slot   The chunk's second-value slot.
      */
-    void clear_st(int const_index, ConstSlot* const_slot, SecondValueRef<T> second_value_slot)
+    void compress_to_constant(int const_index, ConstSlot* const_slot, SecondValueRef<T> second_value_slot)
     {
-        clear_int_st(const_index, const_slot, second_value_slot, CHUNK_PMP_THREAD_RANK);
+        compress_to_constant(const_index, const_slot, second_value_slot, CHUNK_PMP_THREAD_RANK);
     }
 
     /*!
      * \brief Release this chunk's buffer to @p thr_rank's pool and point it at the
      *        first constant, WITHOUT counting a compression: the re-chunk rebuild
-     *        releasing an old chunk it has transcribed (as zero::Chunk::release_st).
+     *        releasing an old chunk it has transcribed (as zero::Chunk::release_buffer).
      * \param const_slot     Slot of the per-chunk type table (set to the first value).
      * \param second_value_slot The chunk's second-value slot (reset).
      * \param thr_rank         Rank whose pool receives the buffer.
      * \pre The chunk is materialised (written()), and the array is quiescent (no
      *      writer, no pass, no reader): the refill's source.
      */
-    void release_st(ConstSlot* const_slot, SecondValueRef<T> second_value_slot, int thr_rank);
+    void release_buffer(ConstSlot* const_slot, SecondValueRef<T> second_value_slot, int thr_rank);
 
   private:
     /// @brief Point @p count freshly allocated chunks at the first constant.
@@ -384,18 +384,18 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      *        compression can register a second_value exactly like the OpenMP path.
      *        thr_rank is 0 with OpenMP off.
      */
-    void clear_int_st(int               const_index,
-                      ConstSlot*        const_slot,
-                      SecondValueRef<T> second_value_slot,
-                      int               thr_rank,
-                      T*                new_second_value_ptr = nullptr);
+    void compress_to_constant(int               const_index,
+                              ConstSlot*        const_slot,
+                              SecondValueRef<T> second_value_slot,
+                              int               thr_rank,
+                              T*                new_second_value_ptr = nullptr);
 
 
     /// @brief Compress to the FIRST constant and forget the second value, if materialised.
     void clear(ConstSlot* const_slot, SecondValueRef<T> second_value_slot);
 
     /// @brief Unconditional twin of clear(char*, T*): no written() test.
-    void clear_st(ConstSlot* const_slot, SecondValueRef<T> second_value_slot);
+    void compress_to_first(ConstSlot* const_slot, SecondValueRef<T> second_value_slot);
 
     /// @brief Release the buffer outright (no rank pool) and point at a constant.
     void block_clear(int               const_index,
@@ -444,13 +444,12 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     using Holder = SecondValueRegistry<T>;
 
-    // block_clear / clear_st / clear / clear_int_st / create_value* live on
+    // block_clear / compress_to_constant / clear / create_value* live on
     // zero_any::ChunkThreadPolicy, one specialisation per mode (see above). Both declare
     // these names; the in-class bodies below call them unqualified.
     using ThreadPolicy::block_clear;
     using ThreadPolicy::clear;
-    using ThreadPolicy::clear_int_st;
-    using ThreadPolicy::clear_st;
+    using ThreadPolicy::compress_to_constant;
     using ThreadPolicy::create_value;
     using ThreadPolicy::create_value_bool;
 

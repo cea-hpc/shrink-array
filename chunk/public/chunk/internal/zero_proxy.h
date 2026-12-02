@@ -454,7 +454,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *        constant.
      * @return true if the chunk is compressed.
      */
-    [[nodiscard]] bool is_const_val() const noexcept
+    [[nodiscard]] bool is_constant() const noexcept
     {
         return chunk_.is_first_value();
     }
@@ -539,9 +539,9 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *       early-out sits before the engine. Constant-false serially.
      */
     template <typename U>
-    [[nodiscard]] bool is_const_val_and_v_equal_zero(const U& value) const noexcept
+    [[nodiscard]] bool is_constant_and_zero(const U& value) const noexcept
     {
-        return same_value(static_cast<T>(value), zero) && is_const_val() && !chunk_.pending_any();
+        return same_value(static_cast<T>(value), zero) && is_constant() && !chunk_.pending_any();
     }
 
     /**
@@ -628,10 +628,10 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     const Proxy& operator=(const Proxy& from) noexcept;
 
     /**
-     * @brief Negation of is_const_val().
+     * @brief Negation of is_constant().
      * @return true if the chunk is materialised (not compressed).
      */
-    [[nodiscard]] bool is_not_const_val() const noexcept
+    [[nodiscard]] bool is_not_constant() const noexcept
     {
         return chunk_.is_not_first_value();
     }

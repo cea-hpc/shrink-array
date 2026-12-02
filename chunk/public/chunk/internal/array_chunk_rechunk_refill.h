@@ -150,7 +150,7 @@ namespace shrink_array
  *          partitions allocator / compression state by thread rank.
  *
  *          Materialisation is tracked with is_first_value() (values == the first value
- *          sentinel), universal and index-free -- unlike written()/is_const_val()
+ *          sentinel), universal and index-free -- unlike written()/is_constant()
  *          on zero_or_value, which need the second_value index. While filled,
  *          a chunk only goes first value -> real buffer (never second value, a compression
  *          result), so "still first value" == "not yet materialised" for every variant.

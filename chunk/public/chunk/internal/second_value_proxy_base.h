@@ -86,12 +86,12 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
     }
 
     /**
-     * @brief Negation of is_const_val().
+     * @brief Negation of is_constant().
      * @return true if the chunk is materialised (compressed to neither constant).
      */
-    [[nodiscard]] bool is_not_const_val() const noexcept
+    [[nodiscard]] bool is_not_constant() const noexcept
     {
-        return !is_const_val();
+        return !is_constant();
     }
 
     /**
@@ -257,7 +257,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @brief Whether the chunk is compressed to EITHER constant (first or second).
      * @return true if the chunk is compressed.
      */
-    [[nodiscard]] bool is_const_val() const noexcept
+    [[nodiscard]] bool is_constant() const noexcept
     {
         return is_first_value() || is_second_value();
     }

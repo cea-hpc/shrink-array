@@ -64,7 +64,7 @@ void pattern::Chunk<T>::compress_to_motif(int thr, int chunk_index, int array_id
     {
         // The geometry pin is the caller's (compress_rank_queue()).
         const SecondValueRef<T> slot = ProxyT::BaseSpec::get_array_second_value(array_id, chunk_index);
-        block_clear_motif(&ProxyT::array_type_const_val[array_id][chunk_index], slot, motif, offset, thr);
+        block_clear_motif(&ProxyT::const_slots[array_id][chunk_index], slot, motif, offset, thr);
     }
 }
 
@@ -81,7 +81,7 @@ void pattern::Chunk<T>::compress_motif_candidates(int thr)
             shrink_array::set_thread_chunk_size(size.count());
         }
         const SecondValueRef<T> slot = ProxyT::BaseSpec::get_array_second_value(array_id, chunk_index);
-        chunk->block_clear_motif(&ProxyT::array_type_const_val[array_id][chunk_index], slot, motif, offset, thr);
+        chunk->block_clear_motif(&ProxyT::const_slots[array_id][chunk_index], slot, motif, offset, thr);
         chunk->steal_unmark();
     }
     motif_candidates_.clear();

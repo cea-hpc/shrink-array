@@ -120,7 +120,7 @@ void zero_or_value::Array<T, IntType>::create(IntType sz)
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        Proxy<T>::resize_array_is_int(array_count);
+        Proxy<T>::resize_chunk_tables(array_count);
         register_no_second_value_key();
     }
 
@@ -170,7 +170,7 @@ void zero_or_value::Array<T, IntType>::rebuild_storage(IntType sz)
 
             if constexpr (chunk_config::use_fast_block_compression)
             {
-                Proxy<T>::resize_array_is_int(array_id, chunk_count_);
+                Proxy<T>::resize_chunk_tables(array_id, chunk_count_);
             }
             this->assign_alloc_key(); // own slabs if large enough (see alloc_key_)
         }
@@ -565,7 +565,7 @@ template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::clear_core()
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
-    // Pin the ambient size to THIS array's geometry before the clear_st() /
+    // Pin the ambient size to THIS array's geometry before the compress_to_constant() /
     // free_values() sweep below (and before flush_pending_deferred_ops(), which
     // can itself free). get_chunk_allocator() routes on the ambient
     // thread_chunk_size(), not on the buffer, so an ambient left by ANOTHER
@@ -677,21 +677,21 @@ void zero_or_value::Array<T, IntType>::clear_core()
                 // owns_live_buffer(), not written(idx): written() tests the
                 // CURRENT second value's index only, so a chunk compressed to
                 // the second-value block of an earlier value would pass as written and
-                // clear_st() would free a pointer into the second-value deque.
+                // compress_to_constant() would free a pointer into the second-value deque.
                 if (chunk_list_[j].owns_live_buffer())
                 {
                     if constexpr (chunk_config::stats)
                     {
                         inc_chunk_teardown_clear<Chunk<T>>();
                     }
-                    chunk_list_[j].clear_st(0, idx);
+                    chunk_list_[j].compress_to_constant(0, idx);
                 }
             }
         }
         else
         {
             // Bool chunks share a single second value with no index: use the
-            // no-arg written()/clear_st(0, 0) path and never call
+            // no-arg written()/compress_to_constant(0, 0) path and never call
             // get_idx_second_value() (which aborts for bool).
             for (int j = 0; j < chunk_count_; ++j)
             {
@@ -701,7 +701,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
                     {
                         inc_chunk_teardown_clear<Chunk<T>>();
                     }
-                    chunk_list_[j].clear_st(0, 0);
+                    chunk_list_[j].compress_to_constant(0, 0);
                 }
             }
         }
@@ -752,7 +752,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
     // row 0, another live array's.
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        Proxy<T>::release_array_is_int(Proxy<T>::array_registry->get_array_id(this->registry_key()));
+        Proxy<T>::release_chunk_tables(Proxy<T>::array_registry->get_array_id(this->registry_key()));
     }
     probe.mark(internal::TeardownStep::tables);
 }
@@ -819,7 +819,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
                 {
                     // A run of first_value when the second value IS first_value
                     // (none registered, or 0) comes back as `first` only: filed in
-                    // both lists, the reclaim below would clear_st it twice.
+                    // both lists, the reclaim below would compress_to_constant it twice.
                     const auto scan = chunk.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
                     if (scan.first)
                     {
@@ -917,32 +917,32 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
 
         if constexpr (is_not_bool)
         {
-            // Call clear_st(elem_offset, idx), the one name both zero_or_value::ChunkThreadPolicy
-            // specialisations declare, and let the policy choose: under OpenMP
-            // clear_int_st(elem_offset, idx, thr_rank); serially the 2-arg
-            // clear_int_st(elem_offset, idx), a different algorithm (eager, no queue,
-            // counters to reset). They are not interchangeable.
+            // compress_to_constant(elem_offset, idx) exists in both
+            // zero_or_value::ChunkThreadPolicy specialisations; let the policy choose:
+            // under OpenMP it runs the 3-arg overload on the calling rank, serially it
+            // is a different algorithm (eager, no queue, counters to reset). They are
+            // not interchangeable.
             for (const int jj : chunks_at_first)
             {
-                heal(jj, [&] { chunk_list_[jj].clear_st(0, idx); });
+                heal(jj, [&] { chunk_list_[jj].compress_to_constant(0, idx); });
             }
             for (const int jj : chunks_at_second)
             {
-                heal(jj, [&] { chunk_list_[jj].clear_st(1, idx); });
+                heal(jj, [&] { chunk_list_[jj].compress_to_constant(1, idx); });
             }
         }
         else if constexpr (build_config::threaded)
         {
-            // bool compresses via clear_int_st_bool (not clear_int_st); no clear_st
-            // wrapper exists. In non-OMP, bool uses the counter path (manage_full_*
+            // bool compresses via compress_to_constant_bool: there is no rank-less
+            // wrapper. In non-OMP, bool uses the counter path (manage_full_*
             // compresses inline) so there is nothing to reclaim -> empty else.
             for (const int jj : chunks_at_first)
             {
-                heal(jj, [&] { chunk_list_[jj].clear_int_st_bool(0, CHUNK_PMP_THREAD_RANK); });
+                heal(jj, [&] { chunk_list_[jj].compress_to_constant_bool(0, CHUNK_PMP_THREAD_RANK); });
             }
             for (const int jj : chunks_at_second)
             {
-                heal(jj, [&] { chunk_list_[jj].clear_int_st_bool(1, CHUNK_PMP_THREAD_RANK); });
+                heal(jj, [&] { chunk_list_[jj].compress_to_constant_bool(1, CHUNK_PMP_THREAD_RANK); });
             }
         }
     }
@@ -1105,11 +1105,11 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
                 }
                 if constexpr (is_not_bool)
                 {
-                    chunk_list_[j].clear_st(0, get_idx_second_value());
+                    chunk_list_[j].compress_to_constant(0, get_idx_second_value());
                 }
                 else
                 {
-                    chunk_list_[j].clear_st(0, 0);
+                    chunk_list_[j].compress_to_constant(0, 0);
                 }
             }
         }
@@ -1121,8 +1121,7 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
         // geometry. Inside a region, or for a few chunks, the calling thread.
         const unsigned int my_sz = this->size_policy_.size();
         parallel_storage_init::for_each_chunk_in(
-            first, last,
-            [my_sz]() -> auto& { return Manager::get_list_block_free_thr_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
+            first, last, [my_sz]() -> auto& { return Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
             [this](int j, auto& lbf)
             {
                 if (chunk_list_[j].owns_live_buffer())
@@ -1172,7 +1171,7 @@ void zero_or_value::Array<T, IntType>::resize(IntType newsz)
         const auto& registry = *Proxy<T>::array_registry;
 
         const int array_id = registry.get_array_id(this->registry_key());
-        Proxy<T>::resize_array_is_int(array_id, chunk_count_);
+        Proxy<T>::resize_chunk_tables(array_id, chunk_count_);
     }
 
     // The new chunks [old_chunk_count, chunk_count): a team of its own outside a

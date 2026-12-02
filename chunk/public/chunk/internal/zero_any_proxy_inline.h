@@ -152,7 +152,7 @@ CHUNK_FORCE_INLINE void zero_any::ProxyImpl<T, Derived, ChunkT>::set_info_on_chu
 
     Base::bind_candidate_flag();
 
-    ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
+    const_slot_ = &const_slots[array_id_][chunk_index_];
     if constexpr (is_not_bool)
     {
         BaseSpec::second_value_slot_ = BaseSpec::get_array_second_value(array_id_, chunk_index_);
@@ -215,14 +215,14 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_wit
 // Grow the three per-array tables in lockstep. They are indexed by the same
 // array_id, so they must always share the same outer length.
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_count)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_count)
 {
     BaseSpec::resize(array_count);
-    array_type_const_val.resize(array_count);
+    const_slots.resize(array_count);
     Base::candidate_flags.resize(array_count);
 }
 
-// Grow one array's per-chunk tables. BaseSpec::resize() and array_type_const_val keep
+// Grow one array's per-chunk tables. BaseSpec::resize() and const_slots keep
 // existing entries, but candidate_flags is REALLOCATED:
 // every "queued for compression" flag goes back to 0. Safe only if no chunk of
 // this array is queued -- a queued chunk with a cleared flag could be queued twice
@@ -231,7 +231,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_coun
 // (whose replay can queue chunks) BEFORE the compression pass that empties every
 // list. Do not swap those two steps. Asserted below (flag 1 <=> entry in a list).
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_id, int chunk_count_old, int chunk_count)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_id, int chunk_count_old, int chunk_count)
 {
     BaseSpec::resize(array_id, chunk_count_old, chunk_count);
     // Check builds: no chunk of this array may still be queued (see above).
@@ -242,7 +242,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_id, 
         {
             if (row[j].load(std::memory_order_relaxed) != 0) [[unlikely]]
             {
-                CHUNK_INVARIANT_FAILED("resize_array_is_int: array {} chunk {} still queued for compression while its "
+                CHUNK_INVARIANT_FAILED("resize_chunk_tables: array {} chunk {} still queued for compression while its "
                                        "flag row is reallocated ({} -> {} chunks)",
                                        array_id, j, chunk_count_old, chunk_count);
             }
@@ -252,7 +252,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_id, 
     // constructed by a team for a large array (parallel_storage_init).
     Base::candidate_flags[static_cast<std::size_t>(array_id)] =
         parallel_storage_init::make_filled<std::atomic<char>>(static_cast<std::size_t>(chunk_count), char{0});
-    parallel_storage_init::resize_filled(array_type_const_val[array_id], static_cast<std::size_t>(chunk_count),
+    parallel_storage_init::resize_filled(const_slots[array_id], static_cast<std::size_t>(chunk_count),
                                          ConstSlot::first);
 }
 
@@ -367,7 +367,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
     // and the second value are left -- set_info_on_chunk() redid both lookups.
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
+        const_slot_ = &const_slots[array_id_][chunk_index_];
         set_second_value_slot();
     }
     else
@@ -595,7 +595,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_no_bool_assignment(InT<T> v
             return;
         }
 
-        ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
+        const_slot_ = &const_slots[array_id_][chunk_index_];
 
         mark_for_compression_if_needed(value, vals);
 
@@ -631,7 +631,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_bool_assignment(InT<T> valu
             return;
         }
 
-        ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
+        const_slot_ = &const_slots[array_id_][chunk_index_];
 
         mark_for_compression_if_needed(value, vals);
 
@@ -1602,14 +1602,14 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::set_array_id() noexcept
 }
 
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::clear_array_is_int(int array_id)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::clear_chunk_tables(int array_id)
 {
     BaseSpec::clear(array_id);
     // Released, not just emptied (clear() keeps the capacity): every re-chunk would
     // leave one byte per old chunk behind.
-    parallel_storage_init::NoInitVector<ConstSlot>().swap(array_type_const_val[array_id]);
+    parallel_storage_init::NoInitVector<ConstSlot>().swap(const_slots[array_id]);
     // Same for the candidate flags.
-    Base::release_array_is_int(array_id);
+    Base::release_chunk_tables(array_id);
 }
 
 template <typename T, typename Derived, typename ChunkT>
