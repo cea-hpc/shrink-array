@@ -90,7 +90,7 @@ struct ChunkSizeReport
     }
 };
 
-namespace rechunk_detail
+namespace internal
 {
 
 /// Finer levels analyze() counts at most (S / 2^l: sub-windows of a chunk, one block each).
@@ -193,7 +193,7 @@ advise_coarser(const unsigned char* uni, const T* val, std::int64_t nc, int k, u
     }
 }
 
-} // namespace rechunk_detail
+} // namespace internal
 
 /// @brief ChunkSizeAdvisor::analyze()'s candidates: S / 2^finer_levels .. S * 2^coarser_levels,
 ///        none below min_size. At namespace scope: a nested struct with default member
@@ -201,7 +201,7 @@ advise_coarser(const unsigned char* uni, const T* val, std::int64_t nc, int k, u
 ///        hipcc: "default member initializer needed within definition of enclosing class").
 struct ChunkSizeAdvisorOptions
 {
-    int          finer_levels   = 2; ///< at most rechunk_detail::max_finer
+    int          finer_levels   = 2; ///< at most internal::max_finer
     int          coarser_levels = 2;
     unsigned int min_size       = 32; ///< the smallest chunk a device::Array has
 };
@@ -222,7 +222,7 @@ struct ChunkSizeAdvisor
     {
         ChunkSizeReport rep;
         rep.current_size       = S;
-        constexpr int most     = rechunk_detail::max_finer;
+        constexpr int most     = internal::max_finer;
         const int     finer    = opt.finer_levels < most ? opt.finer_levels : most;
         int           levels_f = 0;
         while (levels_f < finer && (S >> (levels_f + 1)) >= opt.min_size && (S >> (levels_f + 1)) >= 1)
@@ -246,10 +246,10 @@ struct ChunkSizeAdvisor
             zero(cnt, fine.size() + coarse.size());
             constexpr int block  = static_cast<int>(S < 256 ? S : 256);
             const auto    blocks = static_cast<unsigned int>(nc < 65536 ? nc : 65536);
-            rechunk_detail::advise_chunks<block><<<blocks, block>>>(a.view(), second, levels_f, uni, val, cnt);
+            internal::advise_chunks<block><<<blocks, block>>>(a.view(), second, levels_f, uni, val, cnt);
             for (int k = 1; k <= opt.coarser_levels; ++k)
             {
-                rechunk_detail::advise_coarser<<<1024, 256>>>(uni, val, nc, k, cnt + fine.size() + k);
+                internal::advise_coarser<<<1024, 256>>>(uni, val, nc, k, cnt + fine.size() + k);
             }
             synchronize();
             copy(fine.data(), cnt, fine.size());
