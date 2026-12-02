@@ -388,8 +388,9 @@ void run_decider()
             sd::copy_range(a, 0, n, d);
             (void)a.compress();
             sd::release(d);
-            const sd::ChunkSizeReport rep  = a.analyze();
-            const unsigned int        best = rep.table[static_cast<std::size_t>(rep.best)].size;
+            const sd::ChunkSizeReport rep   = a.analyze();
+            const unsigned int        best  = rep.table[static_cast<std::size_t>(rep.best)].size;
+            const unsigned long long  bound = a.materialised() * 1024 / best + 1; // rechunk_to()'s upper bound
             sd::RechunkDecider        dec(pol);
             const bool                act = dec.consider(a, 0, "a");
             const unsigned int        now = a.chunk_size();
@@ -399,6 +400,16 @@ void run_decider()
             expect(best != 1024 && act && dec.events().size() == 1 && now == (dry ? 1024U : best) &&
                        a.to_host() == m && dec.analyses() == 1,
                    line);
+            if (!dry)
+            {
+                // The new arena from the report: the chunks materialised at the new size and an
+                // eighth, not the upper bound (every new chunk inside a materialised one).
+                const unsigned long long want = sd::rechunk_buffers(rep, best);
+                const unsigned long long got  = a.visit([](auto& x) { return x.arena().buffers(); });
+                std::snprintf(line, sizeof line, "consider(): arena of %llu buffers (report %llu, upper bound %llu)",
+                              got, want, bound);
+                expect(want > 0 && got == want && want < bound, line);
+            }
         }
     }
 }
