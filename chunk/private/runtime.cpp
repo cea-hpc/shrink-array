@@ -428,7 +428,7 @@ void Runtime::chunk_stats()
                       << std::defaultfloat;
             std::cout << "    scan reads   = " << stats.scan_read << "\n";
         }
-        // teardown_clear: end-of-life clear_st sweep, NOT a compression.
+        // teardown_clear: end-of-life release sweep, NOT a compression.
         std::cout << "  teardown_clear = " << stats.teardown_clear << "\n";
         std::cout << "  released       = " << stats.released
                   << "  (buffers released without a compression: re-chunk sources, teardown sweeps)\n";
@@ -515,7 +515,7 @@ void RuntimeDynInterface<true, Registry>::register_chunk_size([[maybe_unused]] u
 {
     // Must run in every dynamic build, OpenMP or not, fast-alloc or std-alloc:
     // besides the per-thread allocators (fast-alloc), it gives the per-size
-    // reuse free-lists (list_block_free_thr_by_size_) a slot for `size`.
+    // reuse free-lists (reuse_lists_by_size_) a slot for `size`.
     // Without it, buffers of DIFFERENT geometries share the legacy list and a
     // smaller buffer is popped for a larger chunk (overflow in init_block), or
     // drain_reuse_list_for_size finds no slot at the first re-chunk.

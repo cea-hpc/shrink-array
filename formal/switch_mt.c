@@ -29,7 +29,7 @@
  *     is_not_first_value()   -- load 1
  *     is_second_value()       -- load 2 (a second load of values)
  *     scan the buffer      -- load 3, must be BUF: the property
- *     clear_int_st         -- values = constant, the buffer freed
+ *     compress_to_constant         -- values = constant, the buffer freed
  *   steal_unmark(X)
  *
  * Property: the pass never scans and clears a `values` that is not a buffer
@@ -135,7 +135,7 @@ static void* compressor(void* arg)
         {
             const int v3 = atomic_load_explicit(&values, memory_order_acquire); /* the scan */
             assert(v3 == BUF && "the pass scans and clears a values word that is not a buffer");
-            atomic_store_explicit(&values, CST1, memory_order_release); /* clear_int_st */
+            atomic_store_explicit(&values, CST1, memory_order_release); /* compress_to_constant */
         }
     }
     atomic_store_explicit(&mark, 0, memory_order_release); /* steal_unmark */

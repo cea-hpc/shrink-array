@@ -268,6 +268,11 @@ the tag's checksum to the recipe.
 - `ProxyBase::load_value()` -- the re-read of a read-modify-write, of a compound operation, of the
   marking after a store -- no longer opens a read section: its callers hold the write session, so
   no pass can release the buffer under it.
+- fast_allocators: the slab types are named after their free list, `fast_alloc::InPayloadSlab`
+  (was `TCAllocator`), `SideLinkSlab` (was `TCCAllocator`) and `FixedGeometrySlab` (was
+  `TCAllocatorEB`); the size-class allocator `StaticConstArray` is `SizeClassLadder`, and a
+  slab's size is read through `TCSlab::slab_bytes()` (the public member `block_allocator` is
+  gone).
 
 ### Fixed
 

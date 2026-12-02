@@ -216,7 +216,7 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
      * @brief Grow the per-array table of candidate-flag arrays to @p array_count entries.
      * @param array_count Number of arrays to make room for.
      */
-    static void resize_array_is_int(int array_count)
+    static void resize_chunk_tables(int array_count)
     {
         candidate_flags.resize(array_count);
     }
@@ -228,7 +228,7 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
      * @note Replacing the vector frees the previous flags, so this doubles as
      *       the release path on a re-chunk.
      */
-    static void resize_array_is_int(int array_id, int chunk_count);
+    static void resize_chunk_tables(int array_id, int chunk_count);
 
     /**
      * @brief Release one array's candidate flags (its teardown).
@@ -236,10 +236,10 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
      *          freed. Required: a re-chunk builds the new storage under a NEW
      *          array_id, so an old row is otherwise never replaced (one byte per
      *          old chunk leaked per re-chunk). Swapped with an empty row to free
-     *          the capacity. A later resize_array_is_int() reallocates.
+     *          the capacity. A later resize_chunk_tables() reallocates.
      * @param array_id The dying array's index.
      */
-    static void release_array_is_int(int array_id) noexcept
+    static void release_chunk_tables(int array_id) noexcept
     {
         using RowT = std::remove_reference_t<decltype(candidate_flags)>::value_type;
         if (array_id >= 0 && static_cast<std::size_t>(array_id) < candidate_flags.size())
@@ -318,17 +318,17 @@ class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<De
     /// @note Still declared: ArrayChunkBase::create_common() calls it
     ///       unconditionally, because the call site is shared with variants
     ///       that do need it.
-    static void resize_array_is_int([[maybe_unused]] int array_count) noexcept {}
+    static void resize_chunk_tables([[maybe_unused]] int array_count) noexcept {}
     /// @brief No candidate flags in this configuration; nothing to size.
-    static void resize_array_is_int([[maybe_unused]] int array_id, [[maybe_unused]] int chunk_count) noexcept {}
+    static void resize_chunk_tables([[maybe_unused]] int array_id, [[maybe_unused]] int chunk_count) noexcept {}
     /// @brief Release one array's candidate flags, as the enabled policy does.
     /// @details Do not make this a no-op: zero_any's serial build has candidate
-    ///          lists and sizes these rows itself (zero_any::Proxy::resize_array_is_int).
+    ///          lists and sizes these rows itself (zero_any::Proxy::resize_chunk_tables).
     ///          Otherwise a cleared array's flags stay at 1 with no list entry
     ///          behind them (one byte per chunk leaked) and the next
-    ///          resize_array_is_int() on that array fails its "still queued" check.
+    ///          resize_chunk_tables() on that array fails its "still queued" check.
     ///          zero and zero_or_value never fill a row here: the guard makes it free.
-    static void release_array_is_int(int array_id) noexcept
+    static void release_chunk_tables(int array_id) noexcept
     {
         using RowT = std::remove_reference_t<decltype(candidate_flags)>::value_type;
         if (array_id >= 0 && static_cast<std::size_t>(array_id) < candidate_flags.size())

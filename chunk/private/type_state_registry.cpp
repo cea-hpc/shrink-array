@@ -335,7 +335,7 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
         return;
     }
 
-    // ONE region for every type (precedent: clear_list_block_free_thr), not
+    // ONE region for every type (precedent: clear_reuse_list), not
     // one per type -- and per second value for zero_or_value. Each thread runs every
     // type's per-rank body for its own rank; those touch rank-local lists
     // only, so the types need no barrier between them. Then the serial mop-up
@@ -445,20 +445,20 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool 
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::load_balance_list_block_free() const
+void TypeStateRegistryParallelInterface<Derived, true>::load_balance_reuse_list() const
 {
     for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
     {
-        elm->load_balance_list_block_free();
+        elm->load_balance_reuse_list();
     }
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::resize_all_list_block_free_thr() const
+void TypeStateRegistryParallelInterface<Derived, true>::resize_all_reuse_lists() const
 {
     for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
     {
-        elm->resize_all_list_block_free_thr();
+        elm->resize_all_reuse_lists();
     }
 }
 
@@ -470,7 +470,7 @@ void TypeStateRegistryParallelInterface<Derived, true>::init_manager(TypeStateIn
     // through Derived's alias so that the calls stay dependent: the other
     // thread model's interface does not declare them.
     typename Derived::ManagerIntT& mm = manager;
-    mm.resize_all_list_block_free_thr();
+    mm.resize_all_reuse_lists();
     // std-alloc: the two below are no-ops on the manager.
     mm.alloc_chunk_allocator_thr();
     mm.init_allocators(block_size);
@@ -530,10 +530,10 @@ void print_all_reuse_pool_breakdown(const char* label)
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_thr()
+void TypeStateRegistryParallelInterface<Derived, true>::clear_reuse_list()
 {
     // ONE region for all nine element types, four phases separated by
-    // barriers -- see TypeStateParallelImpl::clear_list_block_free_* for
+    // barriers -- see TypeStateParallelImpl::clear_reuse_list_* for
     // what each does and why it is independent per bucket / per slice.
     //
     //   screen  rank r's reuse lists -> bucket r          (per bucket)
@@ -558,7 +558,7 @@ void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_th
     n_buckets.reserve(types.size());
     for (const auto& elm : types)
     {
-        n_buckets.push_back(elm->clear_list_block_free_prepare());
+        n_buckets.push_back(elm->clear_reuse_list_prepare());
     }
 
     pmp::team(pmp::Options{},
@@ -579,16 +579,16 @@ void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_th
                       }
                   };
 
-                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_list_block_free_screen(bucket); });
+                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_reuse_list_screen(bucket); });
                   team.barrier();
-                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_list_block_free_sort(bucket); });
+                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_reuse_list_sort(bucket); });
                   team.barrier();
                   for (const auto& elm : types)
                   {
-                      elm->clear_list_block_free_dedup(thr_rank, nthr);
+                      elm->clear_reuse_list_dedup(thr_rank, nthr);
                   }
                   team.barrier();
-                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_list_block_free_thr(bucket); });
+                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_reuse_list(bucket); });
               });
 }
 
@@ -602,10 +602,10 @@ void TypeStateRegistryParallelInterface<Derived, true>::delete_list_block_chunk_
 }
 
 template <typename Derived>
-bool TypeStateRegistryParallelInterface<Derived, true>::need_load_balance_list_block_free() const
+bool TypeStateRegistryParallelInterface<Derived, true>::need_load_balance_reuse_list() const
 {
     return std::ranges::any_of(static_cast<const Derived&>(*this).get_list_type_chunk(),
-                               [](const auto* elm) { return elm->need_load_balance_list_block_free(); });
+                               [](const auto* elm) { return elm->need_load_balance_reuse_list(); });
 }
 
 template <typename Derived>

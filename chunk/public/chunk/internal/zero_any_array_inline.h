@@ -77,7 +77,7 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
         if (chunk_count_)
         {
             Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_size_buffer_reuse();
+            Manager::compute_max_parked_buffers();
             Manager::compute_size_max_number_of_chunk_to_check_compress();
 
             acquire_second_value_registry();
@@ -87,8 +87,8 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
 
             // old=0: full (re)build of the metadata tables. Correct because every
             // entry is reinitialised just below, BEFORE any refill, so no proxy
-            // holds a cached ptr_second_value into a table being reallocated.
-            ProxyType::resize_array_is_int(array_id_, 0, chunk_count_);
+            // holds a cached second_value_slot into a table being reallocated.
+            ProxyType::resize_chunk_tables(array_id_, 0, chunk_count_);
             this->assign_alloc_key(); // own slabs if large enough (see alloc_key_)
 
             // Per-chunk init: every iteration writes slot i of tables sized just
@@ -100,7 +100,7 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
             const auto init_chunk = [&](int chunk_index)
             {
                 ProxyType::Base::set_candidate_flag(array_id_, chunk_index, 0);
-                ProxyType::array_type_const_val[array_id_][chunk_index] = ConstSlot::first;
+                ProxyType::const_slots[array_id_][chunk_index] = ConstSlot::first;
                 ProxyType::BaseSpec::set(array_id_, chunk_index, T{});
                 this->construct_chunk(chunk_index).init_after_constructor();
             };
@@ -129,10 +129,10 @@ void zero_any::ArrayImpl<Derived>::print_compression_stats(std::ostream& os) con
         return;
     }
 
-    // Do not classify from array_type_const_val alone: it is written only at
+    // Do not classify from const_slots alone: it is written only at
     // construction and never reset on materialisation, so a MATERIALISED chunk
     // would be counted as compressed. written() tests the LIVE state
-    // (values_load() != first_value && is_not_second_value()); array_type_const_val is
+    // (values_load() != first_value && is_not_second_value()); const_slots is
     // trusted only for chunks that are NOT written.
     // A written chunk is then re-tested on its CONTENT (constant_value(), the
     // same scan as the size predictor): written() only says whether the
@@ -161,7 +161,7 @@ void zero_any::ArrayImpl<Derived>::print_compression_stats(std::ostream& os) con
                 ++acc[same_value(*v0, static_cast<T>(ChunkType::first_value)) ? 0 : 1];
                 return;
             }
-            const ConstSlot ct = ProxyType::array_type_const_val[array_id_][j];
+            const ConstSlot ct = ProxyType::const_slots[array_id_][j];
             ++acc[ct == ConstSlot::first ? 0 : 1];
         });
     const int n_t1         = counts[1];
@@ -316,7 +316,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         this->set_element_count(0);
 
         chunk_list_.clear();
-        ProxyType::clear_array_is_int(array_id_);
+        ProxyType::clear_chunk_tables(array_id_);
 
         return;
     }
@@ -324,14 +324,14 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     Manager::dec_total_chunk_create(chunk_count_);
     // Recompute what derives from the total -- see zero::Array::clear_core():
     // otherwise a re-chunk leaves the threshold sized for the geometry it just left.
-    Manager::compute_size_buffer_reuse();
+    Manager::compute_max_parked_buffers();
     Manager::compute_size_max_number_of_chunk_to_check_compress();
 
     if constexpr (chunk_config::not_use_compression_with_ompt)
     {
         // Skip this terminal sweep in aggressive mode (compression is left to the
         // in-loop perform_compression -> make_block_compression path): there,
-        // compress()'s clear_int_st calls are compiled out, so the sweep would
+        // compress()'s compress_to_constant calls are compiled out, so the sweep would
         // only scan every chunk's values without compressing anything -- a cost
         // that dominates the profile.
         if (!chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
@@ -445,8 +445,8 @@ void zero_any::ArrayImpl<Derived>::clear_core()
                 {
                     inc_chunk_teardown_clear<ChunkType>();
                 }
-                chunk_list_[j].clear_st(&ProxyType::array_type_const_val[array_id_][j],
-                                        ProxyType::BaseSpec::get_array_second_value(array_id_, j));
+                chunk_list_[j].compress_to_first(&ProxyType::const_slots[array_id_][j],
+                                                 ProxyType::BaseSpec::get_array_second_value(array_id_, j));
             }
         }
 
@@ -477,7 +477,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
             {
                 // Neutralised to first_value: every compress path short-circuits
                 // (the CAS reads values == first_value and returns nullptr). Mirrors
-                // the non-OMP clear_st path.
+                // the non-OMP compress_to_constant path.
                 internal::park_live_chunks<T>(
                     team, chunk_list_, chunk_count_, this->size_policy_.size(),
                     [](const ChunkType& chunk) { return chunk.written_test(); },
@@ -521,7 +521,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
 
     this->release_chunk_list(); // required by the allocator
 
-    ProxyType::clear_array_is_int(array_id_);
+    ProxyType::clear_chunk_tables(array_id_);
 
     chunk_count_ = 0;
     probe.mark(internal::TeardownStep::tables);
@@ -672,8 +672,8 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
 
     if constexpr (build_config::not_threaded)
     {
-        // Before Proxy::resize_array_is_int() truncates the per-chunk type
-        // table: clear_st() reads array_type_const_val[array_id][j].
+        // Before Proxy::resize_chunk_tables() truncates the per-chunk type
+        // table: compress_to_constant() reads const_slots[array_id][j].
         const int array_id = ProxyType::array_registry->get_array_id(this->registry_key());
         for (int j = first; j < last; ++j)
         {
@@ -683,8 +683,8 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
                 {
                     inc_chunk_teardown_clear<ChunkType>();
                 }
-                chunk_list_[j].clear_st(&ProxyType::array_type_const_val[array_id][j],
-                                        ProxyType::BaseSpec::get_array_second_value(array_id, j));
+                chunk_list_[j].compress_to_first(&ProxyType::const_slots[array_id][j],
+                                                 ProxyType::BaseSpec::get_array_second_value(array_id, j));
             }
         }
     }
@@ -695,8 +695,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
         // geometry. Inside a region, or for a few chunks, the calling thread.
         const unsigned int my_sz = this->size_policy_.size();
         parallel_storage_init::for_each_chunk_in(
-            first, last,
-            [my_sz]() -> auto& { return Manager::get_list_block_free_thr_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
+            first, last, [my_sz]() -> auto& { return Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
             [this](int j, auto& lbf)
             {
                 if (chunk_list_[j].written_test())
@@ -737,7 +736,7 @@ void zero_any::ArrayImpl<Derived>::resize(IntType newsz)
         acquire_second_value_registry(); // an array built empty gets its chunks here
     }
 
-    ProxyType::resize_array_is_int(array_id, old_chunk_count, chunk_count_);
+    ProxyType::resize_chunk_tables(array_id, old_chunk_count, chunk_count_);
 
     // The new chunks [old_chunk_count, chunk_count) and their table slots: a team of
     // its own outside a region, the calling thread inside one. Never an
@@ -749,7 +748,7 @@ void zero_any::ArrayImpl<Derived>::resize(IntType newsz)
                                               const int chunk_index = old_chunk_count + k;
                                               this->construct_chunk(chunk_index).init_after_constructor();
                                               ProxyType::Base::set_candidate_flag(array_id, chunk_index, 0);
-                                              ProxyType::array_type_const_val[array_id][chunk_index] = ConstSlot::first;
+                                              ProxyType::const_slots[array_id][chunk_index] = ConstSlot::first;
                                               // T{}: the struct elements have no conversion from 0
                                               ProxyType::BaseSpec::set(array_id, chunk_index, T{});
                                           });

@@ -48,25 +48,25 @@ std::array<std::array<ChunkStatsThr, CHUNK_STATS_MAX_THR>, chunk_stats_n_variant
 // --- OpenMP: the pools are per-rank -------------------------------------
 
 template <typename Registry>
-bool ChunkPoolParallelInterface<true, Registry>::need_load_balance_list_block_free()
+bool ChunkPoolParallelInterface<true, Registry>::need_load_balance_reuse_list()
 {
     const auto& type_registry = Singleton<Registry>::get_ref();
 
-    return type_registry.need_load_balance_list_block_free();
+    return type_registry.need_load_balance_reuse_list();
 }
 
 template <typename Registry>
-void ChunkPoolParallelInterface<true, Registry>::load_balance_list_block_free()
+void ChunkPoolParallelInterface<true, Registry>::load_balance_reuse_list()
 {
     const auto& type_registry = Singleton<Registry>::get_ref();
-    type_registry.load_balance_list_block_free();
+    type_registry.load_balance_reuse_list();
 }
 
 template <typename Registry>
-void ChunkPoolParallelInterface<true, Registry>::clear_all_list_block_free_thr()
+void ChunkPoolParallelInterface<true, Registry>::clear_all_reuse_lists()
 {
     auto& type_registry = Singleton<Registry>::get_ref();
-    type_registry.clear_list_block_free_thr();
+    type_registry.clear_reuse_list();
 }
 
 template <typename Registry>
@@ -81,7 +81,7 @@ void ChunkPoolParallelInterface<true, Registry>::release_chunk_pools()
 {
     // Both halves, in this order: the lists must be emptied before the
     // containers holding them are released.
-    clear_all_list_block_free_thr();
+    clear_all_reuse_lists();
     delete_list_block_chunk_free_itself();
 }
 
@@ -109,7 +109,7 @@ template struct ChunkPoolParallelInterface<build_config::threaded, TypeStateRegi
 
 // --- Build-agnostic free functions over the policy -----------------------
 // Thin forwarders, defined in EVERY build, so delete_chunk_allocator() and
-// need_load_balance_list_block_free() link in both models -- doing nothing
+// need_load_balance_reuse_list() link in both models -- doing nothing
 // where there is nothing to do.
 
 using ChunkPools = ChunkPoolParallelInterface<>;
@@ -139,23 +139,23 @@ namespace
 }
 } // namespace
 
-bool need_load_balance_list_block_free()
+bool need_load_balance_reuse_list()
 {
-    return ChunkPools::need_load_balance_list_block_free();
+    return ChunkPools::need_load_balance_reuse_list();
 }
 
-void load_balance_list_block_free()
+void load_balance_reuse_list()
 {
-    ChunkPools::load_balance_list_block_free();
+    ChunkPools::load_balance_reuse_list();
 }
 
-void clear_all_list_block_free_thr()
+void clear_all_reuse_lists()
 {
-    if (!teardown_outside_region("clear_all_list_block_free_thr"))
+    if (!teardown_outside_region("clear_all_reuse_lists"))
     {
         return;
     }
-    ChunkPools::clear_all_list_block_free_thr();
+    ChunkPools::clear_all_reuse_lists();
 }
 
 // The teardown verbs that pull structures from under the arrays -- the
@@ -200,7 +200,7 @@ void release_chunk_pools()
     }
     if (internal::live_array_count() > 0)
     {
-        ChunkPools::clear_all_list_block_free_thr(); // the parked buffers only
+        ChunkPools::clear_all_reuse_lists(); // the parked buffers only
         return;
     }
     ChunkPools::release_chunk_pools();

@@ -16,7 +16,7 @@
 
 #pragma once
 
-// Bodies of StaticConstArray, declared in static_const_array.h, which includes
+// Bodies of SizeClassLadder, declared in static_const_array.h, which includes
 // this file at its end.
 
 #include <cstddef>     // std::size_t
@@ -34,7 +34,7 @@ namespace fast_alloc
 {
 
 template <typename F>
-decltype(auto) StaticConstArray::with_bucket(std::size_t bucket, F&& func)
+decltype(auto) SizeClassLadder::with_bucket(std::size_t bucket, F&& func)
 {
     // One comparison per bucket, unrolled; the compiler is free to make it a
     // jump table.
@@ -55,10 +55,10 @@ decltype(auto) StaticConstArray::with_bucket(std::size_t bucket, F&& func)
 }
 
 /**
- * @copydoc StaticConstArray::get_block_alloc_int
+ * @copydoc SizeClassLadder::get_block_alloc_int
  * @details The bucket is computed (bucket_index()), not searched for.
  */
-inline void* StaticConstArray::get_block_alloc_int(unsigned int sz)
+inline void* SizeClassLadder::get_block_alloc_int(unsigned int sz)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
@@ -68,7 +68,7 @@ inline void* StaticConstArray::get_block_alloc_int(unsigned int sz)
     return with_bucket(bucket_index(sz), [](auto& bucket) { return bucket.alloc(); });
 }
 
-inline void* StaticConstArray::get_block_alloc(unsigned int sz)
+inline void* SizeClassLadder::get_block_alloc(unsigned int sz)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
@@ -96,12 +96,12 @@ inline void* StaticConstArray::get_block_alloc(unsigned int sz)
 
 
 /**
- * @copydoc StaticConstArray::free_block_with_int
+ * @copydoc SizeClassLadder::free_block_with_int
  * @details Same bucket_index() as get_block_alloc_int(), which is what keeps the
  *          two in agreement: a block released through a different bucket than
  *          the one it came from corrupts that bucket's free list.
  */
-inline void StaticConstArray::free_block_with_int(int sz, void* ptr)
+inline void SizeClassLadder::free_block_with_int(int sz, void* ptr)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
@@ -118,7 +118,7 @@ inline void StaticConstArray::free_block_with_int(int sz, void* ptr)
  *          under a single hold of ladder_mutex() when it fills -- which is also the
  *          only moment @p ptr itself is released, since a full batch refuses it.
  */
-inline bool StaticConstArray::try_free_block(int sz, void* ptr)
+inline bool SizeClassLadder::try_free_block(int sz, void* ptr)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
@@ -140,14 +140,14 @@ inline bool StaticConstArray::try_free_block(int sz, void* ptr)
             // they were built, before main; std backend: a registered rank
             // past them, or none, -1, the registry full): there is no batch to
             // index, so free at once, under the lock the full path takes.
-            if (thr_rank < 0 || thr_rank >= array_info_free_elem().n_thr) [[unlikely]]
+            if (thr_rank < 0 || thr_rank >= free_batch().n_thr) [[unlikely]]
             {
                 const std::scoped_lock lock(ladder_mutex());
                 free_block_with_int(sz, ptr);
                 return true;
             }
 
-            const bool is_full = array_info_free_elem().push_back(ptr, sz, thr_rank);
+            const bool is_full = free_batch().push_back(ptr, sz, thr_rank);
 
             if (is_full)
             {
@@ -155,10 +155,10 @@ inline bool StaticConstArray::try_free_block(int sz, void* ptr)
                     const std::scoped_lock lock(ladder_mutex());
                     free_block_with_int(sz, ptr);
 
-                    clear_info_free_elem(thr_rank);
+                    clear_free_batch(thr_rank);
                 }
 
-                array_info_free_elem().reset(thr_rank);
+                free_batch().reset(thr_rank);
             }
         }
         else
@@ -173,19 +173,20 @@ inline bool StaticConstArray::try_free_block(int sz, void* ptr)
 }
 
 // ---------------------------------------------------------------------------
-// fast_alloc::InfoFreeElem
+// fast_alloc::FreeBatch
 // ---------------------------------------------------------------------------
 
-inline bool InfoFreeElem::push_back(void* ptr, int sz, int thr_rank)
+inline bool FreeBatch::push_back(void* ptr, int sz, int thr_rank)
 {
-    if (int& ref_compt = compt[thr_rank]; ref_compt < max_free_elem && total_sz_[thr_rank] < 4 * 1024 * 1024)
+    if (int& n_batched_here = n_batched[thr_rank];
+        n_batched_here < max_free_elem && batched_bytes_[thr_rank] < 4 * 1024 * 1024)
     {
-        array_ptr[thr_rank][ref_compt] = ptr;
-        array_sz[thr_rank][ref_compt]  = sz;
+        batched_blocks[thr_rank][n_batched_here] = ptr;
+        batched_sizes[thr_rank][n_batched_here]  = sz;
 
-        total_sz_[thr_rank] += sz;
+        batched_bytes_[thr_rank] += sz;
 
-        ref_compt++;
+        n_batched_here++;
         return false;
     }
 

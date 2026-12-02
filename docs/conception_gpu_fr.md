@@ -479,7 +479,7 @@ les secondes valeurs du banc CPU (1, 1, 1, 2, 100).
 Le descripteur porte la constante : c'est la forme naturelle de `zero_any`, et la variante à
 prototyper en premier. Ce qui disparaît : le registre des secondes valeurs
 (`second_value_registry.h`), ses segments, son index haché, `reclaim_second_values()`, les lignes
-`array_type_const_val` et `array_second_value`, `CHUNK_SECOND_VALUE_INDEXED`. Le coût par chunk
+`const_slots` et `array_second_value`, `CHUNK_SECOND_VALUE_INDEXED`. Le coût par chunk
 redevient uniforme : le descripteur.
 
 ### 8.4 `pattern`
