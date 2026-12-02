@@ -344,14 +344,50 @@ void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::si
     }
 }
 
+/**
+ * @brief zero_or_value (non-bool): the array's (second value, idx, array_id),
+ *        read from its registry mirror -- what operator[] arms the write
+ *        proxies with -- not from the registry.
+ * @details A registry lookup takes registry_mutex() shared: every caller
+ *          increments the one reader count, and its cache line bounces between
+ *          the cores. A rechunk's refill calls copy_range() once per NEW chunk
+ *          from every thread: on a 288-core GH200 that lock was 51 % of the run
+ *          at 64 threads and 70 % at 128, the dyn curves getting SLOWER past 64
+ *          threads. The mirror is re-read after every registry write
+ *          (sync_registry_mirror()), and the write path already trusts it; the
+ *          check builds compare it with the registry, once per registry
+ *          generation, as the armed proxies do.
+ */
+/// @brief The one door range_ops has into zero_or_value::Array's private registry mirror.
+struct RangeOpsAccess
+{
+    template <typename Arr>
+    [[nodiscard]] static const auto* registry_mirror(const Arr& arr) noexcept
+    {
+        return arr.registry_mirror();
+    }
+};
+
+template <typename Arr>
+    requires has_second_value_v<Arr>
+[[nodiscard]] const auto& second_value_info(const Arr& arr) noexcept
+{
+    const auto& info = *RangeOpsAccess::registry_mirror(arr);
+    if constexpr (build_config::any_check)
+    {
+        verify_armed_second_value_mirror<typename Arr::ProxyType>(arr.registry_key(), info);
+    }
+    return info;
+}
+
 /// @brief The array's second-value index for zero_or_value (non-bool), -1 otherwise.
-///        Read once per range call: it is a registry lookup.
+///        From the registry mirror (second_value_info): no lock.
 template <typename Arr>
 [[nodiscard]] int second_value_index(const Arr& arr) noexcept
 {
     if constexpr (has_second_value_v<Arr>)
     {
-        return arr.get_idx_second_value();
+        return second_value_info(arr).idx;
     }
     else
     {
@@ -499,9 +535,11 @@ void queue_for_compression(Arr& arr, std::size_t index)
         // zero_or_value: candidate lists are keyed by second value and exist only for
         // arrays that called set_second_value() -- skip the others, as the
         // element path's pre-check does (zero_or_value::Proxy::has_candidate_list).
+        // The second value from the registry mirror, not arr.second_value(): that one is a
+        // registry lookup under its shared lock, once per queued chunk (second_value_info).
         if constexpr (has_second_value_v<Arr> && requires { Arr::ProxyType::has_candidate_list(arr.second_value()); })
         {
-            if (!Arr::ProxyType::has_candidate_list(arr.second_value()))
+            if (!Arr::ProxyType::has_candidate_list(second_value_info(arr).second_value))
             {
                 return;
             }
@@ -726,7 +764,7 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
             }
             if (whole && value_is_first)
             {
-                if (!ch.is_first_value())
+                if (ch.written()) // clear_st's precondition
                 {
                     // CHUNK_STATS: a compression reached without a scan -- count
                     // its (trivially successful) attempt with it, so the

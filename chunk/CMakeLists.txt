@@ -623,6 +623,12 @@ function(chunk_add_variant target_name variant_define size is_dyn)
     target_compile_definitions(${target_name} PUBLIC CHUNK_DYNAMIC)
   elseif (NOT "${size}" STREQUAL "")
     target_compile_definitions(${target_name} PUBLIC CHUNK_SIZE=${size})
+  elseif (DEFINED CHUNK_SIZE)
+    # No size of its own (chunk, chunk_vector): built at the -DCHUNK_SIZE the
+    # top level adds to every TU of this tree, which an installed consumer
+    # does not see -- it compiled the headers at the default 64 against a
+    # library built at another size. Carried as a usage requirement.
+    target_compile_definitions(${target_name} PUBLIC CHUNK_SIZE=${CHUNK_SIZE})
   endif()
 
   # CHECK_OPTIM, CHUNK_STATS, CHUNK_STD_ALLOC and the other options shared by
