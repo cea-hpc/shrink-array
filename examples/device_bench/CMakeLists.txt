@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # device_bench: device::Array (chunk/device/) against a flat device array, the
-# stage-0 measurements of docs/gpu_design.md section 13 on the library's code.
+# stage-0 measurements of docs/gpu_journal.md on the library's code.
 # Built with the device validations (-DCHUNK_DEVICE_CORE_CHECK=ON), in
 # CHUNK_DEVICE_LANGUAGE (CUDA or HIP). Only the include path of a library target,
 # not its compile options (host flags such as -march would reach the device compiler).

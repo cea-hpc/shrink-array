@@ -3,7 +3,7 @@
 
 /**
  * @file proto_bench.cu
- * @brief The stage-0 measurements of docs/gpu_design.md section 13, against a flat array:
+ * @brief The stage-0 measurements of docs/gpu_journal.md, against a flat array:
  *        streaming read, writes into materialised chunks, random range rewrites (as
  *        shrink_bench does) followed by compress(), and compress() alone.
  *

@@ -151,7 +151,7 @@ and around it, and `compress()` (about 0.6 ms a pass for the five arrays).
 
 The same work on Grace's 72 cores (`host_twin_bench`, the host arrays, OpenMP), `zero_or_value`:
 the GH200's loop is 3.1x faster on the small windows and 25x on the large ones (the GPU is
-bandwidth-bound there and the reads are flat's), [gpu_design.md](gpu_design.md) section 13.
+bandwidth-bound there and the reads are flat's), [gpu_journal.md](gpu_journal.md).
 
 Which one on the GPU: the same rule as on the host (section 4). `zero_any` holds the least
 memory for 9 to 15 % more time in the loop than `zero`; `zero` is the fastest and holds the most;

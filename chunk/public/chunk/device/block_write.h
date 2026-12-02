@@ -18,8 +18,8 @@
 
 /**
  * @file block_write.h
- * @brief The chunk-aligned write (docs/gpu_design.md, 7.3 mitigation 2, and section 13,
- *        "relaxed publication"): a block of threads writes a(i) = f(i) over a part of one
+ * @brief The chunk-aligned write (docs/gpu_design.md, 7.3 mitigation 2, and
+ *        docs/gpu_journal.md, "relaxed publication"): a block of threads writes a(i) = f(i) over a part of one
  *        chunk, with no device-scope acquire or release.
  *
  * @details Stage 1, experimental (see chunk_desc.h), from the prototype
