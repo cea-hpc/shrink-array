@@ -717,7 +717,7 @@ ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
 {
     if constexpr (build_config::strict_element_ref)
     {
-        return reference(element_ref_detail::from_array, *this, index);
+        return reference(internal::from_array, *this, index);
     }
     else
     {

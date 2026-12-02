@@ -29,7 +29,7 @@
 
 #include "chunk/internal/in_t.h"                       // InT<T>: the captured state
 #include "chunk/internal/array_chunk_base.h"           // ArrayChunkBase: self().set_chunk_size, invalidate_proxies
-#include "chunk/internal/array_chunk_core.h"           // alloc_affinity_detail::RechunkStorageScope
+#include "chunk/internal/array_chunk_core.h"           // internal::RechunkStorageScope
 #include "chunk/internal/array_chunk_rechunk.h"        // RechunkSupport, the class these bodies belong to
 #include "chunk/internal/array_chunk_rechunk_refill.h" // RechunkSupport::Refill (rechunk_refill)
 #include "chunk/internal/array_chunk_rechunk_trace.h"  // RechunkPhaseTrace
@@ -129,8 +129,8 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         // (guaranteed elision: tmp is the lambda's return object).
         Derived tmp = [total]
         {
-            const alloc_affinity_detail::RechunkStorageScope affinity_scope;
-            const BirthAtActiveSize                          birth_scope;
+            const internal::RechunkStorageScope affinity_scope;
+            const BirthAtActiveSize             birth_scope;
             return Derived(total);
         }();
 
