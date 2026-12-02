@@ -17,8 +17,8 @@
 #pragma once
 
 // Portable thread-count / rank / parallel-region macros for the fast allocator:
-// the StaticConstArray ladder (static_const_array.h, its _inline.h, and
-// InfoFreeElem's constructor in static_const_array.cpp). Mirrors chunk's
+// the SizeClassLadder ladder (static_const_array.h, its _inline.h, and
+// FreeBatch's constructor in static_const_array.cpp). Mirrors chunk's
 // public/chunk/internal/pmp_chunk.h.
 //
 // The data-parallel loops (fast_alloc::pmp::parallel_for, ...) come with it,

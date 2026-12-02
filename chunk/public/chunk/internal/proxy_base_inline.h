@@ -356,9 +356,9 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
         proxy.set_array_id(ctx->array_id);
     }
 
-    if constexpr (requires { proxy.set_ptr_second_value(); })
+    if constexpr (requires { proxy.set_second_value_slot(); })
     {
-        proxy.set_ptr_second_value();
+        proxy.set_second_value_slot();
     }
 
     proxy.set_chunk_index(ctx->chunk_index);
@@ -603,7 +603,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl([[maybe_unused]] th
             {
                 // Dekker established: no compressor mutates chunk.values until
                 // end_write. Concurrent writers on the same chunk are handled by
-                // the is_const_val re-checks in handle_{bool,no_bool}_assignment.
+                // the is_constant re-checks in handle_{bool,no_bool}_assignment.
 
                 const ScopedRingLog<EventCode::begin_fast_path, EventCode::end_fast_path> fast_log;
 
@@ -1316,14 +1316,14 @@ void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(this Derived&       
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
-void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::resize_array_is_int(int array_id, int chunk_count)
+void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::resize_chunk_tables(int array_id, int chunk_count)
 {
     // Check builds: the row is REALLOCATED, so every flag goes back to 0.
     // A chunk still flagged here still sits in a candidate list: its entry
     // outlives the caller's chunk_list_ realloc, and the cleared flag lets
     // the chunk be queued twice. The callers' compression pass (resize,
     // after its deferred-op drain) must empty the lists first; this checks
-    // it. Mirrors zero_any::Proxy::resize_array_is_int(array_id, old, n).
+    // it. Mirrors zero_any::Proxy::resize_chunk_tables(array_id, old, n).
     if constexpr (build_config::any_check)
     {
         if (static_cast<std::size_t>(array_id) < candidate_flags.size())
@@ -1334,7 +1334,7 @@ void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::resize_array_is_int(i
                 if (row[j].load(std::memory_order_relaxed) != 0) [[unlikely]]
                 {
                     CHUNK_INVARIANT_FAILED(
-                        "resize_array_is_int: array {} chunk {} still queued for compression while its "
+                        "resize_chunk_tables: array {} chunk {} still queued for compression while its "
                         "flag row is reallocated ({} -> {} chunks)",
                         array_id, j, row.size(), chunk_count);
                 }

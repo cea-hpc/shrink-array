@@ -36,7 +36,7 @@
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
-#include "chunk/internal/zero_chunk_def.h"     // ChunkDef::size_min_buffer_reuse
+#include "chunk/internal/zero_chunk_def.h"     // ChunkDef::min_parked_buffers
 #include "chunk/internal/zero_any_chunk_def.h" // zero_any::ChunkDef: the reuse budget constants
 #include "chunk/internal/pmp_chunk.h"          // pmp::Team (drain_reuse_list_for_size_team)
 #include "chunk/internal/immortal.h"           // Immortal / LazyImmortal: statics safe for global arrays
@@ -46,7 +46,7 @@ namespace shrink_array
 namespace internal
 {
 /// @brief One repeat seen by the teardown dedup phase: skip @p ptr when freeing bucket @p bucket.
-/// @see TypeStateParallelImpl::clear_list_block_free_dedup
+/// @see TypeStateParallelImpl::clear_reuse_list_dedup
 template <typename T>
 struct TeardownRepeat
 {
@@ -62,13 +62,13 @@ struct TeardownRepeat
  * @details Chunk buffers released by a compression or a teardown are parked
  *          here for the next materialisation instead of going back to the
  *          allocator, per rank. In dynamic builds they are keyed BY GEOMETRY
- *          (list_block_free_thr_by_size_), because a buffer physically sized
+ *          (reuse_lists_by_size_), because a buffer physically sized
  *          for one geometry must never be popped at another -- see
- *          get_list_block_free_thr_for_size(); the arrays with their own slab
- *          affinity have their own lists (list_block_free_thr_keyed_). The
+ *          get_reuse_list_for_size(); the arrays with their own slab
+ *          affinity have their own lists (reuse_lists_keyed_). The
  *          pools also hold the reuse budgets, the drains of a re-chunk, the
  *          trims, and the hand-off buffers of the teardown
- *          (TypeStateParallelImpl::clear_list_block_free_*).
+ *          (TypeStateParallelImpl::clear_reuse_list_*).
  *
  *          The members reached through TypeState only -- by its bodies
  *          and its policies, which it befriends -- are protected.
@@ -86,12 +86,12 @@ class ReusePools
     };
 
     /// @brief Per-key reuse budget (sequential: at array creation / rechunk),
-    ///        floored at zero::ChunkDef::size_min_buffer_reuse buffers.
-    static void set_size_buffer_reuse(unsigned int key, int budget)
+    ///        floored at zero::ChunkDef::min_parked_buffers buffers.
+    static void set_max_parked_buffers(unsigned int key, int budget)
     {
         if (key != 0)
         {
-            (*size_buffer_reuse_by_key_)[key] = std::max(budget, zero::ChunkDef::size_min_buffer_reuse);
+            (*max_parked_buffers_by_key_)[key] = std::max(budget, zero::ChunkDef::min_parked_buffers);
         }
     }
 
@@ -110,16 +110,16 @@ class ReusePools
     }
 
     /// @brief Size the legacy (unsized) reuse list to @p max_thr threads.
-    static void resize_list_block_free_thr(int max_thr)
+    static void resize_reuse_list(int max_thr)
     {
-        list_block_free_thr.resize(max_thr);
+        reuse_list.resize(max_thr);
     }
     /**
      * @brief Ensure a per-thread reuse list exists for geometry @p size.
      * @param size    geometry to register
      * @param max_thr number of per-thread slots to create
      * @note Sequential: call before any parallel region parks buffers at @p size.
-     * @note A no-op in static-geometry builds (see list_block_free_thr_by_size_).
+     * @note A no-op in static-geometry builds (see reuse_lists_by_size_).
      */
     static void register_free_list_size([[maybe_unused]] unsigned int size, [[maybe_unused]] int max_thr);
 
@@ -214,19 +214,19 @@ class ReusePools
      */
     static std::size_t sweep_empty_slabs() noexcept;
 
-    /// @brief Map key of list_block_free_thr_keyed_: (@p key << 32) | @p size.
+    /// @brief Map key of reuse_lists_keyed_: (@p key << 32) | @p size.
     static constexpr std::uint64_t keyed_index(unsigned int key, unsigned int size) noexcept
     {
         return (static_cast<std::uint64_t>(key) << 32U) | size;
     }
 
     // Atomic: set on the cold path (under its lock), read when a buffer is parked.
-    static inline constinit std::atomic<int> size_buffer_reuse{0};
+    static inline constinit std::atomic<int> max_parked_buffers{0};
     static inline constinit internal::LazyImmortal<std::unordered_map<unsigned int, int>>
-        size_buffer_reuse_by_key_; ///< see get_size_buffer_reuse(key)
+        max_parked_buffers_by_key_; ///< see get_max_parked_buffers(key)
 
-    static inline constinit internal::Immortal<std::vector<PerThreadFreeList>> list_block_free_thr_storage_{};
-    static inline std::vector<PerThreadFreeList>& list_block_free_thr = list_block_free_thr_storage_.value;
+    static inline constinit internal::Immortal<std::vector<PerThreadFreeList>> reuse_lists_storage_{};
+    static inline std::vector<PerThreadFreeList>&                              reuse_list = reuse_lists_storage_.value;
     // Multi-size: a separate reuse free-list per (size, thread); a reused block
     // must match the active chunk size. Written only at register_chunk_size
     // (sequential); read per-alloc/free.
@@ -235,15 +235,15 @@ class ReusePools
     // `if constexpr`: a discarded branch still name-looks up members of the
     // current instantiation, so they must exist.
     static inline constinit internal::LazyImmortal<std::map<unsigned int, std::vector<PerThreadFreeList>>>
-        list_block_free_thr_by_size_;
+        reuse_lists_by_size_;
     /// @brief Reuse lists of the arrays with their own slab affinity: per-rank
     ///        lists per (affinity key, size), key != 0 (key 0 stays on
-    ///        list_block_free_thr_by_size_ / list_block_free_thr).
+    ///        reuse_lists_by_size_ / reuse_list).
     ///        Invariant: list (thr, K, size) only holds blocks of K's slabs -- a
     ///        foreign-rank block parks under ITS key (slab->owner_key) -- so
     ///        nothing has to be filtered at pop.
     static inline constinit internal::LazyImmortal<std::map<std::uint64_t, std::vector<PerThreadFreeList>>>
-        list_block_free_thr_keyed_;
+        reuse_lists_keyed_;
 
     /**
      * @brief Teardown hand-off buffer: pointers cleared for release, by rank.
@@ -256,7 +256,7 @@ class ReusePools
     static inline std::vector<std::vector<T*>>& teardown_to_free_ = teardown_to_free_storage_.value;
 
     /**
-     * @brief Cross-bucket repeats found by clear_list_block_free_dedup(), one
+     * @brief Cross-bucket repeats found by clear_reuse_list_dedup(), one
      *        list per address slice.
      * @details Written by the dedup phase (one list per slice), read by the free
      *          phase after the barrier. Normally empty.
@@ -281,27 +281,27 @@ class ReusePools
     ///        lists only: the legacy list is not keyed by geometry).
     [[nodiscard]] static std::size_t reuse_pool_blocks_at([[maybe_unused]] unsigned int size) noexcept;
     /// @brief Maximum number of buffers a thread keeps parked for reuse.
-    [[nodiscard]] static int get_size_buffer_reuse() noexcept
+    [[nodiscard]] static int get_max_parked_buffers() noexcept
     {
-        return size_buffer_reuse.load(std::memory_order_relaxed);
+        return max_parked_buffers.load(std::memory_order_relaxed);
     }
     /// @brief Reuse budget of the list (thr, key): the array's own share per rank,
-    ///        set by set_size_buffer_reuse(key, ...); key 0 and unknown keys get
+    ///        set by set_max_parked_buffers(key, ...); key 0 and unknown keys get
     ///        the global budget.
-    [[nodiscard]] static int get_size_buffer_reuse(unsigned int key) noexcept;
+    [[nodiscard]] static int get_max_parked_buffers(unsigned int key) noexcept;
 
     /**
      * @brief Resolve the reuse list of (@p thr_rank, @p key) at the ambient
      *        geometry ONCE, or report that no slot exists.
      *
-     * @details Hot-path form of get_list_block_free_thr_size(thr_rank, key) then
-     *          get_list_block_free_thr(thr_rank, key), which repeat the map
+     * @details Hot-path form of get_reuse_list_size(thr_rank, key) then
+     *          get_reuse_list(thr_rank, key), which repeat the map
      *          lookups. Same resolution order:
      *          - keyed list (key != 0, registered, thr_rank in range);
      *          - per-size list (dynamic builds, registered, thr_rank in range);
      *          - legacy store (thr_rank in range);
      *          - otherwise nullptr -- the slot was never sized (see
-     *            get_list_block_free_thr_size(int) for why that happens).
+     *            get_reuse_list_size(int) for why that happens).
      *
      * @param thr_rank owning thread's rank
      * @param key      affinity key (0 = the rank's shared pool)
@@ -309,25 +309,25 @@ class ReusePools
      * @note The pointer is valid until the next registration, resize or
      *       teardown of the reuse stores -- use it immediately, never cache it.
      */
-    [[nodiscard]] static std::vector<T*>* find_list_block_free_thr(int thr_rank, unsigned int key) noexcept;
+    [[nodiscard]] static std::vector<T*>* find_reuse_list(int thr_rank, unsigned int key) noexcept;
 
     /// @brief Reuse list of (thr_rank, key) at the ambient geometry. Key 0 is
-    ///        get_list_block_free_thr(thr_rank); an unregistered key falls back
+    ///        get_reuse_list(thr_rank); an unregistered key falls back
     ///        to the shared pool rather than indexing blindly.
-    static std::vector<T*>& get_list_block_free_thr(int thr_rank, unsigned int key) noexcept;
+    static std::vector<T*>& get_reuse_list(int thr_rank, unsigned int key) noexcept;
     /// @brief Number of blocks parked in rank @p thr_rank's reuse list for
     ///        @p key at the ambient geometry (0 when no slot exists).
-    [[nodiscard]] static size_t get_list_block_free_thr_size(int thr_rank, unsigned int key) noexcept
+    [[nodiscard]] static size_t get_reuse_list_size(int thr_rank, unsigned int key) noexcept
     {
-        const auto* const list = find_list_block_free_thr(thr_rank, key);
+        const auto* const list = find_reuse_list(thr_rank, key);
         return list != nullptr ? list->size() : 0;
     }
     /// @brief Number of buffers currently parked for @p thr_rank at the ambient geometry.
-    [[nodiscard]] static size_t get_list_block_free_thr_size(int thr_rank) noexcept;
+    [[nodiscard]] static size_t get_reuse_list_size(int thr_rank) noexcept;
     /// @brief The whole legacy (unsized) per-thread reuse list container.
-    static std::vector<PerThreadFreeList>& get_list_block_free_thr() noexcept
+    static std::vector<PerThreadFreeList>& get_reuse_list() noexcept
     {
-        return list_block_free_thr;
+        return reuse_list;
     }
 
     /**
@@ -335,9 +335,9 @@ class ReusePools
      * @param thr_rank owning thread's rank
      * @return the per-thread reuse list for thread_chunk_size()
      * @warning Correct only when the ambient size is the buffer's own geometry.
-     *          At teardown or recycle, use get_list_block_free_thr_for_size().
+     *          At teardown or recycle, use get_reuse_list_for_size().
      */
-    static std::vector<T*>& get_list_block_free_thr(int thr_rank) noexcept;
+    static std::vector<T*>& get_reuse_list(int thr_rank) noexcept;
 
     /**
      * @brief Reuse list for an EXPLICIT geometry, ignoring the ambient size.
@@ -351,10 +351,9 @@ class ReusePools
      * @return the per-thread reuse list for @p sz (the legacy single list in
      *         single-size builds, or when @p sz was never registered)
      * @note Callers that know the buffer's real geometry -- teardown, recycle --
-     *       must use this rather than get_list_block_free_thr().
+     *       must use this rather than get_reuse_list().
      */
-    static std::vector<T*>& get_list_block_free_thr_for_size([[maybe_unused]] int          thr_rank,
-                                                             [[maybe_unused]] unsigned int sz);
+    static std::vector<T*>& get_reuse_list_for_size([[maybe_unused]] int thr_rank, [[maybe_unused]] unsigned int sz);
 
     /**
      * @brief Empty the by-geometry reuse list for @p size, across all threads
@@ -369,7 +368,7 @@ class ReusePools
      * @param size geometry whose reuse list is drained
      * @warning Only the per-size lists are drained. Do not fall back to the
      *          legacy list: a serial build never sizes it (out of bounds).
-     *          Teardown drains it in clear_list_block_free_thr().
+     *          Teardown drains it in clear_reuse_list().
      */
     static void drain_reuse_list_for_size([[maybe_unused]] unsigned int size) noexcept;
 

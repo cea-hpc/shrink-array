@@ -71,18 +71,18 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
 
     // ========================================================================
     // Constant-state queries. is_second_value() itself is the derived proxy's:
-    // only it knows the index/idx for non-bool types. These reach it through
+    // only it knows the second_index for non-bool types. These reach it through
     // self; the delegating is_second_value() this class used to declare for them
     // is gone.
     // ========================================================================
 
     /**
-     * @brief Negation of is_const_val().
+     * @brief Negation of is_constant().
      * @return true if the chunk is materialised (compressed to neither constant).
      */
-    [[nodiscard]] bool is_not_const_val(this const Derived& self) noexcept
+    [[nodiscard]] bool is_not_constant(this const Derived& self) noexcept
     {
-        return !self.is_const_val();
+        return !self.is_constant();
     }
 
     /**
@@ -248,7 +248,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @brief Whether the chunk is compressed to EITHER constant (first or second).
      * @return true if the chunk is compressed.
      */
-    [[nodiscard]] bool is_const_val(this const Derived& self) noexcept
+    [[nodiscard]] bool is_constant(this const Derived& self) noexcept
     {
         return self.is_first_value() || self.is_second_value();
     }
@@ -298,8 +298,8 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
     void
     mark_for_compression_if_needed(this const Derived& self, InT<T> second_val, InT<T> new_value, InT<T> first_value)
     {
-        const bool isv = self.passes_mark_pre_check(new_value, first_value, second_val);
-        self.mark_for_compression_impl(self.Base::read_values(), new_value, isv, second_val, first_value);
+        const bool passes_pre_check = self.passes_mark_pre_check(new_value, first_value, second_val);
+        self.mark_for_compression_impl(self.Base::read_values(), new_value, passes_pre_check, second_val, first_value);
     }
 
     /**
@@ -334,8 +334,8 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      */
     void mark_for_compression_if_needed(this const Derived& self, bool old_value, bool new_value)
     {
-        const bool isv = self.passes_mark_pre_check(new_value, false, true);
-        self.mark_for_compression_impl(old_value, new_value, isv, true, false);
+        const bool passes_pre_check = self.passes_mark_pre_check(new_value, false, true);
+        self.mark_for_compression_impl(old_value, new_value, passes_pre_check, true, false);
     }
 
     /**
@@ -351,8 +351,8 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
                                         InT<T>              new_value,
                                         InT<T>              first_value)
     {
-        const bool isv = self.passes_mark_pre_check(new_value, first_value, second_val);
-        self.mark_for_compression_impl(old_value, new_value, isv, second_val, first_value);
+        const bool passes_pre_check = self.passes_mark_pre_check(new_value, first_value, second_val);
+        self.mark_for_compression_impl(old_value, new_value, passes_pre_check, second_val, first_value);
     }
 
     /**
@@ -388,7 +388,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
 
     /**
      * @brief Does this write pass the variant's marking pre-check?
-     * @details The `isv` filter of every marking entry point: the CRTP call of
+     * @details The `passes_pre_check` filter of every marking entry point: the CRTP call of
      *          Derived::pre_check_mark_for_compression(), which this class
      *          defaults to pre_check_mark_for_compression_strict() -- a constant
      *          is written, WHATEVER the chunk's state (zero_or_value adds that
@@ -426,12 +426,12 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
 
     /**
      * @brief Core unified logic for 2-value compression marking.
-     * @details When `isv` is true, checks whether this write's transition
+     * @details When `passes_pre_check` is true, checks whether this write's transition
      *          qualifies for compression (should_mark_for_compression())
      *          or whether the in-memory value no longer matches
      *          `expected_in_memory` (a race with a concurrent writer); either
      *          way, adds this element to the compression candidate list.
-     *          `isv` itself is a fast pre-check meant to let obviously
+     *          `passes_pre_check` itself is a fast pre-check meant to let obviously
      *          irrelevant writes skip that work entirely (see
      *          passes_mark_pre_check()).
      * @tparam Args Extra args forwarded to should_mark_for_compression()
@@ -440,7 +440,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @param new_value Value after the write.
      * @param expected_in_memory The value this write expects to still be in
      *                           memory.
-     * @param isv Fast pre-check result; when false, this call is a no-op.
+     * @param passes_pre_check Fast pre-check result; when false, this call is a no-op.
      * @param compression_args Extra args forwarded to should_mark_for_compression().
      */
     template <typename... Args>
@@ -448,7 +448,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
                                    InT<T>              old_value,
                                    InT<T>              new_value,
                                    InT<T>              expected_in_memory,
-                                   bool                isv,
+                                   bool                passes_pre_check,
                                    Args&&... compression_args);
 
     /**
@@ -457,14 +457,17 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @tparam Args Extra args forwarded to mark_for_compression_core().
      * @param old_value Value before the write.
      * @param new_value Value after the write.
-     * @param isv Fast pre-check result (see mark_for_compression_core()).
+     * @param passes_pre_check Fast pre-check result (see mark_for_compression_core()).
      * @param args Extra args forwarded to mark_for_compression_core().
      */
     template <typename... Args>
-    void
-    mark_for_compression_impl(this const Derived& self, InT<T> old_value, InT<T> new_value, bool isv, Args&&... args)
+    void mark_for_compression_impl(this const Derived& self,
+                                   InT<T>              old_value,
+                                   InT<T>              new_value,
+                                   bool                passes_pre_check,
+                                   Args&&... args)
     {
-        self.mark_for_compression_core(old_value, new_value, new_value, isv, std::forward<Args>(args)...);
+        self.mark_for_compression_core(old_value, new_value, new_value, passes_pre_check, std::forward<Args>(args)...);
     }
 };
 

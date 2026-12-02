@@ -22,7 +22,7 @@
 #include "bench_config.h"              // check_compression, and chunk_config:: through bench_prelude.h
 #include "bench_phases.h"              // bench_teardown (defined here), BenchArrays
 #include "bench_stl_checks.h"          // run_stl_self_checks
-#include "chunk/internal/zero_chunk.h" // clear_all_list_block_free_thr, delete_chunk_allocator
+#include "chunk/internal/zero_chunk.h" // clear_all_reuse_lists, delete_chunk_allocator
 #include "chunk/runtime.h"             // Runtime::chunk_stats
 #include "chunk/print.h"               // shrink_array::println (the array_conn note)
 
@@ -153,7 +153,7 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
         // has never called (pool_accounting_validation and compress_roundtrip_validation do).
         // Spelling the pair out keeps the behaviour identical rather than
         // quietly adding a teardown step.
-        clear_all_list_block_free_thr();
+        clear_all_reuse_lists();
         delete_chunk_allocator();
     }
 

@@ -40,7 +40,7 @@
  *                                 scan              classify_rank_candidates():
  *                                                   classify_candidate, queue_flag::hand_back,
  *                                                   steal_unmark() of a chunk it drops
- *                                 clear             clear_int_st() (or its variant), then
+ *                                 clear             compress_to_constant() (or its variant), then
  *                                                   steal_unmark() of the chunk
  *                                 hand-back loop    queue_flag::release_candidates(): for every
  *                                                   candidate steal_unmark() (again for the ones
@@ -315,7 +315,7 @@ static void run_pass(int rank)
 
     if (constant)
     {
-        /* the clear (clear_int_st), then the chunk's steal_unmark() */
+        /* the clear (compress_to_constant), then the chunk's steal_unmark() */
         int* exp = buf;
         if (atomic_compare_exchange_strong_explicit(&values, &exp, cst1, memory_order_acq_rel,
                                                     memory_order_acquire))

@@ -30,7 +30,7 @@
  *     is_second_value()       -- load 2; a chunk at a second value is skipped
  *     scan                -- load 3: the chunk goes on the compact1 list (all first_value) or
  *                            the compact2 list (all one other value)
- *   clear_int_st -> block_clear_common (zero_any::Chunk):
+ *   compress_to_constant -> block_clear_common (zero_any::Chunk):
  *     meta = the target's                -- BEFORE the CAS, as the source orders it
  *     old = try_mark_cst_and_get_old():  -- a chunk already at a constant gives nullptr, else
  *                                           CAS(values: old -> the constant), acq_rel
@@ -251,7 +251,7 @@ static void* compressor(void* arg)
         }
     }
 
-    if (listed) /* clear_int_st -> block_clear_common */
+    if (listed) /* compress_to_constant -> block_clear_common */
     {
         META_STORE(meta_of_values(target)); /* 1. the metadata, BEFORE the CAS */
         int old = atomic_load_explicit(&values, memory_order_acquire); /* try_mark_cst_and_get_old */

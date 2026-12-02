@@ -49,7 +49,7 @@
  *                                 branch: fill from motif + slot, CAS against the motif pointer
  *   pass(), TARGET_MOTIF(_SAME)   internal/pattern_chunk_inline.h  block_clear_motif()
  *   pass(), TARGET_FIRST_VALUE    internal/second_value_chunk_base_inline.h block_clear_common():
- *                                 ptr_second_value.reset(), then the CAS
+ *                                 second_value_slot.reset(), then the CAS
  *   pass(), TARGET_SECOND_VALUE   internal/zero_any_chunk_inline.h  find_or_register_second_value()
  *                                 (set_from_array() on the slot), then block_clear()
  *

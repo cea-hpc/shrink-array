@@ -865,7 +865,7 @@ class SecondValueRegistry
      * @brief The slot for @p second_v, registering it if new.
      *
      * @param second_v The constant to compress to.
-     * @param ptr_second_value Out-parameter: the caller's own copy of the value,
+     * @param second_value_slot Out-parameter: the caller's own copy of the value,
      *        written before anything else.
      * @return The value's slot (an identifier, never dereferenced). Never null.
      *
@@ -877,11 +877,11 @@ class SecondValueRegistry
      *
      * @note The O(N) chain scan runs only behind GlobalVecHolder::index_degraded.
      */
-    [[nodiscard]] T* find_or_register_second_value(T second_v, SecondValueRef<T> ptr_second_value);
+    [[nodiscard]] T* find_or_register_second_value(T second_v, SecondValueRef<T> second_value_slot);
 
     /// @brief find_or_register_second_value() recording the slot by a release store
     ///        (SecondValueRef::set_from_array_release()): a member with the motif state.
-    [[nodiscard]] T* find_or_register_second_value_release(T second_v, SecondValueRef<T> ptr_second_value);
+    [[nodiscard]] T* find_or_register_second_value_release(T second_v, SecondValueRef<T> second_value_slot);
 
     /// @brief Is @p ptr one of this type's second-value slots?
     /// @note `is_second_value()` of zero_any: one relaxed load of the region base
