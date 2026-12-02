@@ -50,6 +50,16 @@ foreach (_t IN ITEMS kokkos_validation kokkos_shrink_bench kokkos_steps_bench)
           ${PROJECT_SOURCE_DIR}/fast_allocators/public)
   target_link_libraries(${_t} PRIVATE Kokkos::kokkos)
 endforeach()
+# kokkos_shrink_bench --split_kernels: one translation unit per variant (one for all took more
+# than 8 GB in cicc), off by default: the fused bench builds as before without them.
+option(CHUNK_KOKKOS_SPLIT_KERNELS "kokkos_shrink_bench: build --split_kernels (one kernel per array; heavy to compile)" OFF)
+if (CHUNK_KOKKOS_SPLIT_KERNELS)
+  foreach (_v IN ITEMS zero_any zero zero_or_value)
+    target_sources(kokkos_shrink_bench PRIVATE kokkos_shrink_bench_split_${_v}.cu)
+    set_source_files_properties(kokkos_shrink_bench_split_${_v}.cu PROPERTIES LANGUAGE ${CHUNK_DEVICE_LANGUAGE})
+  endforeach()
+  target_compile_definitions(kokkos_shrink_bench PRIVATE CHUNK_KSB_SPLIT=1)
+endif()
 add_test(NAME kokkos_validation COMMAND kokkos_validation)
 set_property(TEST kokkos_validation PROPERTY LABELS validation)
 

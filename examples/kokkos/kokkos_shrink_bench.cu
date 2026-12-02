@@ -81,12 +81,15 @@
  *                                     both] [arenas from 1/N of the chunks, default 64]
  *                                     [--no_others] [--no_struct] [--no_mask] [--no_conn]
  *                                     [--advisor_period n] [--rechunk_dry_run] [--advise_main]
+ *                                     [--split_kernels]
  *                                     [--mask_scale x] [--conn_scale x] (shrink_bench's)
  *          zero_or_value declares the CPU bench's second values (bench_array.h): 1 for arr1 to
  *          arr3, 2 for arr4, 100 for arr5.
  *          The flat run comes first; each run frees its arrays before the next.
  *          --advise_main: at each advisor tick, the fifteen main arrays analysed, not re-chunked
  *          (MainAdvice): the memory at S, at the best common size, each at its own best.
+ *          --split_kernels: after each variant's run, the same with the fifteen as DynArrays,
+ *          one kernel per array, each re-chunked on its own as in shrink_bench (SplitStore).
  */
 
 #include <algorithm>   // std::clamp, std::max, std::min
@@ -103,6 +106,7 @@
 #include <random>      // std::mt19937_64
 #include <string>      // std::string
 #include <type_traits> // std::type_identity, std::conditional_t
+#include <utility>     // std::integer_sequence (split_for_fields)
 #include <vector>      // std::vector
 
 #include <Kokkos_Core.hpp> // Kokkos::View, parallel_for, parallel_reduce, Timer, sin, cos, ...
@@ -111,24 +115,15 @@
 #include "chunk/device/kokkos_adaptor.h"   // device::kokkos::Array, DynArray
 #include "chunk/device/rechunk_decider.h" // RechunkDecider: the extras' re-chunks
 
+#include "kokkos_shrink_bench_shared.h" // ksb: Result, Window, the options, run_split_*
+
 namespace sd = shrink_array::device;
 namespace sk = shrink_array::device::kokkos;
 
 namespace
 {
 
-using Int = std::int64_t;
-
-/// The arenas start at 1/g_arena_div of the chunks (sixth argument).
-Int g_arena_div = 64;
-
-/// The window's largest size (third argument): the append-buffers hold a phase's assigns of it.
-Int g_interval = 0;
-
-/// The advisor's period in iterations (--advisor_period; shrink_bench's default max(10, iters / 20);
-/// 0: off) and its decider's dry run (--rechunk_dry_run).
-Int  g_advisor_period = -1;
-bool g_rechunk_dry    = false;
+using namespace ksb; // NOLINT(google-build-using-namespace): the bench's shared types
 
 constexpr double second_value_d  = 1.;
 constexpr double second_value_d0 = 3.5;
@@ -295,15 +290,6 @@ struct ShrinkStore
     }
 };
 
-/// @brief One iteration's window and thresholds, the same for every run.
-struct Window
-{
-    Int start0;
-    Int end0;
-    Int t1;
-    Int t2;
-};
-
 std::vector<Window> make_windows(Int sz, Int interval, Int iters)
 {
     std::mt19937_64     rng(2026);
@@ -318,12 +304,6 @@ std::vector<Window> make_windows(Int sz, Int interval, Int iters)
     }
     return w;
 }
-
-/// @brief Wall-clock seconds of the phases, summed over the iterations.
-struct Times
-{
-    double alloc = 0, fill = 0, init_compress = 0, around = 0, rewrite = 0, reads = 0, rmw = 0, reset = 0, compress = 0;
-};
 
 /**
  * @brief The value of array @p a (0 to 4) at @p i after the init bands (bench_phase_fill.cpp):
@@ -690,14 +670,6 @@ KOKKOS_INLINE_FUNCTION bool mask_written(Int i, Int iter)
 }
 /// @}
 
-/// @brief The sizes of the extra arrays (0: left out), as shrink_bench.cpp computes them.
-struct ExtraSizes
-{
-    Int point = 0; ///< array_point and array_cell: sz
-    Int mask  = 0; ///< mask_scale * sz
-    Int conn  = 0; ///< about conn_scale * sz, whole rows
-};
-
 /// @brief One flat array of the extras: a Kokkos::View.
 template <typename T>
 struct FlatOne
@@ -858,6 +830,8 @@ using ExtraDyn = sk::DynArray<T, V, 256, 512, 1024, 2048>;
 template <typename T, sd::Variant V>
 struct ShrinkDynOne
 {
+    using value_type = T;
+
     std::unique_ptr<ExtraDyn<T, V>> a;
 
     /// @details At 1024 to start, the arena from 1/g_arena_div of its chunks, as the five
@@ -1780,15 +1754,6 @@ void rewrite_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& w
     end_write_all(st, ten);
 }
 
-/// @brief The sums of the read passes (bench_phase_compute's val_sum, long_val_sum, v_real, v_im).
-struct ReadSums
-{
-    double    val      = 0;
-    long long long_val = 0;
-    double    v_real   = 0;
-    double    v_im     = 0;
-};
-
 /// @brief bench_phase_compute's 20 read passes, the fifteen arrays: the flag from array_bool.
 template <typename Store, typename Ten>
 void reads_all(const Store& st, const Ten& ten, const Window& win, ReadSums& out)
@@ -2029,31 +1994,1058 @@ double checksum(const Store& st, Int sz)
     return sum;
 }
 
-/// @brief Wall-clock seconds of the extras' phases.
-struct ExtraTimes
+// ─── --split_kernels: the fifteen as DynArrays, one kernel per array ──────────────────────
+//
+// shrink_bench's dyn builds re-chunk each array on its own (RechunkDecider::consider() of
+// every array). The fused kernels above cannot: a kernel is compiled for the chunk size of
+// every array it touches, 4^15 combinations for the fifteen. Here each of the fifteen is a
+// DynArray (256 to 2048) and every kernel touches one array only, so 4 instantiations each:
+// - a phase first copies the range it works on of every array it reads into a flat scratch
+//   view (one gather kernel per array read: a window, interval + 1024 elements at most);
+// - then one kernel per array it writes: each element's program of the fused kernel run on
+//   the scratch values in registers (SplitEl), the array's own value stored if the program
+//   wrote it (the compiler drops what the array does not need);
+// - one end_write(), one compress() per array. The read passes reduce over the scratch.
+// An element's program reads every value at its start or after the program wrote it, never
+// another element's: the scratch is the fused kernel's input, so the results are the same.
+// The checksums sum the arrays one by one: compared to the flat run's at 1e-10, as val_sum.
+
+enum SplitField : int
 {
-    double alloc = 0, fill = 0, init_compress = 0, structs = 0, mask = 0, conn = 0, reset = 0, compress = 0, advise = 0;
+    F_A1,
+    F_A2,
+    F_A3,
+    F_A4,
+    F_A5,
+    F_I,
+    F_C,
+    F_F,
+    F_S,
+    F_CH,
+    F_L,
+    F_UL,
+    F_B,
+    F_BB,
+    F_N
 };
 
-struct Result
+KOKKOS_INLINE_FUNCTION constexpr unsigned fbit(int f)
 {
-    Times      t;
-    ExtraTimes x;
-    double     val_sum;
-    double     check;
-    double     gb_after_init;
-    double     gb_end;
-    double     reserved_end;
-    double     point_sum;    ///< the struct read sweeps
-    long long  mask_count;   ///< the mask read sweeps
-    long long  conn_sum;     ///< the conn gathers
-    double     extras_check; ///< extras_checksum at the end
-    double     extras_gb_after_init;
-    double     extras_gb_end;
-    double     extras_reserved_end;
-    bool       ten;   ///< the ten other arrays in (the fused phases)
-    ReadSums   reads; ///< the read passes' sums, with the ten
+    return 1U << static_cast<unsigned>(f);
+}
+
+[[maybe_unused]] constexpr const char* split_names[F_N] = {"array_1",    "array_2",     "array_3",     "array_4",    "array_5",
+                                          "array_int",  "array_complex", "array_float", "array_short", "array_char",
+                                          "array_long", "array_ulong", "array_bool",  "array_bool_bits"};
+
+/// @brief One element of the fifteen (array_quant aside), in registers: the values, which were
+///        written (w), where array_float and array_short go (the before-window loop writes them
+///        at the offset).
+struct SplitEl
+{
+    double        a[5];
+    int           in;
+    Cplx          c;
+    float         f;
+    short         s;
+    unsigned char ch;
+    long          l;
+    unsigned long ul;
+    bool          b;
+    bool          bb;
+    unsigned      w;
+    Int           fidx;
+    Int           sidx;
 };
+
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_a(SplitEl& e, int k, double v)
+{
+    e.a[k] = v;
+    e.w |= 1U << static_cast<unsigned>(k);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_i(SplitEl& e, int v)
+{
+    e.in = v;
+    e.w |= fbit(F_I);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_c(SplitEl& e, const Cplx& v)
+{
+    e.c = v;
+    e.w |= fbit(F_C);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_f(SplitEl& e, float v)
+{
+    e.f = v;
+    e.w |= fbit(F_F);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_s(SplitEl& e, short v)
+{
+    e.s = v;
+    e.w |= fbit(F_S);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_ch(SplitEl& e, unsigned char v)
+{
+    e.ch = v;
+    e.w |= fbit(F_CH);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_l(SplitEl& e, long v)
+{
+    e.l = v;
+    e.w |= fbit(F_L);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_ul(SplitEl& e, unsigned long v)
+{
+    e.ul = v;
+    e.w |= fbit(F_UL);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_b(SplitEl& e, bool v)
+{
+    e.b = v;
+    e.w |= fbit(F_B);
+}
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void set_bb(SplitEl& e, bool v)
+{
+    e.bb = v;
+    e.w |= fbit(F_BB);
+}
+
+/// @brief The scratch views: a phase's range of each array it reads.
+struct SplitFlats
+{
+    Kokkos::View<double*>        a[5];
+    Kokkos::View<int*>           in;
+    Kokkos::View<Cplx*>          c;
+    Kokkos::View<float*>         f;
+    Kokkos::View<short*>         s;
+    Kokkos::View<unsigned char*> ch;
+    Kokkos::View<long*>          l;
+    Kokkos::View<unsigned long*> ul;
+    Kokkos::View<bool*>          b;
+    Kokkos::View<bool*>          bb;
+
+    explicit SplitFlats(Int n)
+        : a{Kokkos::View<double*>("split a1", n), Kokkos::View<double*>("split a2", n),
+            Kokkos::View<double*>("split a3", n), Kokkos::View<double*>("split a4", n),
+            Kokkos::View<double*>("split a5", n)}
+        , in("split int", n)
+        , c("split complex", n)
+        , f("split float", n)
+        , s("split short", n)
+        , ch("split char", n)
+        , l("split long", n)
+        , ul("split ulong", n)
+        , b("split bool", n)
+        , bb("split bool_bits", n)
+    {
+    }
+    template <int F>
+    [[nodiscard]] auto view() const
+    {
+        if constexpr (F < 5)
+        {
+            return a[F];
+        }
+        else if constexpr (F == F_I)
+        {
+            return in;
+        }
+        else if constexpr (F == F_C)
+        {
+            return c;
+        }
+        else if constexpr (F == F_F)
+        {
+            return f;
+        }
+        else if constexpr (F == F_S)
+        {
+            return s;
+        }
+        else if constexpr (F == F_CH)
+        {
+            return ch;
+        }
+        else if constexpr (F == F_L)
+        {
+            return l;
+        }
+        else if constexpr (F == F_UL)
+        {
+            return ul;
+        }
+        else if constexpr (F == F_B)
+        {
+            return b;
+        }
+        else
+        {
+            return bb;
+        }
+    }
+    [[nodiscard, maybe_unused]] double bytes() const
+    {
+        const auto n = static_cast<double>(in.extent(0));
+        return n * (5 * sizeof(double) + sizeof(int) + sizeof(Cplx) + sizeof(float) + sizeof(short) +
+                    sizeof(unsigned char) + sizeof(long) + sizeof(unsigned long) + 2 * sizeof(bool));
+    }
+};
+
+/// @brief e's values of the arrays in @p need, from the scratch at @p j.
+[[maybe_unused]] KOKKOS_INLINE_FUNCTION void split_load(SplitEl& e, const SplitFlats& fl, Int j, unsigned need)
+{
+    for (int k = 0; k < 5; ++k)
+    {
+        if ((need & (1U << static_cast<unsigned>(k))) != 0)
+        {
+            e.a[k] = fl.a[k](j);
+        }
+    }
+    e.in = (need & fbit(F_I)) != 0 ? fl.in(j) : e.in;
+    e.c  = (need & fbit(F_C)) != 0 ? fl.c(j) : e.c;
+    e.f  = (need & fbit(F_F)) != 0 ? fl.f(j) : e.f;
+    e.s  = (need & fbit(F_S)) != 0 ? fl.s(j) : e.s;
+    e.ch = (need & fbit(F_CH)) != 0 ? fl.ch(j) : e.ch;
+    e.l  = (need & fbit(F_L)) != 0 ? fl.l(j) : e.l;
+    e.ul = (need & fbit(F_UL)) != 0 ? fl.ul(j) : e.ul;
+    e.b  = (need & fbit(F_B)) != 0 ? fl.b(j) : e.b;
+    e.bb = (need & fbit(F_BB)) != 0 ? fl.bb(j) : e.bb;
+}
+
+/// @brief Array F's value of @p e stored through @p w.
+template <int F, typename BB, typename W>
+KOKKOS_INLINE_FUNCTION void split_store(const W& w, const SplitEl& e, Int i)
+{
+    if constexpr (F < 5)
+    {
+        w(i) = e.a[F];
+    }
+    else if constexpr (F == F_I)
+    {
+        w(i) = e.in;
+    }
+    else if constexpr (F == F_C)
+    {
+        w(i) = e.c;
+    }
+    else if constexpr (F == F_F)
+    {
+        w(e.fidx) = e.f;
+    }
+    else if constexpr (F == F_S)
+    {
+        w(e.sidx) = e.s;
+    }
+    else if constexpr (F == F_CH)
+    {
+        w(i) = e.ch;
+    }
+    else if constexpr (F == F_L)
+    {
+        w(i) = e.l;
+    }
+    else if constexpr (F == F_UL)
+    {
+        w(i) = e.ul;
+    }
+    else if constexpr (F == F_B)
+    {
+        w(i) = e.b;
+    }
+    else
+    {
+        w(i) = BB(e.bb);
+    }
+}
+
+/// @brief The range [first, last) of one array into its scratch view.
+template <typename T, typename R, typename E>
+void split_gather_kernel(const R& r, const Kokkos::View<E*>& out, Int first, Int last)
+{
+    Kokkos::parallel_for(
+        "split gather", Kokkos::RangePolicy<>(first, last),
+        KOKKOS_LAMBDA(Int i) { out(i - first) = static_cast<E>(static_cast<T>(r(i))); });
+}
+
+/// @brief Array F written over [first, last): each element's program @p body on the scratch.
+template <int F, typename BB, typename W, typename Body>
+void split_write_kernel(const W& w, const SplitFlats& fl, unsigned need, Int first, Int last, const Body& body)
+{
+    Kokkos::parallel_for(
+        "split write", Kokkos::RangePolicy<>(first, last), KOKKOS_LAMBDA(Int i) {
+            SplitEl e{};
+            e.fidx = i;
+            e.sidx = i;
+            split_load(e, fl, i - first, need);
+            body(e, i);
+            if ((e.w & fbit(F)) != 0)
+            {
+                split_store<F, BB>(w, e, i);
+            }
+        });
+}
+
+/// @brief The five doubles as DynArrays, and the scratch of the split phases.
+template <sd::Variant V>
+struct SplitStore
+{
+    ShrinkDynOne<double, V> a1, a2, a3, a4, a5;
+    SplitFlats              fl;
+
+    static unsigned long long append()
+    {
+        return std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024);
+    }
+    explicit SplitStore(Int n)
+        : a1(n, append()), a2(n, append()), a3(n, append()), a4(n, append()), a5(n, append()), fl(g_interval + 1024)
+    {
+        if constexpr (V == sd::Variant::zero_or_value)
+        {
+            constexpr double second[5] = {1.0, 1.0, 1.0, 2.0, 100.0};
+            const ShrinkDynOne<double, V>* five[5] = {&a1, &a2, &a3, &a4, &a5};
+            for (int k = 0; k < 5; ++k)
+            {
+                const double v = second[k];
+                five[k]->a->visit([v](auto& x) { x.native().set_second_value(v); });
+            }
+        }
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return a1.bytes() + a2.bytes() + a3.bytes() + a4.bytes() + a5.bytes() + fl.bytes();
+    }
+    [[nodiscard]] double reserved() const
+    {
+        return a1.reserved() + a2.reserved() + a3.reserved() + a4.reserved() + a5.reserved();
+    }
+    [[nodiscard]] sd::WriteCounters counters() const
+    {
+        sd::WriteCounters t{};
+        a1.add_counters(t);
+        a2.add_counters(t);
+        a3.add_counters(t);
+        a4.add_counters(t);
+        a5.add_counters(t);
+        return t;
+    }
+    [[nodiscard]] static const char* name()
+    {
+        return V == sd::Variant::zero            ? "device::kokkos::DynArray, zero, split kernels"
+               : V == sd::Variant::zero_or_value ? "device::kokkos::DynArray, zero_or_value, split kernels"
+                                                 : "device::kokkos::DynArray, zero_any, split kernels";
+    }
+};
+
+/// @brief The ten as DynArrays (the members of ShrinkTen, so fill_ten serves both).
+template <sd::Variant V>
+struct SplitTen
+{
+    static constexpr bool packed = V == sd::Variant::zero_or_value;
+    using BitsElem               = std::conditional_t<packed, shrink_array::Bit, bool>;
+
+    ShrinkDynOne<int, V>           i;
+    ShrinkDynOne<Cplx, V>          c;
+    ShrinkDynOne<float, V>         f;
+    ShrinkDynOne<short, V>         s;
+    ShrinkDynOne<unsigned char, V> ch;
+    ShrinkDynOne<long, V>          l;
+    ShrinkDynOne<unsigned long, V> ul;
+    ShrinkDynOne<double, V>        q;
+    ShrinkDynOne<bool, V>          b;
+    ShrinkDynOne<BitsElem, V>      bb;
+
+    explicit SplitTen(Int n)
+        : i(n, SplitStore<V>::append())
+        , c(n, SplitStore<V>::append())
+        , f(n, SplitStore<V>::append())
+        , s(n, SplitStore<V>::append())
+        , ch(n, SplitStore<V>::append())
+        , l(n, SplitStore<V>::append())
+        , ul(n, SplitStore<V>::append())
+        , q(n, SplitStore<V>::append())
+        , b(n, SplitStore<V>::append())
+        , bb(n, SplitStore<V>::append())
+    {
+        if constexpr (packed)
+        {
+            i.a->visit([](auto& x) { x.native().set_second_value(second_value_i); });
+            c.a->visit([](auto& x) { x.native().set_second_value(Cplx(1., 0.)); });
+            f.a->visit([](auto& x) { x.native().set_second_value(second_value_f0); });
+            s.a->visit([](auto& x) { x.native().set_second_value(second_value_s0); });
+            ch.a->visit([](auto& x) { x.native().set_second_value(second_value_c0); });
+            l.a->visit([](auto& x) { x.native().set_second_value(1L); });
+            ul.a->visit([](auto& x) { x.native().set_second_value(1UL); });
+        }
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return i.bytes() + c.bytes() + f.bytes() + s.bytes() + ch.bytes() + l.bytes() + ul.bytes() + q.bytes() +
+               b.bytes() + bb.bytes();
+    }
+    [[nodiscard]] double reserved() const
+    {
+        return i.reserved() + c.reserved() + f.reserved() + s.reserved() + ch.reserved() + l.reserved() +
+               ul.reserved() + q.reserved() + b.reserved() + bb.reserved();
+    }
+    void add_counters(sd::WriteCounters& t) const
+    {
+        i.add_counters(t);
+        c.add_counters(t);
+        f.add_counters(t);
+        s.add_counters(t);
+        ch.add_counters(t);
+        l.add_counters(t);
+        ul.add_counters(t);
+        q.add_counters(t);
+        b.add_counters(t);
+        bb.add_counters(t);
+    }
+};
+
+/// @brief Array F of the fifteen.
+template <int F, sd::Variant V>
+const auto& split_field(const SplitStore<V>& st, const SplitTen<V>& t)
+{
+    if constexpr (F == F_A1)
+    {
+        return st.a1;
+    }
+    else if constexpr (F == F_A2)
+    {
+        return st.a2;
+    }
+    else if constexpr (F == F_A3)
+    {
+        return st.a3;
+    }
+    else if constexpr (F == F_A4)
+    {
+        return st.a4;
+    }
+    else if constexpr (F == F_A5)
+    {
+        return st.a5;
+    }
+    else if constexpr (F == F_I)
+    {
+        return t.i;
+    }
+    else if constexpr (F == F_C)
+    {
+        return t.c;
+    }
+    else if constexpr (F == F_F)
+    {
+        return t.f;
+    }
+    else if constexpr (F == F_S)
+    {
+        return t.s;
+    }
+    else if constexpr (F == F_CH)
+    {
+        return t.ch;
+    }
+    else if constexpr (F == F_L)
+    {
+        return t.l;
+    }
+    else if constexpr (F == F_UL)
+    {
+        return t.ul;
+    }
+    else if constexpr (F == F_B)
+    {
+        return t.b;
+    }
+    else
+    {
+        return t.bb;
+    }
+}
+
+template <typename Fn, int... F>
+void split_for_fields_impl(Fn&& fn, std::integer_sequence<int, F...> /*seq*/)
+{
+    (fn(std::integral_constant<int, F>{}), ...);
+}
+
+/// @brief fn(integral_constant<int, F>) for each of the fourteen fields (array_quant aside).
+template <typename Fn>
+void split_for_fields(Fn&& fn)
+{
+    split_for_fields_impl(fn, std::make_integer_sequence<int, F_N>{});
+}
+
+/// @brief One split phase over [first, last): the arrays of @p need gathered, then each array
+///        of @p writes written by its own kernel running @p body, and its end_write().
+template <sd::Variant V, typename Body>
+void split_phase(const SplitStore<V>& st,
+                 const SplitTen<V>&   t,
+                 unsigned             need,
+                 unsigned             writes,
+                 Int                  first,
+                 Int                  last,
+                 const Body&          body)
+{
+    if (last <= first)
+    {
+        return;
+    }
+    using BB = typename SplitTen<V>::BitsElem;
+    split_for_fields(
+        [&](auto fc)
+        {
+            constexpr int F = decltype(fc)::value;
+            if ((need & fbit(F)) != 0)
+            {
+                const auto& one = split_field<F>(st, t);
+                using T         = typename std::remove_cv_t<std::remove_reference_t<decltype(one)>>::value_type;
+                const auto out  = st.fl.template view<F>();
+                one.with_read([&](const auto& r) { split_gather_kernel<T>(r, out, first, last); });
+            }
+        });
+    split_for_fields(
+        [&](auto fc)
+        {
+            constexpr int F = decltype(fc)::value;
+            if ((writes & fbit(F)) != 0)
+            {
+                const auto& one = split_field<F>(st, t);
+                one.with_write([&](const auto& w) { split_write_kernel<F, BB>(w, st.fl, need, first, last, body); });
+                one.end_write();
+            }
+        });
+}
+
+[[maybe_unused]] constexpr unsigned split_five = fbit(F_A1) | fbit(F_A2) | fbit(F_A3) | fbit(F_A4) | fbit(F_A5);
+
+/// @brief The init bands of the five.
+template <sd::Variant V>
+void fill(const SplitStore<V>& st, Int sz, Int interval)
+{
+    const ShrinkDynOne<double, V>* five[5] = {&st.a1, &st.a2, &st.a3, &st.a4, &st.a5};
+    for (int a = 0; a < 5; ++a)
+    {
+        five[a]->fill(sz, KOKKOS_LAMBDA(Int i) { return fill_value(a, i, sz, interval); });
+    }
+}
+
+template <sd::Variant V>
+void end_write_all(const SplitStore<V>& st, const SplitTen<V>& t)
+{
+    split_for_fields([&](auto fc) { split_field<decltype(fc)::value>(st, t).end_write(); });
+}
+
+/// @brief compress() of each of the fifteen.
+template <sd::Variant V>
+unsigned long long compress_all15(const SplitStore<V>& st, const SplitTen<V>& t)
+{
+    unsigned long long folded = 0;
+    split_for_fields([&](auto fc) { folded += split_field<decltype(fc)::value>(st, t).a->compress(); });
+    return folded + t.q.a->compress();
+}
+
+/// @brief around_all's two loops, one kernel per array.
+template <sd::Variant V>
+void around_all(const SplitStore<V>& st, const SplitTen<V>& ten, Int sz, Int k, const Window& win)
+{
+    const Int      dec    = k % 16;
+    const Int      begin  = std::max<Int>(win.start0 - 512, 0);
+    const Int      e0     = win.end0;
+    const Int      after  = std::min(e0 + 256, sz);
+    const auto     kd     = static_cast<double>(k);
+    const unsigned writes = split_five | fbit(F_I) | fbit(F_C) | fbit(F_F) | fbit(F_S) | fbit(F_CH);
+    split_phase(st, ten, 0U, writes, begin, win.start0,
+                KOKKOS_LAMBDA(SplitEl & e, Int i) {
+                    const Int    offset = i - begin;
+                    const double x      = static_cast<double>(i) + kd;
+                    e.fidx              = offset;
+                    e.sidx              = offset;
+                    if (offset < 60 + dec)
+                    {
+                        set_c(e, Cplx(Kokkos::sin(x), Kokkos::cos(x)));
+                        set_a(e, 0, 0.0);
+                        set_a(e, 1, second_value_d);
+                        set_a(e, 2, Kokkos::tan(x));
+                        set_a(e, 3, 0.0);
+                        set_a(e, 4, Kokkos::sin(x));
+                        set_i(e, 0);
+                        set_f(e, static_cast<float>(Kokkos::cos(static_cast<double>(i) - kd)));
+                        set_s(e, 0);
+                        set_ch(e, 0);
+                    }
+                    else if (offset < 120 + dec)
+                    {
+                        set_c(e, Cplx(0., 0.));
+                        set_a(e, 0, second_value_d);
+                        set_a(e, 1, 0.0);
+                        set_a(e, 2, 0.0);
+                        set_a(e, 3, second_value_d1);
+                        set_a(e, 4, 0.0);
+                        set_i(e, 1);
+                        set_f(e, 0.f);
+                        set_s(e, 1);
+                        set_ch(e, 0);
+                    }
+                    else if (offset < 240 + dec)
+                    {
+                        set_c(e, Cplx(1., 0.));
+                        set_a(e, 0, 0.0);
+                        set_a(e, 1, Kokkos::sin(x));
+                        set_a(e, 2, second_value_d);
+                        set_a(e, 3, 0.0);
+                        set_a(e, 4, second_value_d2);
+                        set_i(e, static_cast<int>(offset));
+                        set_f(e, second_value_f0);
+                        set_s(e, second_value_s0);
+                        set_ch(e, second_value_c0);
+                    }
+                    else if (offset < 360 + dec)
+                    {
+                        set_c(e, Cplx(0., 0.));
+                        set_a(e, 0, Kokkos::cos(x));
+                        set_a(e, 1, 0.0);
+                        set_a(e, 2, 0.0);
+                        set_a(e, 3, 0.0);
+                        set_a(e, 4, 0.0);
+                        set_i(e, static_cast<int>(offset + 1));
+                        set_f(e, 0.f);
+                        set_s(e, 0);
+                        set_ch(e, 0);
+                    }
+                    else
+                    {
+                        set_c(e, Cplx(1., 0.));
+                        set_a(e, 0, 0.0);
+                        set_a(e, 1, second_value_d);
+                        set_a(e, 2, second_value_d);
+                        set_a(e, 3, second_value_d1);
+                        set_a(e, 4, second_value_d2);
+                        set_f(e, second_value_f1);
+                        set_s(e, second_value_s2);
+                        set_ch(e, 0);
+                        set_i(e, 0);
+                    }
+                });
+    split_phase(st, ten, 0U, writes, e0, after,
+                KOKKOS_LAMBDA(SplitEl & e, Int i) {
+                    const double x = static_cast<double>(i);
+                    if (i % 3 == 0)
+                    {
+                        set_a(e, 0, second_value_d);
+                        set_a(e, 1, Kokkos::sin(x + kd));
+                        set_a(e, 2, 0.0);
+                        set_a(e, 3, second_value_d1);
+                        set_a(e, 4, Kokkos::cos(x - kd));
+                        set_c(e, Cplx(0., 0.));
+                        set_i(e, 0);
+                        set_f(e, static_cast<float>(Kokkos::tan(x)));
+                        set_s(e, 0);
+                        set_ch(e, static_cast<unsigned char>(interpolation(i, sz, 128)));
+                    }
+                    else
+                    {
+                        set_a(e, 0, 0.0);
+                        set_a(e, 1, 0.0);
+                        set_a(e, 2, Kokkos::sin(x + kd));
+                        set_a(e, 3, 0.0);
+                        set_a(e, 4, Kokkos::cos(x + 2 * kd));
+                        set_c(e, Cplx(Kokkos::tan(x + (2 * kd)), Kokkos::cos(x - kd)));
+                        set_i(e, static_cast<int>(i - k));
+                        set_f(e, 0.f);
+                        set_s(e, static_cast<short>(interpolation(i, sz, 32767)));
+                        set_ch(e, 0);
+                    }
+                });
+}
+
+/// @brief rewrite_all, one kernel per array.
+template <sd::Variant V>
+void rewrite_all(const SplitStore<V>& st, const SplitTen<V>& ten, Int sz, Int k, const Window& win)
+{
+    const Int t1 = win.t1, t2 = win.t2;
+    if (k % 4 != 0)
+    {
+        const unsigned need   = fbit(F_A2) | fbit(F_A4) | fbit(F_A5) | fbit(F_F);
+        const unsigned writes = fbit(F_A1) | fbit(F_A2) | fbit(F_A3) | fbit(F_A4) | fbit(F_I) | fbit(F_C) |
+                                fbit(F_F) | fbit(F_S) | fbit(F_CH) | fbit(F_L) | fbit(F_UL) | fbit(F_B) | fbit(F_BB);
+        split_phase(st, ten, need, writes, win.start0, win.end0,
+                    KOKKOS_LAMBDA(SplitEl & e, Int i) {
+                        const double x  = static_cast<double>(i);
+                        const double a1 = Kokkos::sqrt(x);
+                        set_a(e, 0, a1);
+                        float f = static_cast<float>(e.f) + 1;
+                        Cplx  c(Kokkos::sqrt(static_cast<double>(i + 1)), Kokkos::sqrt(static_cast<double>(i - 1)));
+                        if (i > t1)
+                        {
+                            set_a(e, 1, Kokkos::cos(2 * x));
+                            set_ch(e, static_cast<unsigned char>(exponential_correlation(i, sz, 127, 2)));
+                            set_s(e, static_cast<short>(exponential_correlation(i, sz, 32767, 2)));
+                        }
+                        if (i > t2)
+                        {
+                            const double a2 = e.a[1];
+                            set_a(e, 2, Kokkos::sin(a1 + a2));
+                            set_a(e, 3, e.a[3] * (static_cast<double>(e.a[4]) + 1));
+                            set_b(e, true);
+                            set_bb(e, true);
+                            int n = static_cast<int>(i + 1);
+                            n     = static_cast<int>(Kokkos::floor(Kokkos::log10(static_cast<double>(n))));
+                            n *= n;
+                            n = -(n - 1) + 1;
+                            set_i(e, n < 0 ? -n : n);
+                            set_l(e, (2 * (static_cast<long>(i) + 1L)) - 1);
+                            set_ul(e, ((static_cast<unsigned long>(i) & ulong_mask) | 0xFFUL) & ~0x0FUL);
+                            f -= 1.5f;
+                            set_ch(e, static_cast<unsigned char>(linear_correlation(i, sz, 127)));
+                            set_s(e, static_cast<short>(linear_correlation(i, sz, 32767)));
+                            c = Cplx(a1, a2);
+                            c = 3. * c;
+                            c = c + Cplx(1., 3.);
+                            c *= 2.;
+                            c = Cplx(2., 3.) * c;
+                            c = 2. / c;
+                            c = 2. - c;
+                            c = c - Cplx(4., 3.);
+                            c = -c;
+                        }
+                        set_f(e, f);
+                        set_c(e, c);
+                    });
+    }
+    else
+    {
+        const unsigned writes = split_five | fbit(F_I) | fbit(F_C) | fbit(F_F) | fbit(F_S) | fbit(F_CH) |
+                                fbit(F_B) | fbit(F_BB);
+        split_phase(st, ten, 0U, writes, win.start0, win.end0,
+                    KOKKOS_LAMBDA(SplitEl & e, Int /*i*/) {
+                        set_i(e, second_value_i);
+                        set_b(e, true);
+                        set_bb(e, true);
+                        set_a(e, 1, .5);
+                        set_a(e, 2, 2);
+                        set_a(e, 0, static_cast<double>(e.a[1]) * static_cast<double>(e.a[2]));
+                        set_a(e, 1, second_value_d);
+                        set_a(e, 2, second_value_d);
+                        set_a(e, 3, second_value_d1);
+                        set_a(e, 4, second_value_d2);
+                        set_a(e, 0, e.a[0] * second_value_d);
+                        set_f(e, second_value_f1);
+                        set_ch(e, second_value_c1);
+                        set_s(e, second_value_s1);
+                        set_c(e, Cplx(1., 0.));
+                    });
+    }
+}
+
+/// @brief reads_all: the arrays read gathered, then the 20 passes reduce over the scratch.
+template <sd::Variant V>
+void reads_all(const SplitStore<V>& st, const SplitTen<V>& ten, const Window& win, ReadSums& out)
+{
+    const unsigned need = fbit(F_A1) | fbit(F_A2) | fbit(F_A3) | fbit(F_A5) | fbit(F_C) | fbit(F_B) | fbit(F_I) |
+                          fbit(F_F) | fbit(F_S) | fbit(F_CH);
+    split_phase(st, ten, need, 0U, win.start0, win.end0, KOKKOS_LAMBDA(SplitEl&, Int) {});
+    const SplitFlats fl    = st.fl;
+    const Int        first = win.start0;
+    for (int p = 0; p < 20; ++p)
+    {
+        const double val = static_cast<double>(p);
+        double       s = 0, vr = 0, vi = 0;
+        long long    lv = 0;
+        Kokkos::parallel_reduce(
+            "split reads", Kokkos::RangePolicy<>(win.start0, win.end0),
+            KOKKOS_LAMBDA(Int i, double& sp, long long& lp, double& rp, double& ip) {
+                const Int    j      = i - first;
+                const double t1     = fl.a[0](j);
+                const double t2     = fl.a[1](j);
+                const double t3     = fl.a[2](j);
+                const double t5     = fl.a[4](j);
+                const Cplx   valc   = fl.c(j);
+                const bool   flag   = fl.b(j);
+                const int    ti     = fl.in(j);
+                const double common = Kokkos::cos(t1) + Kokkos::sin(t2) + Kokkos::atan(t3) + Kokkos::cos(val);
+                const double arm    = flag ? common - (Kokkos::tan(t3) + Kokkos::cos(t5))
+                                           : (Kokkos::sin(t1) + Kokkos::atan(t2) + Kokkos::cos(t3) + Kokkos::sin(val)) -
+                                                 (Kokkos::sin(t3) + Kokkos::atan(t5));
+                sp += common + arm;
+                rp += Kokkos::cos(valc.real()) - static_cast<float>(fl.f(j));
+                ip += Kokkos::sin(valc.imag()) - static_cast<short>(fl.s(j)) - static_cast<unsigned char>(fl.ch(j));
+                lp += ti > 0 ? ti : 0;
+            },
+            s, lv, vr, vi);
+        out.val += s;
+        out.long_val += lv;
+        out.v_real += vr;
+        out.v_im += vi;
+    }
+}
+
+/// @brief rmw_all: per pass, the arrays read gathered, the sum reduced over the scratch, then
+///        one kernel per array written.
+template <sd::Variant V>
+double rmw_all(const SplitStore<V>& st, const SplitTen<V>& ten, const Window& win)
+{
+    double         sum      = 0;
+    const Int      s0       = win.start0;
+    const Int      e0       = win.end0;
+    const Int      tenth    = (e0 - s0) / 10;
+    const Int      beg_loc  = s0 + (4 * tenth);
+    const Int      end_loc  = s0 + (5 * tenth);
+    const auto     beg_loc0 = static_cast<Int>(static_cast<double>(s0) + (4.8 * static_cast<double>(tenth)));
+    const unsigned need     = split_five | fbit(F_F) | fbit(F_S) | fbit(F_CH) | fbit(F_C) | fbit(F_B);
+    const unsigned writes =
+        split_five | fbit(F_F) | fbit(F_C) | fbit(F_B) | fbit(F_BB) | fbit(F_I) | fbit(F_CH) | fbit(F_S);
+    const SplitFlats fl = st.fl;
+    for (int p = 0; p < 2; ++p)
+    {
+        const double val  = static_cast<double>(p);
+        double       part = 0;
+        // The gather, then the sum (of the values read at the element's start only).
+        split_phase(st, ten, need, 0U, s0, e0, KOKKOS_LAMBDA(SplitEl&, Int) {});
+        Kokkos::parallel_reduce(
+            "split rmw sum", Kokkos::RangePolicy<>(s0, e0),
+            KOKKOS_LAMBDA(Int i, double& s) {
+                const Int    j  = i - s0;
+                const double a1 = fl.a[0](j);
+                const double a2 = fl.a[1](j);
+                const double a3 = fl.a[2](j);
+                const double a4 = fl.a[3](j);
+                const double a5 = fl.a[4](j);
+                const float  f  = fl.f(j);
+                s += Kokkos::cos(a1) + Kokkos::sin(a2) + Kokkos::atan(a3) + Kokkos::cos(val);
+                s += Kokkos::sin(a4) * Kokkos::cos(a5);
+                s -= f + static_cast<short>(fl.s(j)) - static_cast<unsigned char>(fl.ch(j));
+            },
+            part);
+        // The writes, from the same scratch (no gather again: split_phase with need, as gathered).
+        const auto body = KOKKOS_LAMBDA(SplitEl & e, Int i)
+        {
+            double a1 = e.a[0];
+            double a2 = e.a[1];
+            double a3 = e.a[2];
+            double a4 = e.a[3];
+            double a5 = e.a[4];
+            float  f  = e.f;
+            if (i > e0 - tenth)
+            {
+                a1 = (a2 * a3 * Kokkos::sin(a1)) + Kokkos::cos(val);
+                a1 += a2 - Kokkos::exp(Kokkos::fmod(a3, 700.0));
+                a1 -= a3 + Kokkos::tan(a2);
+                a1 += 1;
+                a2 = -(a2 - 1) + 1;
+                a2 *= a3;
+                a2 /= a1;
+                a4 += 1;
+                a5 *= 2;
+                f /= 1.01f;
+                f -= .5f;
+                Cplx c = e.c;
+                c /= Cplx(2., 3.);
+                c -= a1;
+                c *= a1;
+                c = Cplx(3., 2.) * a1 + a2 / Cplx(2., 2.);
+                c = a1 - Cplx(1., 2.) + a3 + Cplx(3., 1.);
+                c *= a1;
+                a1 = Kokkos::fmod(a1, 1e6);
+                a2 = Kokkos::fmod(a2, 1e6);
+                a3 = Kokkos::fmod(a3, 1e6);
+                a5 = Kokkos::fmod(a5, 1e6);
+                c  = Cplx(Kokkos::fmod(c.real(), 1e6), Kokkos::fmod(c.imag(), 1e6));
+                if (a2 >= 0)
+                {
+                    a2 = Kokkos::sqrt(a2);
+                }
+                set_a(e, 0, a1);
+                set_a(e, 1, a2);
+                set_a(e, 2, a3);
+                set_a(e, 3, a4);
+                set_a(e, 4, a5);
+                set_f(e, f);
+                set_c(e, c);
+                set_b(e, true);
+                set_bb(e, true);
+                set_i(e, static_cast<int>(i));
+            }
+            if (i > beg_loc && i < end_loc)
+            {
+                set_a(e, 1, 0.0);
+                set_a(e, 2, 1.0);
+                set_a(e, 3, 0.0);
+                set_a(e, 4, 1.0);
+                int n = 1;
+                if (i > beg_loc0)
+                {
+                    bool b = e.b;
+                    n      = b ? 1 : 0;
+                    f      = static_cast<float>(n) + 0.5f;
+                    n      = static_cast<int>(f * 2);
+                    b      = b || n == 0 || n != 1 || n < 10 || n <= 100;
+                    if (!b)
+                    {
+                        n++;
+                    }
+                    if (b && n > 0)
+                    {
+                        --n;
+                    }
+                    if (b || n < 0)
+                    {
+                        n--;
+                    }
+                    f = -f;
+                    n = n + 1;
+                    f = f - 0.5f;
+                    n = n * 2;
+                    n = n / 3;
+                    n = b ? (f > 0 ? 1 : 2) : 0;
+                    f = static_cast<float>(n) + 0.5f;
+                    n = static_cast<int>(f * static_cast<double>(e.a[0]));
+                    set_b(e, b);
+                    set_bb(e, b);
+                    set_f(e, f);
+                }
+                else
+                {
+                    set_c(e, Cplx(0., 0.));
+                    set_f(e, 0.f);
+                    set_ch(e, 0);
+                    set_s(e, 0);
+                }
+                set_i(e, n);
+            }
+        };
+        using BB = typename SplitTen<V>::BitsElem;
+        split_for_fields(
+            [&](auto fc)
+            {
+                constexpr int F = decltype(fc)::value;
+                if ((writes & fbit(F)) != 0)
+                {
+                    const auto& one = split_field<F>(st, ten);
+                    one.with_write([&](const auto& w) { split_write_kernel<F, BB>(w, fl, need, s0, e0, body); });
+                    one.end_write();
+                }
+            });
+        sum += part;
+    }
+    return sum;
+}
+
+/// @brief reset_all, one kernel per array.
+template <sd::Variant V>
+void reset_all(const SplitStore<V>& st, const SplitTen<V>& ten, Int sz, const Window& win)
+{
+    const unsigned all = (1U << static_cast<unsigned>(F_N)) - 1U;
+    split_phase(st, ten, 0U, all, win.start0, std::min(win.end0 + 256, sz),
+                KOKKOS_LAMBDA(SplitEl & e, Int /*i*/) {
+                    for (int a = 0; a < 5; ++a)
+                    {
+                        set_a(e, a, 0.0);
+                    }
+                    set_i(e, 0);
+                    set_c(e, Cplx(0., 0.));
+                    set_f(e, 0.f);
+                    set_s(e, 0);
+                    set_ch(e, 0);
+                    set_l(e, 0L);
+                    set_ul(e, 0UL);
+                    set_b(e, false);
+                    set_bb(e, false);
+                });
+}
+
+/// @brief The sum of every element of one array, as a double (a complex its two parts).
+template <typename T, typename R>
+double split_sum_kernel(const R& r, Int n)
+{
+    double s = 0;
+    Kokkos::parallel_reduce(
+        "split checksum", n,
+        KOKKOS_LAMBDA(Int i, double& x) {
+            const T v = static_cast<T>(r(i));
+            if constexpr (std::is_same_v<T, Cplx>)
+            {
+                x += v.real() + v.imag();
+            }
+            else if constexpr (std::is_same_v<T, shrink_array::Bit> || std::is_same_v<T, bool>)
+            {
+                x += static_cast<bool>(v) ? 1.0 : 0.0;
+            }
+            else
+            {
+                x += static_cast<double>(v);
+            }
+        },
+        s);
+    return s;
+}
+
+template <typename T, sd::Variant V>
+double split_sum(const ShrinkDynOne<T, V>& one, Int n)
+{
+    double s = 0;
+    one.with_read([&](const auto& r) { s = split_sum_kernel<T>(r, n); });
+    return s;
+}
+
+/// @brief The five's checksum, array by array.
+template <sd::Variant V>
+double checksum(const SplitStore<V>& st, Int sz)
+{
+    return split_sum(st.a1, sz) + split_sum(st.a2, sz) + split_sum(st.a3, sz) + split_sum(st.a4, sz) +
+           split_sum(st.a5, sz);
+}
+
+/// @brief The ten's checksum, array by array.
+template <sd::Variant V>
+double ten_checksum(const SplitTen<V>& t, Int sz)
+{
+    return split_sum(t.i, sz) + split_sum(t.c, sz) + split_sum(t.f, sz) + split_sum(t.s, sz) + split_sum(t.ch, sz) +
+           split_sum(t.l, sz) + split_sum(t.ul, sz) + split_sum(t.q, sz) + split_sum(t.b, sz) + split_sum(t.bb, sz);
+}
+
+/// @brief shrink_bench's advisor_tick for the fifteen: RechunkDecider::consider() of each
+///        (nothing for the fused stores, whose fifteen stay at S).
+template <typename Store, typename Ten>
+void advise_fifteen(sd::RechunkDecider& /*d*/, int /*tick*/, const Store& /*st*/, const Ten* /*t*/)
+{
+}
+template <sd::Variant V>
+void advise_fifteen(sd::RechunkDecider& d, int tick, const SplitStore<V>& st, const SplitTen<V>* t)
+{
+    split_for_fields(
+        [&](auto fc)
+        {
+            constexpr int F = decltype(fc)::value;
+            (void)d.consider(*split_field<F>(st, *t).a, tick, split_names[F]);
+        });
+    (void)d.consider(*t->q.a, tick, "array_quant");
+}
+
+/// @brief The fifteen's chunk sizes ("" for the fused stores).
+template <typename Store, typename Ten>
+std::string fifteen_sizes(const Store& /*st*/, const Ten* /*t*/)
+{
+    return "";
+}
+template <sd::Variant V>
+std::string fifteen_sizes(const SplitStore<V>& st, const SplitTen<V>* t)
+{
+    std::string s;
+    split_for_fields(
+        [&](auto fc)
+        {
+            constexpr int F = decltype(fc)::value;
+            s += std::string(F == 0 ? "" : ", ") + split_names[F] + " " +
+                 std::to_string(split_field<F>(st, *t).a->chunk_size());
+        });
+    return s + ", array_quant " + std::to_string(t->q.a->chunk_size());
+}
+
+template <typename Store>
+constexpr bool is_split = false;
+template <sd::Variant V>
+constexpr bool is_split<SplitStore<V>> = true;
 
 // ─── The fifteen main arrays' advisor, analysis only (--advise_main) ─────────────────────
 //
@@ -2062,8 +3054,6 @@ struct Result
 // what each would bring: at every advisor tick, the ChunkSizeAdvisor's report of each of the
 // fifteen, then the memory at S, at the best common size, and with each at its own best; and a
 // dry-run RechunkDecider on the summed report, for when a common move would be decided.
-
-bool g_advise_main = false;
 
 /// @brief The fifteen's reports over the advisor's ticks (analysis only, nothing re-chunked).
 class MainAdvice
@@ -2257,7 +3247,8 @@ Result run(Int                        sz,
     std::optional<Store>  held;
     std::optional<Extras> xheld;
     std::optional<Ten>    theld;
-    r.ten = with_ten;
+    r.ten   = with_ten;
+    r.split = is_split<Store>;
     // The allocation timed too: the views' (and their zero-initialisation) against the arenas'
     // first buffers, while the growth of the arenas falls in the fill.
     r.t.alloc = timed(
@@ -2290,7 +3281,7 @@ Result run(Int                        sz,
         {
             (void)compress_all15(st, ten());
         }
-        else
+        else if constexpr (!is_split<Store>) // --split_kernels needs the ten (main)
         {
             (void)st.compress();
         }
@@ -2321,6 +3312,10 @@ Result run(Int                        sz,
             {
                 advise_main(main_advice, tick, st, with_ten ? &ten() : static_cast<const Ten*>(nullptr));
             }
+            if (with_ten)
+            {
+                r.t.advise += timed([&] { advise_fifteen(decider, tick, st, &ten()); });
+            }
             r.x.advise += timed([&] { xs.advise(decider, tick++, xn); });
         }
         if (k % freq_reset == 0)
@@ -2332,7 +3327,7 @@ Result run(Int                        sz,
                     {
                         reset_all(st, ten(), sz, win);
                     }
-                    else
+                    else if constexpr (!is_split<Store>)
                     {
                         reset(st, sz, win);
                     }
@@ -2351,7 +3346,7 @@ Result run(Int                        sz,
                 r.t.reads += timed([&] { reads_all(st, ten(), win, r.reads); });
                 r.t.rmw += timed([&] { val_sum += rmw_all(st, ten(), win); });
             }
-            else
+            else if constexpr (!is_split<Store>)
             {
                 r.t.around += timed([&] { around(st, sz, k, win); });
                 r.t.rewrite += timed([&] { rewrite(st, k, win); });
@@ -2392,6 +3387,11 @@ Result run(Int                        sz,
         std::printf("  advisor: %d ticks, %ld analyses (%.3f ms), %zu re-chunk(s) (%.3f ms)%s; sizes now: %s\n", tick,
                     decider.analyses(), decider.analysis_seconds() * 1e3, decider.events().size(),
                     decider.rechunk_seconds() * 1e3, g_rechunk_dry ? ", dry run" : "", xs.sizes().c_str());
+        const std::string fifteen = with_ten ? fifteen_sizes(st, &ten()) : std::string();
+        if (!fifteen.empty())
+        {
+            std::printf("  the fifteen now: %s\n", fifteen.c_str());
+        }
         decider.print_log(stdout);
     }
     main_advice.print();
@@ -2437,13 +3437,18 @@ void report(const Result& s, const Result& f)
     line("loop: 2 read-modify-write passes", s.t.rmw, f.t.rmw);
     line("loop: resets", s.t.reset, f.t.reset);
     line("loop: compress()", s.t.compress, f.t.compress);
-    const double ls = s.t.around + s.t.rewrite + s.t.reads + s.t.rmw + s.t.reset + s.t.compress;
-    const double lf = f.t.around + f.t.rewrite + f.t.reads + f.t.rmw + f.t.reset + f.t.compress;
+    if (s.split)
+    {
+        std::printf("  %-34s %10.3f ms\n", "loop: advisor and re-chunks", s.t.advise * 1e3);
+    }
+    const double ls = s.t.around + s.t.rewrite + s.t.reads + s.t.rmw + s.t.reset + s.t.compress + s.t.advise;
+    const double lf = f.t.around + f.t.rewrite + f.t.reads + f.t.rmw + f.t.reset + f.t.compress + f.t.advise;
     line("loop: total", ls, lf);
     std::printf("  memory at the end: %.3f GB against %.3f GB flat (%.1f%%)\n", s.gb_end, f.gb_end,
                 100.0 * s.gb_end / f.gb_end);
     const auto close = [](double a, double b) { return a == b || (a - b) * (a - b) <= 1e-20 * b * b; };
-    const bool same  = s.check == f.check && close(s.val_sum, f.val_sum) && s.reads.long_val == f.reads.long_val &&
+    // Split kernels: the checksum summed array by array, another order of the additions.
+    const bool same = (s.split ? close(s.check, f.check) : s.check == f.check) && close(s.val_sum, f.val_sum) && s.reads.long_val == f.reads.long_val &&
                        close(s.reads.v_real, f.reads.v_real) && close(s.reads.v_im, f.reads.v_im);
     std::printf("  checksums %s the flat run's\n", same ? "equal to" : "DIFFERENT from");
 
@@ -2484,7 +3489,28 @@ struct Stores
     using Ten    = ShrinkTen<S, V>;
 };
 
+/// @brief --split_kernels: the fifteen as DynArrays, one kernel per array; the extras as above.
+template <sd::Variant V>
+struct SplitStores
+{
+    using Store  = SplitStore<V>;
+    using Extras = ShrinkExtras<1024, V>;
+    using Ten    = SplitTen<V>;
+};
+
 } // namespace
+
+#ifdef KSB_SPLIT_VARIANT
+
+// kokkos_shrink_bench_split_<variant>.cu: this variant's --split_kernels run, nothing else.
+ksb::Result ksb::KSB_SPLIT_FN(Int sz, Int interval, Int iters, Int compress_every, const std::vector<Window>& windows,
+                              const ExtraSizes& xn, bool with_ten)
+{
+    using S = SplitStores<sd::Variant::KSB_SPLIT_VARIANT>;
+    return run<S::Store, S::Extras, S::Ten>(sz, interval, iters, compress_every, windows, xn, with_ten);
+}
+
+#else
 
 int main(int argc, char** argv)
 {
@@ -2513,6 +3539,10 @@ int main(int argc, char** argv)
             else if (a == "--advisor_period" && k + 1 < argc)
             {
                 g_advisor_period = std::max<Int>(std::atoll(argv[++k]), 0);
+            }
+            else if (a == "--split_kernels")
+            {
+                g_split = true;
             }
             else if (a == "--advise_main")
             {
@@ -2587,6 +3617,18 @@ int main(int argc, char** argv)
     {
         const std::vector<Window> windows  = make_windows(sz, interval, iters);
         const bool                with_ten = !no_others;
+#ifndef CHUNK_KSB_SPLIT
+        if (g_split)
+        {
+            std::printf("kokkos_shrink_bench: --split_kernels not built (CMake -DCHUNK_KOKKOS_SPLIT_KERNELS=ON)\n");
+            return 1;
+        }
+#endif
+        if (g_split && !with_ten)
+        {
+            std::printf("kokkos_shrink_bench: --split_kernels runs the fifteen arrays, not with --no_others\n");
+            return 1;
+        }
         const Result              flat =
             run<FlatStore, FlatExtras, FlatTen>(sz, interval, iters, compress_every, windows, xn, with_ten);
         const auto one = [&](auto tag, const char* title)
@@ -2598,18 +3640,40 @@ int main(int argc, char** argv)
             std::printf("\n-- %s against the flat views --\n", title);
             report(s, flat);
         };
+        // --split_kernels: each variant's run in its own translation unit (run_split_*).
+        const auto split_one = [&]([[maybe_unused]] auto fn, [[maybe_unused]] const char* title)
+        {
+#ifdef CHUNK_KSB_SPLIT
+            const Result s = fn(sz, interval, iters, compress_every, windows, xn, with_ten);
+            std::printf("\n-- %s against the flat views --\n", title);
+            report(s, flat);
+#endif
+        };
         using sd::Variant;
+        // --split_kernels: after each fused run, the same variant with one kernel per array.
         if (any)
         {
             one(std::type_identity<Stores<1024, Variant::zero_any>>{}, "zero_any, S = 1024");
+            if (g_split)
+            {
+                split_one(ksb::run_split_zero_any, "zero_any, split kernels");
+            }
         }
         if (zero)
         {
             one(std::type_identity<Stores<1024, Variant::zero>>{}, "zero, S = 1024");
+            if (g_split)
+            {
+                split_one(ksb::run_split_zero, "zero, split kernels");
+            }
         }
         if (zov)
         {
             one(std::type_identity<Stores<1024, Variant::zero_or_value>>{}, "zero_or_value, S = 1024");
+            if (g_split)
+            {
+                split_one(ksb::run_split_zero_or_value, "zero_or_value, split kernels");
+            }
         }
     }
     catch (const std::exception& e)
@@ -2619,3 +3683,5 @@ int main(int argc, char** argv)
     }
     return 0;
 }
+
+#endif // KSB_SPLIT_VARIANT
