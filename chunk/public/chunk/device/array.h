@@ -69,7 +69,7 @@
 #include "chunk/device/motif.h"         // kernels::compress_pattern, make_motif, MotifTable, MotifRepeats
 #include "chunk/device/packed.h"        // unit_t, units_v, buffer_bytes_v, elem_load, unit_of
 #include "chunk/device/view.h"          // View
-#include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, detail::motif_element
+#include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, internal::motif_element
 #include "chunk/internal/same_value.h"  // same_value
 #include "chunk/internal/wrapping.h"    // internal::wrapping_sub (state_motif)
 
@@ -1629,7 +1629,7 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
                 if (entry >= 0)
                 {
                     h[c].motif    = motifs_ + static_cast<std::size_t>(entry) * S;
-                    h[c].constant = detail::motif_element(cs.data[0], cs.value);
+                    h[c].constant = internal::motif_element(cs.data[0], cs.value);
                     continue;
                 }
             }
@@ -1689,7 +1689,7 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
                 {
                     out[e] = e >= valid                           ? T{}
                              : cs.kind == ChunkKind::materialised ? cs.data[e]
-                             : cs.kind == ChunkKind::motif        ? detail::motif_element(cs.data[e], cs.value)
+                             : cs.kind == ChunkKind::motif        ? internal::motif_element(cs.data[e], cs.value)
                                                                   : cs.value; // a constant it does not fold to
                 }
             }

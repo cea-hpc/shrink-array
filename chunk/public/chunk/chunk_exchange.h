@@ -63,7 +63,7 @@
 #include "chunk/internal/bit_words.h"         // bits::WordT, bits::word_bits (a Bit chunk's data)
 #include "chunk/internal/chunk_traits.h"      // is_zero_any_family_v, has_motif_state_v
 #include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size
-#include "chunk/internal/chunk_state.h"       // ChunkKind, ChunkState, ArrayState, detail::motif_element
+#include "chunk/internal/chunk_state.h"       // ChunkKind, ChunkState, ArrayState, internal::motif_element
 #include "chunk/internal/const_slot.h"        // ConstSlot
 #include "chunk/internal/relaxed_element.h"   // load_element_relaxed (a motif chunk's offset)
 #include "chunk/config.h"                     // build_config::chunk_dynamic
@@ -214,7 +214,7 @@ template <ExchangeableArray Arr>
         const auto        elems = std::make_unique_for_overwrite<T[]>(count); // not std::vector: bool
         for (std::size_t k = 0; k < count; ++k)
         {
-            elems[k] = detail::motif_element(state.data[k], state.value);
+            elems[k] = internal::motif_element(state.data[k], state.value);
         }
         if constexpr (has_motif_state_v<ChunkType>)
         {
