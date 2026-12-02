@@ -30,7 +30,7 @@
 //   run INSIDE the region -- by a writer whose candidate list crossed the
 //   threshold (trigger_compression_if_needed -> make_block_compression) --
 //   CASes `values` to the constant and frees the old buffer at once
-//   (clear_int_st -> free_block_to_pool). Nothing orders the two: the
+//   (compress_to_constant -> free_block_to_pool). Nothing orders the two: the
 //   write/compress handshake (start(), steal_mark) waits for WRITERS only.
 //
 //     CHUNK_STD_ALLOC    the buffer goes back to malloc: use-after-free. ASan

@@ -12,7 +12,7 @@ out of the runs' environment). Formerly omp_speedup.py.
 For each executable and each thread count from --min-threads to --max-threads
 (powers of two, plus the max), --reps runs of
 
-    OMP_NUM_THREADS=<t> OMP_PROC_BIND=close OMP_PLACES=cores \\
+    OMP_NUM_THREADS=<t> OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=active \\
         <exe> --mode perf --no_io --multiply <M> [extra args]
 
 interleaved (repetition outer, then threads, then executables: a drift of the
@@ -439,7 +439,10 @@ def fmt_hms(s):
 def run_one(exe, threads, bench_args, a, log_path):
     env = dict(os.environ, OMP_NUM_THREADS=str(threads),
                OMP_PROC_BIND=os.environ.get("OMP_PROC_BIND", "close"),
-               OMP_PLACES=os.environ.get("OMP_PLACES", "cores"))
+               OMP_PLACES=os.environ.get("OMP_PLACES", "cores"),
+               # numa_launch.pinned_env: libgomp's default wait policy put the
+               # curves down past 128 threads on GH200.
+               OMP_WAIT_POLICY=os.environ.get("OMP_WAIT_POLICY", "active"))
     # The std backend (and the TBB bench) read CHUNK_NUM_THREADS before
     # OMP_NUM_THREADS: left in the environment, it would pin every point.
     env.pop("CHUNK_NUM_THREADS", None)

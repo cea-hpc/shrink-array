@@ -97,17 +97,17 @@ le chunk est dans l'un de trois états :
 | état | `values` pointe vers | test |
 |---|---|---|
 | compressé à la première valeur | le tampon constant `first_value_buffer_` (que des 0) | `is_first_value()` |
-| compressé à la seconde valeur | le tampon constant `second_value_buffers[idx]` | `is_second_value(idx)` |
-| matérialisé | un tampon privé, alloué pour ce chunk | `written(idx)` |
+| compressé à la seconde valeur | le tampon constant `second_value_buffers[second_index]` | `is_second_value(second_index)` |
+| matérialisé | un tampon privé, alloué pour ce chunk | `written(second_index)` |
 
 Les tampons constants sont **alloués une seule fois** et partagés par tous les chunks
 concernés. Leur taille est `const_buffer_size` (la taille de chunk en géométrie fixe,
 `chunk_dyn_max_size` en géométrie dynamique). Il existe un tampon `second_value_buffer_` par seconde
-valeur déclarée, repéré par un **indice** `idx`.
+valeur déclarée, repéré par un **indice** `second_index`.
 
 > Attention : `zero_or_value::Chunk::written()` **sans argument** est réservé à `bool` et renvoie `false`
 > pour tout autre type. Pour savoir si un chunk non booléen est matérialisé, il faut
-> `written(idx)` avec l'indice de la seconde valeur du tableau
+> `written(second_index)` avec l'indice de la seconde valeur du tableau
 > (`zero_or_value::Array::chunk_written(j)` le fait).
 
 ### 4.2 Le registre des secondes valeurs
@@ -117,10 +117,10 @@ La seconde valeur **n'est pas stockée dans le tableau** : elle vit dans le regi
 triplet `ArrayInfo` :
 
 ```
-(second_value, idx, array_id)
+(second_value, second_index, array_id)
 ```
 
-- `idx` : l'indice du tampon constant `second_value_buffer_` de cette valeur ;
+- `second_index` : l'indice du tampon constant `second_value_buffer_` de cette valeur ;
 - `array_id` : le numéro du tableau, qui indexe les tables de métadonnées par tableau
   (par exemple les drapeaux « déjà candidat à la compression »).
 
@@ -195,13 +195,13 @@ const T* values_loc = chunk.values_load();
 // 1. first_value sur un chunk déjà à first_value : rien à faire
 if (is_first_value_equal_to(values_loc, v)) return v;
 
-set_info_second_value_idx();   // second_value et idx, depuis le miroir
+set_info_second_value_idx();   // second_value et second_index, depuis le miroir
 
 // 2. second_value sur un chunk à second_value_buffer_, ou sur un élément qui la contient déjà :
 //    rien à faire -- sauf si des écritures différées sont en attente sur le chunk
 //    (une ancienne opération appliquée plus tard écraserait la valeur laissée en place)
 if (!chunk.pending_any())
-    if (v == second_value && (values_loc == chunk.second_value_ptr(idx) || values_loc[elem_offset] == second_value))
+    if (v == second_value && (values_loc == chunk.second_value_ptr(second_index) || values_loc[elem_offset] == second_value))
         return v;
 
 // 3. sinon : le corps de l'écriture, confié au moteur d'écriture
@@ -394,11 +394,11 @@ flowchart TD
     A["items (rang, second_value)"] --> B["protocole du compresseur<br/>(CompressionManager::start)"]
     B --> C["pour chaque entrée : figer la taille<br/>du chunk (n_elems de l'entrée)"]
     C --> D["classify_candidate : parcourir le chunk"]
-    D -->|"tout = first_value"| E["items ll_compt1"]
-    D -->|"tout = second_value"| F["items ll_compt2"]
+    D -->|"tout = first_value"| E["items compressible_to_first"]
+    D -->|"tout = second_value"| F["items compressible_to_second"]
     D -->|"sinon"| G["rien (drapeau remis à zéro)"]
     E --> H["clear : rendre le tampon,<br/>values -> first_value_buffer_"]
-    F --> I["clear : rendre le tampon,<br/>values -> second_value_buffers[idx]"]
+    F --> I["clear : rendre le tampon,<br/>values -> second_value_buffers[second_index]"]
     H --> J["remettre les drapeaux à zéro,<br/>vider la items, finish()"]
     I --> J
     G --> J
@@ -406,8 +406,8 @@ flowchart TD
 
 Le **parcours** (`classify_candidate`) ne concerne que les chunks matérialisés. Il
 compare chaque élément aux deux constantes et s'arrête dès que les deux hypothèses sont
-réfutées. Un chunk uniforme à 0 va dans `ll_compt1`, un chunk uniforme à la seconde valeur
-dans `ll_compt2`.
+réfutées. Un chunk uniforme à 0 va dans `compressible_to_first`, un chunk uniforme à la seconde valeur
+dans `compressible_to_second`.
 
 La **libération** (famille `clear`) remet le tampon dans la liste de réutilisation du thread,
 à la **taille propre du chunk**. C'est ce qui évite de ranger un tampon de 4096 éléments dans
@@ -491,7 +491,7 @@ Le rechunk passe par `copy_range` pour reconstruire le nouveau tableau.
 Sur la variante zero_any, un chunk que `fill_range` couvre entièrement prend la valeur pour
 constante **par son seul état** (`zero_any::Chunk::fill_constant_st`), quels que soient la valeur et
 l'état du chunk : un chunk matérialisé passe par l'effacement de la compression elle-même
-(`clear_int_st` : tampon rendu, constante installée, sans balayage) ; un chunk compressé change de
+(`compress_to_constant` : tampon rendu, constante installée, sans balayage) ; un chunk compressé change de
 constante sur place -- case de seconde valeur (enregistrée par `find_or_register_second_value`), type,
 puis pointeur de valeurs, l'ordre que garde l'effacement. Aucun tampon n'est alloué, rempli, balayé
 ni rendu, et rien n'est mis en file. La constante que le chunk tenait reste enregistrée : aucun
@@ -535,8 +535,8 @@ morceau, la règle est donc celle de `fill_range_mt`).
 **Trois points propres à `zero_or_value`**, corrigés en septembre 2026, qui justifiaient auparavant de
 le laisser sur le chemin élément par élément :
 
-- le test « ce chunk est-il matérialisé ? » doit appeler `written(idx)` avec l'indice de
-  seconde valeur du tableau (`internal::materialised(a, ch, idx2)`) : `written()` sans argument
+- le test « ce chunk est-il matérialisé ? » doit appeler `written(second_index)` avec l'indice de
+  seconde valeur du tableau (`internal::materialised(a, ch, second_index)`) : `written()` sans argument
   est réservé à `bool` et renvoie `false` pour les autres types ;
 - la mise en file (`internal::queue_for_compression`) doit **charger la seconde valeur** avant
   d'ajouter le chunk (`set_info_on_chunk()`), puisque les listes de `zero_or_value` sont indexées par

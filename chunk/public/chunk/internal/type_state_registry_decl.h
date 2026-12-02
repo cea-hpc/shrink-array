@@ -114,13 +114,13 @@ class TypeStateRegistryParallelInterface<Derived, true>
     bool flush_all_deferred(this Derived& self, bool in_parallel);
 
     /// Redistributes the free blocks of every type across threads.
-    void load_balance_list_block_free(this const Derived& self);
+    void load_balance_reuse_list(this const Derived& self);
 
     /// @return True as soon as one type's free lists are unbalanced enough to be worth a pass.
-    [[nodiscard]] bool need_load_balance_list_block_free(this const Derived& self);
+    [[nodiscard]] bool need_load_balance_reuse_list(this const Derived& self);
 
     /// Empties the per-thread free-block lists of every type (teardown).
-    void clear_list_block_free_thr(this Derived& self);
+    void clear_reuse_list(this Derived& self);
 
     /// Destroys the per-thread free-block list containers themselves (teardown).
     void delete_list_block_chunk_free_itself(this const Derived& self);
@@ -140,7 +140,7 @@ class TypeStateRegistryParallelInterface<Derived, true>
 
   private:
     /// Resizes every manager's per-thread free-block lists to the current thread count.
-    void resize_all_list_block_free_thr(this const Derived& self);
+    void resize_all_reuse_lists(this const Derived& self);
 
     /// Allocates the first block of each per-thread allocator (no-op in std-alloc builds).
     void alloc_chunk_allocator_thr(this const Derived& self);
@@ -476,7 +476,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
     /// manager registered after them.
     std::vector<unsigned int> registered_sizes_;
 
-    // The block-free-list verbs (load_balance_list_block_free() & co.) live in
+    // The block-free-list verbs (load_balance_reuse_list() & co.) live in
     // TypeStateRegistryParallelInterface: they forward to manager virtuals that only
     // TypeStateParallelInterface<true> declares.
 };

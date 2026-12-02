@@ -178,11 +178,14 @@ jobs:
             cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_STD_ALLOC=ON
             install: true
           # The std backend (the library's own std::jthread team, no OpenMP) and
-          # the TBB adaptor: std_thread_validation and tbb_validation.
+          # the TBB adaptor: std_thread_validation and tbb_validation. Installed
+          # too: the std backend's headers (pmp_std*.h) and its Threads
+          # dependency reach a find_package() consumer.
           - name: std + TBB
             runner: ubuntu-24.04
             cmake_args: -DCHUNK_THREADS=std -DCHUNK_WITH_TBB=ON
             tbb: true
+            install: true
     env:
       CC: gcc-14
       CXX: g++-14

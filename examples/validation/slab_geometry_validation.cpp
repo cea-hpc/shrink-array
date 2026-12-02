@@ -26,7 +26,7 @@
 // the same size whatever the chunk size: after a re-chunk, a buffer of the old
 // size is freed while the ambient size may already be the new one.
 //
-// TCCAllocator::slab_bytes_for() must not shrink a slab whose capacity exceeds
+// SideLinkSlab::slab_bytes_for() must not shrink a slab whose capacity exceeds
 // what the unsigned-short free list can index: for small elements (a chunk of
 // bools is a few bytes) that would make the geometry depend on the element
 // size (8- and 16-byte elements in one 2 MiB budget getting 256 KiB and
@@ -45,7 +45,7 @@
 #include <format>  // std::format
 #include <string>  // std::string
 
-#include "fast_allocators/tc_allocator.h" // TCTypeCAllocator, TCCAllocator
+#include "fast_allocators/tc_allocator.h" // TCTypeCAllocator, SideLinkSlab
 #include "chunk/print.h"                  // shrink_array::println
 
 using shrink_array::println;
@@ -71,8 +71,8 @@ int check_pair(int small_bytes, int large_bytes, std::uintptr_t budget)
     {
         const auto* const               other = (alloc == &a_small) ? &a_large : &a_small;
         const char*                     block = alloc->alloc();
-        const fast_alloc::TCCAllocator* own   = alloc->slab_of(block);
-        const fast_alloc::TCCAllocator* seen  = other->slab_of(block);
+        const fast_alloc::SideLinkSlab* own   = alloc->slab_of(block);
+        const fast_alloc::SideLinkSlab* seen  = other->slab_of(block);
         const bool ok = own != nullptr && seen == own && own->owner == static_cast<const void*>(alloc);
         if (!ok)
         {

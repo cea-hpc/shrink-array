@@ -45,7 +45,7 @@ std::string value_repr(const V& value)
     return std::format("{}", logging::detail::fmt_arg(value));
 }
 
-namespace detail
+namespace internal
 {
 /**
  * @brief Report the failure @p msg at @p loc and abort: the log's fatal
@@ -59,7 +59,7 @@ namespace detail
     constexpr std::string_view prefix = build_config::is_debug ? "[DEBUG_INVARIANT_FAILURE] " : "[CRITICAL_FAILURE] ";
     logging::fatal_report(prefix, loc, msg);
 }
-} // namespace detail
+} // namespace internal
 
 /**
  * @brief Report a broken invariant -- location, message, backtrace -- and abort.
@@ -78,7 +78,7 @@ template <typename... Args>
 {
     char              msg[logging::line_max];
     const std::size_t len = logging::detail::format_message(msg, fmt, std::forward<Args>(args)...);
-    detail::invariant_report(loc, std::string_view{msg, len});
+    internal::invariant_report(loc, std::string_view{msg, len});
 }
 
 // --- The Frontend Macro ---

@@ -151,6 +151,29 @@ temps que les lectures. Médiane du tableau, ns par élément :
   acquire du chemin de lecture ; ses ldar (loads seq_cst) sont tous dans les chemins de
   compression, de purge et de fin de phase.
 
+### 2.5 La politique d'attente de libgomp au-delà de 128 threads
+
+Avec la politique d'attente par défaut de libgomp, un thread qui attend à une
+barrière ou entre deux régions tourne un moment, puis s'endort dans le noyau.
+Réveiller une équipe de 256 threads répartie sur les 4 sockets d'un GH200 à
+chaque région coûte plus que le travail : `shrink_bench` zero_any@dyn (int64,
+gcc 16.1), temps de calcul :
+
+| threads | défaut | `OMP_WAIT_POLICY=active` | `passive` |
+|---|---|---|---|
+| 128 | 6,9 s | 6,5 s | 9,9 s |
+| 256 | 11,2 s | 6,75 s | 16,2 s |
+
+`GOMP_SPINCOUNT=10000000` donne la même chose qu'`active` ; zero_or_value le
+même tableau (12,4 -> 7,6 s à 256). Au profil, le défaut passait ~20 % dans
+`gomp_team_barrier_wait_end` et ~15 % de threads inactifs entre les régions.
+La bibliothèque ne peut pas choisir pour le programme (libgomp lit son
+environnement au chargement) : une mesure de passage à l'échelle passe donc
+**`OMP_WAIT_POLICY=active`** ; les lanceurs Python (`numa_launch.pinned_env`,
+`thread_speedup.py`) le posent sauf si l'environnement en nomme un autre. Le
+prix : chaque thread qui attend garde son cœur occupé -- une exécution qui
+partage ses cœurs (une compilation à côté) veut `passive`.
+
 ## 3. Recettes
 
 **Le coût de l'advisor sur un même binaire** (trois tours, moyennes) :
@@ -164,7 +187,7 @@ for r in 1 2 3; do
       dry_run)    opt="--rechunk_dry_run" ;;
       normal)     opt="" ;;
     esac
-    t=$(OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores $BIN --mode perf --no_io $opt 2>/dev/null \
+    t=$(OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=active $BIN --mode perf --no_io $opt 2>/dev/null \
         | grep -oE "Elapsed time computation : [0-9.]+" | awk '{print $NF}')
     echo "$mode $t" >> /tmp/modes.txt
   done
@@ -177,7 +200,7 @@ ralentissement vient des rechunks ou de ce qui les suit :
 
 ```
 tick_times() {
-  env "$@" CHUNK_LOG=warn,memory=info,rechunk=info OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores \
+  env "$@" CHUNK_LOG=warn,memory=info,rechunk=info OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=active \
     $BIN --mode perf --no_io 2>&1 >/dev/null \
   | while read -r l; do
       case "$l" in
