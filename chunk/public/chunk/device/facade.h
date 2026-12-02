@@ -591,4 +591,44 @@ void DynArrayCore<A, T, V, Sizes...>::rechunk_now(unsigned int s, unsigned long 
     a_                            = std::move(next);
 }
 
+/// @brief A facade Array: one device::Array underneath, at a chunk size fixed at compile time.
+template <typename A>
+concept StaticArray = requires(A& a) { a.native(); };
+
+/// @brief @p f(the device::Array under @p a): a facade Array's, or a DynArray's of the moment.
+template <typename A, typename F>
+decltype(auto) with_native(A& a, F&& f)
+{
+    if constexpr (StaticArray<A>)
+    {
+        return f(a.native());
+    }
+    else
+    {
+        return a.visit([&f](auto& x) -> decltype(auto) { return f(x.native()); });
+    }
+}
+
+/// @brief finish() of every array of @p a, facade Arrays or DynArrays, after the caller's
+///        wait for its kernels: device::finish_all when every chunk size is known at compile
+///        time; else one wait for all the counters (device::wait_counters), then each array's
+///        finish_end(), whose settle launches no longer go in one kernel (a DynArray's size is
+///        known at run time only). kokkos_shrink_bench --split_kernels waited once per array
+///        and per phase, a fence and a copy each: about 2 ms an iteration for its fifteen
+///        (MI300A).
+template <typename... A>
+void finish_all(A&... a)
+{
+    if constexpr ((StaticArray<A> && ...))
+    {
+        device::finish_all(a.native()...);
+    }
+    else
+    {
+        const CounterSlot slots[] = {with_native(a, [](auto& x) { return x.counter_slot(); })...};
+        device::wait_counters(slots, static_cast<int>(sizeof...(A)));
+        (with_native(a, [](auto& x) { x.finish_end(); }), ...);
+    }
+}
+
 } // namespace shrink_array::device::facade

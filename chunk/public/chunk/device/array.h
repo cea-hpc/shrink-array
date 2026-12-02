@@ -2141,16 +2141,12 @@ void Array<T, S, V>::shrink_to_fit()
     }
 }
 
-/// @brief finish() of every array of @p a with one wait for all: their counters copied into
-///        pinned host memory by one kernel (per gather_max arrays), one synchronize(), each
-///        array finished from its copy. A phase that wrote several arrays (kokkos_shrink_bench's
-///        five) waited once per array, a synchronisation and a blocking copy each: most of such
-///        a phase's time when its kernels are small.
-template <typename... A>
-void finish_all(A&... a)
+/// @brief The counters of the @p n arrays of @p slots copied into their pinned host copies,
+///        one gather_counters launch per gather_max arrays, then one synchronize(): the wait of
+///        finish_all(), which arrays known at run time share too (facade::finish_all over
+///        DynArrays: then each array's finish_end()).
+inline void wait_counters(const CounterSlot* slots, int n)
 {
-    const CounterSlot slots[] = {a.counter_slot()...};
-    constexpr int     n       = static_cast<int>(sizeof...(A));
     for (int k = 0; k < n; k += kernels::gather_max)
     {
         kernels::CounterGather<WriteCounters> g{};
@@ -2163,6 +2159,19 @@ void finish_all(A&... a)
         kernels::gather_counters<<<1, 32>>>(g);
     }
     synchronize();
+}
+
+/// @brief finish() of every array of @p a with one wait for all: their counters copied into
+///        pinned host memory by one kernel (per gather_max arrays), one synchronize(), each
+///        array finished from its copy. A phase that wrote several arrays (kokkos_shrink_bench's
+///        five) waited once per array, a synchronisation and a blocking copy each: most of such
+///        a phase's time when its kernels are small.
+template <typename... A>
+void finish_all(A&... a)
+{
+    const CounterSlot slots[] = {a.counter_slot()...};
+    constexpr int     n       = static_cast<int>(sizeof...(A));
+    wait_counters(slots, n);
     if constexpr (n <= kernels::settle_batch_max)
     {
         // The arrays whose phase only published fresh buffers: one settle kernel for all of
