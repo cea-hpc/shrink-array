@@ -664,8 +664,11 @@ alors qu'on passe à une taille plus fine justement parce que beaucoup se replie
 `release_free()` ne rend jamais une arène en usage. Depuis e8064c4e8 la première arène vient du
 rapport, `rechunk_buffers()` : les chunks matérialisés à la nouvelle taille
 (`ChunkSizeEstimate::mat`) et un huitième, comme `grow_arena` ; une copie qui en demande plus la
-fait grandir. T1000, 2^25, zero_any : 6 Mo libres après les rechunks, 13 Mo sans (le GH200 à
-remesurer).
+fait grandir. T1000, 2^25, zero_any : 6 Mo libres après les rechunks, 13 Mo sans. GH200, le
+run ci-dessus à 0b6c59de6 (deux runs de chaque) : 15 Mo libres après les rechunks, 53 Mo avant
+e8064c4e8 et 23 Mo en dry run ; les mêmes décisions, les rechunks 1,9 et 2,1 ms (la copie n'a pas
+fait grandir l'arène), la boucle de struct, mask, conn 694 et 672 ms contre 687 et 683 en dry run
+(du bruit).
 
 ## 10. Modèle mémoire et règles de code device
 
