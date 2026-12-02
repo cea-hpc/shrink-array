@@ -69,7 +69,7 @@ using Ref = facade::Ref<T, S, V>;
 template <typename T, unsigned int S, Variant V>
 using WriteAccess = facade::WriteAccess<T, S, V>;
 
-namespace step_detail
+namespace internal
 {
 /// @brief The kernel body of Array::parallel_for_in_steps: f(w, i).
 template <typename T, unsigned int S, Variant V, typename F>
@@ -83,7 +83,7 @@ struct Body
         f(w, i);
     }
 };
-} // namespace step_detail
+} // namespace internal
 
 /**
  * @brief A device array for Kokkos codes: the device::Array it owns and the phases. The calls
@@ -193,7 +193,7 @@ class Array : public facade::ArrayCore<T, S, V>
                               {
                                   Kokkos::parallel_for("shrink_array::kokkos::Array::parallel_for_in_steps",
                                                        Kokkos::RangePolicy<>(s_lo, s_hi),
-                                                       step_detail::Body<T, S, V, F>{write(), f});
+                                                       internal::Body<T, S, V, F>{write(), f});
                                   end_write();
                                   (void)compress_range(s_lo, s_hi);
                               });
@@ -268,7 +268,7 @@ unsigned long long compress(A&... a)
     return facade::compress_all(a...);
 }
 
-namespace range_detail
+namespace internal
 {
 /// @brief A source of transform_ranges as device::transform_ranges takes it: a facade array by
 ///        its View, anything else (a Kokkos::View, a pointer, a device::View) as is.
@@ -283,7 +283,7 @@ const Src& source(const Src& s) noexcept
 {
     return s;
 }
-} // namespace range_detail
+} // namespace internal
 
 /// @brief a(i) = @p value for i in [@p first, @p last), a phase of its own: fences Kokkos, then
 ///        device::fill_range (chunk/device/range_ops.h). The chunks the range covers whole fold
@@ -335,7 +335,7 @@ template <typename T, unsigned int S, Variant V, typename Op, typename... Srcs>
 void transform_ranges(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Op& op, const Srcs&... srcs)
 {
     Kokkos::fence("shrink_array::kokkos::transform_ranges");
-    device::transform_ranges(a.native(), first, last, op, range_detail::source(srcs)...);
+    device::transform_ranges(a.native(), first, last, op, internal::source(srcs)...);
 }
 
 /// @brief out(i - first) = a(i) for i in [@p first, @p last): @p out a Kokkos::View of rank 1

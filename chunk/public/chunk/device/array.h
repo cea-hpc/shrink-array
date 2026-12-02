@@ -48,8 +48,8 @@
 #include <cstdint>      // std::int64_t
 #include <algorithm>    // std::equal, std::fill_n, std::find, std::stable_sort
 #include <cstring>      // std::memcpy (Bit chunks of a state)
-#include <cstdio>       // std::fprintf, std::snprintf (warning_detail::device_warning)
-#include <cstdlib>      // std::getenv (warning_detail::device_warnings_on)
+#include <cstdio>       // std::fprintf, std::snprintf (internal::device_warning)
+#include <cstdlib>      // std::getenv (internal::device_warnings_on)
 #include <string_view>  // std::string_view (CHUNK_LOG)
 #include <atomic>       // std::atomic_ref, std::atomic_thread_fence (HostWriter)
 #include <memory>       // std::unique_ptr, std::make_unique_for_overwrite
@@ -69,9 +69,9 @@
 #include "chunk/device/motif.h"         // kernels::compress_pattern, make_motif, MotifTable, MotifRepeats
 #include "chunk/device/packed.h"        // unit_t, units_v, buffer_bytes_v, elem_load, unit_of
 #include "chunk/device/view.h"          // View
-#include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, internal::motif_element
+#include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, shrink_array::internal::motif_element
 #include "chunk/internal/same_value.h"  // same_value
-#include "chunk/internal/wrapping.h"    // internal::wrapping_sub (state_motif)
+#include "chunk/internal/wrapping.h"    // shrink_array::internal::wrapping_sub (state_motif)
 
 namespace shrink_array::device
 {
@@ -269,7 +269,7 @@ struct FoldSlot
     FoldCounts*       host;
 };
 
-namespace warning_detail
+namespace internal
 {
 /// @brief Whether the device arrays' warnings go to stderr: CHUNK_LOG (the host log's
 ///        variable, read once) below warn for its default level or for the compress channel
@@ -324,7 +324,7 @@ inline void device_warning(const char* text) noexcept
         std::fprintf(stderr, "shrink_array::device warning: further warnings suppressed\n");
     }
 }
-} // namespace warning_detail
+} // namespace internal
 
 /**
  * @brief A device array of @p T in chunks of @p S, every element @p constant at first.
@@ -1500,7 +1500,7 @@ void Array<T, S, V>::note_transient(unsigned long long transient)
     }
     transient_total_ += transient;
     const double mib = static_cast<double>(transient) * static_cast<double>(units * sizeof(P)) / 1048576.0;
-    if (warned_transient_ || mib < 64.0 || !warning_detail::device_warnings_on())
+    if (warned_transient_ || mib < 64.0 || !internal::device_warnings_on())
     {
         return;
     }
@@ -1514,7 +1514,7 @@ void Array<T, S, V>::note_transient(unsigned long long transient)
                   "kokkos:: or arcane::Array facade (docs/gpu_design.md 7.3). CHUNK_LOG=compress=error "
                   "silences this.",
                   transient, mib, 100.0 * static_cast<double>(transient) / static_cast<double>(n_chunks_));
-    warning_detail::device_warning(text);
+    internal::device_warning(text);
 }
 
 /// @details pattern, after the pass: its repeats, one per hash that two chunks or more share
@@ -1573,7 +1573,7 @@ int Array<T, S, V>::state_motif(const T* motif, std::vector<T>& table, std::vect
     std::vector<T> norm(S);
     for (unsigned int e = 0; e < S; ++e)
     {
-        norm[e] = internal::wrapping_sub(motif[e], motif[0]);
+        norm[e] = shrink_array::internal::wrapping_sub(motif[e], motif[0]);
     }
     for (std::size_t k = 0; k < sources.size(); ++k)
     {
@@ -1660,7 +1660,7 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
                 if (entry >= 0)
                 {
                     h[c].motif    = motifs_ + static_cast<std::size_t>(entry) * S;
-                    h[c].constant = internal::motif_element(cs.data[0], cs.value);
+                    h[c].constant = shrink_array::internal::motif_element(cs.data[0], cs.value);
                     continue;
                 }
             }
@@ -1720,8 +1720,8 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
                 {
                     out[e] = e >= valid                           ? T{}
                              : cs.kind == ChunkKind::materialised ? cs.data[e]
-                             : cs.kind == ChunkKind::motif        ? internal::motif_element(cs.data[e], cs.value)
-                                                                  : cs.value; // a constant it does not fold to
+                             : cs.kind == ChunkKind::motif ? shrink_array::internal::motif_element(cs.data[e], cs.value)
+                                                           : cs.value; // a constant it does not fold to
                 }
             }
         }

@@ -60,6 +60,17 @@
 namespace shrink_array::device
 {
 
+namespace internal
+{
+// The host decider's hysteresis, shared (chunk/internal/rechunk_hysteresis.h): named here so that
+// internal:: in this namespace finds them next to the device's own helpers.
+namespace rechunk_defaults = shrink_array::internal::rechunk_defaults;
+using shrink_array::internal::capped_coarsening;
+using shrink_array::internal::rechunk_settled;
+using shrink_array::internal::rechunk_wait_reason;
+using shrink_array::internal::RechunkHysteresis;
+} // namespace internal
+
 /// @brief RechunkDecider's thresholds: the host RechunkPolicy's defaults (internal::rechunk_defaults).
 struct RechunkPolicy
 {

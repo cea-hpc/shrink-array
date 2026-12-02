@@ -38,8 +38,8 @@
 
 #include "chunk/device/packed.h"        // unit_t: a buffer of Bit is words of bits
 #include "chunk/internal/host_device.h" // CHUNK_HD
-#include "chunk/internal/same_value.h"  // internal::is_std_complex, same_value, internal::bitwise_float_v
-#include "chunk/internal/wrapping.h"    // internal::wrapping_add (motif_value)
+#include "chunk/internal/same_value.h" // shrink_array::internal::is_std_complex, same_value, shrink_array::internal::bitwise_float_v
+#include "chunk/internal/wrapping.h" // shrink_array::internal::wrapping_add (motif_value)
 
 namespace shrink_array::device
 {
@@ -104,7 +104,7 @@ struct ChunkDesc<T, Variant::pattern>
 /// Whether T{} is zero bytes and a host constructor to nvcc: std::complex, a std::array of an
 /// arithmetic type (zero_value()).
 template <typename T>
-inline constexpr bool zero_bytes_v = internal::is_std_complex<T>::value;
+inline constexpr bool zero_bytes_v = shrink_array::internal::is_std_complex<T>::value;
 template <typename E, std::size_t N>
 inline constexpr bool zero_bytes_v<std::array<E, N>> = std::is_arithmetic_v<E>;
 
@@ -177,11 +177,11 @@ template <typename T, Variant V>
 }
 
 /// @brief A motif chunk's element: @p motif + @p offset, wrapping on the unsigned type of the
-///        same width (the host's internal::motif_element): the exact bits, negative offsets too.
+///        same width (the host's shrink_array::internal::motif_element): the exact bits, negative offsets too.
 template <typename T>
 [[nodiscard]] CHUNK_HD inline T motif_value(T motif, T offset) noexcept
 {
-    return internal::wrapping_add(motif, offset);
+    return shrink_array::internal::wrapping_add(motif, offset);
 }
 
 /// @brief Element @p e of chunk @p d while it holds no buffer: its constant, or its motif's
@@ -267,8 +267,8 @@ template <typename T>
  */
 template <typename T, unsigned int S, Variant V>
 inline constexpr bool zero_filled_v =
-    V != Variant::pattern && !is_packed_bit_v<T> && (std::is_integral_v<T> || internal::bitwise_float_v<T>) &&
-    (S * sizeof(T)) % 8 == 0;
+    V != Variant::pattern && !is_packed_bit_v<T> &&
+    (std::is_integral_v<T> || shrink_array::internal::bitwise_float_v<T>) && (S * sizeof(T)) % 8 == 0;
 
 /// @brief Elements [@p from, @p to) of buffer @p buf back to zero bytes, by one thread: a buffer
 ///        given back to an arena of zero_filled_v off the compression pass (rare paths).

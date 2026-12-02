@@ -66,7 +66,7 @@
 namespace shrink_array::device
 {
 
-namespace range_detail
+namespace internal
 {
 
 /// @brief f(i) = op(src[i - first]).
@@ -232,14 +232,14 @@ inline void check_range(std::int64_t first, std::int64_t last, std::int64_t n, c
     }
 }
 
-} // namespace range_detail
+} // namespace internal
 
 /// @brief a(i) = @p value for i in [@p first, @p last). Waits.
 /// @throws std::out_of_range unless 0 <= first <= last <= a.size().
 template <typename T, unsigned int S, Variant V>
 void fill_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const T& value)
 {
-    range_detail::check_range(first, last, a.size(), "device::fill_range: [first, last) outside the array");
+    internal::check_range(first, last, a.size(), "device::fill_range: [first, last) outside the array");
     a.parallel_for_chunks(first, last, FillWith<T>{value});
 }
 
@@ -248,18 +248,18 @@ void fill_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const 
 template <typename T, unsigned int S, Variant V, typename U>
 void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const U* src)
 {
-    range_detail::check_range(first, last, a.size(), "device::copy_range: [first, last) outside the array");
-    a.parallel_for_chunks(first, last, range_detail::FromPointer<T, U, range_detail::Identity>{src, first, {}});
+    internal::check_range(first, last, a.size(), "device::copy_range: [first, last) outside the array");
+    a.parallel_for_chunks(first, last, internal::FromPointer<T, U, internal::Identity>{src, first, {}});
 }
 
 /// @brief copy_range() from a contiguous container of device-accessible elements (a
 ///        Kokkos::View, an Arcane Span...), its first last - first elements. Waits.
 /// @throws std::out_of_range if it holds fewer.
-template <typename T, unsigned int S, Variant V, range_detail::contiguous C>
+template <typename T, unsigned int S, Variant V, internal::contiguous C>
 void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const C& src)
 {
-    range_detail::check_size(src, last - first, "device::copy_range: a source shorter than the range");
-    copy_range(a, first, last, range_detail::source(src, 0));
+    internal::check_size(src, last - first, "device::copy_range: a source shorter than the range");
+    copy_range(a, first, last, internal::source(src, 0));
 }
 
 /// @brief a(i) = @p src(src_first + i - first) for i in [@p first, @p last): from another
@@ -273,9 +273,9 @@ void copy_range(Array<T, S, V>&        a,
                 const View<U, S2, V2>& src,
                 std::int64_t           src_first)
 {
-    range_detail::check_range(first, last, a.size(), "device::copy_range: [first, last) outside the array");
-    range_detail::check_range(src_first, src_first + (last - first), src.size(),
-                              "device::copy_range: the source range outside its array");
+    internal::check_range(first, last, a.size(), "device::copy_range: [first, last) outside the array");
+    internal::check_range(src_first, src_first + (last - first), src.size(),
+                          "device::copy_range: the source range outside its array");
     if (static_cast<const void*>(src.desc) == static_cast<const void*>(a.view().desc))
     {
         if (src_first == first)
@@ -284,7 +284,7 @@ void copy_range(Array<T, S, V>&        a,
         }
         throw std::invalid_argument("device::copy_range: an array onto itself at another offset");
     }
-    a.parallel_for_chunks(first, last, range_detail::FromView<T, U, S2, V2>{src, src_first - first});
+    a.parallel_for_chunks(first, last, internal::FromView<T, U, S2, V2>{src, src_first - first});
 }
 
 /// @brief a(i) = @p op(@p src[i - first]) for i in [@p first, @p last); @p src
@@ -292,20 +292,20 @@ void copy_range(Array<T, S, V>&        a,
 template <typename T, unsigned int S, Variant V, typename U, typename Op>
 void transform_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const U* src, const Op& op)
 {
-    range_detail::check_range(first, last, a.size(), "device::transform_range: [first, last) outside the array");
-    a.parallel_for_chunks(first, last, range_detail::FromPointer<T, U, Op>{src, first, op});
+    internal::check_range(first, last, a.size(), "device::transform_range: [first, last) outside the array");
+    a.parallel_for_chunks(first, last, internal::FromPointer<T, U, Op>{src, first, op});
 }
 
 /// @brief transform_range() from a contiguous container of device-accessible elements. Waits.
 /// @throws std::out_of_range if it holds fewer than last - first.
-template <typename T, unsigned int S, Variant V, range_detail::contiguous C, typename Op>
+template <typename T, unsigned int S, Variant V, internal::contiguous C, typename Op>
 void transform_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const C& src, const Op& op)
 {
-    range_detail::check_size(src, last - first, "device::transform_range: a source shorter than the range");
-    transform_range(a, first, last, range_detail::source(src, 0), op);
+    internal::check_size(src, last - first, "device::transform_range: a source shorter than the range");
+    transform_range(a, first, last, internal::source(src, 0), op);
 }
 
-namespace range_detail
+namespace internal
 {
 /// @brief transform_ranges() once its sources are Views and pointers.
 template <typename T, unsigned int S, Variant V, typename Op, typename... Srcs>
@@ -313,7 +313,7 @@ void transform_sources(Array<T, S, V>& a, std::int64_t first, std::int64_t last,
 {
     a.parallel_for_chunks(first, last, from_sources<T>(op, std::index_sequence_for<Srcs...>{}, srcs...));
 }
-} // namespace range_detail
+} // namespace internal
 
 /// @brief a(i) = @p op(srcs(i)...) for i in [@p first, @p last): each source a View (of any
 ///        array, @p a's own included: element i reads element i only), a device-accessible
@@ -323,8 +323,8 @@ void transform_sources(Array<T, S, V>& a, std::int64_t first, std::int64_t last,
 template <typename T, unsigned int S, Variant V, typename Op, typename... Srcs>
 void transform_ranges(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Op& op, const Srcs&... srcs)
 {
-    range_detail::check_range(first, last, a.size(), "device::transform_ranges: [first, last) outside the array");
-    range_detail::transform_sources(a, first, last, op, range_detail::source(srcs, last)...);
+    internal::check_range(first, last, a.size(), "device::transform_ranges: [first, last) outside the array");
+    internal::transform_sources(a, first, last, op, internal::source(srcs, last)...);
 }
 
 /// @brief @p out[i - first] = a(i) for i in [@p first, @p last); @p out device-accessible.
@@ -332,12 +332,12 @@ void transform_ranges(Array<T, S, V>& a, std::int64_t first, std::int64_t last, 
 template <typename T, unsigned int S, Variant V>
 T* read_range(const Array<T, S, V>& a, std::int64_t first, std::int64_t last, T* out)
 {
-    range_detail::check_range(first, last, a.size(), "device::read_range: [first, last) outside the array");
+    internal::check_range(first, last, a.size(), "device::read_range: [first, last) outside the array");
     if (last > first)
     {
         const std::int64_t blocks = (last - first + 255) / 256;
-        range_detail::read_range<<<static_cast<unsigned int>(blocks < 4096 ? blocks : 4096), 256>>>(a.view(), first,
-                                                                                                    last, out);
+        internal::read_range<<<static_cast<unsigned int>(blocks < 4096 ? blocks : 4096), 256>>>(a.view(), first, last,
+                                                                                                out);
     }
     synchronize();
     return out + (last - first);
@@ -346,10 +346,10 @@ T* read_range(const Array<T, S, V>& a, std::int64_t first, std::int64_t last, T*
 /// @brief read_range() into a contiguous container of device-accessible elements (a
 ///        Kokkos::View, an Arcane Span...), its first last - first elements. Waits.
 /// @throws std::out_of_range if it holds fewer.
-template <typename T, unsigned int S, Variant V, range_detail::contiguous C>
+template <typename T, unsigned int S, Variant V, internal::contiguous C>
 void read_range(const Array<T, S, V>& a, std::int64_t first, std::int64_t last, const C& out)
 {
-    range_detail::check_size(out, last - first, "device::read_range: an output shorter than the range");
+    internal::check_size(out, last - first, "device::read_range: an output shorter than the range");
     T* const p = out.data(); // a container of T, not of const T
     (void)read_range(a, first, last, p);
 }

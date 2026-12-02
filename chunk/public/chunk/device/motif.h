@@ -57,7 +57,7 @@
 #include "chunk/device/packed.h"       // slot_units_v
 #include "chunk/device/warp.h"         // ballot, full_warp, lane_id, shuffle, warp_size
 #include "chunk/internal/same_value.h" // same_value
-#include "chunk/internal/wrapping.h"   // internal::wrapping_sub (normalised)
+#include "chunk/internal/wrapping.h"   // shrink_array::internal::wrapping_sub (normalised)
 
 namespace shrink_array::device
 {
@@ -88,14 +88,14 @@ struct MotifRepeats
 /// Slots a hash probes in MotifRepeats::seen before it is left out of the pass.
 inline constexpr int repeat_probes = 32;
 
-namespace motif_detail
+namespace internal
 {
 
 /// @brief Element e of a chunk normalised against its element 0: chunk[e] - chunk[0], wrapping.
 template <typename T>
 [[nodiscard]] __device__ inline T normalised(T value, T head) noexcept
 {
-    return internal::wrapping_sub(value, head);
+    return shrink_array::internal::wrapping_sub(value, head);
 }
 
 /// @brief SplitMix64's finaliser: a mix of @p x where every input bit moves every output bit.
@@ -218,7 +218,7 @@ __device__ inline void note_shape(const MotifRepeats& rep, std::int64_t c, unsig
     }
 }
 
-} // namespace motif_detail
+} // namespace internal
 
 namespace kernels
 {
@@ -275,18 +275,18 @@ __global__ void compress_pattern(ChunkDesc<T, Variant::pattern>* desc,
         {
             continue;
         }
-        const unsigned long long h     = motif_detail::motif_hash<T, S>(buf, head, lane);
-        const T* const           motif = motif_detail::find_motif<T, S>(buf, head, h, table, lane);
+        const unsigned long long h     = internal::motif_hash<T, S>(buf, head, lane);
+        const T* const           motif = internal::find_motif<T, S>(buf, head, h, table, lane);
         if (lane == 0)
         {
             if (motif != nullptr)
             {
-                motif_detail::to_motif(d, buf, motif, head, arena);
+                internal::to_motif(d, buf, motif, head, arena);
                 ++mine;
             }
             else
             {
-                motif_detail::note_shape(rep, c, h);
+                internal::note_shape(rep, c, h);
             }
         }
     }
@@ -304,7 +304,7 @@ __global__ void make_motif(const ChunkDesc<T, Variant::pattern>* desc, std::int6
     const T        head = buf[0];
     for (unsigned int e = threadIdx.x; e < S; e += blockDim.x)
     {
-        out[e] = motif_detail::normalised(buf[e], head);
+        out[e] = internal::normalised(buf[e], head);
     }
 }
 
@@ -318,8 +318,7 @@ __global__ void hash_motifs(const T* motifs, int count, unsigned long long* hash
     {
         return; // uniform per warp (one warp per block)
     }
-    const unsigned long long h =
-        motif_detail::motif_hash<T, S>(motifs + static_cast<std::int64_t>(k) * S, T{}, lane_id());
+    const unsigned long long h = internal::motif_hash<T, S>(motifs + static_cast<std::int64_t>(k) * S, T{}, lane_id());
     if (lane_id() == 0)
     {
         hashes[k] = h;

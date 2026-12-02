@@ -124,7 +124,7 @@ void barrier(Q&& q, const char* what)
 
 } // namespace internal
 
-namespace step_detail
+namespace internal
 {
 
 /// @brief f(w, i) for i in [@p lo, @p hi) by one RUNCOMMAND_LOOP1 on @p queue: a step of
@@ -142,7 +142,7 @@ void loop(Q&& queue, std::int64_t lo, std::int64_t hi, W w, F f)
     };
 }
 
-} // namespace step_detail
+} // namespace internal
 
 /**
  * @brief A device array for Arcane codes: the device::Array it owns and the phases. The calls
@@ -239,7 +239,7 @@ class Array : public facade::ArrayCore<T, S, V>
         facade::for_each_step(*this->a_, lo, hi, steps, max_slice_chunks,
                               [this, &queue, &f](std::int64_t s_lo, std::int64_t s_hi)
                               {
-                                  step_detail::loop(queue, s_lo, s_hi, write(queue), f);
+                                  internal::loop(queue, s_lo, s_hi, write(queue), f);
                                   end_write(queue);
                                   (void)compress_range(queue, s_lo, s_hi);
                               });
@@ -360,7 +360,7 @@ unsigned long long compress(Q&& queue, A&... a)
     return folded;
 }
 
-namespace range_detail
+namespace internal
 {
 /// @brief A source of transform_ranges as device::transform_ranges takes it: a facade array by
 ///        its View, anything else (an Arcane Span, a pointer, a device::View) as is.
@@ -375,7 +375,7 @@ const Src& source(const Src& s) noexcept
 {
     return s;
 }
-} // namespace range_detail
+} // namespace internal
 
 /// @brief a(i) = @p value for i in [@p first, @p last), a phase of its own: waits for @p queue,
 ///        device::fill_range (chunk/device/range_ops.h), waits for it. The chunks the range covers
@@ -438,7 +438,7 @@ void transform_ranges(Q&&             queue,
                       const Srcs&... srcs)
 {
     internal::barrier(static_cast<Q&&>(queue), "transform_ranges");
-    device::transform_ranges(a.native(), first, last, op, range_detail::source(srcs)...);
+    device::transform_ranges(a.native(), first, last, op, internal::source(srcs)...);
     device::synchronize();
 }
 

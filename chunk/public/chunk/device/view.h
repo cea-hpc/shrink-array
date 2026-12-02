@@ -37,7 +37,7 @@
 
 #include "chunk/device/chunk_desc.h"      // ChunkDesc, Variant, constant_of, unwritten_of
 #include "chunk/device/packed.h"          // elem_load, unit_of, units_v
-#include "chunk/internal/constant_walk.h" // internal::walk_constant
+#include "chunk/internal/constant_walk.h" // shrink_array::internal::walk_constant
 #include "chunk/internal/host_device.h"   // CHUNK_HD
 #include "chunk/internal/pow2.h"          // log2int
 
@@ -132,7 +132,7 @@ template <typename T, unsigned int S, Variant V>
     else
     {
         value = d.buf[0];
-        return internal::walk_constant(d.buf, value, 1U, S).holds;
+        return shrink_array::internal::walk_constant(d.buf, value, 1U, S).holds;
     }
 }
 
