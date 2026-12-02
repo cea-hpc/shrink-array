@@ -279,9 +279,10 @@ class DynArray
      *        current model memory and @p min_gain_bytes at least (the host RechunkPolicy's
      *        deadbands, 15% and 8 MiB by default). Returns the chunk size after.
      */
-    unsigned int adapt(double min_gain_frac  = internal::rechunk_defaults::min_gain_frac,
-                       double min_gain_bytes = static_cast<double>(internal::rechunk_defaults::min_gain_bytes),
-                       const ChunkSizeAdvisor::Options& opt = {})
+    unsigned int
+    adapt(double min_gain_frac  = shrink_array::internal::rechunk_defaults::min_gain_frac,
+          double min_gain_bytes = static_cast<double>(shrink_array::internal::rechunk_defaults::min_gain_bytes),
+          const ChunkSizeAdvisor::Options& opt = {})
     {
         const ChunkSizeReport rep = analyze(opt);
         const unsigned int    s   = adapt_size(rep, min_gain_frac, min_gain_bytes);
