@@ -38,7 +38,7 @@
 namespace shrink_array
 {
 
-namespace detail
+namespace internal
 {
 /**
  * @brief Check builds: stop on a queued op that cannot be a live one, before
@@ -84,7 +84,7 @@ inline void flush_probe_op([[maybe_unused]] const DeferredOperationBase* raw,
         }
     }
 }
-} // namespace detail
+} // namespace internal
 
 // No build guard: everything below belongs to the PRIMARY CompressionManagerThreadPolicy
 // template, instantiated only with Enabled=true (threaded builds).
@@ -255,7 +255,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_deferred(int thr)
             const FlushReplayGuard replay_guard;
             for (auto& [elem_offset, op_ptr] : batch)
             {
-                detail::flush_probe_op(op_ptr.get(), elem_offset, thr, "own"); // check builds: see its comment
+                internal::flush_probe_op(op_ptr.get(), elem_offset, thr, "own"); // check builds: see its comment
 
                 if constexpr (chunk_config::ring_log_debug || chunk_config::ring_log_op_only)
                 {
@@ -429,7 +429,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
             const FlushReplayGuard replay_guard;
             for (auto& [elem_offset, op_ptr] : batch)
             {
-                detail::flush_probe_op(op_ptr.get(), elem_offset, r, "xrank"); // check builds: see its comment
+                internal::flush_probe_op(op_ptr.get(), elem_offset, r, "xrank"); // check builds: see its comment
 
                 if constexpr (chunk_config::ring_log_debug || chunk_config::ring_log_op_only)
                 {
