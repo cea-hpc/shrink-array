@@ -106,7 +106,7 @@ struct TeardownProbe
 /// @brief This thread's probe.
 inline TeardownProbe& teardown_probe() noexcept
 {
-    static thread_local TeardownProbe probe;
+    thread_local TeardownProbe probe;
     return probe;
 }
 } // namespace shrink_array::internal
