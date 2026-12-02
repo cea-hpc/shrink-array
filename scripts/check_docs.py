@@ -220,7 +220,8 @@ ALLOWED = {
     "omp_get_max_threads", "omp_get_num_procs", "omp_get_thread_num", "omp_get_thread_limit",
     "omp_get_ancestor_thread_num", "omp_set_num_threads", "omp_in_parallel", "ompt_start_tool",
     "OMP_NUM_THREADS", "OMP_PROC_BIND", "OMP_PLACES", "OMP_TOOL", "OMP_TOOL_LIBRARIES",
-    "OMP_TOOL_VERBOSE_INIT", "gomp_barrier_wait_end", "parallel_begin",
+    "OMP_TOOL_VERBOSE_INIT", "OMP_WAIT_POLICY", "GOMP_SPINCOUNT", "gomp_barrier_wait_end",
+    "gomp_team_barrier_wait_end", "parallel_begin",
     # oneTBB
     "task_scheduler_observer",
     # Linux, glibc, tools
