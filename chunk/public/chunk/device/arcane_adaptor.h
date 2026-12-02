@@ -349,13 +349,13 @@ void end_write(Q&& queue, A&... a)
     device::synchronize();
 }
 
-/// @brief compress() of every array of @p a after one wait for @p queue: two waits for all
-///        (device::compress_all). Returns the chunks folded back.
+/// @brief compress() of every array of @p a, Arrays or DynArrays, after one wait for
+///        @p queue: two waits for all (facade::compress_all). Returns the chunks folded back.
 template <typename Q, typename... A>
 unsigned long long compress(Q&& queue, A&... a)
 {
     internal::barrier(static_cast<Q&&>(queue), "compress");
-    const unsigned long long folded = device::compress_all(a.native()...);
+    const unsigned long long folded = facade::compress_all(a...);
     device::synchronize();
     return folded;
 }
