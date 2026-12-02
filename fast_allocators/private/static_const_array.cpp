@@ -76,8 +76,8 @@ InfoFreeElem::~InfoFreeElem()
     n_thr     = 0;
 }
 
-/// @copydoc StaticConstArray::clear_info_free_elem(int)
-void StaticConstArray::clear_info_free_elem(int thr_rank)
+/// @copydoc SizeClassLadder::clear_info_free_elem(int)
+void SizeClassLadder::clear_info_free_elem(int thr_rank)
 {
     for (int k = 0; k < array_info_free_elem().n_batched[thr_rank]; ++k)
     {
@@ -87,8 +87,8 @@ void StaticConstArray::clear_info_free_elem(int thr_rank)
     }
 }
 
-/// @copydoc StaticConstArray::clear_info_free_elem()
-void StaticConstArray::clear_info_free_elem()
+/// @copydoc SizeClassLadder::clear_info_free_elem()
+void SizeClassLadder::clear_info_free_elem()
 {
     // Over the ranks the batches were SIZED for, not FAST_ALLOC_PMP_MAX_THREADS: that may
     // have grown since (omp_set_num_threads) and would index past the arrays;
@@ -187,10 +187,10 @@ void compute_sum_allocated_size_tc_alloc(size_t& sum_used_size, size_t& sum_nn_r
     {
         std::apply([&](const auto&... bucket)
                    { (bucket.add_allocated_size(sum_used_size, sum_nn_ref, alloc_sz), ...); },
-                   StaticConstArray::buckets());
+                   SizeClassLadder::buckets());
     }
 
-    // Not part of StaticConstArray, but counted in the same total.
+    // Not part of SizeClassLadder, but counted in the same total.
     Singleton<ManageTCTypeAllocator>::get_ref().add_allocated_size(sum_used_size, sum_nn_ref, alloc_sz);
 }
 

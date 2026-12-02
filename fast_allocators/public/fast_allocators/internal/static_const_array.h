@@ -21,13 +21,13 @@
  * @brief A ladder of fixed-size buckets, for allocations too small to deserve a
  *        slab allocator of their own.
  *
- * fast_alloc::StaticConstArray holds fifteen fast_alloc::TCTypeAllocatorEBC buckets, 4 bytes to
+ * fast_alloc::SizeClassLadder holds fifteen fast_alloc::TCTypeAllocatorEBC buckets, 4 bytes to
  * 65536, and routes a request to the smallest one that fits. A larger request
  * is not an error: the lookup returns null and the caller falls back to malloc,
  * hence the free path's bool -- "the ladder took it" or "it was never mine".
  *
  * @par Who uses it
- * fast_alloc::TypeAllocator, hence TCAllocator's `operator new` (slab HEADER objects, not
+ * fast_alloc::TypeAllocator, hence InPayloadSlab's `operator new` (slab HEADER objects, not
  * payloads; serial builds only, tc_allocator.cpp), and fast_alloc::BlkAllocator, the entry
  * point for code outside the library.
  *
@@ -71,7 +71,7 @@ namespace fast_alloc
  *          batch is handed back when it fills -- one critical section instead
  *          of one per free.
  *
- * @note One instance exists, StaticConstArray::array_info_free_elem().
+ * @note One instance exists, SizeClassLadder::array_info_free_elem().
  *
  * @warning A batch that is still filling holds blocks that are free but not
  *          reusable: they belong to no bucket's free list until the flush.
@@ -145,7 +145,7 @@ class InfoFreeElem
  * @note The `*Int` methods are the bare lookup; the others add the size bound
  *       and, in a parallel region, the critical section. Call the outer ones.
  */
-class StaticConstArray
+class SizeClassLadder
 {
   public:
     // Per-thread batching of freed blocks: OpenMP free path only, declared in
@@ -199,8 +199,8 @@ class StaticConstArray
      * @warning IMMORTAL, and the leak is deliberate: see the comment below.
      */
     // IMMORTAL: a never-deleted heap object, like the arenas in slab_arena.h
-    // (rationale there). These buckets allocate TCAllocator HEADER objects
-    // (TypeAllocator<TCAllocator>). Do not make it a plain static: its exit-time
+    // (rationale there). These buckets allocate InPayloadSlab HEADER objects
+    // (TypeAllocator<InPayloadSlab>). Do not make it a plain static: its exit-time
     // destruction is unordered against other units' statics, e.g. a never-used
     // variant's ChunkBase::allocator_pool_serial_, whose destructor would then
     // walk already-unmapped memory.
@@ -283,10 +283,9 @@ class StaticConstArray
     }
 };
 
-static_assert(StaticConstArray::bucket_index(StaticConstArray::max_const_block_size) ==
-                      StaticConstArray::n_buckets - 1 &&
-                  StaticConstArray::bucket_index(StaticConstArray::max_const_block_size / 2) ==
-                      StaticConstArray::n_buckets - 2,
+static_assert(SizeClassLadder::bucket_index(SizeClassLadder::max_const_block_size) == SizeClassLadder::n_buckets - 1 &&
+                  SizeClassLadder::bucket_index(SizeClassLadder::max_const_block_size / 2) ==
+                      SizeClassLadder::n_buckets - 2,
               "max_const_block_size must be the size of the ladder's top bucket");
 
 /**
@@ -306,7 +305,7 @@ static_assert(StaticConstArray::bucket_index(StaticConstArray::max_const_block_s
  *          Not called by shrink-array: the entry point for outside code,
  *          exercised by blk_allocator_validation.
  */
-struct BlkAllocator : public StaticConstArray
+struct BlkAllocator : public SizeClassLadder
 {
     /// @brief A block of @p size bytes, from the ladder or from malloc.
     static void* alloc_block(size_t size);
@@ -337,11 +336,11 @@ struct BlkAllocator : public StaticConstArray
  * @details Same fallback as fast_alloc::BlkAllocator. The size is a constant, so
  *          bucket_index() folds.
  *
- *          The library's one instantiation is TypeAllocator<TCAllocator> (slab
+ *          The library's one instantiation is TypeAllocator<InPayloadSlab> (slab
  *          headers, serial builds only); chunks and their buffers never come here.
  */
 template <typename ElemT>
-class FixedSizeAllocator : private StaticConstArray
+class FixedSizeAllocator : private SizeClassLadder
 {
   public:
     /// @brief One block of `sizeof(ElemT)` bytes.
@@ -357,7 +356,7 @@ class FixedSizeAllocator : private StaticConstArray
  * @tparam T The object type. It selects the fast_alloc::FixedSizeAllocator instantiation;
  *         the size actually comes from the argument.
  *
- * @details Lets TCAllocator::operator new (tc_allocator.cpp, serial builds) use
+ * @details Lets InPayloadSlab::operator new (tc_allocator.cpp, serial builds) use
  *          the ladder without tc_allocator.h knowing it.
  */
 template <typename T>

@@ -151,9 +151,9 @@ bool TypeState<ChunkT, T>::register_alloc_key([[maybe_unused]] unsigned int key,
         Pools::register_free_list_key(key, size, capacity);
         // The array's own share per rank, where the global budget uses the
         // process-wide total_chunk_create.
-        Pools::set_size_buffer_reuse(key, static_cast<int>(chunk_count / (Pools::reuse_share_div() * max_thr)));
+        Pools::set_max_parked_buffers(key, static_cast<int>(chunk_count / (Pools::reuse_share_div() * max_thr)));
         CHUNK_LOG(debug, affinity, "key={} size={} chunk_count={} budget={} threads={}", key, size, chunk_count,
-                  Pools::get_size_buffer_reuse(key), max_thr);
+                  Pools::get_max_parked_buffers(key), max_thr);
         return true;
     }
     else
@@ -162,16 +162,16 @@ bool TypeState<ChunkT, T>::register_alloc_key([[maybe_unused]] unsigned int key,
     }
 }
 
-// compute_size_buffer_reuse (documented in type_state.h): derives ReusePools' reuse
+// compute_max_parked_buffers (documented in type_state.h): derives ReusePools' reuse
 // budget from the number of chunks created so far, so a program that allocates
 // more keeps proportionally more buffers parked for reuse.
 template <template <typename> typename ChunkT, typename T>
-void TypeState<ChunkT, T>::compute_size_buffer_reuse()
+void TypeState<ChunkT, T>::compute_max_parked_buffers()
 {
     // zero_any::ChunkDef's reuse constants serve every variant (zero_any_chunk_def.h).
     const auto budget = static_cast<int>(total_chunk_create / (Pools::reuse_share_div() * CHUNK_PMP_MAX_THREADS));
-    Pools::size_buffer_reuse.store(std::max(budget, zero_any::ChunkDef::size_min_buffer_reuse),
-                                   std::memory_order_relaxed);
+    Pools::max_parked_buffers.store(std::max(budget, zero_any::ChunkDef::min_parked_buffers),
+                                    std::memory_order_relaxed);
 }
 
 // compute_size_max_number_of_chunk_to_check_compress (documented in

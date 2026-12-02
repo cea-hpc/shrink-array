@@ -34,7 +34,7 @@
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
-#include "chunk/internal/zero_chunk_def.h"     // ChunkDef::size_min_buffer_reuse
+#include "chunk/internal/zero_chunk_def.h"     // ChunkDef::min_parked_buffers
 #include "chunk/internal/zero_any_chunk_def.h" // zero_any::ChunkDef: the reuse budget constants
 #include "chunk/internal/pmp_chunk.h"          // pmp::Team (drain_reuse_list_for_size_team)
 #include "chunk/internal/immortal.h"           // Immortal / LazyImmortal: statics safe for global arrays
@@ -84,12 +84,12 @@ class ReusePools
     };
 
     /// @brief Per-key reuse budget (sequential: at array creation / rechunk),
-    ///        floored at zero::ChunkDef::size_min_buffer_reuse buffers.
-    static void set_size_buffer_reuse(unsigned int key, int budget)
+    ///        floored at zero::ChunkDef::min_parked_buffers buffers.
+    static void set_max_parked_buffers(unsigned int key, int budget)
     {
         if (key != 0)
         {
-            (*size_buffer_reuse_by_key_)[key] = std::max(budget, zero::ChunkDef::size_min_buffer_reuse);
+            (*max_parked_buffers_by_key_)[key] = std::max(budget, zero::ChunkDef::min_parked_buffers);
         }
     }
 
@@ -219,9 +219,9 @@ class ReusePools
     }
 
     // Atomic: set on the cold path (under its lock), read when a buffer is parked.
-    static inline constinit std::atomic<int> size_buffer_reuse{0};
+    static inline constinit std::atomic<int> max_parked_buffers{0};
     static inline constinit internal::LazyImmortal<std::unordered_map<unsigned int, int>>
-        size_buffer_reuse_by_key_; ///< see get_size_buffer_reuse(key)
+        max_parked_buffers_by_key_; ///< see get_max_parked_buffers(key)
 
     static inline constinit internal::Immortal<std::vector<PerThreadFreeList>> list_block_free_thr_storage_{};
     static inline std::vector<PerThreadFreeList>& list_block_free_thr = list_block_free_thr_storage_.value;
@@ -272,14 +272,14 @@ class ReusePools
     ///        lists only: the legacy list is not keyed by geometry).
     [[nodiscard]] static std::size_t reuse_pool_blocks_at([[maybe_unused]] unsigned int size) noexcept;
     /// @brief Maximum number of buffers a thread keeps parked for reuse.
-    [[nodiscard]] static int get_size_buffer_reuse() noexcept
+    [[nodiscard]] static int get_max_parked_buffers() noexcept
     {
-        return size_buffer_reuse.load(std::memory_order_relaxed);
+        return max_parked_buffers.load(std::memory_order_relaxed);
     }
     /// @brief Reuse budget of the list (thr, key): the array's own share per rank,
-    ///        set by set_size_buffer_reuse(key, ...); key 0 and unknown keys get
+    ///        set by set_max_parked_buffers(key, ...); key 0 and unknown keys get
     ///        the global budget.
-    [[nodiscard]] static int get_size_buffer_reuse(unsigned int key) noexcept;
+    [[nodiscard]] static int get_max_parked_buffers(unsigned int key) noexcept;
 
     /**
      * @brief Resolve the reuse list of (@p thr_rank, @p key) at the ambient

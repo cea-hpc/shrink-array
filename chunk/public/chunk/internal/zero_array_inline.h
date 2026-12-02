@@ -54,7 +54,7 @@ void zero::Array<T, IntType>::rebuild_storage(IntType sz)
         {
             chunk_count_ = this->chunks_for(sz);
             Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_size_buffer_reuse();
+            Manager::compute_max_parked_buffers();
             Manager::compute_size_max_number_of_chunk_to_check_compress();
 
             if constexpr (chunk_config::use_fast_block_compression)
@@ -213,7 +213,7 @@ void zero::Array<T, IntType>::clear_core()
     // And recompute what derives from the total, as rebuild_storage() does: a
     // re-chunk would otherwise keep a threshold sized for the old geometry
     // (several times too large, a large throughput loss).
-    Manager::compute_size_buffer_reuse();
+    Manager::compute_max_parked_buffers();
     Manager::compute_size_max_number_of_chunk_to_check_compress();
     probe.mark(internal::TeardownStep::terminal);
 
@@ -431,7 +431,7 @@ void zero::Array<T, IntType>::resize(IntType newsz)
         Proxy<T>::resize_array_is_int(array_id, chunk_count_);
     }
     Manager::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-    Manager::compute_size_buffer_reuse();
+    Manager::compute_max_parked_buffers();
     Manager::compute_size_max_number_of_chunk_to_check_compress();
     // An array built empty (the default) only becomes worth its own slabs
     // here; idempotent for one that already has a key.

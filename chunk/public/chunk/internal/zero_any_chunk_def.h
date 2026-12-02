@@ -40,7 +40,7 @@ class ChunkDef
     constexpr static int factor_div_chunk_count_for_compress = 50;
 
     /// Floor of the global (unsized) free-list reuse budget, in buffers per thread.
-    constexpr static int size_min_buffer_reuse = 500;
+    constexpr static int min_parked_buffers = 500;
 
     /// Reuse budget per thread = chunks / (this * max threads); used for every variant, global and per size.
     constexpr static int factor_div_total_chunk_buffer_reuse = 50;

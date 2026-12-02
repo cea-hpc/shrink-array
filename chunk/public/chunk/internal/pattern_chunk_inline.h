@@ -88,14 +88,14 @@ void pattern::Chunk<T>::compress_motif_candidates(int thr)
 }
 
 template <typename T>
-void pattern::Chunk<T>::block_clear_motif(ConstSlot*        ptr_type_const,
+void pattern::Chunk<T>::block_clear_motif(ConstSlot*        const_slot,
                                           SecondValueRef<T> slot,
                                           const T*          motif,
                                           T                 offset,
                                           int               thr_rank)
 {
     std::atomic_ref<T>(*slot.slot).store(offset, std::memory_order_release);
-    *ptr_type_const = ConstSlot::motif;
+    *const_slot = ConstSlot::motif;
     inc_chunk_compress<Chunk>();
     add_chunk_bytes_freed<Chunk>(static_cast<long>(sizeof(T)) * static_cast<long>(shrink_array::alloc_chunk_count()));
     if constexpr (build_config::threaded)

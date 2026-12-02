@@ -261,7 +261,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
      */
     static void clear([[maybe_unused]] int array_id);
 
-    SecondValueRef<T> ptr_second_value_; ///< this chunk's slot in array_second_value[array_id]
+    SecondValueRef<T> second_value_slot_; ///< this chunk's slot in array_second_value[array_id]
 
   private:
     /*!
@@ -554,8 +554,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      */
     void set_info_on_chunk() noexcept;
 
-    /// @brief Arm ptr_second_value from array_id / chunk_index (no-op for bool).
-    void set_ptr_second_value() noexcept;
+    /// @brief Arm second_value_slot from array_id / chunk_index (no-op for bool).
+    void set_second_value_slot() noexcept;
 
     /// @brief The second-value slot of this proxy's chunk, where a motif chunk
     ///        keeps its offset (has_motif_state_v members only). Does not arm
@@ -662,10 +662,10 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     void mark_for_compression_if_needed_with_value(InT<T> old_value, InT<T> new_value) const;
 
     /// @brief Materialise this proxy's chunk with the constant it was compressed to
-    ///        (first value, or @p ptr_second_value). Not for bool.
+    ///        (first value, or @p second_value_slot). Not for bool.
     /// @note Dynamic geometry: allocates from THIS array's chunk-size pool, whatever
     ///       the calling thread's ambient size.
-    void create_value(SecondValueRef<T> ptr_second_value) const noexcept;
+    void create_value(SecondValueRef<T> second_value_slot) const noexcept;
 
     /// @brief create_value() for bool, whose second value is the chunk flag itself.
     void create_value_bool() const noexcept;

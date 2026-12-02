@@ -355,9 +355,9 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
         proxy.set_array_id(ctx->array_id);
     }
 
-    if constexpr (requires { proxy.set_ptr_second_value(); })
+    if constexpr (requires { proxy.set_second_value_slot(); })
     {
-        proxy.set_ptr_second_value();
+        proxy.set_second_value_slot();
     }
 
     proxy.set_chunk_index(ctx->chunk_index);

@@ -16,7 +16,7 @@
 
 #include <cstddef> // size_t (serial builds only: operator new below)
 
-#include "fast_allocators/tc_allocator.h"                // TCAllocator (serial builds only)
+#include "fast_allocators/tc_allocator.h"                // InPayloadSlab (serial builds only)
 #include "fast_allocators/internal/static_const_array.h" // TypeAllocator (serial builds only)
 
 namespace fast_alloc
@@ -26,13 +26,13 @@ namespace fast_alloc
 template <>
 void* TCSlab<FreeLinks::in_payload>::operator new(size_t size)
 {
-    return TypeAllocator<TCAllocator>::alloc(size);
+    return TypeAllocator<InPayloadSlab>::alloc(size);
 }
 
 template <>
 void TCSlab<FreeLinks::in_payload>::operator delete(void* ptr)
 {
-    TypeAllocator<TCAllocator>::free(ptr);
+    TypeAllocator<InPayloadSlab>::free(ptr);
 }
 #endif
 

@@ -68,7 +68,7 @@ def detect_nonfinite_checksum(stdout_text):
 # anyway, so that counter stays identical while memory blows up. The counters
 # that DO move when in-flight marking breaks are `mark` (writes that newly
 # flagged a chunk) against `create` (chunks materialised): a healthy zero_or_value run
-# sits around mark/create ~0.65; the Sept-2026 zero_any regression (isv
+# sits around mark/create ~0.65; the Sept-2026 zero_any regression (the marking
 # pre-check rejecting the zero_any-only predicate clause) dropped it to ~0.07
 # while `still compressed (at exit)` did not budge. We flag a run whose ratio
 # falls under a per-variant floor. Only variants listed in the floor map are

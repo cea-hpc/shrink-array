@@ -71,17 +71,17 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     /// @param const_index Which constant value to compress to (0 or 1)
     /// @param index_opt Optional index parameter (for zero_or_value) or std::nullopt (for zero_any)
     /// @param thr_rank Thread rank
-    /// @param ptr_type_const Pointer to constant type indicator (zero_any only)
-    /// @param ptr_second_value Pointer to second value (zero_any only)
+    /// @param const_slot Pointer to constant type indicator (zero_any only)
+    /// @param second_value_slot Pointer to second value (zero_any only)
     /// @param second_ptr The shared array to install for a type-2 compression
     ///        (zero_any only; the chunk keeps no copy of it)
     template <typename IndexT>
     void block_clear_common(int                  const_index,
                             IndexT               index_opt,
                             [[maybe_unused]] int thr_rank,
-                            ConstSlot*           ptr_type_const   = nullptr,
-                            SecondValueRef<T>    ptr_second_value = {},
-                            T*                   second_ptr       = nullptr);
+                            ConstSlot*           const_slot        = nullptr,
+                            SecondValueRef<T>    second_value_slot = {},
+                            T*                   second_ptr        = nullptr);
 
     /**
      * @brief Atomically attempts to install a new buffer or recycles it on failure.
@@ -109,13 +109,13 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     /// @tparam IndexT Type of index parameter
     /// @param index_opt Optional index (zero_or_value) or std::nullopt (zero_any)
     /// @param thr_rank Thread rank
-    /// @param ptr_type_const Constant type pointer (zero_any only)
-    /// @param ptr_second_value Second value pointer (zero_any only)
+    /// @param const_slot Constant type pointer (zero_any only)
+    /// @param second_value_slot Second value pointer (zero_any only)
     template <typename IndexT>
     void clear_impl(IndexT            index_opt,
                     int               thr_rank,
-                    ConstSlot*        ptr_type_const   = nullptr,
-                    SecondValueRef<T> ptr_second_value = {});
+                    ConstSlot*        const_slot        = nullptr,
+                    SecondValueRef<T> second_value_slot = {});
 
     /**
      * @brief Ensures the provided pointer does not target shared constant memory.
