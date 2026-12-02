@@ -62,6 +62,7 @@
  *          element, unless a direct write came after it).
  */
 
+#include <bit>     // std::countr_zero (Writer::log2_s)
 #include <cstdint> // std::int64_t
 #include <cstdlib> // std::abort (Writer::assign / load called on the host)
 
@@ -76,12 +77,14 @@
 namespace shrink_array::device
 {
 
-/// @brief A part [lo, hi) of chunk c that a block could not write (arena exhausted).
+/// @brief A part [lo, hi) of chunk c that a block could not write (arena exhausted), in one
+///        word: the failed-span list holds two per chunk, 8 bytes each instead of 24.
+///        Writer::span_of() packs it and Writer::span_bounds() unpacks it: lo - c * S and
+///        hi - lo - 1 in log2(S) bits each, c in the 64 - 2 log2(S) bits above (2^32 chunks
+///        at S = 65536, 2^54 at S = 32).
 struct Span
 {
-    std::int64_t c;
-    std::int64_t lo;
-    std::int64_t hi;
+    unsigned long long word;
 };
 
 /// @brief The device-side counters of the write path, read back by the host.
@@ -115,9 +118,30 @@ template <typename T, unsigned int S, Variant V = Variant::zero_any>
 struct Writer
 {
     static_assert(S >= 32 && (S & (S - 1)) == 0, "Writer: S is a power of two, 32 at least");
+    static_assert(S <= (1U << 20), "Writer: S at most 2^20 (a Span keeps 24 bits for the chunk)");
 
     /// Words of the `written` bitmap per chunk.
     static constexpr unsigned int words = S / 32;
+
+    /// log2(S): the bits of a Span's offset and length.
+    static constexpr unsigned int log2_s = static_cast<unsigned int>(std::countr_zero(S));
+
+    /// @brief The Span of [@p lo, @p hi) in chunk @p c: c * S <= lo < hi <= (c + 1) * S.
+    [[nodiscard]] __host__ __device__ static Span span_of(std::int64_t c, std::int64_t lo, std::int64_t hi) noexcept
+    {
+        const auto off = static_cast<unsigned long long>(lo - (c * S));
+        const auto len = static_cast<unsigned long long>(hi - lo - 1);
+        return Span{(static_cast<unsigned long long>(c) << (2 * log2_s)) | (off << log2_s) | len};
+    }
+
+    /// @brief The chunk and the bounds a Span of span_of() holds.
+    __host__ __device__ static void span_bounds(Span s, std::int64_t& c, std::int64_t& lo, std::int64_t& hi) noexcept
+    {
+        constexpr unsigned long long mask = S - 1ULL;
+        c                                 = static_cast<std::int64_t>(s.word >> (2 * log2_s));
+        lo                                = (c * S) + static_cast<std::int64_t>((s.word >> log2_s) & mask);
+        hi                                = lo + static_cast<std::int64_t>(s.word & mask) + 1;
+    }
 
     /// The unit of a buffer (packed.h): T, or a word of 32 elements for Bit.
     using P = unit_t<T>;
@@ -230,7 +254,11 @@ __global__ void __launch_bounds__(BLOCK) rewrite_spans(Writer<T, S, V> w, const 
 {
     for (unsigned long long k = blockIdx.x; k < n; k += gridDim.x)
     {
-        w.template write<BLOCK>(spans[k].c, spans[k].lo, spans[k].hi, f);
+        std::int64_t c  = 0;
+        std::int64_t lo = 0;
+        std::int64_t hi = 0;
+        Writer<T, S, V>::span_bounds(spans[k], c, lo, hi);
+        w.template write<BLOCK>(c, lo, hi, f);
     }
 }
 
@@ -1106,10 +1134,14 @@ template <typename T, unsigned int S, Variant V>
 template <typename T, unsigned int S, Variant V>
 __device__ void Writer<T, S, V>::fail(std::int64_t c, std::int64_t lo, std::int64_t hi) const noexcept
 {
+    if (hi <= lo)
+    {
+        return; // nothing to write again (and no length to pack)
+    }
     const unsigned long long k = fetch_add(&counters->n_failed, 1ULL);
     if (k < failed_capacity)
     {
-        failed[k] = Span{c, lo, hi};
+        failed[k] = span_of(c, lo, hi);
     }
 }
 
