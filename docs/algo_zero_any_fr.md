@@ -140,8 +140,8 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|refusé| D1["steal_unmark de tous, renoncer"]
     D -->|accepté| E["classify_candidate à la taille de l'entrée :<br/>scan_constants contre 0 et l'élément 0"]
-    E -->|"tout = 0"| F["items ll_compt1"]
-    E -->|"tout = élément 0"| G["items ll_compt2"]
+    E -->|"tout = 0"| F["items compressible_to_first"]
+    E -->|"tout = élément 0"| G["items compressible_to_second"]
     E -->|"sinon"| N["steal_unmark tout de suite"]
     F --> F1["clear_int_st, type 0 : case remise à zéro,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
     G --> G1["find_or_register_second_value : valeur enregistrée,<br/>écrite dans la case, puis clear_int_st, type 1 :<br/>CAS values -> le tableau du registre"]

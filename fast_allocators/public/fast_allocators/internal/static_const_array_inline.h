@@ -178,14 +178,15 @@ inline bool StaticConstArray::try_free_block(int sz, void* ptr)
 
 inline bool InfoFreeElem::push_back(void* ptr, int sz, int thr_rank)
 {
-    if (int& ref_compt = compt[thr_rank]; ref_compt < max_free_elem && total_sz_[thr_rank] < 4 * 1024 * 1024)
+    if (int& n_batched_here = n_batched[thr_rank];
+        n_batched_here < max_free_elem && total_sz_[thr_rank] < 4 * 1024 * 1024)
     {
-        array_ptr[thr_rank][ref_compt] = ptr;
-        array_sz[thr_rank][ref_compt]  = sz;
+        array_ptr[thr_rank][n_batched_here] = ptr;
+        array_sz[thr_rank][n_batched_here]  = sz;
 
         total_sz_[thr_rank] += sz;
 
-        ref_compt++;
+        n_batched_here++;
         return false;
     }
 

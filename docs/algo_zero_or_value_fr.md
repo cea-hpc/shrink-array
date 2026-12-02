@@ -394,8 +394,8 @@ flowchart TD
     A["items (rang, second_value)"] --> B["protocole du compresseur<br/>(CompressionManager::start)"]
     B --> C["pour chaque entrée : figer la taille<br/>du chunk (n_elems de l'entrée)"]
     C --> D["classify_candidate : parcourir le chunk"]
-    D -->|"tout = first_value"| E["items ll_compt1"]
-    D -->|"tout = second_value"| F["items ll_compt2"]
+    D -->|"tout = first_value"| E["items compressible_to_first"]
+    D -->|"tout = second_value"| F["items compressible_to_second"]
     D -->|"sinon"| G["rien (drapeau remis à zéro)"]
     E --> H["clear : rendre le tampon,<br/>values -> first_value_buffer_"]
     F --> I["clear : rendre le tampon,<br/>values -> second_value_buffers[idx]"]
@@ -406,8 +406,8 @@ flowchart TD
 
 Le **parcours** (`classify_candidate`) ne concerne que les chunks matérialisés. Il
 compare chaque élément aux deux constantes et s'arrête dès que les deux hypothèses sont
-réfutées. Un chunk uniforme à 0 va dans `ll_compt1`, un chunk uniforme à la seconde valeur
-dans `ll_compt2`.
+réfutées. Un chunk uniforme à 0 va dans `compressible_to_first`, un chunk uniforme à la seconde valeur
+dans `compressible_to_second`.
 
 La **libération** (famille `clear`) remet le tampon dans la liste de réutilisation du thread,
 à la **taille propre du chunk**. C'est ce qui évite de ranger un tampon de 4096 éléments dans

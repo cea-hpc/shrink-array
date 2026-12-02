@@ -111,26 +111,27 @@ template <typename T, typename Derived, bool Enabled>
  * Thin wrapper over classify_candidate_impl(): it unpacks the array-wide
  * second value from @p array_info and supplies the current second_value test.
  *
- * @param ll_compt1  Output list of chunks compressible to first_value.
- * @param ll_compt2  Output list of chunks compressible to the second value.
+ * @param compressible_to_first  Output list of chunks compressible to first_value.
+ * @param compressible_to_second  Output list of chunks compressible to the second value.
  * @param array_info  (second_value, index, ...) of the owning array.
  * @param chunk_index  Index of this chunk in its array.
  * @param array_id    Table number of the owning array.
  * @param n_elems    This chunk's own element count, captured when it was queued.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate(CandidateTuples& ll_compt1,
-                                                                                 CandidateTuples& ll_compt2,
-                                                                                 const ArrayInfo& array_info,
-                                                                                 int              chunk_index,
-                                                                                 int              array_id,
-                                                                                 ChunkElems       n_elems)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate(
+    CandidateTuples& compressible_to_first,
+    CandidateTuples& compressible_to_second,
+    const ArrayInfo& array_info,
+    int              chunk_index,
+    int              array_id,
+    ChunkElems       n_elems)
 {
     // InT: a reference into the (const, caller-owned) tuple when T is large.
     const InT<T> second_v = array_info.second_value;
     classify_candidate_impl(
-        ll_compt1, ll_compt2, chunk_index, array_id, [&second_v]() -> InT<T> { return second_v; },
-        derived().is_not_second_value(array_info.idx), n_elems);
+        compressible_to_first, compressible_to_second, chunk_index, array_id,
+        [&second_v]() -> InT<T> { return second_v; }, derived().is_not_second_value(array_info.idx), n_elems);
 }
 
 /**
@@ -145,8 +146,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
  * nothing left to release.
  *
  * @tparam SecondValueFunc Nullary callable returning the second value.
- * @param ll_compt1        Output list of chunks compressible to first_value.
- * @param ll_compt2        Output list of chunks compressible to the second value.
+ * @param compressible_to_first        Output list of chunks compressible to first_value.
+ * @param compressible_to_second        Output list of chunks compressible to the second value.
  * @param chunk_index        Index of this chunk in its array.
  * @param array_id          Table number of the owning array.
  * @param get_second_value Supplies the second value; deferred so the bool twin
@@ -159,8 +160,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
 template <typename T, typename Derived, bool Enabled>
 template <typename SecondValueFunc>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate_impl(
-    CandidateTuples&  ll_compt1,
-    CandidateTuples&  ll_compt2,
+    CandidateTuples&  compressible_to_first,
+    CandidateTuples&  compressible_to_second,
     int               chunk_index,
     int               array_id,
     SecondValueFunc&& get_second_value,
@@ -179,11 +180,11 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
 
         if (scan.first)
         {
-            ll_compt1.emplace_back(std::make_tuple(&derived(), chunk_index, array_id, n_elems.count()));
+            compressible_to_first.emplace_back(std::make_tuple(&derived(), chunk_index, array_id, n_elems.count()));
         }
         if (scan.second)
         {
-            ll_compt2.emplace_back(std::make_tuple(&derived(), chunk_index, array_id, n_elems.count()));
+            compressible_to_second.emplace_back(std::make_tuple(&derived(), chunk_index, array_id, n_elems.count()));
         }
     }
 }
@@ -500,59 +501,63 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
 /**
  * @brief Scans one rank's candidates for one second value into the two lists.
  * @param thr_rank  Rank whose candidate list is scanned.
- * @param ll_compt1 Output: chunks compressible to first_value.
- * @param ll_compt2 Output: chunks compressible to the second value.
+ * @param compressible_to_first Output: chunks compressible to first_value.
+ * @param compressible_to_second Output: chunks compressible to the second value.
  * @param array_info (second_value, index, ...) selecting the list.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(int              thr_rank,
-                                                                                       CandidateTuples& ll_compt1,
-                                                                                       CandidateTuples& ll_compt2,
-                                                                                       const ArrayInfo& array_info)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(
+    int              thr_rank,
+    CandidateTuples& compressible_to_first,
+    CandidateTuples& compressible_to_second,
+    const ArrayInfo& array_info)
 {
-    classify_rank_candidates_impl(
-        thr_rank, array_info.second_value,
-        [&ll_compt1, &ll_compt2, &array_info](auto* chunk_t, int chunk_index, int array_id, ChunkElems n_elems)
-        {
-            const auto n1 = ll_compt1.size();
-            const auto n2 = ll_compt2.size();
-            chunk_t->classify_candidate(ll_compt1, ll_compt2, array_info, chunk_index, array_id, n_elems);
-            // Scanned, still marked: hand its queue flag back before the mark can go down,
-            // here for the chunks the scan drops (queue_flag.h, F6).
-            queue_flag::hand_back(Proxy<T>::candidate_flag_row(array_id)[chunk_index]);
-            // Not selected by the scan: the writers may have it back now.
-            if (ll_compt1.size() == n1 && ll_compt2.size() == n2)
-            {
-                chunk_t->steal_unmark();
-            }
-        });
+    classify_rank_candidates_impl(thr_rank, array_info.second_value,
+                                  [&compressible_to_first, &compressible_to_second,
+                                   &array_info](auto* chunk_t, int chunk_index, int array_id, ChunkElems n_elems)
+                                  {
+                                      const auto n1 = compressible_to_first.size();
+                                      const auto n2 = compressible_to_second.size();
+                                      chunk_t->classify_candidate(compressible_to_first, compressible_to_second,
+                                                                  array_info, chunk_index, array_id, n_elems);
+                                      // Scanned, still marked: hand its queue flag back before the mark can go down,
+                                      // here for the chunks the scan drops (queue_flag.h, F6).
+                                      queue_flag::hand_back(Proxy<T>::candidate_flag_row(array_id)[chunk_index]);
+                                      // Not selected by the scan: the writers may have it back now.
+                                      if (compressible_to_first.size() == n1 && compressible_to_second.size() == n2)
+                                      {
+                                          chunk_t->steal_unmark();
+                                      }
+                                  });
 }
 
 /**
  * @brief Bool twin of classify_rank_candidates().
  * @param thr_rank  Rank whose candidate list is scanned.
- * @param ll_compt1 Output: chunks compressible to first_value.
- * @param ll_compt2 Output: chunks compressible to `true`.
+ * @param compressible_to_first Output: chunks compressible to first_value.
+ * @param compressible_to_second Output: chunks compressible to `true`.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates_bool(int              thr_rank,
-                                                                                            CandidateTuples& ll_compt1,
-                                                                                            CandidateTuples& ll_compt2)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates_bool(
+    int              thr_rank,
+    CandidateTuples& compressible_to_first,
+    CandidateTuples& compressible_to_second)
 {
-    classify_rank_candidates_impl(
-        thr_rank, static_cast<T>(true),
-        [&ll_compt1, &ll_compt2](auto* chunk_t, int chunk_index, int array_id, ChunkElems n_elems)
-        {
-            const auto n1 = ll_compt1.size();
-            const auto n2 = ll_compt2.size();
-            chunk_t->classify_candidate_bool(ll_compt1, ll_compt2, chunk_index, array_id, n_elems);
-            // Scanned, still marked: hand its queue flag back first (queue_flag.h, F6).
-            queue_flag::hand_back(Proxy<T>::candidate_flag_row(array_id)[chunk_index]);
-            if (ll_compt1.size() == n1 && ll_compt2.size() == n2)
-            {
-                chunk_t->steal_unmark();
-            }
-        });
+    classify_rank_candidates_impl(thr_rank, static_cast<T>(true),
+                                  [&compressible_to_first, &compressible_to_second](auto* chunk_t, int chunk_index,
+                                                                                    int array_id, ChunkElems n_elems)
+                                  {
+                                      const auto n1 = compressible_to_first.size();
+                                      const auto n2 = compressible_to_second.size();
+                                      chunk_t->classify_candidate_bool(compressible_to_first, compressible_to_second,
+                                                                       chunk_index, array_id, n_elems);
+                                      // Scanned, still marked: hand its queue flag back first (queue_flag.h, F6).
+                                      queue_flag::hand_back(Proxy<T>::candidate_flag_row(array_id)[chunk_index]);
+                                      if (compressible_to_first.size() == n1 && compressible_to_second.size() == n2)
+                                      {
+                                          chunk_t->steal_unmark();
+                                      }
+                                  });
 }
 
 // --- The sweep. Precedent: ChunkFastCompPolicy<T,Derived,Enabled>::
@@ -664,19 +669,19 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         }
     }
 
-    CandidateTuples ll_compt1;
-    CandidateTuples ll_compt2;
+    CandidateTuples compressible_to_first;
+    CandidateTuples compressible_to_second;
 
-    ll_compt1.reserve((sz / 50) + 1);
-    ll_compt2.reserve((sz / 50) + 1);
+    compressible_to_first.reserve((sz / 50) + 1);
+    compressible_to_second.reserve((sz / 50) + 1);
 
     // The scan hands every candidate's queue flag back as it goes, before any mark goes
     // down (classify_rank_candidates*: queue_flag.h, F6); the loop at the end
     // releases them.
-    fill_func(ll_compt1, ll_compt2);
+    fill_func(compressible_to_first, compressible_to_second);
 
     // Per-chunk geometry pin -- see this function's header comment.
-    for (const auto& tup : ll_compt1)
+    for (const auto& tup : compressible_to_first)
     {
         if constexpr (build_config::chunk_dynamic)
         {
@@ -686,7 +691,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         std::get<0>(tup)->steal_unmark();
     }
 
-    for (const auto& tup : ll_compt2)
+    for (const auto& tup : compressible_to_second)
     {
         if constexpr (build_config::chunk_dynamic)
         {
@@ -739,8 +744,10 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         { chunk_t->clear_int_st(clear_type, array_info.idx, thr_rank); };
 
         make_block_compression_impl(
-            thr_rank, second_value, proxy2, [thr_rank, &array_info](auto& ll_compt1, auto& ll_compt2)
-            { Derived::classify_rank_candidates(thr_rank, ll_compt1, ll_compt2, array_info); }, lbd_clear_func);
+            thr_rank, second_value, proxy2,
+            [thr_rank, &array_info](auto& compressible_to_first, auto& compressible_to_second)
+            { Derived::classify_rank_candidates(thr_rank, compressible_to_first, compressible_to_second, array_info); },
+            lbd_clear_func);
     }
     else
     {
@@ -763,8 +770,9 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         { chunk_t->clear_int_st_bool(clear_type, thr_rank); };
 
         make_block_compression_impl(
-            thr_rank, true, proxy2, [thr_rank](auto& ll_compt1, auto& ll_compt2)
-            { Derived::classify_rank_candidates_bool(thr_rank, ll_compt1, ll_compt2); }, lbd_clear_func);
+            thr_rank, true, proxy2, [thr_rank](auto& compressible_to_first, auto& compressible_to_second)
+            { Derived::classify_rank_candidates_bool(thr_rank, compressible_to_first, compressible_to_second); },
+            lbd_clear_func);
     }
     else
     {

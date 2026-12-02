@@ -59,7 +59,8 @@ template <typename T, typename Derived, bool Enabled>
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(int thr, CandidateTuples& ll_compt)
+void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(int              thr,
+                                                                              CandidateTuples& compressible_chunks)
 {
     const auto& vec_tup = Derived::Manager::zero_candidates_thr[thr];
 
@@ -74,13 +75,13 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(in
         const int   array_id    = std::get<2>(tup);
 
         // The chunk's OWN geometry, captured at enqueue -- not the ambient size.
-        const auto count = ll_compt.size();
-        chunk_t->classify_candidate(ll_compt, chunk_index, array_id, std::get<3>(tup).count());
+        const auto count = compressible_chunks.size();
+        chunk_t->classify_candidate(compressible_chunks, chunk_index, array_id, std::get<3>(tup).count());
         // Scanned, still marked: hand its queue flag back before the mark can go down,
         // here for the chunks the scan drops (queue_flag.h, F6).
         queue_flag::hand_back(Proxy<T>::candidate_flag_row(array_id)[chunk_index]);
         // Not selected by the scan: the writers may have it back now.
-        if (ll_compt.size() == count)
+        if (compressible_chunks.size() == count)
         {
             chunk_t->steal_unmark();
         }
@@ -88,7 +89,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(in
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate(CandidateTuples& ll_compt,
+void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate(CandidateTuples& compressible_chunks,
                                                                         int              chunk_index,
                                                                         int              array_id,
                                                                         unsigned int     n_elems)
@@ -99,7 +100,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate(Candidat
         inc_chunk_compress_attempt<Derived>();
         if (derived().is_constant_to(zero, n_elems))
         {
-            ll_compt.push_back(std::make_tuple(self(), chunk_index, array_id, ChunkElems{n_elems}));
+            compressible_chunks.push_back(std::make_tuple(self(), chunk_index, array_id, ChunkElems{n_elems}));
         }
     }
 }
@@ -325,20 +326,20 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
         }
     }
 
-    CandidateTuples ll_compt;
+    CandidateTuples compressible_chunks;
 
-    ll_compt.reserve((sz / 10) + 1);
+    compressible_chunks.reserve((sz / 10) + 1);
 
     // The scan hands every candidate's queue flag back as it goes, before any mark goes
     // down (classify_rank_candidates: queue_flag.h, F6); the loop at the end
     // releases them.
-    classify_rank_candidates(thr, ll_compt);
+    classify_rank_candidates(thr, compressible_chunks);
 
     // Geometry: a rank's list mixes chunks of EVERY array, at their own sizes. clear_int_st()
     // frees into the reuse list of the AMBIENT size, so pin each chunk to its own n_elems
     // right before its clear (as zero_or_value / zero_any) -- never once to the triggering array's.
     [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
-    for (const auto& tup : ll_compt)
+    for (const auto& tup : compressible_chunks)
     {
         auto* chunk_ptr = std::get<0>(tup);
 

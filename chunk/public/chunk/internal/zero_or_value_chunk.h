@@ -755,30 +755,32 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      *        make_block_compression_impl() buckets, each chunk re-assessing itself
      *        (classify_candidate()).
      * \param thr_rank Thread whose candidate list to distribute.
-     * \param ll_compt1 Output: candidates confirmed uniform on the first constant.
-     * \param ll_compt2 Output: candidates confirmed uniform on the second constant.
+     * \param compressible_to_first Output: candidates confirmed uniform on the first constant.
+     * \param compressible_to_second Output: candidates confirmed uniform on the second constant.
      * \param array_info (second_value, ...) identifying the candidate list.
      */
     static void classify_rank_candidates(int              thr_rank,
-                                         CandidateTuples& ll_compt1,
-                                         CandidateTuples& ll_compt2,
+                                         CandidateTuples& compressible_to_first,
+                                         CandidateTuples& compressible_to_second,
                                          const ArrayInfo& array_info);
 
     /*!
      * \brief Bool specialization of classify_rank_candidates().
      * \param thr_rank Thread whose candidate list to distribute.
-     * \param ll_compt1 Output: candidates confirmed uniform on the first constant.
-     * \param ll_compt2 Output: candidates confirmed uniform on the second constant.
+     * \param compressible_to_first Output: candidates confirmed uniform on the first constant.
+     * \param compressible_to_second Output: candidates confirmed uniform on the second constant.
      */
-    static void classify_rank_candidates_bool(int thr_rank, CandidateTuples& ll_compt1, CandidateTuples& ll_compt2);
+    static void classify_rank_candidates_bool(int              thr_rank,
+                                              CandidateTuples& compressible_to_first,
+                                              CandidateTuples& compressible_to_second);
 
     /*!
      * \brief Re-scan THIS chunk's live content and, if now uniform on the first and/or
      *        second constant, append it to the matching bucket. Called once per
      *        candidate by classify_rank_candidates().
      * \tparam SecondValueFunc Callable returning the second constant.
-     * \param ll_compt1 Output bucket for "uniform on the first constant".
-     * \param ll_compt2 Output bucket for "uniform on the second constant".
+     * \param compressible_to_first Output bucket for "uniform on the first constant".
+     * \param compressible_to_second Output bucket for "uniform on the second constant".
      * \param chunk_index This chunk's index within its array.
      * \param array_id Which array this chunk belongs to.
      * \param get_second_value Supplies the second constant to compare against.
@@ -787,8 +789,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
     template <typename SecondValueFunc>
-    void classify_candidate_impl(CandidateTuples&  ll_compt1,
-                                 CandidateTuples&  ll_compt2,
+    void classify_candidate_impl(CandidateTuples&  compressible_to_first,
+                                 CandidateTuples&  compressible_to_second,
                                  int               chunk_index,
                                  int               array_id,
                                  SecondValueFunc&& get_second_value,
@@ -798,15 +800,15 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     /*!
      * \brief Non-bool wrapper around classify_candidate_impl() that
      *        supplies the second constant from `array_info`.
-     * \param ll_compt1 Output bucket for "uniform on the first constant".
-     * \param ll_compt2 Output bucket for "uniform on the second constant".
+     * \param compressible_to_first Output bucket for "uniform on the first constant".
+     * \param compressible_to_second Output bucket for "uniform on the second constant".
      * \param array_info (second_value, ...) tuple supplying the second constant.
      * \param chunk_index This chunk's index within its array.
      * \param array_id Which array this chunk belongs to.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void classify_candidate(CandidateTuples& ll_compt1,
-                            CandidateTuples& ll_compt2,
+    void classify_candidate(CandidateTuples& compressible_to_first,
+                            CandidateTuples& compressible_to_second,
                             const ArrayInfo& array_info,
                             int              chunk_index,
                             int              array_id,
@@ -815,20 +817,21 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     /*!
      * \brief Bool wrapper around classify_candidate_impl() (the second
      *        constant is always `true` for bool).
-     * \param ll_compt1 Output bucket for "uniform on the first constant".
-     * \param ll_compt2 Output bucket for "uniform on the second constant".
+     * \param compressible_to_first Output bucket for "uniform on the first constant".
+     * \param compressible_to_second Output bucket for "uniform on the second constant".
      * \param chunk_index This chunk's index within its array.
      * \param array_id Which array this chunk belongs to.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
-    void classify_candidate_bool(CandidateTuples& ll_compt1,
-                                 CandidateTuples& ll_compt2,
+    void classify_candidate_bool(CandidateTuples& compressible_to_first,
+                                 CandidateTuples& compressible_to_second,
                                  int              chunk_index,
                                  int              array_id,
                                  ChunkElems       n_elems)
     {
         classify_candidate_impl(
-            ll_compt1, ll_compt2, chunk_index, array_id, [] { return true; }, derived().is_not_second_value(), n_elems);
+            compressible_to_first, compressible_to_second, chunk_index, array_id, [] { return true; },
+            derived().is_not_second_value(), n_elems);
     }
 };
 

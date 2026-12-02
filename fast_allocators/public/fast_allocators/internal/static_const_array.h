@@ -123,12 +123,12 @@ class InfoFreeElem
     /// @brief Forget the batch. Call only after its blocks have been released.
     void reset(int thr_rank) noexcept
     {
-        total_sz_[thr_rank] = compt[thr_rank] = 0;
+        total_sz_[thr_rank] = n_batched[thr_rank] = 0;
     }
 
     VoidMaxFreeElem* array_ptr{nullptr}; ///< Per rank: the batched blocks.
     IntMaxFreeElem*  array_sz{nullptr};  ///< Per rank: their sizes.
-    int*             compt{nullptr};     ///< Per rank: how many are batched.
+    int*             n_batched{nullptr}; ///< Per rank: how many are batched.
 
     /// @brief Ranks the four arrays were sized for (FAST_ALLOC_PMP_MAX_THREADS at
     ///        construction); 0 in a serial build, which allocates nothing.

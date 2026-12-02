@@ -110,8 +110,8 @@ template <typename T, typename Derived, bool Enabled>
  * The candidate second value is element 0; a compact2 hit is queued WITH that value, for
  * the caller to register. A chunk already at second_value is not scanned (see the body).
  *
- * @param ll_compt1  List of chunks compressible to first_value.
- * @param ll_compt2  List of chunks compressible to one other value.
+ * @param compressible_to_first  List of chunks compressible to first_value.
+ * @param compressible_to_second  List of chunks compressible to one other value.
  * @param chunk_index  Index of this chunk in its array.
  * @param array_id    Table number of the owning array.
  * @param size       Geometry of the owning array, carried through to the clear.
@@ -123,8 +123,8 @@ template <typename T, typename Derived, bool Enabled>
  *       because `first_value` is 0 (an all-zero chunk is classified compact1).
  */
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      ll_compt1,
-                                                         CandidateValueTuples& ll_compt2,
+void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      compressible_to_first,
+                                                         CandidateValueTuples& compressible_to_second,
                                                          int                   chunk_index,
                                                          int                   array_id,
                                                          ChunkElems            size,
@@ -152,7 +152,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      l
 
         // Already at its second value (compress() ran over it while queued): do not scan.
         // `values` is a second-value slot that reads as all first_value; the chunk would go
-        // on ll_compt1 and block_clear() would free the slot as a buffer.
+        // on compressible_to_first and block_clear() would free the slot as a buffer.
         if (this->is_second_value())
         {
             return;
@@ -164,11 +164,13 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      l
 
         if (scan.first)
         {
-            ll_compt1.emplace_back(std::make_tuple(static_cast<Derived*>(this), chunk_index, array_id, size));
+            compressible_to_first.emplace_back(
+                std::make_tuple(static_cast<Derived*>(this), chunk_index, array_id, size));
         }
         if (scan.second)
         {
-            ll_compt2.emplace_back(std::make_tuple(static_cast<Derived*>(this), second_v, chunk_index, array_id, size));
+            compressible_to_second.emplace_back(
+                std::make_tuple(static_cast<Derived*>(this), second_v, chunk_index, array_id, size));
         }
         if constexpr (has_motif_state_v<Derived>)
         {
@@ -262,18 +264,18 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         }
     }
 
-    CandidateTuples      ll_compt1;
-    CandidateValueTuples ll_compt2;
+    CandidateTuples      compressible_to_first;
+    CandidateValueTuples compressible_to_second;
 
-    ll_compt1.reserve((sz / 50) + 1);
-    ll_compt2.reserve((sz / 50) + 1);
+    compressible_to_first.reserve((sz / 50) + 1);
+    compressible_to_second.reserve((sz / 50) + 1);
 
     // `claimed`: the claim loop runs only with a proxy (without: the resize path).
     // The scan hands each candidate's queue flag back as soon as it is scanned,
     // before its mark can go down (queue_flag.h, F6).
-    classify_rank_candidates(thr, ll_compt1, ll_compt2, proxy2a != nullptr);
+    classify_rank_candidates(thr, compressible_to_first, compressible_to_second, proxy2a != nullptr);
 
-    for (auto& tup : ll_compt1)
+    for (auto& tup : compressible_to_first)
     {
         const int chunk_index = std::get<1>(tup);
         const int array_id    = std::get<2>(tup);
@@ -294,7 +296,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         chunk_ptr->steal_unmark();
     }
 
-    for (const auto& tup : ll_compt2)
+    for (const auto& tup : compressible_to_second)
     {
         auto [chunk_ptr, second_v, chunk_index, array_id, csize] = tup;
 
@@ -642,15 +644,15 @@ void zero_any::ChunkImpl<T, Derived>::compress_rank_queue([[maybe_unused]] int t
  * entry carries. Null chunk pointers are the batch sentinels and are skipped.
  *
  * @param thr       Rank whose candidate list is scanned.
- * @param ll_compt1 Output: chunks compressible to first_value.
- * @param ll_compt2 Output: chunks compressible to one other value.
+ * @param compressible_to_first Output: chunks compressible to first_value.
+ * @param compressible_to_second Output: chunks compressible to one other value.
  * @param claimed   Whether the caller claimed (steal-marked) the candidates
  *                  first; forwarded to classify_candidate().
  */
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] int  thr,
-                                                               CandidateTuples&      ll_compt1,
-                                                               CandidateValueTuples& ll_compt2,
+                                                               CandidateTuples&      compressible_to_first,
+                                                               CandidateValueTuples& compressible_to_second,
                                                                [[maybe_unused]] bool claimed)
 {
     auto& vec_tup = Manager::get_zero_any_candidates(thr);
@@ -682,11 +684,12 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
             // Per-entry geometry: the chunk size of its owning array.
             const ChunkElems csize = std::get<3>(tup);
 
-            const auto n1 = ll_compt1.size();
-            const auto n2 = ll_compt2.size();
+            const auto n1 = compressible_to_first.size();
+            const auto n2 = compressible_to_second.size();
             // A motif candidate is stolen too (compress_motif_candidates()): it keeps its claim.
             [[maybe_unused]] const auto n3 = motif_count();
-            chunk_t->classify_candidate(ll_compt1, ll_compt2, chunk_index, array_id, csize, claimed);
+            chunk_t->classify_candidate(compressible_to_first, compressible_to_second, chunk_index, array_id, csize,
+                                        claimed);
             // Scanned, still marked: hand its queue flag back BEFORE the mark can go
             // down, as zero does (queue_flag.h, F6). After it, a writer that finds the
             // mark down and makes the chunk constant notes itself on the flag, and the
@@ -702,7 +705,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
                 }
             }
             // Not selected: nothing will be stolen, release it to the writers now.
-            if (ll_compt1.size() == n1 && ll_compt2.size() == n2 && motif_count() == n3)
+            if (compressible_to_first.size() == n1 && compressible_to_second.size() == n2 && motif_count() == n3)
             {
                 chunk_t->steal_unmark();
             }

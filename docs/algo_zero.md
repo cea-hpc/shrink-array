@@ -127,7 +127,7 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|declined| D1["steal_unmark all, give up"]
     D -->|accepted| E["classify_candidate at the entry's n_elems:<br/>written and is_constant_to 0?<br/>then queue_flag::hand_back"]
-    E -->|yes| F["list ll_compt"]
+    E -->|yes| F["list compressible_chunks"]
     E -->|no| G["steal_unmark at once"]
     F --> H["clear_int_st: CAS values -> first_value_buffer_,<br/>free_block_to_pool after a grace period,<br/>steal_unmark"]
     H --> I["each candidate: steal_unmark, then queue_flag::release:<br/>written meanwhile -> queued again"]
