@@ -2005,7 +2005,9 @@ double checksum(const Store& st, Int sz)
 // - then one kernel per array it writes: each element's program of the fused kernel run on
 //   the scratch values in registers (SplitEl), the array's own value stored if the program
 //   wrote it (the compiler drops what the array does not need);
-// - one end_write(), one compress() per array. The read passes reduce over the scratch.
+// - the kernels of a phase launched one after the other, then one end_write() for all (one
+//   fence, one wait: sk::end_write over DynArrays); one compress() per array. The read passes
+//   reduce over the scratch.
 // An element's program reads every value at its start or after the program wrote it, never
 // another element's: the scratch is the fused kernel's input, so the results are the same.
 // The checksums sum the arrays one by one: compared to the flat run's at 1e-10, as val_sum.
@@ -2476,8 +2478,23 @@ void split_for_fields(Fn&& fn)
     split_for_fields_impl(fn, std::make_integer_sequence<int, F_N>{});
 }
 
+template <sd::Variant V, int... F>
+void end_write_fields(const SplitStore<V>& st, const SplitTen<V>& t, std::integer_sequence<int, F...> /*seq*/)
+{
+    sk::end_write(*split_field<F>(st, t).a...);
+}
+
+/// @brief end_write() of the fourteen fields: one fence and one wait for all, as the Array run's
+///        end_write_all (a field the phase did not write finishes at once, its counters clear).
+///        Ended one by one, after each kernel, the phases cost about 2 ms more an iteration.
+template <sd::Variant V>
+void end_write_all(const SplitStore<V>& st, const SplitTen<V>& t)
+{
+    end_write_fields(st, t, std::make_integer_sequence<int, F_N>{});
+}
+
 /// @brief One split phase over [first, last): the arrays of @p need gathered, then each array
-///        of @p writes written by its own kernel running @p body, and its end_write().
+///        of @p writes written by its own kernel running @p body, then one end_write_all().
 template <sd::Variant V, typename Body>
 void split_phase(const SplitStore<V>& st,
                  const SplitTen<V>&   t,
@@ -2512,9 +2529,9 @@ void split_phase(const SplitStore<V>& st,
             {
                 const auto& one = split_field<F>(st, t);
                 one.with_write([&](const auto& w) { split_write_kernel<F, BB>(w, st.fl, need, first, last, body); });
-                one.end_write();
             }
         });
+    end_write_all(st, t);
 }
 
 [[maybe_unused]] constexpr unsigned split_five = fbit(F_A1) | fbit(F_A2) | fbit(F_A3) | fbit(F_A4) | fbit(F_A5);
@@ -2528,12 +2545,6 @@ void fill(const SplitStore<V>& st, Int sz, Int interval)
     {
         five[a]->fill(sz, KOKKOS_LAMBDA(Int i) { return fill_value(a, i, sz, interval); });
     }
-}
-
-template <sd::Variant V>
-void end_write_all(const SplitStore<V>& st, const SplitTen<V>& t)
-{
-    split_for_fields([&](auto fc) { split_field<decltype(fc)::value>(st, t).end_write(); });
 }
 
 /// @brief compress() of each of the fifteen.
@@ -2923,9 +2934,9 @@ double rmw_all(const SplitStore<V>& st, const SplitTen<V>& ten, const Window& wi
                 {
                     const auto& one = split_field<F>(st, ten);
                     one.with_write([&](const auto& w) { split_write_kernel<F, BB>(w, fl, need, s0, e0, body); });
-                    one.end_write();
                 }
             });
+        end_write_all(st, ten);
         sum += part;
     }
     return sum;

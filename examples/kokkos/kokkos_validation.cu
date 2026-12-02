@@ -35,7 +35,8 @@
  *          Array(image().state) keeping them. Then the range operations (fill_range,
  *          copy_range, transform_range(s), read_range) with Kokkos::Views and two facade arrays,
  *          and the sizing (resize, reserve, shrink_to_fit, clear); KokkosDynArray (analyze,
- *          rechunk_to, adapt, a write phase through visit()); the hybrid mode (an Array in
+ *          rechunk_to, adapt, a write phase through visit(), one end_write() over three
+ *          DynArrays); the hybrid mode (an Array in
  *          shared memory, host_view and host_writer); KokkosBitArray and KokkosBitDynArray (bools
  *          packed 32 to a word: scattered writes, `^=`, folds to false and true, the conversion,
  *          rechunk_to()).
@@ -651,6 +652,23 @@ struct WriteBlocks
     }
 };
 
+/// @brief WriteBlocks from @p base, its end_write() left to the caller: one phase over several
+///        arrays.
+struct WriteBlocksFrom
+{
+    std::int64_t n;
+    double       base;
+
+    template <typename A>
+    void operator()(A& x) const
+    {
+        const auto   w  = x.write();
+        const double b0 = base; // not the member: the lambda would capture this
+        Kokkos::parallel_for(
+            "dyn: blocks from", n, KOKKOS_LAMBDA(std::int64_t i) { w(i) = b0 + static_cast<double>((i / 64) % 3); });
+    }
+};
+
 /// @brief The dynamic chunk size of the facade (KokkosDynArray): a write phase through visit(),
 ///        analyze(), rechunk_to() every size, adapt(), the range operations, between two
 ///        DynArrays of other chunk sizes.
@@ -711,6 +729,23 @@ void run_dyn()
     }
     std::snprintf(line, sizeof line, "copy_range between DynArrays, fill_range, read_range: %ld wrong", bad);
     expect(bad == 0 && b.chunk_size() == 512, line);
+    // One phase over two DynArrays of other chunk sizes and b, not written: the kernels first,
+    // then one end_write(c, d, b) (facade::finish_all: one wait for the counters, then each
+    // array's finish_end()).
+    A c(n, 256);
+    A d(n, 2048);
+    c.visit(WriteBlocksFrom{n, 1.0});
+    d.visit(WriteBlocksFrom{n, 4.0});
+    sk::end_write(c, d, b);
+    std::vector<double> mc(static_cast<std::size_t>(n));
+    std::vector<double> md(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        mc[static_cast<std::size_t>(i)] = 1.0 + static_cast<double>((i / 64) % 3);
+        md[static_cast<std::size_t>(i)] = 4.0 + static_cast<double>((i / 64) % 3);
+    }
+    expect(c.to_host() == mc && d.to_host() == md && b.to_host() == m,
+           "one end_write(c, d, b) over DynArrays of 256, 2048, 512 (b not written): the elements");
 }
 
 /// @brief The hybrid mode through the facade: an Array in shared memory, written by a Kokkos

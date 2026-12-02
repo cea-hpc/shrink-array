@@ -339,13 +339,13 @@ void barrier(Q&& queue)
     internal::queue_of(static_cast<Q&&>(queue)).barrier();
 }
 
-/// @brief end_write() of every array of @p a after one wait for @p queue: one wait for all
-///        (device::finish_all), for a write phase over several arrays.
+/// @brief end_write() of every array of @p a, Arrays or DynArrays, after one wait for
+///        @p queue: one wait for all (facade::finish_all), for a write phase over several arrays.
 template <typename Q, typename... A>
 void end_write(Q&& queue, A&... a)
 {
     internal::barrier(static_cast<Q&&>(queue), "end_write");
-    device::finish_all(a.native()...);
+    facade::finish_all(a...);
     device::synchronize();
 }
 
