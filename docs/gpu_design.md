@@ -633,8 +633,10 @@ buffers, every new chunk inside a materialised one, whereas a move to a finer si
 because many of them fold back; and `release_free()` never gives back an arena in use. Since
 e8064c4e8 the first arena comes from the report, `rechunk_buffers()`: the chunks materialised at
 the new size (`ChunkSizeEstimate::mat`) and an eighth, as `grow_arena`; a copy that needs more
-grows it. T1000, 2^25, zero_any: 6 MB free after the re-chunks, 13 MB without (the GH200 to
-measure again).
+grows it. T1000, 2^25, zero_any: 6 MB free after the re-chunks, 13 MB without. GH200, the run
+above at 0b6c59de6 (two runs each): 15 MB free after the re-chunks, 53 MB before e8064c4e8 and
+23 MB under dry run; the same decisions, the re-chunks 1.9 and 2.1 ms (the copy did not grow the
+arena), the loop of struct, mask, conn 694 and 672 ms against 687 and 683 under dry run (noise).
 
 ## 10. Memory model and device code rules
 
