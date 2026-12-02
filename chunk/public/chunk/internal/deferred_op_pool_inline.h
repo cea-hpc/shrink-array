@@ -37,7 +37,7 @@ DeferredByteAllocSlot<T>::~DeferredByteAllocSlot()
     {
         if (heap_ != nullptr)
         {
-            auto&                  ex = detail::exited_thread_pools();
+            auto&                  ex = internal::exited_thread_pools();
             const std::scoped_lock lock(ex.mutex);
             ex.list.push_back(heap_);
         }
