@@ -191,6 +191,14 @@ struct FlatStore
 };
 
 /// @brief Five device::kokkos::Array of one chunk size and variant.
+/// @brief The append-buffer of an array a phase assigns at most 2 x interval + 768 times: two
+///        windows and 1024 entries (no more: a table the device holds whatever the phases do,
+///        16 MB for a double array of 2^20 entries).
+unsigned long long phase_append()
+{
+    return (2 * static_cast<unsigned long long>(g_interval)) + 1024;
+}
+
 template <unsigned int S, sd::Variant V>
 struct ShrinkStore
 {
@@ -201,10 +209,10 @@ struct ShrinkStore
 
     /// @details A small arena to start, 1/64 of the chunks: it grows as the phases need, by an
     ///          eighth at least, and what it reserves counts in the memory reported. An
-    ///          append-buffer of 2^20 entries, or of two windows and 1024 if larger: a phase
-    ///          assigns an array at most 2 x interval + 768 times (the constant rewrite and the
-    ///          read-modify-write assign some elements twice), so it never overflows even when
-    ///          every write is given up to it (claim waits past claim_spin_max: large windows).
+    ///          append-buffer of phase_append() entries: a phase assigns an array at most
+    ///          2 x interval + 768 times (the constant rewrite and the read-modify-write assign
+    ///          some elements twice), so it never overflows even when every write is given up to
+    ///          it (claim waits past claim_spin_max: large windows).
     explicit ShrinkStore(Int n)
     {
         const auto chunks = static_cast<unsigned long long>((n + S - 1) / S);
@@ -212,7 +220,7 @@ struct ShrinkStore
         {
             a.push_back(new sk::Array<double, S, V>(
                 n, chunks / static_cast<unsigned long long>(g_arena_div) + 64, 0.0,
-                std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024)));
+                phase_append()));
         }
         if constexpr (V == sd::Variant::zero_or_value)
         {
@@ -934,12 +942,10 @@ struct ShrinkExtras
     /// @details Append-buffers: a struct phase writes at most the window; a mask iteration a
     ///          constant segment in 32 whole; a conn iteration a band, a sixteenth.
     explicit ShrinkExtras(const ExtraSizes& n)
-        : point(n.point,
-                std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024))
-        , cell(n.point,
-               std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024))
-        , mask(n.mask, std::max<unsigned long long>(1ULL << 20, static_cast<unsigned long long>(n.mask / 16)))
-        , conn(n.conn, std::max<unsigned long long>(1ULL << 20, static_cast<unsigned long long>(n.conn / 8)))
+        : point(n.point, phase_append())
+        , cell(n.point, phase_append())
+        , mask(n.mask, std::max<unsigned long long>(1024, static_cast<unsigned long long>(n.mask / 16)))
+        , conn(n.conn, std::max<unsigned long long>(1024, static_cast<unsigned long long>(n.conn / 8)))
     {
         if constexpr (V == sd::Variant::zero_or_value)
         {
@@ -1484,7 +1490,7 @@ struct ShrinkTen
     }
     static unsigned long long append()
     {
-        return std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024);
+        return phase_append();
     }
     [[nodiscard]] auto write() const
     {
@@ -2328,7 +2334,7 @@ struct SplitStore
 
     static unsigned long long append()
     {
-        return std::max<unsigned long long>(1ULL << 20, (2 * static_cast<unsigned long long>(g_interval)) + 1024);
+        return phase_append();
     }
     explicit SplitStore(Int n)
         : a1(n, append()), a2(n, append()), a3(n, append()), a4(n, append()), a5(n, append()), fl(g_interval + 1024)
