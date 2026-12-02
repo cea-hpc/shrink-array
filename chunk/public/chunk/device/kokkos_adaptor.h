@@ -259,13 +259,13 @@ void end_write(A&... a)
     facade::finish_all(a...);
 }
 
-/// @brief compress() of every array of @p a: one Kokkos fence and two waits for all
-///        (device::compress_all). Returns the chunks folded back.
+/// @brief compress() of every array of @p a, Arrays or DynArrays: one Kokkos fence and two
+///        waits for all (facade::compress_all). Returns the chunks folded back.
 template <typename... A>
 unsigned long long compress(A&... a)
 {
     Kokkos::fence("shrink_array::kokkos::compress");
-    return device::compress_all(a.native()...);
+    return facade::compress_all(a...);
 }
 
 namespace range_detail

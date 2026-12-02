@@ -2051,8 +2051,8 @@ double checksum(const Store& st, Int sz)
 //   the scratch values in registers (SplitEl), the array's own value stored if the program
 //   wrote it (the compiler drops what the array does not need);
 // - the kernels of a phase launched one after the other, then one end_write() for all (one
-//   fence, one wait: sk::end_write over DynArrays); one compress() per array. The read passes
-//   reduce over the scratch.
+//   fence, one wait: sk::end_write over DynArrays), one compress() for all (sk::compress). The
+//   read passes reduce over the scratch.
 // An element's program reads every value at its start or after the program wrote it, never
 // another element's: the scratch is the fused kernel's input, so the results are the same.
 // The checksums sum the arrays one by one: compared to the flat run's at 1e-10, as val_sum.
@@ -2601,13 +2601,19 @@ void fill(const SplitStore<V>& st, Int sz, Int interval)
     }
 }
 
-/// @brief compress() of each of the fifteen.
+template <sd::Variant V, int... F>
+unsigned long long
+compress_fields(const SplitStore<V>& st, const SplitTen<V>& t, std::integer_sequence<int, F...> /*seq*/)
+{
+    return sk::compress(*split_field<F>(st, t).a..., *t.q.a);
+}
+
+/// @brief compress() of the fifteen: one fence and two waits for all, as the Array run's
+///        compress_all15 (one by one, two waits each, they took 1.3x to 1.5x its time).
 template <sd::Variant V>
 unsigned long long compress_all15(const SplitStore<V>& st, const SplitTen<V>& t)
 {
-    unsigned long long folded = 0;
-    split_for_fields([&](auto fc) { folded += split_field<decltype(fc)::value>(st, t).a->compress(); });
-    return folded + t.q.a->compress();
+    return compress_fields(st, t, std::make_integer_sequence<int, F_N>{});
 }
 
 /// @brief around_all's two loops, one kernel per array.

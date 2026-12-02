@@ -58,7 +58,7 @@
 #include <numeric>      // std::iota
 #include <stdexcept>    // std::runtime_error, std::invalid_argument, std::length_error, std::logic_error
 #include <string>       // std::to_string
-#include <type_traits>  // std::is_trivially_copyable_v, std::is_same_v
+#include <type_traits>  // std::is_trivially_copyable_v, std::is_same_v, std::remove_cv_t, std::remove_pointer_t
 #include <vector>       // std::vector
 
 #include "chunk/device/arena.h"         // DeviceArena
@@ -2167,15 +2167,17 @@ void Array<T, S, V>::shrink_to_fit()
     }
 }
 
-/// @brief The counters of the @p n arrays of @p slots copied into their pinned host copies,
-///        one gather_counters launch per gather_max arrays, then one synchronize(): the wait of
-///        finish_all(), which arrays known at run time share too (facade::finish_all over
-///        DynArrays: then each array's finish_end()).
-inline void wait_counters(const CounterSlot* slots, int n)
+/// @brief The counters of the @p n arrays of @p slots (CounterSlot, FoldSlot) copied into
+///        their pinned host copies, one gather_counters launch per gather_max arrays, then one
+///        synchronize(): the waits of finish_all() and compress_all(), which arrays known at run
+///        time share too (facade::finish_all, facade::compress_all over DynArrays).
+template <typename Slot>
+void wait_counters(const Slot* slots, int n)
 {
+    using C = std::remove_cv_t<std::remove_pointer_t<decltype(Slot::device)>>;
     for (int k = 0; k < n; k += kernels::gather_max)
     {
-        kernels::CounterGather<WriteCounters> g{};
+        kernels::CounterGather<C> g{};
         g.n = n - k < kernels::gather_max ? n - k : kernels::gather_max;
         for (int j = 0; j < g.n; ++j)
         {
@@ -2252,32 +2254,10 @@ unsigned long long compress_all(A&... a)
 {
     constexpr int     n       = static_cast<int>(sizeof...(A));
     const CounterSlot slots[] = {a.counter_slot()...};
-    for (int k = 0; k < n; k += kernels::gather_max)
-    {
-        kernels::CounterGather<WriteCounters> g{};
-        g.n = n - k < kernels::gather_max ? n - k : kernels::gather_max;
-        for (int j = 0; j < g.n; ++j)
-        {
-            g.src[j] = slots[k + j].device;
-            g.dst[j] = slots[k + j].host;
-        }
-        kernels::gather_counters<<<1, 32>>>(g);
-    }
-    synchronize();
+    wait_counters(slots, n);
     (a.compress_begin(), ...);
     const FoldSlot folds[] = {a.fold_slot()...};
-    for (int k = 0; k < n; k += kernels::gather_max)
-    {
-        kernels::CounterGather<FoldCounts> g{};
-        g.n = n - k < kernels::gather_max ? n - k : kernels::gather_max;
-        for (int j = 0; j < g.n; ++j)
-        {
-            g.src[j] = folds[k + j].device;
-            g.dst[j] = folds[k + j].host;
-        }
-        kernels::gather_counters<<<1, 32>>>(g);
-    }
-    synchronize();
+    wait_counters(folds, n);
     return (a.compress_end(*a.fold_slot().host) + ...);
 }
 

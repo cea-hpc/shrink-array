@@ -35,8 +35,8 @@
  *          Array(image().state) keeping them. Then the range operations (fill_range,
  *          copy_range, transform_range(s), read_range) with Kokkos::Views and two facade arrays,
  *          and the sizing (resize, reserve, shrink_to_fit, clear); KokkosDynArray (analyze,
- *          rechunk_to, adapt, a write phase through visit(), one end_write() over three
- *          DynArrays); the hybrid mode (an Array in
+ *          rechunk_to, adapt, a write phase through visit(), one end_write() and one
+ *          compress() over three DynArrays); the hybrid mode (an Array in
  *          shared memory, host_view and host_writer); KokkosBitArray and KokkosBitDynArray (bools
  *          packed 32 to a word: scattered writes, `^=`, folds to false and true, the conversion,
  *          rechunk_to()).
@@ -672,6 +672,19 @@ struct WriteBlocksFrom
     }
 };
 
+/// @brief w(i) = 0 below @p m, its end_write() left to the caller.
+struct WriteZerosBelow
+{
+    std::int64_t m;
+
+    template <typename A>
+    void operator()(A& x) const
+    {
+        const auto w = x.write();
+        Kokkos::parallel_for("dyn: zeros below", m, KOKKOS_LAMBDA(std::int64_t i) { w(i) = 0.0; });
+    }
+};
+
 /// @brief The dynamic chunk size of the facade (KokkosDynArray): a write phase through visit(),
 ///        analyze(), rechunk_to() every size, adapt(), the range operations, between two
 ///        DynArrays of other chunk sizes.
@@ -749,6 +762,28 @@ void run_dyn()
     }
     expect(c.to_host() == mc && d.to_host() == md && b.to_host() == m,
            "one end_write(c, d, b) over DynArrays of 256, 2048, 512 (b not written): the elements");
+    // One compress(c, d, b) (facade::compress_all, b with nothing to fold): the folds of c2 and
+    // d2, the same arrays compressed one by one.
+    A c2(n, 256);
+    A d2(n, 2048);
+    c2.visit(WriteBlocksFrom{n, 1.0});
+    d2.visit(WriteBlocksFrom{n, 4.0});
+    sk::end_write(c2, d2);
+    (void)b.compress();
+    for (A* x : {&c, &d, &c2, &d2})
+    {
+        x->visit(WriteZerosBelow{n / 2});
+    }
+    sk::end_write(c, d, c2, d2);
+    const unsigned long long together = sk::compress(c, d, b);
+    const unsigned long long apart    = c2.compress() + d2.compress();
+    std::fill(mc.begin(), mc.begin() + n / 2, 0.0);
+    std::fill(md.begin(), md.begin() + n / 2, 0.0);
+    std::snprintf(line, sizeof line, "one compress(c, d, b) over DynArrays: %llu folded, %llu one by one",
+                  together, apart);
+    expect(together == apart && together > 0 && c.to_host() == mc && d.to_host() == md && c2.to_host() == mc &&
+               d2.to_host() == md && b.to_host() == m,
+           line);
 }
 
 /// @brief The hybrid mode through the facade: an Array in shared memory, written by a Kokkos

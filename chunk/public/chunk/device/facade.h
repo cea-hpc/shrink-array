@@ -644,4 +644,29 @@ void finish_all(A&... a)
     }
 }
 
+/// @brief compress() of every array of @p a, facade Arrays or DynArrays, after the caller's
+///        wait for its kernels: device::compress_all when every chunk size is known at compile
+///        time; else the same steps over the arrays of the moment: one wait for all the
+///        counters, every pass launched, one wait for all the counts of folded chunks, each
+///        array's end. Returns the chunks folded back. kokkos_shrink_bench --split_kernels
+///        compressed its fifteen DynArrays one by one, two waits each.
+template <typename... A>
+unsigned long long compress_all(A&... a)
+{
+    if constexpr ((StaticArray<A> && ...))
+    {
+        return device::compress_all(a.native()...);
+    }
+    else
+    {
+        constexpr int     n       = static_cast<int>(sizeof...(A));
+        const CounterSlot slots[] = {with_native(a, [](auto& x) { return x.counter_slot(); })...};
+        device::wait_counters(slots, n);
+        (with_native(a, [](auto& x) { x.compress_begin(); }), ...);
+        const FoldSlot folds[] = {with_native(a, [](auto& x) { return x.fold_slot(); })...};
+        device::wait_counters(folds, n);
+        return (with_native(a, [](auto& x) { return x.compress_end(*x.fold_slot().host); }) + ...);
+    }
+}
+
 } // namespace shrink_array::device::facade
