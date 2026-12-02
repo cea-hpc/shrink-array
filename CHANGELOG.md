@@ -221,6 +221,17 @@ the tag's checksum to the recipe.
   and a device array of the same variant, the layouts compared chunk by chunk after each
   compression (stage 1's "same final memory" criterion). One known difference: a partial last
   chunk uniform over its valid elements folds on the device, not on the host (zero_any).
+- The facades' calls over several arrays take DynArrays too (experimental):
+  `kokkos::end_write(a...)`, `kokkos::compress(a...)` and Arcane's `end_write(queue, a...)`,
+  `compress(queue, a...)` accept any mix of `Array` and `DynArray`. `facade::finish_all` and
+  `facade::compress_all` keep `device::finish_all` / `device::compress_all` when every chunk size
+  is known at compile time; with a DynArray among them, the same waits over the arrays of the
+  moment (`device::wait_counters`: one wait for all the counters, then each array's end; the
+  settle launches are no longer batched in one kernel). A phase over several DynArrays waits
+  once instead of once per array: `kokkos_shrink_bench --split_kernels` (fifteen DynArrays)
+  -37 to -40 % on its loop (GH200), -30 % (MI300A); its `compress()` 245 -> 170 ms, the
+  Array run's (GH200). `kokkos_validation` checks one `end_write` and one `compress` over three
+  DynArrays against the same arrays one by one.
 
 ### Changed
 

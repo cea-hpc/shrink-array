@@ -856,6 +856,24 @@ du re-chunk). `kokkos::Array` et `arcane::Array` en dérivent et n'ajoutent que 
 synchronisation du GPU après de l'autre. Une correction de la partie commune vaut pour les deux
 façades.
 
+**Une phase sur plusieurs DynArrays (décembre 2026) :** `end_write(a, b, c)` et
+`compress(a, b, c)` (ceux de chaque façade, la queue d'abord pour Arcane) acceptent aussi les
+DynArrays, par `facade::finish_all` et `facade::compress_all`. Avec des Arrays statiques
+seulement, ce sont `device::finish_all` et `device::compress_all` comme avant : un noyau
+rassemble les compteurs, une attente, et les buffers frais de tous les tableaux réglés par un
+seul noyau groupé. La taille de chunk d'un DynArray n'est connue qu'à l'exécution, et un noyau
+pour chaque combinaison de tailles est hors de portée (4^15 pour les quinze de
+kokkos_shrink_bench) : les compteurs sont tout de même rassemblés et attendus une seule fois
+(`device::wait_counters`, sur les tableaux du moment), puis chaque tableau finit depuis sa copie
+et lance son propre settle, sans attente. C'était cette attente qui coûtait : une phase de
+`kokkos_shrink_bench --split_kernels` terminait ses tableaux un par un, un fence et une copie
+des compteurs chacun, environ 2 ms par itération pour les quinze. Terminés ensemble, la boucle
+passe de 4,1-4,4x à 2,4-2,8x les vues à plat sur le GH200 (2^27, 2000 itérations ; le run
+Array est à 1,5-1,7x), et de 2,7-2,8x à 1,9-2,0x le run Array sur le MI300A ; un seul
+`compress()` pour les quinze prend le temps du run Array (GH200 : 245 -> 170 ms sur la boucle).
+Ce qui reste entre les deux runs, ce sont les lancements : 15 à 30 noyaux par phase au lieu
+d'un.
+
 **La façade Arcane (novembre 2026) :** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, les mêmes
 phases sur la `RunQueue` et le `RUNCOMMAND_LOOP1` d'Arcane) et
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) passent
