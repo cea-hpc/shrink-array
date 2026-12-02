@@ -257,11 +257,12 @@ class DynArray
     /**
      * @brief The same elements in chunks of @p s (the host's rechunk_to()): a new array,
      *        rechunk_copy() of this one into it, then this one released. Its arena starts at
-     *        the buffers holding the materialised elements now, and grows as the copy needs.
+     *        @p buffers (rechunk_buffers() of an analyze() of the array as it is), else at the
+     *        buffers holding the materialised elements now, and grows as the copy needs.
      *        Between phases. Waits. The memory peak is both arrays.
      * @throws std::invalid_argument if @p s is not one of the sizes.
      */
-    void rechunk_to(unsigned int s);
+    void rechunk_to(unsigned int s, unsigned long long buffers = 0);
 
     /// @brief ChunkSizeAdvisor::analyze() of the current array, best among the sizes this
     ///        array can take.
@@ -281,7 +282,9 @@ class DynArray
                        double                           min_gain_bytes = 8.0 * (1 << 20),
                        const ChunkSizeAdvisor::Options& opt            = {})
     {
-        rechunk_to(adapt_size(analyze(opt), min_gain_frac, min_gain_bytes));
+        const ChunkSizeReport rep = analyze(opt);
+        const unsigned int    s   = adapt_size(rep, min_gain_frac, min_gain_bytes);
+        rechunk_to(s, rechunk_buffers(rep, s));
         return chunk_size();
     }
 
@@ -342,14 +345,14 @@ bool DynArray<T, V, Sizes...>::set_chunk_size(unsigned int s)
 }
 
 template <typename T, Variant V, unsigned int... Sizes>
-void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s)
+void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s, unsigned long long buffers)
 {
     check_size(s, "rechunk_to");
     if (s == chunk_size())
     {
         return;
     }
-    const unsigned long long held = materialised() * chunk_size() / s + 1;
+    const unsigned long long held = buffers > 0 ? buffers : materialised() * chunk_size() / s + 1;
     Holder next = make(s, [this, held](auto c)
                        { return std::make_unique<Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_); });
     std::visit([this](auto& dst) { visit([&dst](const auto& src) { rechunk_copy(src, *dst); }); }, next);

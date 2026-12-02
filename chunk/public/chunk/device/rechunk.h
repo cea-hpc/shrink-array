@@ -328,6 +328,26 @@ void restrict_best(ChunkSizeReport& rep, Allowed&& allowed)
                                                                  : rep.current_size;
 }
 
+/// @brief The first arena of a re-chunk to @p s, from @p rep measured on the array as it is:
+///        the chunks materialised at @p s, with grow_arena's eighth of reserve; 0 when @p rep
+///        has no row for @p s (rechunk_to() then takes its upper bound). The upper bound,
+///        every chunk of the new size inside a materialised one, held the windows the move
+///        folds back as free buffers that release_free() never gave back: one arena, in use
+///        (kokkos_shrink_bench, GH200, zero_any: array_point 1024 -> 256, 52.6 MB reserved for
+///        29.8 MB used). A copy that needs more grows the arena as any phase does.
+[[nodiscard]] inline unsigned long long rechunk_buffers(const ChunkSizeReport& rep, unsigned int s)
+{
+    for (const ChunkSizeEstimate& e : rep.table)
+    {
+        if (e.size == s)
+        {
+            const auto m = static_cast<unsigned long long>(e.mat > 0 ? e.mat : 0);
+            return m + m / 8 + 1;
+        }
+    }
+    return 0;
+}
+
 /**
  * @brief @p dst becomes @p src at @p dst's chunk size: its size, its elements, and in
  *        zero_or_value its second value; whole windows that read one foldable value hold no

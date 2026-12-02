@@ -922,10 +922,11 @@ class DynArray
     bool set_chunk_size(unsigned int s);
 
     /// @brief The same elements in chunks of @p s: waits for @p queue, then device::rechunk_copy into a
-    ///        new array, which replaces this one (device::DynArray::rechunk_to). Waits.
+    ///        new array, which replaces this one (device::DynArray::rechunk_to; @p buffers: its
+    ///        first arena, rechunk_buffers()). Waits.
     /// @throws std::invalid_argument if @p s is not one of the sizes.
     template <typename Q>
-    void rechunk_to(Q&& queue, unsigned int s);
+    void rechunk_to(Q&& queue, unsigned int s, unsigned long long buffers = 0);
 
     /// @brief device::ChunkSizeAdvisor::analyze() of the current array (waits for @p queue first), best
     ///        among the sizes this array can take.
@@ -947,7 +948,8 @@ class DynArray
                        const ChunkSizeAdvisor::Options& opt            = {})
     {
         const ChunkSizeReport rep = analyze(static_cast<Q&&>(queue), opt);
-        rechunk_to(static_cast<Q&&>(queue), adapt_size(rep, min_gain_frac, min_gain_bytes));
+        const unsigned int s = adapt_size(rep, min_gain_frac, min_gain_bytes);
+        rechunk_to(static_cast<Q&&>(queue), s, rechunk_buffers(rep, s));
         return chunk_size();
     }
 
@@ -1009,7 +1011,7 @@ bool DynArray<T, V, Sizes...>::set_chunk_size(unsigned int s)
 
 template <typename T, Variant V, unsigned int... Sizes>
 template <typename Q>
-void DynArray<T, V, Sizes...>::rechunk_to(Q&& queue, unsigned int s)
+void DynArray<T, V, Sizes...>::rechunk_to(Q&& queue, unsigned int s, unsigned long long buffers)
 {
     check_size(s);
     if (s == chunk_size())
@@ -1017,7 +1019,7 @@ void DynArray<T, V, Sizes...>::rechunk_to(Q&& queue, unsigned int s)
         return;
     }
     detail::barrier(static_cast<Q&&>(queue), "rechunk_to");
-    const unsigned long long held = materialised() * chunk_size() / s + 1;
+    const unsigned long long held = buffers > 0 ? buffers : materialised() * chunk_size() / s + 1;
     Holder                   next = make(s,
                                          [this, held](auto c)
                                          {

@@ -295,7 +295,7 @@ bool RechunkDecider::consider(A& a, int tick, const char* name)
     }
     if (!pol_.dry_run)
     {
-        a.rechunk_to(v.target);
+        a.rechunk_to(v.target, rechunk_buffers(rep, v.target));
         e.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
         rechunk_s_ += e.seconds;
     }
