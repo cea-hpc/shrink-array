@@ -100,7 +100,7 @@ struct ArrayState
     std::vector<ChunkState<T>> chunks;                   ///< One per chunk, in order.
 };
 
-namespace detail
+namespace internal
 {
 
 /// @brief A motif chunk's element: @p motif + @p offset, wrapping on an
@@ -119,7 +119,7 @@ template <typename T>
     }
 }
 
-} // namespace detail
+} // namespace internal
 
 /// @brief The arrays these functions take: every variant, every element type but Bit.
 template <typename Arr>
@@ -247,7 +247,7 @@ template <ExchangeableArray Arr>
         const auto        elems = std::make_unique_for_overwrite<T[]>(count); // not std::vector: bool
         for (std::size_t k = 0; k < count; ++k)
         {
-            elems[k] = detail::motif_element(state.data[k], state.value);
+            elems[k] = internal::motif_element(state.data[k], state.value);
         }
         if constexpr (has_motif_state_v<ChunkType>)
         {
