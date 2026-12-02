@@ -36,7 +36,8 @@
  *          - the range operations through the DynArray overloads, and a kernel through visit();
  *          - RechunkDecider (rechunk_decider.h) on reports made up for each rule -- stability,
  *            deadbands, the coarsening's multiple and cap, cooldown, anti-reversal, back-off --
- *            then consider() on a DynArray, applied and under dry_run.
+ *            then consider() on a DynArray, applied and under dry_run (a dry-run decision
+ *            counts as applied: it does not come back after each cooldown).
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -291,6 +292,24 @@ void run_decider()
     std::printf("[RechunkDecider]\n");
     const double fine[4]   = {100, 200, 400, 800}; // 256 the best by far
     const double coarse[4] = {800, 400, 200, 100}; // 2048 the best by far
+    {
+        // Under dry_run the array stays at 1024 and its reports say so; the decision to 256
+        // counts as applied: no decision again once the cooldown has passed (ticks 3 to 20).
+        sd::RechunkPolicy pol;
+        pol.dry_run = true;
+        sd::RechunkDecider d(pol);
+        const int          key   = 0;
+        int                acted = 0;
+        unsigned           from  = 0;
+        for (int t = 0; t <= 20; ++t)
+        {
+            const sd::RechunkDecider::Verdict v = d.observe(&key, t, report(1024, fine));
+            acted += v.act ? 1 : 0;
+            from = v.from;
+        }
+        expect(acted == 1 && d.events().empty() && from == 256,
+               "dry_run: one decision 1024 -> 256 over 21 reports, later ones judged from 256");
+    }
     {
         sd::RechunkDecider d;
         const int          key = 0;
