@@ -58,7 +58,7 @@
  *  - **materialise** (create_value(), create_value_bool()): allocate a buffer, pre-fill it,
  *    then CAS it into `values`. The CAS is the publication: a concurrent reader sees either
  *    the old constant or the finished buffer, never a half-built one;
- *  - **compress** (the clear / block_clear / clear_int_st family): release the
+ *  - **compress** (the clear / block_clear / compress_to_constant family): release the
  *    buffer and point `values` back at a shared constant block.
  *
  * Around those sits the candidate pipeline: a write flags a chunk as a
@@ -110,8 +110,8 @@ template <typename T, typename Derived, bool Enabled>
  * The candidate second value is element 0; a compact2 hit is queued WITH that value, for
  * the caller to register. A chunk already at second_value is not scanned (see the body).
  *
- * @param ll_compt1  List of chunks compressible to first_value.
- * @param ll_compt2  List of chunks compressible to one other value.
+ * @param compressible_to_first  List of chunks compressible to first_value.
+ * @param compressible_to_second  List of chunks compressible to one other value.
  * @param chunk_index  Index of this chunk in its array.
  * @param array_id    Table number of the owning array.
  * @param size       Geometry of the owning array, carried through to the clear.
@@ -123,8 +123,8 @@ template <typename T, typename Derived, bool Enabled>
  *       because `first_value` is 0 (an all-zero chunk is classified compact1).
  */
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      ll_compt1,
-                                                         CandidateValueTuples& ll_compt2,
+void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      compressible_to_first,
+                                                         CandidateValueTuples& compressible_to_second,
                                                          int                   chunk_index,
                                                          int                   array_id,
                                                          ChunkElems            size,
@@ -152,7 +152,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      l
 
         // Already at its second value (compress() ran over it while queued): do not scan.
         // `values` is a second-value slot that reads as all first_value; the chunk would go
-        // on ll_compt1 and block_clear() would free the slot as a buffer.
+        // on compressible_to_first and block_clear() would free the slot as a buffer.
         if (this->is_second_value())
         {
             return;
@@ -164,11 +164,13 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      l
 
         if (scan.first)
         {
-            ll_compt1.emplace_back(std::make_tuple(static_cast<Derived*>(this), chunk_index, array_id, size));
+            compressible_to_first.emplace_back(
+                std::make_tuple(static_cast<Derived*>(this), chunk_index, array_id, size));
         }
         if (scan.second)
         {
-            ll_compt2.emplace_back(std::make_tuple(static_cast<Derived*>(this), second_v, chunk_index, array_id, size));
+            compressible_to_second.emplace_back(
+                std::make_tuple(static_cast<Derived*>(this), second_v, chunk_index, array_id, size));
         }
         if constexpr (has_motif_state_v<Derived>)
         {
@@ -189,21 +191,21 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      l
  * applies the clears, resets the per-chunk "already queued" flags and empties the list.
  *
  * A second-list chunk's new second value must be REGISTERED (find_or_register_second_value)
- * before the clear, so clear_int_st() commits the right pointer. `T{}` entries are skipped.
+ * before the clear, so compress_to_constant() commits the right pointer. `T{}` entries are skipped.
  *
  * @param thr     Rank whose candidate list is processed.
- * @param proxy2a Proxy of the write that triggered the pass; may be null. Used ONLY for
+ * @param trigger_proxy Proxy of the write that triggered the pass; may be null. Used ONLY for
  *                the compression handshake and re-queueing its chunk, never for sizing.
  *
  * @note Under OpenMP the body is gated by `compression_mgr.start()`, which can decline
  *       (another thread is compressing): the pass then does nothing.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* proxy2a)
+void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* trigger_proxy)
 {
     // Geometry is pinned PER CHUNK, never once here (see the @file comment): each entry
     // carries its array's ChunkElems (from push_candidate()), pinned right before
-    // clear_int_st() reaches ChunkBase::free_values(), which routes by the ambient
+    // compress_to_constant() reaches ChunkBase::free_values(), which routes by the ambient
     // thread_chunk_size() (see zero_or_value::Proxy::manage_full_first_value() in zero_or_value_proxy.h).
     auto& candidates = Manager::get_zero_any_candidates(thr);
 
@@ -218,7 +220,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     // OpenMP-specific.
     if constexpr (build_config::threaded)
     {
-        if (proxy2a)
+        if (trigger_proxy)
         {
             // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate BEFORE
             // start(), whose heavy barrier publishes the marks to the writers (its window then
@@ -237,7 +239,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
                     chunk_t->steal_mark();
                 }
             }
-            if (const bool ret = proxy2a->compression_mgr.template start<ProxyType>(); !ret)
+            if (const bool ret = trigger_proxy->compression_mgr.template start<ProxyType>(); !ret)
             {
                 for (int k = 0; k < sz; ++k)
                 {
@@ -262,18 +264,18 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         }
     }
 
-    CandidateTuples      ll_compt1;
-    CandidateValueTuples ll_compt2;
+    CandidateTuples      compressible_to_first;
+    CandidateValueTuples compressible_to_second;
 
-    ll_compt1.reserve((sz / 50) + 1);
-    ll_compt2.reserve((sz / 50) + 1);
+    compressible_to_first.reserve((sz / 50) + 1);
+    compressible_to_second.reserve((sz / 50) + 1);
 
     // `claimed`: the claim loop runs only with a proxy (without: the resize path).
     // The scan hands each candidate's queue flag back as soon as it is scanned,
     // before its mark can go down (queue_flag.h, F6).
-    classify_rank_candidates(thr, ll_compt1, ll_compt2, proxy2a != nullptr);
+    classify_rank_candidates(thr, compressible_to_first, compressible_to_second, trigger_proxy != nullptr);
 
-    for (auto& tup : ll_compt1)
+    for (auto& tup : compressible_to_first)
     {
         const int chunk_index = std::get<1>(tup);
         const int array_id    = std::get<2>(tup);
@@ -286,15 +288,15 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             shrink_array::set_thread_chunk_size(std::get<3>(tup).count());
         }
 
-        ConstSlot* ptr_type_const = &ProxyType::array_type_const_val[array_id][chunk_index];
+        ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
         // Long form in both modes: thr is 0 with OpenMP off.
-        const SecondValueRef<T> ptr_second_value = ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
-        chunk_ptr->clear_int_st(0, ptr_type_const, ptr_second_value, thr);
+        const SecondValueRef<T> second_value_slot = ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
+        chunk_ptr->compress_to_constant(0, const_slot, second_value_slot, thr);
         chunk_ptr->steal_unmark();
     }
 
-    for (const auto& tup : ll_compt2)
+    for (const auto& tup : compressible_to_second)
     {
         auto [chunk_ptr, second_v, chunk_index, array_id, csize] = tup;
 
@@ -308,11 +310,11 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         {
             if (!same_value(second_v, T{}))
             {
-                ConstSlot* ptr_type_const = &ProxyType::array_type_const_val[array_id][chunk_index];
+                ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
                 // find_or_set records the second value in the chunk's slot and returns the
-                // shared array; clear_int_st installs it as `values` (the CAS).
-                const SecondValueRef<T> ptr_second_value =
+                // shared array; compress_to_constant installs it as `values` (the CAS).
+                const SecondValueRef<T> second_value_slot =
                     ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
 
                 T* new_second_value_ptr = nullptr;
@@ -320,27 +322,28 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
                 {
                     // A reader of the chunk's former motif may load the slot (F5).
                     new_second_value_ptr =
-                        chunk_ptr->Holder::find_or_register_second_value_release(second_v, ptr_second_value);
+                        chunk_ptr->Holder::find_or_register_second_value_release(second_v, second_value_slot);
                 }
                 else
                 {
-                    new_second_value_ptr = chunk_ptr->Holder::find_or_register_second_value(second_v, ptr_second_value);
+                    new_second_value_ptr =
+                        chunk_ptr->Holder::find_or_register_second_value(second_v, second_value_slot);
                 }
 
-                chunk_ptr->clear_int_st(1, ptr_type_const, ptr_second_value, thr, new_second_value_ptr);
+                chunk_ptr->compress_to_constant(1, const_slot, second_value_slot, thr, new_second_value_ptr);
             }
         }
         else
         {
             // bool: no second-value pointer, ordering issue does not apply. The
-            // shared array of true needs no registering: clear_int_st() takes it
+            // shared array of true needs no registering: compress_to_constant() takes it
             // from Holder::find_second_value_ptr().
 
-            ConstSlot* ptr_type_const = &ProxyType::array_type_const_val[array_id][chunk_index];
+            ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
-            const SecondValueRef<T> ptr_second_value =
+            const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
-            chunk_ptr->clear_int_st(1, ptr_type_const, ptr_second_value, thr);
+            chunk_ptr->compress_to_constant(1, const_slot, second_value_slot, thr);
         }
         chunk_ptr->steal_unmark();
     }
@@ -356,19 +359,19 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         { return ProxyType::Base::candidate_flag_row(array_id)[chunk_index]; },
         [](int array_id, int chunk_index) { ProxyType::Base::clear_candidate_flag(array_id, chunk_index); });
 
-    if (proxy2a)
+    if (trigger_proxy)
     {
-        if (proxy2a->is_not_const_val())
+        if (trigger_proxy->is_not_constant())
         {
-            proxy2a->set_info_on_chunk();
+            trigger_proxy->set_info_on_chunk();
             // Only one thread runs this section at a time, but another may be in
             // queue_as_candidate concurrently.
-            proxy2a->queue_as_candidate(candidates);
+            trigger_proxy->queue_as_candidate(candidates);
         }
 
         if constexpr (build_config::threaded)
         {
-            proxy2a->compression_mgr.template finish<ProxyType>();
+            trigger_proxy->compression_mgr.template finish<ProxyType>();
         }
     }
 }
@@ -418,7 +421,7 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
         bool compact1 = false;
         bool compact2 = false;
 
-        // new_second_value_ptr: result of find_or_set, the array clear_int_st
+        // new_second_value_ptr: result of find_or_set, the array compress_to_constant
         // installs as the chunk's values pointer.
         T* new_second_value_ptr = nullptr;
 
@@ -426,7 +429,7 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
         {
             // Against values[0], as classify_candidate does, not the registered second
             // value: a chunk uniform at another value is compressed to THAT value.
-            const SecondValueRef<T> ptr_second_value =
+            const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
             const InT<T> second_v = Base::read_value_scan(0);
             const auto   scan     = Base::scan_constants(first_value, second_v, size.at(chunk_index).scan_count());
@@ -437,11 +440,11 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
                 if constexpr (has_motif_state_v<Derived>)
                 {
                     // A reader of the chunk's former motif may load the slot (F5).
-                    new_second_value_ptr = Holder::find_or_register_second_value_release(second_v, ptr_second_value);
+                    new_second_value_ptr = Holder::find_or_register_second_value_release(second_v, second_value_slot);
                 }
                 else
                 {
-                    new_second_value_ptr = Holder::find_or_register_second_value(second_v, ptr_second_value);
+                    new_second_value_ptr = Holder::find_or_register_second_value(second_v, second_value_slot);
                 }
             }
         }
@@ -451,25 +454,25 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
                 Base::scan_constants(static_cast<T>(false), static_cast<T>(true), size.at(chunk_index).scan_count());
             compact1 = scan.first;
             compact2 = scan.second;
-            // new_second_value_ptr stays nullptr: clear_int_st() takes bool's one
+            // new_second_value_ptr stays nullptr: compress_to_constant() takes bool's one
             // shared array from Holder::find_second_value_ptr().
         }
 
-        // Both modes go through the long clear_int_st(): the type-2 clear MUST commit
+        // Both modes go through the long compress_to_constant(): the type-2 clear MUST commit
         // new_second_value_ptr first, or init_values_const_val() points the chunk at a never
         // installed second-value slot (nullptr).
         if (apply)
         {
-            const SecondValueRef<T> ptr_second_value =
+            const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
-            ConstSlot* ptr_type_const = &ProxyType::array_type_const_val[array_id][chunk_index];
+            ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
             if (compact1)
             {
-                clear_int_st(0, ptr_type_const, ptr_second_value, thr_rank);
+                compress_to_constant(0, const_slot, second_value_slot, thr_rank);
             }
             if (compact2)
             {
-                clear_int_st(1, ptr_type_const, ptr_second_value, thr_rank, new_second_value_ptr);
+                compress_to_constant(1, const_slot, second_value_slot, thr_rank, new_second_value_ptr);
             }
         }
     }
@@ -642,15 +645,15 @@ void zero_any::ChunkImpl<T, Derived>::compress_rank_queue([[maybe_unused]] int t
  * entry carries. Null chunk pointers are the batch sentinels and are skipped.
  *
  * @param thr       Rank whose candidate list is scanned.
- * @param ll_compt1 Output: chunks compressible to first_value.
- * @param ll_compt2 Output: chunks compressible to one other value.
+ * @param compressible_to_first Output: chunks compressible to first_value.
+ * @param compressible_to_second Output: chunks compressible to one other value.
  * @param claimed   Whether the caller claimed (steal-marked) the candidates
  *                  first; forwarded to classify_candidate().
  */
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] int  thr,
-                                                               CandidateTuples&      ll_compt1,
-                                                               CandidateValueTuples& ll_compt2,
+                                                               CandidateTuples&      compressible_to_first,
+                                                               CandidateValueTuples& compressible_to_second,
                                                                [[maybe_unused]] bool claimed)
 {
     auto& vec_tup = Manager::get_zero_any_candidates(thr);
@@ -682,11 +685,12 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
             // Per-entry geometry: the chunk size of its owning array.
             const ChunkElems csize = std::get<3>(tup);
 
-            const auto n1 = ll_compt1.size();
-            const auto n2 = ll_compt2.size();
+            const auto n1 = compressible_to_first.size();
+            const auto n2 = compressible_to_second.size();
             // A motif candidate is stolen too (compress_motif_candidates()): it keeps its claim.
             [[maybe_unused]] const auto n3 = motif_count();
-            chunk_t->classify_candidate(ll_compt1, ll_compt2, chunk_index, array_id, csize, claimed);
+            chunk_t->classify_candidate(compressible_to_first, compressible_to_second, chunk_index, array_id, csize,
+                                        claimed);
             // Scanned, still marked: hand its queue flag back BEFORE the mark can go
             // down, as zero does (queue_flag.h, F6). After it, a writer that finds the
             // mark down and makes the chunk constant notes itself on the flag, and the
@@ -702,7 +706,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
                 }
             }
             // Not selected: nothing will be stolen, release it to the writers now.
-            if (ll_compt1.size() == n1 && ll_compt2.size() == n2 && motif_count() == n3)
+            if (compressible_to_first.size() == n1 && compressible_to_second.size() == n2 && motif_count() == n3)
             {
                 chunk_t->steal_unmark();
             }
@@ -794,7 +798,7 @@ void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank)
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool              need_set_second_value,
-                                                                    SecondValueRef<T> ptr_second_value,
+                                                                    SecondValueRef<T> second_value_slot,
                                                                     int               thr_rank)
 {
     if constexpr (is_not_bool)
@@ -812,7 +816,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
             if (Derived::is_motif_ptr(motif)) [[unlikely]]
             {
                 // The slot is stable: wait_before_materialise() keeps the pass away.
-                const T    off  = internal::load_element_relaxed(ptr_second_value.slot);
+                const T    off  = internal::load_element_relaxed(second_value_slot.slot);
                 const auto fill = [motif, off](T* ptr)
                 {
                     for (unsigned int j = 0; j < shrink_array::alloc_chunk_count(); ++j)
@@ -827,7 +831,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
             }
         }
 
-        const auto init_func = [need_set_second_value, ptr_second_value](T* ptr)
+        const auto init_func = [need_set_second_value, second_value_slot](T* ptr)
         {
             if (!need_set_second_value)
             {
@@ -836,7 +840,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
             else
             {
                 // Object-level fill: safe for any T (complex...).
-                std::fill_n(ptr, shrink_array::alloc_chunk_count(), ptr_second_value.get());
+                std::fill_n(ptr, shrink_array::alloc_chunk_count(), second_value_slot.get());
             }
         };
 
@@ -904,7 +908,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bool ne
  */
 template <typename T, typename Derived>
 void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool              need_set_second_value,
-                                                                  SecondValueRef<T> ptr_second_value)
+                                                                  SecondValueRef<T> second_value_slot)
 {
     if constexpr (has_motif_state_v<Derived>)
     {
@@ -912,7 +916,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool          
         const T* const motif = values_;
         if (Derived::is_motif_ptr(motif)) [[unlikely]]
         {
-            const T    off  = *ptr_second_value.slot; // serial: no other thread
+            const T    off  = *second_value_slot.slot; // serial: no other thread
             const auto fill = [motif, off](T* ptr)
             {
                 for (unsigned int j = 0; j < alloc_chunk_count(); ++j)
@@ -925,7 +929,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool          
         }
     }
 
-    const auto init_func = [need_set_second_value, ptr_second_value](T* ptr)
+    const auto init_func = [need_set_second_value, second_value_slot](T* ptr)
     {
         if (!need_set_second_value)
         {
@@ -935,7 +939,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool          
         {
             for (unsigned int i = 0; i < alloc_chunk_count(); ++i)
             {
-                ptr[i] = ptr_second_value.get();
+                ptr[i] = second_value_slot.get();
             }
         }
     };
@@ -962,20 +966,19 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool need
  * Serial-build variant used at teardown: releases the buffer, resets the
  * chunk's second value to zero, and points it back at the first constant.
  *
- * @param ptr_type_const     Slot of the per-chunk type table to update.
- * @param ptr_second_value The chunk's second-value slot, reset to `T{}`.
+ * @param const_slot     Slot of the per-chunk type table to update.
+ * @param second_value_slot The chunk's second-value slot, reset to `T{}`.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(ConstSlot*        ptr_type_const,
-                                                           SecondValueRef<T> ptr_second_value)
+void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(ConstSlot* const_slot, SecondValueRef<T> second_value_slot)
 {
     if (this->written())
     {
         Base::free_values(values_);
 
-        ptr_second_value.reset();
-        Derived::set_to_first_value(ptr_type_const);
-        derived().init_values_const_val(ptr_type_const, ptr_second_value);
+        second_value_slot.reset();
+        Derived::set_to_first_value(const_slot);
+        derived().init_values_const_val(const_slot, second_value_slot);
     }
 }
 
@@ -985,26 +988,26 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(ConstSlot*        ptr
  * For callers that have already established the chunk is materialised; the test
  * is kept as a debug-only assertion.
  *
- * @param ptr_type_const     Slot of the per-chunk type table to update.
- * @param ptr_second_value The chunk's second-value slot, reset to `T{}`.
+ * @param const_slot     Slot of the per-chunk type table to update.
+ * @param second_value_slot The chunk's second-value slot, reset to `T{}`.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_st(ConstSlot*        ptr_type_const,
-                                                              SecondValueRef<T> ptr_second_value)
+void zero_any::ChunkThreadPolicy<T, Derived, false>::compress_to_first(ConstSlot*        const_slot,
+                                                                       SecondValueRef<T> second_value_slot)
 {
     Base::debug_check_written();
 
     Base::free_values(values_);
 
-    ptr_second_value.reset();
-    Derived::set_to_first_value(ptr_type_const);
-    derived().init_values_const_val(ptr_type_const, ptr_second_value);
+    second_value_slot.reset();
+    Derived::set_to_first_value(const_slot);
+    derived().init_values_const_val(const_slot, second_value_slot);
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_st(ConstSlot*        ptr_type_const,
-                                                                  SecondValueRef<T> ptr_second_value,
-                                                                  int               thr_rank)
+void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(ConstSlot*        const_slot,
+                                                                      SecondValueRef<T> second_value_slot,
+                                                                      int               thr_rank)
 {
     // CHUNK_STATS: a release, not a compression (block_clear counts those). The
     // compression's own steps otherwise: type slot to the first value and second-value slot
@@ -1015,7 +1018,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_st(ConstSlot*    
         add_chunk_released<Derived>(1, static_cast<long>(sizeof(T)) *
                                            static_cast<long>(shrink_array::alloc_chunk_count()));
     }
-    Base::block_clear_common(0, 0, thr_rank, ptr_type_const, ptr_second_value, nullptr);
+    Base::block_clear_common(0, 0, thr_rank, const_slot, second_value_slot, nullptr);
 }
 
 /**
@@ -1026,8 +1029,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_st(ConstSlot*    
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int                  const_index,
-                                                                   ConstSlot*           ptr_type_const,
-                                                                   SecondValueRef<T>    ptr_second_value,
+                                                                   ConstSlot*           const_slot,
+                                                                   SecondValueRef<T>    second_value_slot,
                                                                    [[maybe_unused]] int thr_rank,
                                                                    T*                   second_ptr)
 {
@@ -1035,7 +1038,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int          
     inc_chunk_compress<Derived>();
     // Bytes released, as zero_or_value counts them (with bytes_alloc/bytes_reused: live buffers).
     add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(shrink_array::alloc_chunk_count()));
-    Base::block_clear_common(const_index, 0, thr_rank, ptr_type_const, ptr_second_value, second_ptr);
+    Base::block_clear_common(const_index, 0, thr_rank, const_slot, second_value_slot, second_ptr);
 }
 
 /**
@@ -1045,34 +1048,34 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int          
  * block_clear(), which installs it; otherwise it would pick up a stale one.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(int               const_index,
-                                                                    ConstSlot*        ptr_type_const,
-                                                                    SecondValueRef<T> ptr_second_value,
-                                                                    int               thr_rank,
-                                                                    T*                new_second_value_ptr)
+void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant(int               const_index,
+                                                                            ConstSlot*        const_slot,
+                                                                            SecondValueRef<T> second_value_slot,
+                                                                            int               thr_rank,
+                                                                            T*                new_second_value_ptr)
 {
     Base::check_not_constant_before_clear(const_index, std::nullopt);
 
     // Type-2 array: the caller's, or the one registered for the second value (bool path).
     if (const_index == 1 && new_second_value_ptr == nullptr)
     {
-        new_second_value_ptr = Derived::Holder::find_second_value_ptr(ptr_second_value.get());
+        new_second_value_ptr = Derived::Holder::find_second_value_ptr(second_value_slot.get());
     }
 
-    block_clear(const_index, ptr_type_const, ptr_second_value, thr_rank, new_second_value_ptr);
+    block_clear(const_index, const_slot, second_value_slot, thr_rank, new_second_value_ptr);
 }
 
 /// @brief Serial block_clear(): frees the buffer outright instead of parking it
 ///        in a rank pool, and points the chunk at a constant.
 /// @param const_index 0 for the first constant, otherwise the second.
-/// @param ptr_type_const       Slot of the per-chunk type table to update.
-/// @param ptr_second_value   The chunk's second-value slot.
+/// @param const_slot       Slot of the per-chunk type table to update.
+/// @param second_value_slot   The chunk's second-value slot.
 /// @param second_ptr           Second-value slot of the constant (type 2).
 /// @note The rank argument is unused: there is no rank pool serially.
 template <typename T, typename Derived>
 void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int               const_index,
-                                                                 ConstSlot*        ptr_type_const,
-                                                                 SecondValueRef<T> ptr_second_value,
+                                                                 ConstSlot*        const_slot,
+                                                                 SecondValueRef<T> second_value_slot,
                                                                  int /*thr_rank*/,
                                                                  T* second_ptr)
 {
@@ -1086,7 +1089,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int            
 
     inc_chunk_compress<Derived>();
     Base::free_values(values_);
-    Derived::set_const_val_to_const_val(const_index, ptr_type_const);
+    Derived::set_const_val_to_const_val(const_index, const_slot);
 
     // Serial: no CAS; the caller's array for a type 2, from the tables otherwise.
     if (const_index == 1 && second_ptr != nullptr)
@@ -1095,31 +1098,31 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int            
     }
     else
     {
-        derived().init_values_const_val(ptr_type_const, ptr_second_value);
+        derived().init_values_const_val(const_slot, second_value_slot);
     }
 }
 
 /**
- * @brief Serial twin of the five-argument clear_int_st(): same commit-then-block_clear
+ * @brief Serial twin of the five-argument compress_to_constant(): same commit-then-block_clear
  *        order. thr_rank is 0 here.
- * @copydetails zero_any::ChunkThreadPolicy::clear_int_st
+ * @copydetails zero_any::ChunkThreadPolicy::compress_to_constant
  */
 template <typename T, typename Derived>
-void zero_any::ChunkThreadPolicy<T, Derived, false>::clear_int_st(int               const_index,
-                                                                  ConstSlot*        ptr_type_const,
-                                                                  SecondValueRef<T> ptr_second_value,
-                                                                  int               thr_rank,
-                                                                  T*                new_second_value_ptr)
+void zero_any::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(int               const_index,
+                                                                          ConstSlot*        const_slot,
+                                                                          SecondValueRef<T> second_value_slot,
+                                                                          int               thr_rank,
+                                                                          T*                new_second_value_ptr)
 {
     Base::check_not_constant_before_clear(const_index, std::nullopt);
     if (const_index == 1 && new_second_value_ptr == nullptr)
     {
-        new_second_value_ptr = Derived::Holder::find_second_value_ptr(ptr_second_value.get());
+        new_second_value_ptr = Derived::Holder::find_second_value_ptr(second_value_slot.get());
     }
-    block_clear(const_index, ptr_type_const, ptr_second_value, thr_rank, new_second_value_ptr);
+    block_clear(const_index, const_slot, second_value_slot, thr_rank, new_second_value_ptr);
 }
 
-// clear_st(const_index, ptr_type_const, ptr_second_value), which supplies the calling
+// compress_to_constant(const_index, const_slot, second_value_slot), which supplies the calling
 // rank, is defined in-class on the OpenMP zero_any::ChunkThreadPolicy specialisation.
 
 // ---------------------------------------------------------------------------
@@ -1309,10 +1312,10 @@ template <typename T, typename Derived>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  ptr_type_const,
-                                                            SecondValueRef<T> ptr_second_value) noexcept
+void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  const_slot,
+                                                            SecondValueRef<T> second_value_slot) noexcept
 {
-    if (*ptr_type_const == ConstSlot::first)
+    if (*const_slot == ConstSlot::first)
     {
         Base::values_ = Base::first_value_ptr();
         return;
@@ -1321,14 +1324,14 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  pt
     {
         // A motif chunk's pointer is in no table (its slot holds an offset, not a second
         // value): nothing rebuilds it from the type. A path that gets here lost the motif.
-        if (*ptr_type_const == ConstSlot::motif) [[unlikely]]
+        if (*const_slot == ConstSlot::motif) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED("init_values_const_val: a motif chunk cannot be rebuilt from its type");
         }
     }
     if constexpr (is_not_bool)
     {
-        T* registered_ptr = Holder::find_second_value_ptr(ptr_second_value.get());
+        T* registered_ptr = Holder::find_second_value_ptr(second_value_slot.get());
         if constexpr (build_config::any_check)
         {
             if (registered_ptr == nullptr)
@@ -1347,9 +1350,9 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  pt
 }
 
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_value)
+void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> second_value_slot)
 {
-    if (this->is_const_val())
+    if (this->is_constant())
     {
         // From the constant the chunk holds: filled with the first one, a
         // chunk compressed to a second value read T{} from then on.
@@ -1357,7 +1360,7 @@ void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_v
         // bool has its own materialiser (the second value is the flag).
         if constexpr (is_not_bool)
         {
-            create_value(from_second, ptr_second_value);
+            create_value(from_second, second_value_slot);
         }
         else
         {
@@ -1367,21 +1370,21 @@ void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_v
 }
 
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_value, [[maybe_unused]] int thr_rank)
+void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> second_value_slot, [[maybe_unused]] int thr_rank)
 {
-    if (this->is_const_val())
+    if (this->is_constant())
     {
         if constexpr (chunk_config::stats)
         {
             inc_chunk_write<ChunkType>();
         }
 
-        const bool from_second = this->is_second_value(); // see alloc_chunk(ptr_second_value)
+        const bool from_second = this->is_second_value(); // see alloc_chunk(second_value_slot)
         if constexpr (build_config::threaded)
         {
             if constexpr (is_not_bool)
             {
-                create_value(from_second, ptr_second_value, thr_rank);
+                create_value(from_second, second_value_slot, thr_rank);
             }
             else
             {
@@ -1392,7 +1395,7 @@ void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> ptr_second_v
         {
             if constexpr (is_not_bool)
             {
-                create_value(from_second, ptr_second_value);
+                create_value(from_second, second_value_slot);
             }
             else
             {

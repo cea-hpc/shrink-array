@@ -98,7 +98,7 @@ void zero_or_value::PointerMap<T>::report_key_not_found(Key key, const char* sit
 }
 
 template <typename T>
-void zero_or_value::PointerMap<T>::replace_all_other_elm(Key key, InT<T> val, int idx) noexcept
+void zero_or_value::PointerMap<T>::replace_all_other_elm(Key key, InT<T> val, int second_index) noexcept
 {
     const internal::RegistryWriteLock registry_lock(internal::registry_mutex());
     for (auto& item : vec_)
@@ -107,7 +107,7 @@ void zero_or_value::PointerMap<T>::replace_all_other_elm(Key key, InT<T> val, in
         {
             auto& info        = item.second;
             info.second_value = val;
-            info.idx          = idx;
+            info.second_index = second_index;
             return;
         }
     }
@@ -147,7 +147,7 @@ template <typename T>
 }
 
 template <typename T>
-void zero_or_value::PointerMap<T>::replace(Key key, InT<T> val, int idx) noexcept
+void zero_or_value::PointerMap<T>::replace(Key key, InT<T> val, int second_index) noexcept
 {
     const internal::RegistryWriteLock registry_lock(internal::registry_mutex());
     for (auto& item : vec_)
@@ -155,7 +155,7 @@ void zero_or_value::PointerMap<T>::replace(Key key, InT<T> val, int idx) noexcep
         if (item.first == key)
         {
             item.second.second_value = val;
-            item.second.idx          = idx;
+            item.second.second_index = second_index;
             return;
         }
     }
@@ -277,9 +277,9 @@ void zero_or_value::PointerMap<T>::insert_only_array_id(Key key, int array_id)
     // No second value yet: the sentinel index, not 0 (which is the slot
     // of whichever second value was registered first, by any array).
     const T                           val{};
-    const int                         idx = chunk_config::no_second_value_index;
+    const int                         second_index = chunk_config::no_second_value_index;
     const internal::RegistryWriteLock registry_lock(internal::registry_mutex());
-    vec_.emplace_back(key, ArrayInfo{val, idx, array_id});
+    vec_.emplace_back(key, ArrayInfo{val, second_index, array_id});
 }
 
 } // namespace shrink_array

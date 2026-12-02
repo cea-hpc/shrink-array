@@ -36,7 +36,7 @@
 //             exactly what 20000 blocks of 64 B take, full slabs included;
 //   parallel  (OpenMP builds) the same from every thread at once -- the
 //             ladder's critical sections and the per-thread free batches --
-//             then clear_info_free_elem() at the quiescent point after the region.
+//             then clear_free_batch() at the quiescent point after the region.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -44,7 +44,7 @@
 #include <cstdlib> // std::getenv (BLK_HUGE)
 #include <vector>  // std::vector
 
-#include "fast_allocators/internal/static_const_array.h" // BlkAllocator, StaticConstArray
+#include "fast_allocators/internal/static_const_array.h" // BlkAllocator, SizeClassLadder
 #include "fast_allocators/internal/svalloc.h"            // fast_alloc::alignment
 #include "chunk/print.h"                                 // shrink_array::println
 
@@ -234,7 +234,7 @@ void check_parallel()
     // Quiescent point: the blocks freed inside the region were batched per
     // thread; hand them back to the ladder (what the chunk library's
     // parallel_end callback does).
-    fast_alloc::StaticConstArray::clear_info_free_elem();
+    fast_alloc::SizeClassLadder::clear_free_batch();
     expect(bad == 0, "every thread allocating, writing and freeing at once");
 }
 
@@ -263,7 +263,7 @@ void check_inside_caller_critical()
             }
         }
     }
-    fast_alloc::StaticConstArray::clear_info_free_elem();
+    fast_alloc::SizeClassLadder::clear_free_batch();
     expect(bad == 0, "alloc and free from inside the caller's own unnamed omp critical");
 }
 
@@ -274,7 +274,7 @@ void check_totals()
 {
     constexpr std::size_t size  = 64; // a bucket of its own: the live bytes are exact
     constexpr std::size_t count = 20000;
-    fast_alloc::StaticConstArray::clear_info_free_elem();
+    fast_alloc::SizeClassLadder::clear_free_batch();
     std::size_t used0 = 0;
     std::size_t live0 = 0;
     std::size_t held0 = 0;
@@ -295,7 +295,7 @@ void check_totals()
     {
         fast_alloc::BlkAllocator::free_block(ptr, size);
     }
-    fast_alloc::StaticConstArray::clear_info_free_elem();
+    fast_alloc::SizeClassLadder::clear_free_batch();
     std::size_t used2 = 0;
     std::size_t live2 = 0;
     std::size_t held2 = 0;

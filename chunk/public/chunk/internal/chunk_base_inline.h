@@ -65,9 +65,9 @@ void ChunkBase<T, Derived>::free_block_to_pool([[maybe_unused]] int thr_rank, T*
         auto&          allocator         = derived().get_chunk_allocator(thr_rank);
         auto*          slab              = allocator.slab_of(val); // resolved ONCE; every route below reuses it
         const unsigned key               = slab ? slab->owner_key : 0u;
-        auto&          ll_block_free_thr = mgr.get_list_block_free_thr(thr_rank, key);
+        auto&          ll_block_free_thr = mgr.get_reuse_list(thr_rank, key);
 
-        if (static_cast<int>(ll_block_free_thr.size()) < mgr.get_size_buffer_reuse(key))
+        if (static_cast<int>(ll_block_free_thr.size()) < mgr.get_max_parked_buffers(key))
         {
             // Ledger: LIVE -> parked (own free-list). Trips on double-park.
             CHUNK_LEDGER_PARK(val, "free_block_to_pool.park_own");
@@ -356,7 +356,7 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
 
     // The per-thread reuse list is not always sized here (fast-alloc builds
     // never park in the legacy store; a geometry born from a re-chunk has no
-    // per-size list): find_list_block_free_thr() is bounds-checked and
+    // per-size list): find_reuse_list() is bounds-checked and
     // answers nullptr for a slot never sized. Do not index the list directly.
     //
     // The reuse list of THIS array on this rank (thread_alloc_key(), primed by
@@ -368,7 +368,7 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
     // array this key names -- rank-local, dynamic builds only.
     churn::note_materialisation<T>(thr_rank, alloc_key);
     // One lookup serves both the emptiness test and the pop.
-    if (auto* const free_list = self.get_manager().find_list_block_free_thr(thr_rank, alloc_key);
+    if (auto* const free_list = self.get_manager().find_reuse_list(thr_rank, alloc_key);
         free_list != nullptr && !free_list->empty())
     {
         auto& ll_block_free_thr = *free_list;
@@ -498,7 +498,7 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::reclaim_value(T* values_loc, int 
     CHUNK_LEDGER_PARK(values_loc, "reclaim_value");
     // Back to the list it was taken from / would have been taken from: the
     // array's, on this rank.
-    auto& ll_block_free_thr = self.get_manager().get_list_block_free_thr(thr_rank, thread_alloc_key());
+    auto& ll_block_free_thr = self.get_manager().get_reuse_list(thr_rank, thread_alloc_key());
     ll_block_free_thr.push_back(values_loc);
 }
 
@@ -540,7 +540,7 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size_serial(unsig
         return; // already registered
     }
     auto allocator = std::make_unique<TCTypeAllocator<T>>();
-    // Value arena, explicitly: TCAllocator defaults to the Op arena, and a
+    // Value arena, explicitly: InPayloadSlab defaults to the Op arena, and a
     // value pool sharing it with the deferred-op pool lets a freed slab of
     // one be reobtained by the other, corrupting both pools' slab lists.
     allocator->set_arena(fast_alloc::ArenaKind::value);
@@ -1418,7 +1418,7 @@ template <bool Relaxed>
 template <typename T, typename Derived>
 void ChunkBase<T, Derived>::release_to_owner(int thr_rank, T* ptr)
 {
-    // Callers such as block_clear()/clear_st() pass the default rank 0 from
+    // Callers such as block_clear()/compress_to_constant() pass the default rank 0 from
     // inside a region: the rank that matters here is the one running this
     // code, both for "is it mine" and for which list a foreign block is
     // parked on (a rank only ever touches its own list inside a region).
@@ -1445,7 +1445,7 @@ void ChunkBase<T, Derived>::release_to_owner(int thr_rank, T* ptr)
     }
     CHUNK_FREEPATH_INC(park_foreign);
     CHUNK_LEDGER_PARK(ptr, "release_to_owner.park_foreign");
-    derived().get_manager().get_list_block_free_thr(thr_rank, slab->owner_key).push_back(ptr);
+    derived().get_manager().get_reuse_list(thr_rank, slab->owner_key).push_back(ptr);
 }
 
 template <typename T, typename Derived>

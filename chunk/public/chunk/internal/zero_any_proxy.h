@@ -32,7 +32,7 @@
 #include "chunk/config.h"                     // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
 #include "chunk/internal/chunk_traits.h"      // ChunkTraits<ChunkT>::ManagerType (ProxyImpl)
 #include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, set_thread_alloc_key
-#include "chunk/internal/const_slot.h"        // ConstSlot (array_type_const_val)
+#include "chunk/internal/const_slot.h"        // ConstSlot (const_slots)
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment
 #include "chunk/internal/crtp_support.h"                // CRTPSupport
 #include "chunk/internal/in_t.h"                        // InT<T>
@@ -261,7 +261,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
      */
     static void clear([[maybe_unused]] int array_id);
 
-    SecondValueRef<T> ptr_second_value_; ///< this chunk's slot in array_second_value[array_id]
+    SecondValueRef<T> second_value_slot_; ///< this chunk's slot in array_second_value[array_id]
 
   private:
     /*!
@@ -554,8 +554,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      */
     void set_info_on_chunk() noexcept;
 
-    /// @brief Arm ptr_second_value from array_id / chunk_index (no-op for bool).
-    void set_ptr_second_value() noexcept;
+    /// @brief Arm second_value_slot from array_id / chunk_index (no-op for bool).
+    void set_second_value_slot() noexcept;
 
     /// @brief The second-value slot of this proxy's chunk, where a motif chunk
     ///        keeps its offset (has_motif_state_v members only). Does not arm
@@ -578,7 +578,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      * @brief Resize per-array containers for array_count arrays.
      * @param array_count number of arrays
      */
-    static void resize_array_is_int(int array_count);
+    static void resize_chunk_tables(int array_count);
 
     /**
      * @brief Resize per-array per-chunk containers for a given arr.
@@ -589,21 +589,21 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      *          flag is reset to 0. Safe only while no chunk of the array sits in a
      *          candidate list (it could be queued a second time).
      */
-    static void resize_array_is_int(int array_id, int chunk_count_old, int chunk_count);
+    static void resize_chunk_tables(int array_id, int chunk_count_old, int chunk_count);
 
     /**
      * @brief Clear per-chunk arrays for a arr.
      * @param array_id array index
      */
-    static void clear_array_is_int(int array_id);
+    static void clear_chunk_tables(int array_id);
 
     /**
      * @brief Per-array row of flags indicating the type of constant value used.
      */
     static inline constinit internal::Immortal<internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>>
-        array_type_const_val_storage_{}; ///< type-of-constant flags
-    static inline internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>& array_type_const_val =
-        array_type_const_val_storage_.value;
+        const_slots_storage_{}; ///< type-of-constant flags
+    static inline internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>& const_slots =
+        const_slots_storage_.value;
 
     /**
      * @brief Mapping from pointer to array information for chunk lookup.
@@ -662,10 +662,10 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     void mark_for_compression_if_needed_with_value(InT<T> old_value, InT<T> new_value) const;
 
     /// @brief Materialise this proxy's chunk with the constant it was compressed to
-    ///        (first value, or @p ptr_second_value). Not for bool.
+    ///        (first value, or @p second_value_slot). Not for bool.
     /// @note Dynamic geometry: allocates from THIS array's chunk-size pool, whatever
     ///       the calling thread's ambient size.
-    void create_value(SecondValueRef<T> ptr_second_value) const noexcept;
+    void create_value(SecondValueRef<T> second_value_slot) const noexcept;
 
     /// @brief create_value() for bool, whose second value is the chunk flag itself.
     void create_value_bool() const noexcept;
@@ -784,7 +784,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     template <typename U, typename Op>
     void apply_compound_operation(Op op, InT<U> operand) noexcept; // InT: see assign_impl
 
-    ConstSlot* ptr_type_const_ = nullptr; ///< pointer into array_type_const_val[array_id]
+    ConstSlot* const_slot_ = nullptr; ///< pointer into const_slots[array_id]
 };
 
 /**

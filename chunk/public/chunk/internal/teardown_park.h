@@ -98,7 +98,7 @@ void park_live_chunks(pmp::Team&   team,
     {
         return;
     }
-    auto& lbf = Chunk::Manager::get_list_block_free_thr_for_size(CHUNK_PMP_THREAD_RANK, chunk_size);
+    auto& lbf = Chunk::Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, chunk_size);
     for (Chunk* chunk : live)
     {
         T* values = chunk->values_;

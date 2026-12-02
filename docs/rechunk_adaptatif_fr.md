@@ -137,7 +137,7 @@ mesure à données constantes et la possibilité de revenir en arrière.
 6. **old-pool drain** : vider les réserves de l'ancienne taille et rendre au système les
    slabs devenus vides.
 
-Chaque variante libère chaque ancien chunk dès qu'il est recopié (`release_st()` : le
+Chaque variante libère chaque ancien chunk dès qu'il est recopié (`release_buffer()` : le
 tampon retourne à la réserve, le chunk à la première constante ; un chunk à une seconde
 constante pointe sur un tableau partagé et n'est pas touché) et, avec l'allocateur rapide
 sous threads, reconstruit **par tranches** (16 ; `BitArray`, compacté bit à bit,

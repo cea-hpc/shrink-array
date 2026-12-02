@@ -171,7 +171,7 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
      *        the slice boundaries recycle (rechunk_to() knows it already)
      *
      * @note A new chunk that gets a buffer must be ARMED by a real proxy write
-     *       (the lazy per-chunk pointers: ptr_second_value, compression
+     *       (the lazy per-chunk pointers: second_value_slot, compression
      *       bookkeeping), which copy_range() does; an unarmed chunk is double-freed
      *       by the later compression/clear (only at scale: rechunk_validation is
      *       too small to show it). The skipped first-value spans need no arming, and the

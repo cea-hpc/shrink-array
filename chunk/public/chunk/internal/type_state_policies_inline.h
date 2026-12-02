@@ -49,7 +49,7 @@
 #include "chunk/zero_array.h"                    // ArrayChunkCore complete: ArrayType::clear_all_dirty_bitsets
 #include "chunk/internal/array_chunk_for.h"      // ArrayChunkForT
 #include "chunk/internal/concept_chunk.h"        // IsChunk, IsZeroOrValue, IsZeroAnyFamily
-#include "chunk/internal/chunk_func.h"           // load_balance_list_block_free_thr (the policies' header declares it)
+#include "chunk/internal/chunk_func.h"           // load_balance_reuse_list (the policies' header declares it)
 
 namespace shrink_array
 {
@@ -66,12 +66,12 @@ extern std::atomic<bool> g_need_flush_deferred;
  * @brief Sizes the per-rank free-lists of released buffers to the current team.
  */
 template <template <typename> typename ChunkT, typename T>
-void TypeStateParallelImpl<ChunkT, T, true>::resize_all_list_block_free_thr()
+void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
 {
     using Mgr        = TypeState<ChunkT, T>;
     const auto& self = static_cast<const Mgr&>(*this);
 
-    Mgr::resize_list_block_free_thr(self.max_thr_);
+    Mgr::resize_reuse_list(self.max_thr_);
 }
 
 /**
@@ -442,7 +442,7 @@ void TypeStateDynImpl<ChunkT, T, true>::register_chunk_size(unsigned int size, [
 }
 
 // Teardown of the reuse lists, in four phases inside ONE parallel region
-// (TypeStateRegistry::clear_list_block_free_thr opens it, once for every type):
+// (TypeStateRegistry::clear_reuse_list opens it, once for every type):
 //
 //   prepare  sequential, before the region: size the buckets.
 //   screen   one bucket per call: move rank r's legacy list and its slot in
@@ -482,22 +482,22 @@ struct PtrLess
  *       teardown_repeats_ is empty.
  */
 template <template <typename> typename ChunkT, typename T>
-std::size_t TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_prepare()
+std::size_t TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_prepare()
 {
     using Mgr        = TypeState<ChunkT, T>;
     const auto& self = static_cast<const Mgr&>(*this);
 
     auto n = static_cast<std::size_t>(std::max(1, self.max_thr_));
-    n      = std::max(n, Mgr::get_list_block_free_thr().size());
+    n      = std::max(n, Mgr::get_reuse_list().size());
     if constexpr (build_config::chunk_dynamic)
     {
-        for (const auto& size_kv : *Mgr::list_block_free_thr_by_size_)
+        for (const auto& size_kv : *Mgr::reuse_lists_by_size_)
         {
             n = std::max(n, size_kv.second.size());
         }
     }
 
-    for (const auto& key_kv : *Mgr::list_block_free_thr_keyed_)
+    for (const auto& key_kv : *Mgr::reuse_lists_keyed_)
     {
         n = std::max(n, key_kv.second.size());
     }
@@ -526,10 +526,10 @@ std::size_t TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_prepar
  * @note Only queues anything when NOT using the fast allocator: there the
  *       blocks belong to the arena and are released with it. The lists are
  *       emptied either way.
- * @pre clear_list_block_free_prepare() has run.
+ * @pre clear_reuse_list_prepare() has run.
  */
 template <template <typename> typename ChunkT, typename T>
-void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_screen(int bucket)
+void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
 {
     using Mgr     = TypeState<ChunkT, T>;
     auto& to_free = Mgr::teardown_to_free_;
@@ -543,7 +543,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_screen(int bu
 
     // RAW default list container, NOT the size-aware overload. It may be smaller than max_thr
     // (see allocate_chunk_internal): an unsized slot has nothing to drain.
-    if (auto& legacy = Mgr::get_list_block_free_thr(); bucket_idx < legacy.size())
+    if (auto& legacy = Mgr::get_reuse_list(); bucket_idx < legacy.size())
     {
         auto& lbf = legacy[bucket_idx].list;
         // std-alloc (svalloc/malloc) owns each block, so it must be freed on
@@ -560,7 +560,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_screen(int bu
     // end the final geometry's buffers would leak otherwise. All variants.
     if constexpr (build_config::chunk_dynamic)
     {
-        for (auto& size_kv : *Mgr::list_block_free_thr_by_size_)
+        for (auto& size_kv : *Mgr::reuse_lists_by_size_)
         {
             if (bucket_idx >= size_kv.second.size())
             {
@@ -576,7 +576,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_screen(int bu
     }
     // The keyed lists (per-array affinity) are screened the same way: a block
     // parked there is a block like any other, just filed under its array.
-    for (auto& key_kv : *Mgr::list_block_free_thr_keyed_)
+    for (auto& key_kv : *Mgr::reuse_lists_keyed_)
     {
         if (bucket_idx >= key_kv.second.size())
         {
@@ -598,10 +598,10 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_screen(int bu
  *          list AND per-size list of the same rank, the usual double-free
  *          shape) ends up adjacent after the sort and is erased here. The
  *          bucket is left sorted, which is what the dedup phase relies on.
- * @pre clear_list_block_free_screen() has run for EVERY bucket (barrier).
+ * @pre clear_reuse_list_screen() has run for EVERY bucket (barrier).
  */
 template <template <typename> typename ChunkT, typename T>
-void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_sort([[maybe_unused]] int bucket)
+void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_sort([[maybe_unused]] int bucket)
 {
     if constexpr (!build_config::free_guard)
     {
@@ -643,11 +643,11 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_sort([[maybe_
  *          reads the buckets -- the repeats go to teardown_repeats_[slice],
  *          private to this call -- so the slices are independent, and the
  *          free phase applies them after the barrier.
- * @pre clear_list_block_free_sort() has run for EVERY bucket (barrier).
+ * @pre clear_reuse_list_sort() has run for EVERY bucket (barrier).
  */
 template <template <typename> typename ChunkT, typename T>
-void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_dedup([[maybe_unused]] int slice,
-                                                                         [[maybe_unused]] int nslices)
+void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_dedup([[maybe_unused]] int slice,
+                                                                    [[maybe_unused]] int nslices)
 {
     if constexpr (!build_config::free_guard)
     {
@@ -779,10 +779,10 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_dedup([[maybe
  *          Skips the pointers the dedup phase recorded against this bucket.
  *          That list is empty on any sane run, so the set is built only when
  *          it is not.
- * @pre clear_list_block_free_dedup() has run for EVERY slice (barrier).
+ * @pre clear_reuse_list_dedup() has run for EVERY slice (barrier).
  */
 template <template <typename> typename ChunkT, typename T>
-void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_thr(int bucket)
+void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list(int bucket)
 {
     using Mgr     = TypeState<ChunkT, T>;
     auto& to_free = Mgr::teardown_to_free_;
@@ -812,7 +812,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_thr(int bucke
     {
         for (const auto* elm : blocks)
         {
-            CHUNK_LEDGER_DISCARD(elm, "clear_list_block_free_thr.drain");
+            CHUNK_LEDGER_DISCARD(elm, "clear_reuse_list.drain");
             fast_alloc::svfree(elm);
         }
     }
@@ -822,7 +822,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_thr(int bucke
         {
             if (!skip.contains(elm))
             {
-                CHUNK_LEDGER_DISCARD(elm, "clear_list_block_free_thr.drain");
+                CHUNK_LEDGER_DISCARD(elm, "clear_reuse_list.drain");
                 fast_alloc::svfree(elm);
             }
         }
@@ -832,7 +832,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_list_block_free_thr(int bucke
 
 /**
  * @brief Destroy the per-thread free-list containers themselves (teardown).
- * @note Comes after clear_list_block_free_thr(), which empties them: this drops the
+ * @note Comes after clear_reuse_list(), which empties them: this drops the
  *       containers, not their contents.
  */
 template <template <typename> typename ChunkT, typename T>
@@ -842,11 +842,11 @@ void TypeStateParallelImpl<ChunkT, T, true>::delete_list_block_chunk_free_itself
 
     if constexpr (IsSecondValueFamily<ChunkT, T>)
     {
-        Mgr::list_block_free_thr.clear();
+        Mgr::reuse_list.clear();
     }
     else
     {
-        ChunkT<T>::Manager::get_list_block_free_thr(0).clear();
+        ChunkT<T>::Manager::get_reuse_list(0).clear();
     }
 }
 

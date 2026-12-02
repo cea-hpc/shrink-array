@@ -21,20 +21,20 @@
  * @brief A ladder of fixed-size buckets, for allocations too small to deserve a
  *        slab allocator of their own.
  *
- * fast_alloc::StaticConstArray holds fifteen fast_alloc::TCTypeAllocatorEBC buckets, 4 bytes to
+ * fast_alloc::SizeClassLadder holds fifteen fast_alloc::TCTypeAllocatorEBC buckets, 4 bytes to
  * 65536, and routes a request to the smallest one that fits. A larger request
  * is not an error: the lookup returns null and the caller falls back to malloc,
  * hence the free path's bool -- "the ladder took it" or "it was never mine".
  *
  * @par Who uses it
- * fast_alloc::TypeAllocator, hence TCAllocator's `operator new` (slab HEADER objects, not
+ * fast_alloc::TypeAllocator, hence InPayloadSlab's `operator new` (slab HEADER objects, not
  * payloads; serial builds only, tc_allocator.cpp), and fast_alloc::BlkAllocator, the entry
  * point for code outside the library.
  *
  * @par Threading
  * A bucket is not thread-safe: every ladder access inside a parallel region
  * holds ladder_mutex(). To keep frees from serialising, a freed block is
- * batched in a per-thread fast_alloc::InfoFreeElem, released at once when the batch fills.
+ * batched in a per-thread fast_alloc::FreeBatch, released at once when the batch fills.
  *
  * Allocation and free hold the same mutex, so they exclude each other. It is
  * the ladder's own (it replaced `omp critical(fast_alloc_ladder)`, threads
@@ -71,7 +71,7 @@ namespace fast_alloc
  *          batch is handed back when it fills -- one critical section instead
  *          of one per free.
  *
- * @note One instance exists, StaticConstArray::array_info_free_elem().
+ * @note One instance exists, SizeClassLadder::free_batch().
  *
  * @warning A batch that is still filling holds blocks that are free but not
  *          reusable: they belong to no bucket's free list until the flush.
@@ -80,13 +80,13 @@ namespace fast_alloc
  *          before main) and indexed unchecked: callers must bound the rank
  *          (try_free_block() frees a rank >= #n_thr's blocks at once).
  */
-class InfoFreeElem
+class FreeBatch
 {
   private:
     /// @brief Batch capacity, in blocks. The other bound is 4 MiB of payload.
     static constexpr int max_free_elem = 10000;
 
-    int* total_sz_{nullptr}; ///< Per rank: bytes batched, bounded at 4 MiB.
+    int* batched_bytes_{nullptr}; ///< Per rank: bytes batched, bounded at 4 MiB.
 
   public:
     using IntMaxFreeElem  = std::array<int, max_free_elem>;   ///< One rank's batched sizes.
@@ -94,16 +94,16 @@ class InfoFreeElem
 
     /// @brief Allocates the four per-thread arrays, sized by FAST_ALLOC_PMP_MAX_THREADS.
     ///        A serial build allocates nothing (pointers stay null, never reached).
-    InfoFreeElem();
+    FreeBatch();
 
     /// @brief Frees them. Does NOT release blocks still held in a batch.
-    ~InfoFreeElem();
+    ~FreeBatch();
 
     // Owns the four arrays: a copy would free them twice.
-    InfoFreeElem(const InfoFreeElem&)            = delete;
-    InfoFreeElem& operator=(const InfoFreeElem&) = delete;
-    InfoFreeElem(InfoFreeElem&&)                 = delete;
-    InfoFreeElem& operator=(InfoFreeElem&&)      = delete;
+    FreeBatch(const FreeBatch&)            = delete;
+    FreeBatch& operator=(const FreeBatch&) = delete;
+    FreeBatch(FreeBatch&&)                 = delete;
+    FreeBatch& operator=(FreeBatch&&)      = delete;
 
     /**
      * @brief Record one freed block, if the batch still has room.
@@ -123,12 +123,12 @@ class InfoFreeElem
     /// @brief Forget the batch. Call only after its blocks have been released.
     void reset(int thr_rank) noexcept
     {
-        total_sz_[thr_rank] = compt[thr_rank] = 0;
+        batched_bytes_[thr_rank] = n_batched[thr_rank] = 0;
     }
 
-    VoidMaxFreeElem* array_ptr{nullptr}; ///< Per rank: the batched blocks.
-    IntMaxFreeElem*  array_sz{nullptr};  ///< Per rank: their sizes.
-    int*             compt{nullptr};     ///< Per rank: how many are batched.
+    VoidMaxFreeElem* batched_blocks{nullptr}; ///< Per rank: the batched blocks.
+    IntMaxFreeElem*  batched_sizes{nullptr};  ///< Per rank: their sizes.
+    int*             n_batched{nullptr};      ///< Per rank: how many are batched.
 
     /// @brief Ranks the four arrays were sized for (FAST_ALLOC_PMP_MAX_THREADS at
     ///        construction); 0 in a serial build, which allocates nothing.
@@ -145,7 +145,7 @@ class InfoFreeElem
  * @note The `*Int` methods are the bare lookup; the others add the size bound
  *       and, in a parallel region, the critical section. Call the outer ones.
  */
-class StaticConstArray
+class SizeClassLadder
 {
   public:
     // Per-thread batching of freed blocks: OpenMP free path only, declared in
@@ -153,15 +153,15 @@ class StaticConstArray
 
     /// @brief Return thread @p thr_rank's batched blocks to the ladder.
     /// @warning Does NOT reset the batch; the caller must call
-    ///          InfoFreeElem::reset() or the same blocks are freed twice.
-    static void clear_info_free_elem(int thr_rank);
+    ///          FreeBatch::reset() or the same blocks are freed twice.
+    static void clear_free_batch(int thr_rank);
 
     /// @brief Flush every thread's batch and reset it.
     /// @warning Quiescent point only: no rank may be freeing meanwhile (no
     ///          ladder_mutex() here). Called by the chunk library's OMPT
     ///          parallel_end callback, so a region's parked blocks do not
     ///          outlive it.
-    static void clear_info_free_elem();
+    static void clear_free_batch();
 
     /// @brief The ladder's buckets, smallest first: element sizes 4 << i bytes.
     using Ladder = std::tuple<TCTypeAllocatorEBC<4, size_block>,
@@ -199,8 +199,8 @@ class StaticConstArray
      * @warning IMMORTAL, and the leak is deliberate: see the comment below.
      */
     // IMMORTAL: a never-deleted heap object, like the arenas in slab_arena.h
-    // (rationale there). These buckets allocate TCAllocator HEADER objects
-    // (TypeAllocator<TCAllocator>). Do not make it a plain static: its exit-time
+    // (rationale there). These buckets allocate InPayloadSlab HEADER objects
+    // (TypeAllocator<InPayloadSlab>). Do not make it a plain static: its exit-time
     // destruction is unordered against other units' statics, e.g. a never-used
     // variant's ChunkBase::allocator_pool_serial_, whose destructor would then
     // walk already-unmapped memory.
@@ -246,7 +246,7 @@ class StaticConstArray
      * @return TRUE if the ladder took it; FALSE if @p sz is past the top bucket,
      *         meaning the block came from malloc and the caller must free it.
      * @note Inside a parallel region the block is batched rather than returned
-     *       immediately. @see InfoFreeElem
+     *       immediately. @see FreeBatch
      */
     static bool try_free_block(int sz, void* ptr);
 
@@ -267,9 +267,9 @@ class StaticConstArray
     /// @brief The per-thread batches. IMMORTAL and built at first use, like the
     ///        ladder: a global array frees through them before main and after
     ///        it returns.
-    [[nodiscard]] static InfoFreeElem& array_info_free_elem()
+    [[nodiscard]] static FreeBatch& free_batch()
     {
-        static auto* const batches = new InfoFreeElem();
+        static auto* const batches = new FreeBatch();
         return *batches;
     }
 
@@ -283,10 +283,9 @@ class StaticConstArray
     }
 };
 
-static_assert(StaticConstArray::bucket_index(StaticConstArray::max_const_block_size) ==
-                      StaticConstArray::n_buckets - 1 &&
-                  StaticConstArray::bucket_index(StaticConstArray::max_const_block_size / 2) ==
-                      StaticConstArray::n_buckets - 2,
+static_assert(SizeClassLadder::bucket_index(SizeClassLadder::max_const_block_size) == SizeClassLadder::n_buckets - 1 &&
+                  SizeClassLadder::bucket_index(SizeClassLadder::max_const_block_size / 2) ==
+                      SizeClassLadder::n_buckets - 2,
               "max_const_block_size must be the size of the ladder's top bucket");
 
 /**
@@ -306,7 +305,7 @@ static_assert(StaticConstArray::bucket_index(StaticConstArray::max_const_block_s
  *          Not called by shrink-array: the entry point for outside code,
  *          exercised by blk_allocator_validation.
  */
-struct BlkAllocator : public StaticConstArray
+struct BlkAllocator : public SizeClassLadder
 {
     /// @brief A block of @p size bytes, from the ladder or from malloc.
     static void* alloc_block(size_t size);
@@ -337,11 +336,11 @@ struct BlkAllocator : public StaticConstArray
  * @details Same fallback as fast_alloc::BlkAllocator. The size is a constant, so
  *          bucket_index() folds.
  *
- *          The library's one instantiation is TypeAllocator<TCAllocator> (slab
+ *          The library's one instantiation is TypeAllocator<InPayloadSlab> (slab
  *          headers, serial builds only); chunks and their buffers never come here.
  */
 template <typename ElemT>
-class FixedSizeAllocator : private StaticConstArray
+class FixedSizeAllocator : private SizeClassLadder
 {
   public:
     /// @brief One block of `sizeof(ElemT)` bytes.
@@ -357,7 +356,7 @@ class FixedSizeAllocator : private StaticConstArray
  * @tparam T The object type. It selects the fast_alloc::FixedSizeAllocator instantiation;
  *         the size actually comes from the argument.
  *
- * @details Lets TCAllocator::operator new (tc_allocator.cpp, serial builds) use
+ * @details Lets InPayloadSlab::operator new (tc_allocator.cpp, serial builds) use
  *          the ladder without tc_allocator.h knowing it.
  */
 template <typename T>
@@ -383,13 +382,13 @@ struct TypeAllocator
 /**
  * @brief Total what every allocator in the process is holding.
  * @param sum_used_size Bytes ever carved out of a block.
- * @param sum_nn_ref Bytes currently handed out.
+ * @param sum_live_bytes Bytes currently handed out.
  * @param alloc_sz Bytes held in blocks, whether handed out or not.
  * @details Walks the ladder, then the registry of fast_alloc::TCTypeAllocator instances.
  * @note Only a serial build fills the registry, so an OpenMP build reports
  *       the ladder alone.
  */
-void compute_sum_allocated_size_tc_alloc(size_t& sum_used_size, size_t& sum_nn_ref, size_t& alloc_sz);
+void compute_sum_allocated_size_tc_alloc(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz);
 
 } // namespace fast_alloc
 

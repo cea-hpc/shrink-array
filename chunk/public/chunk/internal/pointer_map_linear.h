@@ -23,7 +23,7 @@
  * @details zero::PointerMap (zero_proxy.h) and zero_or_value::PointerMap (zero_or_value_pointer_map.h)
  *          map an array (its ArrayKey) to its metadata by walking flat (key, payload)
  *          pairs; the plain scans live here once. Payload: a table number (zero),
- *          a (second_value, idx, array_id) record (zero_or_value).
+ *          a (second_value, second_index, array_id) record (zero_or_value).
  *
  * @note The CONTAINER is a template parameter on purpose: zero_or_value::PointerMap
  *       needs a std::deque, since a std::vector reallocates as it grows and a

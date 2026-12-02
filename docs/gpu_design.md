@@ -456,7 +456,7 @@ value 2.5, then 1.5 from round 4; round 3's chunks of 3.5 must not fold), and
 
 The descriptor carries the constant: it is the natural shape of `zero_any`, and the variant to
 prototype first. What disappears: the second-value registry (`second_value_registry.h`), its
-segments, its hash index, `reclaim_second_values()`, the `array_type_const_val` and
+segments, its hash index, `reclaim_second_values()`, the `const_slots` and
 `array_second_value` lines, `CHUNK_SECOND_VALUE_INDEXED`. The cost per chunk becomes uniform
 again: the descriptor.
 

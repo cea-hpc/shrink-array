@@ -1201,7 +1201,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     [[nodiscard]] T element_at_unguarded(int offset, std::uintptr_t dep = 0) const noexcept;
 
     /// @brief Return @p ptr to the allocator instance that carved it, found
-    ///        through its slab (TCAllocator::owner / owner_rank), never
+    ///        through its slab (InPayloadSlab::owner / owner_rank), never
     ///        through the caller's rank.
     /// @details A slab chain may only be mutated by the rank that owns it while
     ///          a region is open. So the block is freed directly when it is

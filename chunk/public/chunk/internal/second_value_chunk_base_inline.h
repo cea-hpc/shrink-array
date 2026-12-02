@@ -34,8 +34,8 @@ template <typename IndexT>
 void SecondValueChunkBase<T, Derived>::block_clear_common(int                  const_index,
                                                           IndexT               index_opt,
                                                           [[maybe_unused]] int thr_rank,
-                                                          ConstSlot*           ptr_type_const,
-                                                          SecondValueRef<T>    ptr_second_value,
+                                                          ConstSlot*           const_slot,
+                                                          SecondValueRef<T>    second_value_slot,
                                                           [[maybe_unused]] T*  second_ptr)
 {
     if constexpr (is_zero_any_family_derived)
@@ -45,17 +45,17 @@ void SecondValueChunkBase<T, Derived>::block_clear_common(int                  c
         {
             if constexpr (has_motif_state_v<Derived>)
             {
-                ptr_second_value.reset_release(); // a reader of the old motif may load the slot (F5)
+                second_value_slot.reset_release(); // a reader of the old motif may load the slot (F5)
             }
             else
             {
-                ptr_second_value.reset();
+                second_value_slot.reset();
             }
-            derived().set_to_first_value(ptr_type_const);
+            derived().set_to_first_value(const_slot);
         }
         else
         {
-            derived().set_to_second_value(ptr_type_const);
+            derived().set_to_second_value(const_slot);
         }
 
         // 2. The CAS installs the constant pointer AND returns the old heap pointer.
@@ -64,7 +64,7 @@ void SecondValueChunkBase<T, Derived>::block_clear_common(int                  c
         {
             // CAS failed: another thread has already compressed this chunk.
             // Re-sync 'values' with the metadata written above.
-            derived().init_values_const_val(ptr_type_const, ptr_second_value); // Critical re-sync
+            derived().init_values_const_val(const_slot, second_value_slot); // Critical re-sync
             return;
         }
 
@@ -96,8 +96,8 @@ template <typename T, typename Derived>
 template <typename IndexT>
 void SecondValueChunkBase<T, Derived>::clear_impl(IndexT            index_opt,
                                                   int               thr_rank,
-                                                  ConstSlot*        ptr_type_const,
-                                                  SecondValueRef<T> ptr_second_value)
+                                                  ConstSlot*        const_slot,
+                                                  SecondValueRef<T> second_value_slot)
 {
     bool is_written = false;
     if constexpr (std::is_same_v<IndexT, std::nullopt_t>)
@@ -132,15 +132,15 @@ void SecondValueChunkBase<T, Derived>::clear_impl(IndexT            index_opt,
             type_name<T>(), this, current_ptr, get_thr_rank_fast());
     }
 
-    auto& ll_block_free_thr = derived().get_manager().get_list_block_free_thr(thr_rank);
+    auto& ll_block_free_thr = derived().get_manager().get_reuse_list(thr_rank);
     ll_block_free_thr.push_back(values_.load());
 
     // zero_any specific cleanup
     if constexpr (std::is_same_v<IndexT, std::nullopt_t>)
     {
-        ptr_second_value.reset();
-        derived().set_to_first_value(ptr_type_const);
-        derived().init_values_const_val(ptr_type_const, ptr_second_value);
+        second_value_slot.reset();
+        derived().set_to_first_value(const_slot);
+        derived().init_values_const_val(const_slot, second_value_slot);
     }
     else
     {
@@ -180,8 +180,9 @@ void SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(T* values_loc, int t
 }
 
 template <typename T, typename Derived>
-void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(int                const_index,
-                                                                       std::optional<int> idx_opt) const noexcept
+void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(
+    int                const_index,
+    std::optional<int> second_index_opt) const noexcept
 {
     if constexpr (build_config::any_check)
     {
@@ -203,12 +204,12 @@ void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(int      
         bool        is_violating = false;
         const void* second_ptr   = nullptr;
 
-        if (idx_opt.has_value())
+        if (second_index_opt.has_value())
         {
             // Path for zero_or_value (Table indexed)
             if constexpr (is_zero_or_value_derived)
             {
-                const int idx = *idx_opt;
+                const int second_index = *second_index_opt;
                 if constexpr (is_bool)
                 {
                     is_violating = derived().is_second_value();
@@ -216,8 +217,8 @@ void SecondValueChunkBase<T, Derived>::check_not_constant_before_clear(int      
                 }
                 else
                 {
-                    is_violating = derived().is_second_value(idx);
-                    second_ptr   = static_cast<const void*>(Derived::BaseSpec::second_value_ptr(idx));
+                    is_violating = derived().is_second_value(second_index);
+                    second_ptr   = static_cast<const void*>(Derived::BaseSpec::second_value_ptr(second_index));
                 }
             }
         }

@@ -510,7 +510,7 @@ ZeroKeyRun zero_key_run(Redeclare redeclare)
     end_phase();
     out.compressed        = compressed(std::as_const(x), chunk_sz);
     const auto* zero_info = zero_or_value::Proxy<double>::array_registry->find_array_info(0.0);
-    out.zero_idx          = zero_info != nullptr ? zero_info->idx : chunk_config::no_second_value_index;
+    out.zero_idx          = zero_info != nullptr ? zero_info->second_index : chunk_config::no_second_value_index;
     out.y_back_to_t0      = y.second_value() == 0.0;
     for (long i = 0; i < count; ++i)
     {

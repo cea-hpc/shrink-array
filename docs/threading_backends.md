@@ -72,7 +72,7 @@ one, on a team of the backend. `phases.h` states the contract.
    unnamed criticals (reports) held `internal::diag_print_mutex()`
    (`diag_mutex.h`, since removed: the reports are now `CHUNK_LOG` lines, one
    write each), the three `fast_alloc_ladder` ones
-   `StaticConstArray::ladder_mutex()`, the advisor's two `omp atomic` are
+   `SizeClassLadder::ladder_mutex()`, the advisor's two `omp atomic` are
    relaxed `std::atomic_ref::fetch_add`. Left for step 5: the ladder takes its
    lock only when `FAST_ALLOC_PMP_IN_PARALLEL_REGION`, an OpenMP query.
 3. **B**: `pmp::parallel_for` and a reduction in `pmp_chunk.h`,

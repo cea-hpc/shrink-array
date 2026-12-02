@@ -59,7 +59,7 @@ fait à sa façon.
 
 ```mermaid
 flowchart TD
-    A["zero::Proxy::assign_impl"] --> B{"0 sur un chunk compressé,<br/>aucune opération différée en attente ?<br/>(is_const_val_and_v_equal_zero)"}
+    A["zero::Proxy::assign_impl"] --> B{"0 sur un chunk compressé,<br/>aucune opération différée en attente ?<br/>(is_constant_and_zero)"}
     B -->|oui| B1["rien à faire"]
     B -->|non| C["moteur du 7.2 (write_with_optional_lock) :<br/>set_info_on_chunk, opérations différées,<br/>wait_out_compressor, announce_write"]
     C --> D{"revérification :<br/>compresseur ?"}
@@ -108,7 +108,7 @@ Quand la liste d'un thread dépasse le seuil de déclenchement (§6), une passe
 3. `classify_candidate` relit chaque candidat et ne garde que ceux qui sont **entièrement
    à zéro** ; les autres sont démarqués tout de suite, et le drapeau de file de chaque candidat
    parcouru est rendu (`queue_flag::hand_back`) ;
-4. chacun de ceux-là est compressé (`clear_int_st` : `values` repasse à `first_value_buffer_` par CAS, et
+4. chacun de ceux-là est compressé (`compress_to_constant` : `values` repasse à `first_value_buffer_` par CAS, et
    le tampon rejoint la liste de réutilisation après la période de grâce des sections de
    lecture) ;
 5. les réservations restantes sont levées, puis les drapeaux de file (`queue_flag::release`) :
@@ -129,9 +129,9 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|refusé| D1["steal_unmark de tous, renoncer"]
     D -->|accepté| E["classify_candidate à la taille n_elems de l'entrée :<br/>written et is_constant_to 0 ?<br/>puis queue_flag::hand_back"]
-    E -->|oui| F["items ll_compt"]
+    E -->|oui| F["items compressible_chunks"]
     E -->|non| G["steal_unmark tout de suite"]
-    F --> H["clear_int_st : CAS values -> first_value_buffer_,<br/>free_block_to_pool après une période de grâce,<br/>steal_unmark"]
+    F --> H["compress_to_constant : CAS values -> first_value_buffer_,<br/>free_block_to_pool après une période de grâce,<br/>steal_unmark"]
     H --> I["chaque candidat : steal_unmark, puis queue_flag::release :<br/>écrit entre-temps -> remis en items"]
     G --> I
     I --> J["chunk déclencheur remis en items s'il est matérialisé,<br/>finish()"]

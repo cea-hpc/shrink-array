@@ -125,7 +125,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         // &chunk_list_[j] pointers that a reallocation would leave dangling. Needed in non-OMP
         // too, where the sequential compression path also queues chunks. This pass queues
         // nothing, so afterwards every list is empty and every dedup flag 0 -- the
-        // precondition of zero_any::Proxy::resize_array_is_int(array_id, ...).
+        // precondition of zero_any::Proxy::resize_chunk_tables(array_id, ...).
         if constexpr (chunk_config::use_fast_block_compression ||
                       (build_config::not_threaded && is_zero_any_family_v<ChunkType>))
         {
@@ -158,7 +158,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
 
             // Fewer chunks alive: so is the count the compression threshold and reuse budget use.
             ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-            ManagerType::compute_size_buffer_reuse();
+            ManagerType::compute_max_parked_buffers();
             ManagerType::compute_size_max_number_of_chunk_to_check_compress();
             return;
         }
@@ -172,7 +172,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
 
         ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-        ManagerType::compute_size_buffer_reuse();
+        ManagerType::compute_max_parked_buffers();
         ManagerType::compute_size_max_number_of_chunk_to_check_compress();
         // An array built empty (the default) only becomes worth its own slabs
         // here; idempotent for one that already has a key.
