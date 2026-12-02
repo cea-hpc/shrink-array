@@ -1852,9 +1852,26 @@ compile un noyau sans `LaunchBounds` pour des blocs jusqu'à 1024 threads
 (108 octets), occupation 4 vagues par SIMD. `Kokkos::LaunchBounds<256, 1>` sur toutes les
 politiques du bench (essayé, pas gardé) : `rmw` 187 -> 205 us, `rewrite` 310 -> 457 us, `around`
 167 -> 158 us, `rmw` plat 65 -> 62 us. Ce ne sont pas les débordements que `rmw` paie, c'est le
-chemin d'écriture par élément. Savoir si ce 2,9x est propre au MI250 (le `rmw` du MI300A allait à
-la vitesse du plat à l'intervalle 10^7, 1/2) demande le même run sur le MI300A
-(`26 200 1000000 10 zero_or_value 2`).
+chemin d'écriture par élément.
+
+Le même run sur le MI300A (2^26, 200 itérations, intervalle 10^6, 1/2, le même commit ; sommes
+de contrôle égales), un appel en us :
+
+| | MI300A, compressé / plat | MI250, compressé / plat | MI250 / MI300A, compressé |
+|---|---|---|---|
+| `rmw` | 95,3 / 47,6 (2,0x) | 187 / 65,2 (2,9x) | 2,0x |
+| `rewrite` | 166 | 310 | 1,9x |
+| `around` | 61 et 45 | 167 et 113 | 2,5 à 2,7x |
+| `reads` | 52,1 / 49,4 (1,05x) | | |
+
+En plat, le MI250 est à 1,37x le MI300A (`rmw` 65 contre 48 us : bande passante et FP64) ; le
+chemin d'écriture compressé, à 1,9 à 2,7x, dans toutes les phases qui écrivent : une partie de
+l'écart est propre au MI250 (`rmw` 2,9x le plat contre 2,0x). Le `rmw` du MI300A n'est pas non
+plus à la vitesse du plat à cet intervalle (le 1x plus haut était à l'intervalle 10^7, 20
+itérations). Pas mesuré : si le MI300A déborde autant (`-Rpass-analysis` sur gfx942) ; si oui,
+l'écart vient de la hiérarchie mémoire (les accès dispersés, les atomiques et le scratch du
+chemin d'écriture, que l'Infinity Cache de 256 Mo du MI300A absorbe et que le MI250 envoie en
+HBM), pas du code.
 
 Suite : les noyaux de réécriture du MI300A sur les grandes fenêtres ; les noyaux d'écriture eux-mêmes (27 us
 contre 3,4) ; `compress()` dans la boucle ; puis Arcane.
