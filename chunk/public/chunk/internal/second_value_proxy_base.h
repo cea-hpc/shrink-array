@@ -140,8 +140,8 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
         {
             if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
             {
-                derived() = static_cast<T>(static_cast<T>(derived()) / divisor);
-                return derived();
+                self = static_cast<T>(static_cast<T>(self) / divisor);
+                return self;
             }
         }
 
@@ -190,8 +190,8 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
             {
                 if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
                 {
-                    derived() = static_cast<T>(static_cast<T>(derived()) % divisor);
-                    return derived();
+                    self = static_cast<T>(static_cast<T>(self) % divisor);
+                    return self;
                 }
             }
             // A non-zero slot can land on zero (4 % 2): apply_compound_operation
