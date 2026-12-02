@@ -423,6 +423,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/proxy_operators.h
         public/chunk/internal/rechunk_cost_model.h
         public/chunk/internal/rechunk_decider_inline.h
+        public/chunk/internal/rechunk_hysteresis.h
         public/chunk/internal/second_value_registry.h
         public/chunk/internal/write_compress_sync_policy.h
         public/chunk/internal/pmp_chunk.h

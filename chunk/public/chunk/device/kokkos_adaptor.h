@@ -52,10 +52,11 @@
 
 #include <Kokkos_Core.hpp> // Kokkos::fence, Kokkos::parallel_for, KOKKOS_INLINE_FUNCTION
 
-#include "chunk/device/array.h"     // device::Array, Writer, View, Variant, ArrayState, ArrayImage
-#include "chunk/device/facade.h"    // facade::Ref, WriteAccess, ArrayCore, DynArrayCore, for_each_step
-#include "chunk/device/range_ops.h" // device::fill_range, copy_range, transform_range(s), read_range
-#include "chunk/device/rechunk.h"   // ChunkSizeAdvisor, adapt_size, rechunk_buffers (DynArray)
+#include "chunk/device/array.h"                // device::Array, Writer, View, Variant, ArrayState, ArrayImage
+#include "chunk/device/facade.h"               // facade::Ref, WriteAccess, ArrayCore, DynArrayCore, for_each_step
+#include "chunk/device/range_ops.h"            // device::fill_range, copy_range, transform_range(s), read_range
+#include "chunk/device/rechunk.h"              // ChunkSizeAdvisor, adapt_size, rechunk_buffers (DynArray)
+#include "chunk/internal/rechunk_hysteresis.h" // rechunk_defaults (DynArray::adapt)
 
 namespace shrink_array::device::kokkos
 {
@@ -445,9 +446,9 @@ class DynArray : public facade::DynArrayCore<Array, T, V, Sizes...>
 
     /// @brief analyze(), then rechunk_to() the best size if the gain clears both deadbands
     ///        (device::DynArray::adapt). Returns the chunk size after.
-    unsigned int adapt(double                           min_gain_frac  = 0.15,
-                       double                           min_gain_bytes = 8.0 * (1 << 20),
-                       const ChunkSizeAdvisor::Options& opt            = {})
+    unsigned int adapt(double min_gain_frac  = internal::rechunk_defaults::min_gain_frac,
+                       double min_gain_bytes = static_cast<double>(internal::rechunk_defaults::min_gain_bytes),
+                       const ChunkSizeAdvisor::Options& opt = {})
     {
         const ChunkSizeReport rep = analyze(opt);
         const unsigned int    s   = adapt_size(rep, min_gain_frac, min_gain_bytes);

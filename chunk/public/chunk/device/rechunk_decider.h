@@ -47,7 +47,6 @@
  */
 
 #include <algorithm>     // std::min, std::max
-#include <array>         // std::array (the visited ring)
 #include <chrono>        // std::chrono::steady_clock (analysis and re-chunk times)
 #include <cstddef>       // std::size_t
 #include <cstdio>        // std::FILE, std::fprintf
@@ -55,24 +54,28 @@
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
-#include "chunk/device/rechunk.h" // ChunkSizeReport
+#include "chunk/device/rechunk.h"              // ChunkSizeReport
+#include "chunk/internal/rechunk_hysteresis.h" // RechunkHysteresis, rechunk_defaults, capped_coarsening
 
 namespace shrink_array::device
 {
 
-/// @brief RechunkDecider's thresholds: the host RechunkPolicy's defaults.
+/// @brief RechunkDecider's thresholds: the host RechunkPolicy's defaults (internal::rechunk_defaults).
 struct RechunkPolicy
 {
-    int      stability_ticks       = 3;               ///< the best size holds this many reports
-    double   min_gain_bytes        = 8.0 * (1 << 20); ///< absolute deadband (bytes)
-    double   min_gain_frac         = 0.15;            ///< relative deadband: of the current model memory
-    int      cooldown_ticks        = 5;               ///< ticks between two moves of one array (0: off)
-    int      anti_reversal_ticks   = 30;              ///< no move back to a size left within this (0: off)
-    unsigned max_coarsen_factor    = 4;               ///< a coarsening step at most (1: no cap)
-    unsigned coarsen_gain_multiple = 3;               ///< a coarsening's deadband, this many times the gate
-    int      max_backoff_ticks     = 8;               ///< a settled array looked at again after 2, 4, ... (<= 1: off)
-    bool     dry_run               = false;           ///< decide and record, never re-chunk; later reports
-                                                      ///< judged from the decided size, as if applied
+    int    stability_ticks     = internal::rechunk_defaults::stability_ticks; ///< the best size holds this many reports
+    double min_gain_bytes      = static_cast<double>(internal::rechunk_defaults::min_gain_bytes); ///< absolute deadband
+    double min_gain_frac       = internal::rechunk_defaults::min_gain_frac;  ///< relative deadband: of the model memory
+    int    cooldown_ticks      = internal::rechunk_defaults::cooldown_ticks; ///< ticks between two moves (0: off)
+    int    anti_reversal_ticks = internal::rechunk_defaults::anti_reversal_ticks; ///< no move back within this (0: off)
+    unsigned max_coarsen_factor =
+        internal::rechunk_defaults::max_coarsen_factor; ///< a coarsening step at most (1: no cap)
+    unsigned coarsen_gain_multiple =
+        internal::rechunk_defaults::coarsen_gain_multiple; ///< a coarsening's deadband factor
+    int max_backoff_ticks =
+        internal::rechunk_defaults::max_backoff_ticks; ///< a settled array looked at again after 2, 4, ...
+    bool dry_run = false; ///< decide and record, never re-chunk; later reports judged from the decided size,
+                          ///< as if applied
 };
 
 /// @brief Per-array hysteresis over the device ChunkSizeAdvisor's reports (see the file).
@@ -142,22 +145,10 @@ class RechunkDecider
     void print_log(std::FILE* out) const;
 
   private:
-    struct Hist
+    struct Hist : internal::RechunkHysteresis
     {
-        static constexpr int            n_visited = 8;
-        unsigned                        last_best = 0;
-        int                             stable    = 0;
-        int                             last_move = -1000000000;
-        std::array<unsigned, n_visited> visited_size{};
-        std::array<int, n_visited>      visited_tick{-1000000000, -1000000000, -1000000000, -1000000000,
-                                                     -1000000000, -1000000000, -1000000000, -1000000000};
-        int                             visited_head = 0;
-        int                             backoff      = 1;
-        int                             next_look    = -1000000000;
-        unsigned                        assumed      = 0; ///< under dry_run: the size last decided (0: none)
+        unsigned assumed = 0; ///< under dry_run: the size last decided (0: none)
     };
-
-    [[nodiscard]] int capped_best(const ChunkSizeReport& rep, int cur) const;
 
     RechunkPolicy                         pol_;
     std::unordered_map<const void*, Hist> hist_;
@@ -171,31 +162,6 @@ inline bool RechunkDecider::due(const void* key, int tick) const
 {
     const auto it = hist_.find(key);
     return it == hist_.end() || tick >= it->second.next_look;
-}
-
-/// @details The host decider's capped_best_index: fining is never capped; a coarsening past
-///          max_coarsen_factor x the current size takes the least memory in (cur, cap].
-inline int RechunkDecider::capped_best(const ChunkSizeReport& rep, int cur) const
-{
-    const unsigned cur_size = rep.table[static_cast<std::size_t>(cur)].size;
-    const unsigned best_sz  = rep.table[static_cast<std::size_t>(rep.best)].size;
-    if (best_sz <= cur_size || pol_.max_coarsen_factor <= 1 || best_sz <= cur_size * pol_.max_coarsen_factor)
-    {
-        return rep.best;
-    }
-    const unsigned cap  = cur_size * pol_.max_coarsen_factor;
-    int            pick = cur;
-    double         mem  = rep.table[static_cast<std::size_t>(cur)].bytes;
-    for (std::size_t i = 0; i < rep.table.size(); ++i)
-    {
-        const ChunkSizeEstimate& e = rep.table[i];
-        if (e.size > cur_size && e.size <= cap && e.bytes < mem)
-        {
-            mem  = e.bytes;
-            pick = static_cast<int>(i);
-        }
-    }
-    return pick;
 }
 
 /// @details The host decider's order of the reasons: already optimal, cooldown,
@@ -218,53 +184,38 @@ inline RechunkDecider::Verdict RechunkDecider::observe(const void* key, int tick
     {
         cur = rep.table[i].size == h.assumed ? static_cast<int>(i) : cur;
     }
-    const int                best     = capped_best(rep, cur);
+    // The host decider's cap (capped_best_index), with no coarsening ban.
+    const int best = internal::capped_coarsening(rep.table, cur, rep.best, pol_.max_coarsen_factor, false,
+                                                 [](const ChunkSizeEstimate& e) { return e.bytes; });
     const ChunkSizeEstimate& cur_e    = rep.table[static_cast<std::size_t>(cur)];
     const ChunkSizeEstimate& best_e   = rep.table[static_cast<std::size_t>(best)];
     const unsigned           cur_size = cur_e.size;
     const unsigned           best_sz  = best_e.size;
-    h.stable                          = best_sz == h.last_best ? h.stable + 1 : 1;
-    h.last_best                       = best_sz;
-    const double gain                 = cur_e.bytes - best_e.bytes;
-    double       gate                 = std::max(pol_.min_gain_bytes, pol_.min_gain_frac * cur_e.bytes);
+    h.see_best(best_sz);
+    const double gain = cur_e.bytes - best_e.bytes;
+    double       gate = std::max(pol_.min_gain_bytes, pol_.min_gain_frac * cur_e.bytes);
     if (best_sz > cur_size && pol_.coarsen_gain_multiple > 1)
     {
         gate *= pol_.coarsen_gain_multiple;
     }
-    bool reverting = false;
-    for (int i = 0; i < Hist::n_visited && pol_.anti_reversal_ticks > 0; ++i)
-    {
-        reverting = reverting || (h.visited_size[static_cast<std::size_t>(i)] == best_sz &&
-                                  tick - h.visited_tick[static_cast<std::size_t>(i)] < pol_.anti_reversal_ticks);
-    }
-    const bool optimal  = best_sz == cur_size;
-    const bool cooling  = pol_.cooldown_ticks > 0 && tick - h.last_move < pol_.cooldown_ticks;
-    const bool below    = gain < gate;
-    const bool unstable = h.stable < pol_.stability_ticks;
-    v.from              = cur_size;
-    v.target            = cur_size;
-    v.act               = !optimal && !cooling && !reverting && !below && !unstable;
-    v.reason            = optimal     ? "already optimal"
-                          : cooling   ? "cooldown"
-                          : reverting ? "anti-reversal"
-                          : below     ? "gain below deadband"
-                          : unstable  ? "best not yet stable"
-                                      : "re-chunk";
+    const bool  optimal   = best_sz == cur_size;
+    const bool  cooling   = h.cooling(tick, pol_.cooldown_ticks);
+    const bool  reverting = h.returns_to(best_sz, tick, pol_.anti_reversal_ticks);
+    const bool  below     = gain < gate;
+    const char* wait =
+        internal::rechunk_wait_reason(optimal, cooling, reverting, below, h.stable < pol_.stability_ticks);
+    v.from   = cur_size;
+    v.target = cur_size;
+    v.act    = wait == nullptr;
+    v.reason = v.act ? "re-chunk" : wait;
     // Back-off: a settled "no move" doubles the gap to the next analysis; anything else
     // (a move, a cooldown, a best still settling, an anti-reversal hold) looks next tick.
-    const bool settled =
-        optimal || (!cooling && !reverting && below); // the reasons "already optimal", "gain below deadband"
-    h.backoff   = settled && pol_.max_backoff_ticks > 1 ? std::min(h.backoff * 2, pol_.max_backoff_ticks) : 1;
-    h.next_look = tick + h.backoff;
+    h.space_out(internal::rechunk_settled(optimal, cooling, reverting, below), pol_.max_backoff_ticks, tick);
     if (v.act)
     {
-        v.target                                                 = best_sz;
-        h.last_move                                              = tick;
-        h.stable                                                 = 0;
-        h.visited_size[static_cast<std::size_t>(h.visited_head)] = cur_size;
-        h.visited_tick[static_cast<std::size_t>(h.visited_head)] = tick;
-        h.visited_head                                           = (h.visited_head + 1) % Hist::n_visited;
-        h.assumed                                                = pol_.dry_run ? best_sz : 0;
+        v.target = best_sz;
+        h.moved(tick, cur_size);
+        h.assumed = pol_.dry_run ? best_sz : 0;
     }
     return v;
 }

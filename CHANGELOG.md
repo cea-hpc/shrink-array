@@ -224,6 +224,13 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The host and device re-chunk deciders share their hysteresis, `chunk/internal/rechunk_hysteresis.h`:
+  the per-array state (damping, cooldown, the visited ring of the anti-reversal, the back-off),
+  the order of the verdicts, the cap on a coarsening (with the host's coarsening ban) and the
+  default thresholds, which `RechunkPolicy`, `device::RechunkPolicy` and the three `adapt()`
+  (`device::DynArray`, both facades) now read from `internal::rechunk_defaults` instead of four
+  copies. Each decider keeps its own gain gate. The host's verdicts are unchanged: the
+  `rechunk=debug` traces of `shrink_bench` zero dyn are identical before and after.
 - The Kokkos and Arcane facades share one implementation of what does not depend on the
   framework, `chunk/device/facade.h`: `Ref`, `WriteAccess`, the slicing of
   `parallel_for_in_steps`, and the bases `facade::ArrayCore` / `facade::DynArrayCore` (construction,
