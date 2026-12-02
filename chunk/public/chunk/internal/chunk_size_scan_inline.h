@@ -48,7 +48,7 @@ ChunkSizeScan<Arr>::ChunkSizeScan(const Arr& arr, const Options& opt)
     , chunk_sz_(arr.chunk_size())
     , nc_(arr.chunk_count_)
     , len_(arr.chunk_count_ * static_cast<int64_t>(arr.chunk_size()))
-    , second_value_idx_(second_value_index(arr))
+    , second_index_(second_value_index(arr))
     , first_value_(ChunkT::first_value)
     , second_value_(first_value_)
     , cand_(candidate_sizes(arr.chunk_size(), opt))
@@ -187,7 +187,7 @@ int ChunkSizeScan<Arr>::classify(const ChunkT& chunk, const void*& key) const
         }
         else
         {
-            is_second = second_value_idx_ >= 0 && chunk.is_second_value(second_value_idx_);
+            is_second = second_index_ >= 0 && chunk.is_second_value(second_index_);
         }
         if (is_second)
         {

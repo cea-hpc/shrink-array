@@ -54,12 +54,12 @@ void zero::Array<T, IntType>::rebuild_storage(IntType sz)
         {
             chunk_count_ = this->chunks_for(sz);
             Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_size_buffer_reuse();
+            Manager::compute_max_parked_buffers();
             Manager::compute_size_max_number_of_chunk_to_check_compress();
 
             if constexpr (chunk_config::use_fast_block_compression)
             {
-                Proxy<T>::resize_array_is_int(this->array_id_, chunk_count_);
+                Proxy<T>::resize_chunk_tables(this->array_id_, chunk_count_);
             }
         }
         else if (sz && !this->size_policy_.size())
@@ -213,7 +213,7 @@ void zero::Array<T, IntType>::clear_core()
     // And recompute what derives from the total, as rebuild_storage() does: a
     // re-chunk would otherwise keep a threshold sized for the old geometry
     // (several times too large, a large throughput loss).
-    Manager::compute_size_buffer_reuse();
+    Manager::compute_max_parked_buffers();
     Manager::compute_size_max_number_of_chunk_to_check_compress();
     probe.mark(internal::TeardownStep::terminal);
 
@@ -239,9 +239,9 @@ void zero::Array<T, IntType>::clear_core()
                 {
                     inc_chunk_teardown_clear<Chunk<T>>();
                 }
-                // release_st: counted as teardown_clear above, not also as a
+                // release_buffer: counted as teardown_clear above, not also as a
                 // compression.
-                chunk_list_[j].release_st();
+                chunk_list_[j].release_buffer();
             }
         }
     }
@@ -259,7 +259,7 @@ void zero::Array<T, IntType>::clear_core()
     // The candidate flags (one byte per chunk): released now that the purge
     // at the top has run and the chunks are gone -- a re-chunk's old storage
     // dies under its own array_id, which nothing reuses.
-    Proxy<T>::release_array_is_int(this->array_id_);
+    Proxy<T>::release_chunk_tables(this->array_id_);
     probe.mark(internal::TeardownStep::tables);
 }
 
@@ -346,8 +346,8 @@ void zero::Array<T, IntType>::release_chunk_range(int first, int last)
         // thread.
         const unsigned int my_sz = this->size_policy_.size();
         parallel_storage_init::for_each_chunk_in(
-            first, last, [my_sz]() -> auto&
-            { return Chunk<T>::Manager::get_list_block_free_thr_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
+            first, last,
+            [my_sz]() -> auto& { return Chunk<T>::Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
             [this, my_sz](int j, auto& lbf)
             {
                 if (chunk_list_[j].written())
@@ -377,7 +377,7 @@ void zero::Array<T, IntType>::release_chunk_range(int first, int last)
                 {
                     inc_chunk_teardown_clear<Chunk<T>>();
                 }
-                chunk_list_[j].release_st();
+                chunk_list_[j].release_buffer();
             }
         }
     }
@@ -394,7 +394,7 @@ void zero::Array<T, IntType>::resize(IntType newsz)
     // dirty bitset are reallocated: a queued op holds a reference to its chunk.
     // And BEFORE the compression pass (as SecondValueArrayBase::resize_common()): a
     // replayed write can queue its chunk again, and the realloc and
-    // resize_array_is_int() rely on the pass leaving the lists empty.
+    // resize_chunk_tables() rely on the pass leaving the lists empty.
     // force: see clear_core().
     this->flush_pending_deferred_ops(/*force=*/true);
 
@@ -428,10 +428,10 @@ void zero::Array<T, IntType>::resize(IntType newsz)
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        Proxy<T>::resize_array_is_int(array_id, chunk_count_);
+        Proxy<T>::resize_chunk_tables(array_id, chunk_count_);
     }
     Manager::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-    Manager::compute_size_buffer_reuse();
+    Manager::compute_max_parked_buffers();
     Manager::compute_size_max_number_of_chunk_to_check_compress();
     // An array built empty (the default) only becomes worth its own slabs
     // here; idempotent for one that already has a key.

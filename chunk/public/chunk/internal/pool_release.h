@@ -41,7 +41,7 @@ extern void shutdown_runtime();
 /**
  * @brief Let go of the chunk reuse pools, whichever thread model this build is.
  *
- * @details OpenMP releases the per-rank lists (clear_all_list_block_free_thr()
+ * @details OpenMP releases the per-rank lists (clear_all_reuse_lists()
  *          then delete_list_block_chunk_free_itself()); a serial build deletes
  *          its single allocator (delete_chunk_allocator()).
  * @note Pair it with Runtime::shutdown(). Both are optional: the process can
@@ -55,7 +55,7 @@ extern void shutdown_runtime();
  *          phase) a check build aborts; any other build says so on stderr and
  *          does nothing. Every thread of the team would otherwise empty the
  *          same pools at once. The same holds for Runtime::shutdown(),
- *          delete_chunk_allocator(), clear_all_list_block_free_thr(),
+ *          delete_chunk_allocator(), clear_all_reuse_lists(),
  *          delete_list_block_chunk_free_itself() and an array's shrink_to_fit().
  */
 extern void release_chunk_pools();

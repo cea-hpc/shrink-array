@@ -60,7 +60,7 @@
 namespace shrink_array
 {
 
-namespace alloc_affinity_detail
+namespace internal
 {
 /// Eager (an allocator set per large array at creation) or lazy (only the
 /// storage a re-chunk builds gets one, see assign_alloc_key()) -- eager by
@@ -99,7 +99,7 @@ struct RechunkStorageScope
     RechunkStorageScope(RechunkStorageScope&&)                 = delete;
     RechunkStorageScope& operator=(RechunkStorageScope&&)      = delete;
 };
-} // namespace alloc_affinity_detail
+} // namespace internal
 
 // chunk_list_'s allocator is NoInitAllocator (parallel_storage_init.h): resize() only
 // reserves, and the init loops construct each chunk (ArrayChunkCore::construct_chunk) on

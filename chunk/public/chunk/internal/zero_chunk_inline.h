@@ -61,7 +61,8 @@ template <typename T, typename Derived, bool Enabled>
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(int thr, CandidateTuples& ll_compt)
+void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(int              thr,
+                                                                              CandidateTuples& compressible_chunks)
 {
     const auto& vec_tup = Derived::Manager::zero_candidates_thr[thr];
 
@@ -76,13 +77,13 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(in
         const int   array_id    = std::get<2>(tup);
 
         // The chunk's OWN geometry, captured at enqueue -- not the ambient size.
-        const auto count = ll_compt.size();
-        chunk_t->classify_candidate(ll_compt, chunk_index, array_id, std::get<3>(tup).count());
+        const auto count = compressible_chunks.size();
+        chunk_t->classify_candidate(compressible_chunks, chunk_index, array_id, std::get<3>(tup).count());
         // Scanned, still marked: hand its queue flag back before the mark can go down,
         // here for the chunks the scan drops (queue_flag.h, F6).
         queue_flag::hand_back(Proxy<T>::candidate_flag_row(array_id)[chunk_index]);
         // Not selected by the scan: the writers may have it back now.
-        if (ll_compt.size() == count)
+        if (compressible_chunks.size() == count)
         {
             chunk_t->steal_unmark();
         }
@@ -91,7 +92,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(in
 
 template <typename T, typename Derived, bool Enabled>
 void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate(this Derived&    self,
-                                                                        CandidateTuples& ll_compt,
+                                                                        CandidateTuples& compressible_chunks,
                                                                         int              chunk_index,
                                                                         int              array_id,
                                                                         unsigned int     n_elems)
@@ -102,7 +103,8 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate(this Der
         inc_chunk_compress_attempt<Derived>();
         if (self.is_constant_to(zero, n_elems))
         {
-            ll_compt.push_back(std::make_tuple(std::addressof(self), chunk_index, array_id, ChunkElems{n_elems}));
+            compressible_chunks.push_back(
+                std::make_tuple(std::addressof(self), chunk_index, array_id, ChunkElems{n_elems}));
         }
     }
 }
@@ -113,7 +115,7 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress(this Derived& self, 
     // Already compressed: nothing to do. Required: a chunk can be reached twice (its queued
     // candidate outlives a compression by another path, e.g. the re-chunk fold). On a first-value
     // chunk `values` IS the shared zero sentinel: is_constant_to(0) would answer true and
-    // clear_st() would park the SENTINEL into a reuse list, to be handed out as a buffer.
+    // compress_and_release() would park the SENTINEL into a reuse list, to be handed out as a buffer.
     if (!self.written())
     {
         return;
@@ -129,7 +131,7 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress(this Derived& self, 
 
     if (self.Base::is_constant_to(T{}, n_elems))
     {
-        self.clear_st(thr_rank, n_elems);
+        self.compress_and_release(thr_rank, n_elems);
     }
 }
 
@@ -255,7 +257,8 @@ void zero::ChunkThreadPolicy<T, Derived, false>::create_value(this Derived& self
 
 // No guard needed: the primary template is only instantiated with Enabled=true.
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int thr, const zero::Proxy<T>* proxy)
+void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int                   thr,
+                                                                            const zero::Proxy<T>* trigger_proxy)
 {
     // Before the first parallel region the per-rank lists do not exist (sized at region
     // begin), yet zero::Array::resize() calls this from create(): do not index them.
@@ -284,7 +287,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     // std backend -- an application phase, whose threads no team counts (a
     // team of one there still has the application's writers around it). Taken
     // once: the start() below and its finish() at the end must agree.
-    const bool guarded = proxy != nullptr && (max_thr > 1 || pmp::in_application_phase());
+    const bool guarded = trigger_proxy != nullptr && (max_thr > 1 || pmp::in_application_phase());
 
     if (guarded)
     {
@@ -304,7 +307,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
                 chunk_t->steal_mark();
             }
         }
-        if (const bool ret = proxy->compression_mgr.template start<Proxy<T>>(); !ret)
+        if (const bool ret = trigger_proxy->compression_mgr.template start<Proxy<T>>(); !ret)
         {
             for (int k = 0; k < sz; ++k)
             {
@@ -328,20 +331,20 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
         }
     }
 
-    CandidateTuples ll_compt;
+    CandidateTuples compressible_chunks;
 
-    ll_compt.reserve((sz / 10) + 1);
+    compressible_chunks.reserve((sz / 10) + 1);
 
     // The scan hands every candidate's queue flag back as it goes, before any mark goes
     // down (classify_rank_candidates: queue_flag.h, F6); the loop at the end
     // releases them.
-    classify_rank_candidates(thr, ll_compt);
+    classify_rank_candidates(thr, compressible_chunks);
 
-    // Geometry: a rank's list mixes chunks of EVERY array, at their own sizes. clear_int_st()
+    // Geometry: a rank's list mixes chunks of EVERY array, at their own sizes. compress_to_constant()
     // frees into the reuse list of the AMBIENT size, so pin each chunk to its own n_elems
     // right before its clear (as zero_or_value / zero_any) -- never once to the triggering array's.
     [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
-    for (const auto& tup : ll_compt)
+    for (const auto& tup : compressible_chunks)
     {
         auto* chunk_ptr = std::get<0>(tup);
 
@@ -349,7 +352,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
         {
             shrink_array::set_thread_chunk_size(std::get<3>(tup).count());
         }
-        chunk_ptr->clear_int_st(thr);
+        chunk_ptr->compress_to_constant(thr);
         chunk_ptr->steal_unmark();
     }
     if constexpr (build_config::chunk_dynamic)
@@ -364,17 +367,17 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
 
     if (guarded)
     {
-        if (proxy->is_not_const_val())
+        if (trigger_proxy->is_not_constant())
         {
-            proxy->queue_as_candidate(candidates);
+            trigger_proxy->queue_as_candidate(candidates);
         }
 
-        proxy->compression_mgr.template finish<Proxy<T>>();
+        trigger_proxy->compression_mgr.template finish<Proxy<T>>();
     }
 }
 
 // CHUNK_STATS: release counter is "pool" under OpenMP, "free" serially. The OMP zero::Chunk
-// path does not come here (clear_int_st releases the block itself and counts there): do not
+// path does not come here (compress_to_constant releases the block itself and counts there): do not
 // count in both if this entry point is ever wired up.
 template <typename T>
 void zero::Chunk<T>::block_clear(this auto& self, [[maybe_unused]] int thr_rank)
@@ -406,7 +409,7 @@ void zero::Chunk<T>::block_clear(this auto& self, [[maybe_unused]] int thr_rank)
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(this Derived& self, int thr_rank)
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant(this Derived& self, int thr_rank)
 {
     T* old = self.try_mark_const_and_get_old();
     if (old)
@@ -424,25 +427,27 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st(this Derived& se
 
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::clear_st(this Derived& self, int thr_rank, unsigned int n_elems)
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_and_release(this Derived& self,
+                                                                        int           thr_rank,
+                                                                        unsigned int  n_elems)
 {
     // CHUNK_STATS: a compression completing. Count here, not in init_values_const_val (also
     // reached from teardown/neutralisation, which are not compressions). The re-chunk
-    // rebuild releases through release_st() directly so it is not counted as compression.
+    // rebuild releases through release_buffer() directly so it is not counted as compression.
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();
         add_chunk_bytes_freed<Chunk<T>>(static_cast<long>(sizeof(T)) * static_cast<long>(n_elems));
         inc_chunk_release_park<Chunk<T>>();
     }
-    self.release_st(thr_rank, n_elems, /*count_release=*/false);
+    self.release_buffer(thr_rank, n_elems, /*count_release=*/false);
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_st(this Derived& self,
-                                                              int           thr_rank,
-                                                              unsigned int  n_elems,
-                                                              bool          count_release)
+void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(this Derived& self,
+                                                                  int           thr_rank,
+                                                                  unsigned int  n_elems,
+                                                                  bool          count_release)
 {
     // CHUNK_STATS: a release that is not a compression (re-chunk rebuild): bytes still
     // leave the live figure.
@@ -464,22 +469,22 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_st(this Derived& self
     }
 
     // Park into the list of the buffer's OWN geometry (n_elems), not the ambient one:
-    // get_list_block_free_thr(thr) routes by thread_chunk_size(), i.e. by whichever array
+    // get_reuse_list(thr) routes by thread_chunk_size(), i.e. by whichever array
     // wrote last. With two geometries alive, a 64-element buffer would land in the 256 list
     // and be popped for a 256-element chunk (overflow). The memset and the push must agree.
-    auto& ll_block_free_thr = Manager::get_list_block_free_thr_for_size(thr_rank, n_elems);
+    auto& ll_block_free_thr = Manager::get_reuse_list_for_size(thr_rank, n_elems);
 
     Base::init_block(self.values_.load(), n_elems);
-    CHUNK_LEDGER_PARK(self.values_.load(), "clear_st.park"); // LIVE -> parked before it re-enters the pool
+    CHUNK_LEDGER_PARK(self.values_.load(), "compress_and_release.park"); // LIVE -> parked before it re-enters the pool
     ll_block_free_thr.push_back(self.values_);
 
     self.init_values_const_val();
 }
 
 template <typename T, typename Derived>
-void zero::ChunkThreadPolicy<T, Derived, false>::clear_st(this Derived& self)
+void zero::ChunkThreadPolicy<T, Derived, false>::compress_and_release(this Derived& self)
 {
-    // CHUNK_STATS: serial twin of the OpenMP clear_st above.
+    // CHUNK_STATS: serial twin of the OpenMP compress_and_release above.
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();
@@ -487,11 +492,11 @@ void zero::ChunkThreadPolicy<T, Derived, false>::clear_st(this Derived& self)
                                         static_cast<long>(shrink_array::alloc_chunk_count()));
         inc_chunk_release_free<Chunk<T>>();
     }
-    self.release_st(/*count_release=*/false);
+    self.release_buffer(/*count_release=*/false);
 }
 
 template <typename T, typename Derived>
-void zero::ChunkThreadPolicy<T, Derived, false>::release_st(this Derived& self, bool count_release)
+void zero::ChunkThreadPolicy<T, Derived, false>::release_buffer(this Derived& self, bool count_release)
 {
     if constexpr (chunk_config::stats)
     {

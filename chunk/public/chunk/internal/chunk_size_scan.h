@@ -95,9 +95,9 @@ template <typename Arr>
 {
     using ChunkT = Arr::ChunkType;
     using T      = Arr::value_type;
-    static thread_local std::array<std::vector<T>, 2> buffers;
-    std::vector<T>&                                   scratch = buffers[static_cast<std::size_t>(which)];
-    const T* const                                    vals    = arr.chunk_list_[idx].values_load();
+    thread_local std::array<std::vector<T>, 2> buffers;
+    std::vector<T>&                            scratch = buffers[static_cast<std::size_t>(which)];
+    const T* const                             vals    = arr.chunk_list_[idx].values_load();
     if (!ChunkT::is_motif_ptr(vals))
     {
         return vals;
@@ -336,7 +336,7 @@ class ChunkSizeScan
     int64_t        nc_;       ///< its chunks
     int64_t        len_;      ///< nc_ * chunk_sz_: the extent the windows cut
 
-    int    second_value_idx_;         ///< second_value_index()
+    int    second_index_;             ///< second_value_index()
     InT<T> first_value_;              ///< the first constant
     bool   has_second_value_ = false; ///< a second value is designated, distinct from the first
     T      second_value_;             ///< ... that value

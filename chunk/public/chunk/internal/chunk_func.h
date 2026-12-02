@@ -37,13 +37,13 @@ namespace shrink_array
 /// @return true when the lists are not all empty and some rank's list size lies outside [0.9, 1.1] times the
 ///         mean size over CHUNK_PMP_RANK_BOUND ranks.
 template <typename T>
-bool need_load_balance_list_block_free_thr()
+bool need_load_balance_reuse_lists()
 {
     const int max_thr = CHUNK_PMP_RANK_BOUND; // the ranks that may hold a free list
 
     int lg = 0;
 
-    for (const auto& elm : zero::Chunk<T>::Manager::get_list_block_free_thr())
+    for (const auto& elm : zero::Chunk<T>::Manager::get_reuse_list())
     {
         lg += elm.list.size();
     }
@@ -57,7 +57,7 @@ bool need_load_balance_list_block_free_thr()
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        const auto sz = static_cast<int>(zero::Chunk<T>::Manager::get_list_block_free_thr_size(thr_rank));
+        const auto sz = static_cast<int>(zero::Chunk<T>::Manager::get_reuse_list_size(thr_rank));
         if (sz < 0.9 * lg || sz > 1.1 * lg)
         {
             return true;
@@ -71,7 +71,7 @@ bool need_load_balance_list_block_free_thr()
 ///        longer lists to the shorter ones. Does nothing when the total is below the rank count.
 /// @tparam T Element type.
 template <typename T>
-void load_balance_list_block_free_thr()
+void load_balance_reuse_lists()
 {
     int lg = 0;
 
@@ -79,7 +79,7 @@ void load_balance_list_block_free_thr()
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        lg += zero::Chunk<T>::Manager::get_list_block_free_thr(thr_rank).size();
+        lg += zero::Chunk<T>::Manager::get_reuse_list(thr_rank).size();
     }
 
     if (lg < max_thr) // also covers lg == 0: max_thr >= 1
@@ -93,7 +93,7 @@ void load_balance_list_block_free_thr()
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        auto& lbf = zero::Chunk<T>::Manager::get_list_block_free_thr(thr_rank);
+        auto& lbf = zero::Chunk<T>::Manager::get_reuse_list(thr_rank);
 
         const auto sz = static_cast<int>(lbf.size());
 
@@ -116,7 +116,7 @@ void load_balance_list_block_free_thr()
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        auto& lbf = zero::Chunk<T>::Manager::get_list_block_free_thr(thr_rank);
+        auto& lbf = zero::Chunk<T>::Manager::get_reuse_list(thr_rank);
 
         const auto sz = static_cast<int>(lbf.size());
 
@@ -148,7 +148,7 @@ void load_balance_list_block_free_thr()
     {
         for (unsigned int i = 0; i < ll.size(); ++i)
         {
-            zero::Chunk<T>::Manager::get_list_block_free_thr(0).emplace_back(ll[i]);
+            zero::Chunk<T>::Manager::get_reuse_list(0).emplace_back(ll[i]);
         }
     }
 }

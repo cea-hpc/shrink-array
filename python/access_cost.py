@@ -53,6 +53,8 @@ except ImportError:
             out["OMP_PROC_BIND"] = "close"
         if not str(out.get("OMP_PLACES", "")).strip():
             out["OMP_PLACES"] = "cores"
+        if not str(out.get("OMP_WAIT_POLICY", "")).strip():
+            out["OMP_WAIT_POLICY"] = "active"
         return out
 
 CASES = ["read-varied", "read-constant", "read-random", "write-varied", "write-fresh", "rmw", "read-second", "read-bulk"]
