@@ -822,6 +822,22 @@ and `arcane::Array` derive from them and add only the ordering: `Kokkos::fence` 
 library's kernels on one side, the queue's barrier before and a device synchronisation after on
 the other. A fix to the shared part reaches both facades.
 
+**A phase over several DynArrays (December 2026):** `end_write(a, b, c)` and `compress(a, b, c)`
+(each facade's, the queue first for Arcane) take DynArrays too, through `facade::finish_all` and
+`facade::compress_all`. With static Arrays only they are `device::finish_all` and
+`device::compress_all` as before: one kernel gathers the counters, one wait, and the fresh
+buffers of every array settled by one batched kernel. A DynArray's chunk size is known at run
+time only, and a kernel over every combination of sizes is out of reach (4^15 for
+kokkos_shrink_bench's fifteen): the counters are gathered and waited for once all the same
+(`device::wait_counters`, over the arrays of the moment), then each array finishes from its copy
+and launches its own settle, with no wait. That wait was the cost: a phase of
+`kokkos_shrink_bench --split_kernels` ended its arrays one by one, a fence and a counter copy
+each, about 2 ms an iteration for the fifteen. Ended together, the loop goes from 4.1-4.4x to
+2.4-2.8x the flat views on the GH200 (2^27, 2000 iterations; the Array run is 1.5-1.7x), and
+from 2.7-2.8x to 1.9-2.0x the Array run on the MI300A; one `compress()` for the fifteen
+takes the Array run's time (GH200: 245 -> 170 ms over the loop). What is left between the
+two runs is the launches: 15 to 30 kernels a phase instead of one.
+
 **The Arcane facade (November 2026):** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, the same
 phases on Arcane's `RunQueue` and `RUNCOMMAND_LOOP1`) and
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) pass on
