@@ -650,6 +650,13 @@ Mo et 31,9 -> 16,5 Mo) ; mask et conn restent à 1024. En zero rien ne bouge : 1
 mémoire pour les quatre. `--advisor_period 20` atteint les mêmes tailles avec cinq fois plus
 d'analyses (20 ms, la boucle 691 ms) : la période par défaut suffit.
 
+MI300A, même run (à 22f423f70, avant e8064c4e8) : les mêmes décisions aux mêmes ticks, et la même
+mémoire, 0,155 -> 0,069 Go (le bench est déterministe). Un rechunk coûte 5,3 et 6,6 ms, presque
+3x celui du GH200 (2,1 et 2,3 ms), sans doute le `hipMalloc` du nouveau tableau (lent dans les
+profils précédents, section 13) ; advisor et rechunks 19,6 ms contre 9,0 en dry run, la boucle de
+struct, mask, conn 1304 ms contre 1334. En zero et zero_or_value rien ne bouge sur les deux
+machines : 16 analyses sur 19 ticks (l'espacement des analyses), 3,7 à 6,5 ms sur 2000 itérations.
+
 Ce premier run laissait 53 Mo d'arène libre dans struct, mask et conn après les rechunks, 23 Mo
 sans : `rechunk_to()` donnait au nouveau tableau une première arène de
 `materialised() x ancienne/nouvelle + 1` tampons, chaque nouveau chunk dans un chunk matérialisé,
