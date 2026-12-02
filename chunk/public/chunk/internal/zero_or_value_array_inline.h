@@ -16,8 +16,7 @@
 
 #pragma once
 
-#include <algorithm>   // std::ranges::find (the healed-chunk report), std::min (the birth size of bits)
-#include <algorithm>   // std::fill_n (use_mm_protect: the read-only second_value blocks)
+#include <algorithm>   // std::ranges::find (healed-chunk report), std::min, std::fill_n (mm_protect blocks)
 #include <array>       // std::array (the residual's sample)
 #include <cerrno>      // errno (the second_value blocks' mmap)
 #include <cstring>     // std::strerror (same)
