@@ -117,18 +117,28 @@ def pinned_env(env):
     72 threads, compute: llvm 10.0-10.4 s under `true`, 6.3 s under close;
     gcc 6.6 s either way. `true` is therefore read as close; a policy the
     caller names (close, spread, primary, master, a list, false) is kept.
+
+    OMP_WAIT_POLICY active unless set: libgomp's default spins a while, then
+    sleeps in the kernel, and waking a team of 256 threads over GH200's 4
+    sockets at each region cost shrink_bench zero_any@dyn 11.2 s of compute
+    against 6.75 s active (6.5 s at 128 threads, either way): the curves
+    turned down past 128 threads for the runtime, not the library. A run that
+    shares its cores (a build beside it) should pass OMP_WAIT_POLICY=passive.
     """
     out = dict(env)
     if str(out.get("OMP_PROC_BIND", "")).strip().lower() in ("", "true"):
         out["OMP_PROC_BIND"] = "close"
     if not str(out.get("OMP_PLACES", "")).strip():
         out["OMP_PLACES"] = "cores"
+    if not str(out.get("OMP_WAIT_POLICY", "")).strip():
+        out["OMP_WAIT_POLICY"] = "active"
     return out
 
 
 def binding_line(env):
-    """`OMP_PROC_BIND=... OMP_PLACES=...` of @p env, for a run's header."""
-    return f"OMP_PROC_BIND={env.get('OMP_PROC_BIND', '')} OMP_PLACES={env.get('OMP_PLACES', '')}"
+    """`OMP_PROC_BIND=... OMP_PLACES=... OMP_WAIT_POLICY=...` of @p env, for a run's header."""
+    return (f"OMP_PROC_BIND={env.get('OMP_PROC_BIND', '')} OMP_PLACES={env.get('OMP_PLACES', '')} "
+            f"OMP_WAIT_POLICY={env.get('OMP_WAIT_POLICY', '')}")
 
 
 def interleave_prefix(env, mode="auto"):
