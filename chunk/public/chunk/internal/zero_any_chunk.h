@@ -590,12 +590,12 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     // that field. Do not add a `= static_chunk_size` default: it would scan only the first
     // static_chunk_size values of a wider chunk, declare it constant and destroy the rest.
     static void classify_rank_candidates(int                   thr,
-                                         CandidateTuples&      ll_compt1,
-                                         CandidateValueTuples& ll_compt2,
+                                         CandidateTuples&      compressible_to_first,
+                                         CandidateValueTuples& compressible_to_second,
                                          bool                  claimed = false);
 
-    void classify_candidate(CandidateTuples&      ll_compt1,
-                            CandidateValueTuples& ll_compt2,
+    void classify_candidate(CandidateTuples&      compressible_to_first,
+                            CandidateValueTuples& compressible_to_second,
                             int                   chunk_index,
                             int                   array_id,
                             ChunkElems            size,

@@ -43,7 +43,7 @@ InfoFreeElem::InfoFreeElem()
         array_sz  = svalloc<IntMaxFreeElem>(max_thr);
         array_ptr = svalloc<VoidMaxFreeElem>(max_thr);
 
-        compt     = svcalloc<int>(max_thr);
+        n_batched = svcalloc<int>(max_thr);
         total_sz_ = svcalloc<int>(max_thr);
 
         n_thr = max_thr;
@@ -60,7 +60,7 @@ InfoFreeElem::~InfoFreeElem()
     svfree(array_ptr);
     svfree(array_sz);
 
-    svfree(compt);
+    svfree(n_batched);
     svfree(total_sz_);
 
     // An ordinary global, unlike the ladder and the arenas, which are never
@@ -71,7 +71,7 @@ InfoFreeElem::~InfoFreeElem()
     // clear_info_free_elem() has nothing to walk.
     array_ptr = nullptr;
     array_sz  = nullptr;
-    compt     = nullptr;
+    n_batched = nullptr;
     total_sz_ = nullptr;
     n_thr     = 0;
 }
@@ -79,7 +79,7 @@ InfoFreeElem::~InfoFreeElem()
 /// @copydoc StaticConstArray::clear_info_free_elem(int)
 void StaticConstArray::clear_info_free_elem(int thr_rank)
 {
-    for (int k = 0; k < array_info_free_elem().compt[thr_rank]; ++k)
+    for (int k = 0; k < array_info_free_elem().n_batched[thr_rank]; ++k)
     {
         const int szl  = array_info_free_elem().array_sz[thr_rank][k];
         void*     ptrl = array_info_free_elem().array_ptr[thr_rank][k];
@@ -92,7 +92,7 @@ void StaticConstArray::clear_info_free_elem()
 {
     // Over the ranks the batches were SIZED for, not FAST_ALLOC_PMP_MAX_THREADS: that may
     // have grown since (omp_set_num_threads) and would index past the arrays;
-    // n_thr is 0 serially, where nothing was allocated. reset(), not compt = 0:
+    // n_thr is 0 serially, where nothing was allocated. reset(), not n_batched = 0:
     // total_sz_ must come down too, or the emptied batch still counts as full.
     for (int thr_rank = 0; thr_rank < array_info_free_elem().n_thr; ++thr_rank)
     {

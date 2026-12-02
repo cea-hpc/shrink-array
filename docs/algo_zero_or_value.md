@@ -394,8 +394,8 @@ flowchart TD
     A["list (rank, second_value)"] --> B["compressor handshake<br/>(CompressionManager::start)"]
     B --> C["for each entry: freeze the size<br/>of the chunk (n_elems of the entry)"]
     C --> D["classify_candidate : scan the chunk"]
-    D -->|"all = first_value"| E["list ll_compt1"]
-    D -->|"all = second_value"| F["list ll_compt2"]
+    D -->|"all = first_value"| E["list compressible_to_first"]
+    D -->|"all = second_value"| F["list compressible_to_second"]
     D -->|"otherwise"| G["nothing (flag reset to zero)"]
     E --> H["clear : return the buffer,<br/>values -> first_value_buffer_"]
     F --> I["clear : return the buffer,<br/>values -> second_value_buffers[idx]"]
@@ -406,8 +406,8 @@ flowchart TD
 
 The **scan** (`classify_candidate`) only concerns materialised chunks. It
 compares each element with the two constants and stops as soon as both hypotheses are
-refuted. A chunk uniform at 0 goes into `ll_compt1`, a chunk uniform at the second value
-into `ll_compt2`.
+refuted. A chunk uniform at 0 goes into `compressible_to_first`, a chunk uniform at the second value
+into `compressible_to_second`.
 
 The **release** (`clear` family) puts the buffer back into the thread's reuse list,
 at the **chunk's own size**. This is what avoids putting a 4096-element buffer into

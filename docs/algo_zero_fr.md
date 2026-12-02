@@ -129,7 +129,7 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|refusé| D1["steal_unmark de tous, renoncer"]
     D -->|accepté| E["classify_candidate à la taille n_elems de l'entrée :<br/>written et is_constant_to 0 ?<br/>puis queue_flag::hand_back"]
-    E -->|oui| F["items ll_compt"]
+    E -->|oui| F["items compressible_chunks"]
     E -->|non| G["steal_unmark tout de suite"]
     F --> H["clear_int_st : CAS values -> first_value_buffer_,<br/>free_block_to_pool après une période de grâce,<br/>steal_unmark"]
     H --> I["chaque candidat : steal_unmark, puis queue_flag::release :<br/>écrit entre-temps -> remis en items"]

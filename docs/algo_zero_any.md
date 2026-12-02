@@ -138,8 +138,8 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|declined| D1["steal_unmark all, give up"]
     D -->|accepted| E["classify_candidate at the entry's size:<br/>scan_constants against 0 and element 0"]
-    E -->|"all = 0"| F["list ll_compt1"]
-    E -->|"all = element 0"| G["list ll_compt2"]
+    E -->|"all = 0"| F["list compressible_to_first"]
+    E -->|"all = element 0"| G["list compressible_to_second"]
     E -->|"otherwise"| N["steal_unmark at once"]
     F --> F1["clear_int_st, type 0: slot reset,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
     G --> G1["find_or_register_second_value: value registered,<br/>written in the slot, then clear_int_st, type 1:<br/>CAS values -> the registry array"]

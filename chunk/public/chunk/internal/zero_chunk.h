@@ -371,21 +371,21 @@ class ChunkFastCompPolicy : public ChunkThreadPolicy<T, Derived>
     constexpr static T zero{};
 
     /**
-     * @brief Append this chunk to @p ll_compt if all @p n_elems elements are zero.
-     * @param ll_compt  out: list of compressible chunks
+     * @brief Append this chunk to @p compressible_chunks if all @p n_elems elements are zero.
+     * @param compressible_chunks  out: list of compressible chunks
      * @param chunk_index this chunk's index in its array
      * @param array_id   its array's array index
      * @param n_elems   THIS chunk's element count -- never the ambient size, see
      *                  chunk_tuples.h's note on the field it is carried in
      */
-    void classify_candidate(CandidateTuples& ll_compt, int chunk_index, int array_id, unsigned int n_elems);
+    void classify_candidate(CandidateTuples& compressible_chunks, int chunk_index, int array_id, unsigned int n_elems);
 
     /**
      * @brief Scan @p thr's queued candidates and collect those now compressible.
      * @param thr      rank whose candidate list is scanned
-     * @param ll_compt out: the chunks found compressible, with their geometry
+     * @param compressible_chunks out: the chunks found compressible, with their geometry
      */
-    static void classify_rank_candidates(int thr, CandidateTuples& ll_compt);
+    static void classify_rank_candidates(int thr, CandidateTuples& compressible_chunks);
 };
 
 /**
@@ -413,10 +413,12 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
 
   private:
     /// @brief No candidate list to fill in this mode.
-    static void classify_rank_candidates(int /*thr*/, CandidateTuples& /*ll_compt*/) {}
+    static void classify_rank_candidates(int /*thr*/, CandidateTuples& /*compressible_chunks*/) {}
     /// @copydoc classify_rank_candidates
-    static void
-    classify_candidate(CandidateTuples& /*ll_compt*/, int /*chunk_index*/, int /*array_id*/, unsigned int /*n_elems*/)
+    static void classify_candidate(CandidateTuples& /*compressible_chunks*/,
+                                   int /*chunk_index*/,
+                                   int /*array_id*/,
+                                   unsigned int /*n_elems*/)
     {
     }
 };
