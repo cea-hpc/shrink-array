@@ -54,6 +54,7 @@
 #include "chunk/device/range_ops.h"     // fill_range, copy_range, transform_range(s), read_range
 #include "chunk/device/rechunk.h"       // ChunkSizeAdvisor, ChunkSizeReport, rechunk_copy, restrict_best, adapt_size
 #include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage
+#include "chunk/internal/rechunk_hysteresis.h" // rechunk_defaults (adapt)
 
 namespace shrink_array::device
 {
@@ -278,9 +279,9 @@ class DynArray
      *        current model memory and @p min_gain_bytes at least (the host RechunkPolicy's
      *        deadbands, 15% and 8 MiB by default). Returns the chunk size after.
      */
-    unsigned int adapt(double                           min_gain_frac  = 0.15,
-                       double                           min_gain_bytes = 8.0 * (1 << 20),
-                       const ChunkSizeAdvisor::Options& opt            = {})
+    unsigned int adapt(double min_gain_frac  = internal::rechunk_defaults::min_gain_frac,
+                       double min_gain_bytes = static_cast<double>(internal::rechunk_defaults::min_gain_bytes),
+                       const ChunkSizeAdvisor::Options& opt = {})
     {
         const ChunkSizeReport rep = analyze(opt);
         const unsigned int    s   = adapt_size(rep, min_gain_frac, min_gain_bytes);
