@@ -224,6 +224,15 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The Kokkos and Arcane facades share one implementation of what does not depend on the
+  framework, `chunk/device/facade.h`: `Ref`, `WriteAccess`, the slicing of
+  `parallel_for_in_steps`, and the bases `facade::ArrayCore` / `facade::DynArrayCore` (construction,
+  sizes, counters, `visit`, the re-chunk copy) that `kokkos::Array`, `arcane::Array` and their
+  `DynArray` derive from; each facade keeps only its ordering (`Kokkos::fence`, the queue's barrier
+  and a device synchronisation). `kokkos::Ref` and `kokkos::WriteAccess` (and Arcane's) are now
+  aliases of the shared ones. `arcane::DynArray` gains the constructor with a first arena
+  (`n, chunk_size, arena_buffers, constant, append_capacity, where`) Kokkos's had. A chunk size
+  outside a DynArray's sizes is refused with one message for both facades.
 - The pattern variant's motif arithmetic (a + b and a - b wrapping on the unsigned type of the
   same width) has one definition, `internal::wrapping_add` / `internal::wrapping_sub`
   (`chunk/internal/wrapping.h`, `CHUNK_HD`), for the host's `pattern::Chunk` and ArrayState

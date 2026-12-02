@@ -814,6 +814,14 @@ the pages through NVLink-C2C or the unified HBM; 0.1 to 0.2 ms a phase on 1 GiB.
 `cudaMemPrefetchAsync` before the GPU phase made it worse (7.8x on the GH200: it remaps the pages
 the host maps; 2.0x on the MI300A): the arrays do not prefetch.
 
+**What the two facades share (December 2026):** `chunk/device/facade.h` holds the element of a
+write phase (`facade::Ref`), the write access (`facade::WriteAccess`), the slicing of a loop in
+steps (`facade::for_each_step`) and the calls that order nothing (`facade::ArrayCore`,
+`facade::DynArrayCore`: construction, sizes, counters, `visit`, the re-chunk copy). `kokkos::Array`
+and `arcane::Array` derive from them and add only the ordering: `Kokkos::fence` before the
+library's kernels on one side, the queue's barrier before and a device synchronisation after on
+the other. A fix to the shared part reaches both facades.
+
 **The Arcane facade (November 2026):** `chunk/device/arcane_adaptor.h` (`ArcaneArray`, the same
 phases on Arcane's `RunQueue` and `RUNCOMMAND_LOOP1`) and
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc) pass on
