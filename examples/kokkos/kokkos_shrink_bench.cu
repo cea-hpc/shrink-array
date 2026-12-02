@@ -2182,12 +2182,6 @@ struct SplitFlats
             return bb;
         }
     }
-    [[nodiscard, maybe_unused]] double bytes() const
-    {
-        const auto n = static_cast<double>(in.extent(0));
-        return n * (5 * sizeof(double) + sizeof(int) + sizeof(Cplx) + sizeof(float) + sizeof(short) +
-                    sizeof(unsigned char) + sizeof(long) + sizeof(unsigned long) + 2 * sizeof(bool));
-    }
 };
 
 /// @brief e's values of the arrays in @p need, from the scratch at @p j.
@@ -2311,7 +2305,13 @@ struct SplitStore
     }
     [[nodiscard]] double bytes() const
     {
-        return a1.bytes() + a2.bytes() + a3.bytes() + a4.bytes() + a5.bytes() + fl.bytes();
+        // The scratch views (SplitFlats), here rather than in SplitFlats: this template is only
+        // instantiated by the split units, so the main unit has no unreferenced member (#177).
+        const auto n = static_cast<double>(fl.in.extent(0));
+        const auto scratch =
+            n * static_cast<double>(5 * sizeof(double) + sizeof(int) + sizeof(Cplx) + sizeof(float) + sizeof(short) +
+                                    sizeof(unsigned char) + sizeof(long) + sizeof(unsigned long) + 2 * sizeof(bool));
+        return a1.bytes() + a2.bytes() + a3.bytes() + a4.bytes() + a5.bytes() + scratch;
     }
     [[nodiscard]] double reserved() const
     {
