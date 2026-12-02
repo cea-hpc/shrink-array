@@ -28,6 +28,8 @@
 #include <complex>     // std::complex
 #include <cstdlib>     // std::size_t
 #include <functional>  // std::plus, std::minus
+#include <cstdint>     // std::intmax_t, std::uintmax_t (divisor_outside_element)
+#include <limits>      // std::numeric_limits (same)
 
 #include "chunk/internal/element_access.h" // elem_get / elem_set, is_packed_bit_v: Bit buffers are words of bits
 #include "chunk/config.h"                  // chunk_config::use_fast_block_compression, build_config::any_check
@@ -136,6 +138,44 @@ CHUNK_FORCE_INLINE void check_integer_divisor([[maybe_unused]] const U&    divis
         {
             CHUNK_INVARIANT_FAILED("integer element {} by zero (undefined behaviour)", op);
         }
+    }
+}
+
+/**
+ * @brief Integer `/=` or `%=` whose divisor does not fit the element type.
+ * @details The clean overloads take an `int` operand on a short / char /
+ *          unsigned char element (IsCleanAssignment, rule 5), and the write
+ *          paths carry the operand as T: `s /= 70000` on a short became
+ *          s / 4464, and a divisor of 65536 a division by zero. *= += -= are
+ *          unaffected (wrap-around arithmetic gives the same low bits). When
+ *          this is true, the operator reads the element, computes in the
+ *          promoted type as built-in `s /= d` does, and assigns the result:
+ *          a synchronous read-modify-write, not deferred -- such a divisor is rare.
+ * @tparam T Element type.
+ * @param divisor Divisor, already read (BaseT of the operand).
+ */
+template <typename T, typename D>
+[[nodiscard]] constexpr bool divisor_outside_element(const D& divisor) noexcept
+{
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool> && std::is_integral_v<D> &&
+                  !std::is_same_v<D, bool> && !std::is_same_v<T, D>)
+    {
+        // By hand, not std::in_range: that one refuses plain char, an
+        // element type of rule 5.
+        using Lim = std::numeric_limits<T>;
+        if constexpr (std::is_signed_v<D>)
+        {
+            if (divisor < 0)
+            {
+                return !std::is_signed_v<T> ||
+                       static_cast<std::intmax_t>(divisor) < static_cast<std::intmax_t>(Lim::min());
+            }
+        }
+        return static_cast<std::uintmax_t>(divisor) > static_cast<std::uintmax_t>(Lim::max());
+    }
+    else
+    {
+        return false;
     }
 }
 } // namespace internal
