@@ -37,7 +37,10 @@
  *            fresh, then writes its elements only.
  *          - A fresh buffer (published by another block of the same kernel, or of an earlier
  *            one not settled yet): the block writes its elements and sets their bits in the
- *            chunk's `written` bitmap (one relaxed atomic or per 32 elements).
+ *            buffer's `written` bitmap, behind its elements in the arena slot (packed.h,
+ *            mark_units_v; Bit: the chunk's words of a table), one relaxed atomic or per 32
+ *            elements. A compressed chunk holds no bits: an array of 2^27 doubles saved
+ *            16 MB at the end of kokkos_shrink_bench (zero_any, S = 1024).
  *          - Writer::assign over a chunk whose constant is zero bytes (zero_filled_v): the arena's
  *            free buffers are kept of zero bytes, so the buffer it publishes (zeroed_tag) reads
  *            the constant wherever nothing was written, and its writes set no bit -- unless the
@@ -68,7 +71,7 @@
 
 #include "chunk/device/arena.h"   // ArenaRef
 #include "chunk/device/atomics.h" // backoff, cas_ptr, exchange_ptr, fetch_add, fetch_or, load, load_ptr
-#include "chunk/device/packed.h"  // unit_t, units_v, elem_load, elem_store, warp_store, unit_of
+#include "chunk/device/packed.h" // unit_t, units_v, mark_units_v, slot_units_v, elem_load, elem_store, warp_store, unit_of
 #include "chunk/device/chunk_desc.h" // ChunkDesc, Variant, constant_of, unwritten_of, folds_to, busy_mark, is_fresh, tag_fresh, untag
 #include "chunk/device/warp.h" // ballot, group_by_key, lane_id, global_warp_id, active_lanes, shuffle_ptr, sync_lanes
 #include "chunk/internal/host_device.h" // CHUNK_HD
@@ -123,6 +126,10 @@ struct Writer
     /// Words of the `written` bitmap per chunk.
     static constexpr unsigned int words = S / 32;
 
+    /// Words per chunk of the Array's `written` table: Bit only (packed.h, mark_units_v);
+    /// the other types keep a buffer's bits behind its elements (bits_of).
+    static constexpr unsigned int table_words = mark_units_v<T, S> == 0 ? words : 0;
+
     /// log2(S): the bits of a Span's offset and length.
     static constexpr unsigned int log2_s = static_cast<unsigned int>(std::countr_zero(S));
 
@@ -146,22 +153,38 @@ struct Writer
     /// The unit of a buffer (packed.h): T, or a word of 32 elements for Bit.
     using P = unit_t<T>;
 
-    ChunkDesc<T, V>*           desc = nullptr;
-    std::int64_t               n    = 0;
-    ArenaRef<P, units_v<T, S>> arena{};
-    unsigned*                  written         = nullptr; ///< words per chunk, one bit per element
-    P**                        lost            = nullptr; ///< buffers of lost CAS
-    unsigned long long         lost_capacity   = 0;
-    Span*                      failed          = nullptr; ///< spans not written (arena exhausted)
-    unsigned long long         failed_capacity = 0;
-    WriteCounters*             counters        = nullptr;
-    P**                        spare           = nullptr; ///< a parked buffer per slot (slot: the warp, see park)
-    unsigned long long         spare_slots     = 0;       ///< a power of two
-    std::int64_t*              append_index    = nullptr; ///< append-buffer: element indices
-    T*                         append_value    = nullptr; ///< append-buffer: values
-    unsigned long long         append_capacity = 0;
-    std::int64_t*              fresh_list      = nullptr; ///< the chunks of the fresh publications, in order
-    unsigned long long         fresh_capacity  = 0;
+    /// @brief The `written` bits of chunk @p c, whose buffer (untagged) is @p p: behind its
+    ///        elements, or for Bit the chunk's words of the table.
+    [[nodiscard]] __host__ __device__ unsigned* bits_of(std::int64_t c, P* p) const noexcept
+    {
+        if constexpr (table_words != 0)
+        {
+            (void)p;
+            return written + (c * words);
+        }
+        else
+        {
+            (void)c;
+            return reinterpret_cast<unsigned*>(p + units_v<T, S>);
+        }
+    }
+
+    ChunkDesc<T, V>*                desc = nullptr;
+    std::int64_t                    n    = 0;
+    ArenaRef<P, slot_units_v<T, S>> arena{};
+    unsigned*          written = nullptr; ///< Bit: words per chunk, one bit per element (table_words); else unused
+    P**                lost    = nullptr; ///< buffers of lost CAS
+    unsigned long long lost_capacity   = 0;
+    Span*              failed          = nullptr; ///< spans not written (arena exhausted)
+    unsigned long long failed_capacity = 0;
+    WriteCounters*     counters        = nullptr;
+    P**                spare           = nullptr; ///< a parked buffer per slot (slot: the warp, see park)
+    unsigned long long spare_slots     = 0;       ///< a power of two
+    std::int64_t*      append_index    = nullptr; ///< append-buffer: element indices
+    T*                 append_value    = nullptr; ///< append-buffer: values
+    unsigned long long append_capacity = 0;
+    std::int64_t*      fresh_list      = nullptr; ///< the chunks of the fresh publications, in order
+    unsigned long long fresh_capacity  = 0;
     /// One bit per chunk: an element of it was appended in this phase (set before the entry,
     /// cleared by the replay). Only those chunks append their constant and look the
     /// append-buffer up (assign_device 1., load_device).
@@ -225,7 +248,7 @@ struct Writer
     __device__ P*                 wait_claim(ChunkDesc<T, V>& d, P* found) const noexcept;
     __device__ P*                 materialise_grouped(std::int64_t c, ChunkDesc<T, V>& d, P* seen) const noexcept;
     __device__ void               append(std::int64_t i, T v) const noexcept;
-    __device__ void               mark_written(std::int64_t c, unsigned int e) const noexcept;
+    __device__ void               mark_written(std::int64_t c, P* p, unsigned int e) const noexcept;
     __device__ void               note_fresh(std::int64_t c) const noexcept;
     [[nodiscard]] __device__ T    appended_or(std::int64_t i, T otherwise) const noexcept;
     [[nodiscard]] __device__ bool chunk_appended(std::int64_t c) const noexcept;
@@ -276,7 +299,7 @@ __device__ void settle_chunk(const Writer<T, S, V>& w, std::int64_t c, int lane)
     }
     P* const        p        = untag(buf);
     const T         constant = constant_of(d);
-    unsigned* const bits     = w.written + c * Writer<T, S, V>::words;
+    unsigned* const bits     = w.bits_of(c, p);
     if (is_zeroed(buf))
     {
         // Zero bytes where nothing was written: the constant already (uniform per warp).
@@ -464,8 +487,8 @@ __global__ void replay_appends(Writer<T, S, V> w, const std::int64_t* index, con
         const std::int64_t i   = index[k];
         const std::int64_t c   = i / S;
         const auto         e   = static_cast<unsigned int>(i % S);
-        const auto* const  buf = load_ptr(&w.desc[c].buf);
-        if (is_fresh(buf) && ((load(&w.written[c * Writer<T, S, V>::words + (e >> 5)]) >> (e & 31)) & 1U) != 0)
+        auto* const        buf = load_ptr(&w.desc[c].buf); // not const: bits_of
+        if (is_fresh(buf) && ((load(w.bits_of(c, untag(buf)) + (e >> 5)) >> (e & 31)) & 1U) != 0)
         {
             continue;
         }
@@ -697,7 +720,7 @@ __device__ void Writer<T, S, V>::write_marked(P*           buf,
             const auto bits = static_cast<unsigned>(m >> lane);
             if (bits != 0)
             {
-                fetch_or(&written[c * words + static_cast<unsigned>(e >> 5)], bits);
+                fetch_or(bits_of(c, buf) + static_cast<unsigned>(e >> 5), bits);
             }
         }
     }
@@ -979,11 +1002,12 @@ CHUNK_HD T Writer<T, S, V>::load(std::int64_t i) const noexcept
 ///          under independent thread scheduling, and a collective over __activemask()'s lanes
 ///          deadlocked there (materialise_grouped).
 template <typename T, unsigned int S, Variant V>
-__device__ void Writer<T, S, V>::mark_written(std::int64_t c, unsigned int e) const noexcept
+__device__ void Writer<T, S, V>::mark_written(std::int64_t c, P* p, unsigned int e) const noexcept
 {
-    const std::int64_t w   = c * words + static_cast<std::int64_t>(e >> 5);
-    const unsigned int bit = 1U << (e & 31);
+    unsigned* const    word = bits_of(c, p) + (e >> 5);
+    const unsigned int bit  = 1U << (e & 31);
 #if defined(CHUNK_DEVICE_HIP)
+    const auto     w       = reinterpret_cast<unsigned long long>(word); // the lanes grouped by word
     const LaneMask active  = active_lanes();
     const int      lane    = lane_id();
     LaneMask       pending = active;
@@ -991,9 +1015,9 @@ __device__ void Writer<T, S, V>::mark_written(std::int64_t c, unsigned int e) co
     int            leader  = -1;
     for (int round = 0; round < 4 && pending != 0; ++round) // pending: the same on every lane
     {
-        const int          l  = first_lane(pending);
-        const std::int64_t lw = shuffle(active, w, l);
-        const LaneMask     g  = ballot(active, ((pending >> lane) & 1U) != 0 && w == lw);
+        const int      l  = first_lane(pending);
+        const auto     lw = shuffle(active, w, l);
+        const LaneMask g  = ballot(active, ((pending >> lane) & 1U) != 0 && w == lw);
         if (((g >> lane) & 1U) != 0)
         {
             group  = g;
@@ -1009,14 +1033,14 @@ __device__ void Writer<T, S, V>::mark_written(std::int64_t c, unsigned int e) co
     }
     if (leader < 0)
     {
-        fetch_or(&written[w], bit); // past the four groups: its own bit
+        fetch_or(word, bit); // past the four groups: its own bit
     }
     else if (lane == leader)
     {
-        fetch_or(&written[w], bits);
+        fetch_or(word, bits);
     }
 #else
-    fetch_or(&written[w], bit);
+    fetch_or(word, bit);
 #endif
 }
 
@@ -1066,7 +1090,7 @@ __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexce
         // element (this thread's own appends, the only ones of this element: its bit is seen).
         if (!is_zeroed(buf) || app)
         {
-            mark_written(c, e);
+            mark_written(c, untag(buf), e);
         }
         return;
     }
@@ -1095,13 +1119,13 @@ template <typename T, unsigned int S, Variant V>
         {
             return here;
         }
-        const bool set = ((device::load(&written[c * words + (e >> 5)]) >> (e & 31)) & 1U) != 0;
+        const bool set = ((device::load(bits_of(c, untag(buf)) + (e >> 5)) >> (e & 31)) & 1U) != 0;
         return set ? here : appended_or(i, here);
     }
     if (is_fresh(buf))
     {
         // device::load: the member load(i) hides the atomic load inside the class.
-        const bool set = ((device::load(&written[c * words + (e >> 5)]) >> (e & 31)) & 1U) != 0;
+        const bool set = ((device::load(bits_of(c, untag(buf)) + (e >> 5)) >> (e & 31)) & 1U) != 0;
         return set ? elem_load<T>(untag(buf), e) : app ? appended_or(i, unwritten_of(d, e)) : unwritten_of(d, e);
     }
     return elem_load<T>(buf, e); // a buffer of an earlier kernel: no append to its chunk in this one

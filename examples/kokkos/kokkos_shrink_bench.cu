@@ -300,7 +300,7 @@ struct ShrinkStore
         for (auto* x : a)
         {
             b += static_cast<double>(x->arena_bytes()) -
-                 static_cast<double>(x->materialised()) * static_cast<double>(S * sizeof(double));
+                 static_cast<double>(x->materialised()) * static_cast<double>(sd::Array<double, S, V>::slot_bytes);
         }
         return b;
     }
@@ -904,7 +904,7 @@ struct ShrinkDynOne
             {
                 using N = std::remove_reference_t<decltype(x.native())>;
                 return static_cast<double>(x.arena_bytes()) -
-                       static_cast<double>(x.materialised()) * static_cast<double>(N::buffer_bytes);
+                       static_cast<double>(x.materialised()) * static_cast<double>(N::slot_bytes);
             });
     }
     void add_counters(sd::WriteCounters& t) const
@@ -1316,7 +1316,7 @@ struct ShrinkOne
     [[nodiscard]] double reserved() const
     {
         return static_cast<double>(a->arena_bytes()) -
-               static_cast<double>(a->materialised()) * static_cast<double>(sd::Array<T, S, V>::buffer_bytes);
+               static_cast<double>(a->materialised()) * static_cast<double>(sd::Array<T, S, V>::slot_bytes);
     }
     void add_counters(sd::WriteCounters& t) const
     {

@@ -321,7 +321,7 @@ class ArrayCore
     /// @brief Bytes of buffers the arena has reserved, in use or free.
     [[nodiscard]] std::size_t arena_bytes() noexcept
     {
-        return static_cast<std::size_t>(a_->arena().buffers()) * device::Array<T, S, V>::buffer_bytes;
+        return static_cast<std::size_t>(a_->arena().buffers()) * device::Array<T, S, V>::slot_bytes;
     }
 
     /// @brief The device::Array underneath (counters, conversion, the native API).
@@ -348,7 +348,7 @@ std::size_t ArrayCore<T, S, V>::bytes() const
     {
         motifs = a_->motif_bytes(); // the motif table's entries in use
     }
-    return static_cast<std::size_t>(materialised()) * device::Array<T, S, V>::buffer_bytes +
+    return static_cast<std::size_t>(materialised()) * device::Array<T, S, V>::slot_bytes +
            static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>) + a_->table_bytes() + motifs;
 }
 

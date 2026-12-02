@@ -65,14 +65,14 @@ struct FoldCounts
 ///        warp_size threads: every lane of a warp takes the same chunks. @p second:
 ///        zero_or_value's second value (folds_to), ignored by the other variants.
 template <typename T, unsigned int S, Variant V>
-__global__ void compress_chunks(ChunkDesc<T, V>*                   desc,
-                                std::int64_t                       n,
-                                ArenaRef<unit_t<T>, units_v<T, S>> arena,
-                                T                                  second,
-                                FoldCounts*                        counts,
-                                unsigned*                          born,
-                                std::int64_t                       c_begin,
-                                std::int64_t                       c_end)
+__global__ void compress_chunks(ChunkDesc<T, V>*                        desc,
+                                std::int64_t                            n,
+                                ArenaRef<unit_t<T>, slot_units_v<T, S>> arena,
+                                T                                       second,
+                                FoldCounts*                             counts,
+                                unsigned*                               born,
+                                std::int64_t                            c_begin,
+                                std::int64_t                            c_end)
 {
     const int          lane  = lane_id();
     const std::int64_t warps = static_cast<std::int64_t>(gridDim.x) * (blockDim.x / warp_size);

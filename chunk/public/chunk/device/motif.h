@@ -54,6 +54,7 @@
 #include "chunk/device/arena.h"        // ArenaRef
 #include "chunk/device/atomics.h"      // cas, fetch_add, load
 #include "chunk/device/chunk_desc.h"   // ChunkDesc, Variant
+#include "chunk/device/packed.h"       // slot_units_v
 #include "chunk/device/warp.h"         // ballot, full_warp, lane_id, shuffle, warp_size
 #include "chunk/internal/same_value.h" // same_value
 #include "chunk/internal/wrapping.h"   // internal::wrapping_sub (normalised)
@@ -233,7 +234,7 @@ namespace kernels
 template <typename T, unsigned int S>
 __global__ void compress_pattern(ChunkDesc<T, Variant::pattern>* desc,
                                  std::int64_t                    n,
-                                 ArenaRef<T, S>                  arena,
+                                 ArenaRef<T, slot_units_v<T, S>> arena,
                                  MotifTable<T>                   table,
                                  MotifRepeats                    rep,
                                  unsigned long long*             folded)

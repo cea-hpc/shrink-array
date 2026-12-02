@@ -83,6 +83,33 @@ inline constexpr unsigned int units_v = S / Storage<T>::per_unit;
 template <typename T, unsigned int S>
 inline constexpr std::size_t buffer_bytes_v = static_cast<std::size_t>(units_v<T, S>) * sizeof(unit_t<T>);
 
+/// @brief Units of T behind a buffer's elements that hold its `written` bits (block_write.h:
+///        a bit per element, set while the buffer is fresh): S / 8 bytes at least, as many
+///        more as keep the next buffer of the arena 32-byte aligned (a sector). None for Bit,
+///        whose bits stay in the Array's table: behind the buffer they would double it.
+template <typename T, unsigned int S>
+inline constexpr unsigned int mark_units_v = []
+{
+    if constexpr (is_packed_bit_v<T>)
+    {
+        return 0U;
+    }
+    else
+    {
+        constexpr std::size_t size = sizeof(unit_t<T>);
+        unsigned int          m    = static_cast<unsigned int>((S / 8 + size - 1) / size);
+        while (((static_cast<std::size_t>(units_v<T, S>) + m) * size) % 32 != 0)
+        {
+            ++m;
+        }
+        return m;
+    }
+}();
+
+/// Units of an arena slot: a buffer and its `written` bits (mark_units_v).
+template <typename T, unsigned int S>
+inline constexpr unsigned int slot_units_v = units_v<T, S> + mark_units_v<T, S>;
+
 /// @brief Element @p e of buffer @p buf.
 template <typename T>
 [[nodiscard]] CHUNK_HD inline T elem_load(const unit_t<T>* buf, unsigned int e) noexcept

@@ -221,6 +221,10 @@ inline void release(void* p) noexcept
 template <typename T>
 void zero(T* p, std::size_t n)
 {
+    if (n == 0)
+    {
+        return; // allocate(0) gave nullptr
+    }
 #if defined(CHUNK_DEVICE_HIP)
     check(hipMemset(p, 0, n * sizeof(T)), "hipMemset");
 #else
