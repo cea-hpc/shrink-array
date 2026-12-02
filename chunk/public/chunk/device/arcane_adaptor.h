@@ -217,7 +217,7 @@ template <typename Q, typename W, typename F>
 void loop(Q&& queue, std::int64_t lo, std::int64_t hi, W w, F f)
 {
     using namespace Arcane::Accelerator;
-    auto command = makeCommand(detail::queue_of(static_cast<Q&&>(queue)));
+    auto command = Arcane::Accelerator::makeCommand(detail::queue_of(static_cast<Q&&>(queue)));
     command << RUNCOMMAND_LOOP1(iter, static_cast<Arcane::Int32>(hi - lo))
     {
         auto [k] = iter();
