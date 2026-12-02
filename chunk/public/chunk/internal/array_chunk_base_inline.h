@@ -86,7 +86,7 @@ void ArrayChunkBase<Derived>::create_common()
     // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
     // its array_* containers (array_second_value, ...) even without OpenMP; for
     // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
-    ProxyType::resize_array_is_int(array_count);
+    ProxyType::resize_chunk_tables(array_count);
 }
 
 template <typename Derived>

@@ -1285,7 +1285,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
         restate_counters(first, pending);
         return;
     }
-    // Pin the ambient chunk size before the free chain (clear_st -> ... ->
+    // Pin the ambient chunk size before the free chain (compress_to_constant -> ... ->
     // get_chunk_allocator(thr_rank).free_elem_pow2()): get_chunk_allocator() routes by the
     // ambient thread_chunk_size(), not by the buffer. A stale ambient (left by another
     // array's write) selects the wrong pool, which then removes a node it does not own.
@@ -1296,11 +1296,11 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
     }
     if constexpr (is_not_bool)
     {
-        chunk_.clear_st(0, this->idx_);
+        chunk_.compress_to_constant(0, this->idx_);
     }
     else
     {
-        chunk_.clear_st(0, 0); // bool: idx ignored by bool-aware clear_int_st
+        chunk_.compress_to_constant(0, 0); // bool: idx ignored by bool-aware compress_to_constant
     }
     chunk_.values_ = static_cast<T*>(chunk_.first_value_ptr());
 }
@@ -1321,11 +1321,11 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
     }
     if constexpr (is_not_bool)
     {
-        chunk_.clear_st(1, this->idx_);
+        chunk_.compress_to_constant(1, this->idx_);
     }
     else
     {
-        chunk_.clear_st(1, 0); // bool: idx ignored by bool-aware clear_int_st
+        chunk_.compress_to_constant(1, 0); // bool: idx ignored by bool-aware compress_to_constant
     }
 }
 

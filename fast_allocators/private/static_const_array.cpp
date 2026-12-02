@@ -28,11 +28,11 @@
 namespace fast_alloc
 {
 
-/// @copydoc InfoFreeElem::InfoFreeElem
+/// @copydoc FreeBatch::FreeBatch
 /// @note Sized by FAST_ALLOC_PMP_MAX_THREADS at construction (before main). A rank past
 ///       it -- a team raised later -- is not batched: try_free_block() frees its
 ///       blocks at once rather than index past these arrays.
-InfoFreeElem::InfoFreeElem()
+FreeBatch::FreeBatch()
 {
     // Serially there is no batching (try_free_block never enters the batching
     // branch), so the 2 x 10000-entry arrays are not worth allocating.
@@ -40,64 +40,64 @@ InfoFreeElem::InfoFreeElem()
     {
         const int max_thr = FAST_ALLOC_PMP_MAX_THREADS;
 
-        array_sz  = svalloc<IntMaxFreeElem>(max_thr);
-        array_ptr = svalloc<VoidMaxFreeElem>(max_thr);
+        batched_sizes  = svalloc<IntMaxFreeElem>(max_thr);
+        batched_blocks = svalloc<VoidMaxFreeElem>(max_thr);
 
-        n_batched = svcalloc<int>(max_thr);
-        total_sz_ = svcalloc<int>(max_thr);
+        n_batched      = svcalloc<int>(max_thr);
+        batched_bytes_ = svcalloc<int>(max_thr);
 
         n_thr = max_thr;
     }
 }
 
-/// @copydoc InfoFreeElem::~InfoFreeElem
-InfoFreeElem::~InfoFreeElem()
+/// @copydoc FreeBatch::~FreeBatch
+FreeBatch::~FreeBatch()
 {
-    if (array_ptr == nullptr)
+    if (batched_blocks == nullptr)
     {
         return; // serial build: nothing was allocated
     }
-    svfree(array_ptr);
-    svfree(array_sz);
+    svfree(batched_blocks);
+    svfree(batched_sizes);
 
     svfree(n_batched);
-    svfree(total_sz_);
+    svfree(batched_bytes_);
 
     // An ordinary global, unlike the ladder and the arenas, which are never
     // destroyed: a ladder free in a region, or a parallel_end flush, may still
     // come after this destructor (another library's static or TLS destructor,
     // the OpenMP runtime's shutdown). Leave an empty batch set behind, not
     // dangling pointers: with n_thr 0, try_free_block() frees at once and
-    // clear_info_free_elem() has nothing to walk.
-    array_ptr = nullptr;
-    array_sz  = nullptr;
-    n_batched = nullptr;
-    total_sz_ = nullptr;
-    n_thr     = 0;
+    // clear_free_batch() has nothing to walk.
+    batched_blocks = nullptr;
+    batched_sizes  = nullptr;
+    n_batched      = nullptr;
+    batched_bytes_ = nullptr;
+    n_thr          = 0;
 }
 
-/// @copydoc SizeClassLadder::clear_info_free_elem(int)
-void SizeClassLadder::clear_info_free_elem(int thr_rank)
+/// @copydoc SizeClassLadder::clear_free_batch(int)
+void SizeClassLadder::clear_free_batch(int thr_rank)
 {
-    for (int k = 0; k < array_info_free_elem().n_batched[thr_rank]; ++k)
+    for (int k = 0; k < free_batch().n_batched[thr_rank]; ++k)
     {
-        const int szl  = array_info_free_elem().array_sz[thr_rank][k];
-        void*     ptrl = array_info_free_elem().array_ptr[thr_rank][k];
+        const int szl  = free_batch().batched_sizes[thr_rank][k];
+        void*     ptrl = free_batch().batched_blocks[thr_rank][k];
         free_block_with_int(szl, ptrl);
     }
 }
 
-/// @copydoc SizeClassLadder::clear_info_free_elem()
-void SizeClassLadder::clear_info_free_elem()
+/// @copydoc SizeClassLadder::clear_free_batch()
+void SizeClassLadder::clear_free_batch()
 {
     // Over the ranks the batches were SIZED for, not FAST_ALLOC_PMP_MAX_THREADS: that may
     // have grown since (omp_set_num_threads) and would index past the arrays;
     // n_thr is 0 serially, where nothing was allocated. reset(), not n_batched = 0:
-    // total_sz_ must come down too, or the emptied batch still counts as full.
-    for (int thr_rank = 0; thr_rank < array_info_free_elem().n_thr; ++thr_rank)
+    // batched_bytes_ must come down too, or the emptied batch still counts as full.
+    for (int thr_rank = 0; thr_rank < free_batch().n_thr; ++thr_rank)
     {
-        clear_info_free_elem(thr_rank);
-        array_info_free_elem().reset(thr_rank);
+        clear_free_batch(thr_rank);
+        free_batch().reset(thr_rank);
     }
 }
 
@@ -147,11 +147,11 @@ class ManageTCTypeAllocator
 
     /// @brief Add every enrolled allocator's footprint to the totals.
     /// @details Adds nothing in an OpenMP build; the set is empty by design.
-    void add_allocated_size(size_t& sum_used_size, size_t& sum_nn_ref, size_t& alloc_sz) const
+    void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const
     {
         for (const VTCTypeAllocator* inst : set_allocator_)
         {
-            inst->add_allocated_size(sum_used_size, sum_nn_ref, alloc_sz);
+            inst->add_allocated_size(sum_used_size, sum_live_bytes, alloc_sz);
         }
     }
 
@@ -175,23 +175,23 @@ void remove_tc_type_allocator_inst(VTCTypeAllocator* inst)
 }
 
 /// @copydoc ::compute_sum_allocated_size_tc_alloc
-void compute_sum_allocated_size_tc_alloc(size_t& sum_used_size, size_t& sum_nn_ref, size_t& alloc_sz)
+void compute_sum_allocated_size_tc_alloc(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz)
 {
-    sum_used_size = 0;
-    sum_nn_ref    = 0;
-    alloc_sz      = 0;
+    sum_used_size  = 0;
+    sum_live_bytes = 0;
+    alloc_sz       = 0;
 
     // The ladder exists as a set of objects whatever the build, but under
     // FAST_ALLOC_STD_ALLOC nothing was ever allocated from it, so there is nothing to add.
     if constexpr (alloc_config::use_slabs)
     {
         std::apply([&](const auto&... bucket)
-                   { (bucket.add_allocated_size(sum_used_size, sum_nn_ref, alloc_sz), ...); },
+                   { (bucket.add_allocated_size(sum_used_size, sum_live_bytes, alloc_sz), ...); },
                    SizeClassLadder::buckets());
     }
 
     // Not part of SizeClassLadder, but counted in the same total.
-    Singleton<ManageTCTypeAllocator>::get_ref().add_allocated_size(sum_used_size, sum_nn_ref, alloc_sz);
+    Singleton<ManageTCTypeAllocator>::get_ref().add_allocated_size(sum_used_size, sum_live_bytes, alloc_sz);
 }
 
 } // namespace fast_alloc

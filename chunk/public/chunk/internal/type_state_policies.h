@@ -39,11 +39,11 @@ namespace shrink_array
 // Forward declarations breaking the include cycle chunk_func.h -> zero_chunk.h -> zero_proxy.h ->
 // THIS file -> chunk_func.h: when chunk_func.h is the entry point, its
 // templates are not yet declared here (#pragma once skips it), and the explicit
-// load_balance_list_block_free_thr<T>() calls below need a declaration. Defined in chunk_func.h.
+// load_balance_reuse_lists<T>() calls below need a declaration. Defined in chunk_func.h.
 template <typename T>
-bool need_load_balance_list_block_free_thr();
+bool need_load_balance_reuse_lists();
 template <typename T>
-void load_balance_list_block_free_thr();
+void load_balance_reuse_lists();
 
 /**
  * @brief The CHUNK_DYNAMIC-only half of the manager IMPLEMENTATION.
@@ -88,13 +88,13 @@ class TypeStateParallelImpl<ChunkT, T, true> : public virtual TypeStateParallelI
     void init_allocators(int block_size) const override;
     void alloc_chunk_allocator_thr() override;
 
-    void resize_all_list_block_free_thr() override;
+    void resize_all_reuse_lists() override;
     /// @brief Redistribute released buffers across the per-thread free-lists.
     /// @details A thread that frees far more than it allocates would otherwise hoard
     ///          buffers its neighbours need. Delegates to the free function that owns the policy.
-    void load_balance_list_block_free() override
+    void load_balance_reuse_list() override
     {
-        load_balance_list_block_free_thr<T>();
+        load_balance_reuse_lists<T>();
     }
     void flush_all_deferred(bool in_parallel, bool& have_flushed) override;
     void destroy_after_flush(bool in_parallel) override;
@@ -102,16 +102,16 @@ class TypeStateParallelImpl<ChunkT, T, true> : public virtual TypeStateParallelI
     void delete_list_block_chunk_free_itself() override;
 
     /// @brief Is the imbalance between per-thread free-lists worth a redistribution pass?
-    /// @return True when load_balance_list_block_free() would be worth calling.
-    [[nodiscard]] bool need_load_balance_list_block_free() const override
+    /// @return True when load_balance_reuse_list() would be worth calling.
+    [[nodiscard]] bool need_load_balance_reuse_list() const override
     {
-        return need_load_balance_list_block_free_thr<T>();
+        return need_load_balance_reuse_lists<T>();
     }
-    std::size_t clear_list_block_free_prepare() override;
-    void        clear_list_block_free_screen(int bucket) override;
-    void        clear_list_block_free_sort(int bucket) override;
-    void        clear_list_block_free_dedup(int slice, int nslices) override;
-    void        clear_list_block_free_thr(int bucket) override;
+    std::size_t clear_reuse_list_prepare() override;
+    void        clear_reuse_list_screen(int bucket) override;
+    void        clear_reuse_list_sort(int bucket) override;
+    void        clear_reuse_list_dedup(int slice, int nslices) override;
+    void        clear_reuse_list(int bucket) override;
 };
 
 /// @brief Serial builds: a single allocator, and nothing per-thread to manage.

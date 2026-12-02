@@ -266,7 +266,7 @@ void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, uns
     // per-type pool every array below CHUNK_ALLOC_AFFINITY_MIN_BYTES falls
     // back to, where most of that residue sits.
     //
-    // Sweeping a SHARED pool means trusting nn_ref, which the hot path may
+    // Sweeping a SHARED pool means trusting n_live, which the hot path may
     // not do: manage_full_empty() fires on every free, concurrently, where a
     // transient zero is possible. This runs at the serial, quiescent end of a
     // re-chunk, with no concurrent free in flight, so an empty slab is empty.
@@ -323,8 +323,8 @@ void RechunkSupport<Derived, true>::log_old_pool_census(unsigned int old_key, un
                     for (; node != nullptr; node = node->next)
                     {
                         ++occ.slabs;
-                        occ.live += static_cast<std::size_t>(node->nn_ref);
-                        if (node->nn_ref == 0)
+                        occ.live += static_cast<std::size_t>(node->n_live);
+                        if (node->n_live == 0)
                         {
                             ++occ.empty;
                         }

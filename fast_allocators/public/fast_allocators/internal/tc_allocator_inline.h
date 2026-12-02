@@ -155,7 +155,7 @@ inline void* TCSlab<Links>::alloc() noexcept
         }
     }
 
-    ++nn_ref;
+    ++n_live;
     std::byte* elem_ptr = nullptr;
 
     if (first_free != free_list_end)
@@ -186,7 +186,7 @@ inline void TCSlab<Links>::free_block(int elem) noexcept
         first_free = static_cast<IndexType>(elem);
     }
 
-    --nn_ref;
+    --n_live;
 }
 
 template <FreeLinks Links>
@@ -204,7 +204,7 @@ std::size_t TCSlab<Links>::advise_free_pages(std::size_t page, std::vector<unsig
         const auto n     = static_cast<std::size_t>(block_size);
         const auto es    = static_cast<std::size_t>(element_size);
         const auto bytes = static_cast<std::size_t>(slab_bytes_);
-        if (nn_ref <= 0 || nn_ref >= block_size || page == 0 || bytes <= page || es == 0 ||
+        if (n_live <= 0 || n_live >= block_size || page == 0 || bytes <= page || es == 0 ||
             (fast_alloc::address_bits(data) % page) != 0)
         {
             return 0; // empty (the sweep's), full, or a slab of one page
@@ -235,9 +235,9 @@ std::size_t TCSlab<Links>::advise_free_pages(std::size_t page, std::vector<unsig
         {
             scratch[e] = 1;
         }
-        if (listed + (n - carved) != n - static_cast<std::size_t>(nn_ref))
+        if (listed + (n - carved) != n - static_cast<std::size_t>(n_live))
         {
-            FAST_ALLOC_DBG_ASSERT(false && "TCSlab::advise_free_pages: free list and nn_ref disagree");
+            FAST_ALLOC_DBG_ASSERT(false && "TCSlab::advise_free_pages: free list and n_live disagree");
             return 0; // a mis-accounted block stays mapped
         }
 
@@ -463,7 +463,7 @@ std::size_t TCSlabPool<Derived, ElemT, Slab>::detach_empty_slabs(std::vector<voi
             for (Slab* p = *head; p != nullptr;)
             {
                 Slab* const next = p->next;
-                if (p->nn_ref == 0)
+                if (p->n_live == 0)
                 {
                     try
                     {
@@ -580,7 +580,7 @@ void TCSlabPool<Derived, ElemT, Slab>::manage_full_empty(Slab* slab) noexcept
         [](Slab* kept) noexcept
         {
             // NO madvise here: only a sweep gives slabs back. On this hot
-            // path nn_ref == 0 is the ONLY evidence the slab holds nothing
+            // path n_live == 0 is the ONLY evidence the slab holds nothing
             // live, and a mis-accounted block (a buffer parked or released
             // twice, two threads on one counter) falsifies it: MADV_DONTNEED
             // would turn that into a live page reading back as zeros. Left
@@ -612,12 +612,12 @@ FAST_ALLOC_COLD void TCSlabPool<Derived, ElemT, Slab>::evict_slab(Slab* slab) no
 
 template <typename ElemT>
 void TCTypeAllocator<ElemT>::add_allocated_size(size_t& sum_used_size,
-                                                size_t& sum_nn_ref,
+                                                size_t& sum_live_bytes,
                                                 size_t& alloc_sz) const noexcept
 {
-    size_t s_blocks    = 0;
-    size_t s_used_size = 0;
-    size_t s_nn_ref    = 0;
+    size_t s_blocks     = 0;
+    size_t s_used_size  = 0;
+    size_t s_live_bytes = 0;
 
     // Both lists: a full slab's elements are carved and out too. Walking only
     // #block left them out of the used and live totals, so the figures fell
@@ -627,13 +627,13 @@ void TCTypeAllocator<ElemT>::add_allocated_size(size_t& sum_used_size,
         for (const InPayloadSlab* node = head; node != nullptr; node = node->next)
         {
             s_used_size += static_cast<size_t>(node->used_size) * node->element_size;
-            s_nn_ref += static_cast<size_t>(node->nn_ref) * node->element_size;
+            s_live_bytes += static_cast<size_t>(node->n_live) * node->element_size;
             s_blocks += node->block_size;
         }
     }
 
     sum_used_size += s_used_size;
-    sum_nn_ref += s_nn_ref;
+    sum_live_bytes += s_live_bytes;
     alloc_sz += s_blocks;
 }
 
@@ -660,7 +660,7 @@ std::size_t TCTypeCAllocator<ElemT>::collect_empty_slabs([[maybe_unused]] SlabSw
             for (auto* p = node; p != nullptr; p = p->next)
             {
                 // Whole slab, trailing page included: see fast_alloc::EmptySlabSweep.
-                if (p->nn_ref == 0)
+                if (p->n_live == 0)
                 {
                     if (keep_empty > 0)
                     {
@@ -732,7 +732,7 @@ FixedGeometrySlab<ElementBytes, BlockBytes>::~FixedGeometrySlab()
 template <unsigned int ElementBytes, unsigned int BlockBytes>
 void* FixedGeometrySlab<ElementBytes, BlockBytes>::alloc() noexcept
 {
-    ++nn_ref;
+    ++n_live;
     std::byte* elem_ptr = data;
 
     if (first_free != -1)
@@ -761,7 +761,7 @@ void FixedGeometrySlab<ElementBytes, BlockBytes>::free_block(int elem) noexcept
         store_to_bytes(data + (elem * element_size), static_cast<T>(first_free));
         first_free = elem;
     }
-    --nn_ref;
+    --n_live;
 }
 
 template <unsigned int ElementBytes, unsigned int BlockBytes>
@@ -851,12 +851,12 @@ void* TCTypeAllocatorEBC<ElementSize, BlockSize>::alloc()
 
 template <unsigned int ElementSize, unsigned int BlockSize>
 void TCTypeAllocatorEBC<ElementSize, BlockSize>::add_allocated_size(size_t& sum_used_size,
-                                                                    size_t& sum_nn_ref,
+                                                                    size_t& sum_live_bytes,
                                                                     size_t& alloc_sz) const noexcept
 {
-    size_t n_blocks    = 0;
-    size_t s_used_size = 0;
-    size_t s_nn_ref    = 0;
+    size_t n_blocks     = 0;
+    size_t s_used_size  = 0;
+    size_t s_live_bytes = 0;
 
     // const: this walk only totals, it never touches a slab. Both lists: a
     // full slab's elements are carved and out too (see TCTypeAllocator's).
@@ -865,13 +865,13 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::add_allocated_size(size_t& sum_
         for (const SlabType* node = head; node != nullptr; node = node->next)
         {
             s_used_size += node->used_size;
-            s_nn_ref += node->nn_ref;
+            s_live_bytes += node->n_live;
             n_blocks++;
         }
     }
 
     sum_used_size += s_used_size * size_t(ElementSize);
-    sum_nn_ref += s_nn_ref * size_t(ElementSize);
+    sum_live_bytes += s_live_bytes * size_t(ElementSize);
     alloc_sz += n_blocks * size_t(BlockSize);
 }
 

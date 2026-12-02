@@ -276,7 +276,7 @@ template <typename Slab>
 std::size_t reclaimable_bytes(const Slab* slab) noexcept
 {
     reclaim_entered().fetch_add(1, std::memory_order_relaxed);
-    if (slab == nullptr || slab->nn_ref != 0)
+    if (slab == nullptr || slab->n_live != 0)
     {
         if (slab != nullptr)
         {
@@ -340,7 +340,7 @@ bool advise_one_slab(Slab* slab) noexcept
  * @brief Give emptied slabs' resident pages back, the last page included, with
  *        ONE madvise() per run of adjacent slabs.
  *
- * @tparam Slab Duck-typed on `nn_ref`, `data`, `slab_bytes()` and
+ * @tparam Slab Duck-typed on `n_live`, `data`, `slab_bytes()` and
  *         `backptr_dropped`. A template so those members need only be complete
  *         at instantiation.
  *
@@ -358,7 +358,7 @@ bool advise_one_slab(Slab* slab) noexcept
  *          scale), and single-page slabs could not be advised at all.
  *
  *          The back-pointer can go because nobody can read it: the slab holds
- *          no block (nn_ref == 0 is checked first), so no free can resolve
+ *          no block (n_live == 0 is checked first), so no free can resolve
  *          through it, and the only way one becomes possible again is an
  *          alloc() from this slab -- which restores the back-pointer before it
  *          hands the block out. The slab carries the flag saying so.
@@ -385,7 +385,7 @@ bool advise_one_slab(Slab* slab) noexcept
  *
  * @warning Two preconditions, neither checkable here, held from the first
  *          add() until flush() returns. Every collected slab is empty as a
- *          FACT, not just by what nn_ref says. And no alloc() from any of them
+ *          FACT, not just by what n_live says. And no alloc() from any of them
  *          can interleave: backptr_dropped is set before the madvise, so a
  *          concurrent alloc() could restore the back-pointer only to have it
  *          wiped a moment later. A re-chunk's quiescent end-of-move point

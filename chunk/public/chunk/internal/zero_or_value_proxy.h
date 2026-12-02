@@ -530,7 +530,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
 
     /**
      * @brief No-op, called at array teardown. The slot's buffer is released when
-     *        resize_array_is_int() reassigns this array_id; a slot never reused keeps it until exit.
+     *        resize_chunk_tables() reassigns this array_id; a slot never reused keeps it until exit.
      * @param array_id Array index being torn down.
      */
     static void clear_is_int([[maybe_unused]] int array_id)

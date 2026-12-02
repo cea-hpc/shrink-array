@@ -281,7 +281,7 @@ class alignas(64) TCSlab
      *          is free (bytes past the last element count as free); the last
      *          page is kept, its last word being the back-pointer every free
      *          reads. Runs of adjacent pages take one madvise() each. A free
-     *          list that does not account for exactly block_size - nn_ref
+     *          list that does not account for exactly block_size - n_live
      *          elements drops nothing: a mis-accounted block must stay mapped,
      *          as in manage_full_empty().
      * @pre Serial, quiescent: no alloc() or free on this slab in flight. Called
@@ -312,19 +312,19 @@ class alignas(64) TCSlab
     /// @brief No element of this slab is out. Only then may it be released.
     [[nodiscard]] bool is_empty() const noexcept
     {
-        return nn_ref == 0;
+        return n_live == 0;
     }
 
     /// @brief This free brought the slab back from full; it must leave block_full.
     [[nodiscard]] bool was_full() const noexcept
     {
-        return nn_ref == block_size - 1;
+        return n_live == block_size - 1;
     }
 
     /// @brief Every element is out; the slab must move to block_full.
     [[nodiscard]] bool is_full() const noexcept
     {
-        return nn_ref == block_size;
+        return n_live == block_size;
     }
 
     /// @brief Effective slab size for a requested @p block_bytes: rounded up to
@@ -374,7 +374,7 @@ class alignas(64) TCSlab
   public:
     IndexType first_free{free_list_end}; ///< Head of the free list; #free_list_end if empty.
 
-    int nn_ref{0}; ///< Elements currently out. 0 == releasable, #block_size == full.
+    int n_live{0}; ///< Elements currently out. 0 == releasable, #block_size == full.
 
     int used_size{0}; ///< Bump index: how far the linear carve has reached.
 
@@ -704,10 +704,10 @@ struct VTCTypeAllocator
     /**
      * @brief Accumulate this allocator's footprint into the running totals.
      * @param sum_used_size Elements ever carved, summed over slabs.
-     * @param sum_nn_ref Elements currently out, summed over slabs.
+     * @param sum_live_bytes Elements currently out, summed over slabs.
      * @param alloc_sz Bytes held, summed over slabs.
      */
-    virtual void add_allocated_size(size_t& sum_used_size, size_t& sum_nn_ref, size_t& alloc_sz) const = 0;
+    virtual void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const = 0;
 };
 
 /// @brief Enrol an allocator in the registry the memory report walks.
@@ -721,7 +721,7 @@ void remove_tc_type_allocator_inst(VTCTypeAllocator* /*inst*/);
  *        fast_alloc::TCTypeAllocator and fast_alloc::TCTypeCAllocator.
  *
  * @details Slabs are kept in three places, and which one a slab is in is a
- *          function of its `nn_ref`: `block` has room, `block_full` has none, and
+ *          function of its `n_live`: `block` has room, `block_full` has none, and
  *          `block_empty` is a small reserve of emptied slabs kept back so the
  *          next allocation does not have to go to the arena. alloc() and the
  *          frees move slabs between them; the moves themselves live in
@@ -809,7 +809,7 @@ class TCSlabPool
      *          its slab through the back-pointer, then asks the slab whether we
      *          own it.
      * @note O(1): the slab records its owner (see TCSlab::owner). A slab parked
-     *       in block_empty has nn_ref == 0, so a pointer into one is not a live
+     *       in block_empty has n_live == 0, so a pointer into one is not a live
      *       element of this instance.
      */
     [[nodiscard]] bool is_free_able_elem(const ElementType* ptr) const noexcept
@@ -825,7 +825,7 @@ class TCSlabPool
     ///        slab (slab_of()): no second resolution.
     [[nodiscard]] bool holds_live(const Slab* slab) const noexcept
     {
-        return slab != nullptr && slab->owner == self() && slab->nn_ref > 0;
+        return slab != nullptr && slab->owner == self() && slab->n_live > 0;
     }
 
     /// @brief The slab holding @p ptr, resolved from this instance's slab
@@ -1067,7 +1067,7 @@ class TCTypeAllocator final : public VTCTypeAllocator, public TCSlabPool<TCTypeA
      *       slabs. The reserve in #block_empty is not counted, so a run that
      *       parks slabs there reports less than it holds.
      */
-    void add_allocated_size(size_t& sum_used_size, size_t& sum_nn_ref, size_t& alloc_sz) const noexcept override;
+    void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const noexcept override;
 };
 
 // Declaration-level switch, so it stays a directive: this type exists only in
@@ -1232,19 +1232,19 @@ class FixedGeometrySlab
     /// @brief No element of this slab is out. Only then may it be deleted.
     [[nodiscard]] bool is_empty() const noexcept
     {
-        return nn_ref == 0;
+        return n_live == 0;
     }
 
     /// @brief This free brought the slab back from full.
     [[nodiscard]] bool was_full() const noexcept
     {
-        return nn_ref == max_elements - 1;
+        return n_live == max_elements - 1;
     }
 
     /// @brief Every element is out; the slab must move to block_full.
     [[nodiscard]] bool is_full() const noexcept
     {
-        return nn_ref == max_elements;
+        return n_live == max_elements;
     }
 
     /**
@@ -1265,7 +1265,7 @@ class FixedGeometrySlab
     std::byte* data = nullptr; ///< The block itself, aligned on #block_size_pot.
     int        first_free{-1}; ///< Head of the free list, an element index; -1 if empty.
 
-    int nn_ref{0};    ///< Elements currently out. 0 == deletable.
+    int n_live{0};    ///< Elements currently out. 0 == deletable.
     int used_size{0}; ///< Bump index: how far the linear carve has reached.
 
     // for the linked list
@@ -1376,12 +1376,12 @@ class TCTypeAllocatorEBC
     /**
      * @brief Accumulate this allocator's footprint into the running totals.
      * @param sum_used_size Bytes ever carved, summed over slabs.
-     * @param sum_nn_ref Bytes currently out, summed over slabs.
+     * @param sum_live_bytes Bytes currently out, summed over slabs.
      * @param alloc_sz Bytes held, summed over slabs.
      * @note Unlike TCTypeAllocator::add_allocated_size, these are BYTES: the
      *       compile-time ElementSize and BlockSize are folded in here.
      */
-    void add_allocated_size(size_t& sum_used_size, size_t& sum_nn_ref, size_t& alloc_sz) const noexcept;
+    void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const noexcept;
 
   private:
     /// @brief Reserve capacity. Fixed, unlike the other families' runtime value.

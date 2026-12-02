@@ -229,7 +229,7 @@ template <typename Arr, typename ChunkClass>
         }
         // element_proxy() leaves the proxy's second-value index unset; the
         // write path loads it first (assign_impl), and manage_full_*() pass it
-        // to clear_st(): a stale index points the chunk at ANOTHER value's
+        // to compress_to_constant(): a stale index points the chunk at ANOTHER value's
         // constant array, which the next write then scribbles over.
         proxy.set_info_second_value_idx();
         if constexpr (build_config::chunk_dynamic)
@@ -650,20 +650,20 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
 
         // ── Whole chunk set to the compressible constant: no storage needed ──
         //
-        // zero only. zero_any's clear_st also takes the compression state, which
-        // this loop must not synthesise (as rechunk_refill); the other variants
-        // take the paths below, without the free-the-buffer shortcut.
-        // Dispatch on the chunk type, not on a clear_st signature:
-        // zero_or_value's clear_st(int const_index, int idx) accepts (thr, n) by
-        // conversion and would take a THREAD RANK as the constant to compress
-        // to. (Requiring both clear_st spellings, as before, never held: zero
-        // has clear_st(thr, n) when threaded and clear_st() when serial, so
-        // the shortcut was dead code.)
+        // zero only. zero_any's compress_to_constant also takes the compression
+        // state, which this loop must not synthesise (as rechunk_refill); the other
+        // variants take the paths below, without the free-the-buffer shortcut.
+        // Dispatch on the chunk type, not on a signature: zero_or_value's
+        // compress_to_constant(int const_index, int idx) accepts (thr, n) by
+        // conversion and would take a THREAD RANK as the constant to compress to.
+        // (Requiring both of zero's spellings, as before, never held: zero has
+        // compress_and_release(thr, n) when threaded and compress_and_release()
+        // when serial, so the shortcut was dead code.)
         if constexpr (internal::is_zero_array_v<Arr>)
         {
             if (whole && value_is_first)
             {
-                if (ch.written()) // clear_st's precondition
+                if (ch.written()) // compress_and_release's precondition
                 {
                     // CHUNK_STATS: a compression reached without a scan -- count
                     // its (trivially successful) attempt with it, so the
@@ -674,11 +674,11 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
                     }
                     if constexpr (build_config::threaded)
                     {
-                        ch.clear_st(get_thr_rank_fast(), chunk_sz); // frees the buffer, marks first value
+                        ch.compress_and_release(get_thr_rank_fast(), chunk_sz); // frees the buffer, marks first value
                     }
                     else
                     {
-                        ch.clear_st();
+                        ch.compress_and_release();
                     }
                 }
                 continue;

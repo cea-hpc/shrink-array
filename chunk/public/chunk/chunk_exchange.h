@@ -193,7 +193,7 @@ template <ExchangeableArray Arr>
  * @brief Give chunk @p index of @p arr the state @p state.
  * @details A constant is installed as a compression would commit it, without a
  *          buffer (zero_any: the re-chunk refill's install; zero_or_value:
- *          clear_int_st()'s state, nothing to free); a motif through the
+ *          compress_to_constant()'s state, nothing to free); a motif through the
  *          registry (pattern::Array::install_motif()); a materialised chunk is
  *          filled through copy_range(), which arms it. A state the array cannot
  *          hold as such -- a second value zero_or_value has not declared, a
@@ -269,7 +269,7 @@ template <ExchangeableArray Arr>
         // nothing: its one second value is a shared block of true.
         const int  array_id = arr.array_id_;
         const auto psv      = ProxyType::BaseSpec::get_array_second_value(array_id, static_cast<int>(index));
-        ConstSlot* ptc      = &ProxyType::array_type_const_val[array_id][index];
+        ConstSlot* ptc      = &ProxyType::const_slots[array_id][index];
         if constexpr (!std::is_same_v<T, bool>)
         {
             (void)chunk.find_or_register_second_value(state.value, psv);
@@ -280,7 +280,7 @@ template <ExchangeableArray Arr>
     }
     else if constexpr (internal::is_zero_or_value_array_v<Arr>)
     {
-        // clear_int_st()'s state (zero_or_value_chunk_inline.h): the values
+        // compress_to_constant()'s state (zero_or_value_chunk_inline.h): the values
         // pointer at the second constant, its counter reset; no buffer to free.
         if constexpr (std::is_same_v<T, bool>)
         {

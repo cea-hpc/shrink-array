@@ -395,40 +395,40 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      * \pre The chunk is materialised -- compressing an already-constant chunk would
      *      release a shared constant block. Checked by check_not_constant_before_clear().
      */
-    void clear_int_st(int const_index, int idx, int thr_rank)
+    void compress_to_constant(int const_index, int idx, int thr_rank)
     {
         Base::check_not_constant_before_clear(const_index, idx);
         block_clear(const_index, idx, thr_rank);
     }
 
     /*!
-     * \brief Bool counterpart of the 3-arg clear_int_st().
+     * \brief Bool counterpart of the 3-arg compress_to_constant().
      * \param const_index 0 for the first constant, non-zero for the second.
      * \param thr_rank Calling thread's rank.
      */
-    void clear_int_st_bool(int const_index, int thr_rank);
+    void compress_to_constant_bool(int const_index, int thr_rank);
 
     /*!
      * \brief Compress this chunk to a constant, with the calling thread's rank.
      * \param const_index 0 for the first constant, non-zero for the second at `idx`.
      * \param idx Index of the second constant (unused when const_index == 0).
      */
-    void clear_st(int const_index, int idx)
+    void compress_to_constant(int const_index, int idx)
     {
-        clear_int_st(const_index, idx, CHUNK_PMP_THREAD_RANK);
+        compress_to_constant(const_index, idx, CHUNK_PMP_THREAD_RANK);
     }
 
     /*!
      * \brief Release this chunk's buffer to @p thr_rank's pool and point it at the
      *        first constant, WITHOUT counting a compression: the re-chunk rebuild
-     *        releasing an old chunk it has transcribed (as zero::Chunk::release_st).
+     *        releasing an old chunk it has transcribed (as zero::Chunk::release_buffer).
      * \param idx      the array's second-value index (the chunk is not compressed
      *                 to it: the caller checked owns_live_buffer())
      * \param thr_rank rank whose pool receives the buffer
      * \pre The chunk owns a live buffer, and the array is quiescent (no writer, no
      *      pass): the refill's source.
      */
-    void release_st(int idx, int thr_rank);
+    void release_buffer(int idx, int thr_rank);
 
   private:
     /// @brief Point @p count freshly allocated chunks at the first constant.
@@ -501,25 +501,7 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
      * \param const_index 0 for the first constant, non-zero for the second at `idx`.
      * \param idx Index of the second constant (unused when const_index == 0, and for bool).
      */
-    void clear_int_st(int const_index, int idx);
-
-    /*!
-     * \brief Compress this chunk to its first constant (serial/counter algorithm).
-     * \param idx Only for the debug_check_written(idx) sanity check; the target is
-     *            always the first constant.
-     */
-    void clear_st(int idx);
-
-    /*!
-     * \brief Compress this chunk to a constant (serial twin of the OpenMP
-     *        clear_st(int, int): no rank to supply).
-     * \param const_index 0 for the first constant, non-zero for the second.
-     * \param idx Index of the second constant (unused when const_index == 0).
-     */
-    void clear_st(int const_index, int idx)
-    {
-        clear_int_st(const_index, idx);
-    }
+    void compress_to_constant(int const_index, int idx);
 
     /*!
      * \brief Install the constant and free the old buffer outright (no rank pool);
@@ -646,8 +628,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     /*!
      * \brief Per-candidate step of compress_rank_queue(): re-scans THIS
      *        chunk's live content (the queue entry alone is not trusted) and, when
-     *        @p apply, compresses it via clear_int_st() if still uniform.
-     * \param thr_rank Calling thread's rank (for clear_int_st()).
+     *        @p apply, compresses it via compress_to_constant() if still uniform.
+     * \param thr_rank Calling thread's rank (for compress_to_constant()).
      * \param array_info (second_value, ...) identifying the constant and index to test.
      * \param apply The scan always runs; compression only when true.
      * \param n_elems Element count of this chunk (the owning array's geometry).
@@ -726,7 +708,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
 
     /*!
      * \brief Bool specialization of compress().
-     * \param thr_rank Calling thread's rank (for clear_int_st_bool()).
+     * \param thr_rank Calling thread's rank (for compress_to_constant_bool()).
      * \param apply The scan always runs; compression only when true.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
@@ -734,7 +716,7 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
 
     /**
      * \brief Shared body of compress() and compress_bool(): they differ only in
-     *        how the second value is obtained and which clear_int_st overload
+     *        how the second value is obtained and which compress_to_constant overload
      *        applies it.
      * \tparam SecondValueFunc Nullary callable returning the second value.
      * \tparam ClearFunc callable (int const_index).
@@ -922,8 +904,7 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     // Both ThreadPolicy specialisations declare these (with mode-specific
     // signatures); the in-class bodies below call them unqualified.
     using ThreadPolicy::block_clear;
-    using ThreadPolicy::clear_int_st;
-    using ThreadPolicy::clear_st;
+    using ThreadPolicy::compress_to_constant;
     using ThreadPolicy::create_value;
     using ThreadPolicy::create_value_bool;
 
@@ -1126,7 +1107,7 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
      *        constant (first value or second value).
      * \return true if the chunk is compressed to either constant.
      */
-    [[nodiscard]] bool is_const_val() const noexcept;
+    [[nodiscard]] bool is_constant() const noexcept;
 
     /*!
      * \brief Whether the chunk is currently compressed to EITHER constant
@@ -1134,7 +1115,7 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
      * \param idx Index of the second constant (used only for non-bool chunks).
      * \return true if the chunk is compressed to either constant.
      */
-    [[nodiscard]] bool is_const_val(int idx) const noexcept;
+    [[nodiscard]] bool is_constant(int idx) const noexcept;
 
     static inline constinit internal::LazyImmortal<Manager> s_manager_;
 };

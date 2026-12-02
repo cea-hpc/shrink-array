@@ -273,7 +273,7 @@ void RechunkSupport<Derived, true>::Refill::slice_boundary(pmp::Team& team)
     // Slice boundary, INSIDE the region (the loop's barrier has closed the
     // slice): send this slice's parked old-geometry blocks home, then give
     // back the slabs they just emptied. Only blocks already released by
-    // release_st are touched -- the source chunks the remaining slices still
+    // release_buffer are touched -- the source chunks the remaining slices still
     // have to read are untouched. The whole team drains (each rank its own
     // list and its own slabs) and one thread sweeps: master-only boundaries
     // between two regions add up over a re-chunk.
@@ -519,7 +519,7 @@ bool RechunkSupport<Derived, true>::Refill::install_second_value([[maybe_unused]
             const auto value = static_cast<T>(std::as_const(src_)[span.base]);
             auto&      nch   = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
             const auto psv   = ProxyType::BaseSpec::get_array_second_value(tmp_.array_id_, new_chunk);
-            ConstSlot* ptc   = &ProxyType::array_type_const_val[tmp_.array_id_][new_chunk];
+            ConstSlot* ptc   = &ProxyType::const_slots[tmp_.array_id_][new_chunk];
             (void)nch.find_or_register_second_value(value, psv);
             ChunkType::set_to_second_value(ptc);
             nch.init_values_const_val(ptc, psv);
@@ -547,7 +547,7 @@ void RechunkSupport<Derived, true>::Refill::read_span([[maybe_unused]] int new_c
     // its compression candidates (rechunk_drop_candidates), and nobody writes
     // src_ meanwhile, so no pass can claim, compress or release one of its
     // chunks -- what the ReadSection guards against. The only release is
-    // release_st (release_sources), coordinated by old_done_: a source
+    // release_buffer (release_sources), coordinated by old_done_: a source
     // chunk is freed once every span reading it is done.
     //
     // Per source chunk, the same decision element_at_unguarded() makes per
@@ -675,7 +675,7 @@ void RechunkSupport<Derived, true>::Refill::release_sources([[maybe_unused]] con
     // free_block_to_pool() routes by the AMBIENT geometry, so freeing a
     // S-sized buffer under S' would park it in the wrong pool.
     //
-    // Each variant's release_st() frees the buffer and points the chunk at the
+    // Each variant's release_buffer() frees the buffer and points the chunk at the
     // first constant without counting a compression -- exactly what "already
     // transcribed" means here. zero_or_value / zero_any's go through their
     // compression's own block_clear_common(0, ...) (type slot to the first value, second-
@@ -711,13 +711,13 @@ void RechunkSupport<Derived, true>::Refill::release_sources([[maybe_unused]] con
                 continue; // still needed by the next new chunk
             }
             auto& och = src_.chunk_list_[static_cast<std::size_t>(oc)];
-            // release_st, not clear_st: a release once copied, not a
+            // release_buffer, not a compress_* call: a release once copied, not a
             // compression (CHUNK_STATS counted every rebuilt chunk as one).
             if constexpr (chunk_config::use_zero)
             {
                 if (!och.is_first_value())
                 {
-                    och.release_st(thr, old_size_);
+                    och.release_buffer(thr, old_size_);
                 }
             }
             else if constexpr (is_zero_any_family_v<ChunkType>)
@@ -725,8 +725,8 @@ void RechunkSupport<Derived, true>::Refill::release_sources([[maybe_unused]] con
                 // written(): neither first value nor a second value (a pattern motif included).
                 if (och.written())
                 {
-                    och.release_st(&ProxyType::array_type_const_val[src_.array_id_][oc],
-                                   ProxyType::BaseSpec::get_array_second_value(src_.array_id_, oc), thr);
+                    och.release_buffer(&ProxyType::const_slots[src_.array_id_][oc],
+                                       ProxyType::BaseSpec::get_array_second_value(src_.array_id_, oc), thr);
                 }
             }
             else
@@ -734,7 +734,7 @@ void RechunkSupport<Derived, true>::Refill::release_sources([[maybe_unused]] con
                 // owns_live_buffer(): neither first value nor the second constant.
                 if (och.owns_live_buffer())
                 {
-                    och.release_st(idx_old2_, thr);
+                    och.release_buffer(idx_old2_, thr);
                 }
             }
         }
@@ -755,9 +755,9 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
     // process RSS).
     //
     // So run the variant's own compress() on the chunk right here, on this
-    // thread's rank, while the TLS is still new_size (clear_int_st frees the
+    // thread's rank, while the TLS is still new_size (compress_to_constant frees the
     // buffer into the pool routed by the ambient geometry). It is exactly what
-    // the sweep would do: scan, then clear_int_st with the variant's state --
+    // the sweep would do: scan, then compress_to_constant with the variant's state --
     // nothing synthesised. The transient is bounded to one chunk per thread.
     // If the constants differ across the span the scan refuses and the chunk
     // stays materialised. The candidate the arming write queued stays in the

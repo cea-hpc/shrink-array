@@ -51,7 +51,7 @@
  *  - **materialise**: create_value() / create_value_bool() allocate a buffer,
  *    pre-fill it, and (under OpenMP) publish it with a CAS that refuses a
  *    wrong-side transition after a first_value/second_value race;
- *  - **compress**: the clear / block_clear / clear_int_st family releases the
+ *  - **compress**: the clear / block_clear / compress_to_constant family releases the
  *    buffer and points `values` back at a shared constant.
  *
  * Three things to keep in mind when reading:
@@ -265,7 +265,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress([[maybe_u
 
     compress_impl(
         apply, n_elems, [&array_info] { return array_info.second_value; },
-        [this, thr_rank, &array_info](int const_index) { this->clear_int_st(const_index, array_info.idx, thr_rank); });
+        [this, thr_rank, &array_info](int const_index)
+        { this->compress_to_constant(const_index, array_info.idx, thr_rank); });
 }
 
 /**
@@ -291,7 +292,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_bool([[ma
         }
         compress_impl(
             apply, n_elems, [] { return true; },
-            [this, thr_rank](int const_index) { this->clear_int_st_bool(const_index, thr_rank); });
+            [this, thr_rank](int const_index) { this->compress_to_constant_bool(const_index, thr_rank); });
     }
 }
 
@@ -310,7 +311,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued(co
 {
     // Everything the per-rank body touches is rank-local --
     // zero_or_value_candidates_map_thr[thr_rank], the freed buffer goes to
-    // thr_rank's pool (clear_int_st), and the candidate flag reset is an atomic
+    // thr_rank's pool (compress_to_constant), and the candidate flag reset is an atomic
     // store -- so the ranks are independent (a serial loop leaves the team idle
     // during a re-chunk).
     const auto sweep = [&array_info, apply](int thr) { compress_rank_queue(thr, array_info, apply); };
@@ -367,7 +368,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
                                                                                        InT<T>       key,
                                                                                        CompressFn&& compress_one)
 {
-    // The store is a per-rank VECTOR of maps, sized by resize_all_list_block_free_thr();
+    // The store is a per-rank VECTOR of maps, sized by resize_all_reuse_lists();
     // until that has run, [thr_rank] is out of bounds (UB). Probing rank 0 is
     // enough: zero_or_value::Array::set_second_value registers a key for every rank in
     // one loop, so an empty map at rank 0 means no key at any rank.
@@ -714,7 +715,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         // chunk could be compressed to the OTHER array's constant, and its own
         // array, which only recognises its own constant, would then write into
         // that shared block, changing every chunk compressed to it.
-        if (proxy2->is_not_const_val() && same_value(proxy2->second_value_, second_value))
+        if (proxy2->is_not_constant() && same_value(proxy2->second_value_, second_value))
         {
             proxy2->queue_as_candidate(candidates);
         }
@@ -741,7 +742,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         const InT<T> second_value = array_info.second_value; // the caller's record, alive for the call
 
         const auto lbd_clear_func = [thr_rank, &array_info](auto* chunk_t, int clear_type)
-        { chunk_t->clear_int_st(clear_type, array_info.idx, thr_rank); };
+        { chunk_t->compress_to_constant(clear_type, array_info.idx, thr_rank); };
 
         make_block_compression_impl(
             thr_rank, second_value, proxy2,
@@ -757,7 +758,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 }
 
 // make_block_compression_bool (declared in zero_or_value_chunk.h). Same binding for bool:
-// second value is `true`, and the clear goes through clear_int_st_bool, which
+// second value is `true`, and the clear goes through compress_to_constant_bool, which
 // needs no index. Mirror image of the guard above -- non-bool fails to compile.
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_bool(
@@ -767,7 +768,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
     if constexpr (is_bool)
     {
         const auto lbd_clear_func = [thr_rank](auto* chunk_t, int clear_type)
-        { chunk_t->clear_int_st_bool(clear_type, thr_rank); };
+        { chunk_t->compress_to_constant_bool(clear_type, thr_rank); };
 
         make_block_compression_impl(
             thr_rank, true, proxy2, [thr_rank](auto& compressible_to_first, auto& compressible_to_second)
@@ -1047,28 +1048,8 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool
     }
 }
 
-/**
- * @brief Compresses this chunk to first_value without testing `written()` (serial build).
- *
- * For callers that have already established the chunk is materialised; the test
- * survives as a debug-only assertion.
- */
-template <typename T, typename Derived>
-void zero_or_value::ChunkThreadPolicy<T, Derived, false>::clear_st(int idx)
-{
-    Base::debug_check_written(idx);
-
-    Base::free_values(values_);
-    derived().init_to_first_value();
-
-    if constexpr (chunk_config::use_compression_with_counter)
-    {
-        derived().reset_n_val_eq_value();
-    }
-}
-
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_st(int idx, int thr_rank)
+void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int idx, int thr_rank)
 {
     // CHUNK_STATS: a release, not a compression (block_clear counts those): the
     // bytes still leave the live figure. block_clear_common's CAS cannot lose --
@@ -1121,10 +1102,10 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::block_clear(int const_
 }
 
 /**
- * @brief Bool twin of clear_int_st(): no second-value index to pass.
+ * @brief Bool twin of compress_to_constant(): no second-value index to pass.
  */
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st_bool(int const_index, int thr_rank)
+void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant_bool(int const_index, int thr_rank)
 {
     if constexpr (is_bool)
     {
@@ -1136,7 +1117,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st_bool(in
 /**
  * @brief Compresses this chunk to the named constant (serial build).
  *
- * Serial counterpart of the OpenMP clear_int_st(): it does NOT go through
+ * Serial counterpart of the OpenMP compress_to_constant(): it does NOT go through
  * block_clear() but frees and re-initialises directly, so it carries its own
  * copies of the statistics and, unlike the parallel path, resets the per-chunk
  * element counter of the constant being adopted.
@@ -1144,7 +1125,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::clear_int_st_bool(in
  * @pre The chunk is materialised (debug-only assertion).
  */
 template <typename T, typename Derived>
-void zero_or_value::ChunkThreadPolicy<T, Derived, false>::clear_int_st(int const_index, int idx)
+void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(int const_index, int idx)
 {
     // Debug-only check. Bool chunks share a single second value with no index:
     // no-arg written check and the bool-specific reinit; non-bool is indexed.
@@ -1158,7 +1139,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::clear_int_st(int const
     }
 
     // CHUNK_STATS: counted here, since this path (compress_int's sweep via
-    // clear_st(const_index, idx)) bypasses block_clear. No if constexpr
+    // compress_to_constant(const_index, idx)) bypasses block_clear. No if constexpr
     // needed: both are no-op overloads when CHUNK_STATS is off (chunk_stats.h).
     inc_chunk_compress<Derived>();
     add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
@@ -1184,7 +1165,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::clear_int_st(int const
     }
 }
 
-// clear_st(int const_index, int idx) -- the entry point that supplies
+// compress_to_constant(int const_index, int idx) -- the entry point that supplies
 // the calling thread's rank (or has none to supply) -- is defined in-class on
 // each zero_or_value::ChunkThreadPolicy specialisation.
 
@@ -1583,7 +1564,7 @@ void zero_or_value::Chunk<T>::alloc_set_counter([[maybe_unused]] bool from_secon
 template <typename T>
 void zero_or_value::Chunk<T>::alloc_chunk(const ArrayInfo& array_info)
 {
-    if (is_const_val(array_info.idx))
+    if (is_constant(array_info.idx))
     {
         // From the constant the chunk holds: filled with the first one, a
         // chunk compressed to the second value read T{} from then on.
@@ -1604,7 +1585,7 @@ void zero_or_value::Chunk<T>::alloc_chunk(const ArrayInfo& array_info)
 template <typename T>
 void zero_or_value::Chunk<T>::alloc_chunk(const ArrayInfo& array_info, [[maybe_unused]] int thr_rank)
 {
-    if (is_const_val(array_info.idx))
+    if (is_constant(array_info.idx))
     {
         if constexpr (chunk_config::stats)
         {
@@ -1713,7 +1694,7 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] bool zero_or_value::Chunk<T>::is_const_val() const noexcept
+[[nodiscard]] bool zero_or_value::Chunk<T>::is_constant() const noexcept
 {
     if constexpr (is_bool)
     {
@@ -1721,12 +1702,12 @@ template <typename T>
     }
     else
     {
-        static_assert(dependent_false_v<T>, "Logic Error: is_const_val() without index called on a non-boolean chunk.");
+        static_assert(dependent_false_v<T>, "Logic Error: is_constant() without index called on a non-boolean chunk.");
     }
 }
 
 template <typename T>
-[[nodiscard]] bool zero_or_value::Chunk<T>::is_const_val(int idx) const noexcept
+[[nodiscard]] bool zero_or_value::Chunk<T>::is_constant(int idx) const noexcept
 {
     if constexpr (is_not_bool)
     {

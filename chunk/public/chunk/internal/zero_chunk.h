@@ -75,11 +75,11 @@ struct ChunkPoolParallelInterface<true, Registry>
 {
     /// @return True as soon as the per-rank free lists are unbalanced enough to
     ///         be worth a pass.
-    [[nodiscard]] static bool need_load_balance_list_block_free();
+    [[nodiscard]] static bool need_load_balance_reuse_list();
     /// @brief Redistribute the free blocks of every type across the ranks.
-    static void load_balance_list_block_free();
+    static void load_balance_reuse_list();
     /// @brief Empty every type's per-rank free-block lists.
-    static void clear_all_list_block_free_thr();
+    static void clear_all_reuse_lists();
     /// @brief Release the per-rank list containers themselves.
     static void delete_list_block_chunk_free_itself();
     /// @brief No-op here: an OpenMP build has no single allocator to delete, it
@@ -95,15 +95,15 @@ template <typename Registry>
 struct ChunkPoolParallelInterface<false, Registry>
 {
     /// @return Always false: there is a single free list, so nothing to balance.
-    [[nodiscard]] static bool need_load_balance_list_block_free()
+    [[nodiscard]] static bool need_load_balance_reuse_list()
     {
         return false;
     }
-    /// @brief No-op: see need_load_balance_list_block_free().
-    static void load_balance_list_block_free() {}
+    /// @brief No-op: see need_load_balance_reuse_list().
+    static void load_balance_reuse_list() {}
     /// @brief No-op: a serial build keeps no per-rank free lists.
-    static void clear_all_list_block_free_thr() {}
-    /// @brief No-op: see clear_all_list_block_free_thr().
+    static void clear_all_reuse_lists() {}
+    /// @brief No-op: see clear_all_reuse_lists().
     static void delete_list_block_chunk_free_itself() {}
     /// @brief Delete this build's single chunk allocator.
     static void delete_chunk_allocator();
@@ -113,20 +113,20 @@ struct ChunkPoolParallelInterface<false, Registry>
 
 // Build-agnostic free functions over the policy above, declared and defined
 // (chunk_std.cpp) in EVERY build, so calling any of them links in both models.
-// The teardown ones (delete_chunk_allocator, clear_all_list_block_free_thr,
+// The teardown ones (delete_chunk_allocator, clear_all_reuse_lists,
 // delete_list_block_chunk_free_itself) are sequential points, as
 // release_chunk_pools() says.
 /// @brief ChunkPoolParallelInterface<>::delete_chunk_allocator() of this build.
 extern void delete_chunk_allocator();
-/// @brief ChunkPoolParallelInterface<>::clear_all_list_block_free_thr() of this build.
-extern void clear_all_list_block_free_thr();
-/// @brief ChunkPoolParallelInterface<>::load_balance_list_block_free() of this build.
-extern void load_balance_list_block_free();
+/// @brief ChunkPoolParallelInterface<>::clear_all_reuse_lists() of this build.
+extern void clear_all_reuse_lists();
+/// @brief ChunkPoolParallelInterface<>::load_balance_reuse_list() of this build.
+extern void load_balance_reuse_list();
 /// @brief ChunkPoolParallelInterface<>::delete_list_block_chunk_free_itself() of this build.
 extern void delete_list_block_chunk_free_itself();
-/// @brief ChunkPoolParallelInterface<>::need_load_balance_list_block_free() of this build.
+/// @brief ChunkPoolParallelInterface<>::need_load_balance_reuse_list() of this build.
 /// @return Its result.
-extern bool need_load_balance_list_block_free();
+extern bool need_load_balance_reuse_list();
 
 namespace zero
 {
@@ -190,7 +190,7 @@ class ChunkCounterPolicy
  * @details A serial build has no thread ranks, CAS-stealing window or
  *          per-thread free-lists. Split on build_config::threaded (as
  *          ChunkDeferredOpsPolicy, CompressionManagerThreadPolicy): each mode
- *          declares the clearing verb it has, clear_st(int) here, clear_st()
+ *          declares the clearing verb it has: compress_and_release(thr, n) here, compress_and_release()
  *          serially.
  *
  *          Sits between ChunkFastCompPolicy and ChunkBase in the inheritance
@@ -238,17 +238,17 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
 
     /// @brief Compress: release this chunk's buffer to @p thr_rank's reuse
     ///        list and count it as a compression (CHUNK_STATS).
-    void clear_st(int thr_rank, unsigned int n_elems);
+    void compress_and_release(int thr_rank, unsigned int n_elems);
     /// @brief Release this chunk's buffer to @p thr_rank's reuse list WITHOUT
     ///        counting a compression -- the re-chunk rebuild releasing an old
-    ///        chunk once copied (clear_st = count + release_st).
+    ///        chunk once copied (compress_and_release = count + release_buffer).
     /// @param thr_rank      rank whose reuse list receives the buffer
     /// @param n_elems       element count of this chunk (its array's geometry)
     /// @param count_release count it as a release (CHUNK_STATS `released`);
-    ///        clear_st passes false, having counted a compression instead
-    void release_st(int thr_rank, unsigned int n_elems, bool count_release = true);
+    ///        compress_and_release passes false, having counted a compression instead
+    void release_buffer(int thr_rank, unsigned int n_elems, bool count_release = true);
     /// @brief Release the buffer outright, without parking it for reuse.
-    void clear_int_st(int thr_rank);
+    void compress_to_constant(int thr_rank);
 
     /**
      * @brief Compress this chunk if all @p n_elems elements are zero.
@@ -315,12 +315,12 @@ class ChunkThreadPolicy<T, Derived, false> : public ChunkBase<T, Derived>
 
     /// @brief Compress: release this chunk's buffer and count it as a
     ///        compression (CHUNK_STATS).
-    void clear_st();
+    void compress_and_release();
     /// @brief Release this chunk's buffer WITHOUT counting a compression --
-    ///        the teardown, counted as teardown_clear (clear_st = count +
-    ///        release_st).
-    /// @param count_release as in the threaded policy's release_st
-    void release_st(bool count_release = true);
+    ///        the teardown, counted as teardown_clear (compress_and_release = count +
+    ///        release_buffer).
+    /// @param count_release as in the threaded policy's release_buffer
+    void release_buffer(bool count_release = true);
 };
 
 /**
