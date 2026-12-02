@@ -106,7 +106,7 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_seed_fresh(InT<value_ty
 template <typename Derived>
 bool zero_or_value::RechunkHooks<Derived, true>::rechunk_swap_identity(Derived& tmp)
 {
-    // The array_id, second_value_idx_ and array_info MEMBERS are NOT swapped: the
+    // The array_id, second_index_ and array_info MEMBERS are NOT swapped: the
     // identity comes from array_registry, and the members may be
     // uninitialized (swapping would read indeterminate values). The mirrors are
     // re-read in rechunk_reown_after_swap().
@@ -121,7 +121,7 @@ bool zero_or_value::RechunkHooks<Derived, true>::rechunk_swap_identity(Derived& 
 template <typename Derived>
 void zero_or_value::RechunkHooks<Derived, true>::rechunk_reown_after_swap(Derived& tmp, InT<value_type> state)
 {
-    // Take tmp's registration of `state`: copy its (value, idx) into this
+    // Take tmp's registration of `state`: copy its (value, second_index) into this
     // array's mirror (tmp ran set_second_value, this array's mirror predates
     // it). array_info_map_ holds its own record of the value, so re-registering
     // it is only a refresh. Only when the fresh array registered a value
@@ -134,8 +134,8 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_reown_after_swap(Derive
             {
                 Derived& arr = self();
 
-                arr.array_info_       = tmp.array_info_; // tmp's is valid (set_second_value ran)
-                arr.second_value_idx_ = tmp.second_value_idx_;
+                arr.array_info_   = tmp.array_info_; // tmp's is valid (set_second_value ran)
+                arr.second_index_ = tmp.second_index_;
                 ProxyType::array_registry->insert(state, &arr.array_info_);
             }
         }

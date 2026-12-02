@@ -194,14 +194,14 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
  * before the clear, so compress_to_constant() commits the right pointer. `T{}` entries are skipped.
  *
  * @param thr     Rank whose candidate list is processed.
- * @param proxy2a Proxy of the write that triggered the pass; may be null. Used ONLY for
+ * @param trigger_proxy Proxy of the write that triggered the pass; may be null. Used ONLY for
  *                the compression handshake and re-queueing its chunk, never for sizing.
  *
  * @note Under OpenMP the body is gated by `compression_mgr.start()`, which can decline
  *       (another thread is compressing): the pass then does nothing.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* proxy2a)
+void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* trigger_proxy)
 {
     // Geometry is pinned PER CHUNK, never once here (see the @file comment): each entry
     // carries its array's ChunkElems (from push_candidate()), pinned right before
@@ -220,7 +220,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     // OpenMP-specific.
     if constexpr (build_config::threaded)
     {
-        if (proxy2a)
+        if (trigger_proxy)
         {
             // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate BEFORE
             // start(), whose heavy barrier publishes the marks to the writers (its window then
@@ -239,7 +239,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
                     chunk_t->steal_mark();
                 }
             }
-            if (const bool ret = proxy2a->compression_mgr.template start<ProxyType>(); !ret)
+            if (const bool ret = trigger_proxy->compression_mgr.template start<ProxyType>(); !ret)
             {
                 for (int k = 0; k < sz; ++k)
                 {
@@ -273,7 +273,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     // `claimed`: the claim loop runs only with a proxy (without: the resize path).
     // The scan hands each candidate's queue flag back as soon as it is scanned,
     // before its mark can go down (queue_flag.h, F6).
-    classify_rank_candidates(thr, compressible_to_first, compressible_to_second, proxy2a != nullptr);
+    classify_rank_candidates(thr, compressible_to_first, compressible_to_second, trigger_proxy != nullptr);
 
     for (auto& tup : compressible_to_first)
     {
@@ -359,19 +359,19 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         { return ProxyType::Base::candidate_flag_row(array_id)[chunk_index]; },
         [](int array_id, int chunk_index) { ProxyType::Base::clear_candidate_flag(array_id, chunk_index); });
 
-    if (proxy2a)
+    if (trigger_proxy)
     {
-        if (proxy2a->is_not_constant())
+        if (trigger_proxy->is_not_constant())
         {
-            proxy2a->set_info_on_chunk();
+            trigger_proxy->set_info_on_chunk();
             // Only one thread runs this section at a time, but another may be in
             // queue_as_candidate concurrently.
-            proxy2a->queue_as_candidate(candidates);
+            trigger_proxy->queue_as_candidate(candidates);
         }
 
         if constexpr (build_config::threaded)
         {
-            proxy2a->compression_mgr.template finish<ProxyType>();
+            trigger_proxy->compression_mgr.template finish<ProxyType>();
         }
     }
 }

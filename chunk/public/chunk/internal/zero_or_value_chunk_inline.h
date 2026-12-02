@@ -131,7 +131,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
     const InT<T> second_v = array_info.second_value;
     classify_candidate_impl(
         compressible_to_first, compressible_to_second, chunk_index, array_id,
-        [&second_v]() -> InT<T> { return second_v; }, derived().is_not_second_value(array_info.idx), n_elems);
+        [&second_v]() -> InT<T> { return second_v; }, derived().is_not_second_value(array_info.second_index), n_elems);
 }
 
 /**
@@ -258,7 +258,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress([[maybe_u
     // the stale entry. compress_impl only refuses first_value; a chunk already at
     // second_value would pass, scan the SHARED second-value block, find it
     // constant and clear it a second time -- freeing that shared block.
-    if (!derived().written(array_info.idx))
+    if (!derived().written(array_info.second_index))
     {
         return;
     }
@@ -266,7 +266,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress([[maybe_u
     compress_impl(
         apply, n_elems, [&array_info] { return array_info.second_value; },
         [this, thr_rank, &array_info](int const_index)
-        { this->compress_to_constant(const_index, array_info.idx, thr_rank); });
+        { this->compress_to_constant(const_index, array_info.second_index, thr_rank); });
 }
 
 /**
@@ -578,7 +578,7 @@ template <typename FillFunc, typename ClearFunc>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_impl(
     int                      thr_rank,
     T                        second_value,
-    zero_or_value::Proxy<T>* proxy2,
+    zero_or_value::Proxy<T>* trigger_proxy,
     FillFunc&&               fill_func,
     ClearFunc&&              clear_func)
 {
@@ -614,11 +614,11 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
     // applied first, for the handshake.
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
 
-    if (proxy2)
+    if (trigger_proxy)
     {
         if constexpr (build_config::chunk_dynamic)
         {
-            shrink_array::set_thread_chunk_size(proxy2->chunk_size());
+            shrink_array::set_thread_chunk_size(trigger_proxy->chunk_size());
         }
 
         // A flush in progress makes start() decline: ask first, before
@@ -641,7 +641,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
                 chunk_t->steal_mark();
             }
         }
-        if (const bool ret = proxy2->compression_mgr.template start<Proxy<T>>(); !ret)
+        if (const bool ret = trigger_proxy->compression_mgr.template start<Proxy<T>>(); !ret)
         {
             for (int k = 0; k < sz; ++k)
             {
@@ -707,7 +707,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         [](int array_id, int chunk_index) -> auto& { return Proxy<T>::candidate_flag_row(array_id)[chunk_index]; },
         [](int array_id, int chunk_index) { Proxy<T>::clear_candidate_flag(array_id, chunk_index); });
 
-    if (proxy2)
+    if (trigger_proxy)
     {
         // Re-queue the writer's chunk only into the list of ITS array's second
         // value. zero_or_value::Proxy::perform_compression runs the pass of every key of the
@@ -715,12 +715,12 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         // chunk could be compressed to the OTHER array's constant, and its own
         // array, which only recognises its own constant, would then write into
         // that shared block, changing every chunk compressed to it.
-        if (proxy2->is_not_constant() && same_value(proxy2->second_value_, second_value))
+        if (trigger_proxy->is_not_constant() && same_value(trigger_proxy->second_value_, second_value))
         {
-            proxy2->queue_as_candidate(candidates);
+            trigger_proxy->queue_as_candidate(candidates);
         }
 
-        proxy2->compression_mgr.template finish<Proxy<T>>();
+        trigger_proxy->compression_mgr.template finish<Proxy<T>>();
     }
 
     if constexpr (build_config::chunk_dynamic)
@@ -733,19 +733,20 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 // clear callables and hands them to the shared sweep. Instantiating it for bool
 // is a compile error (static_assert).
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int              thr_rank,
-                                                                                     const ArrayInfo& array_info,
-                                                                                     zero_or_value::Proxy<T>* proxy2)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(
+    int                      thr_rank,
+    const ArrayInfo&         array_info,
+    zero_or_value::Proxy<T>* trigger_proxy)
 {
     if constexpr (is_not_bool)
     {
         const InT<T> second_value = array_info.second_value; // the caller's record, alive for the call
 
         const auto lbd_clear_func = [thr_rank, &array_info](auto* chunk_t, int clear_type)
-        { chunk_t->compress_to_constant(clear_type, array_info.idx, thr_rank); };
+        { chunk_t->compress_to_constant(clear_type, array_info.second_index, thr_rank); };
 
         make_block_compression_impl(
-            thr_rank, second_value, proxy2,
+            thr_rank, second_value, trigger_proxy,
             [thr_rank, &array_info](auto& compressible_to_first, auto& compressible_to_second)
             { Derived::classify_rank_candidates(thr_rank, compressible_to_first, compressible_to_second, array_info); },
             lbd_clear_func);
@@ -763,7 +764,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_bool(
     int                      thr_rank,
-    zero_or_value::Proxy<T>* proxy2)
+    zero_or_value::Proxy<T>* trigger_proxy)
 {
     if constexpr (is_bool)
     {
@@ -771,7 +772,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         { chunk_t->compress_to_constant_bool(clear_type, thr_rank); };
 
         make_block_compression_impl(
-            thr_rank, true, proxy2, [thr_rank](auto& compressible_to_first, auto& compressible_to_second)
+            thr_rank, true, trigger_proxy, [thr_rank](auto& compressible_to_first, auto& compressible_to_second)
             { Derived::classify_rank_candidates_bool(thr_rank, compressible_to_first, compressible_to_second); },
             lbd_clear_func);
     }
@@ -857,7 +858,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
  * @tparam InitFn    callable `(T*)` pre-filling the freshly allocated block.
  * @param thr_rank             Rank whose allocator provides the buffer.
  * @param init_func            Pre-fill applied before publication.
- * @param idx                  Index of the array's second value; unused when
+ * @param second_index                  Index of the array's second value; unused when
  *                             @p IsBoolCas (bool has no index).
  * @param need_set_second_value Which constant the block was filled with.
  *
@@ -875,7 +876,7 @@ template <bool IsBoolCas, typename InitFn>
 void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_impl(
     int                   thr_rank,
     InitFn&&              init_func,
-    [[maybe_unused]] int  idx,
+    [[maybe_unused]] int  second_index,
     [[maybe_unused]] bool need_set_second_value) noexcept
 {
     T* values_loc = Base::allocate_chunk_internal(thr_rank, std::forward<InitFn>(init_func));
@@ -883,18 +884,19 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_impl(
     if constexpr (chunk_config::use_fast_block_compression)
     {
         Base::apply_cas_or_reclaim(values_loc, thr_rank,
-                                   [this, idx, need_set_second_value](T* const_ptr)
+                                   [this, second_index, need_set_second_value](T* const_ptr)
                                    {
                                        if constexpr (IsBoolCas)
                                        {
-                                           (void)idx; // only the non-bool CAS takes the index
+                                           (void)second_index; // only the non-bool CAS takes the index
                                            return derived().compare_and_swap_bool(const_ptr, need_set_second_value);
                                        }
                                        else
                                        {
                                            // Propagate the observed state to the CAS so it refuses a
                                            // wrong-side transition after a first_value <-> second_value race.
-                                           return derived().compare_and_swap(const_ptr, idx, need_set_second_value);
+                                           return derived().compare_and_swap(const_ptr, second_index,
+                                                                             need_set_second_value);
                                        }
                                    });
     }
@@ -939,7 +941,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool   
                     BaseSpec::init_block_2nd_value(ptr, array_info);
                 }
             },
-            array_info.idx, need_set_second_value);
+            array_info.second_index, need_set_second_value);
     }
     else
     {
@@ -970,7 +972,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bo
                 BaseSpec::init_block_2nd_value(ptr);
             }
         },
-        /*idx=*/0, need_set_second_value);
+        /*second_index=*/0, need_set_second_value);
 }
 
 // ---------------------------------------------------------------------------
@@ -1049,7 +1051,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool
 }
 
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int idx, int thr_rank)
+void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int second_index, int thr_rank)
 {
     // CHUNK_STATS: a release, not a compression (block_clear counts those): the
     // bytes still leave the live figure. block_clear_common's CAS cannot lose --
@@ -1060,7 +1062,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int i
     {
         add_chunk_released<Derived>(1, static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
     }
-    Base::block_clear_common(0, idx, thr_rank);
+    Base::block_clear_common(0, second_index, thr_rank);
 }
 
 /**
@@ -1072,7 +1074,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int i
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int                  const_index,
-                                                                        int                  idx,
+                                                                        int                  second_index,
                                                                         [[maybe_unused]] int thr_rank)
 {
     // CHUNK_STATS: one materialised block released by a successful compression,
@@ -1080,21 +1082,23 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int     
     // threaded/serial modes funnel through.
     inc_chunk_compress<Derived>();
     add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
-    Base::block_clear_common(const_index, idx, thr_rank);
+    Base::block_clear_common(const_index, second_index, thr_rank);
 }
 
 /// Serial build: frees the buffer outright instead of parking it in a rank
 /// pool, and resets the per-chunk element counters. The rank argument is
 /// unused (documented with the declaration).
 template <typename T, typename Derived>
-void zero_or_value::ChunkThreadPolicy<T, Derived, false>::block_clear(int const_index, int idx, int /*thr_rank*/)
+void zero_or_value::ChunkThreadPolicy<T, Derived, false>::block_clear(int const_index,
+                                                                      int second_index,
+                                                                      int /*thr_rank*/)
 {
     // CHUNK_STATS: as the threaded block_clear above.
     inc_chunk_compress<Derived>();
     add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
     Base::free_values(values_);
 
-    derived().init_values_const_val(const_index, idx);
+    derived().init_values_const_val(const_index, second_index);
     if constexpr (chunk_config::use_compression_with_counter)
     {
         derived().reset_n_val_eq_value();
@@ -1125,7 +1129,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant
  * @pre The chunk is materialised (debug-only assertion).
  */
 template <typename T, typename Derived>
-void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(int const_index, int idx)
+void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(int const_index, int second_index)
 {
     // Debug-only check. Bool chunks share a single second value with no index:
     // no-arg written check and the bool-specific reinit; non-bool is indexed.
@@ -1135,11 +1139,11 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
     }
     else
     {
-        Base::debug_check_written(idx);
+        Base::debug_check_written(second_index);
     }
 
     // CHUNK_STATS: counted here, since this path (compress_int's sweep via
-    // compress_to_constant(const_index, idx)) bypasses block_clear. No if constexpr
+    // compress_to_constant(const_index, second_index)) bypasses block_clear. No if constexpr
     // needed: both are no-op overloads when CHUNK_STATS is off (chunk_stats.h).
     inc_chunk_compress<Derived>();
     add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
@@ -1161,11 +1165,11 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
     }
     else
     {
-        derived().init_values_const_val(const_index, idx);
+        derived().init_values_const_val(const_index, second_index);
     }
 }
 
-// compress_to_constant(int const_index, int idx) -- the entry point that supplies
+// compress_to_constant(int const_index, int second_index) -- the entry point that supplies
 // the calling thread's rank (or has none to supply) -- is defined in-class on
 // each zero_or_value::ChunkThreadPolicy specialisation.
 
@@ -1174,20 +1178,20 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
 // ---------------------------------------------------------------------------
 
 template <typename T>
-[[nodiscard]] T* zero_or_value::ChunkSpec<T>::second_value_ptr(int idx) noexcept
+[[nodiscard]] T* zero_or_value::ChunkSpec<T>::second_value_ptr(int second_index) noexcept
 {
     // An array with no second value (chunk_config::no_second_value_index)
     // has no block: nullptr, which no chunk's `values` ever equals.
-    if (idx < 0)
+    if (second_index < 0)
     {
         return nullptr;
     }
     if constexpr (build_config::any_check)
     {
-        if (static_cast<size_t>(idx) >= second_value_buffers->size()) [[unlikely]]
+        if (static_cast<size_t>(second_index) >= second_value_buffers->size()) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED("[chunk] suspect second_value_ptr<{}>: index_value={} size={}", typeid(T).name(),
-                                   idx, second_value_buffers->size());
+                                   second_index, second_value_buffers->size());
             return nullptr;
         }
     }
@@ -1195,11 +1199,11 @@ template <typename T>
     T* ret = nullptr;
     if constexpr (use_mm_protect)
     {
-        ret = (*second_value_buffers)[idx];
+        ret = (*second_value_buffers)[second_index];
     }
     else
     {
-        ret = (*second_value_buffers)[idx].data();
+        ret = (*second_value_buffers)[second_index].data();
     }
     CHUNK_CHECK_VALUES_PTR(ret, "second_value_ptr");
     return ret;
@@ -1297,7 +1301,7 @@ bool zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::has_queued(T secon
 template <typename T, typename Derived, bool Enabled>
 [[nodiscard]] bool
 zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap(T*   values_loc,
-                                                                          int  idx,
+                                                                          int  second_index,
                                                                           bool expected_second_value) noexcept
 {
     if constexpr (is_not_bool)
@@ -1305,7 +1309,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap(T*   v
         // One CAS against the precise expected pointer (see zero_any::Chunk::compare_and_swap): two
         // CAS combined with && could succeed on the wrong side after a first_value <-> second_value
         // race, installing a buffer whose init does not match the observed state.
-        T* expected = expected_second_value ? BaseSpec::second_value_ptr(idx) : Base::first_value_ptr();
+        T* expected = expected_second_value ? BaseSpec::second_value_ptr(second_index) : Base::first_value_ptr();
         return Base::compare_and_swap_gen(values_loc, expected);
     }
     else
@@ -1400,7 +1404,7 @@ void zero_or_value::Chunk<T>::init_after_constructor()
 }
 
 template <typename T>
-void zero_or_value::Chunk<T>::init_values_const_val(int const_index, int idx)
+void zero_or_value::Chunk<T>::init_values_const_val(int const_index, int second_index)
 {
     if (const_index == 0)
     {
@@ -1410,7 +1414,7 @@ void zero_or_value::Chunk<T>::init_values_const_val(int const_index, int idx)
     {
         if constexpr (is_not_bool)
         {
-            values_ = BaseSpec::second_value_ptr(idx);
+            values_ = BaseSpec::second_value_ptr(second_index);
         }
         else
         {
@@ -1461,11 +1465,11 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] bool zero_or_value::Chunk<T>::written(int idx) const
+[[nodiscard]] bool zero_or_value::Chunk<T>::written(int second_index) const
 {
     if constexpr (is_not_bool)
     {
-        return values_ != Base::first_value_ptr() && is_not_second_value(idx);
+        return values_ != Base::first_value_ptr() && is_not_second_value(second_index);
     }
     else
     {
@@ -1475,11 +1479,11 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] bool zero_or_value::Chunk<T>::is_second_value(int idx) const noexcept
+[[nodiscard]] bool zero_or_value::Chunk<T>::is_second_value(int second_index) const noexcept
 {
     if constexpr (is_not_bool)
     {
-        return values_ == BaseSpec::second_value_ptr(idx);
+        return values_ == BaseSpec::second_value_ptr(second_index);
     }
     else
     {
@@ -1505,11 +1509,11 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] bool zero_or_value::Chunk<T>::is_not_second_value(int idx) const noexcept
+[[nodiscard]] bool zero_or_value::Chunk<T>::is_not_second_value(int second_index) const noexcept
 {
     if constexpr (is_not_bool)
     {
-        return !is_second_value(idx);
+        return !is_second_value(second_index);
     }
     else
     {
@@ -1536,7 +1540,7 @@ bool zero_or_value::Chunk<T>::alloc_from_second_value(const ArrayInfo& array_inf
 {
     if constexpr (is_not_bool)
     {
-        return !Base::is_first_value() && is_second_value(array_info.idx);
+        return !Base::is_first_value() && is_second_value(array_info.second_index);
     }
     else
     {
@@ -1564,7 +1568,7 @@ void zero_or_value::Chunk<T>::alloc_set_counter([[maybe_unused]] bool from_secon
 template <typename T>
 void zero_or_value::Chunk<T>::alloc_chunk(const ArrayInfo& array_info)
 {
-    if (is_constant(array_info.idx))
+    if (is_constant(array_info.second_index))
     {
         // From the constant the chunk holds: filled with the first one, a
         // chunk compressed to the second value read T{} from then on.
@@ -1585,7 +1589,7 @@ void zero_or_value::Chunk<T>::alloc_chunk(const ArrayInfo& array_info)
 template <typename T>
 void zero_or_value::Chunk<T>::alloc_chunk(const ArrayInfo& array_info, [[maybe_unused]] int thr_rank)
 {
-    if (is_constant(array_info.idx))
+    if (is_constant(array_info.second_index))
     {
         if constexpr (chunk_config::stats)
         {
@@ -1633,7 +1637,7 @@ void zero_or_value::Chunk<T>::values_store(T* ptr) noexcept
 }
 
 template <typename T>
-[[nodiscard]] T* zero_or_value::Chunk<T>::try_mark_const_and_get_old(int const_index, int idx)
+[[nodiscard]] T* zero_or_value::Chunk<T>::try_mark_const_and_get_old(int const_index, int second_index)
 {
     T* old = Base::values_load();
     if constexpr (is_bool)
@@ -1645,13 +1649,13 @@ template <typename T>
     }
     else
     {
-        if (old == Base::first_value_ptr() || BaseSpec::is_second_value(old, idx)) [[unlikely]]
+        if (old == Base::first_value_ptr() || BaseSpec::is_second_value(old, second_index)) [[unlikely]]
         {
             return nullptr;
         }
         // No second value declared: no block to compress to. The scans never file such a
         // chunk under the second constant, so this is a guard, not a path.
-        if (const_index != 0 && idx < 0) [[unlikely]]
+        if (const_index != 0 && second_index < 0) [[unlikely]]
         {
             if constexpr (build_config::any_check)
             {
@@ -1676,7 +1680,7 @@ template <typename T>
         }
         else
         {
-            new_ptr = BaseSpec::second_value_ptr(idx);
+            new_ptr = BaseSpec::second_value_ptr(second_index);
         }
     }
 
@@ -1707,11 +1711,11 @@ template <typename T>
 }
 
 template <typename T>
-[[nodiscard]] bool zero_or_value::Chunk<T>::is_constant(int idx) const noexcept
+[[nodiscard]] bool zero_or_value::Chunk<T>::is_constant(int second_index) const noexcept
 {
     if constexpr (is_not_bool)
     {
-        return Base::is_first_value() || BaseSpec::is_second_value(values_, idx);
+        return Base::is_first_value() || BaseSpec::is_second_value(values_, second_index);
     }
     else
     {

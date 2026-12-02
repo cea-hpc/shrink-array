@@ -569,7 +569,7 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     }
     static bool has_queued(int max_thr);
 
-    static void make_block_compression(int thr, ProxyType* proxy2a);
+    static void make_block_compression(int thr, ProxyType* trigger_proxy);
 
   private:
     using ChunkType              = Derived;

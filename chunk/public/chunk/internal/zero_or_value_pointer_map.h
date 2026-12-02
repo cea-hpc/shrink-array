@@ -238,16 +238,16 @@ class PointerMap
      *
      * @param key Pointer key to match.
      * @param val New value to assign.
-     * @param idx New index to assign.
+     * @param second_index New index to assign.
      * @note A key that is not registered is an invariant failure (CHUNK_INVARIANT_FAILED: message, then abort).
      */
-    void replace_all_other_elm(Key key, InT<T> val, int idx) noexcept;
+    void replace_all_other_elm(Key key, InT<T> val, int second_index) noexcept;
 
-    /// @brief Record that second value @p key sits at index @p idx of the
+    /// @brief Record that second value @p key sits at index @p second_index of the
     ///        shared value table.
-    void insert_second_value_idx(InT<T> key, int idx)
+    void insert_second_value_idx(InT<T> key, int second_index)
     {
-        second_value_idx_map_[key] = idx;
+        second_value_idx_map_[key] = second_index;
     }
 
     /// @brief Every registered second value, in map order.
@@ -260,7 +260,7 @@ class PointerMap
     /// @brief Change the second value and its table index recorded for
     ///        array @p key.
     /// @note A key that is not registered is an invariant failure (CHUNK_INVARIANT_FAILED: message, then abort).
-    void replace(Key key, InT<T> val, int idx) noexcept;
+    void replace(Key key, InT<T> val, int second_index) noexcept;
 
     /// @brief The second value recorded for array @p key (true for bool).
     /// @note A key that is not registered is an invariant failure (CHUNK_INVARIANT_FAILED: message, then abort).

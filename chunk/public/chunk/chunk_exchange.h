@@ -175,8 +175,8 @@ template <ExchangeableArray Arr>
         }
         else
         {
-            const int idx = arr.get_idx_second_value();
-            if (idx >= 0 && chunk.is_second_value(idx))
+            const int second_index = arr.get_idx_second_value();
+            if (second_index >= 0 && chunk.is_second_value(second_index))
             {
                 return {ChunkKind::second_value, static_cast<T>(arr.second_value()), nullptr};
             }
@@ -290,10 +290,10 @@ template <ExchangeableArray Arr>
         }
         else
         {
-            const int idx = arr.get_idx_second_value();
-            if (idx >= 0 && same_value(state.value, static_cast<T>(arr.second_value())))
+            const int second_index = arr.get_idx_second_value();
+            if (second_index >= 0 && same_value(state.value, static_cast<T>(arr.second_value())))
             {
-                chunk.init_values_const_val(1, idx);
+                chunk.init_values_const_val(1, second_index);
                 chunk.reset_n_val_eq_second_value();
                 return true;
             }

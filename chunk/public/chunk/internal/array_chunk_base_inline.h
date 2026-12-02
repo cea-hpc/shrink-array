@@ -744,7 +744,7 @@ ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
     val.arm_storage_generation(&storage_generation_); // check builds only
 
     // zero_or_value only: arm the proxy with this array's registry mirror, so the
-    // write path copies (second_value, idx, array_id) instead of scanning
+    // write path copies (second_value, second_index, array_id) instead of scanning
     // array_registry. Tested on the DECLARED proxy type, not a `requires`:
     // a renamed member must fail to compile, not fall back silently.
     if constexpr (std::is_same_v<ProxyType, zero_or_value::Proxy<T>>)
