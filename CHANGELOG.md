@@ -224,6 +224,11 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The pattern variant's motif arithmetic (a + b and a - b wrapping on the unsigned type of the
+  same width) has one definition, `internal::wrapping_add` / `internal::wrapping_sub`
+  (`chunk/internal/wrapping.h`, `CHUNK_HD`), for the host's `pattern::Chunk` and ArrayState
+  export and the device's motif chunks, instead of five copies. `device_core_validation` checks
+  it on the device against the host (signed char to long, overflow both ways).
 - The read path keeps no ordered operation in a caller's loop: the dirty bit of `sync_chunk()` is
   read relaxed and its acquire fence taken out of line when it is set, and the value-hiding asm
   of the dependency-ordered load is no longer volatile. clang kept an OpenMP reduction variable in

@@ -58,7 +58,7 @@
 #include <numeric>      // std::iota
 #include <stdexcept>    // std::runtime_error, std::invalid_argument, std::length_error, std::logic_error
 #include <string>       // std::to_string
-#include <type_traits>  // std::is_trivially_copyable_v, std::is_same_v, std::make_unsigned_t
+#include <type_traits>  // std::is_trivially_copyable_v, std::is_same_v
 #include <vector>       // std::vector
 
 #include "chunk/device/arena.h"         // DeviceArena
@@ -71,6 +71,7 @@
 #include "chunk/device/view.h"          // View
 #include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, detail::motif_element
 #include "chunk/internal/same_value.h"  // same_value
+#include "chunk/internal/wrapping.h"    // internal::wrapping_sub (state_motif)
 
 namespace shrink_array::device
 {
@@ -1538,11 +1539,10 @@ int Array<T, S, V>::state_motif(const T* motif, std::vector<T>& table, std::vect
             return static_cast<int>(k);
         }
     }
-    using U = std::make_unsigned_t<T>;
     std::vector<T> norm(S);
     for (unsigned int e = 0; e < S; ++e)
     {
-        norm[e] = static_cast<T>(static_cast<U>(static_cast<U>(motif[e]) - static_cast<U>(motif[0])));
+        norm[e] = internal::wrapping_sub(motif[e], motif[0]);
     }
     for (std::size_t k = 0; k < sources.size(); ++k)
     {

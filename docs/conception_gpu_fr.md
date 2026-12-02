@@ -1207,7 +1207,9 @@ sont dans la bibliothèque, compilées pour les deux :
   `ChunkElems`, `log2int`), l'identité des valeurs (`same_value`, `identity_less`,
   `ValueIdentity::same`, parties de `std::complex` et de `std::array` comprises) et le test
   d'uniformité d'un chunk, `internal::walk_constant` (`chunk/internal/constant_walk.h`), qu'appellent
-  les parcours de compression du CPU et qu'appellera le `compress()` device.
+  les parcours de compression du CPU et `device::View::uniform()` (la passe `compress()` du device
+  a sa propre boucle par warp), et l'arithmétique des motifs de la variante pattern,
+  `internal::wrapping_add` / `wrapping_sub` (`chunk/internal/wrapping.h`).
 - `device_core_validation` (`-DCHUNK_DEVICE_CORE_CHECK=ON`) les exécute dans un noyau CUDA et
   les compare à l'hôte, zéros signés et charges utiles de NaN compris. Il compile avec
   `-Werror=all-warnings` sous nvcc, qui ne fait qu'avertir quand une telle fonction en appelle

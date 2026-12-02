@@ -56,6 +56,7 @@
 #include "chunk/device/chunk_desc.h"   // ChunkDesc, Variant
 #include "chunk/device/warp.h"         // ballot, full_warp, lane_id, shuffle, warp_size
 #include "chunk/internal/same_value.h" // same_value
+#include "chunk/internal/wrapping.h"   // internal::wrapping_sub (normalised)
 
 namespace shrink_array::device
 {
@@ -93,8 +94,7 @@ namespace motif_detail
 template <typename T>
 [[nodiscard]] __device__ inline T normalised(T value, T head) noexcept
 {
-    using U = std::make_unsigned_t<T>;
-    return static_cast<T>(static_cast<U>(static_cast<U>(value) - static_cast<U>(head)));
+    return internal::wrapping_sub(value, head);
 }
 
 /// @brief SplitMix64's finaliser: a mix of @p x where every input bit moves every output bit.
