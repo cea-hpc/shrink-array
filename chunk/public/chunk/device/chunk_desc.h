@@ -34,11 +34,12 @@
 #include <array>       // std::array
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uintptr_t
-#include <type_traits> // std::is_arithmetic_v, std::is_integral_v, std::make_unsigned_t
+#include <type_traits> // std::is_arithmetic_v, std::is_integral_v
 
 #include "chunk/device/packed.h"        // unit_t: a buffer of Bit is words of bits
 #include "chunk/internal/host_device.h" // CHUNK_HD
 #include "chunk/internal/same_value.h"  // internal::is_std_complex, same_value, internal::bitwise_float_v
+#include "chunk/internal/wrapping.h"    // internal::wrapping_add (motif_value)
 
 namespace shrink_array::device
 {
@@ -180,8 +181,7 @@ template <typename T, Variant V>
 template <typename T>
 [[nodiscard]] CHUNK_HD inline T motif_value(T motif, T offset) noexcept
 {
-    using U = std::make_unsigned_t<T>;
-    return static_cast<T>(static_cast<U>(static_cast<U>(motif) + static_cast<U>(offset)));
+    return internal::wrapping_add(motif, offset);
 }
 
 /// @brief Element @p e of chunk @p d while it holds no buffer: its constant, or its motif's

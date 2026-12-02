@@ -32,8 +32,10 @@
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uint8_t
 #include <memory>      // std::unique_ptr (ArrayImage's elements)
-#include <type_traits> // std::is_same_v, std::is_integral_v, std::make_unsigned_t
+#include <type_traits> // std::is_same_v, std::is_integral_v
 #include <vector>      // std::vector (ArrayState's chunks)
+
+#include "chunk/internal/wrapping.h" // internal::wrapping_add (motif_element)
 
 namespace shrink_array
 {
@@ -88,8 +90,7 @@ template <typename T>
 {
     if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
     {
-        using U = std::make_unsigned_t<T>;
-        return static_cast<T>(static_cast<U>(static_cast<U>(motif) + static_cast<U>(offset)));
+        return internal::wrapping_add(motif, offset);
     }
     else
     {

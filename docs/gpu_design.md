@@ -1153,7 +1153,9 @@ the library, compiled for both:
   `ChunkElems`, `log2int`), the value identity (`same_value`, `identity_less`,
   `ValueIdentity::same`, the parts of `std::complex` and `std::array` included) and the
   uniformity test of a chunk, `internal::walk_constant` (`chunk/internal/constant_walk.h`),
-  which the CPU's compression scans call and the device `compress()` will call.
+  which the CPU's compression scans and `device::View::uniform()` call (the device's
+  `compress()` pass has its own warp-strided loop), and the pattern variant's motif
+  arithmetic, `internal::wrapping_add` / `wrapping_sub` (`chunk/internal/wrapping.h`).
 - `device_core_validation` (`-DCHUNK_DEVICE_CORE_CHECK=ON`) runs them in a CUDA kernel and
   compares them with the host, signed zeros and NaN payloads included. It builds with
   `-Werror=all-warnings` under nvcc, which only warns when such a function calls a host one.

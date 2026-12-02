@@ -17,7 +17,8 @@
 /**
  * @file device_core_validation.cu
  * @brief The core layer (chunk/internal/host_device.h) on the device: same_value,
- *        identity_less, walk_constant, StaticChunkSize, log2int and the read path of
+ *        identity_less, walk_constant, StaticChunkSize, log2int, wrapping_add/sub (the
+ *        pattern variant's motif arithmetic) and the read path of
  *        device::View (chunk/device/view.h), computed by a CUDA kernel and compared with
  *        the same calls on the host.
  *
@@ -34,6 +35,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -43,6 +45,7 @@
 #include "chunk/internal/constant_walk.h"     // internal::walk_constant
 #include "chunk/internal/pow2.h"              // log2int
 #include "chunk/internal/same_value.h"        // same_value, identity_less
+#include "chunk/internal/wrapping.h"          // wrapping_add, wrapping_sub
 
 namespace sa = shrink_array;
 
@@ -106,6 +109,20 @@ __global__ void geometry_kernel(const long* index, int n, long* out)
         out[4 * i + 1] = sa::StaticChunkSize::offset_of(index[i]);
         out[4 * i + 2] = sa::ChunkElems(sa::StaticChunkSize::size()).count();
         out[4 * i + 3] = static_cast<long>(sa::log2int(static_cast<std::size_t>(index[i])));
+    }
+}
+
+/// @brief The motif arithmetic on the device: a + b and a - b, wrapping, for every pair.
+template <typename T>
+__global__ void wrapping_kernel(const T* v, int n, T* out)
+{
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < n * n)
+    {
+        const T a      = v[i / n];
+        const T b      = v[i % n];
+        out[2 * i]     = sa::internal::wrapping_add(a, b);
+        out[2 * i + 1] = sa::internal::wrapping_sub(a, b);
     }
 }
 
@@ -247,6 +264,47 @@ void check_geometry()
     char what[96];
     std::snprintf(what, sizeof what, "StaticChunkSize (S = %u), log2int: %d indices, %d differ",
                   sa::StaticChunkSize::size(), n, bad);
+    expect(bad == 0, what);
+    (void)cudaFree(din);
+    (void)cudaFree(dout);
+}
+
+/// @brief wrapping_add / wrapping_sub of every pair of @p values (the extremes, so that
+///        both overflow): the device's bits against the host's.
+template <typename T>
+void check_wrapping(const char* type_name)
+{
+    const std::vector<T> values = {T{0},
+                                   T{1},
+                                   static_cast<T>(-1),
+                                   static_cast<T>(7),
+                                   std::numeric_limits<T>::max(),
+                                   std::numeric_limits<T>::min(),
+                                   static_cast<T>(std::numeric_limits<T>::max() - 1)};
+    const int            n      = static_cast<int>(values.size());
+    T*                   din    = to_device(values);
+    T*                   dout   = nullptr;
+    DEVICE_CHECK(cudaMalloc(&dout, sizeof(T) * 2 * n * n));
+    wrapping_kernel<T><<<(n * n + 127) / 128, 128>>>(din, n, dout);
+    DEVICE_CHECK(cudaGetLastError());
+    const std::vector<T> got = to_host(dout, static_cast<std::size_t>(2 * n * n));
+    int                  bad = 0;
+    for (int i = 0; i < n * n; ++i)
+    {
+        const T a = values[i / n];
+        const T b = values[i % n];
+        bad += (got[2 * i] != sa::internal::wrapping_add(a, b) || got[2 * i + 1] != sa::internal::wrapping_sub(a, b))
+                   ? 1
+                   : 0;
+    }
+    // The host's own answers against the definition (a + b mod 2^bits, as unsigned).
+    using U = std::make_unsigned_t<T>;
+    static_assert(sa::internal::wrapping_add(std::numeric_limits<T>::max(), T{1}) ==
+                  static_cast<T>(static_cast<U>(std::numeric_limits<T>::max()) + U{1}));
+    static_assert(sa::internal::wrapping_sub(std::numeric_limits<T>::min(), T{1}) ==
+                  static_cast<T>(static_cast<U>(std::numeric_limits<T>::min()) - U{1}));
+    char what[96];
+    std::snprintf(what, sizeof what, "wrapping_add/sub, %s: %d pairs, %d differ", type_name, n * n, bad);
     expect(bad == 0, what);
     (void)cudaFree(din);
     (void)cudaFree(dout);
@@ -419,6 +477,11 @@ int main()
     check_walks<cd>("complex<double>, -0.0 imag in a run of 0", cd(0.0, 0.0), cd(0.0, -0.0));
     check_walks<a3>("array<double, 3>", a3{1.0, 2.0, 3.0}, a3{1.0, 2.0, -3.0});
     check_geometry();
+    check_wrapping<signed char>("signed char");
+    check_wrapping<short>("short");
+    check_wrapping<int>("int");
+    check_wrapping<long>("long");
+    check_wrapping<unsigned>("unsigned");
     check_view<double, 256>("double", 0.0, -0.0, ramp_of<double>);
     check_view<double, 1024>("double", nan_with_payload(3), 2.5, ramp_of<double>);
     check_view<float, 1024>("float", 0.0F, 1.0F, ramp_of<float>);
