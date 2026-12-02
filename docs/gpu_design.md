@@ -1760,8 +1760,25 @@ VGPRs in zero_or_value (160 bytes of scratch a lane; zero_any 34, zero 26; flat 
 `around` 26 (108 bytes), occupancy 4 waves a SIMD. `Kokkos::LaunchBounds<256, 1>` on every
 policy of the bench (tested, not kept): `rmw` 187 -> 205 us, `rewrite` 310 -> 457 us, `around`
 167 -> 158 us, flat `rmw` 65 -> 62 us. The spills are not what `rmw` pays: the write path an
-element is. Whether that 2.9x is the MI250's own (the MI300A's `rmw` ran at flat's speed at
-interval 10^7, 1/2) needs the same run on the MI300A (`26 200 1000000 10 zero_or_value 2`).
+element is.
+
+The same run on the MI300A (2^26, 200 iterations, interval 10^6, 1/2, the same commit;
+checksums equal), a call in us:
+
+| | MI300A, shrink / flat | MI250, shrink / flat | MI250 / MI300A, shrink |
+|---|---|---|---|
+| `rmw` | 95.3 / 47.6 (2.0x) | 187 / 65.2 (2.9x) | 2.0x |
+| `rewrite` | 166 | 310 | 1.9x |
+| `around` | 61 and 45 | 167 and 113 | 2.5 to 2.7x |
+| `reads` | 52.1 / 49.4 (1.05x) | | |
+
+Flat, the MI250 is 1.37x the MI300A (`rmw` 65 against 48 us: bandwidth and FP64); shrink's
+write path, 1.9 to 2.7x, in every writing phase: part of the gap is the MI250's own (`rmw` 2.9x
+flat against 2.0x). The MI300A's `rmw` is not at flat's speed at this interval either (the 1x
+above was at interval 10^7, 20 iterations). Not measured: whether the MI300A spills as much
+(`-Rpass-analysis` on gfx942) -- if it does, the gap is the memory hierarchy (the write path's
+scattered loads, atomics and scratch, which the MI300A's 256 MB Infinity Cache absorbs and the
+MI250 sends to HBM), not the code.
 
 Next: the MI300A's rewrite kernels on large windows; the write kernels themselves (27 us against 3.4);
 `compress()` in the loop; then Arcane.
