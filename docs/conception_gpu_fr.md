@@ -617,8 +617,48 @@ en une passe, les fenêtres qui restent matérialisées à S/2^l (sous-fenêtres
 matérialisé, un bloc par chunk) et à S*2^k (suites de chunks qui lisent une même valeur
 repliable), exact là où l'hôte échantillonne ; `adapt()` rechunke vers la moindre mémoire quand
 le gain franchit les deux seuils de la RechunkPolicy de l'hôte, sans son hystérésis d'un tick à
-l'autre. Pas fait : libérer les chunks de l'ancien tableau au fil de la copie, qui n'abaisserait
-pas le pic tant qu'une arène est libérée d'un bloc (le pic est les deux tableaux).
+l'autre (depuis décembre 2026 : `RechunkDecider`, plus bas). Pas fait : libérer les chunks de
+l'ancien tableau au fil de la copie, qui n'abaisserait pas le pic tant qu'une arène est libérée
+d'un bloc (le pic est les deux tableaux).
+
+**L'hystérésis, et le rechunk dans `kokkos_shrink_bench` (décembre 2026, à 22f423f70, 0f16fc94a,
+e8064c4e8) :** `RechunkDecider` (`chunk/device/rechunk_decider.h`) garde par tableau ce que le
+décideur de l'hôte garde d'un tick de l'advisor à l'autre : la meilleure taille stable sur 3
+rapports ; les seuils (8 Mio et 15 % de la mémoire modèle courante, le triple pour grossir) ; 5
+ticks entre deux changements ; pas de retour dans les 30 ticks vers une taille quittée ; un
+grossissement plafonné à 4x ; les analyses d'un tableau stabilisé espacées à 2, 4, 8 ticks.
+`consider()` analyse un `DynArray`, décide et rechunke ; en `dry_run`, il décide comme s'il avait
+appliqué (0f16fc94a). Non repris de l'hôte : son modèle de coût (il compte des threads CPU), le
+ratio de confiance, les rechunks forcés. `kokkos_shrink_bench` l'appelle toutes les
+`max(10, iters/20)` itérations, comme l'`advisor_tick` de shrink_bench (`--advisor_period`,
+`--rechunk_dry_run`), sur struct (`array_point`, `array_cell`), mask et conn, qui ont leurs propres
+kernels. Les quinze tableaux principaux restent à S : un même kernel fusionné les écrit, qu'il
+faudrait instancier pour toutes les combinaisons de tailles (4^15).
+
+GH200, 2^27, 2000 itérations, zero_any, contre le même run en `--rechunk_dry_run` ; sommes de
+contrôle égales au run plat dans les deux :
+
+| | dry run | rechunk |
+|---|---|---|
+| struct, mask, conn tenus en fin | 0,155 Go | **0,069 Go** (-55 %) |
+| les dix-neuf tableaux (plat 16,8 Go) | 1,018 Go (6,1 %) | **0,932 Go** (5,5 %) |
+| advisor et rechunks | 7,5 ms | 10,0 ms, dont 2 rechunks de 2,1 et 2,3 ms |
+| boucle de struct, mask, conn | 666 ms | 664 ms |
+
+`array_point` et `array_cell` passent de 1024 à 256 (ticks 8 et 16 ; mémoire modèle 52,6 -> 29,8
+Mo et 31,9 -> 16,5 Mo) ; mask et conn restent à 1024. En zero rien ne bouge : 1024 est la moindre
+mémoire pour les quatre. `--advisor_period 20` atteint les mêmes tailles avec cinq fois plus
+d'analyses (20 ms, la boucle 691 ms) : la période par défaut suffit.
+
+Ce premier run laissait 53 Mo d'arène libre dans struct, mask et conn après les rechunks, 23 Mo
+sans : `rechunk_to()` donnait au nouveau tableau une première arène de
+`materialised() x ancienne/nouvelle + 1` tampons, chaque nouveau chunk dans un chunk matérialisé,
+alors qu'on passe à une taille plus fine justement parce que beaucoup se replient ; et
+`release_free()` ne rend jamais une arène en usage. Depuis e8064c4e8 la première arène vient du
+rapport, `rechunk_buffers()` : les chunks matérialisés à la nouvelle taille
+(`ChunkSizeEstimate::mat`) et un huitième, comme `grow_arena` ; une copie qui en demande plus la
+fait grandir. T1000, 2^25, zero_any : 6 Mo libres après les rechunks, 13 Mo sans (le GH200 à
+remesurer).
 
 ## 10. Modèle mémoire et règles de code device
 
@@ -1397,7 +1437,8 @@ mises à jour d'arr2 à arr5 de la lecture-modification-écriture, la bande [4/1
 fenêtre, le drapeau des passes de lecture tiré d'`array_bool`) -- avec les chaînes d'opérateurs sur
 un élément en registres. `--no_others` redonne le bench à cinq tableaux, celui que mesurent les
 tableaux de cette section. Non portés : les équipes, les phases de stress, les opérations de plage
-du balayage de remise à zéro, les écritures différées, le rechunk.
+du balayage de remise à zéro, les écritures différées, le rechunk des quinze tableaux principaux
+(struct, mask et conn rechunkent, 9.3).
 
 Les dix-neuf tableaux à 2^27 (2000 itérations, fenêtres jusqu'à 13421, `compress()` toutes les
 10, `all`), GH200 (nvcc 13.3) et MI300A (ROCm 10.2), décembre 2026 (93e128bf0) ; sommes de
