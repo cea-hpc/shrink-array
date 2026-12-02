@@ -1873,10 +1873,13 @@ En plat, le MI250 est à 1,37x le MI300A (`rmw` 65 contre 48 us : bande passante
 chemin d'écriture compressé, à 1,9 à 2,7x, dans toutes les phases qui écrivent : une partie de
 l'écart est propre au MI250 (`rmw` 2,9x le plat contre 2,0x). Le `rmw` du MI300A n'est pas non
 plus à la vitesse du plat à cet intervalle (le 1x plus haut était à l'intervalle 10^7, 20
-itérations). Pas mesuré : si le MI300A déborde autant (`-Rpass-analysis` sur gfx942) ; si oui,
-l'écart vient de la hiérarchie mémoire (les accès dispersés, les atomiques et le scratch du
-chemin d'écriture, que l'Infinity Cache de 256 Mo du MI300A absorbe et que le MI250 envoie en
-HBM), pas du code.
+itérations). Le MI300A déborde presque autant (`-Rpass-analysis`, gfx942, S = 1024, VGPR
+débordés / octets de scratch par lane, MI300A contre MI250) : `rmw` 34 / 144 contre 38 / 160 en
+zero_or_value, 22 / 96 contre 34 / 128 en zero_any, 20 / 96 contre 26 / 112 en zero, plat
+4 / 20 sur les deux ; `around` 22 / 92 contre 26 / 108 ; 128 VGPR et 4 vagues par SIMD sur les
+deux. Même code, donc : l'écart vient très probablement de la hiérarchie mémoire (les accès
+dispersés, les atomiques et le scratch du chemin d'écriture, que l'Infinity Cache de 256 Mo du
+MI300A absorbe et que le MI250 envoie en HBM ; pas mesuré avec les compteurs matériels).
 
 Suite : les noyaux de réécriture du MI300A sur les grandes fenêtres ; les noyaux d'écriture eux-mêmes (27 us
 contre 3,4) ; `compress()` dans la boucle ; puis Arcane.
