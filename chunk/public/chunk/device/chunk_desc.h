@@ -177,7 +177,7 @@ template <typename T, Variant V>
 }
 
 /// @brief A motif chunk's element: @p motif + @p offset, wrapping on the unsigned type of the
-///        same width (the host's detail::motif_element): the exact bits, negative offsets too.
+///        same width (the host's internal::motif_element): the exact bits, negative offsets too.
 template <typename T>
 [[nodiscard]] CHUNK_HD inline T motif_value(T motif, T offset) noexcept
 {

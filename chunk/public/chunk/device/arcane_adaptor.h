@@ -79,7 +79,7 @@ using Ref = facade::Ref<T, S, V>;
 template <typename T, unsigned int S, Variant V>
 using WriteAccess = facade::WriteAccess<T, S, V>;
 
-namespace detail
+namespace internal
 {
 
 /// @brief The RunQueue @p q designates: IAcceleratorMng::defaultQueue() gives a pointer in
@@ -121,7 +121,7 @@ void barrier(Q&& q, const char* what)
     queue_of(static_cast<Q&&>(q)).barrier();
 }
 
-} // namespace detail
+} // namespace internal
 
 namespace step_detail
 {
@@ -133,7 +133,7 @@ template <typename Q, typename W, typename F>
 void loop(Q&& queue, std::int64_t lo, std::int64_t hi, W w, F f)
 {
     using namespace Arcane::Accelerator;
-    auto command = Arcane::Accelerator::makeCommand(detail::queue_of(static_cast<Q&&>(queue)));
+    auto command = Arcane::Accelerator::makeCommand(internal::queue_of(static_cast<Q&&>(queue)));
     command << RUNCOMMAND_LOOP1(iter, static_cast<Arcane::Int32>(hi - lo))
     {
         auto [k] = iter();
@@ -165,7 +165,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     [[nodiscard]] WriteAccess<T, S, V> write(Q&& queue) const
     {
-        detail::check_device(static_cast<Q&&>(queue), "write");
+        internal::check_device(static_cast<Q&&>(queue), "write");
         return WriteAccess<T, S, V>{this->a_->writer()};
     }
 
@@ -174,7 +174,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     void end_write(Q&& queue)
     {
-        detail::barrier(static_cast<Q&&>(queue), "end_write");
+        internal::barrier(static_cast<Q&&>(queue), "end_write");
         this->a_->finish();
         device::synchronize();
     }
@@ -184,7 +184,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     [[nodiscard]] View<T, S, V> read(Q&& queue) const
     {
-        detail::check_device(static_cast<Q&&>(queue), "read");
+        internal::check_device(static_cast<Q&&>(queue), "read");
         return this->a_->view();
     }
 
@@ -194,7 +194,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q, typename F>
     void parallel_for_chunks(Q&& queue, std::int64_t lo, std::int64_t hi, const F& f)
     {
-        detail::barrier(static_cast<Q&&>(queue), "parallel_for_chunks");
+        internal::barrier(static_cast<Q&&>(queue), "parallel_for_chunks");
         this->a_->parallel_for_chunks(lo, hi, f);
         device::synchronize();
     }
@@ -203,7 +203,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     unsigned long long compress(Q&& queue)
     {
-        detail::barrier(static_cast<Q&&>(queue), "compress");
+        internal::barrier(static_cast<Q&&>(queue), "compress");
         const unsigned long long folded = this->a_->compress();
         device::synchronize();
         return folded;
@@ -214,7 +214,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     unsigned long long compress_range(Q&& queue, std::int64_t lo, std::int64_t hi)
     {
-        detail::barrier(static_cast<Q&&>(queue), "compress_range");
+        internal::barrier(static_cast<Q&&>(queue), "compress_range");
         const unsigned long long folded = this->a_->compress_range(lo, hi);
         device::synchronize();
         return folded;
@@ -249,7 +249,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     void assign(Q&& queue, const ArrayState<T>& state)
     {
-        detail::barrier(static_cast<Q&&>(queue), "assign");
+        internal::barrier(static_cast<Q&&>(queue), "assign");
         this->a_->assign(state);
         device::synchronize();
     }
@@ -259,7 +259,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     [[nodiscard]] ArrayImage<T> image(Q&& queue) const
     {
-        detail::barrier(static_cast<Q&&>(queue), "image");
+        internal::barrier(static_cast<Q&&>(queue), "image");
         return this->a_->image();
     }
 
@@ -267,7 +267,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     [[nodiscard]] std::vector<T> to_host(Q&& queue) const
     {
-        detail::barrier(static_cast<Q&&>(queue), "to_host");
+        internal::barrier(static_cast<Q&&>(queue), "to_host");
         return this->a_->to_host();
     }
 
@@ -277,7 +277,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     [[nodiscard]] View<T, S, V> host_view(Q&& queue) const
     {
-        detail::barrier(static_cast<Q&&>(queue), "host_view");
+        internal::barrier(static_cast<Q&&>(queue), "host_view");
         return this->a_->host_view();
     }
 
@@ -287,7 +287,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     [[nodiscard]] HostWriter<T, S, V> host_writer(Q&& queue)
     {
-        detail::barrier(static_cast<Q&&>(queue), "host_writer");
+        internal::barrier(static_cast<Q&&>(queue), "host_writer");
         return this->a_->host_writer();
     }
 
@@ -298,7 +298,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     void resize(Q&& queue, std::int64_t n, T value = T{})
     {
-        detail::barrier(static_cast<Q&&>(queue), "resize");
+        internal::barrier(static_cast<Q&&>(queue), "resize");
         this->a_->resize(n, value);
         device::synchronize();
     }
@@ -308,7 +308,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     void reserve(Q&& queue, std::int64_t n)
     {
-        detail::barrier(static_cast<Q&&>(queue), "reserve");
+        internal::barrier(static_cast<Q&&>(queue), "reserve");
         this->a_->reserve(n);
     }
 
@@ -324,7 +324,7 @@ class Array : public facade::ArrayCore<T, S, V>
     template <typename Q>
     void shrink_to_fit(Q&& queue)
     {
-        detail::barrier(static_cast<Q&&>(queue), "shrink_to_fit");
+        internal::barrier(static_cast<Q&&>(queue), "shrink_to_fit");
         this->a_->shrink_to_fit();
         device::synchronize();
     }
@@ -335,7 +335,7 @@ class Array : public facade::ArrayCore<T, S, V>
 template <typename Q>
 void barrier(Q&& queue)
 {
-    detail::queue_of(static_cast<Q&&>(queue)).barrier();
+    internal::queue_of(static_cast<Q&&>(queue)).barrier();
 }
 
 /// @brief end_write() of every array of @p a after one wait for @p queue: one wait for all
@@ -343,7 +343,7 @@ void barrier(Q&& queue)
 template <typename Q, typename... A>
 void end_write(Q&& queue, A&... a)
 {
-    detail::barrier(static_cast<Q&&>(queue), "end_write");
+    internal::barrier(static_cast<Q&&>(queue), "end_write");
     device::finish_all(a.native()...);
     device::synchronize();
 }
@@ -353,7 +353,7 @@ void end_write(Q&& queue, A&... a)
 template <typename Q, typename... A>
 unsigned long long compress(Q&& queue, A&... a)
 {
-    detail::barrier(static_cast<Q&&>(queue), "compress");
+    internal::barrier(static_cast<Q&&>(queue), "compress");
     const unsigned long long folded = device::compress_all(a.native()...);
     device::synchronize();
     return folded;
@@ -382,7 +382,7 @@ const Src& source(const Src& s) noexcept
 template <typename Q, typename T, unsigned int S, Variant V>
 void fill_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const T& value)
 {
-    detail::barrier(static_cast<Q&&>(queue), "fill_range");
+    internal::barrier(static_cast<Q&&>(queue), "fill_range");
     device::fill_range(a.native(), first, last, value);
     device::synchronize();
 }
@@ -393,7 +393,7 @@ void fill_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t l
 template <typename Q, typename T, unsigned int S, Variant V, typename Src>
 void copy_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src)
 {
-    detail::barrier(static_cast<Q&&>(queue), "copy_range");
+    internal::barrier(static_cast<Q&&>(queue), "copy_range");
     device::copy_range(a.native(), first, last, src);
     device::synchronize();
 }
@@ -409,7 +409,7 @@ void copy_range(Q&&                     queue,
                 const Array<U, S2, V2>& src,
                 std::int64_t            src_first)
 {
-    detail::barrier(static_cast<Q&&>(queue), "copy_range");
+    internal::barrier(static_cast<Q&&>(queue), "copy_range");
     device::copy_range(a.native(), first, last, src.native().view(), src_first);
     device::synchronize();
 }
@@ -420,7 +420,7 @@ void copy_range(Q&&                     queue,
 template <typename Q, typename T, unsigned int S, Variant V, typename Src, typename Op>
 void transform_range(Q&& queue, Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src, const Op& op)
 {
-    detail::barrier(static_cast<Q&&>(queue), "transform_range");
+    internal::barrier(static_cast<Q&&>(queue), "transform_range");
     device::transform_range(a.native(), first, last, src, op);
     device::synchronize();
 }
@@ -436,7 +436,7 @@ void transform_ranges(Q&&             queue,
                       const Op&       op,
                       const Srcs&... srcs)
 {
-    detail::barrier(static_cast<Q&&>(queue), "transform_ranges");
+    internal::barrier(static_cast<Q&&>(queue), "transform_ranges");
     device::transform_ranges(a.native(), first, last, op, range_detail::source(srcs)...);
     device::synchronize();
 }
@@ -447,7 +447,7 @@ void transform_ranges(Q&&             queue,
 template <typename Q, typename T, unsigned int S, Variant V, typename Out>
 void read_range(Q&& queue, const Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Out& out)
 {
-    detail::barrier(static_cast<Q&&>(queue), "read_range");
+    internal::barrier(static_cast<Q&&>(queue), "read_range");
     (void)device::read_range(a.native(), first, last, out);
 }
 
@@ -554,7 +554,7 @@ class DynArray : public facade::DynArrayCore<Array, T, V, Sizes...>
     template <typename Q>
     [[nodiscard]] ChunkSizeReport analyze(Q&& queue, const ChunkSizeAdvisor::Options& opt = {}) const
     {
-        detail::barrier(static_cast<Q&&>(queue), "analyze");
+        internal::barrier(static_cast<Q&&>(queue), "analyze");
         return this->analyze_now(opt);
     }
 
@@ -582,7 +582,7 @@ void DynArray<T, V, Sizes...>::assign(Q&& queue, const ArrayState<T>& state)
         visit([&](auto& x) { x.assign(static_cast<Q&&>(queue), state); });
         return;
     }
-    detail::barrier(static_cast<Q&&>(queue), "assign");
+    internal::barrier(static_cast<Q&&>(queue), "assign");
     this->replace_with(state);
 }
 
@@ -595,7 +595,7 @@ void DynArray<T, V, Sizes...>::rechunk_to(Q&& queue, unsigned int s, unsigned lo
     {
         return;
     }
-    detail::barrier(static_cast<Q&&>(queue), "rechunk_to");
+    internal::barrier(static_cast<Q&&>(queue), "rechunk_to");
     this->rechunk_now(s, buffers);
 }
 

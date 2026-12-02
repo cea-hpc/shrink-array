@@ -80,7 +80,7 @@ struct ArrayImage
     ArrayState<T>        state;
 };
 
-namespace detail
+namespace internal
 {
 
 /// @brief A motif chunk's element: @p motif + @p offset, wrapping on an
@@ -98,6 +98,6 @@ template <typename T>
     }
 }
 
-} // namespace detail
+} // namespace internal
 
 } // namespace shrink_array
