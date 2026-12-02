@@ -192,6 +192,15 @@ class DeviceArena
         return total_;
     }
 
+    /// @brief Bytes of the bookkeeping, the buffers apart: the arenas' descriptors and counts
+    ///        (max_arenas slots), each arena's shards and masks, the free stack.
+    [[nodiscard]] std::size_t table_bytes() const noexcept
+    {
+        return static_cast<std::size_t>(max_arenas) * (sizeof(ArenaDesc<T, S>) + sizeof(unsigned long long)) +
+               descs_.size() * (static_cast<std::size_t>(n_shards) * sizeof(Shard) + 32 * sizeof(unsigned)) +
+               static_cast<std::size_t>(total_) * sizeof(T*);
+    }
+
     /// @brief Arenas so far.
     [[nodiscard]] int arenas() const noexcept
     {

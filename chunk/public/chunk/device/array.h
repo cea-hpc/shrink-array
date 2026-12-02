@@ -576,6 +576,32 @@ class Array
         return static_cast<std::size_t>(n_motifs_) * buffer_bytes;
     }
 
+    /// @brief Bytes of the tables besides the descriptors and the buffers: the `written`
+    ///        bitmap (a bit per element, whatever S), the failed-span list (two spans per
+    ///        chunk), the appended and born bits, the lost and fresh lists, the spare slots,
+    ///        the append-buffer, the counters, in pattern the motif hashes and the pass's sets,
+    ///        and the arena's bookkeeping (DeviceArena::table_bytes()). Capacities, not use.
+    [[nodiscard]] std::size_t table_bytes() const noexcept
+    {
+        const auto  cap = static_cast<std::size_t>(cap_chunks_);
+        std::size_t b   = cap * Writer<T, S, V>::words * sizeof(unsigned) +           // written_
+                          static_cast<std::size_t>(failed_capacity_) * sizeof(Span) + // failed_
+                          2 * ((cap + 31) / 32 + 1) * sizeof(unsigned) +              // appended_, born_
+                          static_cast<std::size_t>(spare_slots) * sizeof(P*) +        // spare_
+                          static_cast<std::size_t>(append_capacity_) * (sizeof(std::int64_t) + sizeof(T)) +
+                          sizeof(WriteCounters) + sizeof(FoldCounts) + sizeof(unsigned long long);
+        if (lost_ != nullptr)
+        {
+            b += static_cast<std::size_t>(lost_capacity_) * (sizeof(P*) + sizeof(std::int64_t)); // lost_, fresh_list_
+        }
+        if constexpr (V == Variant::pattern)
+        {
+            b += static_cast<std::size_t>(max_motifs + seen_slots_ + 1) * sizeof(unsigned long long) +
+                 static_cast<std::size_t>(motif_repeats) * (sizeof(std::int64_t) + sizeof(unsigned long long));
+        }
+        return b + arena_.table_bytes();
+    }
+
     /// @brief Elements.
     [[nodiscard]] std::int64_t size() const noexcept
     {
