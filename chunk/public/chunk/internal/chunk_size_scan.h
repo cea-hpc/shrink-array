@@ -95,7 +95,7 @@ template <typename Arr>
 {
     using ChunkT = Arr::ChunkType;
     using T      = Arr::value_type;
-    static thread_local std::array<std::vector<T>, 2> buffers;
+    thread_local std::array<std::vector<T>, 2> buffers;
     std::vector<T>&                                   scratch = buffers[static_cast<std::size_t>(which)];
     const T* const                                    vals    = arr.chunk_list_[idx].values_load();
     if (!ChunkT::is_motif_ptr(vals))
