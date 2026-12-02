@@ -74,8 +74,8 @@
  *          window and 256 past it), deferred writes, rechunking and oracle files. Indices are 64-bit
  *          (shrink_bench's int64 declination).
  *
- *          Usage: kokkos_shrink_bench [log2(sz), default 27] [iterations, default 2000]
- *                                     [interval, default sz / 10^4]
+ *          Usage: kokkos_shrink_bench [log2(sz) in [1, 40], default 27] [iterations, default 2000]
+ *                                     [interval in [1, sz - 2], default max(sz / 10^4, 1000)]
  *                                     [compress every, default 10] [variants: zero_any, zero,
  *                                     zero_or_value, both (zero_any and zero) or all, default
  *                                     both] [arenas from 1/N of the chunks, default 64]
@@ -89,7 +89,7 @@
  *          (MainAdvice): the memory at S, at the best common size, each at its own best.
  */
 
-#include <algorithm>   // std::max, std::min
+#include <algorithm>   // std::clamp, std::max, std::min
 #include <chrono>      // std::chrono::steady_clock (MainAdvice)
 #include <cmath>       // std::llround
 #include <cstddef>     // std::size_t
@@ -2543,7 +2543,7 @@ int main(int argc, char** argv)
         argc = out;
     }
     const int log2sz                 = argc > 1 ? std::atoi(argv[1]) : 27;
-    const Int sz                     = Int{1} << log2sz;
+    const Int sz                     = Int{1} << std::clamp(log2sz, 0, 62); // checked below
     const Int iters                  = argc > 2 ? std::atoll(argv[2]) : 2000;
     const Int interval               = argc > 3 ? std::atoll(argv[3]) : std::max<Int>(sz / 10000, 1000);
     g_interval                       = interval;
@@ -2557,6 +2557,14 @@ int main(int argc, char** argv)
     if (!any && !zero && !zov)
     {
         std::printf("kokkos_shrink_bench: variants zero_any, zero, zero_or_value, both or all, not '%s'\n", variants);
+        return 1;
+    }
+    // A window holds 1 to interval elements from 1 to sz - 1 (make_windows): interval 0 divides
+    // by zero, one past sz - 2 leaves no start. A small log2(sz) fails here too (interval 1000).
+    if (log2sz < 1 || log2sz > 40 || interval < 1 || interval > sz - 2)
+    {
+        std::printf("kokkos_shrink_bench: log2(sz) in [1, 40] and interval in [1, sz - 2], not %d and %lld\n", log2sz,
+                    static_cast<long long>(interval));
         return 1;
     }
     std::printf("kokkos_shrink_bench (%s): sz = %lld, 5 double arrays%s, %lld iterations, interval %lld, "
