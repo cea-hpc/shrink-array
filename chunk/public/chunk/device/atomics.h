@@ -21,7 +21,7 @@
  * @brief The device atomics of chunk/device/: relaxed, device (agent) scope, on the address
  *        of a plain field.
  *
- * @details Relaxed only, on purpose (docs/gpu_design.md, section 13, MI300A): on AMD an
+ * @details Relaxed only, on purpose (docs/gpu_journal.md, MI300A): on AMD an
  *          agent-scope acquire invalidates the L2 of an XCD and a release writes it back,
  *          which made every materialisation 15x to 600x a flat write. The device containers
  *          order their phases by kernel boundaries, not by fences; within a kernel their

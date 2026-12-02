@@ -6,8 +6,8 @@
 > (`Writer::assign`, `Writer::load`, `Array::finish()`, `device_assign_validation`). Elle
 > remplace, pour l'étape 1, la matérialisation de [conception_gpu_fr.md](conception_gpu_fr.md)
 > 6.1 et 6.2 (pré-remplissage, publication release, réservation avec loads acquire) par le
-> remplissage différé qu'utilise déjà le chemin aligné sur les chunks (conception_gpu_fr.md,
-> section 13, « publication relaxed »), avec une réservation qui garde un buffer par chunk (3.3 :
+> remplissage différé qu'utilise déjà le chemin aligné sur les chunks (gpu_journal.md,
+> en anglais, « Relaxed publication on the MI300A »), avec une réservation qui garde un buffer par chunk (3.3 :
 > la première version sans elle ne le faisait pas).
 
 ## 1. Le problème
@@ -23,12 +23,12 @@ protocole de conception_gpu_fr.md 6.2 :
 
 Sur le GH200, cela coûtait 14x à 20x une écriture plate sur une première écriture ; sur le
 MI300A, 300x à 600x, parce qu'un acquire à l'échelle de l'agent invalide le L2 d'un XCD et qu'un
-release le réécrit (conception_gpu_fr.md, 13). Le load relaxed seul a ramené l'écriture dans des
+release le réécrit (gpu_journal.md). Le load relaxed seul a ramené l'écriture dans des
 chunks matérialisés à 1,34x sur le MI300A, mais la matérialisation est restée à 300x et plus.
 
 ## 2. Ce que le chemin aligné a déjà montré
 
-La publication relaxed (conception_gpu_fr.md, 13) a retiré tout acquire et tout release de
+La publication relaxed (gpu_journal.md) a retiré tout acquire et tout release de
 l'écriture alignée, et sa première écriture est passée de 15x à 1,6x une écriture plate sur le
 MI300A (bibliothèque, S = 1024). Son idée se transpose : **pas de pré-remplissage avant la
 publication**. Un buffer est publié vide, marqué frais ; chaque écrivain écrit ses propres

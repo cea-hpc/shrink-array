@@ -235,6 +235,11 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The GPU design documents split in two: `docs/gpu_design.md` / `docs/conception_gpu_fr.md`
+  keep the design and, in section 13, the stages and where they stand (848 and 888 lines
+  instead of 1839 and 1936); the measurements that section had piled up, stage by stage with
+  their commits, are in `docs/gpu_journal.md` (English only), where new ones go. What the
+  facades share moved to section 12.3.
 - The host and device re-chunk deciders share their hysteresis, `chunk/internal/rechunk_hysteresis.h`:
   the per-array state (damping, cooldown, the visited ring of the anti-reversal, the back-off),
   the order of the verdicts, the cap on a coarsening (with the host's coarsening ban) and the

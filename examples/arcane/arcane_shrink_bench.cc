@@ -21,7 +21,7 @@
  *        device::arcane::Array (the facade, chunk/device/arcane_adaptor.h), timed phase by
  *        phase, memory and checksums compared.
  *
- * @details docs/gpu_design.md section 13, after the Arcane facade: what the facade's phase calls
+ * @details docs/gpu_journal.md, after the Arcane facade: what the facade's phase calls
  *          cost an Arcane code -- every end_write() and compress() waits for the queue
  *          (RunQueue::barrier()) and then for the library's kernels, which run on the device's
  *          default stream (device::synchronize()) -- against the same loop on flat arrays,

@@ -155,7 +155,7 @@ pour les cinq tableaux).
 Le même travail sur les 72 cœurs de Grace (`host_twin_bench`, les tableaux de l'hôte, OpenMP),
 `zero_or_value` : la boucle du GH200 est 3,1x plus rapide sur les petites fenêtres et 25x sur les
 grandes (le GPU y est limité par la bande passante, et les lectures y sont celles du plat),
-[conception_gpu_fr.md](conception_gpu_fr.md) section 13.
+[gpu_journal.md](gpu_journal.md) (en anglais).
 
 Laquelle sur GPU : la même règle que sur l'hôte (section 4). `zero_any` tient le moins de mémoire
 pour 9 à 15 % de temps de boucle en plus que `zero` ; `zero` est la plus rapide et tient le plus ;

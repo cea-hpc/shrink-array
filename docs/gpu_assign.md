@@ -6,7 +6,7 @@
 > (`Writer::assign`, `Writer::load`, `Array::finish()`, `device_assign_validation`). It
 > replaces, for stage 1, the materialisation of [gpu_design.md](gpu_design.md) 6.1 and 6.2
 > (pre-fill, release publication, claim with acquire loads) by the deferred fill that the
-> chunk-aligned path already uses (gpu_design.md, section 13, "relaxed publication"), with a
+> chunk-aligned path already uses (gpu_journal.md, "Relaxed publication on the MI300A"), with a
 > claim that keeps one buffer per chunk (3.3: the first version without it did not).
 
 ## 1. The problem
@@ -22,12 +22,12 @@ the protocol of gpu_design.md 6.2:
 
 On the GH200 that cost 14x to 20x a flat write on a first write; on the MI300A 300x to 600x,
 because an agent-scope acquire invalidates the L2 of an XCD and a release writes it back
-(gpu_design.md, 13). The relaxed load alone brought writes into materialised chunks to 1.34x on
+(gpu_journal.md). The relaxed load alone brought writes into materialised chunks to 1.34x on
 the MI300A, but the materialisation stayed at 300x and more.
 
 ## 2. What the chunk-aligned path already showed
 
-The relaxed publication (gpu_design.md, 13) removed every acquire and release from the
+The relaxed publication (gpu_journal.md) removed every acquire and release from the
 chunk-aligned write, and its first write went from 15x to 1.6x a flat write on the MI300A (library,
 S = 1024). Its idea carries over: **no pre-fill before the publication**. A buffer is published
 empty, tagged fresh; every writer writes its own elements and sets their bits in the chunk's
