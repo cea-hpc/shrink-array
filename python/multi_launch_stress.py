@@ -84,6 +84,8 @@ except ImportError:
             out["OMP_PROC_BIND"] = "close"
         if not str(out.get("OMP_PLACES", "")).strip():
             out["OMP_PLACES"] = "cores"
+        if not str(out.get("OMP_WAIT_POLICY", "")).strip():
+            out["OMP_WAIT_POLICY"] = "active"
         return out
 
     _numa = _types.SimpleNamespace(MODES=("auto", "off"), interleave_prefix=lambda env, mode="auto": [],

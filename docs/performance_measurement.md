@@ -147,6 +147,27 @@ element:
   acquire loads of the read path; its ldar (seq_cst loads) are all in the compression, flush
   and end-of-phase paths.
 
+### 2.5 libgomp's wait policy past 128 threads
+
+Under libgomp's default wait policy, a thread waiting at a barrier or between two
+regions spins a while, then sleeps in the kernel. Waking a team of 256 threads
+spread over GH200's 4 sockets at every region costs more than the work:
+`shrink_bench` zero_any@dyn (int64, gcc 16.1), compute time:
+
+| threads | default | `OMP_WAIT_POLICY=active` | `passive` |
+|---|---|---|---|
+| 128 | 6.9 s | 6.5 s | 9.9 s |
+| 256 | 11.2 s | 6.75 s | 16.2 s |
+
+`GOMP_SPINCOUNT=10000000` gives the same as `active`; zero_or_value the same
+picture (12.4 -> 7.6 s at 256). In the profile, the default spent ~20 % in
+`gomp_team_barrier_wait_end` and ~15 % of threads idle between regions. The
+library cannot choose for the program (libgomp reads its environment when it
+loads), so a scaling measurement passes **`OMP_WAIT_POLICY=active`**: the
+Python runners (`numa_launch.pinned_env`, `thread_speedup.py`) set it unless
+the environment names another. The cost: every waiting thread keeps its core
+busy -- a run sharing its cores (a build beside it) wants `passive`.
+
 ## 3. Recipes
 
 **The cost of the advisor on the same binary** (three rounds, averages):
@@ -160,7 +181,7 @@ for r in 1 2 3; do
       dry_run)    opt="--rechunk_dry_run" ;;
       normal)     opt="" ;;
     esac
-    t=$(OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores $BIN --mode perf --no_io $opt 2>/dev/null \
+    t=$(OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=active $BIN --mode perf --no_io $opt 2>/dev/null \
         | grep -oE "Elapsed time computation : [0-9.]+" | awk '{print $NF}')
     echo "$mode $t" >> /tmp/modes.txt
   done
@@ -173,7 +194,7 @@ slowdown comes from the rechunks or from what follows them:
 
 ```
 tick_times() {
-  env "$@" CHUNK_LOG=warn,memory=info,rechunk=info OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores \
+  env "$@" CHUNK_LOG=warn,memory=info,rechunk=info OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores OMP_WAIT_POLICY=active \
     $BIN --mode perf --no_io 2>&1 >/dev/null \
   | while read -r l; do
       case "$l" in

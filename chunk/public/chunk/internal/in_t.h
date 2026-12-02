@@ -58,7 +58,7 @@ namespace shrink_array
 //     ProxyBase::apply_atomic_op (U parameter)        (proxy_base.h)
 //     ProxyOperators::friend +,-,*,/                  (proxy_operators.h)
 //     inc_chunk_write<V>(V v)                      (chunk_stats.h)
-//     Proxy::is_const_val_and_v_equal_zero              (zero_proxy.h)
+//     Proxy::is_constant_and_zero              (zero_proxy.h)
 //
 // The engines those operators call -- assign_impl (the three proxies),
 // ProxyBase::arithmetic_assign / bitwise_assign, Proxy::apply_compound_operation
@@ -77,7 +77,7 @@ namespace shrink_array
 // const read returns a VALUE, never a reference into a chunk buffer).
 //
 // Canonical alias site — writes the chunk's second-value slot through
-// `ptr_second_value` (a SecondValueRef) after reading `second_v`, so a
+// `second_value_slot` (a SecondValueRef) after reading `second_v`, so a
 // `const T&` bound to that slot would change under it:
 //
 //     SecondValueRegistry::find_or_register_second_value      (second_value_registry.h)

@@ -113,7 +113,7 @@ class CompressCandidates
 
     // Serial counterpart of zero_candidates_thr (likewise
     // zero_any_candidates). Declared in EVERY build, empty under
-    // OpenMP, for the reason given at list_block_free_thr_by_size_.
+    // OpenMP, for the reason given at reuse_lists_by_size_.
     static inline constinit internal::Immortal<ZeroComp<ChunkT, T>> zero_candidates_storage_{};
     static inline ZeroComp<ChunkT, T>&                              zero_candidates = zero_candidates_storage_.value;
 

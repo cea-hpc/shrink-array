@@ -56,7 +56,7 @@ struct CompressionManager;
  *            TypeStateInterface.
  *
  *          The static members of the bases are named through this class as
- *          before (TypeState<ChunkT, T>::get_list_block_free_thr(...)).
+ *          before (TypeState<ChunkT, T>::get_reuse_list(...)).
  *
  * @tparam ChunkT chunk variant template (zero, zero_or_value or zero_any)
  * @tparam T       stored element type
@@ -167,7 +167,7 @@ class TypeState final : public virtual TypeStateInterface,
     //   the allocator / free-list surface     -> TypeStateParallelImpl
 
     /// @brief Recompute how many buffers each thread may keep parked for reuse.
-    static void compute_size_buffer_reuse();
+    static void compute_max_parked_buffers();
 
     /// @brief Recompute the candidate-list length that triggers a compression pass.
     static void compute_size_max_number_of_chunk_to_check_compress();

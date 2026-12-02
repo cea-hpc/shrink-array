@@ -63,7 +63,7 @@
 
 namespace shrink_array
 {
-namespace no_init_alloc_detail
+namespace internal
 {
 /// @brief From this many bytes, NoInitAllocator maps the storage itself.
 /// @details glibc serves an allocation below its mmap threshold from its heap,
@@ -99,7 +99,7 @@ inline constexpr std::size_t mapped_min_bytes = std::size_t{1} << 20U;
 ///        large one gives its pages back from a team first (defined at the end
 ///        of this file, after can_open_team()).
 inline void release_mapped(void* ptr, std::size_t length) noexcept;
-} // namespace no_init_alloc_detail
+} // namespace internal
 
 /**
  * @brief std::allocator whose argument-less construct() does nothing.
@@ -122,12 +122,11 @@ struct NoInitAllocator : std::allocator<T>
     ///          aligned beyond a page stays on the heap.
     [[nodiscard]] static bool mapped(std::size_t n) noexcept
     {
-        return alignof(T) <= no_init_alloc_detail::page_bytes() &&
-               n >= no_init_alloc_detail::mapped_min_bytes / sizeof(T);
+        return alignof(T) <= internal::page_bytes() && n >= internal::mapped_min_bytes / sizeof(T);
     }
 
     /// @brief Storage for @p n elements: mapped from mapped_min_bytes on (see
-    ///        no_init_alloc_detail::mapped_min_bytes), from the heap below.
+    ///        internal::mapped_min_bytes), from the heap below.
     /// @details The pages are not touched here: the first write -- the caller's
     ///          init loop -- places them (NUMA), as glibc's own large blocks.
     /// @throws std::bad_alloc when the mapping fails.
@@ -137,7 +136,7 @@ struct NoInitAllocator : std::allocator<T>
         {
             return std::allocator<T>::allocate(n);
         }
-        void* const ptr = ::mmap(nullptr, no_init_alloc_detail::mapped_length(n * sizeof(T)), PROT_READ | PROT_WRITE,
+        void* const ptr = ::mmap(nullptr, internal::mapped_length(n * sizeof(T)), PROT_READ | PROT_WRITE,
                                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (ptr == MAP_FAILED)
         {
@@ -165,7 +164,7 @@ struct NoInitAllocator : std::allocator<T>
             std::allocator<T>::deallocate(ptr, n);
             return;
         }
-        no_init_alloc_detail::release_mapped(ptr, no_init_alloc_detail::mapped_length(n * sizeof(T)));
+        internal::release_mapped(ptr, internal::mapped_length(n * sizeof(T)));
     }
 
     NoInitAllocator() noexcept = default;
@@ -344,7 +343,7 @@ void resize_filled(NoInitVector<T>& vec, std::size_t count, const T& value)
 
 } // namespace shrink_array::parallel_storage_init
 
-namespace shrink_array::no_init_alloc_detail
+namespace shrink_array::internal
 {
 /// @brief From this many bytes a mapping gives its pages back from a team: the
 ///        list of a large array (a 10^9-element array at chunk size 64: about
@@ -398,4 +397,4 @@ inline void release_mapped(void* ptr, std::size_t length) noexcept
     }
     (void)::munmap(ptr, length);
 }
-} // namespace shrink_array::no_init_alloc_detail
+} // namespace shrink_array::internal

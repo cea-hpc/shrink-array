@@ -152,29 +152,29 @@ CHUNK_FORCE_INLINE void zero_any::ProxyImpl<T, Derived, ChunkT>::set_info_on_chu
 
     Base::bind_candidate_flag();
 
-    ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
+    const_slot_ = &const_slots[array_id_][chunk_index_];
     if constexpr (is_not_bool)
     {
-        BaseSpec::ptr_second_value_ = BaseSpec::get_array_second_value(array_id_, chunk_index_);
+        BaseSpec::second_value_slot_ = BaseSpec::get_array_second_value(array_id_, chunk_index_);
     }
 }
 
 /**
- * @brief Arms ptr_second_value alone, from an already-valid array_id.
+ * @brief Arms second_value_slot alone, from an already-valid array_id.
  *
  * @pre array_id and chunk_index are already resolved.
  * @note No-op for bool, whose specialisation keeps no per-chunk second value.
  */
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::set_ptr_second_value() noexcept
+void zero_any::ProxyImpl<T, Derived, ChunkT>::set_second_value_slot() noexcept
 {
     if constexpr (is_not_bool)
     {
-        BaseSpec::ptr_second_value_ = BaseSpec::get_array_second_value(array_id_, chunk_index_);
+        BaseSpec::second_value_slot_ = BaseSpec::get_array_second_value(array_id_, chunk_index_);
     }
 }
 
-// Re-reads the slot through ptr_second_value; prefer the explicit-old-value
+// Re-reads the slot through second_value_slot; prefer the explicit-old-value
 // variant below wherever the caller already knows it. bool carries no per-chunk
 // second value, so it routes to the plain ProxyBase form.
 template <typename T, typename Derived, typename ChunkT>
@@ -186,7 +186,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(thi
     {
         // Called BEFORE the store (handle_no_bool_assignment): the memory check
         // must expect the old value -- see mark_for_compression_before_store.
-        self.SecondValueBase::mark_for_compression_before_store(self.BaseSpec::ptr_second_value_.get(), new_value,
+        self.SecondValueBase::mark_for_compression_before_store(self.BaseSpec::second_value_slot_.get(), new_value,
                                                                 ChunkT::first_value, vals);
     }
     else
@@ -205,7 +205,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_wit
 {
     if constexpr (is_not_bool)
     {
-        self.SecondValueBase::mark_for_compression_if_needed(self.BaseSpec::ptr_second_value_.get(), old_value,
+        self.SecondValueBase::mark_for_compression_if_needed(self.BaseSpec::second_value_slot_.get(), old_value,
                                                              new_value, ChunkT::first_value);
     }
     else
@@ -217,14 +217,14 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_wit
 // Grow the three per-array tables in lockstep. They are indexed by the same
 // array_id, so they must always share the same outer length.
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_count)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_count)
 {
     BaseSpec::resize(array_count);
-    array_type_const_val.resize(array_count);
+    const_slots.resize(array_count);
     Base::candidate_flags.resize(array_count);
 }
 
-// Grow one array's per-chunk tables. BaseSpec::resize() and array_type_const_val keep
+// Grow one array's per-chunk tables. BaseSpec::resize() and const_slots keep
 // existing entries, but candidate_flags is REALLOCATED:
 // every "queued for compression" flag goes back to 0. Safe only if no chunk of
 // this array is queued -- a queued chunk with a cleared flag could be queued twice
@@ -233,7 +233,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_coun
 // (whose replay can queue chunks) BEFORE the compression pass that empties every
 // list. Do not swap those two steps. Asserted below (flag 1 <=> entry in a list).
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_id, int chunk_count_old, int chunk_count)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_id, int chunk_count_old, int chunk_count)
 {
     BaseSpec::resize(array_id, chunk_count_old, chunk_count);
     // Check builds: no chunk of this array may still be queued (see above).
@@ -244,7 +244,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_id, 
         {
             if (row[j].load(std::memory_order_relaxed) != 0) [[unlikely]]
             {
-                CHUNK_INVARIANT_FAILED("resize_array_is_int: array {} chunk {} still queued for compression while its "
+                CHUNK_INVARIANT_FAILED("resize_chunk_tables: array {} chunk {} still queued for compression while its "
                                        "flag row is reallocated ({} -> {} chunks)",
                                        array_id, j, chunk_count_old, chunk_count);
             }
@@ -254,7 +254,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_array_is_int(int array_id, 
     // constructed by a team for a large array (parallel_storage_init).
     Base::candidate_flags[static_cast<std::size_t>(array_id)] =
         parallel_storage_init::make_filled<std::atomic<char>>(static_cast<std::size_t>(chunk_count), char{0});
-    parallel_storage_init::resize_filled(array_type_const_val[array_id], static_cast<std::size_t>(chunk_count),
+    parallel_storage_init::resize_filled(const_slots[array_id], static_cast<std::size_t>(chunk_count),
                                          ConstSlot::first);
 }
 
@@ -369,8 +369,8 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
     // and the second value are left -- set_info_on_chunk() redid both lookups.
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        ptr_type_const_ = &array_type_const_val[array_id_][chunk_index_];
-        set_ptr_second_value();
+        const_slot_ = &const_slots[array_id_][chunk_index_];
+        set_second_value_slot();
     }
     else
     {
@@ -392,11 +392,11 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
     {
         if (is_second)
         {
-            chunk_.create_value(true, BaseSpec::ptr_second_value_);
+            chunk_.create_value(true, BaseSpec::second_value_slot_);
         }
         else if (Base::is_first_value())
         {
-            chunk_.create_value(false, BaseSpec::ptr_second_value_);
+            chunk_.create_value(false, BaseSpec::second_value_slot_);
         }
     }
     else
@@ -440,11 +440,11 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::ensure_writable
     {
         if (is_second)
         {
-            this->chunk_.create_value(true, proxy.ptr_second_value_);
+            this->chunk_.create_value(true, proxy.second_value_slot_);
         }
         else if (Base::is_first_value())
         {
-            this->chunk_.create_value(false, proxy.ptr_second_value_);
+            this->chunk_.create_value(false, proxy.second_value_slot_);
         }
     }
     else
@@ -483,7 +483,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_core_assignment(T* vals, I
     {
         if constexpr (is_not_bool)
         {
-            create_value(BaseSpec::ptr_second_value_);
+            create_value(BaseSpec::second_value_slot_);
         }
         else
         {
@@ -514,9 +514,9 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_core_assignment(T* vals, I
 
     if constexpr (is_not_bool)
     {
-        if (same_value(value, static_cast<T>(BaseSpec::ptr_second_value_.get())))
+        if (same_value(value, static_cast<T>(BaseSpec::second_value_slot_.get())))
         {
-            if (is_second || same_value(Base::read_values_at(vals), static_cast<T>(BaseSpec::ptr_second_value_.get())))
+            if (is_second || same_value(Base::read_values_at(vals), static_cast<T>(BaseSpec::second_value_slot_.get())))
             {
                 return;
             }
@@ -524,7 +524,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_core_assignment(T* vals, I
             {
                 materialise();
 
-                Base::store_value_at(vals, BaseSpec::ptr_second_value_.get());
+                Base::store_value_at(vals, BaseSpec::second_value_slot_.get());
 
                 return;
             }
@@ -588,16 +588,16 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_no_bool_assignment(this Der
             self.set_array_id();
             self.Base::bind_candidate_flag();
         }
-        self.set_ptr_second_value();
+        self.set_second_value_slot();
 
         // Second value onto a second_value chunk: nothing to do.
         if (self.chunk_.is_second_value_ptr_of(vals) &&
-            same_value(value, static_cast<T>(self.BaseSpec::ptr_second_value_.get())))
+            same_value(value, static_cast<T>(self.BaseSpec::second_value_slot_.get())))
         {
             return;
         }
 
-        self.ptr_type_const_ = &array_type_const_val[self.array_id_][self.chunk_index_];
+        self.const_slot_ = &const_slots[self.array_id_][self.chunk_index_];
 
         self.mark_for_compression_if_needed(value, vals);
 
@@ -633,7 +633,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_bool_assignment(this Derive
             return;
         }
 
-        self.ptr_type_const_ = &array_type_const_val[self.array_id_][self.chunk_index_];
+        self.const_slot_ = &const_slots[self.array_id_][self.chunk_index_];
 
         self.mark_for_compression_if_needed(value, vals);
 
@@ -701,7 +701,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U
                     {
                         if constexpr (is_not_bool)
                         {
-                            chunk.create_value(is_second, proxy.ptr_second_value_);
+                            chunk.create_value(is_second, proxy.second_value_slot_);
                         }
                         else
                         {
@@ -957,11 +957,11 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
     if constexpr (is_not_bool)
     {
         const bool will_be_not_second_value =
-            !same_value(v_new_truncated, static_cast<T>(self.BaseSpec::ptr_second_value_.get())) && second_value;
+            !same_value(v_new_truncated, static_cast<T>(self.BaseSpec::second_value_slot_.get())) && second_value;
 
         if (will_be_not_second_value)
         {
-            self.chunk_.create_value(true, self.BaseSpec::ptr_second_value_);
+            self.chunk_.create_value(true, self.BaseSpec::second_value_slot_);
 
             modify_fn(op);
         }
@@ -1040,7 +1040,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
         {
             if (ChunkT::is_motif_ptr(ctx->chunk.values_load())) [[unlikely]]
             {
-                ctx->chunk.create_value(true, proxy.ptr_second_value_);
+                ctx->chunk.create_value(true, proxy.second_value_slot_);
                 continue; // the proxy and its state, rebuilt
             }
         }
@@ -1054,10 +1054,10 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
         if constexpr (is_not_bool)
         {
             if (const bool will_be_not_second_value =
-                    !same_value(v_new_truncated, static_cast<T>(proxy.ptr_second_value_.get())) && second_value;
+                    !same_value(v_new_truncated, static_cast<T>(proxy.second_value_slot_.get())) && second_value;
                 will_be_not_second_value)
             {
-                ctx->chunk.create_value(true, proxy.ptr_second_value_);
+                ctx->chunk.create_value(true, proxy.second_value_slot_);
 
                 const T* values_before = ctx->chunk.values_load();
 
@@ -1107,7 +1107,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
             {
                 // No-op arm (result == second value on second_value): re-test before exiting.
                 if (proxy.is_second_value() &&
-                    same_value(v_new_truncated, static_cast<T>(proxy.ptr_second_value_.get())))
+                    same_value(v_new_truncated, static_cast<T>(proxy.second_value_slot_.get())))
                 {
                     break;
                 }
@@ -1318,7 +1318,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(this Deri
     else
     {
         // Serial build: apply_atomic_op() runs the body without the engine's
-        // lbd_info, and the body reads ptr_second_value.
+        // lbd_info, and the body reads second_value_slot.
         if constexpr (!chunk_config::use_fast_block_compression)
         {
             self.set_info_on_chunk();
@@ -1610,18 +1610,18 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::set_array_id() noexcept
 }
 
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::clear_array_is_int(int array_id)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::clear_chunk_tables(int array_id)
 {
     BaseSpec::clear(array_id);
     // Released, not just emptied (clear() keeps the capacity): every re-chunk would
     // leave one byte per old chunk behind.
-    parallel_storage_init::NoInitVector<ConstSlot>().swap(array_type_const_val[array_id]);
+    parallel_storage_init::NoInitVector<ConstSlot>().swap(const_slots[array_id]);
     // Same for the candidate flags.
-    Base::release_array_is_int(array_id);
+    Base::release_chunk_tables(array_id);
 }
 
 template <typename T, typename Derived, typename ChunkT>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> ptr_second_value) const noexcept
+void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> second_value_slot) const noexcept
 {
     if constexpr (build_config::chunk_dynamic)
     {
@@ -1632,7 +1632,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> ptr
     }
     if constexpr (is_not_bool)
     {
-        chunk_.create_value(is_second_value(), ptr_second_value);
+        chunk_.create_value(is_second_value(), second_value_slot);
     }
     else
     {

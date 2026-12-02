@@ -28,6 +28,8 @@
 #include <complex>     // std::complex
 #include <cstdlib>     // std::size_t
 #include <functional>  // std::plus, std::minus
+#include <cstdint>     // std::intmax_t, std::uintmax_t (divisor_outside_element)
+#include <limits>      // std::numeric_limits (same)
 
 #include "chunk/internal/element_access.h" // elem_get / elem_set, is_packed_bit_v: Bit buffers are words of bits
 #include "chunk/config.h"                  // chunk_config::use_fast_block_compression, build_config::any_check
@@ -137,6 +139,44 @@ CHUNK_FORCE_INLINE void check_integer_divisor([[maybe_unused]] const U&    divis
         }
     }
 }
+
+/**
+ * @brief Integer `/=` or `%=` whose divisor does not fit the element type.
+ * @details The clean overloads take an `int` operand on a short / char /
+ *          unsigned char element (IsCleanAssignment, rule 5), and the write
+ *          paths carry the operand as T: `s /= 70000` on a short became
+ *          s / 4464, and a divisor of 65536 a division by zero. *= += -= are
+ *          unaffected (wrap-around arithmetic gives the same low bits). When
+ *          this is true, the operator reads the element, computes in the
+ *          promoted type as built-in `s /= d` does, and assigns the result:
+ *          a synchronous read-modify-write, not deferred -- such a divisor is rare.
+ * @tparam T Element type.
+ * @param divisor Divisor, already read (BaseT of the operand).
+ */
+template <typename T, typename D>
+[[nodiscard]] constexpr bool divisor_outside_element(const D& divisor) noexcept
+{
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool> && std::is_integral_v<D> &&
+                  !std::is_same_v<D, bool> && !std::is_same_v<T, D>)
+    {
+        // By hand, not std::in_range: that one refuses plain char, an
+        // element type of rule 5.
+        using Lim = std::numeric_limits<T>;
+        if constexpr (std::is_signed_v<D>)
+        {
+            if (divisor < 0)
+            {
+                return !std::is_signed_v<T> ||
+                       static_cast<std::intmax_t>(divisor) < static_cast<std::intmax_t>(Lim::min());
+            }
+        }
+        return static_cast<std::uintmax_t>(divisor) > static_cast<std::uintmax_t>(Lim::max());
+    }
+    else
+    {
+        return false;
+    }
+}
 } // namespace internal
 
 /**
@@ -174,7 +214,7 @@ class ProxyBaseFastCompPolicy
      * @brief Grow the per-array table of candidate-flag arrays to @p array_count entries.
      * @param array_count Number of arrays to make room for.
      */
-    static void resize_array_is_int(int array_count)
+    static void resize_chunk_tables(int array_count)
     {
         candidate_flags.resize(array_count);
     }
@@ -186,7 +226,7 @@ class ProxyBaseFastCompPolicy
      * @note Replacing the vector frees the previous flags, so this doubles as
      *       the release path on a re-chunk.
      */
-    static void resize_array_is_int(int array_id, int chunk_count);
+    static void resize_chunk_tables(int array_id, int chunk_count);
 
     /**
      * @brief Release one array's candidate flags (its teardown).
@@ -194,10 +234,10 @@ class ProxyBaseFastCompPolicy
      *          freed. Required: a re-chunk builds the new storage under a NEW
      *          array_id, so an old row is otherwise never replaced (one byte per
      *          old chunk leaked per re-chunk). Swapped with an empty row to free
-     *          the capacity. A later resize_array_is_int() reallocates.
+     *          the capacity. A later resize_chunk_tables() reallocates.
      * @param array_id The dying array's index.
      */
-    static void release_array_is_int(int array_id) noexcept
+    static void release_chunk_tables(int array_id) noexcept
     {
         using RowT = std::remove_reference_t<decltype(candidate_flags)>::value_type;
         if (array_id >= 0 && static_cast<std::size_t>(array_id) < candidate_flags.size())
@@ -276,17 +316,17 @@ class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>
     /// @note Still declared: ArrayChunkBase::create_common() calls it
     ///       unconditionally, because the call site is shared with variants
     ///       that do need it.
-    static void resize_array_is_int([[maybe_unused]] int array_count) noexcept {}
+    static void resize_chunk_tables([[maybe_unused]] int array_count) noexcept {}
     /// @brief No candidate flags in this configuration; nothing to size.
-    static void resize_array_is_int([[maybe_unused]] int array_id, [[maybe_unused]] int chunk_count) noexcept {}
+    static void resize_chunk_tables([[maybe_unused]] int array_id, [[maybe_unused]] int chunk_count) noexcept {}
     /// @brief Release one array's candidate flags, as the enabled policy does.
     /// @details Do not make this a no-op: zero_any's serial build has candidate
-    ///          lists and sizes these rows itself (zero_any::Proxy::resize_array_is_int).
+    ///          lists and sizes these rows itself (zero_any::Proxy::resize_chunk_tables).
     ///          Otherwise a cleared array's flags stay at 1 with no list entry
     ///          behind them (one byte per chunk leaked) and the next
-    ///          resize_array_is_int() on that array fails its "still queued" check.
+    ///          resize_chunk_tables() on that array fails its "still queued" check.
     ///          zero and zero_or_value never fill a row here: the guard makes it free.
-    static void release_array_is_int(int array_id) noexcept
+    static void release_chunk_tables(int array_id) noexcept
     {
         using RowT = std::remove_reference_t<decltype(candidate_flags)>::value_type;
         if (array_id >= 0 && static_cast<std::size_t>(array_id) < candidate_flags.size())

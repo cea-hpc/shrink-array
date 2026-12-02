@@ -53,10 +53,10 @@ void ReusePools<ChunkT, T>::register_free_list_size([[maybe_unused]] unsigned in
 {
     if constexpr (chunk_config::chunk_dynamic)
     {
-        const auto it = list_block_free_thr_by_size_->find(size);
-        if (it == list_block_free_thr_by_size_->end())
+        const auto it = reuse_lists_by_size_->find(size);
+        if (it == reuse_lists_by_size_->end())
         {
-            (*list_block_free_thr_by_size_)[size].resize(max_thr);
+            (*reuse_lists_by_size_)[size].resize(max_thr);
         }
     }
 }
@@ -68,17 +68,17 @@ void ReusePools<ChunkT, T>::register_free_list_key(unsigned int key, unsigned in
     {
         return; // the shared pool is register_free_list_size()'s
     }
-    const auto it = list_block_free_thr_keyed_->find(keyed_index(key, size));
-    if (it == list_block_free_thr_keyed_->end())
+    const auto it = reuse_lists_keyed_->find(keyed_index(key, size));
+    if (it == reuse_lists_keyed_->end())
     {
-        (*list_block_free_thr_keyed_)[keyed_index(key, size)].resize(max_thr);
+        (*reuse_lists_keyed_)[keyed_index(key, size)].resize(max_thr);
     }
 }
 
 template <template <typename> class ChunkT, typename T>
 void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexcept
 {
-    const std::size_t legacy_blocks = parked_blocks(list_block_free_thr);
+    const std::size_t legacy_blocks = parked_blocks(reuse_list);
 
     if (legacy_blocks != 0)
     {
@@ -90,7 +90,7 @@ void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexce
 
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& kv : *list_block_free_thr_by_size_)
+        for (const auto& kv : *reuse_lists_by_size_)
         {
             const std::size_t blocks          = parked_blocks(kv.second);
             const auto        non_empty_ranks = static_cast<std::size_t>(
@@ -110,11 +110,11 @@ void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexce
 template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_bytes() noexcept
 {
-    std::size_t total = parked_blocks(list_block_free_thr) * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
+    std::size_t total = parked_blocks(reuse_list) * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
 
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& [size, ranks] : *list_block_free_thr_by_size_)
+        for (const auto& [size, ranks] : *reuse_lists_by_size_)
         {
             total += parked_blocks(ranks) * sizeof(T) * ChunkT<T>::storage_units(size);
         }
@@ -157,14 +157,14 @@ std::size_t ReusePools<ChunkT, T>::trim_reuse_pools(std::size_t keep_per_thread)
             lst.shrink_to_fit();
         };
 
-        for (auto& ptf : list_block_free_thr)
+        for (auto& ptf : reuse_list)
         {
             trim_one(ptf.list, thread_chunk_size());
         }
 
         if constexpr (chunk_config::chunk_dynamic)
         {
-            for (auto& kv : *list_block_free_thr_by_size_)
+            for (auto& kv : *reuse_lists_by_size_)
             {
                 for (auto& ptf : kv.second)
                 {
@@ -183,16 +183,16 @@ void ReusePools<ChunkT, T>::for_each_sized_reuse_set(F&& func)
 {
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (auto& kv : *list_block_free_thr_by_size_)
+        for (auto& kv : *reuse_lists_by_size_)
         {
             func(kv.first, kv.second);
         }
     }
     else
     {
-        func(alloc_chunk_count(), list_block_free_thr);
+        func(alloc_chunk_count(), reuse_list);
     }
-    for (auto& kv : *list_block_free_thr_keyed_)
+    for (auto& kv : *reuse_lists_keyed_)
     {
         func(static_cast<unsigned int>(kv.first & 0xffffffffULL), kv.second);
     }
@@ -263,7 +263,7 @@ std::size_t ReusePools<ChunkT, T>::sweep_empty_slabs() noexcept
         std::vector<std::pair<unsigned int, unsigned int>> sets;
         if constexpr (chunk_config::chunk_dynamic)
         {
-            for (const auto& kv : *list_block_free_thr_by_size_)
+            for (const auto& kv : *reuse_lists_by_size_)
             {
                 sets.emplace_back(kv.first, 0u);
             }
@@ -272,7 +272,7 @@ std::size_t ReusePools<ChunkT, T>::sweep_empty_slabs() noexcept
         {
             sets.emplace_back(alloc_chunk_count(), 0u);
         }
-        for (const auto& kv : *list_block_free_thr_keyed_)
+        for (const auto& kv : *reuse_lists_keyed_)
         {
             sets.emplace_back(static_cast<unsigned int>(kv.first & 0xffffffffULL),
                               static_cast<unsigned int>(kv.first >> 32U));
@@ -310,10 +310,10 @@ std::size_t ReusePools<ChunkT, T>::sweep_empty_slabs() noexcept
 template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_blocks() noexcept
 {
-    std::size_t blocks = parked_blocks(list_block_free_thr);
+    std::size_t blocks = parked_blocks(reuse_list);
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& ranks : *list_block_free_thr_by_size_ | std::views::values)
+        for (const auto& ranks : *reuse_lists_by_size_ | std::views::values)
         {
             blocks += parked_blocks(ranks);
         }
@@ -327,8 +327,8 @@ template <template <typename> class ChunkT, typename T>
     std::size_t blocks = 0;
     if constexpr (chunk_config::chunk_dynamic)
     {
-        const auto it = list_block_free_thr_by_size_->find(size);
-        if (it != list_block_free_thr_by_size_->end())
+        const auto it = reuse_lists_by_size_->find(size);
+        if (it != reuse_lists_by_size_->end())
         {
             blocks = parked_blocks(it->second);
         }
@@ -337,114 +337,114 @@ template <template <typename> class ChunkT, typename T>
 }
 
 template <template <typename> class ChunkT, typename T>
-[[nodiscard]] int ReusePools<ChunkT, T>::get_size_buffer_reuse(unsigned int key) noexcept
+[[nodiscard]] int ReusePools<ChunkT, T>::get_max_parked_buffers(unsigned int key) noexcept
 {
     if (key != 0)
     {
-        const auto it = size_buffer_reuse_by_key_->find(key);
-        if (it != size_buffer_reuse_by_key_->end())
+        const auto it = max_parked_buffers_by_key_->find(key);
+        if (it != max_parked_buffers_by_key_->end())
         {
             return it->second;
         }
     }
-    return size_buffer_reuse.load(std::memory_order_relaxed);
+    return max_parked_buffers.load(std::memory_order_relaxed);
 }
 
 template <template <typename> class ChunkT, typename T>
-[[nodiscard]] std::vector<T*>* ReusePools<ChunkT, T>::find_list_block_free_thr(int thr_rank, unsigned int key) noexcept
+[[nodiscard]] std::vector<T*>* ReusePools<ChunkT, T>::find_reuse_list(int thr_rank, unsigned int key) noexcept
 {
     const auto         rank = static_cast<size_t>(thr_rank);
     const unsigned int sz   = thread_chunk_size();
     if (key != 0)
     {
-        const auto it = list_block_free_thr_keyed_->find(keyed_index(key, sz));
-        if (it != list_block_free_thr_keyed_->end() && rank < it->second.size())
+        const auto it = reuse_lists_keyed_->find(keyed_index(key, sz));
+        if (it != reuse_lists_keyed_->end() && rank < it->second.size())
         {
             return &it->second[thr_rank].list;
         }
     }
     if constexpr (chunk_config::chunk_dynamic)
     {
-        const auto it = list_block_free_thr_by_size_->find(sz);
-        if (it != list_block_free_thr_by_size_->end() && rank < it->second.size())
+        const auto it = reuse_lists_by_size_->find(sz);
+        if (it != reuse_lists_by_size_->end() && rank < it->second.size())
         {
             return &it->second[thr_rank].list;
         }
     }
-    if (rank < list_block_free_thr.size())
+    if (rank < reuse_list.size())
     {
-        return &list_block_free_thr[thr_rank].list;
+        return &reuse_list[thr_rank].list;
     }
     return nullptr;
 }
 
 template <template <typename> class ChunkT, typename T>
-std::vector<T*>& ReusePools<ChunkT, T>::get_list_block_free_thr(int thr_rank, unsigned int key) noexcept
+std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank, unsigned int key) noexcept
 {
     if (key != 0)
     {
-        const auto it = list_block_free_thr_keyed_->find(keyed_index(key, thread_chunk_size()));
-        if (it != list_block_free_thr_keyed_->end() && static_cast<size_t>(thr_rank) < it->second.size())
+        const auto it = reuse_lists_keyed_->find(keyed_index(key, thread_chunk_size()));
+        if (it != reuse_lists_keyed_->end() && static_cast<size_t>(thr_rank) < it->second.size())
         {
             return it->second[thr_rank].list;
         }
     }
-    return get_list_block_free_thr(thr_rank);
+    return get_reuse_list(thr_rank);
 }
 
 template <template <typename> class ChunkT, typename T>
-[[nodiscard]] size_t ReusePools<ChunkT, T>::get_list_block_free_thr_size(int thr_rank) noexcept
+[[nodiscard]] size_t ReusePools<ChunkT, T>::get_reuse_list_size(int thr_rank) noexcept
 {
     // Bounds-checked on purpose: the legacy store may still be unsized here
     // (fast-alloc never parks in it; a geometry born from a re-chunk has no
     // per-size list and falls back to it). Do not index blindly: UB. A
     // missing slot answers 0, which every caller handles.
-    if (static_cast<size_t>(thr_rank) >= list_block_free_thr.size())
+    if (static_cast<size_t>(thr_rank) >= reuse_list.size())
     {
         if constexpr (chunk_config::chunk_dynamic)
         {
-            const auto it = list_block_free_thr_by_size_->find(thread_chunk_size());
-            if (it != list_block_free_thr_by_size_->end() && static_cast<size_t>(thr_rank) < it->second.size())
+            const auto it = reuse_lists_by_size_->find(thread_chunk_size());
+            if (it != reuse_lists_by_size_->end() && static_cast<size_t>(thr_rank) < it->second.size())
             {
                 return it->second[thr_rank].list.size();
             }
         }
         return 0;
     }
-    return get_list_block_free_thr(thr_rank).size();
+    return get_reuse_list(thr_rank).size();
 }
 
 template <template <typename> class ChunkT, typename T>
-std::vector<T*>& ReusePools<ChunkT, T>::get_list_block_free_thr(int thr_rank) noexcept
+std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank) noexcept
 {
     if constexpr (chunk_config::chunk_dynamic)
     {
         const unsigned int sz = thread_chunk_size();
-        const auto         it = list_block_free_thr_by_size_->find(sz);
+        const auto         it = reuse_lists_by_size_->find(sz);
         // A rank beyond the per-size vector's size falls back, never indexes.
-        if (it != list_block_free_thr_by_size_->end() && static_cast<size_t>(thr_rank) < it->second.size())
+        if (it != reuse_lists_by_size_->end() && static_cast<size_t>(thr_rank) < it->second.size())
         {
             return it->second[thr_rank].list;
         }
         // fallback: legacy single store (single-size / unregistered)
     }
-    return list_block_free_thr[thr_rank].list;
+    return reuse_list[thr_rank].list;
 }
 
 template <template <typename> class ChunkT, typename T>
-std::vector<T*>& ReusePools<ChunkT, T>::get_list_block_free_thr_for_size([[maybe_unused]] int          thr_rank,
-                                                                         [[maybe_unused]] unsigned int sz)
+std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list_for_size([[maybe_unused]] int          thr_rank,
+                                                                [[maybe_unused]] unsigned int sz)
 {
     if constexpr (chunk_config::chunk_dynamic)
     {
-        const auto it = list_block_free_thr_by_size_->find(sz);
-        if (it != list_block_free_thr_by_size_->end())
+        const auto it = reuse_lists_by_size_->find(sz);
+        if (it != reuse_lists_by_size_->end())
         {
             return it->second[thr_rank].list;
         }
     }
 
-    return list_block_free_thr[thr_rank].list;
+    return reuse_list[thr_rank].list;
 }
 
 template <template <typename> class ChunkT, typename T>
@@ -480,10 +480,10 @@ void ReusePools<ChunkT, T>::drain_reuse_list_for_size([[maybe_unused]] unsigned 
                 // an owned block). Do not "offer every block to every rank in
                 // turn": quadratic (is_free_able_elem() walks the slab chains),
                 // and after a zero re-chunk most parked blocks are orphans
-                // (clear_st parks in the FREEING thread's list).
+                // (compress_and_release parks in the FREEING thread's list).
                 //
                 // Every slab names its owning instance and rank in its header
-                // (TCAllocator::owner / owner_rank), whatever affinity key it
+                // (InPayloadSlab::owner / owner_rank), whatever affinity key it
                 // serves, and slab_of() is O(1). So:
                 //   1. parallel over q: rank q buckets ITS list by owner into
                 //      row q of a q x r matrix (no two ranks write one cell);
@@ -542,11 +542,11 @@ void ReusePools<ChunkT, T>::drain_reuse_list_for_size([[maybe_unused]] unsigned 
                 }
             }
         }; // drain_one
-        if (const auto it = list_block_free_thr_by_size_->find(size); it != list_block_free_thr_by_size_->end())
+        if (const auto it = reuse_lists_by_size_->find(size); it != reuse_lists_by_size_->end())
         {
             drain_one(it->second);
         }
-        for (auto& kv : *list_block_free_thr_keyed_)
+        for (auto& kv : *reuse_lists_keyed_)
         {
             if (static_cast<unsigned int>(kv.first & 0xffffffffu) == size)
             {
@@ -648,11 +648,11 @@ void ReusePools<ChunkT, T>::drain_reuse_list_for_size_team([[maybe_unused]] pmp:
             [&]
             {
                 scratch.sets.clear();
-                if (const auto it = list_block_free_thr_by_size_->find(size); it != list_block_free_thr_by_size_->end())
+                if (const auto it = reuse_lists_by_size_->find(size); it != reuse_lists_by_size_->end())
                 {
                     scratch.sets.push_back(&it->second);
                 }
-                for (auto& kv : *list_block_free_thr_keyed_)
+                for (auto& kv : *reuse_lists_keyed_)
                 {
                     if (static_cast<unsigned int>(kv.first & 0xffffffffu) == size)
                     {

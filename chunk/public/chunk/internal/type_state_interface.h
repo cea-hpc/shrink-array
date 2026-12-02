@@ -116,7 +116,7 @@ struct TypeStateParallelInterface<true>
     virtual void alloc_chunk_allocator_thr() = 0;
 
     /// @brief Size the per-rank free-lists of released buffers to the team.
-    virtual void resize_all_list_block_free_thr() = 0;
+    virtual void resize_all_reuse_lists() = 0;
     /// @brief Apply this type's pending deferred write ops, repeatedly until a
     ///        pass changes nothing (a replay can enqueue another op).
     /// @param in_parallel  True when called from inside a parallel region.
@@ -129,14 +129,14 @@ struct TypeStateParallelInterface<true>
     /// @brief Destroy the per-thread free-list containers themselves (teardown).
     virtual void delete_list_block_chunk_free_itself() = 0;
 
-    /// @brief Would load_balance_list_block_free() be worth calling?
-    [[nodiscard]] virtual bool need_load_balance_list_block_free() const = 0;
+    /// @brief Would load_balance_reuse_list() be worth calling?
+    [[nodiscard]] virtual bool need_load_balance_reuse_list() const = 0;
     /// @brief Redistribute released buffers across the per-thread free-lists
     ///        (a thread freeing far more than it allocates would hoard them).
-    virtual void load_balance_list_block_free() = 0;
+    virtual void load_balance_reuse_list() = 0;
 
     // --- teardown of the reuse lists, in phases (see type_state_policies_inline.h) ---
-    // TypeStateRegistry::clear_list_block_free_thr() drives them: prepare() outside
+    // TypeStateRegistry::clear_reuse_list() drives them: prepare() outside
     // the region, then inside ONE region and separated by barriers: screen()
     // per bucket, sort() per bucket, dedup() per address slice, thr() per
     // bucket. Every per-bucket call is independent of the others in its phase,
@@ -144,21 +144,21 @@ struct TypeStateParallelInterface<true>
 
     /// @brief Size the teardown buckets. Sequential, before the region.
     /// @return the bucket count the per-bucket phases stride over.
-    virtual std::size_t clear_list_block_free_prepare() = 0;
+    virtual std::size_t clear_reuse_list_prepare() = 0;
 
     /// @brief Drain rank @p bucket's reuse lists into its bucket. Out-of-range is a no-op.
-    virtual void clear_list_block_free_screen(int bucket) = 0;
+    virtual void clear_reuse_list_screen(int bucket) = 0;
 
     /// @brief Sort bucket @p bucket and drop its own repeats. Out-of-range is a no-op.
-    virtual void clear_list_block_free_sort(int bucket) = 0;
+    virtual void clear_reuse_list_sort(int bucket) = 0;
 
     /// @brief Record the cross-bucket repeats within address slice @p slice of @p nslices.
-    virtual void clear_list_block_free_dedup(int slice, int nslices) = 0;
+    virtual void clear_reuse_list_dedup(int slice, int nslices) = 0;
 
     /// @brief Free bucket @p bucket, minus the recorded repeats. Out-of-range is a no-op.
     /// @note One rank per thread when the team allows: a block is cheapest to
     ///       release through the arena it came from.
-    virtual void clear_list_block_free_thr(int bucket) = 0;
+    virtual void clear_reuse_list(int bucket) = 0;
 };
 
 /// @brief Serial builds: one allocator, no per-thread free lists, nothing to flush.
