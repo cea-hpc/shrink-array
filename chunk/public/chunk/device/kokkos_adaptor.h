@@ -250,13 +250,13 @@ class Array : public facade::ArrayCore<T, S, V>
     }
 };
 
-/// @brief end_write() of every array of @p a: one Kokkos fence and one wait for all
-///        (device::finish_all), for a write phase over several arrays.
+/// @brief end_write() of every array of @p a, Arrays or DynArrays: one Kokkos fence and one
+///        wait for all (facade::finish_all), for a write phase over several arrays.
 template <typename... A>
 void end_write(A&... a)
 {
     Kokkos::fence("shrink_array::kokkos::end_write");
-    device::finish_all(a.native()...);
+    facade::finish_all(a...);
 }
 
 /// @brief compress() of every array of @p a: one Kokkos fence and two waits for all
