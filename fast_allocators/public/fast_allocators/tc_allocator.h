@@ -1018,8 +1018,9 @@ class TCSlabPool
     std::vector<Slab*> block_empty_;      ///< The reserve. Empty when the capacity is <= 0.
     int                n_block_empty_{0}; ///< How much of the reserve is occupied.
 
-    /// @brief Blocks new_slab() takes from the arena at a time: one lock for
-    ///        that many slabs (SlabArena::allocate_batch).
+    /// @brief Most blocks new_slab() takes from the arena at a time, under one
+    ///        lock (SlabArena::allocate_batch: several only when this rank
+    ///        has resident recycled slabs, so the RSS peak does not move).
     static constexpr int spare_batch = 8;
     /// @brief Blocks taken and not yet cut into slabs, the next one LAST.
     ///        Handed back with the empty slabs (detach_empty_slabs()) and at

@@ -172,13 +172,47 @@ inline void* SlabArena::allocate(std::size_t size, std::size_t align, int rank)
     return allocate_locked(size, align, rank);
 }
 
-inline void SlabArena::allocate_batch(std::size_t size, std::size_t align, int rank, void** out, std::size_t n)
+inline std::size_t SlabArena::allocate_batch(std::size_t size, std::size_t align, int rank, void** out, std::size_t n)
 {
     const std::scoped_lock lk(mtx_);
-    for (std::size_t i = n; i > 0; --i)
+    // Only this rank's own resident recycled slabs come in a batch: they
+    // already count in the RSS. A fresh or advised slab would be touched
+    // ahead of need, raising the peak (GH200, +2.6 GB at 256 threads).
+    std::size_t taken = 0;
+    if (const auto it = recycled_.find(size);
+        it != recycled_.end() && rank >= 0 && std::cmp_less(rank, it->second.by_rank.size()))
     {
-        out[i - 1] = allocate_locked(size, align, rank);
+        auto& list = it->second.by_rank[static_cast<std::size_t>(rank)];
+        while (taken < n && !list.empty() && !list.back().advised)
+        {
+            void* const block = list.back().block;
+            if (live_.contains(fast_alloc::address_bits(block)))
+            {
+                FAST_ALLOC_FATAL("arena {}: DOUBLE-ALLOC recycled slab {} (size={}): handed out while still live",
+                                 name_, block, size);
+            }
+            list.pop_back();
+            --it->second.count;
+            ++recycled_out_;
+            live_.insert(fast_alloc::address_bits(block));
+            bytes_live_ += size;
+            ++alloc_calls_;
+            out[n - 1 - taken] = block;
+            ++taken;
+        }
+        bytes_high_ = std::max(bytes_high_, bytes_live_);
     }
+    if (taken == 0)
+    {
+        out[n - 1] = allocate_locked(size, align, rank);
+        taken      = 1;
+    }
+    if (taken < n)
+    {
+        // Packed at the front, the first one taken last.
+        std::copy(out + (n - taken), out + n, out);
+    }
+    return taken;
 }
 
 inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int rank)

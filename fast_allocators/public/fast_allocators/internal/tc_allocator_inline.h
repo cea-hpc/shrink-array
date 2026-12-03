@@ -551,8 +551,8 @@ Slab* TCSlabPool<Derived, ElemT, Slab>::new_slab()
     slab->owner_key  = key_;
     if (n_spare_ == 0)
     {
-        fast_alloc::arena_for(arena_kind_).allocate_batch(slab_bytes_, slab_bytes_, rank_, spare_.data(), spare_batch);
-        n_spare_ = spare_batch;
+        n_spare_ = static_cast<int>(fast_alloc::arena_for(arena_kind_)
+                                        .allocate_batch(slab_bytes_, slab_bytes_, rank_, spare_.data(), spare_batch));
     }
     slab->init(static_cast<int>(element_size_), requested_slab_bytes_, spare_[static_cast<std::size_t>(--n_spare_)]);
     FAST_ALLOC_DBG_ASSERT(slab->slab_bytes() == slab_bytes_);
