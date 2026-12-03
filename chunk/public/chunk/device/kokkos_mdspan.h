@@ -50,13 +50,18 @@
  *          any slices; a tiled view rank-preserving slices aligned on its tiles -- md::full_extent
  *          or a pair (first, last) starting on a tile and ending on one or at the extent -- and
  *          its sub-view is tiled again, in its parent's grid. The tile operations:
- *          chunk/device/kokkos_mdspan_tile_ops.h. Not here yet: a tile chosen at run time for a
- *          DynArray (layout_tiled_dyn).
+ *          chunk/device/kokkos_mdspan_tile_ops.h.
+ *
+ *          A DynArray's chunk size is chosen at run time; its kernels take the array of the
+ *          moment through visit(), where S is a constant again: md::chunk_tiled_view(acc, e...)
+ *          tiles it with one chunk a tile (tile_shape<Rank>(S): 16 x 16 at 256, 32 x 32 at
+ *          1024), md::chunk_tiled_size(s, e...) sizes the array at run time.
  *
  * @warning Experimental, as chunk/mdspan.h: the names and signatures may change in a MINOR
  *          release.
  */
 
+#include <array>       // std::array (tile_shape)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::int64_t
 #include <type_traits> // std::remove_cvref_t, std::declval
@@ -90,6 +95,20 @@ template <typename T, unsigned int S, Variant V>
 struct element_of<facade::WriteAccess<T, S, V>>
 {
     using type = T;
+};
+
+/// @brief The chunk size of the array behind @p Access.
+template <typename Access>
+struct chunk_of;
+
+template <typename T, unsigned int S, Variant V>
+struct chunk_of<View<T, S, V>> : std::integral_constant<unsigned int, S>
+{
+};
+
+template <typename T, unsigned int S, Variant V>
+struct chunk_of<facade::WriteAccess<T, S, V>> : std::integral_constant<unsigned int, S>
+{
 };
 } // namespace detail
 
@@ -433,6 +452,114 @@ auto tiled_view(const Access& a, Ext... ext)
     return VT(handle<Access>{a, 0},
               typename VT::mapping_type(typename VT::extents_type(static_cast<index_type>(ext)...)),
               accessor<Access>{});
+}
+
+/**
+ * @brief A tile of @p elems cells in @p Rank dimensions, as square as the divisors of @p elems
+ *        allow, the longer extents last (a tile row is contiguous): 256 -> 16 x 16,
+ *        512 -> 16 x 32, 1024 -> 32 x 32, 2048 -> 32 x 64; 1024 in 3D -> 8 x 8 x 16.
+ * @details Dimension r takes the largest divisor of what is left that does not exceed its fair
+ *          share (the (Rank - r)-th root), so the product is exactly @p elems. chunk/mdspan.h's
+ *          tile_shape (cpp23 branch), the same shapes.
+ */
+template <std::size_t Rank>
+constexpr std::array<index_type, Rank> tile_shape(std::size_t elems) noexcept
+{
+    static_assert(Rank > 0, "tile_shape: rank 0 has no tile");
+    std::array<index_type, Rank> t{};
+    std::size_t                  left = elems == 0 ? 1 : elems;
+    for (std::size_t r = 0; r + 1 < Rank; ++r)
+    {
+        const std::size_t k    = Rank - r; // the k-th root of what is left, rounded down
+        std::size_t       root = 1;
+        while (true)
+        {
+            std::size_t p = 1;
+            for (std::size_t q = 0; q < k; ++q)
+            {
+                p *= root + 1;
+            }
+            if (p > left)
+            {
+                break;
+            }
+            ++root;
+        }
+        std::size_t d = root;
+        while (left % d != 0)
+        {
+            --d;
+        }
+        t[r] = static_cast<index_type>(d);
+        left /= d;
+    }
+    t[Rank - 1] = static_cast<index_type>(left);
+    for (std::size_t i = 1; i < Rank; ++i) // the longer extents last
+    {
+        for (std::size_t j = i; j > 0 && t[j - 1] > t[j]; --j)
+        {
+            const index_type x = t[j - 1];
+            t[j - 1]           = t[j];
+            t[j]               = x;
+        }
+    }
+    return t;
+}
+
+namespace detail
+{
+template <unsigned int S, std::size_t Rank, typename Seq = std::make_index_sequence<Rank>>
+struct chunk_layout;
+
+template <unsigned int S, std::size_t Rank, std::size_t... K>
+struct chunk_layout<S, Rank, std::index_sequence<K...>>
+{
+    static constexpr std::array<index_type, Rank> shape = tile_shape<Rank>(S);
+    using type = layout_tiled<static_cast<std::size_t>(shape[K])...>;
+};
+} // namespace detail
+
+/// @brief The tiled layout whose tile is a chunk of @p S cells in @p Rank dimensions
+///        (tile_shape<Rank>(S)).
+template <unsigned int S, std::size_t Rank>
+using chunk_layout_t = typename detail::chunk_layout<S, Rank>::type;
+
+/**
+ * @brief Tiled view of the access @p a whose tile is one chunk of its array, the tile shape
+ *        tile_shape<Rank>(S): the view of a DynArray's array of the moment, in visit(), whose
+ *        chunk size is chosen at run time and known at compile time there. The array holds at
+ *        least chunk_tiled_size(S, ext...) elements.
+ * @warning The tile is the chunk size when the view is made. After rechunk_to(), the view
+ *          made at the new size reads other cells at the same indices: the data is laid out for
+ *          the old tile (a copy through both views relays it out).
+ */
+template <typename Access, typename... Ext>
+auto chunk_tiled_view(const Access& a, Ext... ext)
+{
+    constexpr unsigned int S = detail::chunk_of<Access>::value;
+    using L                  = chunk_layout_t<S, sizeof...(Ext)>;
+    using VT                 = view_type<Access, L, sizeof...(Ext)>;
+    return VT(handle<Access>{a, 0},
+              typename VT::mapping_type(typename VT::extents_type(static_cast<index_type>(ext)...)),
+              accessor<Access>{});
+}
+
+/**
+ * @brief Elements a chunk_tiled_view() of extents @p ext... needs at chunk size @p chunk_size
+ *        given at run time (padding included): the size to give a DynArray(n, chunk_size).
+ */
+template <typename... Ext>
+constexpr index_type chunk_tiled_size(unsigned int chunk_size, Ext... ext) noexcept
+{
+    constexpr std::size_t                 R = sizeof...(Ext);
+    const std::array<index_type, R>       t = tile_shape<R>(chunk_size);
+    const index_type                      e[R] = {static_cast<index_type>(ext)...};
+    index_type                            n    = 1;
+    for (std::size_t r = 0; r < R; ++r)
+    {
+        n *= ((e[r] + t[r] - 1) / t[r]) * t[r];
+    }
+    return n;
 }
 
 /**

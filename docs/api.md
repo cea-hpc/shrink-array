@@ -362,7 +362,11 @@ launches extended lambdas (nvcc refuses a local lambda type there). Sub-views:
 `md::submdspan(f, slices...)` (`Kokkos::submdspan`): a row-major view takes any slices, a tiled
 view `md::full_extent` or pairs `(first, last)` that start on a tile and end on one or at the
 extent (else `Kokkos::abort`), and stays tiled in its parent's grid -- the tile operations take it
-and touch nothing outside it. Not yet: a tile chosen at run time for a `DynArray`.
+and touch nothing outside it. A `DynArray`'s chunk size is chosen at run time, and its kernels
+take the array of the moment in `visit()`, where S is a constant: `md::chunk_tiled_view(acc, nx,
+ny)` tiles it with one chunk a tile (`md::tile_shape<Rank>(S)`: 16 x 16 at 256, 16 x 32 at 512,
+32 x 32 at 1024, 32 x 64 at 2048, 8 x 8 x 16 at 1024 in 3D), `md::chunk_tiled_size(s, nx, ny)`
+sizes the array at run time. After `rechunk_to()` the data stays laid out for the old tile.
 
 
 ## Names changed in 0.3
