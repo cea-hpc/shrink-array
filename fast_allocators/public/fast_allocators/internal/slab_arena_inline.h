@@ -169,7 +169,20 @@ void EmptySlabSweep<Slab>::advise_runs() noexcept
 inline void* SlabArena::allocate(std::size_t size, std::size_t align, int rank)
 {
     const std::scoped_lock lk(mtx_);
+    return allocate_locked(size, align, rank);
+}
 
+inline void SlabArena::allocate_batch(std::size_t size, std::size_t align, int rank, void** out, std::size_t n)
+{
+    const std::scoped_lock lk(mtx_);
+    for (std::size_t i = n; i > 0; --i)
+    {
+        out[i - 1] = allocate_locked(size, align, rank);
+    }
+}
+
+inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int rank)
+{
     // A slab a re-chunk gave back (recycle_batch), this rank's first: its
     // pages are resident, and were first touched by this rank.
     if (void* block = pop_recycled(size, rank); block != nullptr)
