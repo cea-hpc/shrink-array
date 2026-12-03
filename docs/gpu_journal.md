@@ -1126,3 +1126,63 @@ on a T1000 (S = 256).
 The GH200 at 03e4ab4e4, the same run: the same bytes held, tables included; the loop total of
 all arrays 2157 ms (1.95x flat) in zero_any, 1662 ms (1.50x) in zero, 2033 ms (1.84x) in
 zero_or_value. No GH200 run before the change to compare with.
+
+## Five machines, one workload (December 2026, at 8e417a8b8)
+
+**The same work on two whole CPU nodes and three GPUs.** `host_twin_bench` (the host arrays,
+OpenMP) on a whole Turin node (2 x EPYC 9845, 320 cores, gcc 15) and a whole Grace node (2 x
+Neoverse-V2, 144 cores, gcc 14), one thread a core, `OMP_PROC_BIND=spread`, `OMP_PLACES=cores`;
+`kokkos_shrink_bench ... all 64 --no_others --no_struct --no_mask --no_conn` on the GH200's H100
+(nvcc 13.3), the MI300A and one GCD of the MI250 (ROCm 10.2). Five `double` arrays of 2^29 (21.5 GB
+flat: the MI250's GCD holds it), small windows `2000 53687 10` and large `200 10000000 10`, two
+runs each. The checksums equal the flat run's everywhere. Scripts and logs:
+`/ccc/work/contXXX/project/$USER/cmp5` on inti.
+
+The loop total of the five arrays, shrink and its ratio to flat on the same machine, and its
+speed against Turin's shrink loop:
+
+| | Turin | Grace | H100 | MI300A | MI250 GCD |
+|---|---|---|---|---|---|
+| small, `zero` | 3412 ms, 1.15x | 3057, 1.20x, **1.12x Turin** | 1081, 1.42x, **3.16x** | 1732, 1.38x, **1.97x** | 2699, 1.54x, **1.26x** |
+| small, `zero_or_value` | 3393, 1.16x | 3398, 1.34x, 1.00x | 1081, 1.43x, 3.14x | 1816, 1.46x, 1.87x | 2849, 1.62x, 1.19x |
+| small, `zero_any` | 3345, 1.14x | 3077, 1.17x, 1.09x | 1091, 1.44x, 3.07x | 1809, 1.44x, 1.85x | 2831, 1.61x, 1.18x |
+| large, `zero` | 3570, 1.46x | 9118, 1.48x, **0.39x** | 649, 1.23x, **5.50x** | 1283, 1.29x, **2.78x** | 1817, 1.25x, **1.96x** |
+| large, `zero_or_value` | 3514, 1.46x | 11953, 1.88x, 0.29x | 1127, 2.13x, 3.12x | 2761, 2.80x, 1.27x | 4315, 2.97x, **0.81x** |
+| large, `zero_any` | 4070, 1.70x | 10304, 1.67x, 0.40x | 731, 1.38x, 5.57x | 1484, 1.50x, 2.74x | 1942, 1.34x, 2.10x |
+
+Memory at the end, % of flat: small 44.7 / 11.8 / 3.9 on the host, 45.5 / 12.2 / 4.1 on the
+GPUs (`zero` / `zero_or_value` / `zero_any`); large 65.7 / 31.0 / 29.6 and 66.9 / 31.7 / 27.6.
+The two codes hold nearly the same bytes; the GPUs' exclude the tables.
+
+- **What the comparison measures.** One workload, each machine at its best usual setting: a
+  whole CPU node against one GPU (one GCD for the MI250). The ratio shrink / flat is the
+  library's cost on that machine; the ratio to Turin compares machines, not codes.
+- **Small windows** (about 27,000 elements a pass): the GPUs are launch-bound and the CPUs
+  synchronisation-bound; the H100 does 3.1x Turin, the MI300A 1.9x, the MI250 GCD 1.2x, Grace
+  matches Turin (its 144 threads meet sooner than 320). The GPUs pay more for shrink than the
+  CPUs (1.4 to 1.6x flat against 1.15 to 1.34x): their writes around and into the window cost
+  3.3 to 9.6x flat's, the CPUs' 1.2 to 2.2x.
+- **Large windows, `zero` and `zero_any`**: the GPUs read at flat's speed (0.93 to 1.12x) and
+  pull ahead, the H100 5.5x Turin, the MI300A 2.8x, the MI250 GCD 2.0x.
+- **Large windows, `zero_or_value`**: the GPUs' "window rewritten" phase costs 40x flat on the
+  H100, 130x on the MI300A, 84x on the MI250 (503, 1514 and 2631 ms), against 2.4 to 2.8x on the
+  CPUs. That one phase puts the MI250 GCD below Turin (0.81x). To study: the other two variants
+  rewrite the same window at 3.4 to 16x.
+- **Grace is 2.5x slower than Turin on the large windows: not NUMA, compute.** The 20 read
+  passes, 7.2 s against 2.5 s, compute about 8 transcendental functions an element (no
+  `-ffast-math`). A probe run on each node (large windows, `zero`, the reads in ms):
+
+  | | Turin | Grace |
+  |---|---|---|
+  | all cores, `spread` | 2534 | 7179 |
+  | the same, `numactl --interleave=all` | 2581 | 7191 |
+  | half the cores, `close` | 4933 | 13083 |
+  | half the cores, `spread` | 3776 | 13078 |
+  | half the cores, `--cpunodebind=0 --membind=0` | 30485 (160 threads on 16 cores) | 12981 |
+
+  Memory placement changes nothing (1 %); halving the cores costs 1.8 to 1.95x. 320 cores
+  against 144 is 2.2x, and a Grace core is about 1.28x slower on this libm-bound code: 2.8x. On
+  the large windows the CPUs measure the throughput of their maths library, not their memory;
+  the shrink / flat ratio, measured in the same conditions, still holds.
+- On Turin, half the cores `spread` beats half the cores `close` by 1.3x (more cache and
+  bandwidth a core); on Grace they tie.
