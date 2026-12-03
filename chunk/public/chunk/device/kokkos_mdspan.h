@@ -158,6 +158,8 @@ struct layout_tiled
 
         /// @brief Elements of a tile.
         static constexpr index_type tile_elems = (static_cast<index_type>(Tile) * ... * index_type{1});
+        /// @brief The mark of a tiled mapping (the tile operations, kokkos_mdspan_tile_ops.h).
+        static constexpr bool shrink_array_tiled = true;
 
         mapping() = default;
         CHUNK_HD constexpr explicit mapping(const extents_type& e) noexcept : ext_(e)
