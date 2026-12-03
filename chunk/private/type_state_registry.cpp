@@ -240,8 +240,10 @@ void finalize_parallel_phase()
         phase_guard::next_phase();
     }
     // OpenMP only: there the team has joined, and the forks of the passes
-    // below and of the next phase publish the choice; the std backend's
-    // threads outlive the phase.
+    // below and of the next phase publish the choice. Std and TBB keep the
+    // registered shape (config.h, asymmetric_dekker): the writers would see
+    // the choice through the phase contract, but an application thread may
+    // read outside the phase, in an announced section, while it changes.
     if constexpr (build_config::use_openmp)
     {
         dekker::choose_next_phase_protocol();
