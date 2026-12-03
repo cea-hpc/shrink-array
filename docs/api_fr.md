@@ -355,6 +355,28 @@ L'export d'un `pattern::Array` de l'hôte garde ses chunks motif dans les deux s
 `DeviceArray(state)` met leurs motifs dans la table, `image()` les exporte en chunks motif. Une
 écriture dans un chunk motif lui donne un buffer, rempli depuis son motif (conception_gpu_fr.md 8.4).
 
+Vues multidimensionnelles (`chunk/device/kokkos_mdspan.h`, `chunk/device/kokkos_mdspan_tile_ops.h`,
+Kokkos seulement, expérimental) : le pendant GPU de `chunk/mdspan.h`, en C++20 sur
+`Kokkos::mdspan`. `md::view(acc, nx, ny)` (par lignes) et `md::tiled_view<32, 32>(acc, nx, ny)`
+(`md::layout_tiled` : la tuile k est le chunk k quand la tuile a S cellules, 32 x 32 à 1024,
+8 x 8 x 16 en 3D) sur `a.read()` (l'élément est une valeur) ou `a.write()` (l'élément est un
+`Ref` : `f(i, j) = v`, `f(i, j) += v`), capturées par valeur dans un `KOKKOS_LAMBDA` ; `f(i, j)`,
+pas `f[i, j]` (nvcc n'a pas le C++23). `md::tiled_size<32, 32>(nx, ny)` donne la taille du
+tableau (dernières tuiles complétées). Les tuiles, une phase chacune (une barrière Kokkos
+d'abord), sur une vue par tuiles `g` de `a` dont la tuile a S cellules :
+
+| appel | ce qu'il fait |
+|---|---|
+| `md::fill_box(a, g, {lo...}, {hi...}, v)` | la boîte `[lo, hi)`, rognée, mise à `v` : une tuile qu'elle couvre devient uniforme (une constante, sans buffer, là où la variante sait tenir `v`), une tuile qu'elle traverse garde ses autres cellules, les autres ne sont pas touchées |
+| `md::update_tiles(a, g, op)` | `v = op(v, i, j, ...)` sur chaque cellule dans les extents ; une tuile devenue uniforme se replie |
+| `md::update_tiles(a, g, op, on_uniform)` | une tuile compressée d'abord : `on_uniform(v)` vrai, elle reste uniforme à la nouvelle `v`, sans appel de `op` ni buffer |
+| `md::reduce_tiles(r, on_elem, on_uniform)` | une somme, une équipe Kokkos par tuile : `on_uniform(v, cellules)` une fois pour une tuile compressée, `on_elem(v, i, j, ...)` sur les cellules d'une tuile matérialisée |
+
+Les fonctions sont des foncteurs device, types nommés ou `KOKKOS_LAMBDA` définis hors d'une
+fonction qui lance des lambdas étendues (nvcc y refuse un type de lambda local). Pas encore : les
+sous-vues, une tuile choisie à l'exécution pour un `DynArray`.
+
+
 ## Noms changés en 0.3
 
 Les anciens noms compilaient jusqu'à 0.3, obsolètes ; 0.4 les a retirés. Un programme écrit

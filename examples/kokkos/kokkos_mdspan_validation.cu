@@ -29,10 +29,15 @@
  *          chunk k). The tiled array must keep fewer chunks than the row-major one. Then a 3D
  *          view (layout_tiled<8, 8, 16>) read over an array written by index, and the tiled
  *          mapping's index against the formula of chunk/mdspan.h's layout_tiled (cpp23 branch).
- *          Exit status 0 when every check passes.
+ *          Then the tile operations on a 1000 x 1500 tiled array of each variant: fill_box over a
+ *          box crossing tiles, update_tiles (v = 0.5 v + 1) with and without its uniform
+ *          shortcut, reduce_tiles (cells, sum, and the indices its element function gets);
+ *          zero_any's materialised tiles counted against the tiles the box crosses without
+ *          covering them. Exit status 0 when every check passes.
  */
 
-#include <cmath>   // std::sqrt
+#include <cmath>   // std::abs
+#include <type_traits> // std::is_same_v
 #include <cstdint> // std::int64_t
 #include <cstdio>  // std::printf
 #include <vector>  // std::vector
@@ -41,6 +46,7 @@
 
 #include "chunk/device/kokkos_adaptor.h" // zero::KokkosArray, zero_or_value::KokkosArray, zero_any::KokkosArray
 #include "chunk/device/kokkos_mdspan.h"  // device::md::view, tiled_view, tiled_size
+#include "chunk/device/kokkos_mdspan_tile_ops.h" // device::md::fill_box, update_tiles, reduce_tiles
 
 namespace sa = shrink_array;
 namespace md = shrink_array::device::md;
@@ -232,6 +238,158 @@ void mapping_and_3d()
     }
 }
 
+/// @brief The box of the tile operations, [100, 300) x [200, 900): it crosses tiles.
+constexpr std::int64_t lo0 = 100, lo1 = 200, hi0 = 300, hi1 = 900;
+
+KOKKOS_INLINE_FUNCTION bool in_box(std::int64_t i, std::int64_t j)
+{
+    return i >= lo0 && i < hi0 && j >= lo1 && j < hi1;
+}
+
+/// @brief update_tiles: v = 0.5 v + 1.
+struct Affine
+{
+    KOKKOS_INLINE_FUNCTION double operator()(double v, std::int64_t, std::int64_t) const
+    {
+        return 0.5 * v + 1.0;
+    }
+};
+
+/// @brief update_tiles' uniform shortcut: the same map, the tile stays uniform.
+struct AffineUniform
+{
+    KOKKOS_INLINE_FUNCTION bool operator()(double& v) const
+    {
+        v = 0.5 * v + 1.0;
+        return true;
+    }
+};
+
+/// @brief reduce_tiles: the cells.
+struct CountElem
+{
+    KOKKOS_INLINE_FUNCTION double operator()(double, std::int64_t, std::int64_t) const
+    {
+        return 1.0;
+    }
+};
+struct CountUniform
+{
+    KOKKOS_INLINE_FUNCTION double operator()(double, std::int64_t cells) const
+    {
+        return static_cast<double>(cells);
+    }
+};
+
+/// @brief reduce_tiles: the values.
+struct SumElem
+{
+    KOKKOS_INLINE_FUNCTION double operator()(double v, std::int64_t, std::int64_t) const
+    {
+        return v;
+    }
+};
+struct SumUniform
+{
+    KOKKOS_INLINE_FUNCTION double operator()(double v, std::int64_t cells) const
+    {
+        return v * static_cast<double>(cells);
+    }
+};
+
+/// @brief reduce_tiles: the cells of materialised tiles whose value is not the one their
+///        indices give (the indices reach the element function right).
+struct WrongElem
+{
+    double inside;
+    double outside;
+
+    KOKKOS_INLINE_FUNCTION double operator()(double v, std::int64_t i, std::int64_t j) const
+    {
+        return v == (in_box(i, j) ? inside : outside) ? 0.0 : 1.0;
+    }
+};
+struct NoneUniform
+{
+    KOKKOS_INLINE_FUNCTION double operator()(double, std::int64_t) const
+    {
+        return 0.0;
+    }
+};
+
+/// @brief Cells of the tiled view whose value in to_host() is not @p inside in the box,
+///        @p outside elsewhere.
+template <typename Array, typename Map>
+std::int64_t mismatches(const Array& a, const Map& m, double inside, double outside)
+{
+    const std::vector<double> h    = a.to_host();
+    std::int64_t              miss = 0;
+    for (std::int64_t i = 0; i < nx; ++i)
+    {
+        for (std::int64_t j = 0; j < ny; ++j)
+        {
+            miss += h[static_cast<std::size_t>(m(i, j))] == (in_box(i, j) ? inside : outside) ? 0 : 1;
+        }
+    }
+    return miss;
+}
+
+/// @brief The tile operations on one variant.
+template <typename Array>
+void tile_ops(const char* variant)
+{
+    std::printf("tile operations, %s\n", variant);
+    constexpr bool any = std::is_same_v<Array, sa::zero_any::KokkosArray<double>>;
+    Array          a(md::tiled_size<32, 32>(nx, ny));
+    const auto     g = md::tiled_view<32, 32>(a.read(), nx, ny);
+    const auto     m = g.mapping();
+    char           line[256];
+
+    md::fill_box(a, g, {lo0, lo1}, {hi0, hi1}, 3.5);
+    std::int64_t miss = mismatches(a, m, 3.5, 0.0);
+    std::snprintf(line, sizeof line, "fill_box [100, 300) x [200, 900) = 3.5: %lld mismatches",
+                  static_cast<long long>(miss));
+    expect(miss == 0, line);
+    if constexpr (any)
+    {
+        std::int64_t crossed = 0; // tiles the box crosses without covering them
+        for (std::int64_t ti = lo0 / 32; ti <= (hi0 - 1) / 32; ++ti)
+        {
+            for (std::int64_t tj = lo1 / 32; tj <= (hi1 - 1) / 32; ++tj)
+            {
+                const bool covered = ti * 32 >= lo0 && (ti + 1) * 32 <= hi0 && tj * 32 >= lo1 && (tj + 1) * 32 <= hi1;
+                crossed += covered ? 0 : 1;
+            }
+        }
+        std::snprintf(line, sizeof line, "fill_box: %llu tiles materialised, %lld crossed without being covered",
+                      a.materialised(), static_cast<long long>(crossed));
+        expect(a.materialised() == static_cast<unsigned long long>(crossed), line);
+    }
+
+    const unsigned long long before = a.materialised();
+    md::update_tiles(a, g, Affine{}, AffineUniform{});
+    miss = mismatches(a, m, 2.75, 1.0);
+    std::snprintf(line, sizeof line, "update_tiles(0.5 v + 1, uniform shortcut): %lld mismatches, %llu -> %llu materialised",
+                  static_cast<long long>(miss), before, a.materialised());
+    expect(miss == 0 && (!any || a.materialised() == before), line);
+
+    md::update_tiles(a, g, Affine{});
+    miss = mismatches(a, m, 2.375, 1.5);
+    std::snprintf(line, sizeof line, "update_tiles(0.5 v + 1, no shortcut): %lld mismatches",
+                  static_cast<long long>(miss));
+    expect(miss == 0, line);
+
+    const auto   r     = md::tiled_view<32, 32>(a.read(), nx, ny);
+    const double cells = md::reduce_tiles(r, CountElem{}, CountUniform{});
+    const double sum   = md::reduce_tiles(r, SumElem{}, SumUniform{});
+    const double wrong = md::reduce_tiles(r, WrongElem{2.375, 1.5}, NoneUniform{});
+    const double cells_box = static_cast<double>((hi0 - lo0) * (hi1 - lo1));
+    const double want  = 2.375 * cells_box + 1.5 * (static_cast<double>(nx * ny) - cells_box);
+    std::snprintf(line, sizeof line, "reduce_tiles: %.0f cells, sum %.3f (%.3f), %.0f wrong in materialised tiles",
+                  cells, sum, want, wrong);
+    expect(cells == static_cast<double>(nx * ny) && std::abs(sum - want) <= 1e-9 * want && wrong == 0.0, line);
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -243,6 +401,9 @@ int main(int argc, char* argv[])
     one_variant<sa::zero_or_value::KokkosArray<double>>("zero_or_value (second value 4.5)");
     one_variant<sa::zero_any::KokkosArray<double>>("zero_any");
     mapping_and_3d();
+    tile_ops<sa::zero::KokkosArray<double>>("zero");
+    tile_ops<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
+    tile_ops<sa::zero_any::KokkosArray<double>>("zero_any");
     std::printf("%s: %d failure(s)\n", g_failures == 0 ? "PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

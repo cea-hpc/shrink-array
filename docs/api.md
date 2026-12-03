@@ -340,6 +340,28 @@ A host `pattern::Array`'s export keeps its motif chunks both ways: `DeviceArray(
 their motifs in the table, `image()` exports them as motif chunks. A write into a motif chunk
 gives it a buffer, filled from its motif (gpu_design.md 8.4).
 
+Multidimensional views (`chunk/device/kokkos_mdspan.h`, `chunk/device/kokkos_mdspan_tile_ops.h`,
+Kokkos only, experimental): the GPU counterpart of `chunk/mdspan.h`, in C++20 over
+`Kokkos::mdspan`. `md::view(acc, nx, ny)` (row-major) and `md::tiled_view<32, 32>(acc, nx, ny)`
+(`md::layout_tiled`: tile k is chunk k when the tile has S cells, 32 x 32 at 1024, 8 x 8 x 16 in
+3D) over `a.read()` (the element a value) or `a.write()` (the element a `Ref`: `f(i, j) = v`,
+`f(i, j) += v`), captured by value in a `KOKKOS_LAMBDA`; `f(i, j)`, not `f[i, j]` (nvcc has no
+C++23). `md::tiled_size<32, 32>(nx, ny)` is the size to give the array (the last tiles padded).
+The tiles, a phase each (a Kokkos fence first), over a tiled view `g` of `a` whose tile has S
+cells:
+
+| call | what it does |
+|---|---|
+| `md::fill_box(a, g, {lo...}, {hi...}, v)` | the box `[lo, hi)`, clipped, set to `v`: a tile it covers comes out uniform (a constant, no buffer, where the variant holds `v`), a tile it crosses keeps its other cells, the others are not touched |
+| `md::update_tiles(a, g, op)` | `v = op(v, i, j, ...)` on every cell inside the extents; a tile that comes out uniform folds |
+| `md::update_tiles(a, g, op, on_uniform)` | a compressed tile first: `on_uniform(v)` true, the tile stays uniform at the new `v`, no `op` call, no buffer |
+| `md::reduce_tiles(r, on_elem, on_uniform)` | a sum, one Kokkos team a tile: `on_uniform(v, cells)` once for a compressed tile, `on_elem(v, i, j, ...)` over a materialised one's cells |
+
+The functions are device functors, named types or `KOKKOS_LAMBDA`s defined outside a function that
+launches extended lambdas (nvcc refuses a local lambda type there). Not yet: sub-views, a tile
+chosen at run time for a `DynArray`.
+
+
 ## Names changed in 0.3
 
 The former names compiled until 0.3, deprecated; 0.4 removed them. A program written against
