@@ -119,10 +119,11 @@ enum class ProtocolChoice : std::uint8_t
 }
 
 /// @brief This phase's cost of the rare side: heavy_barrier() calls, and the
-///        membarrier() calls issued for them with their summed duration (one
+///        summed duration of the membarrier() calls issued for them (one
 ///        issuer at a time: the time the phase spent in a chain of them).
+///        choose_next_phase_protocol() takes them with exchange(0): a count
+///        added during the choice lands in the next phase, it is not lost.
 inline std::atomic<std::uint64_t> phase_heavy_requests{0};
-inline std::atomic<std::uint64_t> phase_membarriers{0};
 inline std::atomic<std::uint64_t> phase_membarrier_ns{0};
 /// @brief Phases run symmetric by choose_next_phase_protocol(), for
 ///        Runtime::chunk_stats().
@@ -199,7 +200,6 @@ inline void issue_membarrier() noexcept
                                errno);
     }
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0);
-    phase_membarriers.fetch_add(1, std::memory_order_relaxed);
     phase_membarrier_ns.fetch_add(static_cast<std::uint64_t>(ns.count()), std::memory_order_relaxed);
 #endif
 }
@@ -264,6 +264,49 @@ inline void heavy_barrier() noexcept
     }
 }
 
+/// @brief Check builds: set while choose_next_phase_protocol() runs.
+inline std::atomic<bool> choosing{false};
+
+/// @brief Entry of choose_next_phase_protocol(), check builds: a second caller
+///        while one is choosing breaks its single-threaded contract.
+inline void enter_choice() noexcept
+{
+    if constexpr (build_config::any_check)
+    {
+        if (choosing.exchange(true, std::memory_order_acquire))
+        {
+            CHUNK_INVARIANT_FAILED("dekker::choose_next_phase_protocol() called by two threads at once: it runs "
+                                   "only at a phase end, where no thread writes or reads through the handshake");
+        }
+    }
+}
+
+/// @brief Exit of choose_next_phase_protocol(), check builds.
+inline void leave_choice() noexcept
+{
+    if constexpr (build_config::any_check)
+    {
+        choosing.store(false, std::memory_order_release);
+    }
+}
+
+/// @brief enter_choice() / leave_choice() around the choice, every return.
+struct ChoiceGuard
+{
+    ChoiceGuard() noexcept
+    {
+        enter_choice();
+    }
+    ~ChoiceGuard()
+    {
+        leave_choice();
+    }
+    ChoiceGuard(const ChoiceGuard&)            = delete;
+    ChoiceGuard& operator=(const ChoiceGuard&) = delete;
+    ChoiceGuard(ChoiceGuard&&)                 = delete;
+    ChoiceGuard& operator=(ChoiceGuard&&)      = delete;
+};
+
 /**
  * @brief Between two phases: the shape of the next one, from the cost of the
  *        rare side in the phase just ended.
@@ -285,7 +328,13 @@ inline void heavy_barrier() noexcept
  *          their regions, and of the next phase's, publish the new value.
  *          Those passes run in the new shape and count towards the next
  *          phase. Elsewhere the shape stays what it was. Single-threaded: the
- *          state below is the caller's alone.
+ *          state below is the caller's alone. That contract carries the
+ *          protocol, not only the statistics: a choice made while a phase
+ *          runs could change asymmetric_mode under its writers, and
+ *          phase_start and ns_per_request are plain variables. The counters
+ *          are taken with exchange(0) and lose nothing either way. Check
+ *          builds stop on two callers at once (ChoiceGuard); the callers
+ *          (type_state_registry.cpp) run it with no team active.
  */
 inline void choose_next_phase_protocol() noexcept
 {
@@ -296,9 +345,10 @@ inline void choose_next_phase_protocol() noexcept
 
         static double ns_per_request = 0.0; // last asymmetric phase's
 
+        [[maybe_unused]] const ChoiceGuard guard;
+
         const auto now      = std::chrono::steady_clock::now();
         const auto requests = phase_heavy_requests.exchange(0, std::memory_order_relaxed);
-        phase_membarriers.store(0, std::memory_order_relaxed);
         const auto chain_ns = phase_membarrier_ns.exchange(0, std::memory_order_relaxed);
         if (!membarrier_ready.load(std::memory_order_relaxed) || protocol_choice() != ProtocolChoice::automatic)
         {
