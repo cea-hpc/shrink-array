@@ -1207,3 +1207,69 @@ arrays:
 No append left, the memory at the end unchanged (+2 MB of 9.86 GB on the small windows), the
 checksums equal to flat's; the device_ validations and kokkos_validation pass on all three.
 zero_or_value now sits between zero and zero_any on the large windows too, as on the small.
+
+## mdspan on the GPU (December 2026, e194e267d to fdb8a4cbb)
+
+**The cpp23 branch's mdspan views, ported to the device in C++20.** chunk/mdspan.h (cpp23) needs
+C++23 (deducing this in layout_tiled, `f[i, j]`), which nvcc 13 does not compile, and its accessor
+calls the host array's `operator[]`. On the gpu branch, `chunk/device/kokkos_mdspan.h` builds the
+views on `Kokkos::mdspan` (the reference implementation Kokkos 5.3 ships, its members
+`__host__ __device__`), over a device array's accesses: `a.read()` (a `device::View`, the element
+a value) or `a.write()` (a `facade::WriteAccess`, the element a `Ref`, `=` and `+=` through the
+write path). The view holds the access by value and is captured by value in a `KOKKOS_LAMBDA`;
+`f(i, j)`, not `f[i, j]`.
+
+- **e194e267d, views**: `md::view` (row-major) and `md::tiled_view<T0, T1, ...>`;
+  `md::layout_tiled` is cpp23's without deducing this, with the same storage (an array written
+  through one reads alike through the other). With T0 x T1 x ... = S, tile k is chunk k.
+- **f065217d2, tile operations** (`kokkos_mdspan_tile_ops.h`): `fill_box`, `update_tiles` (with
+  an `on_uniform` shortcut that maps a compressed tile's constant once) and `reduce_tiles`. The
+  writes go a tile per block through `Writer::write`, as `parallel_for_chunks`: a tile that comes
+  out uniform folds with no buffer, and `finish(f)` recovers an exhausted arena. `reduce_tiles` is
+  one Kokkos team a tile, a compressed tile one `on_uniform` call.
+- **f5c5528a1, sub-views**: `md::submdspan` is `Kokkos::submdspan`. A row-major view takes any
+  slices; a tiled view takes rank-preserving slices aligned on its tiles, and its sub-view stays
+  tiled in its parent's grid (the mapping keeps the parent's tile strides). Kokkos 5.3 hands a pair
+  slice over as an `extent_slice`, not a pair. The tile operations take a tiled sub-view.
+- **fdb8a4cbb, DynArray**: in `visit()`, S is a constant again. `md::chunk_tiled_view` tiles the
+  array of the moment with one chunk a tile, shape `md::tile_shape<Rank>(S)` (cpp23's rule);
+  `md::chunk_tiled_size(s, ...)` sizes it at run time. No `layout_tiled_dyn` is needed.
+
+`kokkos_mdspan_validation`, 1000 x 1500 doubles (not multiples of the tile), the same figures on
+the GH200 and the MI300A. The chunks left materialised after `compress()`:
+
+| | row-major | tiled 32 x 32 |
+|---|---|---|
+| `zero` | 858 of 1464 | 332 of 1504 |
+| `zero_or_value` (second value 4.5) | 858 of 1464 | 170 of 1504 |
+| `zero_any` | 800 of 1464 | 170 of 1504 |
+
+The tile operations on zero_any:
+- `fill_box` over [100, 300) x [200, 900) materialises the 56 tiles the box crosses without
+  covering them, and no others.
+- `update_tiles` with the uniform shortcut keeps them at 56.
+- `reduce_tiles` counts 1500000 cells.
+
+DynArray at 256 / 512 / 1024 / 2048, its tiles 16 x 16, 16 x 32, 32 x 32 and 32 x 64:
+
+| chunk size | 256 | 512 | 1024 | 2048 |
+|---|---|---|---|---|
+| chunks materialised | 354 of 5922 | 211 of 2961 | 170 of 1504 | 105 of 768 |
+
+Two nvcc constraints shaped the code:
+- nvcc takes no local lambda type as a template argument of a function that holds extended
+  lambdas. The functions given to the tile operations, and the view factories of the test, are
+  therefore named functors.
+- Kokkos's `MDRangePolicy` needs `IndexType<std::int64_t>` to match the views' index type.
+
+One open point. On the MI300A, the first run at f5c5528a1 found 6 wrong cells after the write
+through a tiled write sub-view (`Writer::assign` through `Ref`, zero_any). It was not seen again:
+- about 1250 later runs of `kokkos_mdspan_validation` on the same node passed;
+- a stress that repeats the sequence in one process passed 1000 iterations;
+- 200 runs each of the `device_assign`, `device_write`, `device_api` and `device_range`
+  validations and `kokkos_validation` passed;
+- the GH200 passed 41 of 41.
+
+The test now prints the wrong cells (index, chunk, value) so that a recurrence says whether they
+fell back to the chunk's old constant (a lost `written` bit: mark_written's HIP lane-grouping path,
+03e4ab4e4, first to look at).
