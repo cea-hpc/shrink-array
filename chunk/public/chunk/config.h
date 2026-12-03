@@ -508,9 +508,10 @@ inline constexpr bool read_dep_order = false;
  *          threads outlive the phase, and one that READS outside it (allowed: the
  *          contract binds the writers only) may be inside an announced section when the
  *          shape would change (non-optimistic reads; read_reclaim.h, announce_fence()).
- *          A phase dense in membarrier() calls there keeps paying the kernel's
- *          serialisation; an application whose bulk fills run at high thread counts sets
- *          CHUNK_DEKKER=symmetric.
+ *          Measured, it costs nothing: on GH200 (64, 256 threads) and Grace (72, 144),
+ *          shrink_bench under std and TBB shows no membarrier() storm, and
+ *          CHUNK_DEKKER=symmetric was 1 to 15 % slower in every case (2026-12-03). The
+ *          setting stays there for a workload that would show one.
  */
 #if defined(__linux__) && !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool asymmetric_dekker = true;
