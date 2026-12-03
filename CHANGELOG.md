@@ -118,6 +118,13 @@ the tag's checksum to the recipe.
   `same_value` and `identity_less` read the parts of a `std::complex` or a `std::array` through
   `internal::part()`, since `real()`, `imag()` and `std::array::operator[]` are host functions
   to nvcc. nvcc only warns about such a call, so the check builds with `-Werror=all-warnings`.
+- `CHUNK_DEKKER` (`auto`, `asymmetric`, `symmetric`) is a documented user setting
+  (docs/environment_variables.md): the shape of the write/compression handshake. `auto` chooses
+  it per phase under OpenMP and keeps the asymmetric one under the std and TBB backends, where
+  `symmetric` is the way out when bulk fills at high thread counts spend their time in
+  `membarrier()`. Values are now matched exactly: `0` means `auto`, as for the other variables
+  (it pinned the asymmetric shape), and an unknown value is `auto` with a warning on the `env`
+  channel (any value not starting with `s` pinned the asymmetric shape, silently).
 
 ### Changed
 
@@ -168,6 +175,12 @@ the tag's checksum to the recipe.
   when it disagrees, the chunk stays and the counters are set from the buffer. One scan of a
   chunk per fold. Found by `differential_validation` (`bool`, seed 6); `alloc_chunk_validation`
   has the case (`mixed`). OpenMP builds were not affected (no counters).
+- The `membarrier()` registration ran once per element type instead of once per process: the
+  first arrays of several element types built on several threads at once each ran it, and
+  each wrote the start time of the phase (a plain variable) and the protocol shape, which a
+  late one could change under a phase already started. Eight threads, eight types: eight
+  registrations, on every run. It now runs once, the other callers waiting for it;
+  `membarrier_init_validation` checks the count.
 
 ## 0.4.0 -- 2026-11-23
 

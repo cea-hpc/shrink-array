@@ -21,6 +21,7 @@
 #include <cerrno>  // errno (heavy_barrier's failed membarrier)
 #include <cstdint> // uint32_t (the ring_log payloads), uint64_t (heavy_barrier's tickets)
 #include <cstdlib> // std::getenv (CHUNK_DEKKER)
+#include <cstring> // std::strcmp (CHUNK_DEKKER)
 #include <chrono>  // std::chrono::steady_clock (the per-phase cost of the rare side)
 
 #include "chunk/config.h"                   // chunk_config::asymmetric_dekker, chunk_config::ring_log_debug
@@ -29,6 +30,7 @@
 #include "chunk/internal/immortal.h"        // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (heavy_barrier's failed membarrier)
 #include "chunk/internal/cpu_pause.h"       // CHUNK_CPU_PAUSE (heavy_barrier's wait for a combined call)
+#include "chunk/internal/env_parse.h"       // warn_invalid_env (CHUNK_DEKKER)
 
 #ifdef __linux__
     #include <sys/syscall.h> // SYS_membarrier
@@ -90,17 +92,28 @@ enum class ProtocolChoice : std::uint8_t
     symmetric
 };
 
-/// @brief The run's CHUNK_DEKKER setting, read once.
+/// @brief The run's CHUNK_DEKKER setting, read once: `auto`, `asymmetric` or
+///        `symmetric`; unset, empty or `0` is `auto` (the rule of
+///        docs/environment_variables.md), any other value too, with a warning.
 [[nodiscard]] inline ProtocolChoice protocol_choice() noexcept
 {
     static const ProtocolChoice choice = []
     {
         const char* env = std::getenv("CHUNK_DEKKER");
-        if (env == nullptr || env[0] == '\0' || (env[0] == 'a' && env[1] == 'u'))
+        if (env == nullptr || env[0] == '\0' || std::strcmp(env, "0") == 0 || std::strcmp(env, "auto") == 0)
         {
             return ProtocolChoice::automatic;
         }
-        return env[0] == 's' ? ProtocolChoice::symmetric : ProtocolChoice::asymmetric;
+        if (std::strcmp(env, "asymmetric") == 0)
+        {
+            return ProtocolChoice::asymmetric;
+        }
+        if (std::strcmp(env, "symmetric") == 0)
+        {
+            return ProtocolChoice::symmetric;
+        }
+        warn_invalid_env("CHUNK_DEKKER", env);
+        return ProtocolChoice::automatic;
     }();
     return choice;
 }
@@ -373,7 +386,11 @@ inline void choose_next_phase_protocol() noexcept
             case ProtocolChoice::symmetric:
                 return "symmetric (fences; CHUNK_DEKKER)";
             default:
-                return "per phase (asymmetric, symmetric after a phase dense in membarriers)";
+                // The choice per phase is made at OpenMP phase ends only (config.h).
+                return build_config::use_openmp
+                           ? "per phase (asymmetric, symmetric after a phase dense in membarriers)"
+                           : "asymmetric (plain store + membarrier on the rare side; auto: no choice per phase "
+                             "outside OpenMP)";
         }
     }
 }
