@@ -377,8 +377,12 @@ fonction qui lance des lambdas étendues (nvcc y refuse un type de lambda local)
 `md::submdspan(f, tranches...)` (`Kokkos::submdspan`) : une vue par lignes prend toutes les
 tranches, une vue par tuiles `md::full_extent` ou des paires `(début, fin)` qui commencent sur une
 tuile et finissent sur une tuile ou au bord (sinon `Kokkos::abort`), et reste tuilée dans la
-grille de son parent -- les opérations par tuile la prennent et ne touchent rien hors d'elle. Pas
-encore : une tuile choisie à l'exécution pour un `DynArray`.
+grille de son parent -- les opérations par tuile la prennent et ne touchent rien hors d'elle. La
+taille de chunk d'un `DynArray` est choisie à l'exécution, et ses noyaux prennent le tableau du
+moment dans `visit()`, où S est une constante : `md::chunk_tiled_view(acc, nx, ny)` le découpe en
+une tuile par chunk (`md::tile_shape<Rank>(S)` : 16 x 16 à 256, 16 x 32 à 512, 32 x 32 à 1024,
+32 x 64 à 2048, 8 x 8 x 16 à 1024 en 3D), `md::chunk_tiled_size(s, nx, ny)` dimensionne le
+tableau à l'exécution. Après `rechunk_to()`, les données restent disposées pour l'ancienne tuile.
 
 
 ## Noms changés en 0.3

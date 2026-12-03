@@ -36,6 +36,9 @@
  *          covering them. Then sub-views (md::submdspan): row-major and tiled, read in a kernel
  *          against their parent, written through a tiled write sub-view, and the tile
  *          operations on a tiled sub-view (fill_box, reduce_tiles: nothing outside it changes).
+ *          Then a DynArray at each chunk size (256 to 2048), in visit(): the field through
+ *          md::chunk_tiled_view (a tile per chunk, its shape tile_shape(S)), read back in a
+ *          kernel, fill_box and reduce_tiles on it.
  *          Exit status 0 when every check passes.
  */
 
@@ -518,6 +521,82 @@ void sub_views()
     }
 }
 
+/// @brief In visit(): the field through a chunk-tiled write view, compress(), read back,
+///        fill_box over the disk's bounding box, reduce_tiles; the results in @p out.
+struct DynStep
+{
+    std::int64_t*       miss;
+    double*             cells;
+    unsigned long long* mat;
+    std::int64_t*       tile0;
+    std::int64_t*       tile1;
+
+    template <typename A>
+    void operator()(A& x) const
+    {
+        {
+            const auto w = md::chunk_tiled_view(x.write(), nx, ny);
+            Kokkos::parallel_for(
+                "dyn write", Policy2({0, 0}, {nx, ny}), KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) {
+                    w(i, j) = field(i, j);
+                });
+            x.end_write();
+        }
+        x.compress();
+        *mat = x.materialised();
+        const auto r = md::chunk_tiled_view(x.read(), nx, ny);
+        *tile0       = r.mapping().tile_extent(0);
+        *tile1       = r.mapping().tile_extent(1);
+        std::int64_t m = 0;
+        Kokkos::parallel_reduce(
+            "dyn read", Policy2({0, 0}, {nx, ny}),
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t & acc) {
+                acc += r(i, j) == field(i, j) ? 0 : 1;
+            },
+            m);
+        md::fill_box(x, r, {250, 450}, {750, 950}, 3.5); // the disk's bounding box
+        const auto r2 = md::chunk_tiled_view(x.read(), nx, ny);
+        std::int64_t m2 = 0;
+        Kokkos::parallel_reduce(
+            "dyn read 2", Policy2({0, 0}, {nx, ny}),
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t & acc) {
+                const bool in = i >= 250 && i < 750 && j >= 450 && j < 950;
+                acc += r2(i, j) == (in ? 3.5 : field(i, j)) ? 0 : 1;
+            },
+            m2);
+        *miss  = m + m2;
+        *cells = md::reduce_tiles(r2, CountElem{}, CountUniform{});
+    }
+};
+
+void dyn_arrays()
+{
+    std::printf("DynArray, a tile per chunk (chunk_tiled_view)\n");
+    for (const unsigned int s : {256U, 512U, 1024U, 2048U})
+    {
+        sa::zero_any::KokkosDynArray<double> a(md::chunk_tiled_size(s, nx, ny), s);
+        std::int64_t                         miss = -1, t0 = 0, t1 = 0;
+        double                               cells = 0;
+        unsigned long long                   mat   = 0;
+        a.visit(DynStep{&miss, &cells, &mat, &t0, &t1});
+        char line[256];
+        std::snprintf(line, sizeof line,
+                      "chunk size %u: tile %lld x %lld, %lld cells held, %llu of %lld chunks materialised, %lld "
+                      "mismatches, reduce_tiles %.0f cells",
+                      s, static_cast<long long>(t0), static_cast<long long>(t1), static_cast<long long>(a.size()),
+                      mat, static_cast<long long>(a.size() / s), static_cast<long long>(miss), cells);
+        expect(miss == 0 && t0 * t1 == static_cast<std::int64_t>(s) && a.chunk_size() == s &&
+                   a.size() == md::chunk_tiled_size(s, nx, ny) && cells == static_cast<double>(nx * ny),
+               line);
+    }
+    {
+        const auto t = md::tile_shape<3>(1024);
+        const auto u = md::tile_shape<2>(512);
+        expect(t[0] == 8 && t[1] == 8 && t[2] == 16 && u[0] == 16 && u[1] == 32,
+               "tile_shape: 1024 in 3D is 8 x 8 x 16, 512 in 2D 16 x 32");
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -533,6 +612,7 @@ int main(int argc, char* argv[])
     tile_ops<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
     tile_ops<sa::zero_any::KokkosArray<double>>("zero_any");
     sub_views();
+    dyn_arrays();
     std::printf("%s: %d failure(s)\n", g_failures == 0 ? "PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
