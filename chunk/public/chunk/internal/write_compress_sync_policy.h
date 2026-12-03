@@ -58,16 +58,18 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
  *
  *          The expedited command must be registered once, before use;
  *          register_membarrier() does so from the policy's ensure_initialized(),
- *          i.e. from the first array's constructor of each variant -- before
- *          any parallel write. A failed registration (kernel < 4.14, seccomp,
- *          not Linux) leaves membarrier_ready false and every announce below
- *          keeps its symmetric shape, so the protocol is never weaker than
- *          the symmetric one, only faster when it can be.
+ *          i.e. from the first array's constructor of each element type --
+ *          before any parallel write -- and runs its body once per process,
+ *          however many policies reach it at once. A failed registration
+ *          (kernel < 4.14, seccomp, not Linux) leaves membarrier_ready false
+ *          and every announce below keeps its symmetric shape, so the
+ *          protocol is never weaker than the symmetric one, only faster when
+ *          it can be.
  */
 namespace dekker
 {
 /// @brief True once membarrier() is registered and heavy_barrier() may rely on it.
-/// Written once, before the parallel regions, by register_membarrier();
+/// Written once per process, before the parallel regions, by register_membarrier();
 /// atomic so the readers need no other ordering (a relaxed load is a plain
 /// load on every target).
 inline std::atomic membarrier_ready{false};
@@ -118,30 +120,44 @@ inline std::atomic<std::uint64_t> chosen_phases{0};
 ///        the registration, then each phase end. Written single-threaded.
 inline std::chrono::steady_clock::time_point phase_start{};
 
+/// @brief Bodies of register_membarrier() run: 1 once the first array of the
+///        process is built, whatever the number of policies (element types)
+///        that reach it, and from however many threads at once.
+///        membarrier_init_validation checks it.
+inline std::atomic<unsigned> registrations{0};
+
 /// @brief Register MEMBARRIER_CMD_PRIVATE_EXPEDITED for this process.
-/// @return true if heavy_barrier() will use it; idempotent.
+/// @return true if heavy_barrier() will use it.
+/// @details Once per PROCESS, not per caller: every policy (one per element
+///          type) calls it from its own once-only ensure_initialized(), and
+///          the first arrays of two element types may be built on two
+///          threads at once. The body is a function-local static's
+///          initialiser, so it runs once and the other callers wait for it
+///          (and see its stores); a second body would write phase_start
+///          under the first and could rewrite asymmetric_mode under a phase
+///          another thread had already started. A failed registration is
+///          not retried either. The body runs in every threaded build (only
+///          the syscall depends on chunk_config::asymmetric_dekker), so
+///          `registrations` counts it everywhere: membarrier_init_validation
+///          checks the 1.
 inline bool register_membarrier() noexcept
 {
-    if constexpr (!chunk_config::asymmetric_dekker)
+    static const bool registered = []() noexcept
     {
-        return false;
-    }
-    else
-    {
+        registrations.fetch_add(1, std::memory_order_relaxed);
+        long rc = -1;
 #if defined(__linux__) && defined(SYS_membarrier)
-        if (membarrier_ready.load(std::memory_order_relaxed))
+        if constexpr (chunk_config::asymmetric_dekker)
         {
-            return true;
+            rc = ::syscall(SYS_membarrier, membarrier_cmd_register_private_expedited, 0, 0);
         }
-        const long rc = ::syscall(SYS_membarrier, membarrier_cmd_register_private_expedited, 0, 0);
-        phase_start   = std::chrono::steady_clock::now();
+#endif
+        phase_start = std::chrono::steady_clock::now();
         membarrier_ready.store(rc == 0, std::memory_order_release);
         asymmetric_mode.store(rc == 0 && protocol_choice() != ProtocolChoice::symmetric, std::memory_order_release);
         return rc == 0;
-#else
-        return false;
-#endif
-    }
+    }();
+    return registered;
 }
 
 /// @brief Combining of concurrent heavy barriers: tickets handed out to the
