@@ -501,6 +501,16 @@ inline constexpr bool read_dep_order = false;
  *          high thread counts, 256 threads on GH200 -- is followed by a symmetric one, and
  *          the asymmetric shape comes back once the rare side is rare again. CHUNK_DEKKER=
  *          asymmetric / symmetric pins one shape for the run.
+ *
+ *          Std and TBB backends: no choice per phase, the shape registered at start-up
+ *          (asymmetric) is kept for the run -- an assumed limitation. Their phase ends
+ *          are not points where nothing reads through the handshake: the application's
+ *          threads outlive the phase, and one that READS outside it (allowed: the
+ *          contract binds the writers only) may be inside an announced section when the
+ *          shape would change (non-optimistic reads; read_reclaim.h, announce_fence()).
+ *          A phase dense in membarrier() calls there keeps paying the kernel's
+ *          serialisation; an application whose bulk fills run at high thread counts sets
+ *          CHUNK_DEKKER=symmetric.
  */
 #if defined(__linux__) && !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool asymmetric_dekker = true;
