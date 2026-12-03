@@ -454,6 +454,13 @@ class Array
         headroom_due_ = true;
     }
 
+    /// @brief The most buffers one write phase of this array has needed (expect_phase_demand()
+    ///        included): what writer() keeps free, a quarter more. rechunk_copy() hands it on.
+    [[nodiscard]] unsigned long long phase_demand() const noexcept
+    {
+        return peak_demand_;
+    }
+
     /// @brief a(i) = f(i) for i in [@p lo, @p hi) by the chunk-aligned loop, then finish(f).
     ///        f: `T operator()(std::int64_t) const`, a function of i.
     template <int BLOCK = default_block, typename F>
