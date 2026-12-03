@@ -1085,3 +1085,44 @@ hardware counters).
 
 Next: the MI300A's rewrite kernels on large windows; the write kernels themselves (27 us against 3.4);
 `compress()` in the loop; then Arcane.
+
+## The device arrays' tables (December 2026, at 03e4ab4e4)
+
+**The device arrays' tables (December 2026, at 7b4bde853, 126f208ee, ad6134977 and
+03e4ab4e4).** Besides its buffers and its chunk descriptors, a device array holds tables sized
+by its length whatever its chunks hold: the `written` bitmap (a bit an element), the
+append-buffer and the failed-span list. The memory the bench reported counted none of them.
+`kokkos_shrink_bench 27 2000 13421 10 all` on the MI300A, the memory at the end:
+
+| | zero_any: tables | zero_any: all arrays | zero | zero_or_value |
+|---|---|---|---|---|
+| reported before 7b4bde853 | not counted | 0.932 GB (5.5 % of flat) | | |
+| 7b4bde853: `table_bytes()` counted | 0.687 GB | 1.619 GB (9.6 %) | | |
+| 126f208ee and ad6134977 | 0.359 GB | 1.292 GB (7.7 %) | 5.942 GB, tables 0.361 | 2.673 GB, tables 0.351 |
+| 03e4ab4e4 | 0.074 GB | 1.021 GB (6.1 %) | 5.750 GB, tables 0.074 | 2.445 GB, tables 0.083 |
+
+- **7b4bde853**: `table_bytes()` of `Array` and `DeviceArena`, counted by the facade's
+  `bytes()`; the bench prints the tables' share of what it holds. A double array of 2^27 at
+  S = 1024 had 16 MB of `written` bits, a 16 MB append-buffer (the bench's 2^20 entries at
+  least) and 6.3 MB of failed spans.
+- **126f208ee**: the bench's append-buffers are `phase_append()`, two windows and 1024 entries
+  (a phase assigns an array 2 x interval + 768 times at most), without the 2^20 floor.
+- **ad6134977**: a failed span is one 64-bit word, not three (`span_of()`, `span_bounds()`:
+  log2(S) bits for the offset and as many for the length, S at most 2^20). The list keeps its
+  two spans a chunk: a caller's kernel writes spans the library does not know, so it cannot
+  start small and grow.
+- **03e4ab4e4**: the `written` bits sit behind the buffer, in its arena slot
+  (`mark_units_v`, `slot_units_v`: S / 8 bytes at least, padded to keep the next buffer 32-byte
+  aligned), not in a table of S / 32 words a chunk. Only chunks with a buffer pay for them.
+  Packed `Bit` keeps its table: behind a buffer of S bits they would double it.
+
+03e4ab4e4 against ad6134977 in one job (MI300A, two runs each, the loop total of all arrays):
+zero_any 4034 and 3983 ms against 3970 and 3981, zero 3093 and 3081 against 3082 and 3086,
+zero_or_value 3799 and 3788 against 3765 and 3790; the checksums equal. The same binary ran
+zero_any in 4.40 s the day before: compare within one job only. Tests at 03e4ab4e4: the 16
+`device_` tests and `kokkos_validation` on the MI300A and the GH200, the CUDA and Kokkos tests
+on a T1000 (S = 256).
+
+The GH200 at 03e4ab4e4, the same run: the same bytes held, tables included; the loop total of
+all arrays 2157 ms (1.95x flat) in zero_any, 1662 ms (1.50x) in zero, 2033 ms (1.84x) in
+zero_or_value. No GH200 run before the change to compare with.
