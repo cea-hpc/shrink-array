@@ -43,6 +43,11 @@
  *          pattern runs dst.compress() for its motifs. src is left as it was: the memory peak
  *          is both arrays (an arena is freed whole, not by buffer: freeing src's chunks as the
  *          copy goes would not lower it).
+ *          dst also takes src's phase demand (Array::phase_demand(), in its own chunks): its
+ *          arena starts at the chunks the copy materialises, and the next phase as large as
+ *          src's largest would find it short and send its writes to the append-buffer, sized
+ *          from that small arena -- writes lost (kokkos_shrink_bench, windows of 3 x 10^5
+ *          elements, the extras re-chunked by the advisor: "20739 writes lost").
  *
  *          A dynamic chunk size over these: chunk/device/dyn_array.h.
  */
@@ -370,6 +375,12 @@ void rechunk_copy(const Array<T, S, V>& src, Array<T, S2, V>& dst)
     if constexpr (V == Variant::pattern)
     {
         (void)dst.compress();
+    }
+    // src's largest phase in dst's chunks, rounded up: kept free by dst's next writer().
+    const unsigned long long d = src.phase_demand();
+    if (d > 0)
+    {
+        dst.expect_phase_demand((d * S + S2 - 1) / S2 + 1);
     }
 }
 

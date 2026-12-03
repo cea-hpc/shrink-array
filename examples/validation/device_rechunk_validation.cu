@@ -38,6 +38,11 @@
  *            deadbands, the coarsening's multiple and cap, cooldown, anti-reversal, back-off --
  *            then consider() on a DynArray, applied and under dry_run (a dry-run decision
  *            counts as applied: it does not come back after each cooldown).
+ *          - the phase demand across a re-chunk: a phase of Writer::assign over 4 x 10^5
+ *            elements, the window folded back, rechunk_to(256), the same phase again (zero_any
+ *            double): the new array's arena started at the one buffer the copy needed and its
+ *            append-buffer at 4096 entries, the phase lost its writes before rechunk_copy handed
+ *            the demand on (kokkos_shrink_bench, windows of 3 x 10^5: "writes lost").
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -45,6 +50,7 @@
 #include <cstdio>    // std::printf, std::snprintf
 #include <exception> // std::exception
 #include <stdexcept> // std::invalid_argument
+#include <string>    // std::string (run_demand)
 #include <vector>    // std::vector
 
 #include "chunk/device/backend.h"   // allocate, copy, release, synchronize
@@ -119,6 +125,58 @@ __global__ void twice(ViewT v, T* out)
     {
         out[i] = T{2} * v(i);
     }
+}
+
+/// @brief a(i) = i + 1 for i in [0, m), through Writer::assign.
+template <typename W>
+__global__ void ramp(W w, std::int64_t m)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; i < m; i += stride)
+    {
+        w.assign(i, static_cast<double>(i + 1));
+    }
+}
+
+/// @brief The largest phase's demand handed on by rechunk_to (rechunk_copy).
+void run_demand()
+{
+    std::printf("[phase demand across a re-chunk, zero_any double]\n");
+    const std::int64_t                  n = std::int64_t{1} << 20;
+    const std::int64_t                  m = 400000;
+    sa::zero_any::DeviceDynArray<double> a(n, 1024);
+    const auto                          phase = [&]()
+    {
+        a.visit([&](auto& x) { ramp<<<512, 256>>>(x.writer(), m); });
+        a.visit([](auto& x) { x.finish(); });
+    };
+    phase();
+    sd::fill_range(a, 0, m, 0.0);
+    (void)a.compress();
+    const unsigned long long before = a.visit([](const auto& x) { return x.phase_demand(); });
+    a.rechunk_to(256);
+    const unsigned long long after = a.visit([](const auto& x) { return x.phase_demand(); });
+    bool        threw = false;
+    std::string what;
+    try
+    {
+        phase();
+    }
+    catch (const std::exception& e)
+    {
+        threw = true;
+        what  = e.what();
+    }
+    std::vector<double> want(static_cast<std::size_t>(n), 0.0);
+    for (std::int64_t i = 0; i < m; ++i)
+    {
+        want[static_cast<std::size_t>(i)] = static_cast<double>(i + 1);
+    }
+    const bool ok = !threw && a.to_host() == want;
+    char       line[200];
+    std::snprintf(line, sizeof line, "demand %llu at 1024 -> %llu at 256; the phase again: %s", before, after,
+                  threw ? what.substr(0, 60).c_str() : (ok ? "every write kept" : "wrong elements"));
+    expect(ok && after >= 4 * before, line);
 }
 
 template <typename A>
@@ -431,6 +489,7 @@ int main()
             run<sa::pattern::DeviceDynArray<int>>("pattern", start);
         }
         run_decider();
+        run_demand();
     }
     catch (const std::exception& e)
     {
