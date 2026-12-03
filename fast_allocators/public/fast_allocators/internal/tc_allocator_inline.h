@@ -737,12 +737,12 @@ void* FixedGeometrySlab<ElementBytes, BlockBytes>::alloc() noexcept
 
     if (first_free != -1)
     {
-        elem_ptr += first_free * element_size;
+        elem_ptr += static_cast<std::ptrdiff_t>(first_free) * element_size;
         first_free = load_from_bytes<T>(elem_ptr);
     }
     else
     {
-        elem_ptr += used_size * element_size;
+        elem_ptr += static_cast<std::ptrdiff_t>(used_size) * element_size;
         ++used_size;
     }
     return static_cast<void*>(elem_ptr);
@@ -753,12 +753,12 @@ void FixedGeometrySlab<ElementBytes, BlockBytes>::free_block(int elem) noexcept
 {
     if (elem == (used_size - 1))
     {
-        store_to_bytes(data + (elem * element_size), T{-1});
+        store_to_bytes(data + (static_cast<std::ptrdiff_t>(elem) * element_size), T{-1});
         --used_size;
     }
     else
     {
-        store_to_bytes(data + (elem * element_size), static_cast<T>(first_free));
+        store_to_bytes(data + (static_cast<std::ptrdiff_t>(elem) * element_size), static_cast<T>(first_free));
         first_free = elem;
     }
     --n_live;
@@ -767,13 +767,15 @@ void FixedGeometrySlab<ElementBytes, BlockBytes>::free_block(int elem) noexcept
 template <unsigned int ElementBytes, unsigned int BlockBytes>
 int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
 {
-    if (const long ps = page_size(); ps > 0 && (2 * block_size) % ps == 0)
+    // The mapping is twice the block, trimmed to an aligned block: in
+    // uintptr_t from the start, not an int product widened afterwards.
+    constexpr uintptr_t block_bytes   = block_size;
+    constexpr uintptr_t mapping_bytes = 2 * block_bytes;
+    if (const long ps = page_size(); ps > 0 && mapping_bytes % static_cast<uintptr_t>(ps) == 0)
     {
         use_mmap_ = true;
 
-        const uintptr_t block_bytes = block_size;
-
-        auto* mapping = static_cast<std::byte*>(map_anonymous(2 * block_size));
+        auto* mapping = static_cast<std::byte*>(map_anonymous(mapping_bytes));
 
         data = mapping + ((0 - address_bits(mapping)) & (block_bytes - 1)); // align up
 
@@ -783,7 +785,7 @@ int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
             const int err = errno;
             CHUNK_LOG(warn, alloc, "munmap (head trim) failed: {} -- surplus left mapped", std::strerror(err));
         }
-        if (munmap(data + block_size, (2 * block_size) - (lng + block_size)) == -1)
+        if (munmap(data + block_bytes, mapping_bytes - (lng + block_bytes)) == -1)
         {
             const int err = errno;
             CHUNK_LOG(warn, alloc, "munmap (tail trim) failed: {} -- surplus left mapped", std::strerror(err));

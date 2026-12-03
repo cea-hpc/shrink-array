@@ -887,7 +887,7 @@ class TCSlabPool
     ///        instance's arena (fast_alloc::SlabArena::advise_recycled).
     /// @param keep_bytes Bytes of them to leave resident (SlabArena::advise_recycled).
     /// @return Number of slabs advised.
-    std::size_t advise_recycled_slabs(std::size_t keep_bytes = 0) const noexcept;
+    [[nodiscard]] std::size_t advise_recycled_slabs(std::size_t keep_bytes = 0) const noexcept;
 
     /**
      * @brief Choose which arena this pool's slabs are drawn from.
