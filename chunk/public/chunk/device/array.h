@@ -1481,8 +1481,14 @@ unsigned long long Array<T, S, V>::compress_end(FoldCounts counts)
     {
         const auto               chunks = static_cast<unsigned long long>(n_chunks_);
         const unsigned long long keep   = headroom() > peak_cycle_ ? headroom() : peak_cycle_;
-        (void)arena_.release_free(keep < chunks ? keep : chunks); // the emptied arenas, back to the device
-        free_known_ = false;                                      // counted again at the next finish()
+        // The emptied arenas back to the device. Its count of the buffers in use is kept as the
+        // free count of the next writer() (ensure_headroom), which counted them again, a kernel
+        // and a wait: rarely an arena is freed (kokkos_shrink_bench zero_any 2^27, arenas from
+        // 1/64: 2242 passes, none freed one; the two counts 260 ms of the loop on the GH200).
+        unsigned long long in_use = 0;
+        (void)arena_.release_free(keep < chunks ? keep : chunks, &in_use);
+        free_hint_  = arena_.buffers() - in_use;
+        free_known_ = true;
     }
     note_transient(counts.transient);
     return folded;

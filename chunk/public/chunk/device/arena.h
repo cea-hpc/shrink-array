@@ -207,15 +207,17 @@ class DeviceArena
         return ref_.n_arenas;
     }
 
-    /// @brief Buffers taken and not given back (normalises, waits for the device).
+    /// @brief Buffers taken and not given back (normalises, waits for the device): one kernel,
+    ///        one copy, whatever the number of arenas.
     [[nodiscard]] unsigned long long in_use();
 
     /// @brief Frees the arenas none of whose buffers is in use, the largest first, while the
     ///        others keep free buffers for an eighth of those in use (the growth step: the next
     ///        phase does not grow again at once), and @p keep at least, and one arena is left.
     ///        Between phases, after the give backs; the free stack is compacted. Waits.
-    ///        Returns the buffers freed.
-    unsigned long long release_free(unsigned long long keep = 0);
+    ///        Returns the buffers freed; with @p in_use_after, the buffers in use, counted
+    ///        (also with one arena), which spares the caller an in_use() after it.
+    unsigned long long release_free(unsigned long long keep = 0, unsigned long long* in_use_after = nullptr);
 
     /// @brief Where the buffers and the bookkeeping live.
     [[nodiscard]] Memory memory() const noexcept
@@ -242,7 +244,11 @@ class DeviceArena
     std::vector<unsigned*>       masks_;
     std::vector<ArenaDesc<T, S>> descs_;
     ArenaDesc<T, S>*             d_descs_ = nullptr; ///< max_arenas slots on the device
-    unsigned long long*          d_used_  = nullptr; ///< max_arenas counts (release_free)
+    unsigned long long*          d_used_  = nullptr; ///< max_arenas counts (count_used)
+
+    /// @brief Normalises and counts the buffers in use in each arena: one kernel, one wait,
+    ///        one copy of n_arenas counts.
+    [[nodiscard]] std::vector<unsigned long long> count_used();
     unsigned long long           total_   = 0;
     ArenaRef<T, S>               ref_{};
     Memory                       where_     = Memory::device;
@@ -252,18 +258,32 @@ class DeviceArena
 namespace kernels
 {
 
-/// @brief Buffers in use in each arena into @p used (zeroed before): one thread per shard of
-///        every arena, after normalise_shards.
+/// @brief normalise_shards, then the buffers in use in each arena into @p used: one block,
+///        one thread per shard of every arena; @p used zeroed first by the block. One launch
+///        in place of the normalisation, a memset and a count (DeviceArena::count_used).
 template <typename T, unsigned int S>
-__global__ void count_used(ArenaRef<T, S> r, unsigned long long* used)
+__global__ void normalise_count(ArenaRef<T, S> r, unsigned long long* used)
 {
+    for (int a = static_cast<int>(threadIdx.x); a < r.n_arenas; a += static_cast<int>(blockDim.x))
+    {
+        used[a] = 0;
+    }
+    __syncthreads();
     for (int a = 0; a < r.n_arenas; ++a)
     {
         const ArenaDesc<T, S>& ar = r.arenas[a];
+        unsigned long long     n  = 0;
         for (int s = static_cast<int>(threadIdx.x); s < n_shards; s += static_cast<int>(blockDim.x))
         {
-            const Shard& sh = ar.shards[s];
-            (void)fetch_add(&used[a], sh.bump - static_cast<unsigned long long>(sh.top));
+            Shard&                   sh  = ar.shards[s];
+            const unsigned long long len = ar.shard_len(s);
+            sh.top                       = sh.top < 0 ? 0 : sh.top;
+            sh.bump                      = sh.bump > len ? len : sh.bump;
+            n += sh.bump - static_cast<unsigned long long>(sh.top);
+        }
+        if (n != 0)
+        {
+            (void)fetch_add(&used[a], n);
         }
     }
 }
@@ -496,20 +516,30 @@ void DeviceArena<T, S>::normalise()
 }
 
 template <typename T, unsigned int S>
+[[nodiscard]] std::vector<unsigned long long> DeviceArena<T, S>::count_used()
+{
+    const int                       n = ref_.n_arenas;
+    std::vector<unsigned long long> used(static_cast<std::size_t>(n), 0);
+    if (n > 0)
+    {
+        kernels::normalise_count<<<1, n_shards>>>(ref_, d_used_);
+        synchronize();
+        copy(used.data(), d_used_, used.size());
+    }
+    return used;
+}
+
+/// @details One copy of the arenas' counts: the shards were copied one arena after the other,
+///          a copy and a wait each (an array grown by small steps, 20 arenas and more: in_use()
+///          4x the cost with one arena; kokkos_shrink_bench zero_any 2^27, arenas from 1/64,
+///          197 ms of the loop on the GH200, 260 on the MI300A, against 54 and 71).
+template <typename T, unsigned int S>
 [[nodiscard]] unsigned long long DeviceArena<T, S>::in_use()
 {
-    normalise();
-    synchronize();
     unsigned long long used = 0;
-    std::vector<Shard> h(n_shards);
-    for (std::size_t a = 0; a < descs_.size(); ++a)
+    for (const unsigned long long u : count_used())
     {
-        copy(h.data(), shards_[a], n_shards);
-        for (int s = 0; s < n_shards; ++s)
-        {
-            used += h[static_cast<std::size_t>(s)].bump -
-                    static_cast<unsigned long long>(h[static_cast<std::size_t>(s)].top);
-        }
+        used += u;
     }
     return used;
 }
@@ -520,23 +550,26 @@ template <typename T, unsigned int S>
 ///          before: Array::finish, Array::compress). The kept arenas' free-stack segments move
 ///          to new offsets: entries are buffer addresses, which do not move.
 template <typename T, unsigned int S>
-unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep)
+unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsigned long long* in_use_after)
 {
     const int n = ref_.n_arenas;
-    if (n <= 1)
+    if (n <= 1 && in_use_after == nullptr)
     {
         return 0;
     }
-    normalise();
-    zero(d_used_, static_cast<std::size_t>(n));
-    kernels::count_used<<<1, n_shards>>>(ref_, d_used_);
-    synchronize();
-    std::vector<unsigned long long> used(static_cast<std::size_t>(n));
-    copy(used.data(), d_used_, used.size());
-    unsigned long long in_use = 0;
+    const std::vector<unsigned long long> used   = count_used();
+    unsigned long long                    in_use = 0;
     for (const unsigned long long u : used)
     {
         in_use += u;
+    }
+    if (in_use_after != nullptr)
+    {
+        *in_use_after = in_use; // the freed arenas held none
+    }
+    if (n <= 1)
+    {
+        return 0;
     }
     const unsigned long long reserve   = in_use / 8 > keep ? in_use / 8 : keep;
     unsigned long long       free_left = total_ - in_use;
