@@ -19,13 +19,14 @@
 #include <vector>  // std::vector
 #include <atomic>  // std::atomic, std::atomic_thread_fence, std::memory_order
 #include <cerrno>  // errno (heavy_barrier's failed membarrier)
-#include <cstdint> // uint32_t (the ring_log payloads)
+#include <cstdint> // uint32_t (the ring_log payloads), uint64_t (heavy_barrier's tickets)
 
 #include "chunk/config.h"                   // chunk_config::asymmetric_dekker, chunk_config::ring_log_debug
 #include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_THREAD_CAPACITY
 #include "chunk/internal/ring_log_debug.h"  // ring_log, get_tid
 #include "chunk/internal/immortal.h"        // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (heavy_barrier's failed membarrier)
+#include "chunk/internal/cpu_pause.h"       // CHUNK_CPU_PAUSE (heavy_barrier's wait for a combined call)
 
 #ifdef __linux__
     #include <sys/syscall.h> // SYS_membarrier
@@ -93,6 +94,33 @@ inline bool register_membarrier() noexcept
     }
 }
 
+/// @brief Combining of concurrent heavy barriers: tickets handed out to the
+///        membarrier() calls, in issue order (one issuer at a time).
+inline std::atomic<std::uint64_t> membarrier_started{0};
+/// @brief The ticket of the last membarrier() that has returned.
+inline std::atomic<std::uint64_t> membarrier_done{0};
+/// @brief Held by the one thread issuing a membarrier().
+inline std::atomic<bool> membarrier_issuing{false};
+
+/// @brief One membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED); stops the program
+///        if it fails.
+inline void issue_membarrier() noexcept
+{
+#if defined(__linux__) && defined(SYS_membarrier)
+    // The writers announce with a compiler barrier only: this call is the
+    // whole of their ordering. Registered, it does not fail (membarrier(2):
+    // EPERM only unregistered); if it does anyway -- a seccomp filter
+    // installed after the registration -- the handshake no longer holds, and
+    // a pass could free the buffer a writer is in. Stop, every build.
+    if (::syscall(SYS_membarrier, membarrier_cmd_private_expedited, 0, 0) != 0) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) failed after its registration "
+                               "(errno {}): the asymmetric write/compress handshake cannot hold",
+                               errno);
+    }
+#endif
+}
+
 /**
  * @brief The rare side's barrier: a seq_cst fence, and -- asymmetric
  *        protocol, membarrier registered -- a barrier on every other thread
@@ -101,6 +129,20 @@ inline bool register_membarrier() noexcept
  *          needs, and under the asymmetric one it orders this thread's own
  *          announce before the syscall, which membarrier(2) requires of the
  *          caller anyway.
+ *
+ *          COMBINED: the caller needs a membarrier() that STARTS after its
+ *          announce, not one of its own. It takes the ticket count after its
+ *          fence; any membarrier whose ticket is above it was issued after
+ *          that load (the tickets are a seq_cst RMW, the issuer's syscall
+ *          follows it), so it orders every running thread after the caller's
+ *          announce, and its return -- published by membarrier_done, acquired
+ *          here -- orders their earlier stores before the caller's next loads.
+ *          That is the guarantee of a call of its own (the sequence counters
+ *          of expedited RCU, the same argument). One thread issues at a time;
+ *          the others wait for a ticket that covers them, or issue it.
+ *          Without it, at 256 threads on GH200 the kernel serialised the
+ *          concurrent calls of the bulk-init passes: ~35 000 calls at 17 ms
+ *          each, 1 000 s of system time, 2 s more in init (December 2026).
  */
 inline void heavy_barrier() noexcept
 {
@@ -110,17 +152,27 @@ inline void heavy_barrier() noexcept
 #if defined(__linux__) && defined(SYS_membarrier)
         if (membarrier_ready.load(std::memory_order_relaxed)) [[likely]]
         {
-            // The writers announce with a compiler barrier only: this call is the
-            // whole of their ordering. Registered, it does not fail (membarrier(2):
-            // EPERM only unregistered); if it does anyway -- a seccomp filter
-            // installed after the registration -- the handshake no longer holds, and
-            // a pass could free the buffer a writer is in. Stop, every build.
-            if (::syscall(SYS_membarrier, membarrier_cmd_private_expedited, 0, 0) != 0) [[unlikely]]
+            const std::uint64_t need = membarrier_started.load(std::memory_order_seq_cst) + 1;
+            while (membarrier_done.load(std::memory_order_acquire) < need)
             {
-                CHUNK_INVARIANT_FAILED("membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) failed after its registration "
-                                       "(errno {}): the asymmetric write/compress handshake cannot hold",
-                                       errno);
+                if (!membarrier_issuing.exchange(true, std::memory_order_acquire))
+                {
+                    // Re-check under the flag: the issuer before us may have covered us.
+                    if (membarrier_done.load(std::memory_order_acquire) < need)
+                    {
+                        // Ticket >= need: the counter only grows, and only the
+                        // flag holder bumps it.
+                        const std::uint64_t ticket = membarrier_started.fetch_add(1, std::memory_order_seq_cst) + 1;
+                        issue_membarrier();
+                        membarrier_done.store(ticket, std::memory_order_release);
+                    }
+                    membarrier_issuing.store(false, std::memory_order_release);
+                    break;
+                }
+                CHUNK_CPU_PAUSE();
             }
+            // Orders the loads after the barrier as a call of our own would.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
         }
 #endif
     }
