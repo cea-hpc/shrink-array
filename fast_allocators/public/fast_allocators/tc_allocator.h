@@ -242,9 +242,12 @@ class alignas(64) TCSlab
      * @param block_bytes Requested block size in bytes; rounded up to a
      *        power of two (slab_bytes_for()). With side links the capacity, not
      *        the size, is capped to fit the index width.
+     * @param block A block of slab_bytes_for(@p block_bytes) the pool already
+     *        took from this slab's arena (SlabArena::allocate_batch), or null:
+     *        the slab takes its own.
      * @pre #arena_kind is set: the block is taken from that arena here.
      */
-    void init(int elem_size, uintptr_t block_bytes);
+    void init(int elem_size, uintptr_t block_bytes, void* block = nullptr);
 
     /**
      * @brief Hand out one element.
@@ -433,8 +436,9 @@ class alignas(64) TCSlab
      *          with side links, which also sizes #array_first_free_ -- takes the
      *          block from the arena and writes `this` into its last word. The
      *          block is not cleared, fresh or recycled: see the class @warning.
+     * @param block As init().
      */
-    void alloc_block();
+    void alloc_block(void* block);
 
     int log2_element_size_ = 0; ///< log2(#element_size), for num_block_pow2().
 
@@ -1013,6 +1017,18 @@ class TCSlabPool
 
     std::vector<Slab*> block_empty_;      ///< The reserve. Empty when the capacity is <= 0.
     int                n_block_empty_{0}; ///< How much of the reserve is occupied.
+
+    /// @brief Blocks new_slab() takes from the arena at a time: one lock for
+    ///        that many slabs (SlabArena::allocate_batch).
+    static constexpr int spare_batch = 8;
+    /// @brief Blocks taken and not yet cut into slabs, the next one LAST.
+    ///        Handed back with the empty slabs (detach_empty_slabs()) and at
+    ///        destroy.
+    std::array<void*, spare_batch> spare_{};
+    int                            n_spare_{0}; ///< How many of #spare_ are held.
+
+    /// @brief Give the spare blocks back to the arena's free list.
+    void release_spares() noexcept;
 };
 
 /**
