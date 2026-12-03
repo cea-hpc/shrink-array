@@ -1166,8 +1166,7 @@ The two codes hold nearly the same bytes; the GPUs' exclude the tables.
   pull ahead, the H100 5.5x Turin, the MI300A 2.8x, the MI250 GCD 2.0x.
 - **Large windows, `zero_or_value`**: the GPUs' "window rewritten" phase costs 40x flat on the
   H100, 130x on the MI300A, 84x on the MI250 (503, 1514 and 2631 ms), against 2.4 to 2.8x on the
-  CPUs. That one phase puts the MI250 GCD below Turin (0.81x). To study: the other two variants
-  rewrite the same window at 3.4 to 16x.
+  CPUs. That one phase puts the MI250 GCD below Turin (0.81x). Fixed by 4511ca81b, below.
 - **Grace is 2.5x slower than Turin on the large windows: not NUMA, compute.** The 20 read
   passes, 7.2 s against 2.5 s, compute about 8 transcendental functions an element (no
   `-ffast-math`). A probe run on each node (large windows, `zero`, the reads in ms):
@@ -1186,3 +1185,25 @@ The two codes hold nearly the same bytes; the GPUs' exclude the tables.
   the shrink / flat ratio, measured in the same conditions, still holds.
 - On Turin, half the cores `spread` beats half the cores `close` by 1.3x (more cache and
   bandwidth a core); on Grace they tie.
+
+**The zero_or_value large windows, fixed (4511ca81b).** All 3.5 million appends of that run
+came from one phase, the first window. zero_or_value's chunk-aligned fill materialised about
+53000 chunks an array, past the arena of 8256 (1/64 of the chunks): finish(f) grew the arena
+for the failed spans, which did not count in the phase's demand, so the headroom stayed at 0
+and the first window (about 10^4 chunks) found the arena nearly full; its writes went to the
+append-buffer, sorted and replayed on the host. zero_any's fill fit in the arena (a peak of
+7620 from the start), zero's left enough free. finish() now counts the failed spans in the
+demand, up to the arena given to the constructor (an Array(n) has a buffer per chunk and
+never fails a span). The same runs at 4511ca81b, zero_or_value, the loop total of the five
+arrays:
+
+| | H100 | MI300A | MI250 GCD |
+|---|---|---|---|
+| large windows, window rewritten, before / after | 493 / 74 ms | 1594 / 131 ms | 2690 / 184 ms |
+| large windows, loop / flat, before / after | 2.12x / **1.29x** | 2.80x / **1.39x** | 2.97x / **1.29x** |
+| large windows, against Turin's shrink loop, after | 5.2x | 2.5x | **1.9x** (0.81x before) |
+| small windows, loop / flat, after | 1.39x | 1.39x | 1.60x |
+
+No append left, the memory at the end unchanged (+2 MB of 9.86 GB on the small windows), the
+checksums equal to flat's; the device_ validations and kokkos_validation pass on all three.
+zero_or_value now sits between zero and zero_any on the large windows too, as on the small.
