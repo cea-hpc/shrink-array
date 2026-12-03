@@ -870,9 +870,9 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::add_allocated_size(size_t& sum_
         }
     }
 
-    sum_used_size += s_used_size * size_t(ElementSize);
-    sum_live_bytes += s_live_bytes * size_t(ElementSize);
-    alloc_sz += n_blocks * size_t(BlockSize);
+    sum_used_size += s_used_size * static_cast<std::size_t>(ElementSize);
+    sum_live_bytes += s_live_bytes * static_cast<std::size_t>(ElementSize);
+    alloc_sz += n_blocks * static_cast<std::size_t>(BlockSize);
 }
 
 template <unsigned int ElementSize, unsigned int BlockSize>

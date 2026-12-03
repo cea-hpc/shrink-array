@@ -597,7 +597,7 @@ inline void read_environment() noexcept
 {
     configuring      = true;
     const char* env  = std::getenv("CHUNK_LOG");
-    Spec        spec = parse_spec(env != nullptr ? env : "", default_max);
+    const Spec  spec = parse_spec(env != nullptr ? env : "", default_max);
     store(spec.max);
 
     if (const char* path = std::getenv("CHUNK_LOG_FILE"); path != nullptr && *path != '\0')
