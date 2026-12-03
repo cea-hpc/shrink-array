@@ -952,6 +952,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     /// @brief Read the element. This is what makes a proxy behave like a value.
     /// @note Goes through read_pure(), so it pays the read-side synchronisation.
+    // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     [[nodiscard]] operator T() const noexcept
     {
         return read_pure();
@@ -960,6 +961,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @brief BitArray: read the element straight as a bool. Through
     ///        operator T() it would be two user conversions (proxy -> Bit ->
     ///        bool), which C++ does not chain, so `bool b = a[i]` needs this one.
+    // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     [[nodiscard]] operator bool() const noexcept
         requires is_packed_bit_v<T>
     {

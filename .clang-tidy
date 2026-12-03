@@ -1,0 +1,129 @@
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
+#
+# clang-tidy checks for the library. IDEs pick this file up (CLion: "Prefer
+# .clang-tidy files over IDE settings", on by default); on the command line:
+#
+#   clang-tidy -p <build> <file.cpp>
+#
+# The families are enabled whole; what is switched off below is what fired
+# only on deliberate design or as false positives (reviewed on the whole
+# library, clang-tidy 23, December 2026). The naming rules live in
+# scripts/clang_tidy_naming.yaml, run on their own.
+#
+# Off, with the reason:
+#   bugprone-easily-swappable-parameters   every (int, int) signature
+#   bugprone-suspicious-include            the unity builds include .cpp files
+#   misc-header-include-cycle              x.h <-> x_inline.h pairs, by design
+#   bugprone-throwing-static-initialization,
+#   bugprone-exception-escape,
+#   bugprone-unhandled-exception-at-new    an exception on these paths ends in
+#                                          std::terminate, documented as fatal
+#   misc-override-with-different-visibility,
+#   bugprone-crtp-constructor-accessibility,
+#   misc-multiple-inheritance              CRTP bases and policy mixins
+#   misc-unconventional-assign-operator,
+#   bugprone-unhandled-self-assignment,
+#   cert-oop54-cpp                         proxies assign a value, they do not rebind
+#   misc-explicit-constructor              alias of google-explicit-constructor,
+#                                          which stays on (proxies carry NOLINTs)
+#   misc-const-correctness                 variables reassigned under if constexpr
+#                                          in another build look const in this one
+#   readability-static-accessed-through-instance
+#                                          static in one geometry or backend only
+#   bugprone-signed-bitwise, performance-no-int-to-ptr,
+#   bugprone-multi-level-implicit-pointer-conversion
+#                                          non-negative operands, tagged pointers,
+#                                          void** allocator interfaces
+#   bugprone-branch-clone                  the same fence chosen by different gates
+#   bugprone-not-null-terminated-result,
+#   bugprone-suspicious-stringview-data-usage
+#                                          length-delimited buffers, from_chars ranges
+#   bugprone-return-const-ref-from-parameter
+#                                          assigned_value() is consumed in the call
+#   bugprone-signed-char-misuse,
+#   bugprone-unchecked-string-to-number-conversion, cert-err34-c, cert-err33-c
+#                                          checked by hand where it matters
+#   cppcoreguidelines-virtual-class-destructor
+#                                          misses the virtual destructor of the base
+#   misc-no-recursion, misc-include-cleaner, misc-use-anonymous-namespace,
+#   misc-non-private-member-variables-in-classes, cert-err58-cpp
+#                                          noise for this code base
+#   Style the code base does not follow:
+#   modernize-use-trailing-return-type, modernize-avoid-c-arrays, modernize-use-auto,
+#   modernize-use-designated-initializers, modernize-use-ranges,
+#   modernize-use-integer-sign-comparison, readability-trailing-comma,
+#   readability-use-concise-preprocessor-directives, readability-redundant-typename,
+#   readability-redundant-member-init, readability-named-parameter,
+#   readability-convert-member-functions-to-static, readability-identifier-length,
+#   readability-magic-numbers, readability-function-cognitive-complexity,
+#   readability-braces-around-statements, readability-identifier-naming,
+#   readability-implicit-bool-conversion, readability-uppercase-literal-suffix,
+#   readability-math-missing-parentheses, performance-enum-size,
+#   google-runtime-operator
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  google-explicit-constructor,
+  google-default-arguments,
+  cppcoreguidelines-slicing,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-suspicious-include,
+  -misc-header-include-cycle,
+  -bugprone-throwing-static-initialization,
+  -bugprone-exception-escape,
+  -bugprone-unhandled-exception-at-new,
+  -misc-override-with-different-visibility,
+  -bugprone-crtp-constructor-accessibility,
+  -misc-multiple-inheritance,
+  -misc-unconventional-assign-operator,
+  -bugprone-unhandled-self-assignment,
+  -cert-oop54-cpp,
+  -misc-explicit-constructor,
+  -misc-const-correctness,
+  -readability-static-accessed-through-instance,
+  -bugprone-signed-bitwise,
+  -performance-no-int-to-ptr,
+  -bugprone-multi-level-implicit-pointer-conversion,
+  -bugprone-branch-clone,
+  -bugprone-not-null-terminated-result,
+  -bugprone-suspicious-stringview-data-usage,
+  -bugprone-return-const-ref-from-parameter,
+  -bugprone-signed-char-misuse,
+  -cert-str34-c,
+  -bugprone-unchecked-string-to-number-conversion,
+  -cert-err34-c,
+  -cert-err33-c,
+  -misc-no-recursion,
+  -misc-include-cleaner,
+  -misc-use-anonymous-namespace,
+  -misc-non-private-member-variables-in-classes,
+  -cert-err58-cpp,
+  -modernize-use-trailing-return-type,
+  -modernize-avoid-c-arrays,
+  -modernize-use-auto,
+  -modernize-use-designated-initializers,
+  -modernize-use-ranges,
+  -modernize-use-integer-sign-comparison,
+  -readability-trailing-comma,
+  -readability-use-concise-preprocessor-directives,
+  -readability-redundant-typename,
+  -readability-redundant-member-init,
+  -readability-named-parameter,
+  -readability-convert-member-functions-to-static,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity,
+  -readability-braces-around-statements,
+  -readability-identifier-naming,
+  -readability-implicit-bool-conversion,
+  -readability-uppercase-literal-suffix,
+  -readability-math-missing-parentheses,
+  -performance-enum-size
+HeaderFilterRegex: '/(chunk|fast_allocators)/public/'
+FormatStyle: file
