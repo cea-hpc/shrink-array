@@ -510,7 +510,7 @@ inline constexpr bool read_dep_order = false;
  *          shape would change (non-optimistic reads; read_reclaim.h, announce_fence()).
  *          Measured, it costs nothing: on GH200 (64, 256 threads) and Grace (72, 144),
  *          shrink_bench under std and TBB shows no membarrier() storm, and
- *          CHUNK_DEKKER=symmetric was 1 to 15 % slower in every case (2026-12-03). The
+ *          CHUNK_DEKKER=symmetric was 1 to 15 % slower in every case. The
  *          setting stays there for a workload that would show one.
  */
 #if defined(__linux__) && !defined(CHUNK_TSAN_BUILD)
