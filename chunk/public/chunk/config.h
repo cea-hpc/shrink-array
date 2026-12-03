@@ -495,6 +495,12 @@ inline constexpr bool read_dep_order = false;
  *          syscall) and under ThreadSanitizer (which does not model membarrier). An
  *          asymmetric build falls back to symmetric AT RUN TIME if membarrier registration
  *          fails (kernel < 4.14, seccomp); Runtime::chunk_stats() says which one ran.
+ *
+ *          Under OpenMP the shape is chosen PER PHASE (dekker::choose_next_phase_protocol):
+ *          a phase whose membarrier() calls took more than 10 % of it -- the bulk fills at
+ *          high thread counts, 256 threads on GH200 -- is followed by a symmetric one, and
+ *          the asymmetric shape comes back once the rare side is rare again. CHUNK_DEKKER=
+ *          asymmetric / symmetric pins one shape for the run.
  */
 #if defined(__linux__) && !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool asymmetric_dekker = true;
