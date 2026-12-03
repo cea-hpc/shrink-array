@@ -373,8 +373,12 @@ d'abord), sur une vue par tuiles `g` de `a` dont la tuile a S cellules :
 | `md::reduce_tiles(r, on_elem, on_uniform)` | une somme, une équipe Kokkos par tuile : `on_uniform(v, cellules)` une fois pour une tuile compressée, `on_elem(v, i, j, ...)` sur les cellules d'une tuile matérialisée |
 
 Les fonctions sont des foncteurs device, types nommés ou `KOKKOS_LAMBDA` définis hors d'une
-fonction qui lance des lambdas étendues (nvcc y refuse un type de lambda local). Pas encore : les
-sous-vues, une tuile choisie à l'exécution pour un `DynArray`.
+fonction qui lance des lambdas étendues (nvcc y refuse un type de lambda local). Sous-vues :
+`md::submdspan(f, tranches...)` (`Kokkos::submdspan`) : une vue par lignes prend toutes les
+tranches, une vue par tuiles `md::full_extent` ou des paires `(début, fin)` qui commencent sur une
+tuile et finissent sur une tuile ou au bord (sinon `Kokkos::abort`), et reste tuilée dans la
+grille de son parent -- les opérations par tuile la prennent et ne touchent rien hors d'elle. Pas
+encore : une tuile choisie à l'exécution pour un `DynArray`.
 
 
 ## Noms changés en 0.3

@@ -45,6 +45,9 @@
  *          functions of the cell: the arena running out mid-kernel is recovered by calling them
  *          again (Array::finish(f)).
  *
+ *          The view may be a tiled sub-view (md::submdspan): its tiles are its parent's, and
+ *          nothing outside it is written.
+ *
  *          The cells of a tile past the view's extents (the padding of the last tiles) are
  *          left as they are by the element functions; a uniform result writes the whole tile,
  *          padding included, as on the host.
@@ -55,6 +58,7 @@
 #include <array>       // std::array (the corners of a box)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::int64_t
+#include <limits>      // std::numeric_limits
 #include <stdexcept>   // std::invalid_argument
 #include <string>      // std::string, std::to_string
 #include <type_traits> // std::remove_cvref_t
@@ -79,18 +83,22 @@ struct tiled_mapping : std::bool_constant<requires { Map::shrink_array_tiled; }>
 {
 };
 
-/// @brief The tiles of a box of a tiled view, as a device functor needs them: the mapping's
-///        tiles and extents, and the box's tile ranges.
+/// @brief The tiles of a box of a tiled view, as a device functor needs them. The view may be a
+///        sub-view: its tiles are its parent's, laid in the parent's grid (tile strides), from
+///        the sub-view's first tile (origin). Tile coordinates are the sub-view's unless said.
 template <std::size_t R>
 struct TileBox
 {
-    index_type tile[R];      ///< the tile extents
-    index_type ntiles[R];    ///< tiles of the view per dimension
-    index_type extent[R];    ///< the view's extents
-    index_type t_first[R];   ///< the box's first tile per dimension
-    index_type t_count[R];   ///< the box's tiles per dimension
-    index_type lo[R];        ///< the box's first cell per dimension
-    index_type hi[R];        ///< the box's end per dimension (clipped to the extents)
+    index_type tile[R];    ///< the tile extents
+    index_type tstride[R]; ///< tiles between two tiles one apart, in storage order (the grid)
+    index_type grid[R];    ///< tiles of the grid per dimension (dimension 0: unbounded)
+    index_type origin[R];  ///< the view's first tile, in the grid
+    index_type ntiles[R];  ///< tiles of the view per dimension
+    index_type extent[R];  ///< the view's extents
+    index_type t_first[R]; ///< the box's first tile per dimension
+    index_type t_count[R]; ///< the box's tiles per dimension
+    index_type lo[R];      ///< the box's first cell per dimension
+    index_type hi[R];      ///< the box's end per dimension (clipped to the extents)
 
     /// @brief Tiles in the box.
     [[nodiscard]] CHUNK_HD index_type count() const noexcept
@@ -106,36 +114,38 @@ struct TileBox
     /// @brief The chunk of the box's @p k-th tile (row-major over the box's tiles).
     [[nodiscard]] CHUNK_HD index_type chunk(index_type k) const noexcept
     {
-        index_type t[R];
+        index_type c = 0;
         for (std::size_t r = R; r-- > 0;)
         {
-            t[r] = t_first[r] + k % t_count[r];
+            c += (origin[r] + t_first[r] + k % t_count[r]) * tstride[r];
             k /= t_count[r];
-        }
-        index_type c = 0;
-        for (std::size_t r = 0; r < R; ++r)
-        {
-            c = c * ntiles[r] + t[r];
         }
         return c;
     }
 
-    /// @brief The cell of array index @p i (tile = chunk i / S, element i % S in it, row-major):
-    ///        its indices in @p idx; whether it is inside the view's extents.
+    /// @brief The view's tile coordinates of chunk @p c in @p t.
+    CHUNK_HD void coords(index_type c, index_type (&t)[R]) const noexcept
+    {
+        for (std::size_t r = 0; r < R; ++r)
+        {
+            t[r] = (c / tstride[r]) % grid[r] - origin[r];
+        }
+    }
+
+    /// @brief The cell of array index @p i (chunk i / S, element i % S in it, row-major): its
+    ///        indices in the view in @p idx; whether it is inside the view's extents.
     template <unsigned int S>
     CHUNK_HD bool cell(index_type i, index_type (&idx)[R]) const noexcept
     {
-        index_type c  = i / static_cast<index_type>(S);
+        index_type t[R];
+        coords(i / static_cast<index_type>(S), t);
         index_type e  = i % static_cast<index_type>(S);
         bool       in = true;
         for (std::size_t r = R; r-- > 0;)
         {
-            const index_type tc = c % ntiles[r];
-            c /= ntiles[r];
-            const index_type ec = e % tile[r];
+            idx[r] = t[r] * tile[r] + e % tile[r];
             e /= tile[r];
-            idx[r] = tc * tile[r] + ec;
-            in     = in && idx[r] < extent[r];
+            in = in && idx[r] < extent[r];
         }
         return in;
     }
@@ -156,12 +166,12 @@ struct TileBox
     /// @brief Cells of the tile of chunk @p c inside the view's extents.
     [[nodiscard]] CHUNK_HD index_type cells_inside(index_type c) const noexcept
     {
+        index_type t[R];
+        coords(c, t);
         index_type n = 1;
-        for (std::size_t r = R; r-- > 0;)
+        for (std::size_t r = 0; r < R; ++r)
         {
-            const index_type tc   = c % ntiles[r];
-            c                     = c / ntiles[r];
-            const index_type from = tc * tile[r];
+            const index_type from = t[r] * tile[r];
             const index_type to   = from + tile[r] < extent[r] ? from + tile[r] : extent[r];
             n *= to - from;
         }
@@ -169,19 +179,33 @@ struct TileBox
     }
 };
 
-/// @brief The TileBox of a tiled mapping @p m and the box [@p lo, @p hi) clipped to its extents
-///        (empty: a count of 0).
+/// @brief The TileBox of a tiled mapping @p m whose view starts at array index @p base (a
+///        multiple of the tile: a sub-view's offset), and the box [@p lo, @p hi) clipped to its
+///        extents (empty: a count of 0).
 template <typename Map, std::size_t R>
-TileBox<R> tile_box(const Map& m, const std::array<index_type, R>& lo, const std::array<index_type, R>& hi)
+TileBox<R> tile_box(const Map& m, index_type base, const std::array<index_type, R>& lo,
+                    const std::array<index_type, R>& hi)
 {
     TileBox<R> b{};
+    index_type first = base / Map::tile_elements(); // the view's first tile, in storage order
     for (std::size_t r = 0; r < R; ++r)
     {
-        b.tile[r]   = Map::tile_extent(static_cast<typename Map::rank_type>(r));
-        b.ntiles[r] = m.tiles(static_cast<typename Map::rank_type>(r));
-        b.extent[r] = m.extents().extent(r);
-        b.lo[r]     = lo[r] < 0 ? 0 : lo[r];
-        b.hi[r]     = hi[r] > b.extent[r] ? b.extent[r] : hi[r];
+        const auto rr = static_cast<typename Map::rank_type>(r);
+        b.tile[r]     = Map::tile_extent(rr);
+        b.tstride[r]  = m.tile_stride(rr);
+        b.ntiles[r]   = m.tiles(rr);
+        b.extent[r]   = m.extents().extent(r);
+    }
+    for (std::size_t r = 0; r < R; ++r)
+    {
+        // A row-major grid: dimension r holds tstride[r - 1] / tstride[r] tiles.
+        b.grid[r]   = r == 0 ? std::numeric_limits<index_type>::max() : b.tstride[r - 1] / b.tstride[r];
+        b.origin[r] = (first / b.tstride[r]) % b.grid[r];
+    }
+    for (std::size_t r = 0; r < R; ++r)
+    {
+        b.lo[r] = lo[r] < 0 ? 0 : lo[r];
+        b.hi[r] = hi[r] > b.extent[r] ? b.extent[r] : hi[r];
         if (b.hi[r] <= b.lo[r])
         {
             b.t_first[r] = 0;
@@ -196,7 +220,7 @@ TileBox<R> tile_box(const Map& m, const std::array<index_type, R>& lo, const std
 
 /// @brief The whole view as a box.
 template <typename Map, std::size_t R = Map::rank>
-TileBox<R> whole(const Map& m)
+TileBox<R> whole(const Map& m, index_type base)
 {
     std::array<index_type, R> lo{};
     std::array<index_type, R> hi{};
@@ -204,7 +228,7 @@ TileBox<R> whole(const Map& m)
     {
         hi[r] = m.extents().extent(r);
     }
-    return tile_box<Map, R>(m, lo, hi);
+    return tile_box<Map, R>(m, base, lo, hi);
 }
 
 /// @brief op(v, idx[0], idx[1], ...).
@@ -295,17 +319,18 @@ void write_box(kokkos::Array<T, S, V>& a, const TileBox<R>& box, const F& f)
 
 /// @brief Checks that @p m is a tiled mapping of S elements a tile over an array of a.size()
 ///        elements at least.
-template <unsigned int S, typename Map>
-void check_tiles(const Map& m, std::int64_t size, const char* who)
+template <unsigned int S, typename View_>
+void check_tiles(const View_& f, std::int64_t size, const char* who)
 {
+    using Map = typename View_::mapping_type;
     static_assert(tiled_mapping<Map>::value, "md tile operations: a tiled view (md::tiled_view)");
     static_assert(Map::tile_elems == static_cast<index_type>(S),
                   "md tile operations: the tile has the array's chunk size S elements (32 x 32 at 1024)");
-    if (m.required_span_size() > size)
+    const index_type need = f.data_handle().base + f.mapping().required_span_size();
+    if (need > size)
     {
-        throw std::invalid_argument(std::string(who) + ": the tiled view needs " +
-                                    std::to_string(m.required_span_size()) + " elements, the array has " +
-                                    std::to_string(size));
+        throw std::invalid_argument(std::string(who) + ": the tiled view needs " + std::to_string(need) +
+                                    " elements, the array has " + std::to_string(size));
     }
 }
 
@@ -364,8 +389,8 @@ void fill_box(kokkos::Array<T, S, V>&           a,
               const std::array<index_type, R>& hi,
               const T&                          value)
 {
-    detail::check_tiles<S>(f.mapping(), a.size(), "md::fill_box");
-    const auto box = detail::tile_box(f.mapping(), lo, hi);
+    detail::check_tiles<S>(f, a.size(), "md::fill_box");
+    const auto box = detail::tile_box(f.mapping(), f.data_handle().base, lo, hi);
     detail::write_box(a, box, detail::FillBox<T, S, V, R>{box, a.read(), value});
 }
 
@@ -378,8 +403,8 @@ template <typename T, unsigned int S, Variant V, typename View_, typename Op>
 void update_tiles(kokkos::Array<T, S, V>& a, const View_& f, const Op& op)
 {
     constexpr std::size_t R = View_::rank();
-    detail::check_tiles<S>(f.mapping(), a.size(), "md::update_tiles");
-    const auto box = detail::whole(f.mapping());
+    detail::check_tiles<S>(f, a.size(), "md::update_tiles");
+    const auto box = detail::whole(f.mapping(), f.data_handle().base);
     detail::write_box(a, box, detail::UpdateTiles<T, S, V, R, Op, std::nullptr_t>{box, a.read(), op, nullptr});
 }
 
@@ -395,8 +420,8 @@ template <typename T, unsigned int S, Variant V, typename View_, typename Op, ty
 void update_tiles(kokkos::Array<T, S, V>& a, const View_& f, const Op& op, const OnUniform& on_uniform)
 {
     constexpr std::size_t R = View_::rank();
-    detail::check_tiles<S>(f.mapping(), a.size(), "md::update_tiles");
-    const auto box = detail::whole(f.mapping());
+    detail::check_tiles<S>(f, a.size(), "md::update_tiles");
+    const auto box = detail::whole(f.mapping(), f.data_handle().base);
     detail::write_box(a, box, detail::UpdateTiles<T, S, V, R, Op, OnUniform>{box, a.read(), op, on_uniform});
 }
 
@@ -418,15 +443,11 @@ Result reduce_tiles(const Kokkos::mdspan<const T, Ext, Layout, accessor<View<T, 
     static_assert(detail::tiled_mapping<Map>::value && Map::tile_elems == static_cast<index_type>(S),
                   "md::reduce_tiles: a tiled view whose tile has S cells");
     const auto& view = r.data_handle().access;
-    if (r.data_handle().base != 0)
-    {
-        throw std::invalid_argument("md::reduce_tiles: a view from offset 0 (no sub-view)");
-    }
-    if (r.mapping().required_span_size() > view.size())
+    if (r.data_handle().base + r.mapping().required_span_size() > view.size())
     {
         throw std::invalid_argument("md::reduce_tiles: the tiled view needs more elements than the array has");
     }
-    const auto box = detail::whole(r.mapping());
+    const auto box = detail::whole(r.mapping(), r.data_handle().base);
     Result     out{};
     if (box.count() > 0)
     {

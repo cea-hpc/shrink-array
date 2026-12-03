@@ -358,8 +358,11 @@ cells:
 | `md::reduce_tiles(r, on_elem, on_uniform)` | a sum, one Kokkos team a tile: `on_uniform(v, cells)` once for a compressed tile, `on_elem(v, i, j, ...)` over a materialised one's cells |
 
 The functions are device functors, named types or `KOKKOS_LAMBDA`s defined outside a function that
-launches extended lambdas (nvcc refuses a local lambda type there). Not yet: sub-views, a tile
-chosen at run time for a `DynArray`.
+launches extended lambdas (nvcc refuses a local lambda type there). Sub-views:
+`md::submdspan(f, slices...)` (`Kokkos::submdspan`): a row-major view takes any slices, a tiled
+view `md::full_extent` or pairs `(first, last)` that start on a tile and end on one or at the
+extent (else `Kokkos::abort`), and stays tiled in its parent's grid -- the tile operations take it
+and touch nothing outside it. Not yet: a tile chosen at run time for a `DynArray`.
 
 
 ## Names changed in 0.3

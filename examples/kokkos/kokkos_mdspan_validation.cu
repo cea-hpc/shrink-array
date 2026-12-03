@@ -33,7 +33,10 @@
  *          box crossing tiles, update_tiles (v = 0.5 v + 1) with and without its uniform
  *          shortcut, reduce_tiles (cells, sum, and the indices its element function gets);
  *          zero_any's materialised tiles counted against the tiles the box crosses without
- *          covering them. Exit status 0 when every check passes.
+ *          covering them. Then sub-views (md::submdspan): row-major and tiled, read in a kernel
+ *          against their parent, written through a tiled write sub-view, and the tile
+ *          operations on a tiled sub-view (fill_box, reduce_tiles: nothing outside it changes).
+ *          Exit status 0 when every check passes.
  */
 
 #include <cmath>   // std::abs
@@ -390,6 +393,131 @@ void tile_ops(const char* variant)
     expect(cells == static_cast<double>(nx * ny) && std::abs(sum - want) <= 1e-9 * want && wrong == 0.0, line);
 }
 
+/// @brief Sub-view reads against the parent's: mismatches.
+template <typename Sub, typename Full>
+std::int64_t sub_mismatches(const Sub& sub, const Full& full, std::int64_t o0, std::int64_t o1)
+{
+    std::int64_t miss = 0;
+    Kokkos::parallel_reduce(
+        "md sub read", Policy2({0, 0}, {sub.extent(0), sub.extent(1)}),
+        KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t & m) {
+            m += sub(i, j) == full(i + o0, j + o1) ? 0 : 1;
+        },
+        miss);
+    return miss;
+}
+
+/// @brief Writes 10 + i + j * 1e-4 (the sub-view's indices) through a write sub-view.
+struct SubWrite
+{
+    template <typename W>
+    void operator()(const W& w) const
+    {
+        Kokkos::parallel_for(
+            "md sub write", Policy2({0, 0}, {w.extent(0), w.extent(1)}),
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) {
+                w(i, j) = 10.0 + static_cast<double>(i) + static_cast<double>(j) * 1e-4;
+            });
+    }
+};
+
+void sub_views()
+{
+    std::printf("sub-views\n");
+    using P = Kokkos::pair<std::int64_t, std::int64_t>;
+    char line[256];
+    // Row-major: any slices.
+    {
+        sa::zero_any::KokkosArray<double> a(nx * ny);
+        one_layout(a, RowMajor{}, "layout_right (the field for the sub-view)");
+        const auto full = md::view(a.read(), nx, ny);
+        const auto sub  = md::submdspan(full, P{100, 333}, P{7, 1001});
+        const auto miss = sub_mismatches(sub, full, 100, 7);
+        std::snprintf(line, sizeof line, "row-major sub-view [100, 333) x [7, 1001): %lld x %lld, %lld mismatches",
+                      static_cast<long long>(sub.extent(0)), static_cast<long long>(sub.extent(1)),
+                      static_cast<long long>(miss));
+        expect(miss == 0 && sub.extent(0) == 233 && sub.extent(1) == 994, line);
+    }
+    // Tiled: slices on the tiles, the second one up to the extent (not a multiple of 32).
+    constexpr std::int64_t s0 = 64, e0 = 320, s1 = 32; // [64, 320) x [32, ny)
+    sa::zero_any::KokkosArray<double> a(md::tiled_size<32, 32>(nx, ny));
+    one_layout(a, Tiled{}, "layout_tiled<32, 32> (the field for the sub-views)");
+    {
+        const auto full = md::tiled_view<32, 32>(a.read(), nx, ny);
+        const auto sub  = md::submdspan(full, P{s0, e0}, P{s1, ny});
+        const auto miss = sub_mismatches(sub, full, s0, s1);
+        std::snprintf(line, sizeof line, "tiled sub-view [64, 320) x [32, 1500): %lld x %lld, %lld mismatches, "
+                      "offset %lld", static_cast<long long>(sub.extent(0)), static_cast<long long>(sub.extent(1)),
+                      static_cast<long long>(miss), static_cast<long long>(sub.data_handle().base));
+        expect(miss == 0 && sub.extent(0) == e0 - s0 && sub.extent(1) == ny - s1 &&
+                   sub.data_handle().base == ((s0 / 32) * ((ny + 31) / 32) + s1 / 32) * 1024,
+               line);
+        const auto sub2  = md::submdspan(sub, P{32, 96}, md::full_extent); // a sub-view of a sub-view
+        const auto miss2 = sub_mismatches(sub2, full, s0 + 32, s1);
+        std::snprintf(line, sizeof line, "its sub-view [32, 96) x all: %lld mismatches", static_cast<long long>(miss2));
+        expect(miss2 == 0, line);
+    }
+    // Written through a tiled write sub-view: inside it the new values, outside the field.
+    {
+        const auto w = md::submdspan(md::tiled_view<32, 32>(a.write(), nx, ny), P{s0, e0}, P{s1, ny});
+        SubWrite{}(w);
+        a.end_write();
+        const auto                m    = md::tiled_view<32, 32>(a.read(), nx, ny).mapping();
+        const std::vector<double> h    = a.to_host();
+        std::int64_t              miss = 0;
+        for (std::int64_t i = 0; i < nx; ++i)
+        {
+            for (std::int64_t j = 0; j < ny; ++j)
+            {
+                const bool   in   = i >= s0 && i < e0 && j >= s1;
+                const double want = in ? 10.0 + static_cast<double>(i - s0) + static_cast<double>(j - s1) * 1e-4
+                                       : expected(i, j);
+                const double got = h[static_cast<std::size_t>(m(i, j))];
+                if (got != want && miss < 12)
+                {
+                    std::printf("    (%lld, %lld) index %lld chunk %lld: %.6f, expected %.6f (field %.6f)\n",
+                                static_cast<long long>(i), static_cast<long long>(j),
+                                static_cast<long long>(m(i, j)), static_cast<long long>(m(i, j) / 1024), got, want,
+                                expected(i, j));
+                }
+                miss += got == want ? 0 : 1;
+            }
+        }
+        std::snprintf(line, sizeof line, "written through the tiled write sub-view: %lld mismatches",
+                      static_cast<long long>(miss));
+        expect(miss == 0, line);
+    }
+    // The tile operations on the sub-view: fill_box of all of it, reduce_tiles over it.
+    {
+        const unsigned long long before = a.materialised();
+        const auto g = md::submdspan(md::tiled_view<32, 32>(a.read(), nx, ny), P{s0, e0}, P{s1, ny});
+        md::fill_box(a, g, {0, 0}, {nx, ny}, 7.0);
+        const auto                m    = md::tiled_view<32, 32>(a.read(), nx, ny).mapping();
+        const std::vector<double> h    = a.to_host();
+        std::int64_t              miss = 0;
+        for (std::int64_t i = 0; i < nx; ++i)
+        {
+            for (std::int64_t j = 0; j < ny; ++j)
+            {
+                const bool in = i >= s0 && i < e0 && j >= s1;
+                miss += h[static_cast<std::size_t>(m(i, j))] == (in ? 7.0 : expected(i, j)) ? 0 : 1;
+            }
+        }
+        // Its (256 / 32) x ((1500 - 32 + 31) / 32) tiles all whole and uniform now: compressed.
+        const auto tiles = static_cast<unsigned long long>(((e0 - s0) / 32) * ((ny - s1 + 31) / 32));
+        std::snprintf(line, sizeof line, "fill_box over the sub-view: %lld mismatches, %llu -> %llu materialised (%llu "
+                      "tiles in it)", static_cast<long long>(miss), before, a.materialised(), tiles);
+        expect(miss == 0 && a.materialised() <= before, line);
+        const auto   r     = md::submdspan(md::tiled_view<32, 32>(a.read(), nx, ny), P{s0, e0}, P{s1, ny});
+        const double cells = md::reduce_tiles(r, CountElem{}, CountUniform{});
+        const double sum   = md::reduce_tiles(r, SumElem{}, SumUniform{});
+        const double want  = static_cast<double>((e0 - s0) * (ny - s1));
+        std::snprintf(line, sizeof line, "reduce_tiles over the sub-view: %.0f cells (%.0f), sum %.1f", cells, want,
+                      sum);
+        expect(cells == want && sum == 7.0 * want, line);
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -404,6 +532,7 @@ int main(int argc, char* argv[])
     tile_ops<sa::zero::KokkosArray<double>>("zero");
     tile_ops<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
     tile_ops<sa::zero_any::KokkosArray<double>>("zero_any");
+    sub_views();
     std::printf("%s: %d failure(s)\n", g_failures == 0 ? "PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
