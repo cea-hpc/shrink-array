@@ -812,6 +812,7 @@ class Array
     unsigned long long              transient_total_  = 0;       ///< transient_chunks()
     bool                            warned_transient_ = false;   ///< this array's warning written
     unsigned long long              peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
+    unsigned long long              first_arena_      = 0;       ///< the constructor's arena_buffers: what finish() counts of failed spans at most
     unsigned long long              cycle_demand_     = 0;       ///< buffers the phases since the last pass needed
     unsigned long long              peak_cycle_       = 0;       ///< most buffers the phases between two passes needed
     unsigned long long              free_hint_        = 0;       ///< free buffers at most, while free_known_
@@ -858,6 +859,7 @@ Array<T, S, V>::Array(std::int64_t       n,
     , append_capacity_(append_capacity != 0                ? append_capacity
                        : arena_buffers * S / 100 > 4096ULL ? arena_buffers * S / 100
                                                            : 4096ULL)
+    , first_arena_(arena_buffers)
     , arena_(arena_buffers,
              where,
              zero_filled_v<T, S, V> || mark_units_v<T, S> != 0) // the bits behind a buffer start clear
@@ -1075,6 +1077,7 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
     {
         settle_listed(first.fresh);
     }
+    unsigned long long spans_seen = 0; // the failed spans written again, every round
     while (first.n_failed != 0) // left by its break once the spans are all written
     {
         WriteCounters c{};
@@ -1089,6 +1092,7 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
             break;
         }
         const unsigned long long n_spans = c.n_failed;
+        spans_seen += n_spans;
         if constexpr (std::is_same_v<F, NoFunction>)
         {
             throw std::runtime_error("shrink_array::device::Array::finish(): " + std::to_string(n_spans) +
@@ -1117,6 +1121,13 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
         copy(&c, counters_, 1);
         cas_lost_seen_ = c.cas_lost;
     }
+    // The failed spans count too, up to the arena the constructor was given: a fill that
+    // overran it (zero_or_value's chunk-aligned fill of kokkos_shrink_bench, 53000 chunks an
+    // array for an arena of 8256) left no demand, the next phase found the arena nearly full
+    // and appended 3.5 million writes (windows of 10^7 elements: the rewrite 40x flat on the
+    // GH200, 130x on the MI300A). Not all of them: that headroom, kept by every compress(),
+    // would be the whole fill.
+    demand += spans_seen < first_arena_ ? spans_seen : first_arena_;
     keep_headroom(first.fresh, demand, first.n_append != 0 || first.n_failed != 0 || parked);
 }
 
@@ -1128,8 +1139,9 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
  *          (kokkos_shrink_bench, GH200, windows of 10^7 elements: 1.2 x 10^8 appends, the
  *          rewrite 545x flat). Kept instead with free buffers for the largest phase seen and a
  *          quarter more: @p demand, the buffers this phase took or would have taken (@p taken
- *          its fresh publications; not the failed spans of Writer::write, which a chunk-aligned
- *          fill of the whole array leaves once and finish(f) grows for). The free count is followed on the host from
+ *          its fresh publications; the failed spans of Writer::write up to the constructor's
+ *          arena only, since a chunk-aligned fill of the whole array leaves them once and
+ *          finish(f) grows for them). The free count is followed on the host from
  * those publications, and counted again (in_use(), a kernel and a wait) only when it falls below that or the phase was
  * @p exact: appends, failed spans, parked buffers.
  *
