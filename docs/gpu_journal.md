@@ -1313,3 +1313,20 @@ The shrink loop against Turin's, now (at 8e417a8b8):
   slower, flat included, whose code has not changed. A second run on the same node an hour later
   gave 8e417a8b8's figures back (flat 1241 ms against 1251), and those are the ones above. The
   node is shared by four APUs, which other jobs use.
+
+**Writes lost after a re-chunk, fixed (552d79172).** `kokkos_shrink_bench 27 2000 300000 10
+zero_any 1` stopped on the GH200 and the MI300A with "Array::finish: 20739 writes lost
+(append-buffer full)". The cause was not the window size itself but the advisor re-chunking two
+of the extras.
+
+- **What went wrong:** `rechunk_to()` makes the new array with an arena of the chunks the copy
+  materialises, often one buffer because the windows had folded back. Its append-buffer is sized
+  from that arena (4096 entries), and it inherited no record of the earlier phases. The next
+  window's `Writer::assign` calls found no buffers, appended, and overflowed.
+- **How it was confirmed:** with `--rechunk_dry_run`, or 200 iterations (no re-chunk), the same
+  run appends nothing.
+- **The fix:** `rechunk_copy` hands the source's `phase_demand()` (its peak, in the new chunk size)
+  to `expect_phase_demand()`, so the new array's first `writer()` keeps that many buffers free.
+- **Results:** windows of 3 x 10^5 and 10^6 now pass with 0 appends and checksums equal to flat's.
+  `device_rechunk_validation` gained a regression check, which fails without the fix ("395648
+  writes lost").
