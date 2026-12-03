@@ -145,13 +145,14 @@ void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_c
 template <typename Derived>
 int ArrayChunkBase<Derived>::written_chunk_count() const
 {
-    int        n_written = 0;
-    const auto lbd       = [&](int chunk_index) { return static_cast<int>(is_written_at(chunk_index)); };
+    int        n_written;
+    const auto lbd = [&](int chunk_index) { return static_cast<int>(is_written_at(chunk_index)); };
 
     // Inside a region: the calling thread counts them all (an orphaned
     // `omp for` would give each caller a partial count).
     if (CHUNK_PMP_IN_PARALLEL_REGION)
     {
+        n_written = 0;
         for (int j = 0; j < chunk_count_; ++j)
         {
             n_written += lbd(j);
