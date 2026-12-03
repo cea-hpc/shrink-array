@@ -1273,3 +1273,43 @@ through a tiled write sub-view (`Writer::assign` through `Ref`, zero_any). It wa
 The test now prints the wrong cells (index, chunk, value) so that a recurrence says whether they
 fell back to the chunk's old constant (a lost `written` bit: mark_written's HIP lane-grouping path,
 03e4ab4e4, first to look at).
+
+## Five machines again (December 2026, at 5c4194c1b)
+
+The comparison of 8e417a8b8 run again at 5c4194c1b, with the same workload and the same jobs
+(cmp5: 2^29 doubles an array, 2 reps). Since 8e417a8b8 the gpu branch has gained:
+- 595cfafc7, the host bookkeeping of a tight arena;
+- 4511ca81b, zero_or_value's first fill counted in the headroom;
+- the mdspan headers, which the bench does not use.
+
+The loop's shrink / flat, now (at 8e417a8b8):
+
+| machine | small, zero | small, zero_or_value | small, zero_any | large, zero | large, zero_or_value | large, zero_any |
+|---|---|---|---|---|---|---|
+| Turin (320 c.) | 1.15x (1.15x) | 1.15x (1.16x) | 1.15x (1.14x) | 1.47x (1.46x) | 1.45x (1.46x) | 1.67x (1.70x) |
+| Grace (144 c.) | 1.20x (1.20x) | 1.34x (1.34x) | 1.17x (1.17x) | 1.48x (1.48x) | 1.57x (1.88x) | 1.62x (1.68x) |
+| H100 (GH200) | 1.42x (1.42x) | 1.38x (1.43x) | 1.39x (1.44x) | 1.22x (1.22x) | **1.30x (2.13x)** | 1.34x (1.38x) |
+| MI300A | 1.40x (1.39x) | 1.43x (1.45x) | 1.40x (1.45x) | 1.29x (1.30x) | **1.39x (2.80x)** | 1.48x (1.51x) |
+| MI250 (1 GCD) | 1.53x (1.53x) | 1.58x (1.62x) | 1.58x (1.61x) | 1.25x (1.25x) | **1.28x (2.98x)** | 1.31x (1.34x) |
+
+The shrink loop against Turin's, now (at 8e417a8b8):
+
+| machine | small, zero | small, zero_or_value | small, zero_any | large, zero | large, zero_or_value | large, zero_any |
+|---|---|---|---|---|---|---|
+| Grace (144 c.) | 1.07x (1.12x) | 0.96x (1.00x) | 1.07x (1.09x) | 0.39x (0.39x) | 0.36x (0.29x) | 0.40x (0.40x) |
+| H100 (GH200) | 3.12x (3.16x) | 3.18x (3.14x) | 3.16x (3.07x) | 5.58x (5.50x) | **5.17x (3.12x)** | 5.70x (5.57x) |
+| MI300A | 1.95x (1.97x) | 1.91x (1.87x) | 1.93x (1.85x) | 2.77x (2.78x) | **2.53x (1.27x)** | 2.71x (2.74x) |
+| MI250 (1 GCD) | 1.25x (1.26x) | 1.21x (1.19x) | 1.20x (1.18x) | 1.97x (1.96x) | **1.89x (0.81x)** | 2.11x (2.10x) |
+
+- **zero_or_value on the large windows** (4511ca81b) is the one change. It now sits between zero
+  and zero_any on all three GPUs, and the MI250 goes from slower than Turin to 1.9x it. Memory is
+  unchanged and the checksums equal flat's on all five machines.
+- **The small windows on the GPUs** lose 3 % to 5 % of the loop with zero_or_value and zero_any
+  (GH200 1.43x to 1.38x, MI250 1.62x to 1.58x), which fits 595cfafc7. Everything else is within
+  the reps' spread.
+- **Grace, large, zero_or_value**: the 1.88x of 8e417a8b8 had a spread of ±24 % between its two
+  reps; it is 1.57x ±0 % now. That is noise resolved, not a change: no host code changed.
+- **MI300A, a first run thrown away**: the first run at 5c4194c1b found the MI300A 3 % to 14 %
+  slower, flat included, whose code has not changed. A second run on the same node an hour later
+  gave 8e417a8b8's figures back (flat 1241 ms against 1251), and those are the ones above. The
+  node is shared by four APUs, which other jobs use.
