@@ -1,0 +1,323 @@
+/*
+ * Copyright 2026 CEA (www.cea.fr)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+/**
+ * @file kokkos_mdspan.h
+ * @brief Multidimensional views (Kokkos::mdspan) over a device array's read or write access,
+ *        for Kokkos kernels: `f(i, j)` is `r(k)` or `w(k)`, k given by the layout.
+ *
+ * @details The GPU counterpart of chunk/mdspan.h (the cpp23 branch's host views), in C++20:
+ *          the mdspan is Kokkos's (the reference implementation Kokkos ships, its members
+ *          __host__ __device__), the element access `f(i, j)` -- C++20 has no multi-index
+ *          operator[], and nvcc 13 no C++23.
+ *
+ *          @code
+ *          zero_any::KokkosArray<double> a(md::tiled_size<32, 32>(nx, ny));
+ *          auto w = md::tiled_view<32, 32>(a.write(), nx, ny);  // tile k is chunk k (S = 1024)
+ *          Kokkos::parallel_for(Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {nx, ny}),
+ *              KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) { w(i, j) = field(i, j); });
+ *          a.end_write();
+ *          a.compress();
+ *          auto r = md::tiled_view<32, 32>(a.read(), nx, ny);   // r(i, j) is a double
+ *          @endcode
+ *
+ *          The view holds the access by value (a device::View, or a facade::WriteAccess of a
+ *          write phase) and is captured by value as the access is; it is valid as long as the
+ *          access is (a write view until end_write(), a read view until the next write phase).
+ *          The access's rules apply unchanged.
+ *
+ *          Tiles: in layout_right a chunk is a piece of a row, and a uniform 2D region gives
+ *          uniform chunks only where it is a chunk wide (1024 cells at S = 1024). In
+ *          layout_tiled<T0, T1, ...> of T0 x T1 x ... = S elements, tile k IS chunk k: a uniform
+ *          32 x 32 square compresses. 32 x 32 for S = 1024 in 2D, 8 x 8 x 16 in 3D; 16 x 16 for
+ *          S = 256.
+ *
+ *          Not here yet: sub-views (submdspan of a tiled view), the tile operations of
+ *          chunk/mdspan_tile_ops.h (for_each_tile, update_tiles, fill_box), a tile chosen at run
+ *          time for a DynArray (layout_tiled_dyn).
+ *
+ * @warning Experimental, as chunk/mdspan.h: the names and signatures may change in a MINOR
+ *          release.
+ */
+
+#include <cstddef>     // std::size_t
+#include <cstdint>     // std::int64_t
+#include <type_traits> // std::remove_cvref_t, std::declval
+
+#include <Kokkos_Core.hpp> // Kokkos::mdspan, Kokkos::dextents, Kokkos::layout_right (Kokkos's mdspan)
+
+#include "chunk/device/facade.h"        // facade::WriteAccess, facade::Ref
+#include "chunk/device/view.h"          // device::View
+#include "chunk/internal/host_device.h" // CHUNK_HD
+
+namespace shrink_array::device::md
+{
+
+/// @brief The index type of the views: the device arrays' (signed 64-bit).
+using index_type = std::int64_t;
+
+namespace detail
+{
+/// @brief The element type of the views over @p Access: const T over a read access, T over a
+///        write access.
+template <typename Access>
+struct element_of;
+
+template <typename T, unsigned int S, Variant V>
+struct element_of<View<T, S, V>>
+{
+    using type = const T;
+};
+
+template <typename T, unsigned int S, Variant V>
+struct element_of<facade::WriteAccess<T, S, V>>
+{
+    using type = T;
+};
+} // namespace detail
+
+/**
+ * @brief The data handle of a view: the access (by value), and the index in the array of the
+ *        view's element at offset 0.
+ */
+template <typename Access>
+struct handle
+{
+    Access     access{};
+    index_type base = 0;
+};
+
+/**
+ * @brief mdspan accessor over a device array's access: device::View (a read phase, the element
+ *        a value) or facade::WriteAccess (a write phase, the element a facade::Ref).
+ * @details access() takes the handle by reference, the mdspan's own: a facade::Ref refers to the
+ *          Writer inside it, which must outlive the Ref (as w(i) on the access itself).
+ */
+template <typename Access>
+struct accessor
+{
+    using element_type     = typename detail::element_of<Access>::type;
+    using data_handle_type = handle<Access>;
+    using reference        = decltype(std::declval<const Access&>()(index_type{}));
+    using offset_policy    = accessor;
+
+    /// @brief Element @p i of the view: the access at base + i.
+    CHUNK_HD reference access(const data_handle_type& h, std::size_t i) const noexcept
+    {
+        return h.access(h.base + static_cast<index_type>(i));
+    }
+
+    /// @brief The handle of a sub-view starting @p i elements further.
+    CHUNK_HD data_handle_type offset(const data_handle_type& h, std::size_t i) const noexcept
+    {
+        return {h.access, h.base + static_cast<index_type>(i)};
+    }
+};
+
+/**
+ * @brief mdspan layout in tiles: the extents cut into tiles of Tile... elements per dimension,
+ *        the tiles stored one after the other (row-major), each tile row-major inside.
+ * @details With a tile of as many elements as a chunk, tile k is chunk k: a uniform block of
+ *          the field makes a uniform chunk. The extents need not be multiples of the tile: the
+ *          last tiles are padded, required_span_size() counts the padding (tiled_size()). The
+ *          same storage as chunk/mdspan.h's layout_tiled<Tile...> (the cpp23 branch), so that
+ *          an array written through one reads alike through the other.
+ * @tparam Tile Tile extent in each dimension (rank = sizeof...(Tile)).
+ */
+template <std::size_t... Tile>
+struct layout_tiled
+{
+    template <typename Extents>
+    class mapping
+    {
+      public:
+        using extents_type = Extents;
+        using index_type   = typename Extents::index_type;
+        using size_type    = typename Extents::size_type;
+        using rank_type    = typename Extents::rank_type;
+        using layout_type  = layout_tiled;
+
+        static constexpr rank_type rank = Extents::rank();
+        static_assert(rank == sizeof...(Tile), "layout_tiled: one tile extent per dimension");
+        static_assert(rank > 0, "layout_tiled: rank 0 has no tile");
+        static_assert(((Tile > 0) && ...), "layout_tiled: tile extents must be positive");
+
+        /// @brief Elements of a tile.
+        static constexpr index_type tile_elems = (static_cast<index_type>(Tile) * ... * index_type{1});
+
+        mapping() = default;
+        CHUNK_HD constexpr explicit mapping(const extents_type& e) noexcept : ext_(e)
+        {
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                const index_type t = tile_extent(r);
+                ntiles_[r]         = (ext_.extent(r) + t - 1) / t;
+            }
+        }
+
+        CHUNK_HD constexpr const extents_type& extents() const noexcept
+        {
+            return ext_;
+        }
+
+        /// @brief Tile extent in dimension @p r.
+        CHUNK_HD static constexpr index_type tile_extent(rank_type r) noexcept
+        {
+            index_type out = 1;
+            rank_type  k   = 0;
+            ((out = (k++ == r ? static_cast<index_type>(Tile) : out)), ...);
+            return out;
+        }
+
+        /// @brief Elements of a tile.
+        CHUNK_HD static constexpr index_type tile_elements() noexcept
+        {
+            return tile_elems;
+        }
+
+        /// @brief Tiles in dimension @p r (the last one padded when the extent is not a
+        ///        multiple of the tile).
+        CHUNK_HD constexpr index_type tiles(rank_type r) const noexcept
+        {
+            return ntiles_[r];
+        }
+
+        /// @brief All the tiles, padding included: the array size the view needs.
+        CHUNK_HD constexpr index_type required_span_size() const noexcept
+        {
+            index_type n = tile_elems;
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                n *= ntiles_[r];
+            }
+            return n;
+        }
+
+        /// @brief The array index of element (idx...): its tile, in row-major order over the
+        ///        tiles, then its place in the tile, row-major.
+        /// @details Unsigned: the indices are non-negative (mdspan's precondition), and an
+        ///          unsigned division by a power of two is a shift (the signed one needs a
+        ///          correction for negative values).
+        template <typename... Idx>
+            requires(sizeof...(Idx) == rank)
+        CHUNK_HD constexpr index_type operator()(Idx... idx) const noexcept
+        {
+            using U             = std::make_unsigned_t<index_type>;
+            const U i[sizeof...(Idx)] = {static_cast<U>(idx)...};
+            U       which       = 0; // the tile
+            U       in          = 0; // the element in its tile
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                const auto t = static_cast<U>(tile_extent(r));
+                which        = which * static_cast<U>(ntiles_[r]) + i[r] / t;
+                in           = in * t + i[r] % t;
+            }
+            return static_cast<index_type>(which * static_cast<U>(tile_elems) + in);
+        }
+
+        CHUNK_HD static constexpr bool is_always_unique() noexcept
+        {
+            return true;
+        }
+        CHUNK_HD static constexpr bool is_always_exhaustive() noexcept
+        {
+            return false; // padded when an extent is not a multiple of its tile
+        }
+        CHUNK_HD static constexpr bool is_always_strided() noexcept
+        {
+            return false;
+        }
+        CHUNK_HD static constexpr bool is_unique() noexcept
+        {
+            return true;
+        }
+        CHUNK_HD constexpr bool is_exhaustive() const noexcept
+        {
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                if (ext_.extent(r) % tile_extent(r) != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        CHUNK_HD static constexpr bool is_strided() noexcept
+        {
+            return false;
+        }
+
+        template <typename OtherExtents>
+        CHUNK_HD friend constexpr bool operator==(const mapping& a, const mapping<OtherExtents>& b) noexcept
+        {
+            return a.extents() == b.extents();
+        }
+
+      private:
+        extents_type ext_{};
+        index_type   ntiles_[rank]{};
+    };
+};
+
+/// @brief The view type over @p Access in @p Layout, of rank @p Rank.
+template <typename Access, typename Layout = Kokkos::layout_right, std::size_t Rank = 2>
+using view_type = Kokkos::
+    mdspan<typename accessor<Access>::element_type, Kokkos::dextents<index_type, Rank>, Layout, accessor<Access>>;
+
+/// @brief The view type of tiled_view<Tile...>() over @p Access.
+template <typename Access, std::size_t... Tile>
+using tiled_view_type = view_type<Access, layout_tiled<Tile...>, sizeof...(Tile)>;
+
+/**
+ * @brief Row-major view of the access @p a with extents @p ext... (their product must not exceed
+ *        the array's size): f(i, j, ...) is a(i * e1 * ... + j * ... + ...).
+ */
+template <typename Access, typename... Ext>
+auto view(const Access& a, Ext... ext)
+{
+    using VT = view_type<Access, Kokkos::layout_right, sizeof...(Ext)>;
+    return VT(handle<Access>{a, 0},
+              typename VT::mapping_type(typename VT::extents_type(static_cast<index_type>(ext)...)),
+              accessor<Access>{});
+}
+
+/// @brief Elements a tiled view of extents @p ext... needs (padding included): the size to
+///        give the array.
+template <std::size_t... Tile, typename... Ext>
+constexpr index_type tiled_size(Ext... ext) noexcept
+{
+    static_assert(sizeof...(Tile) == sizeof...(Ext), "tiled_size: one tile extent per dimension");
+    return ((((static_cast<index_type>(ext) + static_cast<index_type>(Tile) - 1) / static_cast<index_type>(Tile)) *
+             static_cast<index_type>(Tile)) *
+            ... * index_type{1});
+}
+
+/**
+ * @brief Tiled view of the access @p a (layout_tiled<Tile...>) with extents @p ext...; the array
+ *        holds at least tiled_size<Tile...>(ext...) elements.
+ */
+template <std::size_t... Tile, typename Access, typename... Ext>
+auto tiled_view(const Access& a, Ext... ext)
+{
+    static_assert(sizeof...(Tile) == sizeof...(Ext), "tiled_view: one tile extent per dimension");
+    using VT = tiled_view_type<Access, Tile...>;
+    return VT(handle<Access>{a, 0},
+              typename VT::mapping_type(typename VT::extents_type(static_cast<index_type>(ext)...)),
+              accessor<Access>{});
+}
+
+} // namespace shrink_array::device::md

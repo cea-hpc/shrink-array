@@ -41,7 +41,7 @@ FetchContent_Declare(Kokkos
   URL_HASH SHA256=71590c348be05d83b12b3b21ccac36072be0006e23ada3ff4cb91f018cfbb042)
 FetchContent_MakeAvailable(Kokkos)
 
-foreach (_t IN ITEMS kokkos_validation kokkos_shrink_bench kokkos_steps_bench)
+foreach (_t IN ITEMS kokkos_validation kokkos_mdspan_validation kokkos_shrink_bench kokkos_steps_bench)
   add_executable(${_t} ${_t}.cu)
   set_source_files_properties(${_t}.cu PROPERTIES LANGUAGE ${CHUNK_DEVICE_LANGUAGE})
   set_target_properties(${_t} PROPERTIES ${CHUNK_DEVICE_LANGUAGE}_STANDARD 20 ${CHUNK_DEVICE_LANGUAGE}_STANDARD_REQUIRED ON)
@@ -62,6 +62,9 @@ if (CHUNK_KOKKOS_SPLIT_KERNELS)
 endif()
 add_test(NAME kokkos_validation COMMAND kokkos_validation)
 set_property(TEST kokkos_validation PROPERTY LABELS validation)
+# kokkos_mdspan_validation: chunk/device/kokkos_mdspan.h, row-major and tiled views in kernels.
+add_test(NAME kokkos_mdspan_validation COMMAND kokkos_mdspan_validation)
+set_property(TEST kokkos_mdspan_validation PROPERTY LABELS validation)
 
 # kokkos_getting_started: the facade as a program uses it, linked to the installable target
 # shrink_array::device (chunk_device: the include path and C++20) and to Kokkos only.
