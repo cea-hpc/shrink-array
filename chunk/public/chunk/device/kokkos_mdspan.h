@@ -46,9 +46,12 @@
  *          32 x 32 square compresses. 32 x 32 for S = 1024 in 2D, 8 x 8 x 16 in 3D; 16 x 16 for
  *          S = 256.
  *
- *          Not here yet: sub-views (submdspan of a tiled view), the tile operations of
- *          chunk/mdspan_tile_ops.h (for_each_tile, update_tiles, fill_box), a tile chosen at run
- *          time for a DynArray (layout_tiled_dyn).
+ *          Sub-views: md::submdspan(f, slices...) (Kokkos::submdspan). A row-major view takes
+ *          any slices; a tiled view rank-preserving slices aligned on its tiles -- md::full_extent
+ *          or a pair (first, last) starting on a tile and ending on one or at the extent -- and
+ *          its sub-view is tiled again, in its parent's grid. The tile operations:
+ *          chunk/device/kokkos_mdspan_tile_ops.h. Not here yet: a tile chosen at run time for a
+ *          DynArray (layout_tiled_dyn).
  *
  * @warning Experimental, as chunk/mdspan.h: the names and signatures may change in a MINOR
  *          release.
@@ -162,12 +165,26 @@ struct layout_tiled
         static constexpr bool shrink_array_tiled = true;
 
         mapping() = default;
+        /// @brief Extents @p e cut in tiles, the tiles row-major.
         CHUNK_HD constexpr explicit mapping(const extents_type& e) noexcept : ext_(e)
         {
-            for (rank_type r = 0; r < rank; ++r)
+            index_type s = 1;
+            for (rank_type r = rank; r-- > 0;)
             {
                 const index_type t = tile_extent(r);
                 ntiles_[r]         = (ext_.extent(r) + t - 1) / t;
+                tstride_[r]        = s;
+                s *= ntiles_[r];
+            }
+        }
+        /// @brief A sub-view's mapping: extents @p e laid in a tile grid of strides @p tile_strides
+        ///        (its parent's; submdspan_mapping).
+        CHUNK_HD constexpr mapping(const extents_type& e, const index_type (&tile_strides)[rank]) noexcept
+            : mapping(e)
+        {
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                tstride_[r] = tile_strides[r];
             }
         }
 
@@ -198,19 +215,31 @@ struct layout_tiled
             return ntiles_[r];
         }
 
-        /// @brief All the tiles, padding included: the array size the view needs.
-        CHUNK_HD constexpr index_type required_span_size() const noexcept
+        /// @brief Tiles between two tiles one apart in dimension @p r, in storage order: the
+        ///        view's own grid, or its parent's for a sub-view.
+        CHUNK_HD constexpr index_type tile_stride(rank_type r) const noexcept
         {
-            index_type n = tile_elems;
-            for (rank_type r = 0; r < rank; ++r)
-            {
-                n *= ntiles_[r];
-            }
-            return n;
+            return tstride_[r];
         }
 
-        /// @brief The array index of element (idx...): its tile, in row-major order over the
-        ///        tiles, then its place in the tile, row-major.
+        /// @brief All the tiles, padding included: the array size the view needs (from its
+        ///        offset 0: for a sub-view, up to its last tile).
+        CHUNK_HD constexpr index_type required_span_size() const noexcept
+        {
+            index_type last = 0; // the last tile, in storage order
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                if (ntiles_[r] == 0)
+                {
+                    return 0;
+                }
+                last += (ntiles_[r] - 1) * tstride_[r];
+            }
+            return (last + 1) * tile_elems;
+        }
+
+        /// @brief The array index of element (idx...): its tile in the grid, then its place in
+        ///        the tile, row-major.
         /// @details Unsigned: the indices are non-negative (mdspan's precondition), and an
         ///          unsigned division by a power of two is a shift (the signed one needs a
         ///          correction for negative values).
@@ -218,15 +247,15 @@ struct layout_tiled
             requires(sizeof...(Idx) == rank)
         CHUNK_HD constexpr index_type operator()(Idx... idx) const noexcept
         {
-            using U             = std::make_unsigned_t<index_type>;
+            using U                   = std::make_unsigned_t<index_type>;
             const U i[sizeof...(Idx)] = {static_cast<U>(idx)...};
-            U       which       = 0; // the tile
-            U       in          = 0; // the element in its tile
+            U       which             = 0; // the tile
+            U       in                = 0; // the element in its tile
             for (rank_type r = 0; r < rank; ++r)
             {
                 const auto t = static_cast<U>(tile_extent(r));
-                which        = which * static_cast<U>(ntiles_[r]) + i[r] / t;
-                in           = in * t + i[r] % t;
+                which += (i[r] / t) * static_cast<U>(tstride_[r]);
+                in = in * t + i[r] % t;
             }
             return static_cast<index_type>(which * static_cast<U>(tile_elems) + in);
         }
@@ -249,12 +278,14 @@ struct layout_tiled
         }
         CHUNK_HD constexpr bool is_exhaustive() const noexcept
         {
-            for (rank_type r = 0; r < rank; ++r)
+            index_type s = 1; // a sub-view's tiles are spread over its parent's grid
+            for (rank_type r = rank; r-- > 0;)
             {
-                if (ext_.extent(r) % tile_extent(r) != 0)
+                if (ext_.extent(r) % tile_extent(r) != 0 || tstride_[r] != s)
                 {
                     return false;
                 }
+                s *= ntiles_[r];
             }
             return true;
         }
@@ -266,12 +297,94 @@ struct layout_tiled
         template <typename OtherExtents>
         CHUNK_HD friend constexpr bool operator==(const mapping& a, const mapping<OtherExtents>& b) noexcept
         {
-            return a.extents() == b.extents();
+            if (!(a.extents() == b.extents()))
+            {
+                return false;
+            }
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                if (a.tile_stride(r) != b.tile_stride(r))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * @brief Kokkos::submdspan of a tiled view: a tiled view again, over the same tiles
+         *        (each still one chunk), in its parent's tile grid.
+         * @details Every slice keeps its dimension -- md::full_extent, or a pair (first, last),
+         *          which Kokkos::submdspan passes on as an extent_slice -- and is aligned on the tiles: it starts on a tile and ends on a tile
+         *          or at the view's extent. A tile of the sub-view is then a tile of the parent,
+         *          and its padding the parent's: the tile operations, which write whole tiles,
+         *          touch nothing outside the sub-view. A slice off the tiles aborts
+         *          (Kokkos::abort).
+         */
+        template <typename... Slices>
+        CHUNK_HD friend auto submdspan_mapping(const mapping& m, Slices... slices)
+        {
+            static_assert(sizeof...(Slices) == rank, "md::layout_tiled: one slice per dimension");
+            using sub_extents = Kokkos::dextents<index_type, rank>;
+            index_type first[rank]{};
+            index_type size[rank]{};
+            rank_type  k = 0;
+            ((slice_bounds(slices, m.extents().extent(k), first[k], size[k]), ++k), ...);
+            index_type which = 0; // the sub-view's first tile
+            for (rank_type r = 0; r < rank; ++r)
+            {
+                const index_type t   = tile_extent(r);
+                const index_type end = first[r] + size[r];
+                if (first[r] < 0 || size[r] < 0 || end > m.extents().extent(r) || first[r] % t != 0 ||
+                    (end % t != 0 && end != m.extents().extent(r)))
+                {
+                    Kokkos::abort("md::layout_tiled: a submdspan slice that does not start on a tile and end on one "
+                                  "or at the extent");
+                }
+                which += (first[r] / t) * m.tstride_[r];
+            }
+            return Kokkos::submdspan_mapping_result<mapping<sub_extents>>{
+                mapping<sub_extents>(make_extents<sub_extents>(size, std::make_index_sequence<rank>{}), m.tstride_),
+                static_cast<std::size_t>(which * tile_elems)};
         }
 
       private:
+        template <typename E, std::size_t... K>
+        CHUNK_HD static constexpr E make_extents(const index_type (&size)[rank], std::index_sequence<K...>) noexcept
+        {
+            return E(size[K]...);
+        }
+
+        /// @brief The first index and the size of a rank-preserving slice of an extent @p ext, as
+        ///        Kokkos::submdspan hands it over (canonical: full_extent_t, or an extent_slice of
+        ///        offset, extent and stride for a pair); a stride other than 1 over more than
+        ///        one index gives a size of -1 (refused by the caller).
+        template <typename Slice>
+        CHUNK_HD static constexpr void slice_bounds(const Slice& s, index_type ext, index_type& first,
+                                                    index_type& size) noexcept
+        {
+            if constexpr (std::is_convertible_v<Slice, Kokkos::full_extent_t>)
+            {
+                first = 0;
+                size  = ext;
+            }
+            else
+            {
+                static_assert(requires { s.offset; s.extent; s.stride; },
+                              "md::layout_tiled: a slice is md::full_extent or a pair (first, last): the rank kept");
+                first                   = static_cast<index_type>(s.offset);
+                size                    = static_cast<index_type>(s.extent);
+                const index_type stride = static_cast<index_type>(s.stride);
+                if (stride != 1 && size > 1)
+                {
+                    size = -1;
+                }
+            }
+        }
+
         extents_type ext_{};
         index_type   ntiles_[rank]{};
+        index_type   tstride_[rank]{}; ///< see tile_stride()
     };
 };
 
@@ -321,5 +434,13 @@ auto tiled_view(const Access& a, Ext... ext)
               typename VT::mapping_type(typename VT::extents_type(static_cast<index_type>(ext)...)),
               accessor<Access>{});
 }
+
+/**
+ * @brief A sub-view of @p f (Kokkos::submdspan): a row-major view takes any slices (Kokkos's own
+ *        layout_right mapping), a tiled view rank-preserving slices aligned on its tiles
+ *        (layout_tiled::mapping's submdspan_mapping), and stays tiled over the same chunks.
+ */
+using Kokkos::full_extent;
+using Kokkos::submdspan;
 
 } // namespace shrink_array::device::md
