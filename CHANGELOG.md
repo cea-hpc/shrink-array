@@ -120,9 +120,9 @@ the tag's checksum to the recipe.
   to nvcc. nvcc only warns about such a call, so the check builds with `-Werror=all-warnings`.
 - `CHUNK_DEKKER` (`auto`, `asymmetric`, `symmetric`) is a documented user setting
   (docs/environment_variables.md): the shape of the write/compression handshake. `auto` chooses
-  it per phase under OpenMP and keeps the asymmetric one under the std and TBB backends, where
-  `symmetric` is the way out when bulk fills at high thread counts spend their time in
-  `membarrier()`. Values are now matched exactly: `0` means `auto`, as for the other variables
+  it per phase under OpenMP and keeps the asymmetric one under the std and TBB backends (where
+  shrink_bench shows no `membarrier()` storm: `symmetric` was 1 to 15 % slower on GH200 and
+  Grace). Values are now matched exactly: `0` means `auto`, as for the other variables
   (it pinned the asymmetric shape), and an unknown value is `auto` with a warning on the `env`
   channel (any value not starting with `s` pinned the asymmetric shape, silently).
 
