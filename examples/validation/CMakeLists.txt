@@ -78,6 +78,11 @@
 #                           sized for it), and a team past the capacity stops
 #                           with an invariant failure (the executable re-runs
 #                           itself with --beyond to check it).
+#   membarrier_init_validation the first arrays of eight element types,
+#                           built on eight threads at once, register
+#                           membarrier() once for the process (one body of
+#                           dekker::register_membarrier, whatever the number
+#                           of policies), counted by dekker::registrations.
 #   phase_protocol_validation the guard of the phase protocol
 #                           (chunk/internal/phase_guard.h), team size
 #                           changing between regions, deferrals forced: a
@@ -483,6 +488,13 @@ foreach(_geom IN LISTS _rt_geometries)
     if (CHUNK_OPENMP AND NOT _geom STREQUAL "dyn")
       list(APPEND _group read_reclaim_validation)
     endif()
+    # membarrier_init_validation: the first arrays of eight element types
+    # built on eight threads at once register membarrier() once for the
+    # process (dekker::register_membarrier, counted by dekker::registrations).
+    # Every variant, default static size; 77 = skipped (serial builds).
+    if (NOT _geom STREQUAL "dyn")
+      list(APPEND _group membarrier_init_validation)
+    endif()
     # phase_protocol_validation: the guard of the phase protocol (phase_guard.h)
     # stops a forgotten finalize / begin and lets the correct uses run, each
     # case in a child. OpenMP builds only, default static size, at 8 threads;
@@ -569,6 +581,9 @@ foreach(_geom IN LISTS _rt_geometries)
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
+      elseif (_h STREQUAL "membarrier_init_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "phase_protocol_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
