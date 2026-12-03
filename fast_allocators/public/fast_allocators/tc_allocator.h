@@ -1164,7 +1164,7 @@ class FixedGeometrySlab
     /// @name The compile-time geometry: sizes in bytes, capacity in elements.
     /// @details int, as the enumerators of the anonymous enum they were: the
     ///          arithmetic below and at the use sites is unchanged, and
-    ///          block_addr_mask sign-extends into ~size_t(block_addr_mask).
+    ///          block_addr_mask sign-extends into ~static_cast<std::size_t>(block_addr_mask).
     /// @{
     static constexpr int element_size      = static_cast<int>(ElementBytes);
     static constexpr int log2_element_size = std::bit_width(ElementBytes) - 1;
@@ -1257,8 +1257,8 @@ class FixedGeometrySlab
     {
         // this pointer stored at the end of the block
         // Step back from ptr itself (not an int-to-pointer cast): keeps its provenance.
-        const std::byte* base =
-            static_cast<const std::byte*>(ptr) - (fast_alloc::address_bits(ptr) & ~size_t(block_addr_mask));
+        const std::byte* base = static_cast<const std::byte*>(ptr) -
+                                (fast_alloc::address_bits(ptr) & ~static_cast<std::size_t>(block_addr_mask));
         return fast_alloc::load_from_bytes<FixedGeometrySlab*>(base + used_block_size);
     }
 
