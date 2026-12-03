@@ -934,4 +934,19 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::manage_full_empty(SlabType* sla
     }
 }
 
+// ---------------------------------------------------------------------------
+// fast_alloc::TCSlabPool<Derived, ElemT, Slab>
+// ---------------------------------------------------------------------------
+
+template <typename Derived, typename ElemT, typename Slab>
+void TCSlabPool<Derived, ElemT, Slab>::recycle_spares() noexcept
+{
+    if constexpr (alloc_config::use_slabs)
+    {
+        fast_alloc::arena_for(arena_kind_)
+            .recycle_batch(spare_.data(), static_cast<std::size_t>(n_spare_), slab_bytes_, rank_);
+        n_spare_ = 0;
+    }
+}
+
 } // namespace fast_alloc

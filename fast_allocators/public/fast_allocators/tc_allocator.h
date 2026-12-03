@@ -887,6 +887,16 @@ class TCSlabPool
         }
     }
 
+    /// @brief Hand the spare blocks new_slab() holds back to this instance's
+    ///        arena, as recycled slabs of this rank (SlabArena::recycle_batch):
+    ///        resident, and free for any rank's next slab again.
+    /// @details A re-chunk calls it at each slice boundary and at its end: a
+    ///          spare held past the wave kept a resident slab from the other
+    ///          ranks, which then took fresh ones (GH200, 256 threads: +2 GB
+    ///          peak RSS on zero_or_value). Nothing may allocate from this
+    ///          instance meanwhile.
+    void recycle_spares() noexcept;
+
     /// @brief Give back the pages of the recycled slabs nobody took, in this
     ///        instance's arena (fast_alloc::SlabArena::advise_recycled).
     /// @param keep_bytes Bytes of them to leave resident (SlabArena::advise_recycled).
