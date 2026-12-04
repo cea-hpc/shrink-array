@@ -336,16 +336,9 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
 
     if (iter % 4 == 0)
     {
-        if (iter % 8 == 0)
-        {
-            const Int beg = pos;
-            const Int seg_end =
-                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d; });
-
-            bench_phase_range_a(bench_arrays, beg, seg_end);
-            std::cout << "set : " << seg_end - beg << " values to : 0" << "\n";
-        }
-        else if (iter % 16 == 0)
+        // % 16 before % 8: every multiple of 16 is one of 8, so the other
+        // order never reached range_b.
+        if (iter % 16 == 0)
         {
             const Int beg = pos;
             const Int seg_end =
@@ -354,6 +347,15 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
             bench_phase_range_b(bench_arrays, beg, seg_end);
 
             std::cout << "set : " << seg_end - beg << " values to : " << second_value_d << "\n";
+        }
+        else if (iter % 8 == 0)
+        {
+            const Int beg = pos;
+            const Int seg_end =
+                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d; });
+
+            bench_phase_range_a(bench_arrays, beg, seg_end);
+            std::cout << "set : " << seg_end - beg << " values to : 0" << "\n";
         }
         else
         {
