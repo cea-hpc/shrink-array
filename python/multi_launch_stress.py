@@ -655,7 +655,9 @@ if args.regen_ref:
             # build's first run here, the other builds' references meanwhile.
             ref_pending.add(build)
             continue
-        old = glob.glob(os.path.join(ref_dir, "data_array*"))
+        # Every reference file (bench_runner/builds.py, ORACLE_FILE_GLOB): not
+        # data_array* alone, which left data_arr<n>_0_* and compressed copies.
+        old = glob.glob(os.path.join(ref_dir, "data_*.bin*"))
         for f in old:
             os.remove(f)
         label = build or os.path.basename(os.path.abspath(ref_dir))
@@ -677,7 +679,7 @@ if args.regen_ref:
             _pool_stop(f"reference regeneration failed for {label}, return code {result.returncode}")
             sys.exit(f"❌ Reference regeneration failed for {label} (return code {result.returncode}, "
                      f"see {log_name})")
-        n_new = len(glob.glob(os.path.join(ref_dir, "data_array*")))
+        n_new = len(glob.glob(os.path.join(ref_dir, "data_*.bin*")))
         print(f"✅ Reference for {label}: {n_new} file(s) in {wall:.1f}s")
         if pool:
             pool.mark(_ref_claim(build), "done", f"{n_new} file(s)\n")

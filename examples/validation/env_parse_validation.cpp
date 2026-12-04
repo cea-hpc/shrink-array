@@ -106,6 +106,8 @@ void check_integers()
 
     check(std::string_view(shrink_array::to_string(ParseError::trailing_chars)) == "trailing characters",
           "to_string names the reason");
+    check(std::string_view(shrink_array::to_string(ParseError::unknown_word)) == "not one of the accepted words",
+          "to_string names a keyword refusal");
 }
 
 // --- 2 ----------------------------------------------------------------------

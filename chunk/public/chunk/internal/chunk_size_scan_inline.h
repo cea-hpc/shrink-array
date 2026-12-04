@@ -20,7 +20,7 @@
 // chunk_size_scan.h, which includes this file after the class and whose file
 // comment gives the window model and the passes).
 
-#include <algorithm> // std::sort, std::unique, std::upper_bound, std::min
+#include <algorithm> // std::sort, std::unique, std::upper_bound, std::min, std::max
 #include <atomic>    // std::atomic_ref (the per-thread counts merged)
 #include <bit>       // std::bit_width, std::countr_zero
 #include <cstddef>   // std::size_t
@@ -78,7 +78,8 @@ std::vector<uint32_t> ChunkSizeScan<Arr>::candidate_sizes(uint32_t chunk_sz, con
     const uint64_t        hi_wanted = opt.coarser_levels > 0 && opt.coarser_levels < 32
                                           ? uint64_t{chunk_sz} << opt.coarser_levels
                                           : uint64_t{chunk_sz};
-    const uint64_t        hi        = hi_wanted < cap ? hi_wanted : (chunk_sz < cap ? cap : uint64_t{chunk_sz});
+    // At most cap, but never below the current size (hi_wanted >= chunk_sz).
+    const uint64_t hi = std::max(std::min(hi_wanted, cap), uint64_t{chunk_sz});
     cand.push_back(chunk_sz);
     for (int k = 1; k <= opt.finer_levels && k < 32; ++k)
     {
@@ -598,6 +599,7 @@ bool ChunkSizeScan<Arr>::part_value(int64_t          cc,
 {
     const auto& ch  = array_.chunk_list_[cc];
     const void* key = nullptr;
+    // NOLINTNEXTLINE(misc-redundant-expression): kind_motif is kind_mat without motifs
     if (const int kc = classify(ch, key); kc != kind_mat && kc != kind_motif)
     {
         part = ch.read_value_scan(0); // the constant (a scan read: no app stats)

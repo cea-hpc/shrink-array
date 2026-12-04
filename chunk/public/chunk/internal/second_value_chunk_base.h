@@ -97,10 +97,11 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     ///        must not be compressed to either constant (the buffer would be the
     ///        shared first_value / second_value block).
     /// @param const_index Index reported in the failure message.
-    /// @param idx_opt zero_or_value's second-value slot index; empty for zero_any and
+    /// @param second_index_opt zero_or_value's second-value slot index; empty for zero_any and
     ///        bool, whose second value is not table-indexed.
-    void
-    check_not_constant_before_clear(this const Derived& self, int const_index, std::optional<int> idx_opt) noexcept;
+    void check_not_constant_before_clear(this const Derived& self,
+                                         int                 const_index,
+                                         std::optional<int>  second_index_opt) noexcept;
 
   private:
     static constexpr bool is_zero_any_family_derived = is_zero_any_family_v<Derived>;
@@ -124,9 +125,9 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
      * @param target_ptr The pointer about to be used for a write operation.
      * @param loc        Call site, reported if the check fails.
      */
-    void assert_writable_buffer(this Derived&              self,
-                                const T*                   target_ptr,
-                                const std::source_location loc = std::source_location::current()) noexcept;
+    void assert_writable_buffer(this Derived&        self,
+                                const T*             target_ptr,
+                                std::source_location loc = std::source_location::current()) noexcept;
 };
 
 } // namespace shrink_array

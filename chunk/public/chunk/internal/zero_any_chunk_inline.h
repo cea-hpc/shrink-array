@@ -1095,8 +1095,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(this Deriv
     // geometry: the caller's old one; the slab's owner key).
     if constexpr (chunk_config::stats)
     {
-        add_chunk_released<Derived>(1, static_cast<long>(sizeof(T)) *
-                                           static_cast<long>(shrink_array::alloc_chunk_count()));
+        add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(shrink_array::alloc_chunk_count()));
     }
     self.SecondValueChunkBase<T, Derived>::block_clear_common(0, 0, thr_rank, const_slot, second_value_slot, nullptr);
 }
@@ -1118,7 +1117,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(this Derived&
     // CHUNK_STATS: one block released (see the function comment).
     inc_chunk_compress<Derived>();
     // Bytes released, as zero_or_value counts them (with bytes_alloc/bytes_reused: live buffers).
-    add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(shrink_array::alloc_chunk_count()));
+    add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(shrink_array::alloc_chunk_count()));
     self.SecondValueChunkBase<T, Derived>::block_clear_common(const_index, 0, thr_rank, const_slot, second_value_slot,
                                                               second_ptr);
 }

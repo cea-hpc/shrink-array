@@ -16,124 +16,201 @@
 
 #include "bench_io.h" // the declarations defined here
 
-// BZip2 helpers. Only present when BZIP2 is defined at build time.
-// have_bzip2 (bench_config.h) mirrors this compile flag, so write_binary_file()
-// calls these symbols only when they are linked.
+// The reference files' codecs. zstd (BENCH_ZSTD, set by CMake when it finds
+// libzstd) writes them: about 150 times faster than bzip2 at the same size on
+// these mostly-zero arrays. bzip2 (BZIP2, on by default) writes them without
+// zstd, and reads back a .bz2 written before. The codec follows the file's
+// extension, so an oracle of either kind is read by either build that links it.
+
+#include <cstddef>  // std::size_t
+#include <cstdio>   // stdout, stderr, std::fflush
+#include <cstdlib>  // std::abort
+#include <cstring>  // std::memcpy
+#include <fstream>  // std::ifstream, std::ofstream
+#include <iterator> // std::istreambuf_iterator
+#include <print>    // std::println
+#include <string>   // std::string
+#include <vector>   // std::vector
 
 #ifdef BZIP2
+    #include <bzlib.h> // BZ2_bzBuffToBuffCompress, BZ2_bzBuffToBuffDecompress
+#endif
+#ifdef BENCH_ZSTD
+    #include <zstd.h> // ZSTD_compress, ZSTD_decompress, ZSTD_getFrameContentSize
+#endif
 
-    #include <bzlib.h>  // BZ2_bzBuffToBuffCompress, BZ2_bzBuffToBuffDecompress
-    #include <cstdlib>  // std::abort
-    #include <fstream>  // std::ifstream, std::ofstream
-    #include <iterator> // std::istreambuf_iterator
-    #include <string>   // std::string
-    #include <vector>   // std::vector
-    #include <cstdio>   // stdout, stderr, std::fflush
-    #include <print>    // std::println
-
-void compress_file(const std::string& source_file, const std::string& dest_file)
+namespace
 {
-    std::ifstream in_file(source_file, std::ios_base::binary);
+std::vector<char> read_whole_file(const std::string& name)
+{
+    std::ifstream in_file(name, std::ios_base::binary);
     if (!in_file)
     {
-        std::println(stderr, "Error opening source file for compression");
-        return;
+        std::println(stderr, "Error opening {} to (de)compress it", name);
+        std::abort();
     }
+    return {std::istreambuf_iterator<char>(in_file), std::istreambuf_iterator<char>()};
+}
 
-    std::ofstream out_file(dest_file, std::ios_base::binary);
-    if (!out_file)
+void write_whole_file(const std::string& name, const char* data, std::size_t size)
+{
+    std::ofstream out_file(name, std::ios_base::binary);
+    if (!out_file || !out_file.write(data, static_cast<std::streamsize>(size)))
     {
-        std::println(stderr, "Error opening destination file for compression");
-        return;
+        std::println(stderr, "Error writing {}", name);
+        std::abort();
     }
+}
 
-    std::vector        buffer((std::istreambuf_iterator(in_file)), std::istreambuf_iterator<char>());
+#ifdef BENCH_ZSTD
+/// zstd level: 3, its default. On a 120 MB oracle file 0.07 s against bzip2 -9's
+/// 10 s, 0.05 MB either way; higher levels gain little on runs of equal values.
+constexpr int zstd_level = 3;
+
+void zstd_compress(const std::string& source_file, const std::string& dest_file)
+{
+    const std::vector<char> in = read_whole_file(source_file);
+    std::vector<char>       out(ZSTD_compressBound(in.size()));
+    const std::size_t       n = ZSTD_compress(out.data(), out.size(), in.data(), in.size(), zstd_level);
+    if (ZSTD_isError(n) != 0U)
+    {
+        std::println(stderr, "zstd compression of {} failed: {}", source_file, ZSTD_getErrorName(n));
+        std::abort();
+    }
+    write_whole_file(dest_file, out.data(), n);
+}
+
+void zstd_decompress(const std::string& source_file, const std::string& dest_file)
+{
+    const std::vector<char>  in   = read_whole_file(source_file);
+    const unsigned long long size = ZSTD_getFrameContentSize(in.data(), in.size());
+    if (size == ZSTD_CONTENTSIZE_ERROR || size == ZSTD_CONTENTSIZE_UNKNOWN)
+    {
+        std::println(stderr, "{} is not a zstd frame with its size (as zstd_compress writes)", source_file);
+        std::abort();
+    }
+    std::vector<char> out(size);
+    const std::size_t n = ZSTD_decompress(out.data(), out.size(), in.data(), in.size());
+    if (ZSTD_isError(n) != 0U || n != size)
+    {
+        std::println(stderr, "zstd decompression of {} failed: {}", source_file,
+                     ZSTD_isError(n) != 0U ? ZSTD_getErrorName(n) : "size mismatch");
+        std::abort();
+    }
+    write_whole_file(dest_file, out.data(), n);
+}
+#endif // BENCH_ZSTD
+
+#ifdef BZIP2
+// The bench's own bzip2 layout: the original length (unsigned int), then one
+// BZ2_bzBuffToBuffCompress block.
+void bzip2_compress(const std::string& source_file, const std::string& dest_file)
+{
+    std::vector<char>  buffer     = read_whole_file(source_file);
     const unsigned int source_len = buffer.size();
 
     auto dest_len = static_cast<unsigned int>((source_len * 1.01) + 600); // Estimate of the compressed size
     std::vector<char> dest_buffer(dest_len);
 
     const Int result = BZ2_bzBuffToBuffCompress(dest_buffer.data(), &dest_len, buffer.data(), source_len, 9, 0, 30);
-
     if (result != BZ_OK)
     {
-        std::println(stderr, "Error during compression : {}", result);
-        return;
-    }
-
-    out_file.write(reinterpret_cast<char*>(&dest_len), sizeof(dest_len));
-    out_file.write(dest_buffer.data(), dest_len);
-}
-
-void decompress_file(const std::string& source_file, const std::string& dest_file)
-{
-    std::ifstream in_file(source_file, std::ios_base::binary);
-    if (!in_file)
-    {
-        std::println(stderr, "Error when opening source file for decompression : {}", source_file);
+        // Abort, not return: write_binary_file() unlinks the .bin next, which
+        // would leave the oracle without this file.
+        std::println(stderr, "bzip2 compression of {} failed: {}", source_file, result);
         std::abort();
     }
 
     std::ofstream out_file(dest_file, std::ios_base::binary);
+    out_file.write(reinterpret_cast<const char*>(&source_len), sizeof(source_len));
+    out_file.write(dest_buffer.data(), dest_len);
     if (!out_file)
     {
-        std::println(stderr, "Error opening destination file for decompression: {}", dest_file);
+        std::println(stderr, "Error writing {}", dest_file);
         std::abort();
     }
+}
 
-    unsigned int original_len = 0;
-    in_file.read(reinterpret_cast<char*>(&original_len), sizeof(original_len)); // Read the original size
-    if (!in_file)
+void bzip2_decompress(const std::string& source_file, const std::string& dest_file)
+{
+    std::vector<char> source_buffer = read_whole_file(source_file);
+    unsigned int      original_len  = 0;
+    if (source_buffer.size() < sizeof(original_len))
     {
         std::println(stderr, "Error reading compressed data size.");
         std::abort();
     }
-
-    std::vector        source_buffer((std::istreambuf_iterator(in_file)), std::istreambuf_iterator<char>());
-    const unsigned int source_len = source_buffer.size();
+    std::memcpy(&original_len, source_buffer.data(), sizeof(original_len)); // Read the original size
+    const unsigned int source_len = source_buffer.size() - sizeof(original_len);
+    char*              source     = source_buffer.data() + sizeof(original_len);
     unsigned int       dest_len   = original_len; // Initialize the size of the output buffer
 
     std::vector<char> dest_buffer(dest_len);
 
-    Int result = BZ2_bzBuffToBuffDecompress(dest_buffer.data(), &dest_len, source_buffer.data(), source_len, 0, 0);
+    Int result = BZ2_bzBuffToBuffDecompress(dest_buffer.data(), &dest_len, source, source_len, 0, 0);
 
     while (result == BZ_OUTBUFF_FULL)
     {
         dest_len *= 2; // Dynamically increase the size of the output buffer
         dest_buffer.resize(dest_len);
-        result = BZ2_bzBuffToBuffDecompress(dest_buffer.data(), &dest_len, source_buffer.data(), source_len, 0, 0);
+        result = BZ2_bzBuffToBuffDecompress(dest_buffer.data(), &dest_len, source, source_len, 0, 0);
     }
 
     if (result != BZ_OK)
     {
-        std::println(stderr, "Error during decompression : {}", result);
-        switch (result)
-        {
-            case BZ_CONFIG_ERROR:
-                std::println(stderr, "Configuration error.");
-                break;
-            case BZ_PARAM_ERROR:
-                std::println(stderr, "Parameter error.");
-                break;
-            case BZ_MEM_ERROR:
-                std::println(stderr, "Memory error.");
-                break;
-            case BZ_DATA_ERROR:
-                std::println(stderr, "Data integrity error.");
-                break;
-            case BZ_DATA_ERROR_MAGIC:
-                std::println(stderr, "Data error, magic number mismatch.");
-                break;
-            default:
-                std::println(stderr, "Unknown error.");
-                break;
-        }
+        std::println(stderr, "bzip2 decompression of {} failed: {}", source_file, result);
         std::abort();
     }
+    write_whole_file(dest_file, dest_buffer.data(), dest_len);
+}
+#endif // BZIP2
 
-    out_file.write(dest_buffer.data(), dest_len);
-    std::println("Successful decompression : {} -> {}", source_file, dest_file);
-    std::fflush(stdout);
+bool is_zst(const std::string& name)
+{
+    return name.ends_with(compressed_zstd_suffix);
+}
+} // namespace
+
+void compress_file(const std::string& source_file, const std::string& dest_file)
+{
+    if (is_zst(dest_file))
+    {
+#ifdef BENCH_ZSTD
+        zstd_compress(source_file, dest_file);
+        return;
+#endif
+    }
+    else
+    {
+#ifdef BZIP2
+        bzip2_compress(source_file, dest_file);
+        return;
+#endif
+    }
+    std::println(stderr, "Cannot write {}: this build has not its codec", dest_file);
+    std::abort();
 }
 
-#endif // BZIP2
+void decompress_file(const std::string& source_file, const std::string& dest_file)
+{
+    if (is_zst(source_file))
+    {
+#ifdef BENCH_ZSTD
+        zstd_decompress(source_file, dest_file);
+        std::println("Successful decompression : {} -> {}", source_file, dest_file);
+        std::fflush(stdout);
+        return;
+#endif
+    }
+    else
+    {
+#ifdef BZIP2
+        bzip2_decompress(source_file, dest_file);
+        std::println("Successful decompression : {} -> {}", source_file, dest_file);
+        std::fflush(stdout);
+        return;
+#endif
+    }
+    std::println(stderr, "Cannot read {}: this build has not its codec (libzstd / bzip2)", source_file);
+    std::abort();
+}

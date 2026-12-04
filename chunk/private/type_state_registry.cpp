@@ -33,10 +33,11 @@
 #include "chunk/internal/churn_counters.h"      // churn::note_phase_end
 #include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_THREAD_RANK / _RANK_BOUND / _NUM_THREADS, chunk_rank_cache, pmp::team, current_team
 
-#include "chunk/internal/deferred_op_pool.h" // for reset_all
-#include "chunk/internal/phase_guard.h"      // check-build guard of the phase protocol
-#include "chunk/phases.h"                    // the declarations of the five phase functions below
-#include "chunk/runtime.h"                   // Runtime::init (ensure_ready)
+#include "chunk/internal/deferred_op_pool.h"           // for reset_all
+#include "chunk/internal/phase_guard.h"                // check-build guard of the phase protocol
+#include "chunk/internal/write_compress_sync_policy.h" // dekker::choose_next_phase_protocol
+#include "chunk/phases.h"                              // the declarations of the five phase functions below
+#include "chunk/runtime.h"                             // Runtime::init (ensure_ready)
 
 // Must stay a directive: a std-alloc build does not put fast_allocators/public on the
 // include path, so the header is unreachable there. Same for the two report_all_arenas() calls.
@@ -188,6 +189,16 @@ void finalize_parallel_phase_after_flush()
     {
         phase_guard::next_phase();
     }
+    // The application's team has joined and no pass runs yet: the shape of
+    // the passes below and of the next phase (write_compress_sync_policy.h).
+    // The forks of their regions publish it.
+    if constexpr (build_config::use_openmp)
+    {
+        if (pmp::active_level() == 0)
+        {
+            dekker::choose_next_phase_protocol();
+        }
+    }
     // use_openmp: a shape of the phase contract only OpenMP has (phases.h).
     if constexpr (build_config::use_openmp && chunk_config::is_shrink_enabled)
     {
@@ -228,6 +239,15 @@ void finalize_parallel_phase()
     if constexpr (phase_guard::tracked)
     {
         phase_guard::next_phase();
+    }
+    // OpenMP only: there the team has joined, and the forks of the passes
+    // below and of the next phase publish the choice. Std and TBB keep the
+    // registered shape (config.h, asymmetric_dekker): the writers would see
+    // the choice through the phase contract, but an application thread may
+    // read outside the phase, in an announced section, while it changes.
+    if constexpr (build_config::use_openmp)
+    {
+        dekker::choose_next_phase_protocol();
     }
     if constexpr (build_config::threaded && chunk_config::is_shrink_enabled)
     {
