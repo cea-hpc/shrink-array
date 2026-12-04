@@ -61,8 +61,22 @@ def int64_variant(var):
 
 
 # Written by a config's vector baseline AFTER a complete oracle generation:
-# data_array* files without it are an interrupted generation.
+# reference files without it are an interrupted generation.
 ORACLE_MARKER = "data_array_ORACLE_COMPLETE.marker"
+
+# The reference files shrink_bench writes, data_<array>_<k>.bin: their
+# .bin_check_sum and compressed copies (.bin.zst, .bin.bz2) included. Not
+# data_array* alone: arr1_0..arr5_0 write data_arr<n>_0_<k>.bin, and the
+# arrays were tab_* before their rename to array_* -- neither was ever purged,
+# and a stale oracle kept both (about half of an x86_64 oracle's 42 GB).
+ORACLE_FILE_GLOB = "data_*.bin*"
+
+
+def oracle_files(d):
+    """The reference files in oracle directory @p d (ORACLE_FILE_GLOB), its
+    completeness marker not included."""
+    import glob
+    return glob.glob(os.path.join(d, ORACLE_FILE_GLOB))
 
 
 # The marker also records which vector binary wrote the oracle, as a line
@@ -102,11 +116,12 @@ def oracle_complete(output_dir, config):
 
 
 def purge_oracle(d):
-    """Remove the reference files of oracle directory @p d (data_array*, its
+    """Remove the reference files of oracle directory @p d (oracle_files, its
     completeness marker included); returns how many went."""
-    import glob
     n = 0
-    for f in glob.glob(os.path.join(d, "data_array*")):
+    for f in oracle_files(d) + [os.path.join(d, ORACLE_MARKER)]:
+        if not os.path.exists(f):
+            continue
         try:
             os.remove(f)
             n += 1
