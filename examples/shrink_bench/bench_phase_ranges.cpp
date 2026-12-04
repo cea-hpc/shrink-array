@@ -327,9 +327,10 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
 
     std::cout << "interval " << ": [" << start0 << ", " << end0 << "]" << " size : " << size << "\n";
 
-    // The first non-zero element from start0: past a few thousand elements of
-    // zeros (a large array, a range compressed to zero), in parallel.
-    Int pos = find_first(start0, sz, [&](const Int i) { return arr1[i] != 0; });
+    // The first non-zero element from start0, then the end of the range from
+    // there: past scan_serial_prefix elements (a large array, a long run of
+    // zeros or of values), in parallel.
+    const Int pos = find_first(start0, sz, [&](const Int i) { return arr1[i] != 0; });
 
     const Int begin = pos;
 
@@ -338,34 +339,27 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
         if (iter % 8 == 0)
         {
             const Int beg = pos;
-            while (pos < sz && arr1[pos] != 0 && arr1[pos] != second_value_d)
-            {
-                pos++;
-            }
+            const Int seg_end =
+                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d; });
 
-            bench_phase_range_a(bench_arrays, beg, pos);
-            std::cout << "set : " << pos - beg << " values to : 0" << "\n";
+            bench_phase_range_a(bench_arrays, beg, seg_end);
+            std::cout << "set : " << seg_end - beg << " values to : 0" << "\n";
         }
         else if (iter % 16 == 0)
         {
             const Int beg = pos;
-            while (pos < sz && arr1[pos] != 0 && arr1[pos] != second_value_d)
-            {
-                pos++;
-            }
+            const Int seg_end =
+                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d; });
 
-            bench_phase_range_b(bench_arrays, beg, pos);
+            bench_phase_range_b(bench_arrays, beg, seg_end);
 
-            std::cout << "set : " << pos - beg << " values to : " << second_value_d << "\n";
+            std::cout << "set : " << seg_end - beg << " values to : " << second_value_d << "\n";
         }
         else
         {
             const Int beg = pos;
-            while (pos < sz && arr1[pos] != 0 && arr1[pos] != second_value_d0)
-            {
-                pos++;
-            }
-            const Int seg_end = pos;
+            const Int seg_end =
+                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d0; });
 
             bench_phase_range_c(bench_arrays, beg, seg_end);
 
@@ -374,13 +368,8 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
     }
     else
     {
-        const Int beg = pos;
-        while (pos < sz && arr1[pos] != 0)
-        {
-            pos++;
-        }
-
-        const Int seg_end = pos;
+        const Int beg     = pos;
+        const Int seg_end = find_first(beg, sz, [&](const Int i) { return arr1[i] == 0; });
 
         bench_phase_range_d(bench_arrays, beg, seg_end);
 
