@@ -74,6 +74,7 @@
 /*---------------------------------------------------------------------------*/
 
 #include "fast_allocators/internal/raw_memory.h"      // address_bits, load_from_bytes, store_to_bytes
+#include "fast_allocators/internal/slab_meta_heap.h"  // slab_meta: slab headers and side links
 #include "fast_allocators/internal/alloc_config.h"    // alloc_config::use_std_alloc / is_debug / threaded
 #include "fast_allocators/internal/lifetime.h"        // fast_alloc::start_lifetime_as_array
 #include "fast_allocators/slab_arena.h"               // ArenaKind for op/ctx/value slab routing
@@ -244,9 +245,12 @@ class alignas(64) TCSlab
      * @param block_bytes Requested block size in bytes; rounded up to a
      *        power of two (slab_bytes_for()). With side links the capacity, not
      *        the size, is capped to fit the index width.
+     * @param block A block of slab_bytes_for(@p block_bytes) the pool already
+     *        took from this slab's arena (SlabArena::allocate_batch), or null:
+     *        the slab takes its own.
      * @pre #arena_kind is set: the block is taken from that arena here.
      */
-    void init(int elem_size, uintptr_t block_bytes);
+    void init(int elem_size, uintptr_t block_bytes, void* block = nullptr);
 
     /**
      * @brief Hand out one element.
@@ -357,10 +361,21 @@ class alignas(64) TCSlab
 
 // Declaration-level switch, so it stays a directive: serial builds route slab
 // headers through their own pool (tc_allocator.cpp, ::InPayloadSlab only),
-// threaded builds (OpenMP, std) use the global operators.
+// threaded builds (OpenMP, std) through slab_meta_heap.h, not glibc.
 #if !FAST_ALLOC_PMP_THREADED
     void* operator new(size_t size);  ///< Slab headers come from their own pool.
     void  operator delete(void* ptr); ///< Counterpart of the above.
+#else
+    /// @brief From this thread's slab_meta chunk (alignment: slab_meta::unit).
+    static void* operator new(size_t size)
+    {
+        return slab_meta::allocate(size);
+    }
+    /// @brief Back on this thread's slab_meta list.
+    static void operator delete(void* ptr, size_t size) noexcept
+    {
+        slab_meta::deallocate(ptr, size);
+    }
 #endif
 
     // Which disjoint arena this slab draws from: op and ctx pools share a slab
@@ -421,6 +436,14 @@ class alignas(64) TCSlab
     /// @brief The free-list link of element @p elem.
     [[nodiscard]] IndexType link(int elem) const noexcept;
 
+    /// @brief Size of #array_first_free_ (side links), as slab_meta saw it.
+    ///        Through unsigned: block_size is never negative, and gcc, which
+    ///        cannot prove it, would otherwise see a size near 2^64.
+    [[nodiscard]] std::size_t link_bytes() const noexcept
+    {
+        return static_cast<std::size_t>(static_cast<unsigned>(block_size)) * sizeof(unsigned short);
+    }
+
     /// @brief Set the free-list link of element @p elem to @p next_free.
     void set_link(int elem, IndexType next_free) noexcept;
 
@@ -435,18 +458,20 @@ class alignas(64) TCSlab
      *          with side links, which also sizes #array_first_free_ -- takes the
      *          block from the arena and writes `this` into its last word. The
      *          block is not cleared, fresh or recycled: see the class @warning.
+     * @param block As init().
      */
-    void alloc_block();
+    void alloc_block(void* block);
 
     int log2_element_size_ = 0; ///< log2(#element_size), for num_block_pow2().
 
     /// @brief num_block()'s multiplier: floor((2^64 - 1) / #element_size) + 1.
     std::uint64_t element_magic_ = 0;
 
-    /// @brief Free-list links, one per element, with side links. Kept out of
-    ///        the payload, so an emptied slab's pages can be dropped without
-    ///        losing them.
-    [[no_unique_address]] std::conditional_t<side_links, std::vector<unsigned short>, NoSideArray> array_first_free_;
+    /// @brief Free-list links, #block_size of them, with side links. Kept out
+    ///        of the payload, so an emptied slab's pages can be dropped without
+    ///        losing them. From slab_meta (alloc_block()), not glibc: see
+    ///        slab_meta_heap.h.
+    [[no_unique_address]] std::conditional_t<side_links, unsigned short*, NoSideArray> array_first_free_{};
 };
 
 /// @brief Slab with its free list threaded through the freed elements: the op
@@ -885,11 +910,21 @@ class TCSlabPool
         }
     }
 
+    /// @brief Hand the spare blocks new_slab() holds back to this instance's
+    ///        arena, as recycled slabs of this rank (SlabArena::recycle_batch):
+    ///        resident, and free for any rank's next slab again.
+    /// @details A re-chunk calls it at each slice boundary and at its end: a
+    ///          spare held past the wave kept a resident slab from the other
+    ///          ranks, which then took fresh ones (GH200, 256 threads: +2 GB
+    ///          peak RSS on zero_or_value). Nothing may allocate from this
+    ///          instance meanwhile.
+    void recycle_spares() noexcept;
+
     /// @brief Give back the pages of the recycled slabs nobody took, in this
     ///        instance's arena (fast_alloc::SlabArena::advise_recycled).
     /// @param keep_bytes Bytes of them to leave resident (SlabArena::advise_recycled).
     /// @return Number of slabs advised.
-    std::size_t advise_recycled_slabs(std::size_t keep_bytes = 0) const noexcept;
+    [[nodiscard]] std::size_t advise_recycled_slabs(std::size_t keep_bytes = 0) const noexcept;
 
     /**
      * @brief Choose which arena this pool's slabs are drawn from.
@@ -1023,6 +1058,22 @@ class TCSlabPool
 
     std::vector<Slab*> block_empty_;      ///< The reserve. Empty when the capacity is <= 0.
     int                n_block_empty_{0}; ///< How much of the reserve is occupied.
+
+    /// @brief Most blocks new_slab() takes from the arena at a time, under one
+    ///        lock (SlabArena::allocate_batch: several only when this rank
+    ///        has resident recycled slabs, so no page is touched early).
+    ///        Four: on GH200 zero@dyn at 256 threads it gains what eight
+    ///        gains (re-chunk 4.3 -> 3.65 s), for +0.28 GB of peak on 80.3
+    ///        instead of +0.75 (the spares held, unused, at the peak).
+    static constexpr int spare_batch = 4;
+    /// @brief Blocks taken and not yet cut into slabs, the next one LAST.
+    ///        Handed back with the empty slabs (detach_empty_slabs()) and at
+    ///        destroy.
+    std::array<void*, spare_batch> spare_{};
+    int                            n_spare_{0}; ///< How many of #spare_ are held.
+
+    /// @brief Give the spare blocks back to the arena's free list.
+    void release_spares() noexcept;
 };
 
 /**
@@ -1174,7 +1225,7 @@ class FixedGeometrySlab
     /// @name The compile-time geometry: sizes in bytes, capacity in elements.
     /// @details int, as the enumerators of the anonymous enum they were: the
     ///          arithmetic below and at the use sites is unchanged, and
-    ///          block_addr_mask sign-extends into ~size_t(block_addr_mask).
+    ///          block_addr_mask sign-extends into ~static_cast<std::size_t>(block_addr_mask).
     /// @{
     static constexpr int element_size      = static_cast<int>(ElementBytes);
     static constexpr int log2_element_size = std::bit_width(ElementBytes) - 1;
@@ -1267,8 +1318,8 @@ class FixedGeometrySlab
     {
         // this pointer stored at the end of the block
         // Step back from ptr itself (not an int-to-pointer cast): keeps its provenance.
-        const std::byte* base =
-            static_cast<const std::byte*>(ptr) - (fast_alloc::address_bits(ptr) & ~size_t(block_addr_mask));
+        const std::byte* base = static_cast<const std::byte*>(ptr) -
+                                (fast_alloc::address_bits(ptr) & ~static_cast<std::size_t>(block_addr_mask));
         return fast_alloc::load_from_bytes<FixedGeometrySlab*>(base + used_block_size);
     }
 

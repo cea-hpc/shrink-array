@@ -9,7 +9,7 @@ from pathlib import Path
 from . import share
 from .builds import (
     CURRENT_MACHINE, ORACLE_MARKER, config_dir_present, exe_fingerprint, is_compression_only_config,
-    is_threaded_config, oracle_dir, oracle_exe_fingerprint, purge_oracle, resolve_exe, short_config_label,
+    is_threaded_config, oracle_dir, oracle_exe_fingerprint, oracle_files, purge_oracle, resolve_exe, short_config_label,
     size_not_built, skip_variant_on_config,
 )
 from .phases.fuzz import FUZZ_THREADS
@@ -347,11 +347,6 @@ def prepare_oracles(args, check_exes, baseline_check_exe_of):
     #   - only if the config has check binaries to compare (no oracle for a
     #     config that would not read it),
     #   - and only if its oracle is absent or --regen-ref says so.
-    import glob as _glob
-
-    def _oracle_files(d):
-        return [f for f in _glob.glob(os.path.join(d, "data_array*")) if not f.endswith(".marker")]
-
     # --pool: the oracles are shared by the jobs, and another one may be
     # generating one right now (its files there, its marker not yet): nothing
     # is purged here. A configuration whose oracle must be (re)made is only
@@ -373,7 +368,7 @@ def prepare_oracles(args, check_exes, baseline_check_exe_of):
     for cfg in configs_checked if not args.skip_check else []:
         d = oracle_dir(root, cfg)
         marker = os.path.join(d, ORACLE_MARKER)
-        files = _oracle_files(d)
+        files = oracle_files(d)
         # The oracle counts as present ONLY if the completeness marker exists
         # (written by the baseline AFTER a successful full generation): files
         # without it are an interrupted generation, purged and regenerated.

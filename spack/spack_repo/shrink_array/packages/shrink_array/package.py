@@ -106,8 +106,10 @@ class ShrinkArray(CMakePackage):
     depends_on("c", type="build")
     depends_on("cmake@3.20:", type="build")
     depends_on("tbb", when="+tbb")
-    # shrink_bench compresses its reference data (find_package(BZip2 REQUIRED)).
+    # shrink_bench compresses its reference data (find_package(BZip2 REQUIRED));
+    # with libzstd, much faster (SHRINK_BENCH_ZSTD, found when present).
     depends_on("bzip2", when="+examples")
+    depends_on("zstd", when="+examples")
     # The source checks registered as tests (scripts/check_*.py) and the scripts
     # the validation runs.
     depends_on("python@3.8:", type="test")

@@ -212,6 +212,7 @@ struct DeferredByteAllocSlot
     using Alloc = fast_alloc::TCTypeAllocator<std::byte>;
     /// deferred_pools_outlive_thread, made dependent on T: the branch not
     /// taken below is then not checked (it names the other member's type).
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): only there to depend on T
     static constexpr bool on_heap = deferred_pools_outlive_thread && sizeof(T) > 0;
 
     DeferredByteAllocSlot() = default;

@@ -45,13 +45,15 @@
 namespace shrink_array
 {
 
-/// @brief Why a text is not a number of the requested type.
+/// @brief Why a text is not a number of the requested type, or not one of
+///        the words a keyword setting accepts (CHUNK_DEKKER).
 enum class ParseError
 {
     empty,          ///< null or ""
     not_a_number,   ///< no number at the start (a '-' for an unsigned type included)
     trailing_chars, ///< a number followed by something else, e.g. "1o"
-    out_of_range    ///< a number too large (or too small) for the type
+    out_of_range,   ///< a number too large (or too small) for the type
+    unknown_word    ///< a keyword setting given none of its words
 };
 
 /// @brief The reason, as the warnings print it.
@@ -67,6 +69,8 @@ enum class ParseError
             return "trailing characters";
         case ParseError::out_of_range:
             return "out of range";
+        case ParseError::unknown_word:
+            return "not one of the accepted words";
     }
     return "?";
 }
