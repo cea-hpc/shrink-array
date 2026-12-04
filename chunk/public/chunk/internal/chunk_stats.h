@@ -63,6 +63,16 @@ inline constexpr int chunk_stats_n_variant = 3;
 inline constexpr std::array<std::string_view, chunk_stats_n_variant> chunk_variant_name = {"zero", "zero_or_value",
                                                                                            "zero_any"};
 
+/// @brief Bytes of one value buffer of @p n_elems elements of the chunk type @p C, as the
+///        allocation counts them (ChunkBase::storage_units: whole words for a packed Bit
+///        chunk, @p n_elems elements otherwise). Every release must count the same bytes,
+///        or the live figure (alloc + reused - freed) drifts.
+template <typename C, typename T>
+[[nodiscard]] constexpr long chunk_buffer_bytes(std::size_t n_elems) noexcept
+{
+    return static_cast<long>(sizeof(T) * C::storage_units(n_elems));
+}
+
 #if CHUNK_OPT_STATS
 
 /**
