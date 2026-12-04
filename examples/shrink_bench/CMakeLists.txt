@@ -92,6 +92,22 @@ set(SHRINK_BENCH_HEADERS
 # ============================================================================
 
 find_package(BZip2 REQUIRED)
+# zstd for the reference files written with --compress (bench_and_test.py's
+# oracles): ~150x faster than bzip2 at the same size on these arrays. Optional:
+# without libzstd the bench writes .bz2 as before. find_path / find_library, not
+# find_package: RHEL 8's libzstd-devel ships no CMake package.
+option(SHRINK_BENCH_ZSTD "shrink_bench compresses its reference files with zstd when libzstd is found" ON)
+set(_sa2_zstd OFF)
+if (SHRINK_BENCH_ZSTD)
+    find_path(SHRINK_BENCH_ZSTD_INCLUDE_DIR "zstd.h")
+    find_library(SHRINK_BENCH_ZSTD_LIBRARY zstd)
+    if (SHRINK_BENCH_ZSTD_INCLUDE_DIR AND SHRINK_BENCH_ZSTD_LIBRARY)
+        set(_sa2_zstd ON)
+        message(STATUS "shrink_bench: reference files compressed with zstd (${SHRINK_BENCH_ZSTD_LIBRARY})")
+    else ()
+        message(STATUS "shrink_bench: libzstd not found, reference files compressed with bzip2")
+    endif ()
+endif ()
 if (CHUNK_OPENMP)
     find_package(OpenMP REQUIRED)
 endif ()
@@ -108,7 +124,7 @@ if (NOT DEFINED CHUNK_BUILD_DYN)
     set(CHUNK_BUILD_DYN ON)
 endif()
 
-# Helper: finish wiring a freshly created bench target (omp, c++20, bzip2).
+# Helper: finish wiring a freshly created bench target (omp, c++20, bzip2, zstd).
 #
 # No mode argument any more, and no CHECK / PERF define: check and perf are one
 # binary, selected at run time by --mode (see bench_config.h). They differed only
@@ -137,6 +153,11 @@ function(sa2_setup_target tgt)
     endif ()
     chunk_require_cxx20(${tgt} PRIVATE)
     target_link_libraries(${tgt} PRIVATE BZip2::BZip2 shrink_examples_common)
+    if (_sa2_zstd)
+        target_include_directories(${tgt} SYSTEM PRIVATE ${SHRINK_BENCH_ZSTD_INCLUDE_DIR})
+        target_link_libraries(${tgt} PRIVATE ${SHRINK_BENCH_ZSTD_LIBRARY})
+        target_compile_definitions(${tgt} PRIVATE BENCH_ZSTD)
+    endif ()
     target_compile_definitions(${tgt} PRIVATE BENCH_PRINT_MEM=$<BOOL:${SHRINK_BENCH_PRINT_MEM}>)
     if (SHRINK_BENCH_UNITY)
         set_target_properties(${tgt} PROPERTIES UNITY_BUILD ON UNITY_BUILD_BATCH_SIZE ${SHRINK_BENCH_UNITY_BATCH})

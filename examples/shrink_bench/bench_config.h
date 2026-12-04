@@ -75,6 +75,14 @@ inline constexpr bool have_bzip2 = true;
 inline constexpr bool have_bzip2 = false;
 #endif
 
+// BENCH_ZSTD (CMake, when it finds libzstd; SHRINK_BENCH_ZSTD=OFF to leave it
+// out): the reference files are written as .zst rather than .bz2.
+#ifdef BENCH_ZSTD
+inline constexpr bool have_zstd = true;
+#else
+inline constexpr bool have_zstd = false;
+#endif
+
 // NOT mirrored here, on purpose -- chunk/config.h already exposes them, and a
 // second spelling would be one more thing to keep in step:
 //   SHRINK_ARRAY    -> chunk_config::is_shrink_enabled
