@@ -38,29 +38,58 @@
 #include <iostream>  // std::cout, std::cerr
 #include <sstream>   // std::ostringstream
 #include <string>    // std::string, std::to_string, std::getline
-#include <unistd.h>  // unlink
+#include <unistd.h>  // unlink, access, F_OK
 #include <format>    // std::format
 #include <vector>    // std::vector
 
-#include "bench_config.h"                  // have_bzip2
+#include "bench_config.h"                  // have_bzip2, have_zstd
 #include "bench_utils.h"                   // is_vector
 #include "chunk/internal/ring_log_debug.h" // analyze_ring_sweep / dump_ring decls
 
 // -----------------------------------------------------------------------------
-// BZip2 compress/decompress helpers, defined in bench_io.cpp when BZIP2 is on.
-// The write_binary_file() template below dispatches to compress_file()
-// through the `have_bzip2` compile-time flag (bench_config.h), so declaring
-// them unconditionally is harmless (unused declarations don't link).
+// The compressed reference files (--compress): "<file>.zst" with libzstd
+// (have_zstd), "<file>.bz2" with bzip2 alone. bench_io.cpp picks the codec from
+// the extension, so the reading side takes either.
 // -----------------------------------------------------------------------------
+/// @brief Suffix of a zstd-compressed reference file.
+inline constexpr const char* compressed_zstd_suffix = ".zst";
+/// @brief Suffix of a bzip2-compressed reference file.
+inline constexpr const char* compressed_bzip2_suffix = ".bz2";
+/// @brief Whether this build can write a compressed reference file.
+inline constexpr bool have_compression = have_zstd || have_bzip2;
+
+/// @brief The name of @p filename's compressed copy as this build writes it.
+inline std::string compressed_name(const std::string& filename)
+{
+    return filename + (have_zstd ? compressed_zstd_suffix : compressed_bzip2_suffix);
+}
+
+/// @brief The compressed copy of @p filename that exists (.zst first, then .bz2),
+///        or an empty string.
+inline std::string existing_compressed(const std::string& filename)
+{
+    for (const char* suffix : {compressed_zstd_suffix, compressed_bzip2_suffix})
+    {
+        if (::access((filename + suffix).c_str(), F_OK) == 0)
+        {
+            return filename + suffix;
+        }
+    }
+    return {};
+}
+
+/// @brief Compress @p source_file into @p dest_file, zstd for a ".zst" name, bzip2
+///        otherwise; aborts on an I/O or compression error, or without the codec.
 void compress_file(const std::string& source_file, const std::string& dest_file);
-/// @brief Decompress the bzip2 file @p source_file into @p dest_file; aborts on an I/O or decompression error.
-/// @param source_file Compressed input, starting with the original length.
+/// @brief Decompress @p source_file into @p dest_file, by its extension as
+///        compress_file(); aborts on an I/O or decompression error, or without the codec.
+/// @param source_file Compressed input (.zst, or the bench's .bz2 layout).
 /// @param dest_file Decompressed output.
 void decompress_file(const std::string& source_file, const std::string& dest_file);
 
 // -----------------------------------------------------------------------------
 // write_binary_file<Vec> — dump a plain std::vector to disk as raw bytes
-// alongside a companion checksum file. Compresses with bzip2 only when
+// alongside a companion checksum file. Compresses (zstd, else bzip2) only when
 // no_compress is null (--compress / COMPRESS=1).  Aborts on non-vector Vec
 // (chunk arrays cannot be written directly, they need to be materialised
 // first — not implemented).
@@ -110,14 +139,14 @@ static void log_values_compacted(Sink&& sink, Fmt&& fmt, const T* values, UInt c
 }
 
 /// @brief Write @p data to @p filename as raw bytes and @p checksum to "<filename>_check_sum", then, unless
-///        @p no_compress is set, bzip2 it to "<filename>.bz2" (see the comment above log_values_compacted()).
+///        @p no_compress is set, compress it to compressed_name() (see the comment above log_values_compacted()).
 /// @param filename Output file.
 /// @param data std::vector to write; any other type aborts.
 /// @param checksum Value written to the checksum file.
 /// @param special_writing true, with bool or short elements: write each element as one bool.
 /// @param no_compress Non-null: skip the compression.
 /// @param checksum_only true (--checksum_only): write the checksum file alone. The data
-///        file and its .bz2 are not written, and stale copies left by an earlier full
+///        file and its compressed copy are not written, and stale copies left by an earlier full
 ///        reference are removed, so a later checksum miss cannot be compared against
 ///        data from another oracle (read_check_binary_file then aborts).
 template <typename Vec>
@@ -131,7 +160,6 @@ void write_binary_file(const std::string& filename,
     using CV = std::remove_reference_t<Vec>;
     using V  = std::remove_const_t<CV>;
 
-    const std::string filename_gz        = filename + ".bz2";
     const std::string filename_check_sum = filename + "_check_sum";
 
     if constexpr (is_vector<V>())
@@ -148,7 +176,10 @@ void write_binary_file(const std::string& filename,
             file_check_sum.write(reinterpret_cast<const char*>(&checksum), sizeof(uint64_t));
             file_check_sum.close();
             unlink(filename.c_str());
-            unlink(filename_gz.c_str());
+            for (const char* suffix : {compressed_zstd_suffix, compressed_bzip2_suffix})
+            {
+                unlink((filename + suffix).c_str());
+            }
             return;
         }
 
@@ -217,10 +248,11 @@ void write_binary_file(const std::string& filename,
         return;
     }
 
-    if constexpr (have_bzip2)
+    if constexpr (have_compression)
     {
-        compress_file(filename, filename_gz);
-        bench_par::critical([&] { std::cout << std::format("Compression : {} -> {}\n", filename, filename_gz); });
+        const std::string filename_z = compressed_name(filename);
+        compress_file(filename, filename_z);
+        bench_par::critical([&] { std::cout << std::format("Compression : {} -> {}\n", filename, filename_z); });
         unlink(filename.c_str());
     }
 }
@@ -251,7 +283,6 @@ void read_check_binary_file(Int                idx,
 {
     using T = Vec::value_type;
 
-    const std::string filename_gz        = filename + ".bz2";
     const std::string filename_check_sum = filename + "_check_sum";
 
     uint64_t lchs_read = 0;
@@ -281,10 +312,12 @@ void read_check_binary_file(Int                idx,
         std::cerr << " --> we decompress and read the file : " << array_name;
     }
     std::cerr << "\n";
+    // Only past a checksum miss: a run whose checksums match never looks.
+    const std::string filename_z = existing_compressed(filename);
     // A reference written with --checksum_only has no data to compare against:
     // the miss cannot be located, so stop here with a clear message rather than
     // through a missing-file error further down.
-    if (::access(filename.c_str(), F_OK) != 0 && ::access(filename_gz.c_str(), F_OK) != 0)
+    if (::access(filename.c_str(), F_OK) != 0 && filename_z.empty())
     {
         bench_par::critical(
             [&]
@@ -294,7 +327,7 @@ void read_check_binary_file(Int                idx,
                     "has no data file ({} / {}): it was written with --checksum_only. Regenerate a "
                     "full reference (vector baseline without --checksum_only) to locate the "
                     "diverging element.\n",
-                    array_name, idx, lchs_read, lchs, filename, filename_gz);
+                    array_name, idx, lchs_read, lchs, filename, compressed_name(filename));
             });
         std::abort();
     }
@@ -303,20 +336,20 @@ void read_check_binary_file(Int                idx,
 
     // Whether `filename` (.bin) is a decompression TEMPORARY we created here
     // (compressed regime) or the oracle's persistent copy (a baseline without
-    // --compress, or without bzip2, keeps the plain .bin and never writes a .bz2). Only a
+    // --compress, or without a codec, keeps the plain .bin and never writes a .zst / .bz2). Only a
     // temporary may be unlinked after reading — deleting the persistent copy
     // would destroy the oracle's only instance for every later run.
     bool bin_is_temp = false;
 
-    if constexpr (have_bzip2)
+    if constexpr (have_compression)
     {
-        // Regime-agnostic read: prefer the .bz2 when it exists (compressed
-        // oracle, .bin was unlinked at write time); otherwise fall back to a
-        // plain .bin left by a baseline run without --compress. Both absent -> go
-        // through decompress_file for its clear missing-source error.
-        if (!no_compress && (::access(filename_gz.c_str(), F_OK) == 0 || ::access(filename.c_str(), F_OK) != 0))
+        // Regime-agnostic read: a compressed copy when one exists (compressed
+        // oracle, .bin unlinked at write time) and --compress, or when it is
+        // the only copy; otherwise the plain .bin of a baseline run without
+        // --compress. Both absent was stopped above.
+        if (!filename_z.empty() && (!no_compress || ::access(filename.c_str(), F_OK) != 0))
         {
-            decompress_file(filename_gz, filename);
+            decompress_file(filename_z, filename);
             bin_is_temp = true;
         }
     }
@@ -1004,7 +1037,7 @@ void read_check_binary_file(Int                idx,
         file.close();
     }
 
-    if (!no_compress && bin_is_temp)
+    if (bin_is_temp)
     {
         unlink(filename.c_str());
     }

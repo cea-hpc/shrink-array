@@ -50,9 +50,10 @@ inline constexpr double bench_conn_default_scale = 1.0 / 32.0;
 struct BenchArgs
 {
     bool no_io_v = false; ///< --no_io
-    /// --compress: bzip2 the reference files written by the vector baseline and
-    /// read the .bz2 oracle back. Off by default: the check runs work on the
-    /// plain .bin, which spares the compress / decompress round trip.
+    /// --compress: compress the reference files written by the vector baseline
+    /// (.zst with libzstd, .bz2 without) and read a compressed oracle back. Off
+    /// by default here; bench_and_test.py passes it. A check run whose checksums
+    /// match never decompresses anything.
     bool compress_v = false;
     /// --checksum_only: the vector baseline writes the "_check_sum" files only, no
     /// data. A shrink run then passes or fails on the checksum alone (bit-exact: the
