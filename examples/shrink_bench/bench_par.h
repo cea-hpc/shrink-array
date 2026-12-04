@@ -198,15 +198,18 @@ struct Site
     /// @brief One segment between two lap() points of the site's calls, by label.
     struct Lap
     {
-        std::string label;
-        long long   calls  = 0;
-        double      mean   = 0; ///< sum over calls of the ranks' mean time in the segment
-        double      max    = 0; ///< sum over calls of the slowest rank's time in the segment
-        double      excess = 0; ///< sum over calls of (the last rank to end's time - the mean)
+        std::string            label;
+        long long              calls  = 0;
+        double                 mean   = 0; ///< sum over calls of the ranks' mean time in the segment
+        double                 max    = 0; ///< sum over calls of the slowest rank's time in the segment
+        double                 excess = 0; ///< sum over calls of (the last rank to end's time - the mean)
+        std::vector<long long> slowest;    ///< per rank: calls in which it was the slowest in the segment
+        std::vector<double>    rank_time;  ///< per rank: sum over calls of its time in the segment
     };
-    std::vector<Lap> laps;
-    long long        lap_calls = 0; ///< calls with laps (every rank the same number)
-    double           lap_gap   = 0; ///< sum over those calls of (the last rank's end - the mean end)
+    std::vector<Lap>       laps;
+    std::vector<long long> last_rank;     ///< per rank: calls (with laps) in which it ended the region last
+    long long              lap_calls = 0; ///< calls with laps (every rank the same number)
+    double                 lap_gap   = 0; ///< sum over those calls of (the last rank's end - the mean end)
 };
 
 /// @brief TBB: the workers in the bench's arena now, and how many entered and
@@ -625,16 +628,25 @@ class Registry
         { return j < m ? c.lap_at[(k * Call::max_laps) + j] : c.end[k]; };
         for (std::size_t j = 0; j <= m; ++j)
         {
-            double mean = 0;
-            double max  = 0;
+            Site::Lap& l = lap_of(s, j < m ? c.lap_label[j] : nullptr);
+            if (l.slowest.size() < n)
+            {
+                l.slowest.resize(n, 0);
+                l.rank_time.resize(n, 0.0);
+            }
+            double      mean    = 0;
+            double      max     = 0;
+            std::size_t slowest = 0;
             for (std::size_t k = 0; k < n; ++k)
             {
                 const double d = at(k, j) - (j == 0 ? c.start[k] : at(k, j - 1));
                 mean += d / static_cast<double>(n);
-                max = std::max(max, d);
+                slowest = d > max ? k : slowest;
+                max     = std::max(max, d);
+                l.rank_time[k] += d;
             }
+            ++l.slowest[slowest];
             const double mine = at(last, j) - (j == 0 ? c.start[last] : at(last, j - 1));
-            Site::Lap&   l    = lap_of(s, j < m ? c.lap_label[j] : nullptr);
             ++l.calls;
             l.mean += mean;
             l.max += max;
@@ -642,6 +654,11 @@ class Registry
         }
         ++s.lap_calls;
         s.lap_gap += c.end[last] - mean_end;
+        if (s.last_rank.size() < n)
+        {
+            s.last_rank.resize(n, 0);
+        }
+        ++s.last_rank[last];
     }
 
     static Site::Lap& lap_of(Site& s, const char* label)
@@ -654,7 +671,8 @@ class Registry
                 return l;
             }
         }
-        s.laps.push_back(Site::Lap{.label = name});
+        s.laps.emplace_back();
+        s.laps.back().label = name;
         return s.laps.back();
     }
 
@@ -678,6 +696,65 @@ class Registry
                          l.calls, 1e3 * l.mean / lc, 1e3 * l.max / lc, l.mean > 0 ? l.max / l.mean : 0.0,
                          1e3 * l.excess / lc, s.lap_gap > 0 ? 100.0 * l.excess / s.lap_gap : 0.0);
         }
+        // Who is late: a rank often the slowest points at a cause tied to the
+        // rank (its slice's data, its memory); a spread-out count, at noise.
+        top_ranks("ended the region last", s.last_rank, nullptr, calls);
+        for (const Site::Lap& l : s.laps)
+        {
+            if (l.mean > 0.05 * s.lap_gap || &l == &s.laps.front())
+            {
+                const std::string what = "slowest in " + l.label;
+                top_ranks(what.c_str(), l.slowest, &l.rank_time, static_cast<double>(l.calls));
+            }
+        }
+    }
+
+    /// @brief The 8 ranks @p count names most often, as % of @p calls, with
+    ///        each one's mean time in the segment against all ranks' (@p time).
+    static void
+    top_ranks(const char* what, const std::vector<long long>& count, const std::vector<double>* time, double calls)
+    {
+        if (count.empty() || calls <= 0)
+        {
+            return;
+        }
+        std::vector<std::size_t> idx(count.size());
+        for (std::size_t k = 0; k < idx.size(); ++k)
+        {
+            idx[k] = k;
+        }
+        std::sort(idx.begin(), idx.end(), [&count](std::size_t a, std::size_t b) { return count[a] > count[b]; });
+        std::size_t distinct = 0;
+        for (const long long v : count)
+        {
+            distinct += v > 0 ? 1 : 0;
+        }
+        double all_mean = 0;
+        if (time != nullptr)
+        {
+            for (const double t : *time)
+            {
+                all_mean += t / static_cast<double>(time->size());
+            }
+        }
+        std::fprintf(stderr, "[rank-timing]   %s (%zu ranks in all):", what, distinct);
+        for (std::size_t j = 0; j < idx.size() && j < 8 && count[idx[j]] > 0; ++j)
+        {
+            const std::size_t k = idx[j];
+            std::fprintf(stderr, " r%zu %.0f%%", k, 100.0 * static_cast<double>(count[k]) / calls);
+            if (time != nullptr && all_mean > 0)
+            {
+                std::fprintf(stderr, " (%+.1f%%)", 100.0 * ((*time)[k] - all_mean) / all_mean);
+            }
+            std::fputc(',', stderr);
+        }
+        if (time != nullptr && all_mean > 0)
+        {
+            const auto [lo, hi] = std::minmax_element(time->begin(), time->end());
+            std::fprintf(stderr, " ranks' mean %.3f ms, fastest %+.1f%%, slowest %+.1f%%", 1e3 * all_mean / calls,
+                         100.0 * (*lo - all_mean) / all_mean, 100.0 * (*hi - all_mean) / all_mean);
+        }
+        std::fputc('\n', stderr);
     }
 
     /// @brief TBB: the workers' comings and goings in the bench's arena, per region.
