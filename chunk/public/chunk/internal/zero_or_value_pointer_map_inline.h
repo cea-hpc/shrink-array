@@ -70,7 +70,7 @@ void zero_or_value::PointerMap<T>::report_key_not_found(Key key, const char* sit
                                                   .size);
             }
         }
-        catch (...)
+        catch (...) // NOLINT(bugprone-empty-catch): unreachable, see below
         {
             // Unreachable (a format string checked at compile time, a pointer
             // and an int): the keys listed so far are kept.

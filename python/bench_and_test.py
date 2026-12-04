@@ -33,9 +33,10 @@ Notable features:
   * Explicit warning per missing binary — never a silent skip.
   * Only the current machine's arch is run (aarch64 vs x86_64), so a build_root
     holding both architectures does not trigger "Exec format error".
-  * One reference oracle PER CONFIG (output_dir/oracle/<config>/data_array*),
-    generated once by that config's own vector binary and kept across runs:
-    the reference is not portable across compilers (see oracle_dir()).
+  * One reference oracle PER CONFIG (output_dir/oracle/<config>/data_*.bin.zst,
+    .bz2 in a build without libzstd), generated once by that config's own
+    vector binary with --compress and kept across runs: the reference is not
+    portable across compilers (see oracle_dir()).
   * Per-run timeout + capture of stderr from crashing runs.
   * Validation harnesses first (ctest -L validation in each build dir):
     rechunk_validation, dyn_geometry_validation, compress_roundtrip_validation,

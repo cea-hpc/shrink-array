@@ -377,8 +377,7 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
         if constexpr (chunk_config::stats)
         {
             inc_chunk_list<Derived>();
-            add_chunk_bytes_reused<Derived>(static_cast<long>(sizeof(T)) *
-                                            static_cast<long>(Derived::storage_units(alloc_chunk_count())));
+            add_chunk_bytes_reused<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
         }
         values_loc = ll_block_free_thr.back();
         CHUNK_CHECK_VALUES_PTR(values_loc, "freelist.pop");
@@ -395,8 +394,7 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
         if constexpr (chunk_config::stats)
         {
             inc_chunk_alloc<Derived>();
-            add_chunk_bytes_alloc<Derived>(static_cast<long>(sizeof(T)) *
-                                           static_cast<long>(Derived::storage_units(alloc_chunk_count())));
+            add_chunk_bytes_alloc<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
         }
         if constexpr (build_config::use_fast_alloc)
         {
@@ -445,8 +443,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
     {
         inc_chunk_create<Derived>();
         inc_chunk_alloc<Derived>();
-        add_chunk_bytes_alloc<Derived>(static_cast<long>(sizeof(T)) *
-                                       static_cast<long>(Derived::storage_units(alloc_chunk_count())));
+        add_chunk_bytes_alloc<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
     }
 
     if constexpr (build_config::use_fast_alloc)
@@ -498,6 +495,14 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::reclaim_value(T* values_loc, int 
     // and lost the install CAS; parking a block that is not LIVE (e.g. one
     // another thread already owns) trips here.
     CHUNK_LEDGER_PARK(values_loc, "reclaim_value");
+    // CHUNK_STATS: allocate_chunk_internal() counted this buffer as created and
+    // allocated (or reused); it never became the chunk's. Released without a
+    // compression, so the live figures (create - compress - released, alloc +
+    // reused - freed) do not keep one buffer per lost CAS.
+    if constexpr (chunk_config::stats)
+    {
+        add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
+    }
     // Back to the list it was taken from / would have been taken from: the
     // array's, on this rank.
     auto& ll_block_free_thr = self.get_manager().get_reuse_list(thr_rank, thread_alloc_key());

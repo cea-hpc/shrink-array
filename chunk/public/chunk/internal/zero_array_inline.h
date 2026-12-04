@@ -355,7 +355,7 @@ void zero::Array<T, IntType>::release_chunk_range(int first, int last)
                     if constexpr (chunk_config::stats)
                     {
                         inc_chunk_teardown_clear<Chunk<T>>();
-                        add_chunk_released<Chunk<T>>(1, static_cast<long>(sizeof(T)) * static_cast<long>(my_sz));
+                        add_chunk_released<Chunk<T>>(1, chunk_buffer_bytes<Chunk<T>, T>(my_sz));
                     }
                     // As clear_core(): zero's reuse lists hold zeroed buffers.
                     T*          values_loc = chunk_list_[j].values_;

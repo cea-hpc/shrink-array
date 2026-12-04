@@ -40,8 +40,9 @@ void WriteCompressSyncPolicy<ProxyT, Enabled>::ensure_initialized()
                        per_thread_writing =
                            std::vector<WritingFlag>(static_cast<std::size_t>(CHUNK_PMP_THREAD_CAPACITY));
                        num_thread_flushing.store(0, std::memory_order_relaxed);
-                       // Process-wide and idempotent; done here so it precedes
-                       // the first parallel write of this variant.
+                       // Once per process (its own once, shared by every
+                       // policy); done here so it precedes the first parallel
+                       // write of this element type.
                        dekker::register_membarrier();
                    });
 }

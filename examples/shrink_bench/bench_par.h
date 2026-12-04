@@ -79,7 +79,7 @@
 #include <source_location> // std::source_location (the timed call sites)
 #include <string>          // std::string (a call site's name)
 #include <string_view>     // std::string_view (its file name)
-#include <thread>          // std::this_thread::yield (BENCH_TBB_LINGER_US)
+#include <thread>          // std::this_thread::yield (SpinWait)
 #include <vector>          // std::vector (a call's rank times, the sites)
 
 #include "bench_int.h"                // Int
@@ -1176,6 +1176,43 @@ inline void run_team_task(void (*task)(std::uint64_t),
 }
 
 /**
+ * @brief One round of the TBB regions' own waits (BENCH_TBB_LINGER_US, and
+ *        BENCH_TBB_FINALIZE_INSIDE's leader and servers): a spin hint, and a
+ *        yield to the OS at most every 50 us.
+ * @details These loops called std::this_thread::yield() at every round: one
+ *          sched_yield() system call per spin, from every task waiting for the
+ *          slowest rank. strace on a 2x64-core Milan node (zero_any, 128
+ *          threads, linger 20 ms): 6.3 M sched_yield calls, 92 % of the
+ *          traced system call time. The spin hint (std_backend::cpu_relax(),
+ *          x86 pause, AArch64 yield) keeps the core's sibling and the memory
+ *          traffic quiet; the rarer yield still lets the waited-for rank have
+ *          the core on a busy machine. The clock is read every 64 rounds.
+ */
+class SpinWait
+{
+  public:
+    void operator()() noexcept;
+
+  private:
+    unsigned                       rounds_     = 0;
+    rank_timing::Clock::time_point last_yield_ = rank_timing::Clock::now();
+};
+
+inline void SpinWait::operator()() noexcept
+{
+    fast_alloc::pmp::std_backend::cpu_relax();
+    if ((++rounds_ & 63U) != 0U)
+    {
+        return;
+    }
+    if (const auto now = rank_timing::Clock::now(); now - last_yield_ >= std::chrono::microseconds(50))
+    {
+        std::this_thread::yield();
+        last_yield_ = rank_timing::Clock::now();
+    }
+}
+
+/**
  * @brief BENCH_TBB_FINALIZE_INSIDE: the mailbox through which the region's
  *        tasks serve the library's teams during a finalize run inside it.
  * @details open() by the task that runs the finalize, close() after it. The
@@ -1224,12 +1261,13 @@ struct TeamServe
     /// @brief Serve the teams until @p done (the finalize returned).
     void serve_until(const std::atomic<bool>& done, std::uint64_t seen)
     {
+        SpinWait spin;
         while (!done.load(std::memory_order_acquire))
         {
             const std::uint64_t q = seq.load(std::memory_order_acquire);
             if (q == seen)
             {
-                std::this_thread::yield();
+                spin();
                 continue;
             }
             seen                              = q;
@@ -1352,7 +1390,7 @@ inline const bool library_teams_bench = library_teams_on_tbb && (rank_timing::en
  *          (a task spinning in place steals nothing: a rank still without a
  *          thread needs the others back in TBB), and never longer than the
  *          budget, so a task that never starts cannot hold the others. The
- *          wait spins (yield) on cores that would idle; it is counted in the
+ *          wait spins (SpinWait) on cores that would idle; it is counted in the
  *          imbalance, the rank's busy time ending with its body. Outermost
  *          regions only. One line on stderr when it is on.
  */
@@ -1469,11 +1507,12 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
         }
         if (linger > rt::Clock::duration::zero())
         {
-            const auto until = rt::Clock::now() + linger;
+            const auto       until = rt::Clock::now() + linger;
+            detail::SpinWait spin;
             while (done.load(std::memory_order_acquire) < n && started.load(std::memory_order_relaxed) == n &&
                    rt::Clock::now() < until)
             {
-                std::this_thread::yield();
+                spin();
             }
         }
         if (!inside)
@@ -1504,10 +1543,11 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
         bool expected = false;
         if (leader.compare_exchange_strong(expected, true, std::memory_order_seq_cst))
         {
-            const int begun = tasks_begun.load(std::memory_order_seq_cst);
+            const int        begun = tasks_begun.load(std::memory_order_seq_cst);
+            detail::SpinWait spin;
             while (decided.load(std::memory_order_seq_cst) < begun)
             {
-                std::this_thread::yield();
+                spin();
             }
             if (staying.load(std::memory_order_seq_cst) != begun)
             {
