@@ -1030,8 +1030,11 @@ class TCSlabPool
 
     /// @brief Most blocks new_slab() takes from the arena at a time, under one
     ///        lock (SlabArena::allocate_batch: several only when this rank
-    ///        has resident recycled slabs, so the RSS peak does not move).
-    static constexpr int spare_batch = 8;
+    ///        has resident recycled slabs, so no page is touched early).
+    ///        Four: on GH200 zero@dyn at 256 threads it gains what eight
+    ///        gains (re-chunk 4.3 -> 3.65 s), for +0.28 GB of peak on 80.3
+    ///        instead of +0.75 (the spares held, unused, at the peak).
+    static constexpr int spare_batch = 4;
     /// @brief Blocks taken and not yet cut into slabs, the next one LAST.
     ///        Handed back with the empty slabs (detach_empty_slabs()) and at
     ///        destroy.
