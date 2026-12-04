@@ -1131,8 +1131,7 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
                     {
                         inc_chunk_teardown_clear<Chunk<T>>();
                         // The size read here, not captured: stats builds only use it.
-                        add_chunk_released<Chunk<T>>(1, static_cast<long>(sizeof(T)) *
-                                                            static_cast<long>(this->size_policy_.size()));
+                        add_chunk_released<Chunk<T>>(1, chunk_buffer_bytes<Chunk<T>, T>(this->size_policy_.size()));
                     }
                     T* values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");

@@ -189,15 +189,15 @@ CONFIGS = ["cmake-build-omp-gnu", "cmake-build-omp-gnu-have-aggressive-compressi
 def _fake_tree(root, calls):
     """Three flat builds whose binaries record each call (an atomic mkdir
     of calls/c_<n>, what: name, arguments, cwd); vector_check writes the
-    oracle (data_array_x, after 1 s), a check without it in its cwd exits 4,
+    oracle (data_array_x_0.bin, after 1 s), a check without it in its cwd exits 4,
     the other modes exit 0 at once."""
     body = ("#!/bin/bash\n"
             f"k=1; until mkdir \"{calls}/c_$k\" 2>/dev/null; do k=$((k+1)); done\n"
             f"echo \"$(basename \"$0\") $* cwd=$PWD\" > \"{calls}/c_$k/what\"\n"
             "sleep ${FAKE_BENCH_SLEEP:-0.05}\n"
             "case \" $* \" in *\" --mode perf \"*|*\" --test_stl \"*|*\" --no_io \"*) exit 0;; esac\n"
-            "case \"$(basename \"$0\")\" in *vector_check) sleep 1; echo x > data_array_x; exit 0;; esac\n"
-            "[ -f data_array_x ] || { echo \"no oracle in $PWD\" >&2; exit 4; }\n")
+            "case \"$(basename \"$0\")\" in *vector_check) sleep 1; echo x > data_array_x_0.bin; exit 0;; esac\n"
+            "[ -f data_array_x_0.bin ] || { echo \"no oracle in $PWD\" >&2; exit 4; }\n")
     calls.mkdir()
     for c in CONFIGS:
         d = root / c
@@ -255,6 +255,8 @@ def test_two_jobs_share_the_campaign(tmp_path):
     # Each oracle generated once, in the shared oracle/<config>.
     gens = sorted(cwd for exe, args, cwd in calls if exe == "shrink_bench_omp_vector_check")
     assert gens == [str(arch / "oracle" / c) for c in sorted(CONFIGS)]
+    # Written compressed (shrink_bench --compress: .zst, or .bz2 without libzstd).
+    assert {args for exe, args, cwd in calls if exe == "shrink_bench_omp_vector_check"} == {"--compress"}
     # Each check unit once: --reps_check 2 per config, in its oracle; none failed.
     checks = [cwd for exe, args, cwd in calls if exe.endswith("zero_256") and args == ""]
     assert sorted(checks) == sorted(str(arch / "oracle" / c) for c in CONFIGS for _ in range(2))

@@ -488,6 +488,23 @@ class SlabArena
     void* allocate(std::size_t size, std::size_t align, int rank = -1);
 
     /**
+     * @brief Up to @p n slabs under ONE lock: @p out[0..k) receives them, the
+     *        one to hand out first LAST.
+     * @param size, align, rank As allocate().
+     * @param out Room for @p n slabs.
+     * @param n Most slabs wanted (n >= 1).
+     * @return k, 1 <= k <= n: several only from @p rank's own resident
+     *         recycled slabs, otherwise the one slab allocate() would give
+     *         (a batch never touches memory ahead of need).
+     * @details For a pool that takes its slabs a few at a time (TCSlabPool's
+     *          spares): a re-chunk's refill asks for hundreds of thousands of
+     *          slabs at once, from every rank; one lock per slab queued all
+     *          the ranks on this arena's mutex (GH200, 256 threads, December
+     *          2026).
+     */
+    std::size_t allocate_batch(std::size_t size, std::size_t align, int rank, void** out, std::size_t n);
+
+    /**
      * @brief Take a slab back into THIS arena's free list. Never to the OS.
      * @param block The slab, as returned by allocate(); null is a no-op.
      * @param size Must be the size it was allocated with -- the free list is
@@ -581,6 +598,9 @@ class SlabArena
         std::uintptr_t begin; ///< First address of the mapping.
         std::uintptr_t end;   ///< One past its last address.
     };
+
+    /// @brief allocate()'s body, #mtx_ held.
+    void* allocate_locked(std::size_t size, std::size_t align, int rank);
 
     /// @brief A slab of @p size from the recycled lists (recycle_batch), or
     ///        null: rank @p rank's list first, then the following ranks' in

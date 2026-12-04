@@ -19,13 +19,18 @@
 #include <vector>  // std::vector
 #include <atomic>  // std::atomic, std::atomic_thread_fence, std::memory_order
 #include <cerrno>  // errno (heavy_barrier's failed membarrier)
-#include <cstdint> // uint32_t (the ring_log payloads)
+#include <cstdint> // uint32_t (the ring_log payloads), uint64_t (heavy_barrier's tickets)
+#include <cstdlib> // std::getenv (CHUNK_DEKKER)
+#include <cstring> // std::strcmp (CHUNK_DEKKER)
+#include <chrono>  // std::chrono::steady_clock (the per-phase cost of the rare side)
 
 #include "chunk/config.h"                   // chunk_config::asymmetric_dekker, chunk_config::ring_log_debug
 #include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_THREAD_CAPACITY
 #include "chunk/internal/ring_log_debug.h"  // ring_log, get_tid
 #include "chunk/internal/immortal.h"        // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (heavy_barrier's failed membarrier)
+#include "chunk/internal/cpu_pause.h"       // CHUNK_CPU_PAUSE (heavy_barrier's wait for a combined call)
+#include "chunk/internal/env_parse.h"       // warn_invalid_env (CHUNK_DEKKER)
 
 #ifdef __linux__
     #include <sys/syscall.h> // SYS_membarrier
@@ -55,42 +60,148 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
  *
  *          The expedited command must be registered once, before use;
  *          register_membarrier() does so from the policy's ensure_initialized(),
- *          i.e. from the first array's constructor of each variant -- before
- *          any parallel write. A failed registration (kernel < 4.14, seccomp,
- *          not Linux) leaves membarrier_ready false and every announce below
- *          keeps its symmetric shape, so the protocol is never weaker than
- *          the symmetric one, only faster when it can be.
+ *          i.e. from the first array's constructor of each element type --
+ *          before any parallel write -- and runs its body once per process,
+ *          however many policies reach it at once. A failed registration
+ *          (kernel < 4.14, seccomp, not Linux) leaves membarrier_ready false
+ *          and every announce below keeps its symmetric shape, so the
+ *          protocol is never weaker than the symmetric one, only faster when
+ *          it can be.
  */
 namespace dekker
 {
 /// @brief True once membarrier() is registered and heavy_barrier() may rely on it.
-/// Written once, before the parallel regions, by register_membarrier();
+/// Written once per process, before the parallel regions, by register_membarrier();
 /// atomic so the readers need no other ordering (a relaxed load is a plain
 /// load on every target).
 inline std::atomic membarrier_ready{false};
 
+/// @brief The shape of the CURRENT phase: true = asymmetric (membarrier
+///        registered, and choose_next_phase_protocol() kept it). Read by
+///        every announce; written only where no thread writes -- at the
+///        registration, before the parallel writes, and between two phases --
+///        so a phase never sees it change.
+inline std::atomic asymmetric_mode{false};
+
+/// @brief Which shape the run may use (CHUNK_DEKKER): `auto` (the default)
+///        chooses per phase, `asymmetric` / `symmetric` pin one.
+enum class ProtocolChoice : std::uint8_t
+{
+    automatic,
+    asymmetric,
+    symmetric
+};
+
+/// @brief The run's CHUNK_DEKKER setting, read once: `auto`, `asymmetric` or
+///        `symmetric`; unset, empty or `0` is `auto` (the rule of
+///        docs/environment_variables.md), any other value too, with a warning.
+[[nodiscard]] inline ProtocolChoice protocol_choice() noexcept
+{
+    static const ProtocolChoice choice = []
+    {
+        const char* env = std::getenv("CHUNK_DEKKER");
+        if (env == nullptr || env[0] == '\0' || std::strcmp(env, "0") == 0 || std::strcmp(env, "auto") == 0)
+        {
+            return ProtocolChoice::automatic;
+        }
+        if (std::strcmp(env, "asymmetric") == 0)
+        {
+            return ProtocolChoice::asymmetric;
+        }
+        if (std::strcmp(env, "symmetric") == 0)
+        {
+            return ProtocolChoice::symmetric;
+        }
+        warn_invalid_env("CHUNK_DEKKER", env);
+        return ProtocolChoice::automatic;
+    }();
+    return choice;
+}
+
+/// @brief This phase's cost of the rare side: heavy_barrier() calls, and the
+///        summed duration of the membarrier() calls issued for them (one
+///        issuer at a time: the time the phase spent in a chain of them).
+///        choose_next_phase_protocol() takes them with exchange(0): a count
+///        added during the choice lands in the next phase, it is not lost.
+inline std::atomic<std::uint64_t> phase_heavy_requests{0};
+inline std::atomic<std::uint64_t> phase_membarrier_ns{0};
+/// @brief Phases run symmetric by choose_next_phase_protocol(), for
+///        Runtime::chunk_stats().
+inline std::atomic<std::uint64_t> symmetric_phases{0};
+/// @brief Phases ended with the choice made.
+inline std::atomic<std::uint64_t> chosen_phases{0};
+/// @brief Start of the current phase, for its share in membarrier() calls:
+///        the registration, then each phase end. Written single-threaded.
+inline std::chrono::steady_clock::time_point phase_start{};
+
+/// @brief Bodies of register_membarrier() run: 1 once the first array of the
+///        process is built, whatever the number of policies (element types)
+///        that reach it, and from however many threads at once.
+///        membarrier_init_validation checks it.
+inline std::atomic<unsigned> registrations{0};
+
 /// @brief Register MEMBARRIER_CMD_PRIVATE_EXPEDITED for this process.
-/// @return true if heavy_barrier() will use it; idempotent.
+/// @return true if heavy_barrier() will use it.
+/// @details Once per PROCESS, not per caller: every policy (one per element
+///          type) calls it from its own once-only ensure_initialized(), and
+///          the first arrays of two element types may be built on two
+///          threads at once. The body is a function-local static's
+///          initialiser, so it runs once and the other callers wait for it
+///          (and see its stores); a second body would write phase_start
+///          under the first and could rewrite asymmetric_mode under a phase
+///          another thread had already started. A failed registration is
+///          not retried either. The body runs in every threaded build (only
+///          the syscall depends on chunk_config::asymmetric_dekker), so
+///          `registrations` counts it everywhere: membarrier_init_validation
+///          checks the 1.
 inline bool register_membarrier() noexcept
 {
-    if constexpr (!chunk_config::asymmetric_dekker)
+    static const bool registered = []() noexcept
     {
-        return false;
-    }
-    else
-    {
+        registrations.fetch_add(1, std::memory_order_relaxed);
+        long rc = -1;
 #if defined(__linux__) && defined(SYS_membarrier)
-        if (membarrier_ready.load(std::memory_order_relaxed))
+        if constexpr (chunk_config::asymmetric_dekker)
         {
-            return true;
+            rc = ::syscall(SYS_membarrier, membarrier_cmd_register_private_expedited, 0, 0);
         }
-        const long rc = ::syscall(SYS_membarrier, membarrier_cmd_register_private_expedited, 0, 0);
-        membarrier_ready.store(rc == 0, std::memory_order_release);
-        return rc == 0;
-#else
-        return false;
 #endif
+        phase_start = std::chrono::steady_clock::now();
+        membarrier_ready.store(rc == 0, std::memory_order_release);
+        asymmetric_mode.store(rc == 0 && protocol_choice() != ProtocolChoice::symmetric, std::memory_order_release);
+        return rc == 0;
+    }();
+    return registered;
+}
+
+/// @brief Combining of concurrent heavy barriers: tickets handed out to the
+///        membarrier() calls, in issue order (one issuer at a time).
+inline std::atomic<std::uint64_t> membarrier_started{0};
+/// @brief The ticket of the last membarrier() that has returned.
+inline std::atomic<std::uint64_t> membarrier_done{0};
+/// @brief Held by the one thread issuing a membarrier().
+inline std::atomic<bool> membarrier_issuing{false};
+
+/// @brief One membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED); stops the program
+///        if it fails.
+inline void issue_membarrier() noexcept
+{
+#if defined(__linux__) && defined(SYS_membarrier)
+    const auto t0 = std::chrono::steady_clock::now();
+    // The writers announce with a compiler barrier only: this call is the
+    // whole of their ordering. Registered, it does not fail (membarrier(2):
+    // EPERM only unregistered); if it does anyway -- a seccomp filter
+    // installed after the registration -- the handshake no longer holds, and
+    // a pass could free the buffer a writer is in. Stop, every build.
+    if (::syscall(SYS_membarrier, membarrier_cmd_private_expedited, 0, 0) != 0) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) failed after its registration "
+                               "(errno {}): the asymmetric write/compress handshake cannot hold",
+                               errno);
     }
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0);
+    phase_membarrier_ns.fetch_add(static_cast<std::uint64_t>(ns.count()), std::memory_order_relaxed);
+#endif
 }
 
 /**
@@ -101,6 +212,20 @@ inline bool register_membarrier() noexcept
  *          needs, and under the asymmetric one it orders this thread's own
  *          announce before the syscall, which membarrier(2) requires of the
  *          caller anyway.
+ *
+ *          COMBINED: the caller needs a membarrier() that STARTS after its
+ *          announce, not one of its own. It takes the ticket count after its
+ *          fence; any membarrier whose ticket is above it was issued after
+ *          that load (the tickets are a seq_cst RMW, the issuer's syscall
+ *          follows it), so it orders every running thread after the caller's
+ *          announce, and its return -- published by membarrier_done, acquired
+ *          here -- orders their earlier stores before the caller's next loads.
+ *          That is the guarantee of a call of its own (the sequence counters
+ *          of expedited RCU, the same argument). One thread issues at a time;
+ *          the others wait for a ticket that covers them, or issue it.
+ *          Without it, at 256 threads on GH200 the kernel serialised the
+ *          concurrent calls of the bulk-init passes: ~35 000 calls at 17 ms
+ *          each, 1 000 s of system time, 2 s more in init (December 2026).
  */
 inline void heavy_barrier() noexcept
 {
@@ -108,21 +233,166 @@ inline void heavy_barrier() noexcept
     if constexpr (chunk_config::asymmetric_dekker)
     {
 #if defined(__linux__) && defined(SYS_membarrier)
-        if (membarrier_ready.load(std::memory_order_relaxed)) [[likely]]
+        // Counted in both shapes: a symmetric phase still tells
+        // choose_next_phase_protocol() what the asymmetric one would cost.
+        phase_heavy_requests.fetch_add(1, std::memory_order_relaxed);
+        if (asymmetric_mode.load(std::memory_order_relaxed)) [[likely]]
         {
-            // The writers announce with a compiler barrier only: this call is the
-            // whole of their ordering. Registered, it does not fail (membarrier(2):
-            // EPERM only unregistered); if it does anyway -- a seccomp filter
-            // installed after the registration -- the handshake no longer holds, and
-            // a pass could free the buffer a writer is in. Stop, every build.
-            if (::syscall(SYS_membarrier, membarrier_cmd_private_expedited, 0, 0) != 0) [[unlikely]]
+            const std::uint64_t need = membarrier_started.load(std::memory_order_seq_cst) + 1;
+            while (membarrier_done.load(std::memory_order_acquire) < need)
             {
-                CHUNK_INVARIANT_FAILED("membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) failed after its registration "
-                                       "(errno {}): the asymmetric write/compress handshake cannot hold",
-                                       errno);
+                if (!membarrier_issuing.exchange(true, std::memory_order_acquire))
+                {
+                    // Re-check under the flag: the issuer before us may have covered us.
+                    if (membarrier_done.load(std::memory_order_acquire) < need)
+                    {
+                        // Ticket >= need: the counter only grows, and only the
+                        // flag holder bumps it.
+                        const std::uint64_t ticket = membarrier_started.fetch_add(1, std::memory_order_seq_cst) + 1;
+                        issue_membarrier();
+                        membarrier_done.store(ticket, std::memory_order_release);
+                    }
+                    membarrier_issuing.store(false, std::memory_order_release);
+                    break;
+                }
+                CHUNK_CPU_PAUSE();
             }
+            // Orders the loads after the barrier as a call of our own would.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
         }
 #endif
+    }
+}
+
+/// @brief Check builds: set while choose_next_phase_protocol() runs.
+inline std::atomic<bool> choosing{false};
+
+/// @brief Entry of choose_next_phase_protocol(), check builds: a second caller
+///        while one is choosing breaks its single-threaded contract.
+inline void enter_choice() noexcept
+{
+    if constexpr (build_config::any_check)
+    {
+        if (choosing.exchange(true, std::memory_order_acquire))
+        {
+            CHUNK_INVARIANT_FAILED("dekker::choose_next_phase_protocol() called by two threads at once: it runs "
+                                   "only at a phase end, where no thread writes or reads through the handshake");
+        }
+    }
+}
+
+/// @brief Exit of choose_next_phase_protocol(), check builds.
+inline void leave_choice() noexcept
+{
+    if constexpr (build_config::any_check)
+    {
+        choosing.store(false, std::memory_order_release);
+    }
+}
+
+/// @brief enter_choice() / leave_choice() around the choice, every return.
+struct ChoiceGuard
+{
+    ChoiceGuard() noexcept
+    {
+        enter_choice();
+    }
+    ~ChoiceGuard()
+    {
+        leave_choice();
+    }
+    ChoiceGuard(const ChoiceGuard&)            = delete;
+    ChoiceGuard& operator=(const ChoiceGuard&) = delete;
+    ChoiceGuard(ChoiceGuard&&)                 = delete;
+    ChoiceGuard& operator=(ChoiceGuard&&)      = delete;
+};
+
+/**
+ * @brief Between two phases: the shape of the next one, from the cost of the
+ *        rare side in the phase just ended.
+ * @details The asymmetric shape trades a fence on every write for a
+ *          membarrier() on the rare side. That pays while the rare side stays
+ *          rare; a phase that compresses densely -- the bulk fills, whose
+ *          per-rank candidate lists are short at high thread counts -- issues
+ *          them back to back, and each costs more with every CPU it
+ *          interrupts (265 us at 256 threads on GH200, combined). When the
+ *          chain of membarrier() calls took more than switch_to_symmetric of
+ *          the phase, the next phase runs symmetric; once a symmetric phase's
+ *          calls, at the cost last measured, would take less than
+ *          back_to_asymmetric, the next runs asymmetric again.
+ *
+ *          SAFE ONLY WHERE NO THREAD WRITES OR READS through the handshake:
+ *          both sides of a phase must use one shape. The phase ends of the
+ *          OpenMP contract are such points: the application's team has
+ *          joined and the end-of-phase passes have not started; the forks of
+ *          their regions, and of the next phase's, publish the new value.
+ *          Those passes run in the new shape and count towards the next
+ *          phase. Elsewhere the shape stays what it was. Single-threaded: the
+ *          state below is the caller's alone. That contract carries the
+ *          protocol, not only the statistics: a choice made while a phase
+ *          runs could change asymmetric_mode under its writers, and
+ *          phase_start and ns_per_request are plain variables. The counters
+ *          are taken with exchange(0) and lose nothing either way. Check
+ *          builds stop on two callers at once (ChoiceGuard); the callers
+ *          (type_state_registry.cpp) run it with no team active.
+ */
+inline void choose_next_phase_protocol() noexcept
+{
+    if constexpr (chunk_config::asymmetric_dekker)
+    {
+        constexpr double switch_to_symmetric = 0.10;
+        constexpr double back_to_asymmetric  = 0.05;
+
+        static double ns_per_request = 0.0; // last asymmetric phase's
+
+        [[maybe_unused]] const ChoiceGuard guard;
+
+        const auto now      = std::chrono::steady_clock::now();
+        const auto requests = phase_heavy_requests.exchange(0, std::memory_order_relaxed);
+        const auto chain_ns = phase_membarrier_ns.exchange(0, std::memory_order_relaxed);
+        if (!membarrier_ready.load(std::memory_order_relaxed) || protocol_choice() != ProtocolChoice::automatic)
+        {
+            return;
+        }
+        const double phase_ns = std::chrono::duration<double, std::nano>(now - phase_start).count();
+        phase_start           = now;
+        if (phase_ns <= 0.0)
+        {
+            return;
+        }
+        const bool asym = asymmetric_mode.load(std::memory_order_relaxed);
+        double     cost = 0.0;
+        if (asym)
+        {
+            cost = static_cast<double>(chain_ns);
+            if (requests != 0)
+            {
+                ns_per_request = cost / static_cast<double>(requests);
+            }
+        }
+        else
+        {
+            cost = static_cast<double>(requests) * ns_per_request;
+        }
+        const double share = cost / phase_ns;
+        bool         next  = asym;
+        if (asym && share > switch_to_symmetric)
+        {
+            next = false;
+        }
+        else if (!asym && share < back_to_asymmetric)
+        {
+            next = true;
+        }
+        asymmetric_mode.store(next, std::memory_order_relaxed);
+        CHUNK_LOG(debug, compress,
+                  "dekker: phase of {:.1f} ms, {} heavy barriers, {:.1f} % in membarrier ({}): next {}", phase_ns / 1e6,
+                  requests, 100.0 * share, asym ? "measured" : "estimated", next ? "asymmetric" : "symmetric");
+        chosen_phases.fetch_add(1, std::memory_order_relaxed);
+        if (!next)
+        {
+            symmetric_phases.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 }
 
@@ -135,7 +405,7 @@ inline void heavy_barrier() noexcept
     }
     else
     {
-        return membarrier_ready.load(std::memory_order_relaxed);
+        return asymmetric_mode.load(std::memory_order_relaxed);
     }
 }
 
@@ -155,9 +425,23 @@ inline void heavy_barrier() noexcept
     }
     else
     {
-        return membarrier_ready.load(std::memory_order_relaxed)
-                   ? "asymmetric (plain store + membarrier on the rare side)"
-                   : "symmetric (fences; membarrier registration FAILED, kernel < 4.14 or seccomp)";
+        if (!membarrier_ready.load(std::memory_order_relaxed))
+        {
+            return "symmetric (fences; membarrier registration FAILED, kernel < 4.14 or seccomp)";
+        }
+        switch (protocol_choice())
+        {
+            case ProtocolChoice::asymmetric:
+                return "asymmetric (plain store + membarrier on the rare side; CHUNK_DEKKER)";
+            case ProtocolChoice::symmetric:
+                return "symmetric (fences; CHUNK_DEKKER)";
+            default:
+                // The choice per phase is made at OpenMP phase ends only (config.h).
+                return build_config::use_openmp
+                           ? "per phase (asymmetric, symmetric after a phase dense in membarriers)"
+                           : "asymmetric (plain store + membarrier on the rare side; auto: no choice per phase "
+                             "outside OpenMP)";
+        }
     }
 }
 } // namespace dekker

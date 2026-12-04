@@ -227,6 +227,7 @@ void zero_any::ArrayImpl<Derived>::clear()
                 report_size_prediction<T>(summary, csz, array_index, "zero_any",
                                           sizeof(std::remove_reference_t<decltype(chunk_list_[0])>));
             }
+            // NOLINTNEXTLINE(bugprone-empty-catch): a log line only, see below
             catch (...) // NOSONAR(cpp:S2486, cpp:S2738): teardown, nothing may escape
             {
                 // The prediction is a log line only: skipped.
@@ -704,8 +705,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
                     {
                         inc_chunk_teardown_clear<ChunkType>();
                         // The size read here, not captured: stats builds only use it.
-                        add_chunk_released<ChunkType>(1, static_cast<long>(sizeof(T)) *
-                                                             static_cast<long>(this->size_policy_.size()));
+                        add_chunk_released<ChunkType>(1, chunk_buffer_bytes<ChunkType, T>(this->size_policy_.size()));
                     }
                     T* values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");

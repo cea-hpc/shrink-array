@@ -22,11 +22,80 @@
 /// the values written and by which bound closes the range. Two of them take
 /// that bound as `i`.
 
-#include <algorithm> // std::min (bench_phase_range_mt)
+#include <algorithm> // std::min (bench_phase_range_mt, find_first)
+#include <atomic>    // std::atomic (find_first's window counter and lowest hit)
 #include <cstddef>   // std::size_t (bench_phase_range_mt)
 #include <iostream>  // std::cout
 
 #include "bench_phases.h" // bench_phase_range_* (defined here), BenchArrays
+
+namespace
+{
+/// @brief Elements find_first() reads serially before it goes parallel: a
+///        nearby hit (the usual case) costs less than a region's launch --
+///        and, under TBB, its phase end.
+constexpr Int scan_serial_prefix = Int{1} << 16;
+
+/// @brief Elements a rank of find_first()'s region claims at a time.
+constexpr Int scan_window = Int{1} << 16;
+
+/**
+ * @brief The first index of [@p from, @p to) where @p hit(i) holds, or @p to:
+ *        the serial loop's answer, found in parallel past its first
+ *        scan_serial_prefix elements.
+ * @details One region; no barrier (the TBB bench's regions have none). Its
+ *          ranks claim windows of scan_window elements in increasing order
+ *          (an atomic counter) and keep the lowest hit (an atomic minimum). A
+ *          rank stops at its first hit, or at a window starting past the
+ *          lowest hit known. Every window below the first hit is claimed before
+ *          any window past it, and the region returns once every claimed
+ *          window is done: the lowest hit is the first one. Read-only, after
+ *          the previous phase's flush, as the checksum regions.
+ */
+template <typename Hit>
+Int find_first(Int from, Int to, Hit&& hit)
+{
+    const Int serial_end = std::min(to, from + scan_serial_prefix);
+    for (Int i = from; i < serial_end; ++i)
+    {
+        if (hit(i))
+        {
+            return i;
+        }
+    }
+    if (serial_end == to)
+    {
+        return to;
+    }
+    std::atomic<Int> next{0};
+    std::atomic<Int> found{to};
+    bench_par::region(
+        [&]([[maybe_unused]] bench_par::Team& team)
+        {
+            for (;;)
+            {
+                const Int lo = serial_end + (next.fetch_add(1, std::memory_order_relaxed) * scan_window);
+                if (lo >= found.load(std::memory_order_relaxed)) // found <= to: also the end of the range
+                {
+                    return;
+                }
+                const Int hi = std::min(lo + scan_window, to);
+                for (Int i = lo; i < hi; ++i)
+                {
+                    if (hit(i))
+                    {
+                        Int cur = found.load(std::memory_order_relaxed);
+                        while (i < cur && !found.compare_exchange_weak(cur, i, std::memory_order_relaxed))
+                        {
+                        }
+                        return; // the windows below are claimed: theirs are lower
+                    }
+                }
+            }
+        });
+    return found.load(std::memory_order_relaxed);
+}
+} // namespace
 
 void bench_phase_range_a(BenchArrays& bench_arr, Int beg, Int iter)
 {
@@ -258,51 +327,41 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
 
     std::cout << "interval " << ": [" << start0 << ", " << end0 << "]" << " size : " << size << "\n";
 
-    Int pos = start0;
-
-    for (; pos < sz; ++pos)
-    {
-        if (arr1[pos] != 0)
-        {
-            break;
-        }
-    }
+    // The first non-zero element from start0, then the end of the range from
+    // there: past scan_serial_prefix elements (a large array, a long run of
+    // zeros or of values), in parallel.
+    const Int pos = find_first(start0, sz, [&](const Int i) { return arr1[i] != 0; });
 
     const Int begin = pos;
 
     if (iter % 4 == 0)
     {
-        if (iter % 8 == 0)
+        // % 16 before % 8: every multiple of 16 is one of 8, so the other
+        // order never reached range_b.
+        if (iter % 16 == 0)
         {
             const Int beg = pos;
-            while (pos < sz && arr1[pos] != 0 && arr1[pos] != second_value_d)
-            {
-                pos++;
-            }
+            const Int seg_end =
+                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d; });
 
-            bench_phase_range_a(bench_arrays, beg, pos);
-            std::cout << "set : " << pos - beg << " values to : 0" << "\n";
+            bench_phase_range_b(bench_arrays, beg, seg_end);
+
+            std::cout << "set : " << seg_end - beg << " values to : " << second_value_d << "\n";
         }
-        else if (iter % 16 == 0)
+        else if (iter % 8 == 0)
         {
             const Int beg = pos;
-            while (pos < sz && arr1[pos] != 0 && arr1[pos] != second_value_d)
-            {
-                pos++;
-            }
+            const Int seg_end =
+                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d; });
 
-            bench_phase_range_b(bench_arrays, beg, pos);
-
-            std::cout << "set : " << pos - beg << " values to : " << second_value_d << "\n";
+            bench_phase_range_a(bench_arrays, beg, seg_end);
+            std::cout << "set : " << seg_end - beg << " values to : 0" << "\n";
         }
         else
         {
             const Int beg = pos;
-            while (pos < sz && arr1[pos] != 0 && arr1[pos] != second_value_d0)
-            {
-                pos++;
-            }
-            const Int seg_end = pos;
+            const Int seg_end =
+                find_first(beg, sz, [&](const Int i) { return arr1[i] == 0 || arr1[i] == second_value_d0; });
 
             bench_phase_range_c(bench_arrays, beg, seg_end);
 
@@ -311,13 +370,8 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
     }
     else
     {
-        const Int beg = pos;
-        while (pos < sz && arr1[pos] != 0)
-        {
-            pos++;
-        }
-
-        const Int seg_end = pos;
+        const Int beg     = pos;
+        const Int seg_end = find_first(beg, sz, [&](const Int i) { return arr1[i] == 0; });
 
         bench_phase_range_d(bench_arrays, beg, seg_end);
 

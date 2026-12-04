@@ -101,6 +101,9 @@ void SizeClassLadder::clear_free_batch()
     }
 }
 
+namespace
+{
+
 /**
  * @brief Registry of the live ::TCTypeAllocator instances, for the memory report.
  *
@@ -162,6 +165,8 @@ class ManageTCTypeAllocator
 
     SetAllocatorT set_allocator_;
 };
+
+} // namespace
 
 
 void add_tc_type_allocator_inst(VTCTypeAllocator* inst)

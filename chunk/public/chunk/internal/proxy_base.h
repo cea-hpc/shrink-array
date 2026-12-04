@@ -605,7 +605,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///        (after the materialisation, if there was one); saves a reload.
     /// @param value The value to store.
     /// @pre As store_value().
-    void store_value_at(T* const vals, InT<T> value) const noexcept;
+    void store_value_at(T* vals, InT<T> value) const noexcept;
 
     /// @brief Raw read for the WRITE path only. Deliberately does not sync.
     /// @warning Not an ordinary read -- use read_pure(). The reason it must not
@@ -614,7 +614,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @brief read_values() through a pointer the caller has already loaded.
     /// @param vals The chunk's values pointer, loaded inside the write session;
     ///        saves the reload when the write path has one in hand.
-    [[nodiscard]] T read_values_at(const T* const vals) const noexcept;
+    [[nodiscard]] T read_values_at(const T* vals) const noexcept;
     /// @brief read_values() for a pre-check made BEFORE the write session
     ///        (the `0 * x` shortcut of the compound operations): inside a
     ///        read_reclaim::ReadSection.
@@ -952,6 +952,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     /// @brief Read the element. This is what makes a proxy behave like a value.
     /// @note Goes through read_pure(), so it pays the read-side synchronisation.
+    // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     [[nodiscard]] operator T() const noexcept
     {
         return read_pure();
@@ -960,6 +961,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @brief BitArray: read the element straight as a bool. Through
     ///        operator T() it would be two user conversions (proxy -> Bit ->
     ///        bool), which C++ does not chain, so `bool b = a[i]` needs this one.
+    // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     [[nodiscard]] operator bool() const noexcept
         requires is_packed_bit_v<T>
     {

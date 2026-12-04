@@ -1060,7 +1060,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int s
     // old one) and by the slab's owner key, as a compression's would.
     if constexpr (chunk_config::stats)
     {
-        add_chunk_released<Derived>(1, static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
+        add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
     }
     Base::block_clear_common(0, second_index, thr_rank);
 }
@@ -1081,7 +1081,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int     
     // counted here: block_clear is the single point every variant and both
     // threaded/serial modes funnel through.
     inc_chunk_compress<Derived>();
-    add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
+    add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
     Base::block_clear_common(const_index, second_index, thr_rank);
 }
 
@@ -1095,7 +1095,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::block_clear(int const_
 {
     // CHUNK_STATS: as the threaded block_clear above.
     inc_chunk_compress<Derived>();
-    add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
+    add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
     Base::free_values(values_);
 
     derived().init_values_const_val(const_index, second_index);
@@ -1146,7 +1146,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
     // compress_to_constant(const_index, second_index)) bypasses block_clear. No if constexpr
     // needed: both are no-op overloads when CHUNK_STATS is off (chunk_stats.h).
     inc_chunk_compress<Derived>();
-    add_chunk_bytes_freed<Derived>(static_cast<long>(sizeof(T)) * static_cast<long>(alloc_chunk_count()));
+    add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
 
     Base::free_values(values_);
 

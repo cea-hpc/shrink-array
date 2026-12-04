@@ -87,7 +87,7 @@ void park_live_chunks(pmp::Team&   team,
                 {
                     inc_chunk_teardown_clear<Chunk>();
                     // Released below without a compression: out of the live figures.
-                    add_chunk_released<Chunk>(1, static_cast<long>(sizeof(T)) * static_cast<long>(chunk_size));
+                    add_chunk_released<Chunk>(1, chunk_buffer_bytes<Chunk, T>(chunk_size));
                 }
                 live.push_back(&chunk_list[j]);
             }
