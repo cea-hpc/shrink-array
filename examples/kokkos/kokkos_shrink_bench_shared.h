@@ -43,6 +43,10 @@ inline Int g_interval = 0;
 inline Int  g_advisor_period = -1;
 inline bool g_rechunk_dry    = false;
 
+/// --expect_demand: before each window, the fifteen main arrays told the chunks its write phases
+/// may materialise (device::Array::expect_phase_demand), not left to learn it by overflowing.
+inline bool g_expect_demand = false;
+
 /// @brief One iteration's window and thresholds, the same for every run.
 struct Window
 {
