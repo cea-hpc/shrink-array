@@ -255,6 +255,8 @@ def test_two_jobs_share_the_campaign(tmp_path):
     # Each oracle generated once, in the shared oracle/<config>.
     gens = sorted(cwd for exe, args, cwd in calls if exe == "shrink_bench_omp_vector_check")
     assert gens == [str(arch / "oracle" / c) for c in sorted(CONFIGS)]
+    # Written compressed (shrink_bench --compress: .zst, or .bz2 without libzstd).
+    assert {args for exe, args, cwd in calls if exe == "shrink_bench_omp_vector_check"} == {"--compress"}
     # Each check unit once: --reps_check 2 per config, in its oracle; none failed.
     checks = [cwd for exe, args, cwd in calls if exe.endswith("zero_256") and args == ""]
     assert sorted(checks) == sorted(str(arch / "oracle" / c) for c in CONFIGS for _ in range(2))
