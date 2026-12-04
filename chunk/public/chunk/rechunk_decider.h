@@ -43,6 +43,7 @@
 #include <cstdio>        // std::FILE, stdout
 #include <string>        // std::string
 #include <unordered_map> // std::unordered_map
+#include <utility>       // std::move (the policy, taken by value)
 #include <vector>        // std::vector
 
 #include "chunk/chunk_size_advisor.h"          // ChunkSizeReport
@@ -160,7 +161,7 @@ class RechunkDecider
 
     /// @brief Store the policy.
     /// @param pol Decision thresholds.
-    explicit RechunkDecider(const RechunkPolicy& pol = {}) : pol_(pol) {}
+    explicit RechunkDecider(RechunkPolicy pol = {}) : pol_(std::move(pol)) {}
 
     /// @brief Table index to act on: rep.best, or a capped coarsening step
     ///        (at most pol_.max_coarsen_factor x cur_size; rep.cur when

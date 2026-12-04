@@ -182,11 +182,11 @@ inline int forced_deferral() noexcept
             return 0;
         }
         thread_local unsigned count = 0;
-        thread_local bool     odd   = false;
         if (++count >= every) [[unlikely]]
         {
-            count = 0;
-            odd   = !odd;
+            thread_local bool odd = false; // thread_local: keeps its state across calls
+            count                 = 0;
+            odd                   = !odd;
             forced_deferrals.fetch_add(1, std::memory_order_relaxed);
             return odd ? 2 : 1;
         }

@@ -156,7 +156,7 @@ temps que les lectures. Médiane du tableau, ns par élément :
 Avec la politique d'attente par défaut de libgomp, un thread qui attend à une
 barrière ou entre deux régions tourne un moment, puis s'endort dans le noyau.
 Réveiller une équipe de 256 threads répartie sur les 4 sockets d'un GH200 à
-chaque région coûte plus que le travail : `shrink_bench` zero_any@dyn (int64,
+chaque région coûte plus que le travail : `shrink_bench` `zero_any@dyn` (int64,
 gcc 16.1), temps de calcul :
 
 | threads | défaut | `OMP_WAIT_POLICY=active` | `passive` |

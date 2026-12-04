@@ -147,11 +147,13 @@ class ElementRef
 
     // ------------------------------------------------------------------ read
     /// @brief The element's value (the proxy's gated read).
+    // NOLINTNEXTLINE(google-explicit-constructor): the element reads as its value
     CHUNK_FORCE_INLINE operator T() const&& noexcept(noexcept(static_cast<T>(std::declval<const P&>())))
     {
         return static_cast<T>(p_);
     }
     /// @brief Refused: the conversion of a named element proxy.
+    // NOLINTNEXTLINE(google-explicit-constructor): refused by its static_assert, implicit like its twin
     operator T() const&
     {
         static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
@@ -160,12 +162,14 @@ class ElementRef
 
     /// @brief BitArray: `bool b = a[i]`, the proxy's operator bool (a
     ///        Bit converts to bool, but C++ does not chain the two conversions).
+    // NOLINTNEXTLINE(google-explicit-constructor): the element reads as its value
     CHUNK_FORCE_INLINE operator bool() const&&
         requires(!std::is_same_v<T, bool>) && requires(const P& proxy) { proxy.operator bool(); }
     {
         return p_.operator bool();
     }
     /// @brief Refused: the bool conversion of a named element proxy.
+    // NOLINTNEXTLINE(google-explicit-constructor): refused by its static_assert, implicit like its twin
     operator bool() const&
         requires(!std::is_same_v<T, bool>) && requires(const P& proxy) { proxy.operator bool(); }
     {
@@ -363,6 +367,7 @@ class ElementRef
 // operands, both orders), forwarded. An ElementRef on both sides: the two
 // values (the conversions alone cannot reach std::complex's operators,
 // templates).
+// NOLINTBEGIN(bugprone-macro-parentheses): OP is an operator token, not an expression
 #define CHUNK_ELEMENT_REF_BINARY(OP)                                                                              \
     template <typename U>                                                                                         \
         requires(!internal::is_element_ref<std::remove_cvref_t<U>>) &&                                            \
@@ -390,6 +395,7 @@ class ElementRef
     CHUNK_ELEMENT_REF_BINARY(*)
     CHUNK_ELEMENT_REF_BINARY(/)
 #undef CHUNK_ELEMENT_REF_BINARY
+    // NOLINTEND(bugprone-macro-parentheses)
 
     /// @brief `os << a[i]`: the proxy's.
     template <typename C, typename Tr>

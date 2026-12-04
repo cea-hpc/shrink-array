@@ -175,6 +175,7 @@ void RechunkSupport<Derived, true>::Refill::run()
         CHUNK_LOG(trace, rechunk, "slice {}/{} end         rss={} MB  ({:+} since start)", n_slices_, n_slices_,
                   rss_mib, rss_mib - rss_start_);
     }
+    recycle_new_spares();
     // The last boundary's recycled slabs the last slice did not take stay
     // on the arena's recycled lists, resident: SlabArena::allocate() takes
     // them first, so the next writes and the next re-chunk reuse their
@@ -371,11 +372,23 @@ void RechunkSupport<Derived, true>::Refill::slice_boundary(pmp::Team& team)
                     internal::g_slice_times.collect_slabs += static_cast<double>(recycle_scratch_[r].size());
                 }
             }
+            recycle_new_spares();
             if (trace_on_)
             {
                 internal::g_slice_times.collect_ms += internal::elapsed_ms(slice_t1_, SliceClock::now());
             }
         }); // implicit barrier: the next slice allocates from the recycled slabs
+}
+
+template <typename Derived>
+void RechunkSupport<Derived, true>::Refill::recycle_new_spares() const noexcept
+{
+    const DynChunkSizeGuard at_new{static_cast<unsigned int>(new_size_)};
+    const unsigned int      new_key = tmp_.alloc_key();
+    for (int r = 0; r < static_cast<int>(CHUNK_PMP_RANK_BOUND); ++r)
+    {
+        ChunkType::get_chunk_allocator(r, new_key).recycle_spares();
+    }
 }
 
 template <typename Derived>

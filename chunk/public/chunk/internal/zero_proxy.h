@@ -856,6 +856,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *          set by the deferred-enqueue path, so a clear bit means the fast
      *          read stands. Folds to constant false in serial builds.
      */
+    // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     operator T() const noexcept;
 
     // No address, and do not add operator T&(): `arr[nc] = val` would route

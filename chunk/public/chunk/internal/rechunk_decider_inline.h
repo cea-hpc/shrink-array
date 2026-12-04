@@ -219,8 +219,7 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
         if (pol_.force_size != 0u && !pol_.dry_run && iter >= pol_.force_at)
         {
             const unsigned cur_sz = arr.chunk_size();
-            const unsigned tgt =
-                pol_.force_toggle ? (cur_sz == pol_.force_size ? pol_.force_alt : pol_.force_size) : pol_.force_size;
+            const unsigned tgt    = pol_.force_toggle && cur_sz == pol_.force_size ? pol_.force_alt : pol_.force_size;
             if (cur_sz != tgt)
             {
                 CHUNK_LOG(info, rechunk, "force {}: {} -> {}", name, cur_sz, tgt);

@@ -152,7 +152,7 @@ element:
 Under libgomp's default wait policy, a thread waiting at a barrier or between two
 regions spins a while, then sleeps in the kernel. Waking a team of 256 threads
 spread over GH200's 4 sockets at every region costs more than the work:
-`shrink_bench` zero_any@dyn (int64, gcc 16.1), compute time:
+`shrink_bench` `zero_any@dyn` (int64, gcc 16.1), compute time:
 
 | threads | default | `OMP_WAIT_POLICY=active` | `passive` |
 |---|---|---|---|
