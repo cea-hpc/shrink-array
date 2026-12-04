@@ -185,6 +185,11 @@ void Runtime::chunk_stats()
     if constexpr (build_config::threaded)
     {
         std::println("  write/compress handshake : {}", dekker::protocol_name());
+        if (const auto chosen = dekker::chosen_phases.load(std::memory_order_relaxed); chosen != 0)
+        {
+            std::println("    phases run symmetric   : {} of {}",
+                         dekker::symmetric_phases.load(std::memory_order_relaxed), chosen);
+        }
     }
     std::print("  alloc          blocks obtained from a fresh allocation\n");
     if (all.list != 0)

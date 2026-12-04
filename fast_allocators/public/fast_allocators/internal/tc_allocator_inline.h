@@ -39,7 +39,7 @@ namespace fast_alloc
 {
 
 template <FreeLinks Links>
-inline void TCSlab<Links>::alloc_block()
+inline void TCSlab<Links>::alloc_block(void* block)
 {
     // The rounding rule lives in slab_bytes_for(): the owning pool applies the
     // same one at init(), so it can resolve a pointer to its slab without a
@@ -57,6 +57,12 @@ inline void TCSlab<Links>::alloc_block()
                          element_size, slab_bytes_);
     }
 
+    if constexpr (side_links)
+    {
+        slab_meta::deallocate(array_first_free_, link_bytes()); // a slab laid out again: its old links
+        array_first_free_ = nullptr;
+    }
+
     block_size = static_cast<int>((slab_bytes_ - sizeof(void*)) / static_cast<uintptr_t>(element_size));
 
     if constexpr (side_links)
@@ -66,14 +72,16 @@ inline void TCSlab<Links>::alloc_block()
             block_size = free_list_end - 1;
         }
 
-        array_first_free_.resize(static_cast<std::size_t>(block_size));
+        array_first_free_ = static_cast<unsigned short*>(slab_meta::allocate(link_bytes()));
     }
 
     // From the slab's own arena, never glibc: arena addresses are never returned to the OS
     // and the op, ctx and value arenas are disjoint, so a freed op slab's address can never
     // be reobtained by the value pool. owner_rank (set before init()): a slab the rank
     // recycled comes back to it first (SlabArena::allocate).
-    data = static_cast<std::byte*>(fast_alloc::arena_for(arena_kind).allocate(slab_bytes_, slab_bytes_, owner_rank));
+    // A block the pool took in a batch is from this arena, at this size.
+    data = static_cast<std::byte*>(
+        block != nullptr ? block : fast_alloc::arena_for(arena_kind).allocate(slab_bytes_, slab_bytes_, owner_rank));
 
     if (data == nullptr) [[unlikely]]
     {
@@ -96,8 +104,8 @@ inline void TCSlab<Links>::destroy()
 {
     if constexpr (side_links)
     {
-        std::vector<unsigned short>().swap(array_first_free_); // releases the free-list links
-        // (not `= {}`: that is operator=(initializer_list), which keeps the capacity)
+        slab_meta::deallocate(array_first_free_, link_bytes()); // releases the free-list links
+        array_first_free_ = nullptr;
     }
 
     // Back to the slab's own arena's free-list, never to glibc: the address
@@ -106,7 +114,7 @@ inline void TCSlab<Links>::destroy()
 }
 
 template <FreeLinks Links>
-inline void TCSlab<Links>::init(int elem_size, uintptr_t block_bytes)
+inline void TCSlab<Links>::init(int elem_size, uintptr_t block_bytes, void* block)
 {
     if constexpr (!side_links)
     {
@@ -137,7 +145,7 @@ inline void TCSlab<Links>::init(int elem_size, uintptr_t block_bytes)
     // two, num_block_pow2() takes it.
     element_magic_ = UINT64_MAX / static_cast<std::uint64_t>(element_size) + 1u;
 
-    alloc_block();
+    alloc_block(block);
 }
 
 template <FreeLinks Links>
@@ -482,6 +490,18 @@ std::size_t TCSlabPool<Derived, ElemT, Slab>::detach_empty_slabs(std::vector<voi
                 p = next;
             }
         }
+        // The spare blocks go with them: an abandoned set takes no slab again.
+        for (; n_spare_ > 0; --n_spare_)
+        {
+            try
+            {
+                scratch.push_back(spare_[static_cast<std::size_t>(n_spare_ - 1)]);
+            }
+            catch (...)
+            {
+                break; // no room to record it: it stays a spare, as it was
+            }
+        }
         return scratch.size();
     }
 }
@@ -524,6 +544,7 @@ void TCSlabPool<Derived, ElemT, Slab>::destroy_int()
             return;
         }
         sl_delete_all(block, block_full, block_empty_.data(), n_block_empty_);
+        release_spares();
     }
 }
 
@@ -535,9 +556,23 @@ Slab* TCSlabPool<Derived, ElemT, Slab>::new_slab()
     slab->owner      = static_cast<Derived*>(this);
     slab->owner_rank = rank_;
     slab->owner_key  = key_;
-    slab->init(static_cast<int>(element_size_), requested_slab_bytes_);
+    if (n_spare_ == 0)
+    {
+        n_spare_ = static_cast<int>(fast_alloc::arena_for(arena_kind_)
+                                        .allocate_batch(slab_bytes_, slab_bytes_, rank_, spare_.data(), spare_batch));
+    }
+    slab->init(static_cast<int>(element_size_), requested_slab_bytes_, spare_[static_cast<std::size_t>(--n_spare_)]);
     FAST_ALLOC_DBG_ASSERT(slab->slab_bytes() == slab_bytes_);
     return slab;
+}
+
+template <typename Derived, typename ElemT, typename Slab>
+void TCSlabPool<Derived, ElemT, Slab>::release_spares() noexcept
+{
+    for (; n_spare_ > 0; --n_spare_)
+    {
+        fast_alloc::arena_for(arena_kind_).deallocate(spare_[static_cast<std::size_t>(n_spare_ - 1)], slab_bytes_);
+    }
 }
 
 template <typename Derived, typename ElemT, typename Slab>
@@ -738,12 +773,12 @@ void* FixedGeometrySlab<ElementBytes, BlockBytes>::alloc() noexcept
 
     if (first_free != -1)
     {
-        elem_ptr += first_free * element_size;
+        elem_ptr += static_cast<std::ptrdiff_t>(first_free) * element_size;
         first_free = load_from_bytes<T>(elem_ptr);
     }
     else
     {
-        elem_ptr += used_size * element_size;
+        elem_ptr += static_cast<std::ptrdiff_t>(used_size) * element_size;
         ++used_size;
     }
     return static_cast<void*>(elem_ptr);
@@ -754,12 +789,12 @@ void FixedGeometrySlab<ElementBytes, BlockBytes>::free_block(int elem) noexcept
 {
     if (elem == (used_size - 1))
     {
-        store_to_bytes(data + (elem * element_size), T{-1});
+        store_to_bytes(data + (static_cast<std::ptrdiff_t>(elem) * element_size), T{-1});
         --used_size;
     }
     else
     {
-        store_to_bytes(data + (elem * element_size), static_cast<T>(first_free));
+        store_to_bytes(data + (static_cast<std::ptrdiff_t>(elem) * element_size), static_cast<T>(first_free));
         first_free = elem;
     }
     --n_live;
@@ -768,13 +803,15 @@ void FixedGeometrySlab<ElementBytes, BlockBytes>::free_block(int elem) noexcept
 template <unsigned int ElementBytes, unsigned int BlockBytes>
 int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
 {
-    if (const long ps = page_size(); ps > 0 && (2 * block_size) % ps == 0)
+    // The mapping is twice the block, trimmed to an aligned block: in
+    // uintptr_t from the start, not an int product widened afterwards.
+    constexpr uintptr_t block_bytes   = block_size;
+    constexpr uintptr_t mapping_bytes = 2 * block_bytes;
+    if (const long ps = page_size(); ps > 0 && mapping_bytes % static_cast<uintptr_t>(ps) == 0)
     {
         use_mmap_ = true;
 
-        const uintptr_t block_bytes = block_size;
-
-        auto* mapping = static_cast<std::byte*>(map_anonymous(2 * block_size));
+        auto* mapping = static_cast<std::byte*>(map_anonymous(mapping_bytes));
 
         data = mapping + ((0 - address_bits(mapping)) & (block_bytes - 1)); // align up
 
@@ -784,7 +821,7 @@ int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
             const int err = errno;
             CHUNK_LOG(warn, alloc, "munmap (head trim) failed: {} -- surplus left mapped", std::strerror(err));
         }
-        if (munmap(data + block_size, (2 * block_size) - (lng + block_size)) == -1)
+        if (munmap(data + block_bytes, mapping_bytes - (lng + block_bytes)) == -1)
         {
             const int err = errno;
             CHUNK_LOG(warn, alloc, "munmap (tail trim) failed: {} -- surplus left mapped", std::strerror(err));
@@ -871,9 +908,9 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::add_allocated_size(size_t& sum_
         }
     }
 
-    sum_used_size += s_used_size * size_t(ElementSize);
-    sum_live_bytes += s_live_bytes * size_t(ElementSize);
-    alloc_sz += n_blocks * size_t(BlockSize);
+    sum_used_size += s_used_size * static_cast<std::size_t>(ElementSize);
+    sum_live_bytes += s_live_bytes * static_cast<std::size_t>(ElementSize);
+    alloc_sz += n_blocks * static_cast<std::size_t>(BlockSize);
 }
 
 template <unsigned int ElementSize, unsigned int BlockSize>
@@ -901,6 +938,21 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::manage_full_empty(SlabType* sla
             remove(block_, slab);
             delete slab;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// fast_alloc::TCSlabPool<Derived, ElemT, Slab>
+// ---------------------------------------------------------------------------
+
+template <typename Derived, typename ElemT, typename Slab>
+void TCSlabPool<Derived, ElemT, Slab>::recycle_spares() noexcept
+{
+    if constexpr (alloc_config::use_slabs)
+    {
+        fast_alloc::arena_for(arena_kind_)
+            .recycle_batch(spare_.data(), static_cast<std::size_t>(n_spare_), slab_bytes_, rank_);
+        n_spare_ = 0;
     }
 }
 

@@ -58,6 +58,7 @@
 #include <expected>    // std::expected (the try_ forms' refusals)
 #include <functional>  // std::function
 #include <limits>      // std::numeric_limits (index-split)
+#include <memory>      // std::make_unique (the reference values)
 #include <string>      // std::string
 #include <vector>      // std::vector
 #include <cmath>       // std::floor, std::sin
@@ -215,7 +216,11 @@ int check_invariance(const char* label,
     fprintf(stderr, "[%s/%s] arr built: chunk_size=%u (g_active should be 512)\n", variant_name(), label,
             arr.chunk_size());
 
-    std::vector<T> ref(count);
+    // Not std::vector<T>: for T = bool that is a bit vector, and the parallel
+    // fill below (and the post_rounds rewrite) would have two threads
+    // read-modify-write the same 64-bit word where their static blocks meet,
+    // losing bits -- a wrong reference, reported as PRE-FAIL mismatches.
+    const auto ref = std::make_unique<T[]>(static_cast<std::size_t>(count));
     for_each_index(count,
                    [&](long i)
                    {

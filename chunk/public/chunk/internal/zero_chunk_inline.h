@@ -383,8 +383,7 @@ void zero::Chunk<T>::block_clear(this auto& self, [[maybe_unused]] int thr_rank)
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();
-        add_chunk_bytes_freed<Chunk<T>>(static_cast<long>(sizeof(T)) *
-                                        static_cast<long>(shrink_array::alloc_chunk_count()));
+        add_chunk_bytes_freed<Chunk<T>>(chunk_buffer_bytes<Chunk<T>, T>(shrink_array::alloc_chunk_count()));
         if constexpr (build_config::threaded)
         {
             inc_chunk_release_pool<Chunk<T>>();
@@ -415,8 +414,7 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant(this Der
         if constexpr (chunk_config::stats)
         {
             inc_chunk_compress<Chunk<T>>();
-            add_chunk_bytes_freed<Chunk<T>>(static_cast<long>(sizeof(T)) *
-                                            static_cast<long>(shrink_array::alloc_chunk_count()));
+            add_chunk_bytes_freed<Chunk<T>>(chunk_buffer_bytes<Chunk<T>, T>(shrink_array::alloc_chunk_count()));
             inc_chunk_release_pool<Chunk<T>>();
         }
         self.Base::free_block_to_pool(thr_rank, old);
@@ -435,7 +433,7 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_and_release(this Der
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();
-        add_chunk_bytes_freed<Chunk<T>>(static_cast<long>(sizeof(T)) * static_cast<long>(n_elems));
+        add_chunk_bytes_freed<Chunk<T>>(chunk_buffer_bytes<Chunk<T>, T>(n_elems));
         inc_chunk_release_park<Chunk<T>>();
     }
     self.release_buffer(thr_rank, n_elems, /*count_release=*/false);
@@ -453,7 +451,7 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(this Derived& 
     {
         if (count_release)
         {
-            add_chunk_released<Chunk<T>>(1, static_cast<long>(sizeof(T)) * static_cast<long>(n_elems));
+            add_chunk_released<Chunk<T>>(1, chunk_buffer_bytes<Chunk<T>, T>(n_elems));
         }
     }
 
@@ -486,8 +484,7 @@ void zero::ChunkThreadPolicy<T, Derived, false>::compress_and_release(this Deriv
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();
-        add_chunk_bytes_freed<Chunk<T>>(static_cast<long>(sizeof(T)) *
-                                        static_cast<long>(shrink_array::alloc_chunk_count()));
+        add_chunk_bytes_freed<Chunk<T>>(chunk_buffer_bytes<Chunk<T>, T>(shrink_array::alloc_chunk_count()));
         inc_chunk_release_free<Chunk<T>>();
     }
     self.release_buffer(/*count_release=*/false);
@@ -500,8 +497,7 @@ void zero::ChunkThreadPolicy<T, Derived, false>::release_buffer(this Derived& se
     {
         if (count_release)
         {
-            add_chunk_released<Chunk<T>>(1, static_cast<long>(sizeof(T)) *
-                                                static_cast<long>(shrink_array::alloc_chunk_count()));
+            add_chunk_released<Chunk<T>>(1, chunk_buffer_bytes<Chunk<T>, T>(shrink_array::alloc_chunk_count()));
         }
     }
 

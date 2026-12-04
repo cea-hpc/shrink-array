@@ -57,7 +57,7 @@
 // ops drained). The walk reads chunk states and, for finer sizes, chunk data.
 // ============================================================================
 
-#include <algorithm>   // std::ranges::min_element (best), std::min (the motif rows)
+#include <algorithm>   // std::ranges::min_element (best), std::min (the motif rows), std::clamp
 #include <cmath>       // std::lround (the extrapolated materialised count)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // int64_t, uint32_t
@@ -137,7 +137,7 @@ template <typename Arr>
                                      static_cast<double>(scan.scanned())
                                : 0.;
         mat              = nch - scan.inside(ci) - std::lround(amb);
-        mat              = mat < 0 ? 0 : (mat > nch ? nch : mat);
+        mat              = std::clamp(mat, int64_t{0}, nch);
     }
     ChunkSizeEstimate est;
     est.size      = cand_sz;

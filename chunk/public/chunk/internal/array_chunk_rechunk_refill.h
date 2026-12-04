@@ -274,6 +274,11 @@ class RechunkSupport<Derived, true>::Refill
     /// @brief Add one thread's @p tally to the census totals.
     void merge(const Tally& tally) noexcept;
 
+    /// @brief Every rank's new-geometry pool hands its spare slabs back to
+    ///        the arena (TCSlabPool::recycle_spares). Serial: nothing may
+    ///        allocate meanwhile.
+    void recycle_new_spares() const noexcept;
+
     /// @brief CHUNK_LOG=memory=debug: what the new geometry actually holds.
     void log_census() const;
 
