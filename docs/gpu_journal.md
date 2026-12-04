@@ -1390,3 +1390,59 @@ rewrite then cost 40x flat, with no write lost. The same counts appear on an A10
   an array. Deduplicating on the device would make that first overrun cheap.
 - **The bench's append-buffers:** they hold 2 x interval + 1024 entries each, to keep every
   write even when claims are given up. That is 4.3 GB of the tables at 10^7.
+
+## The MI250's device check (December 2026, at 15a3e8d7b)
+
+**The MI250's device check (December 2026, at 15a3e8d7b):** `scripts/device_check.sh hip` on one
+node of the `mi250` partition (gfx90a, `HIP_ARCH=gfx90a`, `KOKKOS_ARCH=AMD_GFX90A`,
+`HSA_XNACK=1`; ROCm 10.2, gcc 15.2). The node has no `gnu` module: gcc comes from
+`/ccc/products/gcc-15.2.0`, and ROCm 10.2's `clang++` needs `lib/rocm_sysdeps/lib` in
+`LD_LIBRARY_PATH`. The twelve device validations, `device_assign_validation`'s ten repeats and
+`kokkos_validation` pass.
+
+`device_bench`, 2^30 doubles (8 GiB), x flat:
+
+| | zero_any S=256 | zero S=256 | zero_any S=1024 | zero S=1024 |
+|---|---|---|---|---|
+| `assign()`, first write, grid-stride | 6.29x | 5.29x | 4.36x | 4.08x |
+| `assign()` into materialised chunks | 1.99x | 1.73x | 1.61x | 1.62x |
+| `assign()`, scattered, first write | 1.56x | 1.43x | 1.47x | 1.31x |
+| `assign()`, scattered, materialised | 1.52x | 1.39x | 1.46x | 1.30x |
+
+No claim given up. The host -> device `assign()` reaches 4.0 to 4.4 GB/s.
+
+`device_pattern_bench`, 2^27 cells, x flat (zero_any / pattern): cell loop in order 3.29x /
+2.82x, in random order 5.00x / 5.39x, band renumberings' writes 1.98x / 5.88x (1.58x / 1.99x
+through `parallel_for_chunks`); pattern holds 0.59 % of flat's memory. Sums equal flat's.
+
+**`device_hybrid_bench` does not finish on the MI250.** At 2^27 doubles and 64 host threads it
+ran an hour without a line, its threads in `svm_migrate_to_ram` (60 of 65 in state D): the
+host's page faults migrate managed pages back from the GPU, and KFD serves them one at a time.
+It is not a matter of size alone: forced at 2^20 doubles and 4 host threads, it did not finish in
+120 s either, where 2^24 with 64 threads took 14 s.
+Placements of the shared array tried (an environment switch in `allocate()`, not kept),
+a hybrid pass against the device array's copies:
+
+| | 2^24, 1 thread | 2^24, 64 threads | 2^27, 1 thread | 2^27, 64 threads |
+|---|---|---|---|---|
+| no hint (the library's) | 1.31x | 2.49x | 1.48x | killed at 600 s |
+| coarse grain | 1.32x | 2.86x | | |
+| the GH200's hints (preferred GPU, accessed by the host) | 1.31x | 2.78x | | |
+| preferred host, accessed by the GPU | 0.25x | 0.18x | 0.34x | 0.22x |
+
+- **The GH200's hints change nothing:** on PCIe the host cannot map GPU memory, and the pages
+  migrate all the same.
+- **Pages kept in host memory are fast but wrong.** The GPU reads them at 23x to 63x and writes
+  at 87x to 137x the device array's, across PCIe; the host phases become nearly free. But
+  `device_hybrid_validation` then fails 58 checks (the GPU phase read on the host, the four host
+  threads' writes read on the GPU, the same counts in every run), with or without
+  `hipMemAdviseUnsetCoarseGrain`. The bench did not see it: it only checks a sum.
+- **Not the memory itself:** a microtest on the same node (managed memory with and without
+  these hints, `hipHostMalloc` coarse and fine) finds GPU `atomicAdd` and `atomicCAS`, agent
+  and system scope, exact, and plain stores visible in both directions, a stale GPU read
+  included. The cause is in the library's use of that memory; not found.
+- **CUDA does not have the problem:** on the RTX A1000 (PCIe, 2^24, 16 host threads) the
+  driver's migration gives 0.41x, and pages kept on the host 0.43x.
+
+Kept: the library's placement unchanged; on a discrete AMD GPU `Memory::device` is the mode
+(gpu_design.md 11), and `device_hybrid_bench` stops there unless `CHUNK_HYBRID_BENCH_FORCE=1`.

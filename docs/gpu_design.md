@@ -690,6 +690,12 @@ arena), the loop of struct, mask, conn 694 and 672 ms against 687 and 683 under 
   in-flight compression are not the device format; the host side is the device array's.
   `device_hybrid_validation` (four host threads entering each compressed chunk together),
   `device_hybrid_bench` (GPU and host phases in turn, shared against device memory and copies).
+- **Discrete GPUs:** `Memory::shared` works there, its pages migrating. On a discrete NVIDIA GPU
+  that costs little (RTX A1000: a hybrid pass 0.41x the copies'). On a discrete AMD GPU (MI250)
+  it does not scale: the driver serves the host threads' faults one at a time, and 1 GiB under
+  64 host threads did not finish in 10 minutes. `Memory::device` is the mode there, and
+  `device_hybrid_bench` skips the shared mode on such a GPU. Keeping the pages in host memory
+  failed `device_hybrid_validation` (journal, "The MI250's device check").
 - The current Grace cluster (with no GPU) is used for the CPU measurements and the converter;
   the device measurements need an H100 or GH200 on the NVIDIA side, an MI250X or MI300A on the
   AMD side.
