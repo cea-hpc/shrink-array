@@ -73,6 +73,7 @@
 /*---------------------------------------------------------------------------*/
 
 #include "fast_allocators/internal/raw_memory.h"      // address_bits, load_from_bytes, store_to_bytes
+#include "fast_allocators/internal/slab_meta_heap.h"  // slab_meta: slab headers and side links
 #include "fast_allocators/internal/alloc_config.h"    // alloc_config::use_std_alloc / is_debug / threaded
 #include "fast_allocators/slab_arena.h"               // ArenaKind for op/ctx/value slab routing
 #include "fast_allocators/internal/fatal.h"           // FAST_ALLOC_FATAL
@@ -358,10 +359,21 @@ class alignas(64) TCSlab
 
 // Declaration-level switch, so it stays a directive: serial builds route slab
 // headers through their own pool (tc_allocator.cpp, ::InPayloadSlab only),
-// threaded builds (OpenMP, std) use the global operators.
+// threaded builds (OpenMP, std) through slab_meta_heap.h, not glibc.
 #if !FAST_ALLOC_PMP_THREADED
     void* operator new(size_t size);  ///< Slab headers come from their own pool.
     void  operator delete(void* ptr); ///< Counterpart of the above.
+#else
+    /// @brief From this thread's slab_meta chunk (alignment: slab_meta::unit).
+    static void* operator new(size_t size)
+    {
+        return slab_meta::allocate(size);
+    }
+    /// @brief Back on this thread's slab_meta list.
+    static void operator delete(void* ptr, size_t size) noexcept
+    {
+        slab_meta::deallocate(ptr, size);
+    }
 #endif
 
     // Which disjoint arena this slab draws from: op and ctx pools share a slab
@@ -422,6 +434,14 @@ class alignas(64) TCSlab
     /// @brief The free-list link of element @p elem.
     [[nodiscard]] IndexType link(int elem) const noexcept;
 
+    /// @brief Size of #array_first_free_ (side links), as slab_meta saw it.
+    ///        Through unsigned: block_size is never negative, and gcc, which
+    ///        cannot prove it, would otherwise see a size near 2^64.
+    [[nodiscard]] std::size_t link_bytes() const noexcept
+    {
+        return static_cast<std::size_t>(static_cast<unsigned>(block_size)) * sizeof(unsigned short);
+    }
+
     /// @brief Set the free-list link of element @p elem to @p next_free.
     void set_link(int elem, IndexType next_free) noexcept;
 
@@ -445,10 +465,11 @@ class alignas(64) TCSlab
     /// @brief num_block()'s multiplier: floor((2^64 - 1) / #element_size) + 1.
     std::uint64_t element_magic_ = 0;
 
-    /// @brief Free-list links, one per element, with side links. Kept out of
-    ///        the payload, so an emptied slab's pages can be dropped without
-    ///        losing them.
-    [[no_unique_address]] std::conditional_t<side_links, std::vector<unsigned short>, NoSideArray> array_first_free_;
+    /// @brief Free-list links, #block_size of them, with side links. Kept out
+    ///        of the payload, so an emptied slab's pages can be dropped without
+    ///        losing them. From slab_meta (alloc_block()), not glibc: see
+    ///        slab_meta_heap.h.
+    [[no_unique_address]] std::conditional_t<side_links, unsigned short*, NoSideArray> array_first_free_{};
 };
 
 /// @brief Slab with its free list threaded through the freed elements: the op
