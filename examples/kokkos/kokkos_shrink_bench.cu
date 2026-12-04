@@ -81,7 +81,7 @@
  *                                     both] [arenas from 1/N of the chunks, default 64]
  *                                     [--no_others] [--no_struct] [--no_mask] [--no_conn]
  *                                     [--advisor_period n] [--rechunk_dry_run] [--advise_main]
- *                                     [--split_kernels]
+ *                                     [--split_kernels] [--expect_demand]
  *                                     [--mask_scale x] [--conn_scale x] (shrink_bench's)
  *          zero_or_value declares the CPU bench's second values (bench_array.h): 1 for arr1 to
  *          arr3, 2 for arr4, 100 for arr5.
@@ -90,6 +90,9 @@
  *          (MainAdvice): the memory at S, at the best common size, each at its own best.
  *          --split_kernels: after each variant's run, the same with the fifteen as DynArrays,
  *          one kernel per array, each re-chunked on its own as in shrink_bench (SplitStore).
+ *          --expect_demand: before each window, the fifteen main arrays told the chunks it may
+ *          materialise (expect_phase_demand), as a code that knows its phases would; without
+ *          it they learn their demand from the phases (finish() and the arena's headroom).
  */
 
 #include <algorithm>   // std::clamp, std::max, std::min
@@ -3304,6 +3307,39 @@ void advise_main(MainAdvice& m, int tick, const ShrinkStore<S, V>& st, const Shr
     m.tick(tick, st, ten);
 }
 
+/// @brief --expect_demand: the flat views (and the split arrays) need nothing.
+template <typename Store, typename Ten>
+void expect_window(const Store& /*st*/, const Ten* /*ten*/, const Window& /*win*/)
+{
+}
+
+/// @brief --expect_demand: each of the fifteen main arrays may materialise, in one phase, the
+///        chunks of the window, of the 512 elements before it and the 256 after it (around),
+///        and two for the alignment. Kept by expect_phase_demand() as the largest seen.
+template <unsigned int S, sd::Variant V>
+void expect_window(const ShrinkStore<S, V>& st, const ShrinkTen<S, V>* t, const Window& win)
+{
+    const auto n = static_cast<unsigned long long>((win.end0 - win.start0 + 768) / static_cast<Int>(S) + 2);
+    for (auto* x : st.a)
+    {
+        x->native().expect_phase_demand(n);
+    }
+    if (t != nullptr)
+    {
+        const auto one = [n](const auto& o) { o.a->native().expect_phase_demand(n); };
+        one(t->i);
+        one(t->c);
+        one(t->f);
+        one(t->s);
+        one(t->ch);
+        one(t->l);
+        one(t->ul);
+        one(t->q);
+        one(t->b);
+        one(t->bb);
+    }
+}
+
 template <typename Store, typename Extras, typename Ten>
 Result run(Int                        sz,
            Int                        interval,
@@ -3377,6 +3413,10 @@ Result run(Int                        sz,
     for (Int k = 0; k < iters; ++k)
     {
         const Window& win = windows[static_cast<std::size_t>(k)];
+        if (g_expect_demand)
+        {
+            expect_window(st, with_ten ? &ten() : static_cast<const Ten*>(nullptr), win);
+        }
         if (k > 0 && period > 0 && k % period == 0)
         {
             if (g_advise_main)
@@ -3626,6 +3666,10 @@ int main(int argc, char** argv)
             else if (a == "--rechunk_dry_run")
             {
                 g_rechunk_dry = true;
+            }
+            else if (a == "--expect_demand")
+            {
+                g_expect_demand = true;
             }
             else if (a == "--no_others")
             {

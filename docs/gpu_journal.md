@@ -1330,3 +1330,63 @@ of the extras.
 - **Results:** windows of 3 x 10^5 and 10^6 now pass with 0 appends and checksums equal to flat's.
   `device_rechunk_validation` gained a regression check, which fails without the fix ("395648
   writes lost").
+
+## Large windows on the MI250 (December 2026, at 74d13e5a7)
+
+The question was whether the 5x to 9x of the GPU write phases is a small-kernel effect. The test
+was `kokkos_shrink_bench 27 2000 <interval> 10 all <arena>`, with the fifteen arrays and the
+extras, at intervals of 13421, 10^6, 3 x 10^6 and 10^7, two reps. It ran on one GCD of an MI250,
+because the GH200 and MI300A partitions had no node. Every run kept every write and matched flat's
+checksums.
+
+**"Writes around the window" is no measure of it.** That phase writes 512 elements before the
+window and 256 after it, whatever the interval, so its 6x to 8x stays latency-bound at every size.
+The phases that grow with the window are the rewrite and the read-modify-writes.
+
+From a full arena (1/1), x flat:
+
+| phase | 13421 | 10^6 | 3 x 10^6 | 10^7 |
+|---|---|---|---|---|
+| rewrite, zero | 6.25x | 3.81x | 3.29x | 2.97x |
+| rewrite, zero_or_value | 7.23x | 4.76x | 4.17x | 3.75x |
+| rewrite, zero_any | 7.02x | 5.62x | 5.42x | 5.11x |
+| 2 read-modify-writes, zero_any | 3.04x | 2.67x | 2.48x | 2.10x |
+| loop, all arrays, zero_any | 1.77x | 1.63x | 1.54x | 1.53x |
+
+- **Part of the overhead is the small kernels:** about half of it for zero, a little less for
+  zero_or_value.
+- **zero_any keeps 5x at 10^7 elements,** where the kernel is bandwidth-bound. That cost is per
+  element, so only an API that resolves a chunk's descriptor once for many elements could lower it.
+- **`compress()` grows with the window,** from 281 to 832 ms of the zero_any loop.
+
+**Arenas from 1/64: appends at the start, sorted on the host.** From 1/64, the large windows
+appended: 10.9 x 10^6 entries at 3 x 10^6 and 6.4 x 10^7 at 10^7 (zero_any, five doubles). The
+rewrite then cost 40x flat, with no write lost. The same counts appear on an A100.
+
+- **When they happen:** traces of `finish_from` and `ensure_headroom` placed every append at
+  iterations 1, 4 and 6 of the 2000, and none after.
+- **Why:** each array's first large phase overruns its first arena of 2112 buffers (the first
+  window needs about 5900 chunks). For `a2` to `a5`, the first large phase is the first
+  constant rewrite, at iteration 4.
+- **Why it costs so much:** `replay_appends()` deduplicates on the host, with a `stable_sort` of
+  up to 8 x 10^6 entries an array per phase.
+- **Rejected:** counting a short phase's demand twice in `keep_headroom` (63 x 10^6 appends left,
+  rewrite 50x). It does nothing for each array's first overrun, which is nearly all of them, and
+  made the run slower.
+- **`--expect_demand`, new bench option:** before each window, each of the fifteen main arrays is
+  given its chunks plus the 768 around them through `expect_phase_demand()`, as a code that knows
+  its phases would. With it, the main arrays append nothing at any interval.
+
+| zero_any, arenas 1/64 | 13421 | 10^6 | 3 x 10^6 | 10^7 |
+|---|---|---|---|---|
+| rewrite, without the option | 7.30x | 9.09x | 10.89x | 50.0x |
+| rewrite, `--expect_demand` | 7.31x | 9.04x | 7.64x | 6.37x |
+| loop, all arrays, `--expect_demand` | 1.80x | 1.84x | 1.70x | 1.74x |
+
+**Still open:**
+- **A smaller arena costs even without appends:** at 10^6 the rewrite is 9.0x from 1/64 against
+  5.7x from 1/1. A suspect, not checked: `take()` walks more arenas.
+- **The append replay:** a code that does not announce its demand still pays the host sort once
+  an array. Deduplicating on the device would make that first overrun cheap.
+- **The bench's append-buffers:** they hold 2 x interval + 1024 entries each, to keep every
+  write even when claims are given up. That is 4.3 GB of the tables at 10^7.
