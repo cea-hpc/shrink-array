@@ -71,7 +71,13 @@ inline void release(void* p) noexcept;
  *          copies: to_host(), image()). shared: managed memory (cudaMallocManaged,
  *          hipMallocManaged), which the host also reads and writes, between phases -- coherent
  *          and without migration cost on the machines this mode is for (GH200 through
- *          NVLink-C2C, MI300A's unified HBM); elsewhere it works, its pages migrating.
+ *          NVLink-C2C, MI300A's unified HBM); elsewhere it works, its pages migrating. On a
+ *          discrete AMD GPU (MI250) that migration does not scale: the host threads' page
+ *          faults are served one at a time (svm_migrate_to_ram), and 1 GiB under 64 host threads
+ *          did not finish in 10 minutes -- use device there. Keeping the pages in host memory
+ *          instead (preferred location the host, accessed by the GPU) failed
+ *          device_hybrid_validation, cause not found (docs/gpu_journal.md, "The MI250's device
+ *          check").
  */
 enum class Memory
 {

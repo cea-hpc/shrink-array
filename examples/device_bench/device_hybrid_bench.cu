@@ -34,12 +34,17 @@
  *          host phase, again at once, in GPU reads alone.
  *          What the numbers say depends on the machine: on the GH200 and the MI300A the host
  *          reaches the GPU's memory coherently; elsewhere managed pages migrate on each turn.
+ *          On a discrete AMD GPU (MI250) the bench stops there: the migration back to the host
+ *          serialises the host threads' page faults in the driver (svm_migrate_to_ram), and
+ *          2^27 doubles with 64 host threads never finished in 10 minutes
+ *          (docs/gpu_journal.md, "The MI250's device check"); CHUNK_HYBRID_BENCH_FORCE=1 runs it
+ *          all the same.
  */
 
 #include <algorithm> // std::sort, std::min
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::setvbuf
-#include <cstdlib>   // std::atoi
+#include <cstdlib>   // std::atoi, std::getenv
 #include <ctime>     // std::timespec_get
 #include <exception> // std::exception
 #include <thread>    // std::thread
@@ -357,6 +362,14 @@ int main(int argc, char** argv)
     std::printf("  the host reaches managed memory without migrating it: %s\n",
                 sd::host_direct_managed_access() ? "yes (pages kept in GPU memory, mapped by the host)"
                                                  : "no (pages migrate, the driver's default)");
+#if defined(CHUNK_DEVICE_HIP)
+    if (!sd::host_direct_managed_access() && std::getenv("CHUNK_HYBRID_BENCH_FORCE") == nullptr)
+    {
+        std::printf("  skipped: a discrete AMD GPU, whose managed pages migrate under the host threads' faults "
+                    "one at a time (CHUNK_HYBRID_BENCH_FORCE=1 runs it); use Memory::device here\n");
+        return 0;
+    }
+#endif
     try
     {
         const Times sh = run(sd::Memory::shared, n, passes, threads);
