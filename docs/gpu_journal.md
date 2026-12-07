@@ -1446,3 +1446,175 @@ a hybrid pass against the device array's copies:
 
 Kept: the library's placement unchanged; on a discrete AMD GPU `Memory::device` is the mode
 (gpu_design.md 11), and `device_hybrid_bench` stops there unless `CHUNK_HYBRID_BENCH_FORCE=1`.
+
+
+## Seven machines, one workload (December 2026, at 971ee91c1)
+
+cmp5's comparison ("Five machines", above) on seven machines at one commit: Turin, Grace and,
+new, a whole Milan-BXI node (2 x EPYC 7763, 128 cores, gcc 15.2) with `host_twin_bench`; the
+GH200's H100, the MI300A, one GCD of the MI250 and, new, one A100-SXM4-40GB of an `a100` node
+(nvcc 13.0, `sm_80`, `AMPERE80`, `-c 32`) with `kokkos_shrink_bench ... all 64 --no_others
+--no_struct --no_mask --no_conn`. Same workload: 2^29 doubles an array, small `2000 53687 10`
+and large `200 10000000 10`. The CPUs are whole nodes, one thread a core,
+`OMP_PROC_BIND=spread OMP_PLACES=cores`; the x86 nodes link Intel's libm (the build finds it,
+`SHRINK_INTEL_LIBM`), Grace glibc's. Scripts and logs: `/ccc/work/contXXX/project/$USER/cmp7`
+on inti. The tables of [variants.md](variants.md) section 5 come from these.
+
+- **Checksums**: equal to the flat run's on all seven machines; 0 appends, 0 writes lost. The A100's
+  40 GB hold the workload.
+- **Milan-BXI's large windows spread**: its two runs differed by up to 37 % (`zero_any` 19.8 against
+  13.6 s, the ratio to flat 1.77x against 1.51x), so four more ran on another node (r3 to r6);
+  the spread stayed (64 % on `zero_any`). The figures are medians of the runs (`summary.py` took
+  the mean before). The other machines spread at most 3 %. Not investigated.
+- **Milan-BXI's small windows**: its 128 cores beat Turin's 320 (1.08x to 1.43x): the flat loop
+  already does (1.6x to 1.8x), the synchronisations of 320 threads costing more. Its
+  `zero_or_value` loop pays a `compress()` of 1264 ms (Turin 232, `zero_any` 54): not investigated.
+- **The A100** sits between the H100 and the MI300A: 0.67x the H100's loop on the small windows
+  and 0.50x to 0.54x on the large ones, 1 % to 13 % ahead of the MI300A on both.
+
+The loop of the five arrays per variant and regime (median ms of the reps, their spread), and
+the phases (shrink ms, x flat; the flat `compress()` is a no-op, hence its ratios):
+
+#### small windows, zero
+
+| machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
+|---|---|---|---|---|---|---|---|
+| Turin (320 c.) | 3099 ms | 3564 ms (±0 %) | 1.15x | 44.7 % | 1.00x | 1.00x | 2 |
+| Grace (144 c.) | 2655 ms | 3213 ms (±0 %) | 1.21x | 44.7 % | 1.17x | 1.11x | 2 |
+| Milan-BXI (128 c.) | 1713 ms | 2706 ms (±2 %) | 1.58x | 44.7 % | 1.81x | 1.32x | 2 |
+| H100 (GH200) | 755 ms | 1079 ms (±0 %) | 1.43x | 45.6 % | 4.11x | 3.30x | 2 |
+| A100 (40 GB) | 1130 ms | 1604 ms (±0 %) | 1.42x | 45.6 % | 2.74x | 2.22x | 2 |
+| MI300A | 1244 ms | 1722 ms (±0 %) | 1.38x | 45.6 % | 2.49x | 2.07x | 2 |
+| MI250 (1 GCD) | 1752 ms | 2715 ms (±0 %) | 1.55x | 45.6 % | 1.77x | 1.31x | 2 |
+
+Phases, shrink ms (x flat):
+
+| phase | Turin (320 c.) | Grace (144 c.) | Milan-BXI (128 c.) | H100 (GH200) | A100 (40 GB) | MI300A | MI250 (1 GCD) |
+|---|---|---|---|---|---|---|---|
+| writes around the window | 254.2 (1.68x) | 217.2 (1.65x) | 133.5 (1.89x) | 88.7 (3.72x) | 126.3 (3.40x) | 155.7 (5.55x) | 336.7 (7.01x) |
+| window rewritten | 163.8 (1.23x) | 163.3 (1.42x) | 143.2 (1.74x) | 64.0 (3.33x) | 94.9 (3.26x) | 96.1 (4.01x) | 172.0 (4.54x) |
+| 20 read passes | 2618.2 (1.02x) | 2321.2 (1.06x) | 1577.2 (1.12x) | 631.1 (0.99x) | 931.0 (0.97x) | 1082.4 (0.99x) | 1606.4 (1.06x) |
+| 2 read-modify-write passes | 278.0 (1.10x) | 244.7 (1.15x) | 183.1 (1.27x) | 117.3 (1.62x) | 175.9 (1.64x) | 214.2 (2.01x) | 313.3 (2.08x) |
+| resets | 0.9 (1.56x) | 1.0 (2.66x) | 0.5 (1.29x) | 0.3 (2.54x) | 0.5 (2.17x) | 0.5 (3.81x) | 0.8 (4.42x) |
+| compress() | 248.9 (49731.85x) | 265.5 (47141.83x) | 668.7 (124564.27x) | 177.8 (1690.82x) | 275.6 (1501.27x) | 173.0 (4295.70x) | 286.3 (5941.28x) |
+| total | 3563.9 (1.15x) | 3212.9 (1.21x) | 2706.2 (1.58x) | 1079.2 (1.43x) | 1604.2 (1.42x) | 1721.9 (1.39x) | 2715.4 (1.55x) |
+
+#### small windows, zero_or_value
+
+| machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
+|---|---|---|---|---|---|---|---|
+| Turin (320 c.) | 3002 ms | 3512 ms (±3 %) | 1.17x | 11.8 % | 1.00x | 1.00x | 2 |
+| Grace (144 c.) | 2535 ms | 3169 ms (±1 %) | 1.25x | 11.8 % | 1.18x | 1.11x | 2 |
+| Milan-BXI (128 c.) | 1709 ms | 3264 ms (±0 %) | 1.91x | 11.8 % | 1.76x | 1.08x | 2 |
+| H100 (GH200) | 754 ms | 1047 ms (±0 %) | 1.39x | 12.2 % | 3.98x | 3.35x | 2 |
+| A100 (40 GB) | 1130 ms | 1549 ms (±0 %) | 1.37x | 12.2 % | 2.66x | 2.27x | 2 |
+| MI300A | 1245 ms | 1755 ms (±0 %) | 1.41x | 12.2 % | 2.41x | 2.00x | 2 |
+| MI250 (1 GCD) | 1752 ms | 2785 ms (±1 %) | 1.59x | 12.2 % | 1.71x | 1.26x | 2 |
+
+Phases, shrink ms (x flat):
+
+| phase | Turin (320 c.) | Grace (144 c.) | Milan-BXI (128 c.) | H100 (GH200) | A100 (40 GB) | MI300A | MI250 (1 GCD) |
+|---|---|---|---|---|---|---|---|
+| writes around the window | 270.2 (1.85x) | 259.4 (2.12x) | 147.6 (2.07x) | 113.3 (4.75x) | 158.1 (4.26x) | 196.6 (7.01x) | 458.0 (9.54x) |
+| window rewritten | 200.5 (1.60x) | 205.1 (1.93x) | 160.6 (1.96x) | 78.6 (4.08x) | 119.8 (4.11x) | 121.9 (5.09x) | 198.8 (5.25x) |
+| 20 read passes | 2530.0 (1.02x) | 2223.7 (1.06x) | 1506.3 (1.07x) | 630.7 (0.99x) | 929.7 (0.97x) | 1073.7 (0.99x) | 1576.5 (1.04x) |
+| 2 read-modify-write passes | 278.4 (1.13x) | 236.0 (1.14x) | 185.4 (1.27x) | 119.9 (1.65x) | 180.8 (1.68x) | 228.0 (2.14x) | 337.4 (2.23x) |
+| resets | 1.0 (1.75x) | 1.4 (4.08x) | 0.7 (1.69x) | 1.7 (13.84x) | 2.0 (9.52x) | 14.1 (106.42x) | 1.8 (10.41x) |
+| compress() | 232.1 (46244.24x) | 243.2 (38577.22x) | 1263.7 (232213.07x) | 103.3 (982.23x) | 158.1 (861.11x) | 121.0 (3004.51x) | 212.8 (4415.91x) |
+| total | 3512.3 (1.17x) | 3168.7 (1.25x) | 3264.2 (1.91x) | 1047.5 (1.39x) | 1548.5 (1.37x) | 1755.2 (1.41x) | 2785.4 (1.59x) |
+
+#### small windows, zero_any
+
+| machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
+|---|---|---|---|---|---|---|---|
+| Turin (320 c.) | 2468 ms | 2962 ms (±2 %) | 1.20x | 3.9 % | 1.00x | 1.00x | 2 |
+| Grace (144 c.) | 2622 ms | 3080 ms (±0 %) | 1.17x | 3.9 % | 0.94x | 0.96x | 2 |
+| Milan-BXI (128 c.) | 1570 ms | 2065 ms (±6 %) | 1.32x | 3.9 % | 1.57x | 1.43x | 2 |
+| H100 (GH200) | 756 ms | 1051 ms (±0 %) | 1.39x | 4.1 % | 3.27x | 2.82x | 2 |
+| A100 (40 GB) | 1132 ms | 1562 ms (±1 %) | 1.38x | 4.1 % | 2.18x | 1.90x | 2 |
+| MI300A | 1242 ms | 1732 ms (±0 %) | 1.39x | 4.1 % | 1.99x | 1.71x | 2 |
+| MI250 (1 GCD) | 1752 ms | 2786 ms (±0 %) | 1.59x | 4.1 % | 1.41x | 1.06x | 2 |
+
+Phases, shrink ms (x flat):
+
+| phase | Turin (320 c.) | Grace (144 c.) | Milan-BXI (128 c.) | H100 (GH200) | A100 (40 GB) | MI300A | MI250 (1 GCD) |
+|---|---|---|---|---|---|---|---|
+| writes around the window | 219.5 (1.77x) | 214.7 (1.69x) | 127.5 (1.92x) | 119.2 (5.00x) | 166.9 (4.50x) | 207.7 (7.41x) | 480.8 (10.00x) |
+| window rewritten | 281.8 (2.71x) | 230.7 (2.18x) | 189.0 (2.45x) | 84.4 (4.38x) | 128.4 (4.41x) | 126.5 (5.29x) | 208.5 (5.51x) |
+| 20 read passes | 2192.2 (1.08x) | 2343.5 (1.08x) | 1505.7 (1.17x) | 630.1 (0.99x) | 930.8 (0.97x) | 1080.8 (0.99x) | 1563.3 (1.03x) |
+| 2 read-modify-write passes | 252.1 (1.25x) | 262.2 (1.21x) | 188.7 (1.40x) | 122.7 (1.69x) | 192.6 (1.79x) | 224.7 (2.11x) | 333.5 (2.21x) |
+| resets | 0.8 (1.79x) | 0.7 (2.13x) | 0.5 (1.42x) | 0.3 (2.65x) | 0.5 (2.50x) | 0.6 (4.15x) | 0.9 (5.04x) |
+| compress() | 15.2 (2999.16x) | 28.4 (4779.85x) | 53.6 (7138.28x) | 94.0 (894.03x) | 142.4 (775.73x) | 92.2 (2290.94x) | 198.8 (4124.77x) |
+| total | 2961.6 (1.20x) | 3080.3 (1.17x) | 2065.0 (1.31x) | 1050.7 (1.39x) | 1561.6 (1.38x) | 1732.4 (1.40x) | 2785.7 (1.59x) |
+
+#### large windows, zero
+
+| machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
+|---|---|---|---|---|---|---|---|
+| Turin (320 c.) | 2420 ms | 3557 ms (±0 %) | 1.47x | 65.7 % | 1.00x | 1.00x | 2 |
+| Grace (144 c.) | 6172 ms | 9227 ms (±0 %) | 1.49x | 65.7 % | 0.39x | 0.39x | 2 |
+| Milan-BXI (128 c.) | 8987 ms | 13108 ms (±21 %) | 1.46x | 65.7 % | 0.27x | 0.27x | 6 |
+| H100 (GH200) | 534 ms | 646 ms (±1 %) | 1.21x | 66.9 % | 4.53x | 5.50x | 2 |
+| A100 (40 GB) | 1006 ms | 1197 ms (±0 %) | 1.19x | 66.9 % | 2.41x | 2.97x | 2 |
+| MI300A | 999 ms | 1288 ms (±1 %) | 1.29x | 66.9 % | 2.42x | 2.76x | 2 |
+| MI250 (1 GCD) | 1453 ms | 1816 ms (±0 %) | 1.25x | 66.9 % | 1.67x | 1.96x | 2 |
+
+Phases, shrink ms (x flat):
+
+| phase | Turin (320 c.) | Grace (144 c.) | Milan-BXI (128 c.) | H100 (GH200) | A100 (40 GB) | MI300A | MI250 (1 GCD) |
+|---|---|---|---|---|---|---|---|
+| writes around the window | 35.2 (1.89x) | 25.8 (1.68x) | 16.6 (2.05x) | 8.7 (3.41x) | 12.1 (3.20x) | 16.1 (5.73x) | 29.9 (5.85x) |
+| window rewritten | 411.7 (2.46x) | 780.1 (1.77x) | 992.5 (1.76x) | 40.9 (3.29x) | 93.6 (3.79x) | 75.0 (6.48x) | 105.1 (3.48x) |
+| 20 read passes | 2615.5 (1.31x) | 7226.2 (1.42x) | 10613.8 (1.41x) | 481.4 (1.02x) | 898.8 (1.01x) | 876.5 (0.98x) | 1452.1 (1.12x) |
+| 2 read-modify-write passes | 436.0 (1.86x) | 1097.7 (1.85x) | 1267.9 (1.60x) | 93.0 (1.87x) | 156.8 (1.78x) | 295.6 (3.13x) | 189.0 (1.63x) |
+| resets | 17.4 (1.31x) | 25.1 (4.70x) | 43.6 (1.03x) | 1.3 (1.62x) | 2.6 (1.42x) | 1.4 (2.04x) | 3.6 (2.06x) |
+| compress() | 41.0 (60682.78x) | 72.3 (115855.39x) | 156.1 (285790.53x) | 21.1 (2000.95x) | 33.1 (1855.71x) | 23.8 (5942.62x) | 36.0 (7317.26x) |
+| total | 3556.8 (1.47x) | 9227.2 (1.50x) | 13108.2 (1.46x) | 646.3 (1.21x) | 1197.0 (1.19x) | 1288.3 (1.29x) | 1815.6 (1.25x) |
+
+#### large windows, zero_or_value
+
+| machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
+|---|---|---|---|---|---|---|---|
+| Turin (320 c.) | 2443 ms | 3615 ms (±3 %) | 1.48x | 31.0 % | 1.00x | 1.00x | 2 |
+| Grace (144 c.) | 6184 ms | 9308 ms (±0 %) | 1.50x | 31.0 % | 0.39x | 0.39x | 2 |
+| Milan-BXI (128 c.) | 8194 ms | 11058 ms (±21 %) | 1.35x | 31.0 % | 0.30x | 0.33x | 6 |
+| H100 (GH200) | 533 ms | 685 ms (±0 %) | 1.28x | 31.7 % | 4.58x | 5.28x | 2 |
+| A100 (40 GB) | 1007 ms | 1359 ms (±0 %) | 1.35x | 31.7 % | 2.43x | 2.66x | 2 |
+| MI300A | 999 ms | 1378 ms (±1 %) | 1.38x | 31.7 % | 2.45x | 2.62x | 2 |
+| MI250 (1 GCD) | 1450 ms | 1864 ms (±0 %) | 1.28x | 31.7 % | 1.68x | 1.94x | 2 |
+
+Phases, shrink ms (x flat):
+
+| phase | Turin (320 c.) | Grace (144 c.) | Milan-BXI (128 c.) | H100 (GH200) | A100 (40 GB) | MI300A | MI250 (1 GCD) |
+|---|---|---|---|---|---|---|---|
+| writes around the window | 32.6 (1.73x) | 29.0 (1.67x) | 16.3 (2.09x) | 12.8 (5.05x) | 18.4 (4.86x) | 21.8 (7.78x) | 42.5 (8.30x) |
+| window rewritten | 493.4 (2.95x) | 1071.0 (2.49x) | 1165.9 (2.08x) | 73.9 (5.94x) | 227.6 (9.22x) | 128.3 (11.10x) | 183.1 (6.06x) |
+| 20 read passes | 2609.1 (1.30x) | 7099.4 (1.38x) | 8318.2 (1.33x) | 475.0 (1.01x) | 893.3 (1.00x) | 820.4 (0.93x) | 1388.6 (1.07x) |
+| 2 read-modify-write passes | 404.4 (1.71x) | 989.1 (1.69x) | 1315.1 (1.61x) | 100.0 (2.02x) | 175.1 (1.99x) | 349.1 (3.71x) | 195.3 (1.69x) |
+| resets | 30.8 (2.29x) | 37.9 (6.96x) | 67.8 (1.61x) | 6.1 (7.65x) | 14.6 (7.86x) | 23.6 (34.01x) | 12.3 (7.16x) |
+| compress() | 45.1 (69867.02x) | 81.1 (45289.23x) | 170.9 (316302.46x) | 16.9 (1608.50x) | 30.5 (1711.51x) | 35.1 (8771.38x) | 41.9 (8508.79x) |
+| total | 3615.3 (1.48x) | 9307.6 (1.50x) | 11058.2 (1.44x) | 684.9 (1.29x) | 1359.5 (1.35x) | 1378.2 (1.38x) | 1863.7 (1.29x) |
+
+#### large windows, zero_any
+
+| machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
+|---|---|---|---|---|---|---|---|
+| Turin (320 c.) | 2421 ms | 4055 ms (±1 %) | 1.67x | 29.6 % | 1.00x | 1.00x | 2 |
+| Grace (144 c.) | 6161 ms | 10105 ms (±0 %) | 1.64x | 29.6 % | 0.39x | 0.40x | 2 |
+| Milan-BXI (128 c.) | 8241 ms | 12529 ms (±64 %) | 1.52x | 29.6 % | 0.29x | 0.32x | 6 |
+| H100 (GH200) | 535 ms | 717 ms (±2 %) | 1.34x | 27.6 % | 4.53x | 5.66x | 2 |
+| A100 (40 GB) | 1009 ms | 1423 ms (±0 %) | 1.41x | 27.6 % | 2.40x | 2.85x | 2 |
+| MI300A | 999 ms | 1473 ms (±1 %) | 1.47x | 27.6 % | 2.42x | 2.75x | 2 |
+| MI250 (1 GCD) | 1450 ms | 1907 ms (±0 %) | 1.31x | 27.6 % | 1.67x | 2.13x | 2 |
+
+Phases, shrink ms (x flat):
+
+| phase | Turin (320 c.) | Grace (144 c.) | Milan-BXI (128 c.) | H100 (GH200) | A100 (40 GB) | MI300A | MI250 (1 GCD) |
+|---|---|---|---|---|---|---|---|
+| writes around the window | 30.4 (1.65x) | 27.8 (1.75x) | 16.0 (2.00x) | 16.8 (6.61x) | 25.3 (6.69x) | 60.9 (21.73x) | 47.0 (9.19x) |
+| window rewritten | 497.8 (3.00x) | 916.7 (2.09x) | 1224.8 (2.19x) | 90.1 (7.24x) | 270.5 (10.96x) | 176.4 (15.26x) | 209.4 (6.93x) |
+| 20 read passes | 3043.1 (1.54x) | 8061.5 (1.57x) | 9792.0 (1.44x) | 481.8 (1.03x) | 893.0 (1.00x) | 815.6 (0.92x) | 1388.4 (1.07x) |
+| 2 read-modify-write passes | 412.7 (1.75x) | 1002.9 (1.74x) | 1275.5 (1.56x) | 103.2 (2.08x) | 184.4 (2.10x) | 367.4 (3.90x) | 199.4 (1.72x) |
+| resets | 26.6 (1.98x) | 28.7 (5.55x) | 57.5 (1.36x) | 5.6 (7.02x) | 15.0 (8.05x) | 10.6 (15.28x) | 12.9 (7.52x) |
+| compress() | 44.0 (63794.68x) | 67.2 (117081.35x) | 120.7 (221552.84x) | 19.0 (1804.92x) | 34.6 (1940.08x) | 42.2 (10540.05x) | 49.9 (10140.69x) |
+| total | 4054.6 (1.67x) | 10104.8 (1.64x) | 12528.9 (1.52x) | 716.5 (1.34x) | 1422.8 (1.41x) | 1473.1 (1.48x) | 1907.0 (1.31x) |

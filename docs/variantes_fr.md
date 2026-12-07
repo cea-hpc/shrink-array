@@ -152,10 +152,56 @@ le MI300A, 20 fois moins pour `zero_any`, les 43 Go des vues étant mappés à l
 boucle, ce sont les écritures dans la fenêtre et autour, et `compress()` (environ 0,6 ms par passe
 pour les cinq tableaux).
 
-Le même travail sur les 72 cœurs de Grace (`host_twin_bench`, les tableaux de l'hôte, OpenMP),
-`zero_or_value` : la boucle du GH200 est 3,1x plus rapide sur les petites fenêtres et 25x sur les
-grandes (le GPU y est limité par la bande passante, et les lectures y sont celles du plat),
-[gpu_journal.md](gpu_journal.md) (en anglais).
+**Les GPU contre des nœuds CPU entiers.** `examples/host_twin_bench` fait le travail de
+`kokkos_shrink_bench` en boucles OpenMP sur les tableaux de l'hôte (les mêmes bandes, fenêtres,
+graine et phases) : cinq tableaux de 2^29 `double` (21,5 Go à plat), petites fenêtres (2000
+itérations d'au plus 53687 éléments) et grandes (200 d'au plus 10^7), `compress()` toutes les 10.
+Un CPU est un nœud entier, un thread par cœur, gcc, `OMP_PROC_BIND=spread`, et la libm d'Intel sur
+les nœuds x86 (trouvée par le build, `SHRINK_INTEL_LIBM`) ; un GPU est un device, un GCD pour le
+MI250. Décembre 2026, gpu à 971ee91c1, la médiane de 2 runs (6 sur Milan-BXI) ; les sommes de
+contrôle égalent celles du run plat sur les sept machines. La boucle des cinq tableaux, et en gras
+sa vitesse rapportée à celle de Turin :
+
+| | petites, `zero` | petites, `zero_or_value` | petites, `zero_any` | grandes, `zero` | grandes, `zero_or_value` | grandes, `zero_any` |
+|---|---|---|---|---|---|---|
+| Turin, 320 c. | 3564 ms | 3512 ms | 2962 ms | 3557 ms | 3615 ms | 4055 ms |
+| Grace, 144 c. | 3213 ms, **1,11x** | 3169 ms, **1,11x** | 3080 ms, **0,96x** | 9227 ms, **0,39x** | 9308 ms, **0,39x** | 10105 ms, **0,40x** |
+| Milan-BXI, 128 c. | 2706 ms, **1,32x** | 3264 ms, **1,08x** | 2065 ms, **1,43x** | 13108 ms, **0,27x** | 11058 ms, **0,33x** | 12529 ms, **0,32x** |
+| H100 (GH200) | 1079 ms, **3,30x** | 1047 ms, **3,35x** | 1051 ms, **2,82x** | 646 ms, **5,50x** | 685 ms, **5,28x** | 717 ms, **5,66x** |
+| A100 40 GB | 1604 ms, **2,22x** | 1549 ms, **2,27x** | 1562 ms, **1,90x** | 1197 ms, **2,97x** | 1359 ms, **2,66x** | 1423 ms, **2,85x** |
+| MI300A | 1722 ms, **2,07x** | 1755 ms, **2,00x** | 1732 ms, **1,71x** | 1288 ms, **2,76x** | 1378 ms, **2,62x** | 1473 ms, **2,75x** |
+| MI250, 1 GCD | 2715 ms, **1,31x** | 2785 ms, **1,26x** | 2786 ms, **1,06x** | 1816 ms, **1,96x** | 1864 ms, **1,94x** | 1907 ms, **2,13x** |
+
+La boucle de chaque machine rapportée à ses propres tableaux plats :
+
+| boucle / plat | petites, `zero` | petites, `zero_or_value` | petites, `zero_any` | grandes, `zero` | grandes, `zero_or_value` | grandes, `zero_any` |
+|---|---|---|---|---|---|---|
+| Turin, 320 c. | 1,15x | 1,17x | 1,20x | 1,47x | 1,48x | 1,67x |
+| Grace, 144 c. | 1,21x | 1,25x | 1,17x | 1,49x | 1,50x | 1,64x |
+| Milan-BXI, 128 c. | 1,58x | 1,91x | 1,32x | 1,46x | 1,35x | 1,52x |
+| H100 (GH200) | 1,43x | 1,39x | 1,39x | 1,21x | 1,28x | 1,34x |
+| A100 40 GB | 1,42x | 1,37x | 1,38x | 1,19x | 1,35x | 1,41x |
+| MI300A | 1,38x | 1,41x | 1,39x | 1,29x | 1,38x | 1,47x |
+| MI250, 1 GCD | 1,55x | 1,59x | 1,59x | 1,25x | 1,28x | 1,31x |
+
+- **Les GPU sont devant Turin partout.** Le H100 fait 2,8 à 3,4 fois Turin sur les petites
+  fenêtres et 5,3 à 5,7 sur les grandes ; l'A100 et le MI300A environ 2 et 2,6 à 3 ; un GCD du
+  MI250 1,1 à 1,3 et environ 2, que Milan-BXI égale ou dépasse sur les petites fenêtres
+  (`zero_or_value` à part).
+- **Petites fenêtres** (environ 27 000 éléments par passe) : les GPU sont limités par leurs
+  lancements de noyaux, les CPU par leurs synchronisations, si bien que les 128 cœurs de
+  Milan-BXI y battent les 320 de Turin.
+- **Grandes fenêtres** : les GPU lisent à la vitesse de leur plat (0,92x à 1,12x), les CPU sont
+  limités par leur bibliothèque mathématique (environ huit fonctions transcendantes par élément),
+  et Grace et Milan-BXI tombent à 0,3 à 0,4 fois Turin.
+- **Les grandes fenêtres de Milan-BXI varient d'un run à l'autre** : jusqu'à 64 % entre les six
+  runs de `zero_any`, au plus 3 % sur les autres machines. Ses chiffres sont des médianes.
+- **La mémoire** est la même sur toutes les machines à deux points près : 44,7 / 11,8 / 3,9 % du
+  plat sur les petites fenêtres (`zero` / `zero_or_value` / `zero_any` ; 45,6 / 12,2 / 4,1 % sur
+  les GPU, tables à part), 65,7 / 31,0 / 29,6 % sur les grandes (66,9 / 31,7 / 27,6 %).
+
+Les phases, machine par machine : [gpu_journal.md](gpu_journal.md), « Seven machines, one
+workload » (en anglais).
 
 Laquelle sur GPU : la même règle que sur l'hôte (section 4). `zero_any` tient le moins de mémoire
 pour 9 à 15 % de temps de boucle en plus que `zero` ; `zero` est la plus rapide et tient le plus ;
