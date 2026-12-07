@@ -15,9 +15,9 @@
  */
 
 #pragma once
+
 #include <vector>      // std::vector
 #include <unistd.h>    // sysconf(_SC_PAGESIZE)
-#include <algorithm>   // std::min, the constant scans
 #include <map>         // std::map
 #include <cstdint>     // uint32_t, int32_t, std::uint64_t
 #include <type_traits> // std::conditional_t, std::is_arithmetic_v
@@ -36,6 +36,7 @@
 #include "chunk/internal/churn_counters.h"              // churn::note_materialisation
 #include "chunk/internal/chunk_size_policy.h"           // const_buffer_size, thread_chunk_size, alloc_chunk_count
 #include "chunk/internal/in_t.h"                        // InT<T>: the scans' constants, by value or by reference
+#include "chunk/internal/constant_walk.h"               // internal::walk_constant: the core layer's uniformity test
 #include "chunk/internal/bit_words.h"                   // bits::scan_words / WordT: the Bit scans
 #include "chunk/internal/element_access.h"              // elem_get: Bit buffers are words of bits
 #include "chunk/internal/relaxed_element.h"             // element_at<true>: the marking filter's reads
@@ -84,6 +85,7 @@ static_assert(ANKERL_UNORDERED_DENSE_VERSION_MAJOR == 5,
 // below can name it unconditionally.
 #include "chunk/internal/deferred_ops_storage.h" // DeferredOpsStorage
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
+
 namespace shrink_array
 {
 // Forward declaration: only named here, in contexts that depend on T. The
@@ -240,12 +242,11 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     /// @return true iff something is pending and it was not published by `thr`.
     [[nodiscard]] bool foreign_pending([[maybe_unused]] int thr, [[maybe_unused]] int offset) const noexcept
     {
-        {
-            const auto packed =
-                static_cast<uint32_t>(static_cast<const Derived&>(*this).pending_ops_.load(std::memory_order_acquire));
-            return sign_extend_count(packed) > 0 && (packed >> count_bits) != static_cast<uint32_t>(thr) + 1u;
-        }
+        const auto packed =
+            static_cast<uint32_t>(static_cast<const Derived&>(*this).pending_ops_.load(std::memory_order_acquire));
+        return sign_extend_count(packed) > 0 && (packed >> count_bits) != static_cast<uint32_t>(thr) + 1u;
     }
+
     /// @brief Read-side gate check: does a reader need to wait/drain before
     ///        reading element `i`?
     /// @details Through pending_any(), never a raw `pending_ops_.load() > 0`:
@@ -499,10 +500,10 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
 
     /// @brief Register (create + init) the single allocator for `size`, once.
     /// @details Mirrors the serial init_allocator() convention:
-    ///          init(storage_units(size), block_size, -1), where size is the
+    ///          init(storage_units(size), block_size, value_slab_reserve), where size is the
     ///          chunk's element count (alloc_chunk_count() in a dynamic build)
-    ///          and -1 = never munmap a value slab (as init_allocator() /
-    ///          init_allocators()).
+    ///          and chunk_config::value_slab_reserve (-1) = never munmap a value
+    ///          slab (as init_allocator() / init_allocators()).
     /// @param size Chunk element count this allocator serves.
     /// @param block_size Slab byte budget.
     static void register_chunk_size_serial(unsigned int size, int block_size);
@@ -620,15 +621,19 @@ class ChunkBase : public CRTPSupport<Derived>,
     {
         /// @brief No pool to set up.
         static void init(int /*element_size*/, int /*block_size*/, int /*munmap_flag*/) noexcept {}
+
         /// @brief No pool to tear down.
         static void destroy() noexcept {}
+
         /// @brief Never allocates: std-alloc buffers come from svalloc.
         [[nodiscard]] static T* alloc() noexcept
         {
             return nullptr;
         }
+
         /// @brief Nothing to return to a pool.
         static void free_elem_pow2(const T* /*ptr*/) noexcept {}
+
         /// @brief No-op counterpart to TCTypeAllocator::set_arena, so call
         ///        sites that set the arena unconditionally (before init())
         ///        compile in std-alloc builds too.
@@ -664,10 +669,12 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @return Pointer to the chunk data
     [[nodiscard]] T* values_load() const noexcept;
 
-    /// @brief values_load() for a pure read (element_at): the same acquire, or, under
-    ///        chunk_config::read_dep_order (experimental, AArch64), a relaxed load whose
-    ///        users must reach memory only THROUGH the returned pointer.
-    [[nodiscard]] const T* values_load_for_read() const noexcept;
+    /// @brief values_load() for a pure read (element_at): the same acquire, or a relaxed
+    ///        load whose users must reach memory only THROUGH the returned pointer --
+    ///        under chunk_config::optimistic_dep_entry at an address offset by @p dep
+    ///        (ReadSection::dep(): 0, ordered after the epoch's load), under
+    ///        chunk_config::read_dep_order (experimental, AArch64) plain.
+    [[nodiscard]] const T* values_load_for_read(std::uintptr_t dep = 0) const noexcept;
 
     /// @brief Store a pointer to the values with appropriate memory ordering
     /// @param new_values Pointer to store
@@ -776,6 +783,12 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @param offset Index in the chunk
     /// @return Value at index i
     [[nodiscard]] T read_value(int offset) const noexcept;
+    /// @brief read_value() for a caller inside its WRITE SESSION: no ReadSection.
+    /// @details The write/compress handshake keeps every pass off a chunk while a
+    ///          writer is in it, so the buffer cannot be released under this read:
+    ///          the caller reads the buffer it writes (a read-modify-write body,
+    ///          the marking after a store). ProxyBase::load_value().
+    [[nodiscard]] T read_value_in_session(int offset) const noexcept;
 
     // reader_sync(i) -- the read-side visibility gate of the pure-read proxy
     // entry points -- is inherited from DeferredReadGate<Derived> above
@@ -808,7 +821,10 @@ class ChunkBase : public CRTPSupport<Derived>,
      * @param count number of elements, first + count <= chunk size
      * @param out   destination, @p count elements
      */
-    void read_block(int first, int count, T* out) const noexcept;
+    // Forced: with the optimistic re-read loop gcc 16 kept it out of line, a call per
+    // bulk block -- read-bulk +9 % (zero_or_value) and +32 % (zero), x86.
+    CHUNK_FORCE_INLINE void
+    read_block(int first, int count, T* out) const noexcept; // NOSONAR(cpp:S3548): forced on both
 
     /// @brief read_block() for a member with the motif state, given the chunk's
     ///        second-value slot @p offset_slot (a motif chunk reads motif + offset).
@@ -1099,15 +1115,19 @@ class ChunkBase : public CRTPSupport<Derived>,
     {
         return false;
     }
+
     /// @brief No per-chunk mark in this configuration: no-op.
     static void steal_mark() noexcept {}
+
     /// @copydoc steal_mark()
     static void steal_commit() noexcept {}
+
     /// @brief No per-chunk mark in this configuration: never committed.
     [[nodiscard]] static constexpr bool steal_committed() noexcept
     {
         return false;
     }
+
     /// @copydoc steal_mark()
     static void steal_unmark() noexcept {}
 #endif
@@ -1121,14 +1141,10 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Elements per branch-free block of the constant scans.
     ///        A quarter of a 256-element chunk: four early-exit points, and a
     ///        block long enough for the vector loop to matter.
-    static constexpr unsigned int scan_block = 64;
+    static constexpr unsigned int scan_block = internal::constant_walk_block;
 
-    /// @brief Where walk_constant() stopped, and whether the run held.
-    struct ConstantWalk
-    {
-        bool         holds = true; ///< elements [from, count) all equal the value
-        unsigned int end   = 0;    ///< the walk's end: count, or the end of the block that disproved it
-    };
+    /// @brief Where walk_constant() stopped, and whether the run held (constant_walk.h).
+    using ConstantWalk = internal::ConstantWalk;
 
     /// @brief The constant walk of is_constant_to(), from element @p from:
     ///        branch-free blocks of scan_block, an exit between them.
@@ -1182,10 +1198,10 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief element_at() without the read section: the load of `values` and
     ///        the element, nothing else.
     template <bool Relaxed>
-    [[nodiscard]] T element_at_unguarded(int offset) const noexcept;
+    [[nodiscard]] T element_at_unguarded(int offset, std::uintptr_t dep = 0) const noexcept;
 
     /// @brief Return @p ptr to the allocator instance that carved it, found
-    ///        through its slab (TCAllocator::owner / owner_rank), never
+    ///        through its slab (InPayloadSlab::owner / owner_rank), never
     ///        through the caller's rank.
     /// @details A slab chain may only be mutated by the rank that owns it while
     ///          a region is open. So the block is freed directly when it is
@@ -1200,8 +1216,13 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     template <bool Relaxed>
     [[nodiscard]] static T load_at(const T* vals, int offset) noexcept;
+    /// @brief load_at() for element_at_unguarded: under chunk_config::optimistic_int_load
+    ///        a pure read's 8-byte element is loaded as an integer (memcpy into a
+    ///        std::uint64_t), then bit_cast, so that the re-check's dependency comes
+    ///        from an integer register. The block reads keep load_at() (vectorised).
+    template <bool Relaxed>
+    [[nodiscard]] static T load_element(const T* vals, int offset) noexcept;
 };
-
 } // namespace shrink_array
 
 #include "chunk/internal/chunk_base_inline.h" // the template bodies

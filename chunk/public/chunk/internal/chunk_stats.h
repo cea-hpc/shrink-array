@@ -63,6 +63,16 @@ inline constexpr int chunk_stats_n_variant = 3;
 inline constexpr std::array<std::string_view, chunk_stats_n_variant> chunk_variant_name = {"zero", "zero_or_value",
                                                                                            "zero_any"};
 
+/// @brief Bytes of one value buffer of @p n_elems elements of the chunk type @p C, as the
+///        allocation counts them (ChunkBase::storage_units: whole words for a packed Bit
+///        chunk, @p n_elems elements otherwise). Every release must count the same bytes,
+///        or the live figure (alloc + reused - freed) drifts.
+template <typename C, typename T>
+[[nodiscard]] constexpr long chunk_buffer_bytes(std::size_t n_elems) noexcept
+{
+    return static_cast<long>(sizeof(T) * C::storage_units(n_elems));
+}
+
 #if CHUNK_OPT_STATS
 
 /**
@@ -84,7 +94,7 @@ struct alignas(64) ChunkStatsThr
     long bytes_alloc     = 0; ///< bytes from FRESH allocations (alloc events)
     long bytes_reused    = 0; ///< bytes handed out from the reuse list (list events)
     long bytes_freed     = 0; ///< bytes returned by a real compression (compress events)
-    long teardown_clear  = 0; ///< chunks swept by clear_st at teardown (NOT a compression)
+    long teardown_clear  = 0; ///< chunks released by the teardown sweep (NOT a compression)
     /// buffers released WITHOUT a compression (a re-chunk's old storage, the
     /// teardown sweeps); their bytes are in bytes_freed too, so the live
     /// figures (alloc + reused - freed, create - compress - released) stay
@@ -94,7 +104,7 @@ struct alignas(64) ChunkStatsThr
     /// real compressions; see print_compression_stats)
     long still_compressed_at_exit = 0;
     long compress                 = 0; ///< successful compressions (a block was released)
-    long release_park             = 0; ///< compress breakdown: buffers parked by clear_st
+    long release_park             = 0; ///< compress breakdown: buffers parked by compress_and_release
     long release_pool             = 0; ///< compress breakdown: buffers returned via free_block_to_pool
     long release_free             = 0; ///< compress breakdown: buffers freed via free_values
     long compress_attempt         = 0; ///< chunks scanned as compression candidates
@@ -223,7 +233,7 @@ void add_chunk_bytes_freed(long bytes) noexcept
 {
     chunk_stats_slot(C::stat_variant).bytes_freed += bytes;
 }
-/// @brief Count one chunk swept by clear_st at teardown (NOT a compression).
+/// @brief Count one chunk released by the teardown sweep (NOT a compression).
 template <typename C>
 void inc_chunk_teardown_clear() noexcept
 {
@@ -251,7 +261,7 @@ void inc_chunk_compress() noexcept
 {
     chunk_stats_slot(C::stat_variant).compress++;
 }
-/// @brief Compress breakdown: count one buffer parked by clear_st.
+/// @brief Compress breakdown: count one buffer parked by compress_and_release.
 template <typename C>
 void inc_chunk_release_park() noexcept
 {

@@ -367,6 +367,83 @@ inline constexpr bool tsan_build = false;
 #endif
 
 /**
+ * @brief Optimistic pure reads (read_reclaim.h): a read announces nothing; it re-checks
+ *        the reclaim epoch after its loads and reads again if a pass began meanwhile.
+ * @details CHUNK_OPTIMISTIC_READS (default ON), and only where the argument holds:
+ *          - x86-64 or AArch64: the re-check is ordered after the element load by an
+ *            address dependency, which the hardware honours and C++ does not
+ *            (formal/optimistic_read.c: correct under ARMv8 and TSO, not under RC11 / IMM);
+ *          - the fast allocator: a released value buffer stays mapped
+ *            (value_slab_reserve), so a read that loses the race returns garbage the
+ *            re-check discards, never a fault;
+ *          - no ThreadSanitizer: the losing read is a data race, which TSan reports.
+ *          Elsewhere every pure read announces itself (a store and a fence each).
+ */
+/**
+ * @brief The emptied-slab reserve every value allocator is initialised with
+ *        (TCSlabPool::init): negative, so a value slab is never unmapped while the
+ *        library runs. An emptied one stays mapped (on_kept: MADV_DONTNEED, which
+ *        reads back zeros), as does one an EmptySlabSweep gives back.
+ * @details Two things depend on it: the optimistic reads (optimistic_reads, below),
+ *          whose losing read loads from a buffer a pass has just released, and must
+ *          not fault there; and the deferred-op pool, which shares the arena and
+ *          must never reobtain a freed value slab's address. A positive reserve
+ *          would munmap the slabs past it (sl_manage_full_empty).
+ */
+inline constexpr int value_slab_reserve = -1;
+static_assert(value_slab_reserve < 0, "optimistic_reads and the op pool need value slabs that are never unmapped");
+
+#if CHUNK_OPT_OPTIMISTIC_READS && CHUNK_OPT_FAST_ALLOC && (defined(__x86_64__) || defined(__aarch64__)) && \
+    !defined(CHUNK_TSAN_BUILD)
+inline constexpr bool optimistic_reads = true;
+#else
+inline constexpr bool optimistic_reads = false;
+#endif
+
+/**
+ * @brief Optimistic reads, under clang: element_at's entry loads the epoch RELAXED and
+ *        the chunk's `values` relaxed at an address that depends on it, instead of two
+ *        acquire loads (read_reclaim::ReadSection(DepEntry)).
+ * @details clang keeps an escaped local -- the private copy of an OpenMP reduction
+ *          variable -- in memory across an acquire load: `sum += a[i]` then reloads and
+ *          stores `sum` every element. The address dependency orders the same loads on
+ *          AArch64 and x86 (formal/optimistic_read.c, ENTRY_DEP: correct under ARMv8 and
+ *          TSO). Measured with the optimistic reads: Grace, llvm 22, an element read
+ *          2.40 -> 1.17 ns; x86, clang 23, zero_or_value read-varied 2.19 -> 1.09 ns.
+ *          gcc keeps the acquire entry: it keeps `sum` in a register regardless, and
+ *          reads faster with it (Grace 1.38 against 1.53 ns).
+ *          Its price is the random reads: the element's address waits for the epoch's
+ *          load, where an acquire entry lets the core issue it early, so fewer misses are
+ *          in flight. Grace, llvm 22, access_cost against the announce: read-random +6 %
+ *          (zero, zero_or_value), +1 % (zero_any); with the acquire entry -1 % and -8 %,
+ *          but element reads back at the announce's (-54 % -> -1 %). x86, clang 23, one
+ *          thread: read-random +9 / +10 / +3 %, with the acquire entry +5 / +4 / +1 % (an
+ *          acquire load is a plain load there: the rest is the re-check after the miss),
+ *          element reads -35..-38 % against about 0 %. Kept for that.
+ */
+#if defined(__clang__)
+inline constexpr bool optimistic_dep_entry = optimistic_reads;
+#else
+inline constexpr bool optimistic_dep_entry = false;
+#endif
+
+/**
+ * @brief Optimistic reads: element_at loads an 8-byte element as an integer (memcpy into
+ *        a std::uint64_t, then bit_cast), so that the re-check's dependency is taken on the
+ *        integer register the load wrote.
+ * @details Otherwise a double goes through an FP -> integer move (fmov, vmovq) on the
+ *          chain from a missed element to the re-check: 90 % of a random-read loop's
+ *          samples on Grace. Element reads, Grace, llvm 22: 1 to 5 points faster against
+ *          the announce; x86, gcc 14: read-varied -2..-4 %. Not under clang on x86, where
+ *          it flipped inlining elsewhere (zero_any rmw 7.7 -> 14.1 ns, read-bulk +11..22 %).
+ */
+#if defined(__clang__) && defined(__x86_64__)
+inline constexpr bool optimistic_int_load = false;
+#else
+inline constexpr bool optimistic_int_load = optimistic_reads;
+#endif
+
+/**
  * @brief EXPERIMENTAL (-DCHUNK_READ_DEP_ORDER=1 in CMAKE_CXX_FLAGS, AArch64 only): the pure
  *        read's load of a chunk's `values` (ChunkBase::element_at) is RELAXED, ordered with
  *        the loads through it by their address dependency instead of an acquire.
@@ -418,6 +495,23 @@ inline constexpr bool read_dep_order = false;
  *          syscall) and under ThreadSanitizer (which does not model membarrier). An
  *          asymmetric build falls back to symmetric AT RUN TIME if membarrier registration
  *          fails (kernel < 4.14, seccomp); Runtime::chunk_stats() says which one ran.
+ *
+ *          Under OpenMP the shape is chosen PER PHASE (dekker::choose_next_phase_protocol):
+ *          a phase whose membarrier() calls took more than 10 % of it -- the bulk fills at
+ *          high thread counts, 256 threads on GH200 -- is followed by a symmetric one, and
+ *          the asymmetric shape comes back once the rare side is rare again. CHUNK_DEKKER=
+ *          asymmetric / symmetric pins one shape for the run.
+ *
+ *          Std and TBB backends: no choice per phase, the shape registered at start-up
+ *          (asymmetric) is kept for the run -- an assumed limitation. Their phase ends
+ *          are not points where nothing reads through the handshake: the application's
+ *          threads outlive the phase, and one that READS outside it (allowed: the
+ *          contract binds the writers only) may be inside an announced section when the
+ *          shape would change (non-optimistic reads; read_reclaim.h, announce_fence()).
+ *          Measured, it costs nothing: on GH200 (64, 256 threads) and Grace (72, 144),
+ *          shrink_bench under std and TBB shows no membarrier() storm, and
+ *          CHUNK_DEKKER=symmetric was 1 to 15 % slower in every case. The
+ *          setting stays there for a workload that would show one.
  */
 #if defined(__linux__) && !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool asymmetric_dekker = true;
@@ -532,6 +626,8 @@ class CheckNaN<true>
         check_nan = state;
     }
     /// @brief global_check_nan(@p val, @p index, @p in_array) if the switch is on.
+    /// @param val      the value written
+    /// @param index    where it is written (see @p in_array)
     /// @param in_array true: @p index is the index in the array; false: the
     ///                 position in the chunk (the array index is not known).
     static void maybe(auto val, long index, bool in_array = true) noexcept

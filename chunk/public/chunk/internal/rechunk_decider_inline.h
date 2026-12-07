@@ -318,14 +318,14 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
         if (pol_.force_size != 0u && !pol_.dry_run && iter >= pol_.force_at)
         {
             const unsigned cur_sz = arr.chunk_size();
-            const unsigned tgt =
-                pol_.force_toggle ? (cur_sz == pol_.force_size ? pol_.force_alt : pol_.force_size) : pol_.force_size;
+            const unsigned tgt    = pol_.force_toggle && cur_sz == pol_.force_size ? pol_.force_alt : pol_.force_size;
             if (cur_sz != tgt)
             {
                 CHUNK_LOG(info, rechunk, "force {}: {} -> {}", name, cur_sz, tgt);
                 const auto t0 = std::chrono::steady_clock::now();
                 arr.rechunk_to(tgt);
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                CHUNK_LOG(info, rechunk, "done {}: {} -> {} in {:.0f} ms", name, cur_sz, tgt, 1e3 * secs);
                 // Logged for print_rechunk_log(); mem figures 0 (not measured).
                 log_.emplace_back(RechunkEvent{iter, std::string(name), cur_sz, tgt, 0.0, 0.0, 0.0});
                 log_.back().seconds = secs;
@@ -505,6 +505,8 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             const auto t0 = std::chrono::steady_clock::now();
             arr.rechunk_to(new_sz);
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            // rechunk=info: the measured time, next to decide()'s estimate.
+            CHUNK_LOG(info, rechunk, "done {}: S={} -> S'={} in {:.0f} ms", name, old_sz, new_sz, 1e3 * secs);
 
             // "after" is measured at the NEXT tick; seed it with the prediction
             // for a run that ends before then.

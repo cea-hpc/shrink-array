@@ -61,7 +61,7 @@ namespace shrink_array
 template <typename P, typename T>
 class ElementRef;
 
-namespace element_ref_detail
+namespace internal
 {
 /// @brief Tag of ElementRef's constructor from an array and an index.
 struct FromArray
@@ -104,7 +104,7 @@ CHUNK_FORCE_INLINE constexpr decltype(auto) unwrap(U&& operand) noexcept // NOSO
     }
 }
 
-} // namespace element_ref_detail
+} // namespace internal
 
 /// @brief The message of every refused use of a named ElementRef.
 #define CHUNK_ELEMENT_REF_MISUSE                                                                                 \
@@ -131,7 +131,7 @@ class ElementRef
     /// @brief operator[]: the proxy built in place from the prvalue of
     ///        element_proxy(), so no copy of it exists, in any compiler.
     template <typename Array, typename Index>
-    CHUNK_FORCE_INLINE ElementRef(element_ref_detail::FromArray /*tag*/, Array& array, Index index) noexcept
+    CHUNK_FORCE_INLINE ElementRef(internal::FromArray /*tag*/, Array& array, Index index) noexcept
         : p_(array.element_proxy(index))
     {
     }
@@ -141,35 +141,39 @@ class ElementRef
     /// @brief Refused: a copy is a named proxy's doing (`auto w = v;`).
     ElementRef(const ElementRef& other) : p_(other.p_)
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
     }
     ~ElementRef() = default;
 
     // ------------------------------------------------------------------ read
     /// @brief The element's value (the proxy's gated read).
+    // NOLINTNEXTLINE(google-explicit-constructor): the element reads as its value
     CHUNK_FORCE_INLINE operator T() const&& noexcept(noexcept(static_cast<T>(std::declval<const P&>())))
     {
         return static_cast<T>(p_);
     }
     /// @brief Refused: the conversion of a named element proxy.
+    // NOLINTNEXTLINE(google-explicit-constructor): refused by its static_assert, implicit like its twin
     operator T() const&
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return static_cast<T>(p_);
     }
 
     /// @brief BitArray: `bool b = a[i]`, the proxy's operator bool (a
     ///        Bit converts to bool, but C++ does not chain the two conversions).
+    // NOLINTNEXTLINE(google-explicit-constructor): the element reads as its value
     CHUNK_FORCE_INLINE operator bool() const&&
         requires(!std::is_same_v<T, bool>) && requires(const P& proxy) { proxy.operator bool(); }
     {
         return p_.operator bool();
     }
     /// @brief Refused: the bool conversion of a named element proxy.
+    // NOLINTNEXTLINE(google-explicit-constructor): refused by its static_assert, implicit like its twin
     operator bool() const&
         requires(!std::is_same_v<T, bool>) && requires(const P& proxy) { proxy.operator bool(); }
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return false;
     }
 
@@ -182,29 +186,29 @@ class ElementRef
     /// @brief Refused: assignment to a named element proxy.
     ElementRef& operator=(ElementRef&& /*from*/) & noexcept
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
     /// @brief Refused: `a[i] = v`, v a named element proxy.
     ElementRef& operator=(const ElementRef& /*from*/) &&
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
     /// @brief Refused: `w = v`, both named element proxies.
     ElementRef& operator=(const ElementRef& /*from*/) &
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
 
     /// @brief `a[i] = x`: the proxy's assignment.
     template <typename U>
         requires(!std::is_same_v<std::remove_cvref_t<U>, ElementRef>) &&
-                requires(P& proxy, U&& operand) { proxy = element_ref_detail::unwrap(std::forward<U>(operand)); }
+                requires(P& proxy, U&& operand) { proxy = internal::unwrap(std::forward<U>(operand)); }
     CHUNK_FORCE_INLINE decltype(auto) operator=(U&& operand) &&
     {
-        return wrap(p_ = element_ref_detail::unwrap(std::forward<U>(operand)));
+        return wrap(p_ = internal::unwrap(std::forward<U>(operand)));
     }
     /// @brief Refused: assignment to a named element proxy.
     template <typename U>
@@ -212,26 +216,26 @@ class ElementRef
                 requires(P& proxy, U&& operand) { proxy = std::forward<U>(operand); }
     ElementRef& operator=(U&& /*operand*/) &
     {
-        static_assert(element_ref_detail::misuse<U>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<U>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
 
 // The compound assignments: forwarded to the proxy where it has them.
 // OP is an operator token (+=, ...), which cannot be parenthesized.
 // NOLINTBEGIN(bugprone-macro-parentheses)
-#define CHUNK_ELEMENT_REF_COMPOUND(OP)                                                                              \
-    template <typename U>                                                                                           \
-        requires requires(P& proxy, U&& operand) { proxy OP element_ref_detail::unwrap(std::forward<U>(operand)); } \
-    CHUNK_FORCE_INLINE decltype(auto) operator OP(U&& operand) &&                                                   \
-    {                                                                                                               \
-        return wrap(p_ OP element_ref_detail::unwrap(std::forward<U>(operand)));                                    \
-    }                                                                                                               \
-    template <typename U>                                                                                           \
-        requires requires(P& proxy, U&& operand) { proxy OP std::forward<U>(operand); }                             \
-    ElementRef& operator OP(U&& /*operand*/) &                                                                      \
-    {                                                                                                               \
-        static_assert(element_ref_detail::misuse<U>, CHUNK_ELEMENT_REF_MISUSE);                                     \
-        return *this;                                                                                               \
+#define CHUNK_ELEMENT_REF_COMPOUND(OP)                                                                    \
+    template <typename U>                                                                                 \
+        requires requires(P& proxy, U&& operand) { proxy OP internal::unwrap(std::forward<U>(operand)); } \
+    CHUNK_FORCE_INLINE decltype(auto) operator OP(U&& operand) &&                                         \
+    {                                                                                                     \
+        return wrap(p_ OP internal::unwrap(std::forward<U>(operand)));                                    \
+    }                                                                                                     \
+    template <typename U>                                                                                 \
+        requires requires(P& proxy, U&& operand) { proxy OP std::forward<U>(operand); }                   \
+    ElementRef& operator OP(U&& /*operand*/) &                                                            \
+    {                                                                                                     \
+        static_assert(internal::misuse<U>, CHUNK_ELEMENT_REF_MISUSE);                                     \
+        return *this;                                                                                     \
     }
     // NOLINTEND(bugprone-macro-parentheses)
 
@@ -275,32 +279,32 @@ class ElementRef
     /// @brief Refused: increment of a named element proxy.
     ElementRef& operator++() &
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
     /// @brief Refused: decrement of a named element proxy.
     ElementRef& operator--() &
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
     /// @brief Refused: increment of a named element proxy.
     ElementRef& operator++(int) &
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
     /// @brief Refused: decrement of a named element proxy.
     ElementRef& operator--(int) &
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
     }
 
     // --------------------------------------------------------- comparisons
     /// @brief `a[i] == x` (rewritten: `x == a[i]`, `a[i] != x`): the proxy's.
     template <typename U>
-        requires(!element_ref_detail::is_element_ref<std::remove_cvref_t<U>>) &&
+        requires(!internal::is_element_ref<std::remove_cvref_t<U>>) &&
                 requires(const P& proxy, U&& operand) { proxy == std::forward<U>(operand); }
     [[nodiscard]] friend CHUNK_FORCE_INLINE bool operator==(ElementRef&& lhs, U&& rhs)
     {
@@ -308,11 +312,11 @@ class ElementRef
     }
     /// @brief Refused: comparison of a named element proxy.
     template <typename U>
-        requires(!element_ref_detail::is_element_ref<std::remove_cvref_t<U>>) &&
+        requires(!internal::is_element_ref<std::remove_cvref_t<U>>) &&
                 requires(const P& proxy, U&& operand) { proxy == std::forward<U>(operand); }
     [[nodiscard]] friend bool operator==(ElementRef& /*lhs*/, U&& /*rhs*/)
     {
-        static_assert(element_ref_detail::misuse<U>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<U>, CHUNK_ELEMENT_REF_MISUSE);
         return false;
     }
     /// @brief `a[i] == b[j]`: the two values (two proxies compare ambiguously
@@ -326,17 +330,17 @@ class ElementRef
     // ------------------------------------------------------------- unary
 // -a[i], +a[i], ~a[i], !a[i]: the proxy's where it has them (std::complex's
 // operator- is a template, which a conversion cannot reach).
-#define CHUNK_ELEMENT_REF_UNARY(OP)                                             \
-    [[nodiscard]] CHUNK_FORCE_INLINE decltype(auto) operator OP() const&&       \
-        requires requires(const P& proxy) { OP proxy; }                         \
-    {                                                                           \
-        return wrap(OP p_);                                                     \
-    }                                                                           \
-    [[nodiscard]] decltype(auto) operator OP() const&                           \
-        requires requires(const P& proxy) { OP proxy; }                         \
-    {                                                                           \
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE); \
-        return wrap(OP p_);                                                     \
+#define CHUNK_ELEMENT_REF_UNARY(OP)                                       \
+    [[nodiscard]] CHUNK_FORCE_INLINE decltype(auto) operator OP() const&& \
+        requires requires(const P& proxy) { OP proxy; }                   \
+    {                                                                     \
+        return wrap(OP p_);                                               \
+    }                                                                     \
+    [[nodiscard]] decltype(auto) operator OP() const&                     \
+        requires requires(const P& proxy) { OP proxy; }                   \
+    {                                                                     \
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);     \
+        return wrap(OP p_);                                               \
     }
 
     CHUNK_ELEMENT_REF_UNARY(-)
@@ -354,7 +358,7 @@ class ElementRef
     [[nodiscard]] decltype(auto) operator+() const&
         requires requires(const T& value) { +value; }
     {
-        static_assert(element_ref_detail::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
+        static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return +static_cast<T>(std::as_const(p_));
     }
 
@@ -363,16 +367,17 @@ class ElementRef
 // operands, both orders), forwarded. An ElementRef on both sides: the two
 // values (the conversions alone cannot reach std::complex's operators,
 // templates).
+// NOLINTBEGIN(bugprone-macro-parentheses): OP is an operator token, not an expression
 #define CHUNK_ELEMENT_REF_BINARY(OP)                                                                              \
     template <typename U>                                                                                         \
-        requires(!element_ref_detail::is_element_ref<std::remove_cvref_t<U>>) &&                                  \
+        requires(!internal::is_element_ref<std::remove_cvref_t<U>>) &&                                            \
                 requires(const P& proxy, U&& operand) { proxy OP std::forward<U>(operand); }                      \
     [[nodiscard]] friend CHUNK_FORCE_INLINE decltype(auto) operator OP(ElementRef&& lhs, U&& rhs)                 \
     {                                                                                                             \
         return std::as_const(lhs.p_) OP std::forward<U>(rhs);                                                     \
     }                                                                                                             \
     template <typename U>                                                                                         \
-        requires(!element_ref_detail::is_element_ref<std::remove_cvref_t<U>>) &&                                  \
+        requires(!internal::is_element_ref<std::remove_cvref_t<U>>) &&                                            \
                 requires(const P& proxy, U&& operand) { std::forward<U>(operand) OP proxy; }                      \
     [[nodiscard]] friend CHUNK_FORCE_INLINE decltype(auto) operator OP(U&& lhs, ElementRef&& rhs)                 \
     {                                                                                                             \
@@ -390,6 +395,7 @@ class ElementRef
     CHUNK_ELEMENT_REF_BINARY(*)
     CHUNK_ELEMENT_REF_BINARY(/)
 #undef CHUNK_ELEMENT_REF_BINARY
+    // NOLINTEND(bugprone-macro-parentheses)
 
     /// @brief `os << a[i]`: the proxy's.
     template <typename C, typename Tr>
@@ -399,7 +405,7 @@ class ElementRef
         return os << std::as_const(ref.p_);
     }
 
-    /// @brief The proxy, for element_ref_detail::unwrap (a temporary only).
+    /// @brief The proxy, for internal::unwrap (a temporary only).
     [[nodiscard]] CHUNK_FORCE_INLINE P& proxy() && noexcept
     {
         return p_;

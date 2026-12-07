@@ -39,10 +39,9 @@
  * @see chunk_size_policy.h for the geometry policies this switches between
  */
 
-#include "chunk/config.h"                   // build_config::chunk_dynamic
-#include "chunk/internal/chunk_traits.h"    // ArrayChunkTraits
-#include "chunk/internal/in_t.h"            // InT<T>: the captured state
-#include "chunk/internal/array_chunk_for.h" // ArrayKey, ArrayChunkCore -- rechunk_all_to's registry keys
+#include "chunk/config.h"                // build_config::chunk_dynamic
+#include "chunk/internal/chunk_traits.h" // ArrayChunkTraits
+#include "chunk/internal/in_t.h"         // InT<T>: the captured state
 
 namespace shrink_array
 {
@@ -172,7 +171,7 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
      *        the slice boundaries recycle (rechunk_to() knows it already)
      *
      * @note A new chunk that gets a buffer must be ARMED by a real proxy write
-     *       (the lazy per-chunk pointers: ptr_second_value, compression
+     *       (the lazy per-chunk pointers: second_value_slot, compression
      *       bookkeeping), which copy_range() does; an unarmed chunk is double-freed
      *       by the later compression/clear (only at scale: rechunk_validation is
      *       too small to show it). The skipped first-value spans need no arming, and the

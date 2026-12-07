@@ -21,7 +21,10 @@
 # job in the gcc 16.2 image, as ci.yml's cpp26 job; no clang there.
 # The options no other job turns on (x86-configs): second values indexed and
 # the statistics, a Release without invariant checks at chunk size 1024,
-# shared libraries with libc++ and -Werror.
+# shared libraries with libc++ and -Werror, the announced pure reads
+# (CHUNK_OPTIMISTIC_READS=OFF).
+# The reader-vs-reclaim race widened by the read-delay hook (read-delay), on
+# AArch64 and x86: the one test that makes an optimistic read lose its race.
 # GenMC itself can join here when it is needed.
 
 name: Nightly
@@ -62,7 +65,7 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.NIGHTLY_REF }}
       - name: Toolchain
@@ -95,7 +98,7 @@ jobs:
       CXX: g++-14
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.NIGHTLY_REF }}
       - name: Toolchain
@@ -142,7 +145,7 @@ jobs:
       # first faulting thread alone; the core has the stacks of all of them.
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=1:print_module_map=1:dump_registers=1:disable_coredump=0
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.ref }}
       - name: Toolchain
@@ -181,14 +184,14 @@ jobs:
           ctest --test-dir build -R '^read_reclaim_validation_' --repeat until-fail:20 --timeout 600 --output-on-failure
       # On a failure, the validation executables (the faulting pc is an offset in one of
       # them: print_module_map above), for objdump -d around it.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: asan-validation-binaries-${{ strategy.job-index }}
           path: build/examples/validation/validation_*_256
           retention-days: 14
       # The cores, for a closer look with the binary above.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: asan-core-dumps-${{ strategy.job-index }}
@@ -225,7 +228,7 @@ jobs:
       CXX: clang++-23
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.ref }}
       - name: Toolchain
@@ -264,7 +267,7 @@ jobs:
       CXX: g++-14
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.NIGHTLY_REF }}
       - name: Toolchain
@@ -311,7 +314,7 @@ jobs:
       CXX: ${{ matrix.cxx }}
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.NIGHTLY_REF }}
       - name: Toolchain
@@ -377,7 +380,7 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.ref }}
       - name: Toolchain
@@ -408,7 +411,10 @@ jobs:
   #    build), chunk size 1024 -- the harnesses forced in
   #    (CHUNK_BUILD_VALIDATION, which Release leaves out by default);
   #  - shared libraries (BUILD_SHARED_LIBS), libc++ and -Werror: clang 23,
-  #    Debug, since CHUNK_WERROR applies to Debug builds only.
+  #    Debug, since CHUNK_WERROR applies to Debug builds only;
+  #  - the pure reads announced (CHUNK_OPTIMISTIC_READS=OFF): the protocol
+  #    every other x86 / AArch64 build replaced, still the one of a std-alloc
+  #    or TSan build and of other architectures, check-mode.
   x86-configs:
     name: x86-64, ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -436,12 +442,18 @@ jobs:
             llvm: true
             build_type: Debug
             cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_USE_LIBCXX=ON -DBUILD_SHARED_LIBS=ON -DCHUNK_WERROR=ON -DCHUNK_STATIC_SIZES=256
+          - name: OpenMP, pure reads announced (CHUNK_OPTIMISTIC_READS=OFF)
+            cc: gcc-14
+            cxx: g++-14
+            packages: g++-14
+            build_type: RelWithDebInfo
+            cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_OPTIMISTIC_READS=OFF -DCHUNK_STATIC_SIZES=256
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.NIGHTLY_REF }}
       - name: apt.llvm.org
@@ -462,6 +474,73 @@ jobs:
           -DCHUNK_BUILD_DYN=OFF
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
+
+  # The reader-vs-reclaim race with the read-delay hook compiled in
+  # (CHUNK_TEST_READ_DELAY_EVERY=16: one pure read in 16 of a reader thread
+  # waits 50 us between its `values` load and its element load), a Release
+  # build so that the block reads go through read_block (bulk_fast). An
+  # optimistic read that loses its race reads a released buffer, maybe reused,
+  # and must read again: read_reclaim_validation, one element and whole
+  # blocks, 20 s each, on the three variants. AArch64 is where the re-check's
+  # ordering is the hardware's (an address dependency); x86 for TSO; and the
+  # announce once (OFF). 4 threads: 1 writer, 3 readers.
+  read-delay:
+    name: ${{ matrix.name }}, read_reclaim under the read delay
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: AArch64, optimistic reads
+            runner: ubuntu-24.04-arm
+            optimistic: "ON"
+          - name: x86-64, optimistic reads
+            runner: ubuntu-24.04
+            optimistic: "ON"
+          - name: x86-64, announced reads
+            runner: ubuntu-24.04
+            optimistic: "OFF"
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NIGHTLY_REF }}
+      - name: Toolchain
+        run: |
+          .github/apt_install.sh g++-14 ninja-build libbz2-dev
+          g++-14 --version
+          cmake --version
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCHUNK_OPENMP=ON
+          -DCHUNK_BUILD_VALIDATION=ON
+          -DCHUNK_OPTIMISTIC_READS=${{ matrix.optimistic }}
+          -DCHUNK_STATIC_SIZES=256
+          -DCHUNK_BUILD_DYN=OFF
+          "-DCMAKE_CXX_FLAGS=-DCHUNK_TEST_READ_DELAY_EVERY=16"
+      - name: Build
+        run: cmake --build build --target validation_zero_256 validation_zero_or_value_256 validation_zero_any_256
+      - name: read_reclaim_validation, one element and blocks, 20 s each
+        env:
+          OMP_NUM_THREADS: 4
+          READ_RECLAIM_SECONDS: 20
+        run: |
+          fail=0
+          for v in zero zero_or_value zero_any; do
+            for c in plain bulk; do
+              arg=(); [ "$c" = plain ] || arg=("$c")
+              echo "::group::$v $c"
+              build/examples/validation/validation_${v}_256 read_reclaim_validation "${arg[@]}" || fail=1
+              echo "::endgroup::"
+            done
+          done
+          exit $fail
 
   # cpp26 under the sanitizers: GCC 16 in the gcc 16.2 image (ci.yml's cpp26
   # job), OpenMP, the same switches as the x86 ASan and UBSan jobs above.
@@ -492,7 +571,7 @@ jobs:
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=1:print_module_map=1
       UBSAN_OPTIONS: print_stacktrace=1
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: cpp26
       - name: Toolchain
@@ -531,7 +610,7 @@ jobs:
       SPACK_USER_CACHE_PATH: ${{ github.workspace }}/.spack-cache
       SPACK_DISABLE_LOCAL_CONFIG: 1
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.NIGHTLY_REF }}
       - name: Spack
@@ -591,7 +670,7 @@ jobs:
       CXX: g++-14
       CMAKE_BUILD_PARALLEL_LEVEL: 2
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.NIGHTLY_REF }}
       - name: Toolchain
@@ -640,7 +719,7 @@ jobs:
             --sonarqube sonar/coverage.xml
           cat coverage/coverage.md >> "$GITHUB_STEP_SUMMARY"
           git rev-parse HEAD > sonar/commit.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage-html
@@ -649,7 +728,7 @@ jobs:
       # The same counters in SonarQube's generic coverage format, with the
       # commit they measure: sonar.yml's analyses take the latest one (a
       # 3-hour coverage run per push would hold every analysis that long).
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage-sonarqube

@@ -27,7 +27,7 @@
 //
 // A valid values pointer is one of:
 //   - nullptr (transient, tolerated by is_written checks)
-//   - a first_value / second_value(idx) constant block (aligned to alignof(T))
+//   - a first_value / second_value(second_index) constant block (aligned to alignof(T))
 //   - a chunk buffer from allocate_chunk_internal (always ≥ 8-byte aligned,
 //     and at an address well above the low pages)
 //

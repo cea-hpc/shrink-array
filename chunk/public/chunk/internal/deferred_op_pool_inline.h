@@ -37,7 +37,7 @@ DeferredByteAllocSlot<T>::~DeferredByteAllocSlot()
     {
         if (heap_ != nullptr)
         {
-            auto&                  ex = detail::exited_thread_pools();
+            auto&                  ex = internal::exited_thread_pools();
             const std::scoped_lock lock(ex.mutex);
             ex.list.push_back(heap_);
         }
@@ -201,10 +201,10 @@ FastAllocatorConcrete<T, Arena>::ByteAlloc& FastAllocatorConcrete<T, Arena>::all
         slot.alloc().set_arena(Arena);
 
         constexpr size_t element_size = sizeof(T);
-        // TCAllocator threads its free list through the freed elements (an
-        // int in each): TCAllocator::init()'s run-time check, at compile time.
+        // InPayloadSlab threads its free list through the freed elements (an
+        // int in each): InPayloadSlab::init()'s run-time check, at compile time.
         static_assert(element_size >= sizeof(int) && element_size % alignof(int) == 0,
-                      "deferred-op pool: an object must hold TCAllocator's free-list index");
+                      "deferred-op pool: an object must hold InPayloadSlab's free-list index");
 
         // Slab size in BYTES (TCSlabPool::init's second parameter; not an
         // object count). Never fewer than 64 objects per slab.

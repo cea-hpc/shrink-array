@@ -12,7 +12,7 @@
 > leaving it unset -- except for the traces of §2 marked *set*, on as soon as they are defined
 > (even at `0`), and for the variables whose row says what `0` does. A variable that is not read
 > is ignored without any message: when in doubt, check with
-> `grep -rn '"NAME"' chunk fast_allocators examples`.
+> ``grep -rn '"NAME"' chunk fast_allocators examples``.
 >
 > **Removal dates.** A switch that keeps an old behaviour, or a choice no build tests, carries a
 > removal date in its row; at that date it goes, with its code path, unless a measurement written
@@ -55,7 +55,7 @@ arena's and OMPT's counters with them, which cost a little time.
 
 | setting | what it prints |
 |---|---|
-| `CHUNK_LOG=rechunk=info` | the decider's moves (`decide <array>: re-chunk S=.. -> S'=.. ... [APPLIED]`, or `[dry-run] would re-chunk`) |
+| `CHUNK_LOG=rechunk=info` | the decider's moves (``decide <array>: re-chunk S=.. -> S'=.. ... [APPLIED]``, or `[dry-run] would re-chunk`) |
 | `CHUNK_LOG=rechunk=debug` (formerly `CHUNK_RECHUNK_TRACE`, and `CHUNK_RECHUNK_CHURN` for the churn) | in addition, the verdicts that wait, for each rechunk the duration of the phases and of the slices, and at each pass, per array analysed, the materialisations since the previous pass and an estimate of the transient cost they imply (`churn` line); for zero_any (and pattern), a `teardown split` line divides each rechunk's `tmp teardown` phase into its steps (flush, candidates, terminal sweep, park region, registry release, metadata tables, key drain, registry erase, `chunk_list_` unmap, rest) |
 | `CHUNK_LOG=rechunk=trace` (formerly `CHUNK_RECHUNK_TRACE_SLICES`) | in addition, memory at each slice of the `zero` rebuild |
 | `CHUNK_LOG=memory=info` (formerly `CHUNK_RECHUNK_MEMTRACE`) | at each advisor pass: exact memory, including the resident part of the buffer arena |
@@ -159,6 +159,7 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `CHUNK_MM_PROTECT` | `OFF` | `zero`, `zero_or_value`: shared buffers of the constant values made read-only (`mprotect`); a stray write into a compressed chunk causes a segmentation fault instead of corrupting the value (debugging build) |
 | `CHUNK_LIB_UNITY` | `ON` | each variant archive (`chunk_zero_any_256`, ...) compiled as a single unit (unity build, 4 to 6 times less compilation); a file that has its own compile options stays separate |
 | `SHRINK_BENCH_PRINT_MEM` | `ON` | `shrink_bench` prints its memory lines (after init, every freq_mem_report iterations, after a compression); `OFF` to time a run without the RSS reads behind them |
+| `SHRINK_BENCH_ZSTD` | `ON` | `shrink_bench` compresses the reference files it writes with `--compress` (the oracles of `bench_and_test.py`) with zstd when libzstd is found, `.zst`; without libzstd, or `OFF`, with bzip2, `.bz2`, about 150 times slower to write. Either build reads both |
 | `SHRINK_BENCH_UNITY` | `ON` | each `shrink_bench` executable compiled as a single unit (unity build, 3.5 to 4 times less compilation); `OFF` to compare timings with earlier campaigns, since inlining across benchmark files can change them; `SHRINK_BENCH_UNITY_BATCH` files per unit (0 = all) |
 | `CHUNK_DEBUG_INFO` | `auto` | debug information of the optimised builds: `full` (`-g`), `lines` (`-g1`: function names and line tables, enough for perf and gdb backtraces, not the locals), `none`; `auto`: `full` with `CHUNK_CHECK_OPTIM` and no sanitizer, or with the `token` sanitizer; `lines` otherwise, the address, thread and undefined sanitizers included, `CHUNK_CHECK_OPTIM` or not (their reports need only the line tables). The machine code is the same; `lines` compiles 20 to 27 % faster with 40 % less peak memory. Debug builds always get `-g` |
 | `CHUNK_VALIDATION_UNITY` | `ON` | the validation harnesses grouped into one executable per variant and geometry (unity build); `OFF`: one executable per harness |
@@ -170,6 +171,7 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `CHUNK_DEFERRED_DRAIN_THRESHOLD` | empty (4,096) | threshold at which a rank flushes its own queue |
 | `CHUNK_FORCE_DEFER_EVERY` | 0 | one write in N through the deferred path, across the whole tree (validation; 32 threads at most) |
 | `CHUNK_DEBUG` | depends on the build | the library's debug checks; `ON` with `CMAKE_BUILD_TYPE=Debug` (not cached: follows the current configuration) |
+| `CHUNK_OPTIMISTIC_READS` | `ON` | pure reads re-checked against the reclaim epoch instead of announced (`read_reclaim.h`); in effect on x86-64 and AArch64 with the fast allocator, outside ThreadSanitizer only. `OFF`: every pure read announces itself |
 | `CHUNK_POOL_NO_REUSE` | `OFF` | deferred-op pools without free list: every block a real `new` / `delete` (ASan, TSan) |
 | `CHUNK_DO_CHECK` | `OFF` | every written value checked for NaN |
 | `CHUNK_RECHUNK_LEDGERTRACE` | `OFF` | trace every block-registry transition |
@@ -185,6 +187,7 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `CHUNK_USE_LIBCXX` | `OFF` | Clang builds: `ON` for libc++ (`-stdlib=libc++`) instead of the compiler's default standard library, libstdc++ on Linux |
 | `CHUNK_GCC_TOOLCHAIN_DIR` | depends on the machine | Clang builds: the GCC installation whose libstdc++ and runtime clang uses (`--gcc-toolchain=`); empty: the driver's own choice. A path that does not exist is ignored, with a warning |
 | `CHUNK_USE_CCACHE` | `AUTO` | compile through ccache (>= 4.8): `AUTO` (when it is found, on `PATH` or with `-DCCACHE_EXECUTABLE=...`), `ON` (an error otherwise), `OFF`. The cache is split by host CPU, so `-march=native` objects never cross nodes; a `CMAKE_CXX_COMPILER_LAUNCHER` already given is kept |
+| `CHUNK_PGO`, `CHUNK_PGO_DIR` | `OFF`, `<build dir>/pgo-profile` | profile-guided optimisation of the C++ code, two passes in the same build dir: `GENERATE` instruments (GCC, Clang, IntelLLVM), the executables run write their profiles into `CHUNK_PGO_DIR`, `USE` recompiles with them (Clang: merged by `llvm-profdata` at configure time). `compile_all.sh --pgo=generate|use` sets it |
 | `CHUNK_USE_MOLD` | `AUTO` | link with mold: `AUTO` (when it is found and the build supports it), `ON` (an error otherwise), `OFF` |
 | `CHUNK_VEC_REPORT` | `OFF` | fast-math targets of the examples: the compiler reports the loops it did not vectorise |
 | `GETTING_STARTED_LIB`, `BOOL_ARRAYS_LIB` | `shrink_array::zero_any`, `shrink_array::zero_or_value` | `examples/getting_started` and `examples/bool_arrays` built on their own, against an installed library: the library target they link |
@@ -214,8 +217,10 @@ the common options. `--help` gives the full list.
 | `--with-ledger` | add `cmake-build-omp-gnu-debug-ledger` (OpenMP Debug with `CHUNK_FORCE_LEDGER=ON`), disabled by default; a `--target` that selects it also builds it |
 | `--with-token-sanitizer` | add `cmake-build-omp-llvm-debug-std-alloc-token-sanitizer` (`CHUNK_SANITIZER=token`), disabled by default; a `--target` that selects it also builds it; `--no-sanitizers` skips it |
 | `--target=<glob>` | only the configurations whose name matches (`omp-llvm`, or a quoted shell glob); a pattern that matches nothing is an error |
-| `--exec=<glob>` | only the matching Ninja targets in each build (`shrink_bench_omp_zero_256`, or a quoted shell glob: `'shrink_bench_*_zero_256'` matches it regardless of the backend) |
+| `--exec=<glob>` | only the matching Ninja targets in each build (`shrink_bench_omp_zero_256`, or a quoted shell glob: ``'shrink_bench_*_zero_256'`` matches it regardless of the backend) |
 | `--jobs=<n>` | number of configurations compiled at the same time (4 by default); the core budget is shared between them (a jobserver with ninja 1.13 or later, see below) |
+| `--lto` | link-time optimisation (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`) on the optimised builds, not on the Debug, sanitizer or nvhpc ones; forwarded to `compile_all_gnu.sh`. The setting stays in each build dir's cache: give an LTO run its own `CHUNK_BUILD_ROOT` to keep the non-LTO builds for comparison |
+| `--pgo=<pass>` | profile-guided optimisation in two passes on the same build dirs (the optimised builds, as `--lto`): `generate` instruments them; run their executables (a shrink_bench run with `--iter_max 200` is enough, an instrumented run is several times slower in parallel), which write the profiles into `<build dir>/pgo-profile`; `use` recompiles with them (`CHUNK_PGO`). Give these runs their own `CHUNK_BUILD_ROOT` too |
 | `--no-hardening` | without `CHUNK_GLIBCXX_ASSERTIONS` or `CHUNK_UBSAN` on the Debug and sanitizer builds |
 | `--llvm-cs=<n>` | add an LLVM build with `CHUNK_SIZE=n` |
 | `--pool=<id>` | share the configurations with the other runs given the same `<id>` (one batch job per node, `shrink_gui`'s "Nodes" field): each builds those it claims first; `<id>` is a name under `$CHUNK_BUILD_ROOT/.pools/` or a directory all the nodes share |
@@ -245,13 +250,13 @@ ninja of `PATH` that runs on the node, ahead of the module's (a `~/.local/bin/ni
 than the module's 1.11), and when it is 1.13 or later they set `CHUNK_NINJA` to it.
 `CHUNK_NINJA=<ninja>` configures the build dirs with that ninja (each dir that changes ninja
 rebuilds in full once: the two versions do not read each other's `.ninja_log`); set by hand, it
-wins (`CHUNK_NINJA=<the module's ninja>` keeps the old one). `CHUNK_JOBSERVER=off` keeps the
+wins (``CHUNK_NINJA=<the module's ninja>`` keeps the old one). `CHUNK_JOBSERVER=off` keeps the
 fixed shares.
 
 The std threading backend (`CHUNK_THREADS=std`) has its own builds: `std-gnu`, `std-gnu-check`
 and a ThreadSanitizer one from `compile_all_gnu.sh`, `std-llvm`, `std-llvm-check` and a
-ThreadSanitizer one from `compile_all.sh`. They lengthen the compilation (`--target='omp-*'`
-leaves them out, `--target='std-*'` builds only them). Their bench executables say so in their
+ThreadSanitizer one from `compile_all.sh`. They lengthen the compilation (``--target='omp-*'``
+leaves them out, ``--target='std-*'`` builds only them). Their bench executables say so in their
 name, `shrink_bench_std_*` (`shrink_bench_omp_*` in the OpenMP builds, `shrink_bench_serial_*`
 in the serial ones): none of them uses OpenMP. The TBB bench (`shrink_bench_tbb_*`) and
 `tbb_validation` need oneTBB in those builds: the scripts add `CHUNK_WITH_TBB=ON` when `TBBROOT`

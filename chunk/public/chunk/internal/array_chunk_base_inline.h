@@ -24,6 +24,7 @@
 #include <string>      // std::string (check_length's message)
 #include <type_traits> // std::is_signed_v (check_length)
 #include <array>       // std::array (the bulk-read buffer)
+#include <atomic>      // std::atomic_thread_fence (sync_chunk_dirty)
 #include <concepts>    // std::invocable (for_each_span's run overload)
 #include <cstddef>     // std::size_t
 #include <span>        // std::span
@@ -85,7 +86,7 @@ void ArrayChunkBase<Derived>::create_common()
     // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
     // its array_* containers (array_second_value, ...) even without OpenMP; for
     // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
-    ProxyType::resize_array_is_int(array_count);
+    ProxyType::resize_chunk_tables(array_count);
 }
 
 template <typename Derived>
@@ -144,13 +145,14 @@ void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_c
 template <typename Derived>
 int ArrayChunkBase<Derived>::written_chunk_count() const
 {
-    int        n_written = 0;
-    const auto lbd       = [&](int chunk_index) { return static_cast<int>(is_written_at(chunk_index)); };
+    int        n_written;
+    const auto lbd = [&](int chunk_index) { return static_cast<int>(is_written_at(chunk_index)); };
 
     // Inside a region: the calling thread counts them all (an orphaned
     // `omp for` would give each caller a partial count).
     if (CHUNK_PMP_IN_PARALLEL_REGION)
     {
+        n_written = 0;
         for (int j = 0; j < chunk_count_; ++j)
         {
             n_written += lbd(j);
@@ -256,7 +258,7 @@ void ArrayChunkBase<Derived>::reserve(IndexType new_capacity)
     // resize() builds the storage; reserve() then restores the size.
     const IndexType keep = m_size_;
     derived().resize(new_capacity);
-    m_size_ = keep;
+    set_element_count(keep);
 }
 
 template <typename Derived>
@@ -450,7 +452,7 @@ void ArrayChunkBase<Derived>::push_back(InT<T> val)
 {
     if (static_cast<size_type>(m_size_) < capacity()) [[likely]]
     {
-        ++m_size_;
+        set_element_count(m_size_ + 1);
         (*this)[m_size_ - 1] = val;
         return;
     }
@@ -593,17 +595,50 @@ OutIt ArrayChunkBase<Derived>::read_range(IndexType first, IndexType last, OutIt
 }
 
 template <typename Derived>
+bool ArrayChunkBase<Derived>::read_range_or_constant(IndexType first, IndexType last, T* out, T& constant) const
+{
+    if constexpr (bulk_fast)
+    {
+        // One chunk: its state decides for the whole range (no writer during
+        // the call, so a compressed chunk stays so).
+        const bool one_chunk   = chunk_index_of(first) == chunk_index_of(last - 1);
+        bool       is_constant = false;
+        for_each_chunk_span(first, last,
+                            [&](const ChunkType& ch, int chunk_index, int lo, int hi)
+                            {
+                                for (int j = lo; j < hi; j += bulk_block)
+                                {
+                                    const int len = (hi - j) < bulk_block ? (hi - j) : bulk_block;
+                                    if (one_chunk && j == lo)
+                                    {
+                                        if (read_chunk_block_or_constant(ch, chunk_index, j, len, out, constant))
+                                        {
+                                            check_no_write_during_bulk_read(ch, chunk_index, j);
+                                            is_constant = true;
+                                            return;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        read_chunk_block(ch, chunk_index, j, len, out);
+                                    }
+                                    check_no_write_during_bulk_read(ch, chunk_index, j);
+                                    out += len;
+                                }
+                            });
+        return is_constant;
+    }
+    else
+    {
+        read_range(first, last, out);
+        return false;
+    }
+}
+
+template <typename Derived>
 void ArrayChunkBase<Derived>::swap(Derived& other) noexcept
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
-    if constexpr (build_config::any_check)
-    {
-        if (size_policy_.size() != other.size_policy_.size())
-        {
-            CHUNK_INVARIANT_FAILED("zero::Array::swap: mismatched chunk geometry ({} vs {})", size_policy_.size(),
-                                   other.size_policy_.size());
-        }
-    }
     swap_storage_and_identity(other);
 }
 
@@ -683,7 +718,7 @@ ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
 {
     if constexpr (build_config::strict_element_ref)
     {
-        return reference(element_ref_detail::from_array, *this, index);
+        return reference(internal::from_array, *this, index);
     }
     else
     {
@@ -710,7 +745,7 @@ ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
     val.arm_storage_generation(&storage_generation_); // check builds only
 
     // zero_or_value only: arm the proxy with this array's registry mirror, so the
-    // write path copies (second_value, idx, array_id) instead of scanning
+    // write path copies (second_value, second_index, array_id) instead of scanning
     // array_registry. Tested on the DECLARED proxy type, not a `requires`:
     // a renamed member must fail to compile, not fall back silently.
     if constexpr (std::is_same_v<ProxyType, zero_or_value::Proxy<T>>)
@@ -745,6 +780,7 @@ void ArrayChunkBase<Derived>::swap_storage_and_identity(Derived& other)
     swap(alloc_key_, other.alloc_key_);
     swap_dirty_bitset(other);
     swap(m_size_, other.m_size_);
+    swap(this->elem_count_, other.elem_count_);
     swap(chunk_count_, other.chunk_count_);
     swap(size_policy_, other.size_policy_);
     derived().swap_identity(other);
@@ -839,21 +875,31 @@ ArrayChunkBase<Derived>::sync_chunk(const ChunkType& chunk_t, int chunk_index, i
         // deferred op was ever queued for this chunk: skip the gate. This
         // keeps the hot read path cheap. The bit is sticky until
         // clear_dirty_bitset(); the authoritative gate is the chunk's own
-        // pending counter, below.
-        if (derived().is_chunk_dirty(chunk_index)) [[unlikely]]
+        // pending counter, in sync_chunk_dirty(). The test is the relaxed
+        // hint: no ordered operation in the caller's loop.
+        if (derived().is_chunk_dirty_hint(chunk_index)) [[unlikely]]
         {
-            // precise per-chunk gate (DeferredReadGate, chunk_base.h).
-            const bool should_wait = chunk_t.read_gate_should_wait(offset);
-            // CHUNK_STATS: dirty_open / dirty_gate is the share the sticky bit costs for nothing.
-            if constexpr (chunk_config::stats)
-            {
-                inc_chunk_dirty_gate<ChunkType>(!should_wait);
-            }
-            if (should_wait) [[unlikely]]
-            {
-                chunk_t.wait_for_availability(offset);
-            }
+            sync_chunk_dirty(chunk_t, offset);
         }
+    }
+}
+
+template <typename Derived>
+void ArrayChunkBase<Derived>::sync_chunk_dirty(const ChunkType& chunk_t, int offset) const noexcept
+{
+    // Pairs with the acq_rel fetch_or of mark_chunk_dirty(), as an acquire load of
+    // the bit would (is_chunk_dirty()).
+    std::atomic_thread_fence(std::memory_order_acquire);
+    // precise per-chunk gate (DeferredReadGate, chunk_base.h).
+    const bool should_wait = chunk_t.read_gate_should_wait(offset);
+    // CHUNK_STATS: dirty_open / dirty_gate is the share the sticky bit costs for nothing.
+    if constexpr (chunk_config::stats)
+    {
+        inc_chunk_dirty_gate<ChunkType>(!should_wait);
+    }
+    if (should_wait) [[unlikely]]
+    {
+        chunk_t.wait_for_availability(offset);
     }
 }
 

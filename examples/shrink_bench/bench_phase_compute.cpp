@@ -165,6 +165,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                     }
                 },
                 bench_par::nowait);
+            bench_par::lap(team, "head complex"); // BENCH_RANK_TIMING: per-loop split
 
             team.for_static<Int>(
                 begin, start0,
@@ -235,6 +236,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                     }
                 },
                 bench_par::nowait);
+            bench_par::lap(team, "head arrays"); // BENCH_RANK_TIMING: per-loop split
 
             // No barrier plus flush of the deferred writes (finalize_barrier_phase)
             // after either nowait loop: that is exactly what the OMPT build does at
@@ -278,6 +280,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                     }
                 },
                 bench_par::nowait);
+            bench_par::lap(team, "tail interp"); // BENCH_RANK_TIMING: per-loop split
 
             // To simulate behavior of a code where we read more than we write
 
@@ -375,6 +378,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                         }
                     },
                     bench_par::nowait);
+                bench_par::lap(team, "main read+write"); // BENCH_RANK_TIMING: per-loop split
             }
             else
             {
@@ -407,6 +411,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                         array_complex[i] = second_value_c;
                     },
                     bench_par::nowait);
+                bench_par::lap(team, "main write"); // BENCH_RANK_TIMING: per-loop split
             }
 
             const Int interval_loc = end0 - start0;
@@ -485,6 +490,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             bench_par::atomic_add(long_val_sum, p_long_val_sum);
             bench_par::atomic_add(v_real, p_v_real);
             bench_par::atomic_add(v_im, p_v_im);
+            bench_par::lap(team, "20 reductions"); // BENCH_RANK_TIMING: per-loop split
 
             // No barrier before the last loop, and none between its two passes:
             // same iteration space, same static schedule, so its p = 1 pass reads
@@ -637,6 +643,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                         }
                     });
             }
+            bench_par::lap(team, "2 final passes"); // BENCH_RANK_TIMING: per-loop split
 
             finalize_parallel_phase_only_flush_g();
         });

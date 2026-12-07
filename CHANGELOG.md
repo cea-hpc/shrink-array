@@ -54,6 +54,154 @@ the tag's checksum to the recipe.
 
 ## Unreleased
 
+## 0.4.1 -- 2026-12-07
+
+Additions and fixes, no change to the chunk library's interface (before 1.0, a PATCH).
+fast_allocators is 3.0.0: its slab types are renamed with no compatibility path (see Changed),
+a MAJOR for its own interface; the chunk library pins 3.0.0.
+
+### Added
+
+- Optimistic pure reads (`CHUNK_OPTIMISTIC_READS`, `ON` by default): on x86-64 and AArch64, with
+  the fast allocator and outside ThreadSanitizer, a pure read inside a parallel region no longer
+  announces itself to the compression passes (a store and a fence per read). It re-checks a
+  reclaim epoch after its loads, ordered there by an address dependency on the value, and reads
+  again if a pass began meanwhile. The passes release their buffers as before: no memory held
+  longer. Grace, against the announce, 1 and 72 threads: element reads 27 to 54 % faster,
+  read-bulk, read-modify-write and writes unchanged, random reads 1 to 6 % slower; shrink_bench:
+  the same peak memory within 1 %. `OFF`, and on other architectures, the announce as before.
+  The ordering is the hardware's, not C++'s: `formal/optimistic_read.c` checks it with GenMC under
+  ARMv8 and TSO, and shows it fails under RC11 and IMM, as it must. With them, the passes'
+  grace period takes no `membarrier()` (only the compressor's rare scans still announce, with a
+  `seq_cst` fence): at 72 threads on Grace a pass released its buffers after 1 to 6 µs instead of
+  25 to 630, and the writers completed up to twice as many passes in the same time. `read_reclaim_validation` gains
+  a `bulk` mode (whole blocks through `for_each_value`); the nightly CI runs it with the read-delay
+  hook on AArch64 and x86, and the check build with the option `OFF`.
+
+- `pyproject.toml`: the Python tools' dependencies, declared as extras of a distribution that
+  installs no module -- `pip install ".[gui]"` (PySide6, and tomli before Python 3.11),
+  `".[plot]"` (matplotlib), `".[test]"` (pytest, PySide6); the tools still run from the tree.
+  `python/constraints-ci.txt` pins the versions the CI's Python job installs (pytest 9.1.1,
+  PySide6 6.9.3), which `ci.yml` named itself before.
+- `scripts/compile_all.sh --pgo=generate|use` (and `compile_all_gnu.sh`), CMake option `CHUNK_PGO`
+  (`OFF`, `GENERATE`, `USE`) and `CHUNK_PGO_DIR`: profile-guided optimisation of the C++ code, in two
+  passes on the same build directories (the optimised ones, as `--lto`). GCC, Clang and IntelLLVM
+  (whose `.profraw` files are merged by `llvm-profdata` at configure time). On the development
+  machine, shrink_bench zero_any trained on another size: 15 to 20 % off the total time.
+- `scripts/compile_all.sh --lto` (and `compile_all_gnu.sh --lto`): link-time optimisation
+  (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`) on the optimised builds, not on the Debug, sanitizer
+  and nvhpc ones; every other configure gets it OFF. With a Clang-based compiler and LTO, the
+  top-level CMakeLists links with lld instead of mold: mold and ld.bfd read LLVM bitcode only
+  through LLVMgold.so, which some LLVM installs lack.
+- `transform_ranges_mt(dst, first, last, op, a, b, ...)` (`chunk/range_ops.h`): `dst[i] = op(a[i], b[i], ...)`
+  computed chunk by chunk. The sources -- chunked arrays of any variant, chunk size and element
+  type, or contiguous containers -- are read by blocks, `op` runs in a plain loop over contiguous
+  values, and each chunk span is stored with one write session; where every source is compressed
+  on the span, `op` is called once and the span is filled with its result, so that the target
+  chunk is not materialised. Callable from several threads on their own indices. A loop over two
+  arrays written element by element, `c[i] = a[i] + k * b[i]`, costs 13 to 23 times a
+  `std::vector`'s on the development machine (2 cores, GCC 13, `zero_any`, 2^25 doubles); through
+  `transform_ranges_mt` 1.7 times on dense data, and a fifth to a quarter of the vector's time
+  when nine chunks in ten are compressed. A source that is also the target is not supported.
+  Behind it, `read_range_or_constant()`, the bulk read that reports a compressed chunk instead of
+  copying it. New harness transform_ranges_validation.
+- differential_validation, a harness that draws its operations: random sequences of container
+  operations (writes, compound operations, `resize`, `push_back`, `assign`, `swap`, copies and
+  moves, `compress`, `shrink_to_fit`, the range operations, `alloc_chunk`, export / import,
+  parallel phases, `rechunk_to` at dyn) applied to an array and to a `std::vector`, the two read
+  back in full after each. A difference prints the seed and the last operations. In the grouped
+  executables, static and dyn, at 1 and 8 threads.
+
+- The start of a core layer shared with a future GPU backend (docs/gpu_design.md, stage 1):
+  `CHUNK_HD` (`chunk/internal/host_device.h`) is `__host__ __device__` in a CUDA or HIP
+  translation unit and nothing otherwise. It marks `same_value`, `identity_less`,
+  `ValueIdentity::same`, `log2int`, `StaticChunkSize` and `ChunkElems`, and the uniformity test
+  of the compression scans, now the free function `internal::walk_constant`
+  (`chunk/internal/constant_walk.h`) that `ChunkBase::walk_constant` calls. CPU builds are
+  unchanged. `-DCHUNK_DEVICE_CORE_CHECK=ON` builds device_core_validation, which runs these
+  functions in a CUDA kernel and compares them with the host, signed zeros and NaN payloads
+  included, for float, double, `std::complex` and `std::array` (nvcc 13.1 and 13.3, clang 23).
+  `same_value` and `identity_less` read the parts of a `std::complex` or a `std::array` through
+  `internal::part()`, since `real()`, `imag()` and `std::array::operator[]` are host functions
+  to nvcc. nvcc only warns about such a call, so the check builds with `-Werror=all-warnings`.
+- `CHUNK_DEKKER` (`auto`, `asymmetric`, `symmetric`) is a documented user setting
+  (docs/environment_variables.md): the shape of the write/compression handshake. `auto` chooses
+  it per phase under OpenMP and keeps the asymmetric one under the std and TBB backends (where
+  shrink_bench shows no `membarrier()` storm: `symmetric` was 1 to 15 % slower on GH200 and
+  Grace). Values are now matched exactly: `0` means `auto`, as for the other variables
+  (it pinned the asymmetric shape), and an unknown value is `auto` with a warning on the `env`
+  channel (any value not starting with `s` pinned the asymmetric shape, silently).
+
+### Changed
+
+- The read path keeps no ordered operation in a caller's loop: the dirty bit of `sync_chunk()` is
+  read relaxed and its acquire fence taken out of line when it is set, and the value-hiding asm
+  of the dependency-ordered load is no longer volatile. clang kept an OpenMP reduction variable in
+  memory across each of them (`sum += a[i]` at 2.2 ns per element against gcc's 0.9 on x86).
+- `ProxyBase::load_value()` -- the re-read of a read-modify-write, of a compound operation, of the
+  marking after a store -- no longer opens a read section: its callers hold the write session, so
+  no pass can release the buffer under it.
+- fast_allocators (breaking: 3.0.0): the slab types are named after their free list, `fast_alloc::InPayloadSlab`
+  (was `TCAllocator`), `SideLinkSlab` (was `TCCAllocator`) and `FixedGeometrySlab` (was
+  `TCAllocatorEB`); the size-class allocator `StaticConstArray` is `SizeClassLadder`, and a
+  slab's size is read through `TCSlab::slab_bytes()` (the public member `block_allocator` is
+  gone).
+- Vendored ankerl::unordered_dense updated from 5.3.3 to 5.4.0
+  (`third_party/chunk/vendor/ankerl/unordered_dense.h`, `third_party/chunk/vendor/ankerl/stl.h`).
+  Same hash values and iteration order. Upstream dropped its FLATTEN macro: the insert's
+  append_value is no longer `flatten` (faster compiles; upstream measures a few percent more
+  instructions on gcc inserts, none on clang). The two nvc++ patches are carried over, the
+  NOINLINE one without its FLATTEN line.
+- Fast allocator, re-chunks: the empty slabs of the old geometry go to the value arena's recycled
+  lists, resident, instead of being advised away at the end of each re-chunk; the next re-chunk
+  and the next writes take them back without faulting the pages in again (Turin, 128 threads,
+  zero_or_value int64 dyn: ~89 M page faults per run and a TLB shootdown per `madvise()`).
+  `CHUNK_RECHUNK_SWEEP_ADVISE=1` advises them away as before. `trim_reuse_pools()` now gives
+  back the recycled slabs nobody took (one `madvise()` per run of adjacent slabs), and a sweep
+  no longer advises again a slab it already gave back (502 `madvise()` instead of 815 on a small
+  local run). End-of-run RSS on the laptop, 8 threads: 1741 -> 1613 MB.
+
+### Fixed
+
+- The last chunk of an array whose size is not a multiple of the chunk size never folded back
+  when its elements became uniform at a constant other than the one it held, because the
+  compression scan compared the whole buffer, the elements past `size()` included, and those
+  keep the old constant. At most one buffer per array stayed materialised; the GPU arrays,
+  which compare only the elements below the size, fold it. The scan now stops at `size()`.
+  A candidate carries the array's size cell next to its geometry, and the pass reads the size
+  when it scans the chunk (`ChunkElems::at()`): `push_back()` grows the size without emptying
+  the candidate lists, so a count taken at the enqueue would fold a pushed element away. The
+  cell lives on the heap and goes with the chunks (`swap()`, `rechunk_to()`). `zero_any` also
+  queued no such chunk: its filter compared the chunk's last element, one of the tail. The
+  re-chunk's fold and the check builds' sweeps stop at the size too. `zero_or_value`'s serial
+  build folds by per-chunk counters, which count the whole buffer: on a partial last chunk a
+  counter that reaches the elements below the size is now enough to try the fold, which is
+  confirmed on those elements (`counter_says_full()`, out of line: the write path's common
+  case still pays one compare; serial `access_cost` writes unchanged). Covered: `zero_any` and
+  `zero_or_value` in every build. `shrink_to_fit_validation` gains the case, with
+  a `push_back()` into the queued chunk and a `resize()` up that must read `T{}` past the old
+  size.
+- `swap()` between two arrays of different chunk sizes (a run-time geometry build, one of them
+  rechunked by `rechunk_to()` or the decider) aborted a check build ("mismatched chunk
+  geometry") while a release build did it right, and while a move -- the same exchange, geometry
+  included -- was accepted in both. The geometry goes with the chunks, as in a move: the check
+  is gone, the documentation says so, and `swap_move_validation` is built at the run-time
+  geometry too, with a swap after a rechunk.
+- Serial builds, `zero` and `zero_or_value`: a value stored through the raw reference
+  `operator()(i)` (after `alloc_chunk()`) could be lost. These builds decide to fold a chunk
+  from per-chunk counters of its constants, kept by the writes through `operator[]` alone; the
+  raw store left them claiming "all constant", and the next `operator[]` write of the constant
+  into that chunk folded it, the raw value with it. The buffer is now counted before a fold:
+  when it disagrees, the chunk stays and the counters are set from the buffer. One scan of a
+  chunk per fold. Found by `differential_validation` (`bool`, seed 6); `alloc_chunk_validation`
+  has the case (`mixed`). OpenMP builds were not affected (no counters).
+- The `membarrier()` registration ran once per element type instead of once per process: the
+  first arrays of several element types built on several threads at once each ran it, and
+  each wrote the start time of the phase (a plain variable) and the protocol shape, which a
+  late one could change under a phase already started. Eight threads, eight types: eight
+  registrations, on every run. It now runs once, the other callers waiting for it;
+  `membarrier_init_validation` checks the count.
+
 ## 0.4.0 -- 2026-11-23
 
 A breaking release: every compatibility path for a former name is gone (see Removed).
@@ -834,7 +982,7 @@ fast_allocators is 2.5.0.
   builds, for a binary that must not depend on the machine (`docs/developer_settings.md`). The
   nightly's ASan job sets `x86-64-v3`: with `-march=native` on Zen 5, GCC 14 aligns slots of the
   frame on 64 bytes, ASan's fake stack can leave them 32 bytes off, and an aligned `vmovdqa64`
-  faults (#GP). The two SEGV of 2026-11-02 in `read_reclaim_validation` of `zero_one_value`
+  faults (\#GP). The two SEGV of 2026-11-02 in `read_reclaim_validation` of `zero_one_value`
   were this, not the library: on EPYC 9V45 the same commit fails 3 times of 3 at `native` and
   passes 2 times of 2 at `x86-64-v3`.
 
@@ -979,7 +1127,7 @@ fast_allocators is 2.5.0.
   TotalView and DDT do not stop; without a debugger nothing changes. `0` never stops, `1` always
   (`docs/environment_variables.md`). `log_break_on_failure` checks it under gdb and strace.
 - shrink_gui 0.15: the partition list also offers the partitions the machine lists at the
-  connection check (`[batch] partition_info`: `ccc_mpinfo` on inti, `sinfo -o '%P %c %D %a'` in
+  connection check (`[batch] partition_info`: `ccc_mpinfo` on inti, ``sinfo -o '%P %c %D %a'`` in
   `slurm_example.toml`), beside the site file's `[partitions]`, which win for a name in both. Their
   directives, launcher and detached options come from the site's new `[discovered]` templates
   (`{name}`, `{cores}` per node), their architecture from a pattern on the name (`arm`); `skip`
@@ -1051,7 +1199,7 @@ fast_allocators is 2.5.0.
   as TBB tasks.
 - The test tooling runs the std backend and the TBB bench. `compile_all.sh` builds
   `std-llvm`, `std-llvm-check` and a ThreadSanitizer build, next to the `std-gnu*` builds of
-  `compile_all_gnu.sh` (the builds take longer; `--target='omp-*'` leaves them out), and says at
+  `compile_all_gnu.sh` (the builds take longer; ``--target='omp-*'`` leaves them out), and says at
   the start whether oneTBB is used. `bench_and_test.py` runs the std builds by default and the
   TBB bench as the variants `tbb_chunk`, `tbb_chunk2`, `tbb_chunk2a`. `multi_launch_stress.py`
   runs `tbb_chunk2` next to `chunk2` by default, the six variants with `--all_exec`, and its
@@ -1116,7 +1264,7 @@ fast_allocators is 2.5.0.
   `bench_runner/settings.py`'s `bench_exe_names`), never for the old ones, which a build
   directory rebuilt since still holds, stale. Rebuild to get the new names. shrink_gui still
   reads the old names in the results of past runs. `compile_all.sh --exec=` matches the real
-  target names: `--exec='shrink_bench_*_zero_256'` for every backend.
+  target names: ``--exec='shrink_bench_*_zero_256'`` for every backend.
 - shrink_gui: the options form lists the options in alphabetical order (dashes and case aside)
   rather than in the script's declaration order; the positional arguments stay first, in the
   script's order, since the command line keeps them in it.
@@ -1165,8 +1313,8 @@ fast_allocators is 2.5.0.
   icpx) and hid every other phase -- what looked like a regression of the bench.
 - The re-chunks are on screen again by default: the `rechunk` log channel
   starts at `info` (`CHUNK_LOG` unset means `warn,rechunk=info`), so each
-  re-chunk the decider applies writes its `decide <array>: re-chunk S=..
-  -> S'=.. [APPLIED]` line, as `[RECHUNK-DECIDE]` did before the log. Since
+  re-chunk the decider applies writes its ``decide <array>: re-chunk S=..
+  -> S'=.. [APPLIED]`` line, as `[RECHUNK-DECIDE]` did before the log. Since
   the log, the channel started at `warn` with the others and nothing was
   shown. `CHUNK_LOG=warn` (a bare level sets every channel) hides it.
 - Fast allocator: the value slabs are no longer floored at sixteen pages. The floor capped the
@@ -1529,8 +1677,8 @@ fast_allocators is 2.5.0.
   each re-chunk step, census; `CHUNK_RECHUNK_TRACE_MEM`). The former variables
   still work, with a deprecation warning; `0` now means unset for them too.
 - The re-chunk decider's lines are no longer written by default:
-  `rechunk=info` writes its moves (`decide <array>: re-chunk S=.. -> S'=..
-  ... [APPLIED]`), `rechunk=debug` its waits too. `CHUNK_RECHUNK_DRY_RUN`,
+  `rechunk=info` writes its moves (``decide <array>: re-chunk S=.. -> S'=..
+  ... [APPLIED]``), `rechunk=debug` its waits too. `CHUNK_RECHUNK_DRY_RUN`,
   `CHUNK_RECHUNK_CHURN` and `CHUNK_FORCE_RECHUNK` switch `rechunk=info` on.
   python/bench_runner and multi_launch_stress.py set
   `CHUNK_LOG=warn,rechunk=info` unless it is set; their parser,

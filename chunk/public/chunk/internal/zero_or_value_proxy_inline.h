@@ -50,9 +50,9 @@ namespace internal
  * @brief Check builds: a zero_or_value proxy's armed mirror against the
  *        registry -- the check both ProxySpec specialisations run in
  *        armed_array_info().
- * @details idx and array_id only: idx maps one-to-one to the value, and a
+ * @details second_index and array_id only: second_index maps one-to-one to the value, and a
  *          value compare would raise a false alarm on a NaN second value. Once
- *          per (array, idx, array_id) and registry generation, not per write:
+ *          per (array, second_index, array_id) and registry generation, not per write:
  *          see verify_once_per_generation().
  * @tparam Derived the proxy's derived class (its get_info_second_value()).
  * @param ptr the array the proxy belongs to.
@@ -61,19 +61,19 @@ namespace internal
 template <typename Derived, typename Ptr, typename ArrayInfo>
 void verify_armed_second_value_mirror(Ptr ptr, const ArrayInfo& armed)
 {
-    const int idx      = armed.idx;
-    const int array_id = armed.array_id;
-    verify_once_per_generation(ptr, std::tuple{ptr, idx, array_id},
-                               [ptr, idx, array_id]
+    const int second_index = armed.second_index;
+    const int array_id     = armed.array_id;
+    verify_once_per_generation(ptr, std::tuple{ptr, second_index, array_id},
+                               [ptr, second_index, array_id]
                                {
                                    const ArrayInfo reg = Derived::get_info_second_value(ptr);
-                                   if (reg.idx != idx || reg.array_id != array_id)
+                                   if (reg.second_index != second_index || reg.array_id != array_id)
                                    {
                                        CHUNK_INVARIANT_FAILED(
                                            "zero_or_value::ProxySpec::load_array_info: armed (index_value {}, "
                                            "array_id {}) differs from the registry's (index_value {}, array_id {}) "
                                            "for array {} -- a registry write without sync_registry_mirror()?",
-                                           idx, array_id, reg.idx, reg.array_id, ptr);
+                                           second_index, array_id, reg.second_index, reg.array_id, ptr);
                                    }
                                });
 }
@@ -150,14 +150,14 @@ CHUNK_FORCE_INLINE void zero_or_value::ProxySpec<T, Derived>::set_info_on_chunk(
     {
         array_info_   = *src;
         second_value_ = src->second_value;
-        idx_          = src->idx;
+        second_index_ = src->second_index;
         derived().set_array_id(src->array_id); // what set_array_id() would read back from array_info
     }
     else
     {
         array_info_   = Derived::get_info_second_value(get_ptr_on_array());
         second_value_ = array_info_.second_value;
-        idx_          = array_info_.idx;
+        second_index_ = array_info_.second_index;
         derived().set_array_id();
     }
 
@@ -174,12 +174,12 @@ void zero_or_value::ProxySpec<T, Derived>::set_info_second_value_idx()
     {
         array_info_   = *src;
         second_value_ = src->second_value;
-        idx_          = src->idx;
+        second_index_ = src->second_index;
         return;
     }
     array_info_   = Derived::get_info_second_value(get_ptr_on_array());
     second_value_ = array_info_.second_value;
-    idx_          = array_info_.idx;
+    second_index_ = array_info_.second_index;
 }
 
 template <typename T, typename Derived>
@@ -187,7 +187,7 @@ void zero_or_value::ProxySpec<T, Derived>::set_info_second_value_idx_from_key(Ar
 {
     array_info_   = Derived::get_info_second_value(key);
     second_value_ = array_info_.second_value;
-    idx_          = array_info_.idx;
+    second_index_ = array_info_.second_index;
 }
 
 // Hidden from Doxygen: the zero_or_value::Proxy alias (BaseSpec) and the bool specialization
@@ -340,9 +340,9 @@ void zero_or_value::Proxy<T>::perform_core_assignment(InT<T> value) const noexce
                     chunk_.inc_n_val_eq_first_value();
                 }
 
-                if (chunk_.is_full_first_value(this->chunk_size()))
+                if (this->counter_says_full(chunk_.get_n_first_value()))
                 {
-                    this->manage_full_first_value();
+                    this->manage_full_first_value(/*pending=*/true);
                     return;
                 }
             }
@@ -382,9 +382,9 @@ void zero_or_value::Proxy<T>::perform_core_assignment(InT<T> value) const noexce
         {
             chunk_.inc_n_val_eq_second_value();
 
-            if (chunk_.is_full_second_value(this->chunk_size()))
+            if (this->counter_says_full(chunk_.get_n_second_value()))
             {
-                this->manage_full_second_value();
+                this->manage_full_second_value(/*pending=*/true);
                 return;
             }
         }
@@ -467,7 +467,7 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
         return value;
     }
 
-    // Initialize second_value / idx for this chunk/array
+    // Initialize second_value / second_index for this chunk/array
     BaseSpec::set_info_second_value_idx();
 
     // If assigning the second compression value and we are already in that state,
@@ -489,15 +489,30 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
         {
             if (same_value(static_cast<T>(value), second_value_)) // as stored: an int for a std::complex T
             {
-                if (values_loc == chunk_.second_value_ptr(BaseSpec::idx_))
+                if (values_loc == chunk_.second_value_ptr(BaseSpec::second_index_))
                 {
                     return value;
                 }
                 const read_reclaim::ReadSection section;
-                const T* const                  live = chunk_.values_load();
-                test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
-                // raw-read: inside a read_reclaim::ReadSection
-                if (live == chunk_.second_value_ptr(BaseSpec::idx_) || same_value(live[elem_offset_], second_value_))
+                bool                            same = false;
+                for (;;) // optimistic reads: read again if a grace period began meanwhile
+                {
+                    const T* const live = chunk_.values_load();
+                    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
+                    if (live == chunk_.second_value_ptr(BaseSpec::second_index_))
+                    {
+                        same = true; // no buffer read: nothing to re-check
+                        break;
+                    }
+                    // raw-read: inside a read_reclaim::ReadSection
+                    const T current = live[elem_offset_];
+                    if (!section.retry_after(current)) [[likely]]
+                    {
+                        same = same_value(current, second_value_);
+                        break;
+                    }
+                }
+                if (same)
                 {
                     return value;
                 }
@@ -514,9 +529,24 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
                 // elem_get: for Bit, values_loc[elem_offset] would be a whole byte of 8
                 // elements, non-zero as soon as a NEIGHBOUR is true.
                 const read_reclaim::ReadSection section;
-                const T* const                  live = chunk_.values_load();
-                // raw-read: inside a read_reclaim::ReadSection
-                if (live == chunk_.second_value_ptr() || elem_get(live, static_cast<std::size_t>(elem_offset_)))
+                bool                            set = false;
+                for (;;) // optimistic reads: read again if a grace period began meanwhile
+                {
+                    const T* const live = chunk_.values_load();
+                    if (live == chunk_.second_value_ptr())
+                    {
+                        set = true; // no buffer read: nothing to re-check
+                        break;
+                    }
+                    // raw-read: inside a read_reclaim::ReadSection
+                    const T current = elem_get(live, static_cast<std::size_t>(elem_offset_));
+                    if (!section.retry_after(current)) [[likely]]
+                    {
+                        set = static_cast<bool>(current);
+                        break;
+                    }
+                }
+                if (set)
                 {
                     return true;
                 }
@@ -644,7 +674,7 @@ void zero_or_value::Proxy<T>::ensure_writable_storage()
     bool is_second = false;
     if constexpr (is_not_bool)
     {
-        is_second = is_second_value(BaseSpec::idx_);
+        is_second = is_second_value(BaseSpec::second_index_);
     }
     else
     {
@@ -678,7 +708,7 @@ void zero_or_value::Proxy<T>::count_constant_transitions([[maybe_unused]] bool w
 {
     if constexpr (chunk_config::use_compression_with_counter)
     {
-        // The value actually stored, NOT is_second_value(idx): that one tests
+        // The value actually stored, NOT is_second_value(second_index): that one tests
         // the storage pointer, false right after create_value().
         const bool now_second = same_value(this->raw_elem(), second_value_);
         const bool now_first  = same_value(this->raw_elem(), static_cast<T>(Chunk<T>::first_value));
@@ -706,13 +736,13 @@ void zero_or_value::Proxy<T>::count_constant_transitions([[maybe_unused]] bool w
             chunk_.inc_n_val_eq_first_value();
             // The first constant first, as perform_core_assignment() does:
             // with both constants T{}, the chunk folds to the first one.
-            if (chunk_.is_full_first_value(this->chunk_size()))
+            if (this->counter_says_full(chunk_.get_n_first_value()))
             {
                 this->manage_full_first_value();
                 return;
             }
         }
-        if (!was_second_value && now_second && chunk_.is_full_second_value(this->chunk_size()))
+        if (!was_second_value && now_second && this->counter_says_full(chunk_.get_n_second_value()))
         {
             this->manage_full_second_value();
         }
@@ -892,7 +922,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::execute_arit
 
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
-    if (const bool was_not_written = !chunk_.written(this->idx_); was_not_written)
+    if (const bool was_not_written = !chunk_.written(this->second_index_); was_not_written)
     {
         const ComputeType intermediate =
             op(static_cast<ComputeType>(this->raw_elem()), static_cast<ComputeType>(operand));
@@ -1058,7 +1088,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
 
     if constexpr (chunk_config::use_compression_with_counter)
     {
-        BaseSpec::set_info_second_value_idx(); // Initialize second_value / idx — needed by both branches below
+        BaseSpec::set_info_second_value_idx(); // Initialize second_value / second_index — needed by both branches below
 
         const InT<T> v_old_snapshot     = this->raw_elem();
         const bool   equals_first_value = same_value(v_old_snapshot, static_cast<T>(Chunk<T>::first_value));
@@ -1101,7 +1131,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
             if (Base::is_not_first_value() && same_value(v_new, Chunk<T>::first_value))
             {
                 chunk_.inc_n_val_eq_first_value();
-                if (chunk_.is_full_first_value(this->chunk_size()))
+                if (this->counter_says_full(chunk_.get_n_first_value()))
                 {
                     this->manage_full_first_value();
                 }
@@ -1109,7 +1139,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
             else if (!was_second_value && same_value(v_new, second_value_))
             {
                 chunk_.inc_n_val_eq_second_value();
-                if (chunk_.is_full_second_value(this->chunk_size()))
+                if (this->counter_says_full(chunk_.get_n_second_value()))
                 {
                     this->manage_full_second_value();
                 }
@@ -1233,9 +1263,29 @@ template <typename Derived, typename T, typename ChunkT, bool Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT>
-void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_first_value() const
+void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::restate_counters(InT<T> value, bool pending) const
 {
-    // Pin the ambient chunk size before the free chain (clear_st -> ... ->
+    if (pending)
+    {
+        this->raw_elem_set(value);
+    }
+    const T first = ChunkT::first_value;
+    chunk_.set_n_val_eq_first_value(static_cast<CounterValueT>(this->count_raw_equal(first, false)));
+    chunk_.set_n_val_eq_second_value(static_cast<CounterValueT>(this->count_raw_equal(second_value_, false)));
+}
+
+template <typename Derived, typename T, typename ChunkT>
+void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_first_value(bool pending) const
+{
+    // Over the elements below size() (fold_extent()): the tail of a partial last chunk
+    // keeps the old constant. The counters stay whole-buffer counts (restate_counters()).
+    const unsigned int extent = this->fold_extent();
+    if (const T first = ChunkT::first_value; this->count_raw_equal(first, pending, extent) != extent)
+    {
+        restate_counters(first, pending);
+        return;
+    }
+    // Pin the ambient chunk size before the free chain (compress_to_constant -> ... ->
     // get_chunk_allocator(thr_rank).free_elem_pow2()): get_chunk_allocator() routes by the
     // ambient thread_chunk_size(), not by the buffer. A stale ambient (left by another
     // array's write) selects the wrong pool, which then removes a node it does not own.
@@ -1246,18 +1296,24 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
     }
     if constexpr (is_not_bool)
     {
-        chunk_.clear_st(0, this->idx_);
+        chunk_.compress_to_constant(0, this->second_index_);
     }
     else
     {
-        chunk_.clear_st(0, 0); // bool: idx ignored by bool-aware clear_int_st
+        chunk_.compress_to_constant(0, 0); // bool: second_index ignored by bool-aware compress_to_constant
     }
     chunk_.values_ = static_cast<T*>(chunk_.first_value_ptr());
 }
 
 template <typename Derived, typename T, typename ChunkT>
-void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_second_value() const
+void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_second_value(bool pending) const
 {
+    if (const unsigned int extent = this->fold_extent();
+        this->count_raw_equal(second_value_, pending, extent) != extent)
+    {
+        restate_counters(second_value_, pending);
+        return;
+    }
     // Same rule as manage_full_first_value(): see that function's comment.
     if constexpr (build_config::chunk_dynamic)
     {
@@ -1265,11 +1321,11 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
     }
     if constexpr (is_not_bool)
     {
-        chunk_.clear_st(1, this->idx_);
+        chunk_.compress_to_constant(1, this->second_index_);
     }
     else
     {
-        chunk_.clear_st(1, 0); // bool: idx ignored by bool-aware clear_int_st
+        chunk_.compress_to_constant(1, 0); // bool: second_index ignored by bool-aware compress_to_constant
     }
 }
 
@@ -1308,11 +1364,11 @@ const zero_or_value::Proxy<T>& zero_or_value::Proxy<T>::operator=(const Proxy& f
 }
 
 template <typename T>
-[[nodiscard]] bool zero_or_value::Proxy<T>::is_second_value(int idx) const noexcept
+[[nodiscard]] bool zero_or_value::Proxy<T>::is_second_value(int second_index) const noexcept
 {
     if constexpr (is_not_bool)
     {
-        return chunk_.is_second_value(idx);
+        return chunk_.is_second_value(second_index);
     }
     else
     {
@@ -1327,7 +1383,7 @@ template <typename T>
 {
     if constexpr (is_not_bool)
     {
-        return chunk_.is_second_value(BaseSpec::idx_);
+        return chunk_.is_second_value(BaseSpec::second_index_);
     }
     else
     {
@@ -1340,7 +1396,7 @@ template <typename T>
 {
     if constexpr (is_not_bool)
     {
-        return vals == chunk_.second_value_ptr(BaseSpec::idx_);
+        return vals == chunk_.second_value_ptr(BaseSpec::second_index_);
     }
     else
     {

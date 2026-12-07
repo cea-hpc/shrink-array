@@ -346,14 +346,18 @@ class ProxyFastCompPolicy<Derived, T, false> : public ProxyBase<Derived, T, Chun
     /**
      * @brief Counter-mode: called when the per-chunk zero-counter reaches
      *        the chunk size (every element is now zero) -- compresses the
-     *        chunk.
+     *        chunk once the buffer confirms it.
      * @details Counter mode == !use_fast_block_compression, hence this
-     *          specialisation.
+     *          specialisation. The counter only sees the writes of the proxy:
+     *          a raw store (arr(i) = v after alloc_chunk()) leaves it high, and
+     *          compressing on its word alone loses that value. So the buffer is
+     *          counted first; when it disagrees, the pending write is stored and
+     *          the counter re-stated instead.
+     * @param pending the caller has not stored its zero yet (it returns right
+     *        after this call): this proxy's element counts as zero, and is
+     *        written when the chunk stays.
      */
-    void manage_full_zero() const
-    {
-        chunk_.clear_st();
-    }
+    void manage_full_zero(bool pending = false) const;
 };
 
 #ifdef __clang__
@@ -450,7 +454,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *        constant.
      * @return true if the chunk is compressed.
      */
-    [[nodiscard]] bool is_const_val() const noexcept
+    [[nodiscard]] bool is_constant() const noexcept
     {
         return chunk_.is_first_value();
     }
@@ -535,9 +539,9 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *       early-out sits before the engine. Constant-false serially.
      */
     template <typename U>
-    [[nodiscard]] bool is_const_val_and_v_equal_zero(const U& value) const noexcept
+    [[nodiscard]] bool is_constant_and_zero(const U& value) const noexcept
     {
-        return same_value(static_cast<T>(value), zero) && is_const_val() && !chunk_.pending_any();
+        return same_value(static_cast<T>(value), zero) && is_constant() && !chunk_.pending_any();
     }
 
     /**
@@ -624,10 +628,10 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     const Proxy& operator=(const Proxy& from) noexcept;
 
     /**
-     * @brief Negation of is_const_val().
+     * @brief Negation of is_constant().
      * @return true if the chunk is materialised (not compressed).
      */
-    [[nodiscard]] bool is_not_const_val() const noexcept
+    [[nodiscard]] bool is_not_constant() const noexcept
     {
         return chunk_.is_not_first_value();
     }
@@ -737,6 +741,14 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     Proxy operator/=(const U& operand) noexcept
     {
         internal::check_integer_divisor<T>(operand, "/=");
+        if constexpr (std::is_integral_v<T> && std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                *this = static_cast<T>(static_cast<T>(*this) / divisor);
+                return *this;
+            }
+        }
         apply_compound_operation<U>(operand, std::divides<>());
         return *this;
     }
@@ -801,6 +813,14 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
         if constexpr (std::is_integral_v<T>)
         {
             internal::check_integer_divisor<T>(operand, "%=");
+            if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+            {
+                if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+                {
+                    *this = static_cast<T>(static_cast<T>(*this) % divisor);
+                    return *this;
+                }
+            }
             apply_compound_operation<U>(operand, typename Base::modulo{});
             return *this;
         }
@@ -836,6 +856,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *          set by the deferred-enqueue path, so a clear bit means the fast
      *          read stands. Folds to constant false in serial builds.
      */
+    // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     operator T() const noexcept;
 
     // No address, and do not add operator T&(): `arr[nc] = val` would route

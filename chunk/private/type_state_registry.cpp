@@ -32,15 +32,16 @@
 #include "chunk/internal/churn_counters.h"      // churn::note_phase_end
 #include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_THREAD_RANK / _RANK_BOUND / _NUM_THREADS, chunk_rank_cache, pmp::team, current_team
 
-#include "chunk/internal/deferred_op_pool.h" // for reset_all
-#include "chunk/internal/phase_guard.h"      // check-build guard of the phase protocol
-#include "chunk/phases.h"                    // the declarations of the five phase functions below
-#include "chunk/runtime.h"                   // Runtime::init (ensure_ready)
+#include "chunk/internal/deferred_op_pool.h"           // for reset_all
+#include "chunk/internal/phase_guard.h"                // check-build guard of the phase protocol
+#include "chunk/internal/write_compress_sync_policy.h" // dekker::choose_next_phase_protocol
+#include "chunk/phases.h"                              // the declarations of the five phase functions below
+#include "chunk/runtime.h"                             // Runtime::init (ensure_ready)
 
 // Must stay a directive: a std-alloc build does not put fast_allocators/public on the
 // include path, so the header is unreachable there. Same for the two report_all_arenas() calls.
 #if !CHUNK_OPT_STD_ALLOC
-    #include "fast_allocators/slab_arena.h" // step-1 arena RSS instrumentation
+    #include "fast_allocators/slab_arena.h" // step-1 arena RSS instrumentation, value_arena (the trim)
 #endif
 
 namespace shrink_array
@@ -187,6 +188,16 @@ void finalize_parallel_phase_after_flush()
     {
         phase_guard::next_phase();
     }
+    // The application's team has joined and no pass runs yet: the shape of
+    // the passes below and of the next phase (write_compress_sync_policy.h).
+    // The forks of their regions publish it.
+    if constexpr (build_config::use_openmp)
+    {
+        if (pmp::active_level() == 0)
+        {
+            dekker::choose_next_phase_protocol();
+        }
+    }
     // use_openmp: a shape of the phase contract only OpenMP has (phases.h).
     if constexpr (build_config::use_openmp && chunk_config::is_shrink_enabled)
     {
@@ -227,6 +238,15 @@ void finalize_parallel_phase()
     if constexpr (phase_guard::tracked)
     {
         phase_guard::next_phase();
+    }
+    // OpenMP only: there the team has joined, and the forks of the passes
+    // below and of the next phase publish the choice. Std and TBB keep the
+    // registered shape (config.h, asymmetric_dekker): the writers would see
+    // the choice through the phase contract, but an application thread may
+    // read outside the phase, in an announced section, while it changes.
+    if constexpr (build_config::use_openmp)
+    {
+        dekker::choose_next_phase_protocol();
     }
     if constexpr (build_config::threaded && chunk_config::is_shrink_enabled)
     {
@@ -335,7 +355,7 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
         return;
     }
 
-    // ONE region for every type (precedent: clear_list_block_free_thr), not
+    // ONE region for every type (precedent: clear_reuse_list), not
     // one per type -- and per second value for zero_or_value. Each thread runs every
     // type's per-rank body for its own rank; those touch rank-local lists
     // only, so the types need no barrier between them. Then the serial mop-up
@@ -445,20 +465,20 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool 
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::load_balance_list_block_free() const
+void TypeStateRegistryParallelInterface<Derived, true>::load_balance_reuse_list() const
 {
     for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
     {
-        elm->load_balance_list_block_free();
+        elm->load_balance_reuse_list();
     }
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::resize_all_list_block_free_thr() const
+void TypeStateRegistryParallelInterface<Derived, true>::resize_all_reuse_lists() const
 {
     for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
     {
-        elm->resize_all_list_block_free_thr();
+        elm->resize_all_reuse_lists();
     }
 }
 
@@ -470,7 +490,7 @@ void TypeStateRegistryParallelInterface<Derived, true>::init_manager(TypeStateIn
     // through Derived's alias so that the calls stay dependent: the other
     // thread model's interface does not declare them.
     typename Derived::ManagerIntT& mm = manager;
-    mm.resize_all_list_block_free_thr();
+    mm.resize_all_reuse_lists();
     // std-alloc: the two below are no-ops on the manager.
     mm.alloc_chunk_allocator_thr();
     mm.init_allocators(block_size);
@@ -504,6 +524,16 @@ std::size_t TypeStateRegistry::trim_reuse_pools(std::size_t keep_per_thread) con
         freed += elm->trim_reuse_pools_int(keep_per_thread);
     }
 
+#if !CHUNK_OPT_STD_ALLOC
+    // The empty slabs a re-chunk recycled (sweep_old_geometry, the slices'
+    // recycle_empty_slabs) stay resident in the value arena for the next
+    // re-chunk and the next writes. A trim is the point where the caller wants
+    // that memory back: advise every one nobody took, one madvise per run of
+    // adjacent slabs. They stay on the arena's lists, without pages. Counted in
+    // slabs, not bytes, so not added to the return value.
+    (void)fast_alloc::value_arena().advise_recycled(0);
+#endif
+
 #ifdef __GLIBC__
     // Give the pages back to the KERNEL, not just to malloc: free() alone leaves
     // the resident size unchanged, the memory only moves from our pool to malloc's.
@@ -530,10 +560,10 @@ void print_all_reuse_pool_breakdown(const char* label)
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_thr()
+void TypeStateRegistryParallelInterface<Derived, true>::clear_reuse_list()
 {
     // ONE region for all nine element types, four phases separated by
-    // barriers -- see TypeStateParallelImpl::clear_list_block_free_* for
+    // barriers -- see TypeStateParallelImpl::clear_reuse_list_* for
     // what each does and why it is independent per bucket / per slice.
     //
     //   screen  rank r's reuse lists -> bucket r          (per bucket)
@@ -558,7 +588,7 @@ void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_th
     n_buckets.reserve(types.size());
     for (const auto& elm : types)
     {
-        n_buckets.push_back(elm->clear_list_block_free_prepare());
+        n_buckets.push_back(elm->clear_reuse_list_prepare());
     }
 
     pmp::team(pmp::Options{},
@@ -579,16 +609,16 @@ void TypeStateRegistryParallelInterface<Derived, true>::clear_list_block_free_th
                       }
                   };
 
-                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_list_block_free_screen(bucket); });
+                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_reuse_list_screen(bucket); });
                   team.barrier();
-                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_list_block_free_sort(bucket); });
+                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_reuse_list_sort(bucket); });
                   team.barrier();
                   for (const auto& elm : types)
                   {
-                      elm->clear_list_block_free_dedup(thr_rank, nthr);
+                      elm->clear_reuse_list_dedup(thr_rank, nthr);
                   }
                   team.barrier();
-                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_list_block_free_thr(bucket); });
+                  for_each_bucket([](const auto& elm, int bucket) { elm->clear_reuse_list(bucket); });
               });
 }
 
@@ -602,10 +632,10 @@ void TypeStateRegistryParallelInterface<Derived, true>::delete_list_block_chunk_
 }
 
 template <typename Derived>
-bool TypeStateRegistryParallelInterface<Derived, true>::need_load_balance_list_block_free() const
+bool TypeStateRegistryParallelInterface<Derived, true>::need_load_balance_reuse_list() const
 {
     return std::ranges::any_of(static_cast<const Derived&>(*this).get_list_type_chunk(),
-                               [](const auto* elm) { return elm->need_load_balance_list_block_free(); });
+                               [](const auto* elm) { return elm->need_load_balance_reuse_list(); });
 }
 
 template <typename Derived>

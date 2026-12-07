@@ -209,7 +209,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
                 inc_chunk_mark_ok<ChunkT>();
             }
             internal::ArrayUsers<ChunkT>::note(array_id_, get_thr_rank_fast());
-            push_candidate(vec_tuple, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+            push_candidate(vec_tuple, &chunk_, chunk_index_, array_id_, this->candidate_elems());
         }
         else if constexpr (chunk_config::stats)
         {
@@ -285,7 +285,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
                 }
 
                 internal::ArrayUsers<ChunkT>::note(array_id_, thr);
-                push_candidate(vec, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+                push_candidate(vec, &chunk_, chunk_index_, array_id_, this->candidate_elems());
                 if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
                 {
                     Derived::note_candidate_pushed(vec); // the threshold test (zero_or_value::Proxy trigger)
@@ -301,7 +301,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
             {
                 *candidate_flag_ = 1;
                 auto& vec        = derived().serial_candidates();
-                push_candidate(vec, &chunk_, chunk_index_, array_id_, ChunkElems{this->chunk_size()});
+                push_candidate(vec, &chunk_, chunk_index_, array_id_, this->candidate_elems());
             }
         }
     }
@@ -355,9 +355,9 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
         proxy.set_array_id(ctx->array_id);
     }
 
-    if constexpr (requires { proxy.set_ptr_second_value(); })
+    if constexpr (requires { proxy.set_second_value_slot(); })
     {
-        proxy.set_ptr_second_value();
+        proxy.set_second_value_slot();
     }
 
     proxy.set_chunk_index(ctx->chunk_index);
@@ -598,7 +598,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             {
                 // Dekker established: no compressor mutates chunk.values until
                 // end_write. Concurrent writers on the same chunk are handled by
-                // the is_const_val re-checks in handle_{bool,no_bool}_assignment.
+                // the is_constant re-checks in handle_{bool,no_bool}_assignment.
 
                 const ScopedRingLog<EventCode::begin_fast_path, EventCode::end_fast_path> fast_log;
 
@@ -761,6 +761,20 @@ unsigned int ProxyBase<Derived, T, ChunkT>::chunk_size() const noexcept
     }
 
     return ptr_on_array_->chunk_size();
+}
+
+/// @details The array's size cell, which the pass reads (ChunkElems::at()). The replay
+///          path (chunk_size_frozen_ armed) does not read ptr_on_array_: its chunk is
+///          scanned whole, as before -- a partial last chunk then folds at its next
+///          queueing by a write.
+template <typename Derived, typename T, typename ChunkT>
+ChunkElems ProxyBase<Derived, T, ChunkT>::candidate_elems() const noexcept
+{
+    if (chunk_size_frozen_ != 0U) [[unlikely]]
+    {
+        return ChunkElems{chunk_size_frozen_};
+    }
+    return ChunkElems{ptr_on_array_->chunk_size(), ptr_on_array_->size_cell()};
 }
 
 template <typename Derived, typename T, typename ChunkT>
@@ -1292,14 +1306,14 @@ void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(SyncOp sync_op, [[ma
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
-void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::resize_array_is_int(int array_id, int chunk_count)
+void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::resize_chunk_tables(int array_id, int chunk_count)
 {
     // Check builds: the row is REALLOCATED, so every flag goes back to 0.
     // A chunk still flagged here still sits in a candidate list: its entry
     // outlives the caller's chunk_list_ realloc, and the cleared flag lets
     // the chunk be queued twice. The callers' compression pass (resize,
     // after its deferred-op drain) must empty the lists first; this checks
-    // it. Mirrors zero_any::Proxy::resize_array_is_int(array_id, old, n).
+    // it. Mirrors zero_any::Proxy::resize_chunk_tables(array_id, old, n).
     if constexpr (build_config::any_check)
     {
         if (static_cast<std::size_t>(array_id) < candidate_flags.size())
@@ -1310,7 +1324,7 @@ void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::resize_array_is_int(i
                 if (row[j].load(std::memory_order_relaxed) != 0) [[unlikely]]
                 {
                     CHUNK_INVARIANT_FAILED(
-                        "resize_array_is_int: array {} chunk {} still queued for compression while its "
+                        "resize_chunk_tables: array {} chunk {} still queued for compression while its "
                         "flag row is reallocated ({} -> {} chunks)",
                         array_id, j, row.size(), chunk_count);
                 }
@@ -1368,6 +1382,32 @@ template <typename Derived, typename T, typename ChunkT>
                   "raw_elem(): serial counter mode only -- no concurrent pass may release the buffer");
     // raw-read: serial counter mode (no fast block compression, no concurrent pass)
     return elem_get(static_cast<const T*>(values_), static_cast<std::size_t>(elem_offset_));
+}
+
+template <typename Derived, typename T, typename ChunkT>
+[[nodiscard]] unsigned int
+ProxyBase<Derived, T, ChunkT>::count_raw_equal(InT<T> value, bool pending, unsigned int extent) const noexcept
+{
+    static_assert(chunk_config::use_compression_with_counter || sizeof(T) == 0,
+                  "count_raw_equal(): serial counter mode only -- no concurrent pass may release the buffer");
+    const auto   size = static_cast<std::size_t>(extent);
+    const auto   own  = static_cast<std::size_t>(elem_offset_);
+    const auto*  vals = static_cast<const T*>(values_);
+    unsigned int n    = 0;
+    for (std::size_t i = 0; i < size; ++i)
+    {
+        // raw-read: serial counter mode (no fast block compression, no concurrent pass)
+        const bool holds = (pending && i == own) || same_value(elem_get(vals, i), value);
+        n += holds ? 1U : 0U;
+    }
+    return n;
+}
+
+template <typename Derived, typename T, typename ChunkT>
+bool ProxyBase<Derived, T, ChunkT>::counter_says_full_partial(unsigned int n) const noexcept
+{
+    const unsigned int extent = fold_extent();
+    return extent < this->chunk_size() && n >= extent;
 }
 
 template <typename Derived, typename T, typename ChunkT>
@@ -1591,6 +1631,20 @@ void ProxyBase<Derived, T, ChunkT>::check_nan_written([[maybe_unused]] InT<T> va
         {
             chunk_config::CheckNaN<chunk_config::do_check>::maybe(static_cast<T>(value),
                                                                   static_cast<long>(elem_offset_), false);
+        }
+    }
+}
+
+template <typename Derived, typename T, typename ChunkT>
+[[nodiscard]] T ProxyBase<Derived, T, ChunkT>::read_values_outside_session() const noexcept
+{
+    const read_reclaim::ReadSection section;
+    for (;;) // optimistic reads: read again if a grace period began meanwhile
+    {
+        const T value = read_values();
+        if (!section.retry_after(value)) [[likely]]
+        {
+            return value;
         }
     }
 }

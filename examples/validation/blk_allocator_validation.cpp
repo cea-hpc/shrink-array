@@ -32,9 +32,11 @@
 //             through both pairs: the size_t -> int / unsigned truncations
 //             (first and last 4 KiB written and read back; up to ~4 GiB
 //             resident, one block at a time);
+//   totals    compute_sum_allocated_size_tc_alloc(): the live bytes grow by
+//             exactly what 20000 blocks of 64 B take, full slabs included;
 //   parallel  (OpenMP builds) the same from every thread at once -- the
 //             ladder's critical sections and the per-thread free batches --
-//             then clear_info_free_elem() at the quiescent point after the region.
+//             then clear_free_batch() at the quiescent point after the region.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -42,7 +44,7 @@
 #include <cstdlib> // std::getenv (BLK_HUGE)
 #include <vector>  // std::vector
 
-#include "fast_allocators/internal/static_const_array.h" // BlkAllocator, StaticConstArray
+#include "fast_allocators/internal/static_const_array.h" // BlkAllocator, SizeClassLadder
 #include "fast_allocators/internal/svalloc.h"            // fast_alloc::alignment
 #include "chunk/print.h"                                 // shrink_array::println
 
@@ -232,7 +234,7 @@ void check_parallel()
     // Quiescent point: the blocks freed inside the region were batched per
     // thread; hand them back to the ladder (what the chunk library's
     // parallel_end callback does).
-    fast_alloc::StaticConstArray::clear_info_free_elem();
+    fast_alloc::SizeClassLadder::clear_free_batch();
     expect(bad == 0, "every thread allocating, writing and freeing at once");
 }
 
@@ -261,8 +263,51 @@ void check_inside_caller_critical()
             }
         }
     }
-    fast_alloc::StaticConstArray::clear_info_free_elem();
+    fast_alloc::SizeClassLadder::clear_free_batch();
     expect(bad == 0, "alloc and free from inside the caller's own unnamed omp critical");
+}
+
+/// @brief compute_sum_allocated_size_tc_alloc() counts the elements of FULL
+///        slabs too: only the slabs with room left used to be walked, so the
+///        live and carved totals dropped as the slabs filled up.
+void check_totals()
+{
+    constexpr std::size_t size  = 64; // a bucket of its own: the live bytes are exact
+    constexpr std::size_t count = 20000;
+    fast_alloc::SizeClassLadder::clear_free_batch();
+    std::size_t used0 = 0;
+    std::size_t live0 = 0;
+    std::size_t held0 = 0;
+    fast_alloc::compute_sum_allocated_size_tc_alloc(used0, live0, held0);
+
+    std::vector<void*> blocks;
+    blocks.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        blocks.push_back(fast_alloc::BlkAllocator::alloc_block(size));
+    }
+    std::size_t used1 = 0;
+    std::size_t live1 = 0;
+    std::size_t held1 = 0;
+    fast_alloc::compute_sum_allocated_size_tc_alloc(used1, live1, held1);
+
+    for (void* ptr : blocks)
+    {
+        fast_alloc::BlkAllocator::free_block(ptr, size);
+    }
+    fast_alloc::SizeClassLadder::clear_free_batch();
+    std::size_t used2 = 0;
+    std::size_t live2 = 0;
+    std::size_t held2 = 0;
+    fast_alloc::compute_sum_allocated_size_tc_alloc(used2, live2, held2);
+
+    println("  totals: live {} -> {} -> {} B, carved {} -> {} B, held {} -> {} B", live0, live1, live2, used0, used1,
+            held0, held1);
+    expect(live1 - live0 == count * size,
+           "totals: the live bytes grow by exactly what was taken (full slabs included)");
+    expect(used1 - used0 >= count * size, "totals: the carved bytes cover it");
+    expect(held1 >= used1 && held1 - held0 >= count * size, "totals: the held bytes cover it");
+    expect(live2 == live0, "totals: the live bytes come back once everything is freed");
 }
 
 } // namespace
@@ -276,6 +321,7 @@ int main()
     check_parallel();
     check_inside_caller_critical();
     check_distinct(); // the ladder is still sound after the batches went back
+    check_totals();
     println("\n{}", fails ? "=== BLK ALLOCATOR FAILED ===" : "=== BLK ALLOCATOR OK ===");
     return fails ? 1 : 0;
 }

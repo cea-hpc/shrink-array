@@ -58,7 +58,7 @@ in its own way.
 
 ```mermaid
 flowchart TD
-    A["zero::Proxy::assign_impl"] --> B{"0 on a compressed chunk,<br/>no deferred operation pending?<br/>(is_const_val_and_v_equal_zero)"}
+    A["zero::Proxy::assign_impl"] --> B{"0 on a compressed chunk,<br/>no deferred operation pending?<br/>(is_constant_and_zero)"}
     B -->|yes| B1["nothing to do"]
     B -->|no| C["engine of 7.2 (write_with_optional_lock):<br/>set_info_on_chunk, deferred operations,<br/>wait_out_compressor, announce_write"]
     C --> D{"re-check:<br/>compressor?"}
@@ -107,7 +107,7 @@ When a thread's list exceeds the trigger threshold (§6), a
 3. `classify_candidate` re-reads each candidate and keeps only those that are **entirely
    zero**; the others are unmarked at once, and every scanned candidate's queue flag is handed
    back (`queue_flag::hand_back`);
-4. each of these is compressed (`clear_int_st`: `values` goes back to `first_value_buffer_` by CAS, and
+4. each of these is compressed (`compress_to_constant`: `values` goes back to `first_value_buffer_` by CAS, and
    the buffer joins the reuse list after the read sections' grace period);
 5. the remaining reservations are released, then the queue flags (`queue_flag::release`): a
    candidate written meanwhile is queued again, and so is the chunk of the write that triggered
@@ -127,9 +127,9 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|declined| D1["steal_unmark all, give up"]
     D -->|accepted| E["classify_candidate at the entry's n_elems:<br/>written and is_constant_to 0?<br/>then queue_flag::hand_back"]
-    E -->|yes| F["list ll_compt"]
+    E -->|yes| F["list compressible_chunks"]
     E -->|no| G["steal_unmark at once"]
-    F --> H["clear_int_st: CAS values -> first_value_buffer_,<br/>free_block_to_pool after a grace period,<br/>steal_unmark"]
+    F --> H["compress_to_constant: CAS values -> first_value_buffer_,<br/>free_block_to_pool after a grace period,<br/>steal_unmark"]
     H --> I["each candidate: steal_unmark, then queue_flag::release:<br/>written meanwhile -> queued again"]
     G --> I
     I --> J["trigger's chunk queued again if materialised,<br/>finish()"]

@@ -21,7 +21,6 @@
 #include <iterator>         // std::forward_iterator, std::distance -- the (first, last) constructor
 
 #include "chunk/bit.h"                                   // is_bool_like_v: bool and Bit share the bool path
-#include "chunk/internal/in_t.h"                         // InT<T>: the element snapshots
 #include "chunk/internal/second_value_info.h"            // SecondValueInfo (ArrayInfo)
 #include "chunk/internal/second_value_array_base.h"      // for SecondValueArrayBase
 #include "chunk/internal/zero_or_value_array_parallel.h" // zero_or_value::FastBlockSupport; ParallelSupport through it
@@ -29,7 +28,6 @@
 #include "chunk/internal/array_chunk_base.h"                  // for ArrayChunkBase
 #include "chunk/internal/concept_array_chunk_element.h"       // for ArrayChunkElement
 #include "chunk/config.h"                                     // for use_fast_block_compression, threaded
-#include "chunk/internal/invariant_check.h"                   // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/write_compress_sync_policy.h"        // for WriteCompressSyncPolicy
 #include "chunk/internal/pmp_chunk.h"                         // CHUNK_PMP_THREAD_CAPACITY, pmp::Team
 #include "chunk/internal/zero_or_value_chunk.h"               // zero_or_value::Chunk<T>
@@ -40,6 +38,11 @@ namespace shrink_array
 
 template <template <typename> typename ChunkT, typename T>
 class TypeState;
+
+namespace internal
+{
+struct RangeOpsAccess; // range_ops.h: reads registry_mirror() (second_value_info)
+} // namespace internal
 
 namespace zero_or_value
 {
@@ -83,10 +86,11 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     using FastBlock2 = FastBlockSupport<Array>; ///< Fast-block compression pass.
     using Hooks2     = RechunkHooks<Array>;     ///< Re-chunk hooks (dynamic geometry).
 
-    friend SecondValueBase;       ///< The CRTP base reaches this class's private members.
-    friend ArrayChunkBase<Array>; ///< For swap_identity().
+    friend SecondValueBase;          ///< The CRTP base reaches this class's private members.
+    friend ArrayChunkBase<Array>;    ///< For swap_identity().
+    friend internal::RangeOpsAccess; ///< range_ops.h reads registry_mirror(): no registry lock per chunk.
 
-    // RechunkHooks::rechunk_reown_after_swap copies the private second_value_idx_.
+    // RechunkHooks::rechunk_reown_after_swap copies the private second_index_.
     template <typename, bool>
     friend class shrink_array::zero_or_value::RechunkHooks;
 
@@ -444,7 +448,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
     /// Index of the second value in the shared value table;
     /// chunk_config::no_second_value_index until set_second_value().
-    int second_value_idx_ = chunk_config::no_second_value_index;
+    int second_index_ = chunk_config::no_second_value_index;
 };
 
 } // namespace zero_or_value

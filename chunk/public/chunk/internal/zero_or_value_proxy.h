@@ -59,7 +59,7 @@ namespace zero_or_value
 {
 
 template <typename T, typename Derived>
-// second_value_ and idx_ have default initialisers although each is written before its first
+// second_value_ and second_index_ have default initialisers although each is written before its first
 // read -- both by set_info_on_chunk() and set_info_second_value_idx(...), second_value_ alone
 // by set_second_value() -- from the array's record (the armed mirror, else load_array_info()):
 // the proxy is copied out of ArrayChunkBase::element_proxy() before that, and copying an
@@ -89,7 +89,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
     /**
      * @brief Initialize only the second_value field
      * @details Minimal metadata load for operations that only need second_value.
-     * @post second_value is valid; idx and array_id unchanged
+     * @post second_value is valid; second_index and array_id unchanged
      */
 
     void set_second_value();
@@ -98,7 +98,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
      * @brief Initialize second_value and index without full metadata load
      * @details Lighter-weight alternative to set_info_on_chunk() when array/chunk info
      *          is not immediately needed.
-     * @post second_value and idx are valid; array_id unchanged
+     * @post second_value and second_index are valid; array_id unchanged
      */
 
     void set_info_second_value_idx();
@@ -107,16 +107,16 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
      * @brief Like set_info_second_value_idx(), for an explicit array key instead of
      *        ptr_on_array (e.g. rechunk's tmp).
      * @param key Array pointer to resolve metadata for.
-     * @post second_value and idx are valid; array_id unchanged.
+     * @post second_value and second_index are valid; array_id unchanged.
      */
     void set_info_second_value_idx_from_key(ArrayKey<Chunk<T>> key);
 
     /**
      * @brief Load all compression metadata from global map
-     * @details Retrieves (second_value, idx, array_id) record from array_registry
+     * @details Retrieves (second_value, second_index, array_id) record from array_registry
      *          using ptr_on_array as key. Also initializes compression flag pointer.
      * @pre ptr_on_array must point to valid array
-     * @post second_value, idx, array_id, and candidate_flag_ are valid
+     * @post second_value, second_index, array_id, and candidate_flag_ are valid
      * @note For bool specialization, this is a no-op as metadata is fixed
      */
 
@@ -133,7 +133,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
     }
 
     /**
-     * @brief The cached (second_value, idx, array_id) metadata tuple.
+     * @brief The cached (second_value, second_index, array_id) metadata tuple.
      * @return Reference to array_info.
      */
     const ArrayInfo& array_info() const noexcept
@@ -201,11 +201,11 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
      *          identifies which slot this chunk uses.
      */
 
-    int idx_ = 0;
+    int second_index_ = 0;
 
     /**
      * @brief Cached compression metadata tuple
-     * @details Contains (second_value, idx, array_id) to avoid repeated lookups.
+     * @details Contains (second_value, second_index, array_id) to avoid repeated lookups.
      *          Populated by load_array_info().
      */
     ArrayInfo array_info_; ///< Compression metadata associated with this proxy.
@@ -219,7 +219,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
         return derived().get_ptr_on_array();
     }
 
-    /// @brief The (second_value, idx, array_id) record: from the armed mirror when
+    /// @brief The (second_value, second_index, array_id) record: from the armed mirror when
     ///        there is one, from the registry otherwise. Under any_check the
     ///        two are compared (model: zero_any::Proxy::set_array_id).
     [[nodiscard]] ArrayInfo load_array_info() const;
@@ -269,13 +269,13 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
         return derived().get_ptr_on_array_async(ctx);
     }
 
-    // Must NOT be a no-op: bool's second_value (true) and idx (0) are fixed, but array_id is
+    // Must NOT be a no-op: bool's second_value (true) and second_index (0) are fixed, but array_id is
     // per array. With a second bool array (rechunk's tmp) a default array_id 0 indexes the wrong
     // compression flag array (heap overflow) and queues candidates rechunk_drop_candidates(tmp)
     // cannot remove. Only array_id is consumed.
     /**
      * @brief Resolve this proxy's real per-array array_id from the global
-     *        metadata map (second_value/idx stay their constexpr values).
+     *        metadata map (second_value/second_index stay their constexpr values).
      * @post array_info's array_id is valid for this proxy's own array.
      */
     void set_info_second_value_idx()
@@ -335,7 +335,7 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
 
     /**
      * @brief Cached compression metadata tuple
-     * @details Contains (second_value, idx, array_id) to avoid repeated lookups.
+     * @details Contains (second_value, second_index, array_id) to avoid repeated lookups.
      *          Populated by load_array_info().
      */
     ArrayInfo array_info_; ///< Compression metadata associated with this proxy.
@@ -349,7 +349,7 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
         return derived().get_ptr_on_array();
     }
 
-    /// @brief The (second_value, idx, array_id) record: from the armed mirror when
+    /// @brief The (second_value, second_index, array_id) record: from the armed mirror when
     ///        there is one, from the registry otherwise. Under any_check the
     ///        two are compared (model: zero_any::Proxy::set_array_id).
     [[nodiscard]] ArrayInfo load_array_info() const;
@@ -530,7 +530,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
 
     /**
      * @brief No-op, called at array teardown. The slot's buffer is released when
-     *        resize_array_is_int() reassigns this array_id; a slot never reused keeps it until exit.
+     *        resize_chunk_tables() reassigns this array_id; a slot never reused keeps it until exit.
      * @param array_id Array index being torn down.
      */
     static void clear_is_int([[maybe_unused]] int array_id)
@@ -648,19 +648,29 @@ class ProxyFastCompPolicy<Derived, T, ChunkT, false> : public ProxySpec<T, Deriv
 
     /**
      * @brief Handle chunk that became fully first_value
-     * @details Frees allocated storage and sets chunk to compressed first_value state.
-     *          Resets value counter to zero.
-     * @post Chunk compressed; memory freed; values points to const storage
+     * @details Frees allocated storage and sets chunk to compressed first_value state,
+     *          once the buffer confirms the counter (count_raw_equal()): a raw store
+     *          bypasses the counters, and compressing on their word alone would lose
+     *          it. When the buffer disagrees, the pending write is stored and both
+     *          counters are re-stated from the buffer instead.
+     * @param pending the caller has not stored its first_value yet (it returns right
+     *        after this call).
+     * @post Chunk compressed, or kept with exact counters
      */
-    void manage_full_first_value() const;
+    void manage_full_first_value(bool pending = false) const;
 
     /**
      * @brief Handle chunk that became fully second_value
-     * @details Frees allocated storage and sets chunk to compressed second_value state.
-     *          Resets value counter to zero.
-     * @post Chunk compressed; memory freed; values points to second_value storage
+     * @details As manage_full_first_value(), for the second value.
+     * @param pending the caller has not stored its second_value yet.
+     * @post Chunk compressed, or kept with exact counters
      */
-    void manage_full_second_value() const;
+    void manage_full_second_value(bool pending = false) const;
+
+  private:
+    /// @brief The counters disagreed with the buffer: store the pending @p value, then
+    ///        re-state both counters from the buffer.
+    void restate_counters(InT<T> value, bool pending) const;
 
   protected:
     /**
@@ -963,18 +973,18 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     // ========================================================================
 
     /**
-     * @brief Check if chunk is compressed to the second constant at index `idx`.
-     * @param idx Index of the second constant to check.
-     * @return true if the chunk is compressed to the second constant at idx.
+     * @brief Check if chunk is compressed to the second constant at index `second_index`.
+     * @param second_index Index of the second constant to check.
+     * @return true if the chunk is compressed to the second constant at second_index.
      * @note Non-bool only: aborts if called on a bool chunk (bool has no
      *       indexed second constant -- use the no-arg overload below).
      */
-    [[nodiscard]] bool is_second_value(int idx) const noexcept;
+    [[nodiscard]] bool is_second_value(int second_index) const noexcept;
 
     /**
      * @brief Check if chunk is compressed to the second constant. Works for
      *        both bool and non-bool (unlike the indexed overload above):
-     *        non-bool resolves the index from BaseSpec::idx, bool has a
+     *        non-bool resolves the index from BaseSpec::second_index, bool has a
      *        single shared second constant.
      * @return true if the chunk is compressed to the second constant.
      */
@@ -1040,7 +1050,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     [[nodiscard]] static bool has_candidate_list(InT<T> second_val) noexcept;
 
     /**
-     * @brief Look up the (second_value, idx, array_id) metadata tuple
+     * @brief Look up the (second_value, second_index, array_id) metadata tuple
      *        registered for array pointer @p ptr.
      * @param ptr Array pointer to look up.
      * @return The registered metadata tuple.

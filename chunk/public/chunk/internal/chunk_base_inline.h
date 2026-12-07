@@ -18,11 +18,13 @@
 
 #include <exception>   // std::exception (deferred enqueue)
 #include <memory>      // std::make_unique
-#include <type_traits> // std::remove_reference_t
+#include <type_traits> // std::remove_reference_t, std::is_trivially_copyable_v
 #include <algorithm>   // std::min
 #include <atomic> // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
+#include <bit>     // std::bit_cast (load_element)
 #include <cstddef> // std::size_t
-#include <cstring> // std::memset, std::strerror
+#include <cstdint> // std::uint64_t, std::uintptr_t (load_element, values_load_for_read)
+#include <cstring> // std::memset, std::strerror, std::memcpy (load_element)
 #include <vector>  // std::vector
 
 #include "chunk/internal/chunk_base.h"                 // the declarations these bodies belong to
@@ -63,9 +65,9 @@ void ChunkBase<T, Derived>::free_block_to_pool([[maybe_unused]] int thr_rank, T*
         auto&          allocator         = derived().get_chunk_allocator(thr_rank);
         auto*          slab              = allocator.slab_of(val); // resolved ONCE; every route below reuses it
         const unsigned key               = slab ? slab->owner_key : 0u;
-        auto&          ll_block_free_thr = mgr.get_list_block_free_thr(thr_rank, key);
+        auto&          ll_block_free_thr = mgr.get_reuse_list(thr_rank, key);
 
-        if (static_cast<int>(ll_block_free_thr.size()) < mgr.get_size_buffer_reuse(key))
+        if (static_cast<int>(ll_block_free_thr.size()) < mgr.get_max_parked_buffers(key))
         {
             // Ledger: LIVE -> parked (own free-list). Trips on double-park.
             CHUNK_LEDGER_PARK(val, "free_block_to_pool.park_own");
@@ -354,7 +356,7 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
 
     // The per-thread reuse list is not always sized here (fast-alloc builds
     // never park in the legacy store; a geometry born from a re-chunk has no
-    // per-size list): find_list_block_free_thr() is bounds-checked and
+    // per-size list): find_reuse_list() is bounds-checked and
     // answers nullptr for a slot never sized. Do not index the list directly.
     //
     // The reuse list of THIS array on this rank (thread_alloc_key(), primed by
@@ -366,15 +368,14 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
     // array this key names -- rank-local, dynamic builds only.
     churn::note_materialisation<T>(thr_rank, alloc_key);
     // One lookup serves both the emptiness test and the pop.
-    if (auto* const free_list = self.get_manager().find_list_block_free_thr(thr_rank, alloc_key);
+    if (auto* const free_list = self.get_manager().find_reuse_list(thr_rank, alloc_key);
         free_list != nullptr && !free_list->empty())
     {
         auto& ll_block_free_thr = *free_list;
         if constexpr (chunk_config::stats)
         {
             inc_chunk_list<Derived>();
-            add_chunk_bytes_reused<Derived>(static_cast<long>(sizeof(T)) *
-                                            static_cast<long>(Derived::storage_units(alloc_chunk_count())));
+            add_chunk_bytes_reused<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
         }
         values_loc = ll_block_free_thr.back();
         CHUNK_CHECK_VALUES_PTR(values_loc, "freelist.pop");
@@ -391,8 +392,7 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
         if constexpr (chunk_config::stats)
         {
             inc_chunk_alloc<Derived>();
-            add_chunk_bytes_alloc<Derived>(static_cast<long>(sizeof(T)) *
-                                           static_cast<long>(Derived::storage_units(alloc_chunk_count())));
+            add_chunk_bytes_alloc<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
         }
         if constexpr (build_config::use_fast_alloc)
         {
@@ -441,8 +441,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
     {
         inc_chunk_create<Derived>();
         inc_chunk_alloc<Derived>();
-        add_chunk_bytes_alloc<Derived>(static_cast<long>(sizeof(T)) *
-                                       static_cast<long>(Derived::storage_units(alloc_chunk_count())));
+        add_chunk_bytes_alloc<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
     }
 
     if constexpr (build_config::use_fast_alloc)
@@ -494,9 +493,17 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::reclaim_value(T* values_loc, int 
     // and lost the install CAS; parking a block that is not LIVE (e.g. one
     // another thread already owns) trips here.
     CHUNK_LEDGER_PARK(values_loc, "reclaim_value");
+    // CHUNK_STATS: allocate_chunk_internal() counted this buffer as created and
+    // allocated (or reused); it never became the chunk's. Released without a
+    // compression, so the live figures (create - compress - released, alloc +
+    // reused - freed) do not keep one buffer per lost CAS.
+    if constexpr (chunk_config::stats)
+    {
+        add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
+    }
     // Back to the list it was taken from / would have been taken from: the
     // array's, on this rank.
-    auto& ll_block_free_thr = self.get_manager().get_list_block_free_thr(thr_rank, thread_alloc_key());
+    auto& ll_block_free_thr = self.get_manager().get_reuse_list(thr_rank, thread_alloc_key());
     ll_block_free_thr.push_back(values_loc);
 }
 
@@ -525,7 +532,7 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size(unsigned int
         auto& allocator = arr[static_cast<std::size_t>(thr)];
         allocator.set_rank(thr); // stamped into every slab as owner_rank
         allocator.set_key(key);  // ... and owner_key
-        allocator.init(static_cast<int>(Derived::storage_units(size)), slab_bytes, -1);
+        allocator.init(static_cast<int>(Derived::storage_units(size)), slab_bytes, chunk_config::value_slab_reserve);
     }
     allocator_pool_->emplace(pool_key(key, size), std::move(arr));
 }
@@ -538,11 +545,12 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size_serial(unsig
         return; // already registered
     }
     auto allocator = std::make_unique<TCTypeAllocator<T>>();
-    // Value arena, explicitly: TCAllocator defaults to the Op arena, and a
+    // Value arena, explicitly: InPayloadSlab defaults to the Op arena, and a
     // value pool sharing it with the deferred-op pool lets a freed slab of
     // one be reobtained by the other, corrupting both pools' slab lists.
     allocator->set_arena(fast_alloc::ArenaKind::value);
-    allocator->init(static_cast<size_t>(Derived::storage_units(size)), static_cast<uintptr_t>(block_size), -1);
+    allocator->init(static_cast<size_t>(Derived::storage_units(size)), static_cast<uintptr_t>(block_size),
+                    chunk_config::value_slab_reserve);
     allocator_pool_serial_->emplace(size, std::move(allocator));
 }
 
@@ -601,16 +609,29 @@ template <typename T, typename Derived>
 }
 
 template <typename T, typename Derived>
-[[nodiscard]] CHUNK_FORCE_INLINE const T* ChunkBase<T, Derived>::values_load_for_read() const noexcept
+[[nodiscard]] CHUNK_FORCE_INLINE const T*
+ChunkBase<T, Derived>::values_load_for_read([[maybe_unused]] std::uintptr_t dep) const noexcept
 {
-    if constexpr (build_config::threaded && chunk_config::read_dep_order)
+    if constexpr (build_config::threaded && chunk_config::optimistic_dep_entry)
+    {
+        // Relaxed, at an address offset by dep (0 at run time): ordered after the
+        // epoch's load by the address dependency, the element's load after this one
+        // likewise. The asm keeps the value opaque, as below.
+        const auto* slot = reinterpret_cast<const std::atomic<T*>*>(reinterpret_cast<std::uintptr_t>(&values_) + dep);
+        const T*    vals = slot->load(std::memory_order_relaxed);
+        __asm__("" : "+r"(vals));
+        return vals;
+    }
+    else if constexpr (build_config::threaded && chunk_config::read_dep_order)
     {
         // Relaxed: the loads that need to follow it go through the pointer (address
         // dependency, chunk_config::read_dep_order). The empty asm makes the value
         // opaque, so the compiler cannot substitute a value it compared equal to
-        // (region bounds, the constant marker) and lose the dependency.
+        // (region bounds, the constant marker) and lose the dependency. Not volatile:
+        // its output is used, so it stays; a volatile asm is, for clang, a possible
+        // write that keeps the caller's escaped locals in memory.
         const T* vals = values_.load(std::memory_order_relaxed);
-        __asm__ volatile("" : "+r"(vals));
+        __asm__("" : "+r"(vals));
         return vals;
     }
     else
@@ -734,24 +755,9 @@ template <typename T, typename Derived>
 [[nodiscard]] ChunkBase<T, Derived>::ConstantWalk
 ChunkBase<T, Derived>::walk_constant(const T* vals, InT<T> value, unsigned int from, unsigned int count) noexcept
 {
-    // Same shape as scan_constants(): branch-free blocks, exit between them.
-    unsigned int i = from;
-    while (i < count)
-    {
-        const unsigned int block_end = std::min(count, i + scan_block);
-        unsigned int       bad       = 0;
-        for (unsigned int j = i; j < block_end; ++j)
-        {
-            // raw-read: compressor scan of a chunk this pass claimed (steal mark), or a sequential caller
-            bad |= static_cast<unsigned int>(!same_value(vals[j], value));
-        }
-        i = block_end;
-        if (bad != 0)
-        {
-            return ConstantWalk{false, i};
-        }
-    }
-    return ConstantWalk{true, count};
+    // The core layer's walk (constant_walk.h), shared with the GPU's compress() pass.
+    const T& v = value;
+    return internal::walk_constant(vals, v, from, count);
 }
 
 template <typename T, typename Derived>
@@ -795,6 +801,24 @@ template <typename T, typename Derived>
 }
 
 template <typename T, typename Derived>
+[[nodiscard]] CHUNK_FORCE_INLINE T ChunkBase<T, Derived>::read_value_in_session(int offset) const noexcept
+{
+    if constexpr (chunk_config::stats)
+    {
+        if (is_first_value()) // the same split as read_value()
+        {
+            inc_chunk_read_const<Derived>();
+        }
+        else
+        {
+            inc_chunk_read<Derived>();
+        }
+    }
+    // raw-read: read_value_in_session -- the caller holds the write session
+    return element_at_unguarded<false>(offset);
+}
+
+template <typename T, typename Derived>
 T ChunkBase<T, Derived>::operator[](int offset) const noexcept
 {
     if constexpr (chunk_config::stats)
@@ -822,7 +846,7 @@ T ChunkBase<T, Derived>::operator[](int offset) const noexcept
 }
 
 template <typename T, typename Derived>
-void ChunkBase<T, Derived>::read_block(int first, int count, T* out) const noexcept
+CHUNK_FORCE_INLINE void ChunkBase<T, Derived>::read_block(int first, int count, T* out) const noexcept
 {
     if constexpr (has_motif_state_v<Derived>)
     {
@@ -833,27 +857,35 @@ void ChunkBase<T, Derived>::read_block(int first, int count, T* out) const noexc
         }
     }
     const read_reclaim::ReadSection section;
-    const T* const                  vals = values_load();
-    test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
-    if constexpr (is_zero_any_family_v<Derived>)
+    const auto                      body = [&]() noexcept
     {
-        // Same single load as element_at_unguarded: a chunk compressed to a
-        // second constant points at an identifier, not at values.
-        if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
+        const T* const vals = values_load();
+        test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
+        if constexpr (is_zero_any_family_v<Derived>)
         {
-            const T value = derived().second_value_from_ptr(vals);
-            for (int j = 0; j < count; ++j)
+            // Same single load as element_at_unguarded: a chunk compressed to a
+            // second constant points at an identifier, not at values.
+            if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
             {
-                out[j] = value;
+                const T value = derived().second_value_from_ptr(vals);
+                for (int j = 0; j < count; ++j)
+                {
+                    out[j] = value;
+                }
+                return;
             }
-            return;
         }
-    }
-    for (int j = 0; j < count; ++j)
+        for (int j = 0; j < count; ++j)
+        {
+            // raw-read: read_block -- under its own ReadSection
+            out[j] = load_at<false>(vals, first + j);
+            section.fold(out[j]);
+        }
+    };
+    do // optimistic reads: read again if a grace period began meanwhile
     {
-        // raw-read: read_block -- under its own ReadSection
-        out[j] = load_at<false>(vals, first + j);
-    }
+        body();
+    } while (section.retry());
 }
 
 template <typename T, typename Derived>
@@ -861,39 +893,48 @@ void ChunkBase<T, Derived>::read_block(int first, int count, T* out, const T* of
     requires has_motif_state_v<Derived>
 {
     const read_reclaim::ReadSection section;
-    for (;;)
+    const auto                      body = [&]() noexcept
     {
-        const T* const vals = values_load();
-        test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
-        if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
+        for (;;)
         {
-            const T value = derived().second_value_from_ptr(vals);
+            const T* const vals = values_load();
+            test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
+            if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
+            {
+                const T value = derived().second_value_from_ptr(vals);
+                for (int j = 0; j < count; ++j)
+                {
+                    out[j] = value;
+                }
+                return;
+            }
+            if (Derived::is_motif_ptr(vals)) [[unlikely]]
+            {
+                T off{};
+                if (!derived().motif_offset(vals, offset_slot, off)) [[unlikely]]
+                {
+                    continue; // the pointer moved: the slot may hold another state's value (F5)
+                }
+                for (int j = 0; j < count; ++j)
+                {
+                    out[j] = Derived::motif_value(vals, first + j, off);
+                    section.fold(out[j]);
+                }
+                return;
+            }
             for (int j = 0; j < count; ++j)
             {
-                out[j] = value;
+                // raw-read: read_block -- under its own ReadSection
+                out[j] = load_at<false>(vals, first + j);
+                section.fold(out[j]);
             }
             return;
         }
-        if (Derived::is_motif_ptr(vals)) [[unlikely]]
-        {
-            T off{};
-            if (!derived().motif_offset(vals, offset_slot, off)) [[unlikely]]
-            {
-                continue; // the pointer moved: the slot may hold another state's value (F5)
-            }
-            for (int j = 0; j < count; ++j)
-            {
-                out[j] = Derived::motif_value(vals, first + j, off);
-            }
-            return;
-        }
-        for (int j = 0; j < count; ++j)
-        {
-            // raw-read: read_block -- under its own ReadSection
-            out[j] = load_at<false>(vals, first + j);
-        }
-        return;
-    }
+    };
+    do // optimistic reads: read again if a grace period began meanwhile
+    {
+        body();
+    } while (section.retry());
 }
 
 template <typename T, typename Derived>
@@ -902,41 +943,53 @@ bool ChunkBase<T, Derived>::read_block_or_constant(int first, int count, T* out,
     requires has_motif_state_v<Derived>
 {
     const read_reclaim::ReadSection section;
-    for (;;)
+    const auto                      body = [&]() noexcept
     {
-        const T* const vals = values_load();
-        test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
-        if (is_first_value(vals))
+        for (;;)
         {
-            // raw-read: read_block_or_constant -- the shared first-constant buffer
-            constant = load_at<false>(vals, 0);
-            return true;
-        }
-        if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
-        {
-            constant = derived().second_value_from_ptr(vals);
-            return true;
-        }
-        if (Derived::is_motif_ptr(vals)) [[unlikely]]
-        {
-            T off{};
-            if (!derived().motif_offset(vals, offset_slot, off)) [[unlikely]]
+            const T* const vals = values_load();
+            test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
+            if (is_first_value(vals))
             {
-                continue; // the pointer moved: the slot may hold another state's value (F5)
+                // raw-read: read_block_or_constant -- the shared first-constant buffer
+                constant = load_at<false>(vals, 0);
+                section.fold(constant);
+                return true;
+            }
+            if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
+            {
+                constant = derived().second_value_from_ptr(vals);
+                return true;
+            }
+            if (Derived::is_motif_ptr(vals)) [[unlikely]]
+            {
+                T off{};
+                if (!derived().motif_offset(vals, offset_slot, off)) [[unlikely]]
+                {
+                    continue; // the pointer moved: the slot may hold another state's value (F5)
+                }
+                for (int j = 0; j < count; ++j)
+                {
+                    out[j] = Derived::motif_value(vals, first + j, off);
+                    section.fold(out[j]);
+                }
+                return false;
             }
             for (int j = 0; j < count; ++j)
             {
-                out[j] = Derived::motif_value(vals, first + j, off);
+                // raw-read: read_block_or_constant -- under its own ReadSection
+                out[j] = load_at<false>(vals, first + j);
+                section.fold(out[j]);
             }
             return false;
         }
-        for (int j = 0; j < count; ++j)
-        {
-            // raw-read: read_block_or_constant -- under its own ReadSection
-            out[j] = load_at<false>(vals, first + j);
-        }
-        return false;
-    }
+    };
+    bool result = false;
+    do // optimistic reads: read again if a grace period began meanwhile
+    {
+        result = body();
+    } while (section.retry());
+    return result;
 }
 
 template <typename T, typename Derived>
@@ -951,28 +1004,39 @@ bool ChunkBase<T, Derived>::read_block_or_constant(int first, int count, T* out,
         }
     }
     const read_reclaim::ReadSection section;
-    const T* const                  vals = values_load();
-    test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
-    if (is_first_value(vals))
+    const auto                      body = [&]() noexcept
     {
-        // raw-read: read_block_or_constant -- the shared first-constant buffer
-        constant = load_at<false>(vals, 0);
-        return true;
-    }
-    if constexpr (is_zero_any_family_v<Derived>)
-    {
-        if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
+        const T* const vals = values_load();
+        test_hooks::maybe_read_delay(); // TEST KNOB, as in element_at_unguarded
+        if (is_first_value(vals))
         {
-            constant = derived().second_value_from_ptr(vals);
+            // raw-read: read_block_or_constant -- the shared first-constant buffer
+            constant = load_at<false>(vals, 0);
+            section.fold(constant);
             return true;
         }
-    }
-    for (int j = 0; j < count; ++j)
+        if constexpr (is_zero_any_family_v<Derived>)
+        {
+            if (derived().is_second_value_ptr_of(vals)) [[unlikely]]
+            {
+                constant = derived().second_value_from_ptr(vals);
+                return true;
+            }
+        }
+        for (int j = 0; j < count; ++j)
+        {
+            // raw-read: read_block_or_constant -- under its own ReadSection
+            out[j] = load_at<false>(vals, first + j);
+            section.fold(out[j]);
+        }
+        return false;
+    };
+    bool result = false;
+    do // optimistic reads: read again if a grace period began meanwhile
     {
-        // raw-read: read_block_or_constant -- under its own ReadSection
-        out[j] = load_at<false>(vals, first + j);
-    }
-    return false;
+        result = body();
+    } while (section.retry());
+    return result;
 }
 
 template <typename T, typename Derived>
@@ -1212,8 +1276,15 @@ template <bool Relaxed>
     }
     else
     {
-        const read_reclaim::ReadSection section;
-        return element_at_unguarded<false>(offset);
+        const read_reclaim::ReadSection section{read_reclaim::dep_entry};
+        for (;;) // optimistic reads: read again if a grace period began meanwhile
+        {
+            const T value = element_at_unguarded<false>(offset, section.dep());
+            if (!section.retry_after(value)) [[likely]]
+            {
+                return value;
+            }
+        }
     }
 }
 
@@ -1229,7 +1300,14 @@ template <bool Relaxed>
     else
     {
         const read_reclaim::ReadSection section;
-        return element_at_unguarded<false>(offset, offset_slot);
+        for (;;) // optimistic reads: read again if a grace period began meanwhile
+        {
+            const T value = element_at_unguarded<false>(offset, offset_slot);
+            if (!section.retry_after(value)) [[likely]]
+            {
+                return value;
+            }
+        }
     }
 }
 
@@ -1264,7 +1342,8 @@ template <bool Relaxed>
 
 template <typename T, typename Derived>
 template <bool Relaxed>
-[[nodiscard]] T ChunkBase<T, Derived>::element_at_unguarded(int offset) const noexcept
+[[nodiscard]] T ChunkBase<T, Derived>::element_at_unguarded(int                             offset,
+                                                            [[maybe_unused]] std::uintptr_t dep) const noexcept
 {
     // The one branch identifiers cost: a compressed-to-second-constant
     // chunk points into a region that was never written, so the
@@ -1299,7 +1378,7 @@ template <bool Relaxed>
             }, "a chunk of the zero_any family must provide is_second_value_ptr_of() and second_value_from_ptr(), "
                "or its own branch of the reads: its compressed chunks point at registry entries, not at "
                "their values");
-        const T* const vals = Relaxed ? values_load() : values_load_for_read();
+        const T* const vals = Relaxed ? values_load() : values_load_for_read(dep);
         if constexpr (!Relaxed)
         {
             test_hooks::maybe_read_delay(); // TEST KNOB, compiled out by default
@@ -1326,9 +1405,9 @@ template <bool Relaxed>
             }
         }
         // raw-read: element_at_unguarded -- under element_at's ReadSection, or a scan of a claimed chunk
-        return load_at<Relaxed>(vals, offset);
+        return load_element<Relaxed>(vals, offset);
     }
-    const T* const vals = Relaxed ? values_load() : values_load_for_read();
+    const T* const vals = Relaxed ? values_load() : values_load_for_read(dep);
     // TEST KNOB (test_hooks.h): widens the load -> dereference window
     // a concurrent compressor's CAS + free can fall into. Compiled out
     // unless CHUNK_TEST_READ_DELAY_EVERY > 0, and then only on threads
@@ -1338,13 +1417,13 @@ template <bool Relaxed>
         test_hooks::maybe_read_delay();
     }
     // raw-read: element_at_unguarded -- under element_at's ReadSection, or a scan of a claimed chunk
-    return load_at<Relaxed>(vals, offset);
+    return load_element<Relaxed>(vals, offset);
 }
 
 template <typename T, typename Derived>
 void ChunkBase<T, Derived>::release_to_owner(int thr_rank, T* ptr)
 {
-    // Callers such as block_clear()/clear_st() pass the default rank 0 from
+    // Callers such as block_clear()/compress_to_constant() pass the default rank 0 from
     // inside a region: the rank that matters here is the one running this
     // code, both for "is it mine" and for which list a foreign block is
     // parked on (a rank only ever touches its own list inside a region).
@@ -1371,7 +1450,7 @@ void ChunkBase<T, Derived>::release_to_owner(int thr_rank, T* ptr)
     }
     CHUNK_FREEPATH_INC(park_foreign);
     CHUNK_LEDGER_PARK(ptr, "release_to_owner.park_foreign");
-    derived().get_manager().get_list_block_free_thr(thr_rank, slab->owner_key).push_back(ptr);
+    derived().get_manager().get_reuse_list(thr_rank, slab->owner_key).push_back(ptr);
 }
 
 template <typename T, typename Derived>
@@ -1391,6 +1470,27 @@ template <bool Relaxed>
     {
         // raw-read: load_at, called by element_at_unguarded only
         return vals[offset];
+    }
+}
+
+template <typename T, typename Derived>
+template <bool Relaxed>
+[[nodiscard]] CHUNK_FORCE_INLINE T ChunkBase<T, Derived>::load_element(const T* vals, int offset) noexcept
+{
+    if constexpr (!Relaxed && !is_packed && chunk_config::optimistic_int_load && sizeof(T) == sizeof(std::uint64_t) &&
+                  std::is_trivially_copyable_v<T>)
+    {
+        // The 8 bytes into an integer: one integer load (ldr x / mov r64), well
+        // defined whatever T is, then bit_cast back.
+        std::uint64_t bits = 0;
+        // raw-read: load_element -- element_at's element, under its ReadSection
+        std::memcpy(&bits, vals + offset, sizeof(bits));
+        return std::bit_cast<T>(bits);
+    }
+    else
+    {
+        // raw-read: load_element -- element_at's element through load_at, under its ReadSection
+        return load_at<Relaxed>(vals, offset);
     }
 }
 

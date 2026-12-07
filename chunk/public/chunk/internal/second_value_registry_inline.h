@@ -623,23 +623,23 @@ void GlobalVecHolder<T>::index_clear() noexcept
 // ---------------------------------------------------------------------------
 
 template <typename T>
-[[nodiscard]] T* SecondValueRegistry<T>::find_or_register_second_value(T second_v, SecondValueRef<T> ptr_second_value)
+[[nodiscard]] T* SecondValueRegistry<T>::find_or_register_second_value(T second_v, SecondValueRef<T> second_value_slot)
 {
     // Up to the record in the second-value table, which the reclaim's mark
     // scans: a reclaim must not run in between (LookupGuard).
     const typename VecHolder::LookupGuard in_flight;
     T*                                    buf = find_or_register(second_v);
-    ptr_second_value.set_from_array(buf);
+    second_value_slot.set_from_array(buf);
     return buf;
 }
 
 template <typename T>
 [[nodiscard]] T* SecondValueRegistry<T>::find_or_register_second_value_release(T                 second_v,
-                                                                               SecondValueRef<T> ptr_second_value)
+                                                                               SecondValueRef<T> second_value_slot)
 {
     const typename VecHolder::LookupGuard in_flight; // as find_or_register_second_value()
     T*                                    buf = find_or_register(second_v);
-    ptr_second_value.set_from_array_release(buf);
+    second_value_slot.set_from_array_release(buf);
     return buf;
 }
 

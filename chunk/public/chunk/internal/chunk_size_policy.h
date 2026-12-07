@@ -37,6 +37,7 @@
 // (ArrayChunkCore::size_policy_, [[no_unique_address]]), never per chunk. The
 // shared constant buffers are sized by const_buffer_size (below).
 
+#include <atomic>      // std::atomic (ChunkElems: the size cell)
 #include <bit>         // std::has_single_bit
 #include <cstddef>     // std::size_t (pow2.h uses size_t unqualified)
 #include <cstdint>     // std::uint64_t (DynamicChunkSize's divider), std::uint8_t (ChunkSizeError)
@@ -45,6 +46,7 @@
 
 #include "chunk/config.h"                     // build_config::chunk_dynamic, build_config::any_check
 #include "chunk/internal/pow2.h"              // log2int (constexpr, also usable at run time)
+#include "chunk/internal/host_device.h"       // CHUNK_HD (StaticChunkSize, ChunkElems: the core layer)
 #include "chunk/internal/chunk_size_config.h" // static_chunk_size / static_chunk_shift / static_chunk_mask
 #include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED (an invalid geometry)
 #include "chunk/log.h"                        // CHUNK_LOG (warn_chunk_size_refused)
@@ -233,22 +235,68 @@ class DynChunkSizeGuard
 ///          lets positional mix-ups and stray defaults compile (a
 ///          `= static_chunk_size` default under-scans runtime-sized chunks). No
 ///          default constructor, explicit conversion: every count is visible.
+///
+///          Two counts: count(), the chunk's geometry (its buffer's size, the pool a
+///          clear returns it to), and scan_count(), the elements below the array's
+///          size() that a compression scan compares. They differ only for the last
+///          chunk of an array whose size is not a multiple of the chunk size: its
+///          elements past size() keep whatever the materialisation left there (the
+///          old constant), and a scan of the whole buffer would never find the chunk
+///          uniform. Never pin a geometry to scan_count().
+///
+///          A queued candidate cannot carry the scan count itself: push_back() grows
+///          the size without emptying the candidate lists (resize() empties them), and
+///          a count taken at the enqueue would scan too few elements and fold a pushed
+///          one away. It carries the size's cell instead (ArrayChunkCore::size_cell(),
+///          which moves with the chunks), and the pass resolves it with at(): the size
+///          read when the chunk is scanned. Not resolved, scan_count() is count().
 class ChunkElems
 {
   public:
     ChunkElems() = delete;
-    /// @brief Wrap an element count.
+    /// @brief Wrap an element count: geometry and scan alike (a full chunk).
     /// @param count The element count.
-    constexpr explicit ChunkElems(unsigned int count) noexcept : n_(count) {}
+    CHUNK_HD constexpr explicit ChunkElems(unsigned int count) noexcept : n_(count), scan_(count) {}
 
-    /// @brief The element count.
-    [[nodiscard]] constexpr unsigned int count() const noexcept
+    /// @brief A chunk of @p count elements of which the first @p scan are below size().
+    /// @param count The chunk's geometry.
+    /// @param scan  Elements a scan compares, 1 to @p count (0 or more: @p count).
+    CHUNK_HD constexpr ChunkElems(unsigned int count, unsigned int scan) noexcept
+        : n_(count), scan_(scan == 0 || scan > count ? count : scan)
+    {
+    }
+
+    /// @brief A queued candidate's: @p count elements, the array's size in @p size_cell,
+    ///        read by at() when the pass scans the chunk.
+    /// @param count     The chunk's geometry.
+    /// @param size_cell The owning storage's size (ArrayChunkCore::size_cell()).
+    ChunkElems(unsigned int count, const std::atomic<long long>* size_cell) noexcept
+        : n_(count), scan_(count), size_cell_(size_cell)
+    {
+    }
+
+    /// @brief The element count: the chunk's geometry.
+    [[nodiscard]] CHUNK_HD constexpr unsigned int count() const noexcept
     {
         return n_;
     }
 
+    /// @brief The elements a compression scan compares: count(), less the tail past
+    ///        size() of an array's partial last chunk (once at() resolved it).
+    [[nodiscard]] CHUNK_HD constexpr unsigned int scan_count() const noexcept
+    {
+        return scan_;
+    }
+
+    /// @brief This count for chunk @p chunk_index, its scan count read from the size
+    ///        cell now: the pass calls it right before the scan. Without a cell, itself.
+    /// @param chunk_index The chunk's index in its array.
+    [[nodiscard]] ChunkElems at(int chunk_index) const noexcept;
+
   private:
-    unsigned int n_;
+    unsigned int                  n_;
+    unsigned int                  scan_;
+    const std::atomic<long long>* size_cell_ = nullptr;
 };
 
 /// @brief Compile-time geometry (the default): every accessor is constexpr.
@@ -257,17 +305,17 @@ struct StaticChunkSize
     static constexpr bool is_dynamic = false;
 
     /// @brief Elements per chunk (the compile-time constant).
-    static constexpr unsigned int size() noexcept
+    CHUNK_HD static constexpr unsigned int size() noexcept
     {
         return static_chunk_size;
     }
     /// @brief log2(size()): the shift that turns an element index into a chunk index.
-    static constexpr unsigned int shift() noexcept
+    CHUNK_HD static constexpr unsigned int shift() noexcept
     {
         return static_chunk_shift;
     }
     /// @brief size() - 1: the mask that turns an element index into an offset in its chunk.
-    static constexpr unsigned int modulo() noexcept
+    CHUNK_HD static constexpr unsigned int modulo() noexcept
     {
         return static_chunk_mask;
     }
@@ -275,14 +323,14 @@ struct StaticChunkSize
     /// @brief The chunk of element @p index (>= 0): index / size(). Unsigned: a signed
     ///        division would add a fix-up for negative values.
     template <typename I>
-    [[nodiscard]] static constexpr I chunk_of(I index) noexcept
+    [[nodiscard]] CHUNK_HD static constexpr I chunk_of(I index) noexcept
     {
         return static_cast<I>(static_cast<std::make_unsigned_t<I>>(index) / size());
     }
     /// @brief Element @p index's (>= 0) offset in its chunk: index % size() (a mask
     ///        for a power of two).
     template <typename I>
-    [[nodiscard]] static constexpr I offset_of(I index) noexcept
+    [[nodiscard]] CHUNK_HD static constexpr I offset_of(I index) noexcept
     {
         return static_cast<I>(static_cast<std::make_unsigned_t<I>>(index) % size());
     }

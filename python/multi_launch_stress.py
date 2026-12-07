@@ -78,7 +78,18 @@ except ImportError:
     # or run the script from python/, to get it back.
     import types as _types  # noqa: E402
 
-    _numa = _types.SimpleNamespace(MODES=("auto", "off"), interleave_prefix=lambda env, mode="auto": [])
+    def _pinned_env(env):  # numa_launch.pinned_env's rule: `true` (a module's) read as close
+        out = dict(env)
+        if str(out.get("OMP_PROC_BIND", "")).strip().lower() in ("", "true"):
+            out["OMP_PROC_BIND"] = "close"
+        if not str(out.get("OMP_PLACES", "")).strip():
+            out["OMP_PLACES"] = "cores"
+        if not str(out.get("OMP_WAIT_POLICY", "")).strip():
+            out["OMP_WAIT_POLICY"] = "active"
+        return out
+
+    _numa = _types.SimpleNamespace(MODES=("auto", "off"), interleave_prefix=lambda env, mode="auto": [],
+                                   pinned_env=_pinned_env)
 # --exec chunk2a & co.: an old variant label is refused, with its new name.
 # find_bench_exe: an executable under its name for each backend
 # (shrink_bench_<backend>_<rest>), the one the build holds.
@@ -644,7 +655,9 @@ if args.regen_ref:
             # build's first run here, the other builds' references meanwhile.
             ref_pending.add(build)
             continue
-        old = glob.glob(os.path.join(ref_dir, "data_array*"))
+        # Every reference file (bench_runner/builds.py, ORACLE_FILE_GLOB): not
+        # data_array* alone, which left data_arr<n>_0_* and compressed copies.
+        old = glob.glob(os.path.join(ref_dir, "data_*.bin*"))
         for f in old:
             os.remove(f)
         label = build or os.path.basename(os.path.abspath(ref_dir))
@@ -666,7 +679,7 @@ if args.regen_ref:
             _pool_stop(f"reference regeneration failed for {label}, return code {result.returncode}")
             sys.exit(f"❌ Reference regeneration failed for {label} (return code {result.returncode}, "
                      f"see {log_name})")
-        n_new = len(glob.glob(os.path.join(ref_dir, "data_array*")))
+        n_new = len(glob.glob(os.path.join(ref_dir, "data_*.bin*")))
         print(f"✅ Reference for {label}: {n_new} file(s) in {wall:.1f}s")
         if pool:
             pool.mark(_ref_claim(build), "done", f"{n_new} file(s)\n")
@@ -785,9 +798,9 @@ for i in _run_indices():
             env.update(config_env(build))  # a run-time mode: CHUNK_AGGRESSIVE_COMPRESSION=1
         # NUMA binding: pin threads to cores so data stays on the local socket.
         # On this 4-socket machine, unbound threads migrate across sockets and
-        # hammer remote memory (huge slowdown). Overridable from the outer env.
-        env.setdefault("OMP_PROC_BIND", "close")
-        env.setdefault("OMP_PLACES", "cores")
+        # hammer remote memory (huge slowdown). A policy the outer env names is
+        # kept; an unspecific `true` (a module's) is read as close.
+        env = _numa.pinned_env(env)
         # The re-chunk decider's moves (the stats builds' trace on stderr):
         # log messages of level info, not written by default.
         env.setdefault("CHUNK_LOG", "warn,rechunk=info")

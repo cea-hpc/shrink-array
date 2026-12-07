@@ -36,7 +36,7 @@ Chaque tableau a, indexées par son numéro (`array_id`), trois lignes d'une ent
 
 | ligne | taille par chunk | contenu |
 |---|---|---|
-| `array_type_const_val` | 1 octet | le type de constante (0 ou 1) |
+| `const_slots` | 1 octet | le type de constante (0 ou 1) |
 | `array_second_value` | `sizeof(T)` octets par défaut | la seconde valeur du chunk |
 | `candidate_flags` | 1 octet | « déjà en liste de compression » |
 
@@ -52,7 +52,7 @@ d'objet, plus 2 octets et `sizeof(T)`), et donc celle qui gagne le plus à gross
 voir [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md).
 
 Quand un stockage est détruit (fin de vie du tableau, ou ancien stockage d'un rechunk), ses
-trois lignes sont **libérées** (`zero_any::Proxy::clear_array_is_int`), pas seulement vidées. Jusqu'en
+trois lignes sont **libérées** (`zero_any::Proxy::clear_chunk_tables`), pas seulement vidées. Jusqu'en
 septembre 2026, `clear()` gardait leur capacité, et chaque rechunk laissait les lignes de
 l'ancien stockage derrière lui : 3,5 Go sur le banc, avec 15 tableaux rechunkés.
 
@@ -123,7 +123,7 @@ chaque élément au premier élément du chunk) :
 - les chunks **uniformes à zéro** sont compressés au type 0 : `values` repasse à `first_value_buffer_` ;
 - les chunks **uniformes à une autre valeur** sont compressés au type 1 :
   `find_or_register_second_value` enregistre la valeur et rend le tableau partagé, que
-  `clear_int_st` installe par CAS comme pointeur `values` du chunk.
+  `compress_to_constant` installe par CAS comme pointeur `values` du chunk.
 
 Le tampon libéré rejoint la liste de réutilisation du thread après la période de grâce des
 sections de lecture. Le seuil de déclenchement vaut
@@ -140,11 +140,11 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|refusé| D1["steal_unmark de tous, renoncer"]
     D -->|accepté| E["classify_candidate à la taille de l'entrée :<br/>scan_constants contre 0 et l'élément 0"]
-    E -->|"tout = 0"| F["items ll_compt1"]
-    E -->|"tout = élément 0"| G["items ll_compt2"]
+    E -->|"tout = 0"| F["items compressible_to_first"]
+    E -->|"tout = élément 0"| G["items compressible_to_second"]
     E -->|"sinon"| N["steal_unmark tout de suite"]
-    F --> F1["clear_int_st, type 0 : case remise à zéro,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
-    G --> G1["find_or_register_second_value : valeur enregistrée,<br/>écrite dans la case, puis clear_int_st, type 1 :<br/>CAS values -> le tableau du registre"]
+    F --> F1["compress_to_constant, type 0 : case remise à zéro,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
+    G --> G1["find_or_register_second_value : valeur enregistrée,<br/>écrite dans la case, puis compress_to_constant, type 1 :<br/>CAS values -> le tableau du registre"]
     F1 --> R["free_block_to_pool après une période de grâce,<br/>steal_unmark"]
     G1 --> R
     R --> K["drapeaux de file : hand_back après le parcours, release à la end,<br/>écrit entre-temps -> remis en items,<br/>chunk déclencheur remis en items, finish()"]

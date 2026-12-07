@@ -289,9 +289,15 @@ inline void cpu_relax() noexcept
 /**
  * @brief Spin until @p done() is true or @p budget ns are spent.
  * @return @p done()'s last value: false means the caller must sleep.
- * @details Every 256 rounds the clock is read and the thread yields: when
- *          other threads want the cores (another runtime's idle workers, a
- *          busy machine), the one being waited for gets a turn.
+ * @details Every 64 rounds the clock is read, and the thread yields if it has
+ *          not for 50 us: when other threads want the cores (another runtime's
+ *          idle workers, a busy machine), the one being waited for gets a
+ *          turn. The yield is a sched_yield() system call: it used to come
+ *          every 256 rounds, which cpu_relax() makes a few microseconds on x86
+ *          (pause) but much less on AArch64, whose yield hint costs next to
+ *          nothing. strace on a 2x64-core Milan node (shrink_bench_std_zero_any_int64_dyn,
+ *          128 threads): 3.0 M sched_yield calls, 79 % of the traced system
+ *          call time; OpenMP's run, 148.
  */
 template <typename Done>
 [[nodiscard]] bool spin_for(long long budget, Done&& done) noexcept
@@ -300,7 +306,9 @@ template <typename Done>
     {
         return done();
     }
-    const auto start = std::chrono::steady_clock::now();
+    constexpr long long yield_every_ns = 50'000;
+    const auto          start          = std::chrono::steady_clock::now();
+    long long           last_yield     = 0; // ns since start
     for (unsigned i = 1;; ++i)
     {
         if (done())
@@ -308,14 +316,19 @@ template <typename Done>
             return true;
         }
         cpu_relax();
-        if ((i & 255U) == 0U)
+        if ((i & 63U) == 0U)
         {
-            if (std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
-                    .count() >= budget)
+            const long long elapsed =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+            if (elapsed >= budget)
             {
                 return done();
             }
-            std::this_thread::yield();
+            if (elapsed - last_yield >= yield_every_ns)
+            {
+                std::this_thread::yield();
+                last_yield = elapsed;
+            }
         }
     }
 }
@@ -326,6 +339,7 @@ template <typename Done>
  *        the hardware threads, and the caller sleeps at once (a spinning
  *        waiter would hold the core of a thread it waits for -- libgomp
  *        throttles its spin count the same way).
+ * @param done the condition, called until it returns true
  * @return @p done()'s last value: false means the caller must sleep.
  */
 template <typename Done>

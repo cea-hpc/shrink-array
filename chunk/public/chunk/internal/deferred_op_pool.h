@@ -24,7 +24,6 @@
 #include <type_traits> // std::conditional_t (DeferredByteAllocSlot)
 #include <utility>     // std::move
 #include <vector>      // std::vector
-#include <sys/mman.h>  // msync / MS_ASYNC (the block probe)
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 #include "chunk/config.h"                   // build_config::use_fast_alloc, build_config::deferred_pool_granularity
@@ -33,7 +32,6 @@
 #include "chunk/internal/pool_ledger.h"     // pool_ledger::on_op_alloc / on_ctx_alloc and the frees
 #include "chunk/internal/ring_log_debug.h"  // ring_log_op, dump_ring_for_addr, EventCode::op_alloc / EventCode::op_free
 #include "fast_allocators/internal/pmp_runtime.h" // fast_alloc::pmp::backend (the pools of exited threads)
-#include "chunk/log.h"                            // CHUNK_LOG (recycle)
 
 #if CHUNK_OPT_FAST_ALLOC
     #include "fast_allocators/slab_arena.h"   // fast_alloc::ArenaKind
@@ -172,7 +170,7 @@ struct FastAllocatorBase
 inline constexpr bool deferred_pools_outlive_thread =
     build_config::use_fast_alloc && ::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads;
 
-namespace detail
+namespace internal
 {
 /// @brief The op / ctx byte allocators of the threads that exited since the
 ///        last phase end (std backend; see deferred_pools_outlive_thread).
@@ -193,7 +191,7 @@ struct ExitedThreadPools
 struct NoInlineAlloc
 {
 };
-} // namespace detail
+} // namespace internal
 
 /**
  * @brief Per-element-type storage slot for the byte allocator of allocator().
@@ -214,6 +212,7 @@ struct DeferredByteAllocSlot
     using Alloc = fast_alloc::TCTypeAllocator<std::byte>;
     /// deferred_pools_outlive_thread, made dependent on T: the branch not
     /// taken below is then not checked (it names the other member's type).
+    // NOLINTNEXTLINE(bugprone-sizeof-expression): only there to depend on T
     static constexpr bool on_heap = deferred_pools_outlive_thread && sizeof(T) > 0;
 
     DeferredByteAllocSlot() = default;
@@ -233,7 +232,7 @@ struct DeferredByteAllocSlot
 
   private:
     /// The allocator, in the thread_local itself (OpenMP, serial).
-    [[no_unique_address]] std::conditional_t<on_heap, detail::NoInlineAlloc, Alloc> inline_{};
+    [[no_unique_address]] std::conditional_t<on_heap, internal::NoInlineAlloc, Alloc> inline_{};
     Alloc* heap_ = nullptr; ///< std backend: the allocator, on the heap
 };
 
@@ -248,7 +247,7 @@ inline void retire_exited_thread_pools()
     {
         std::vector<fast_alloc::TCTypeAllocator<std::byte>*> retired;
         {
-            auto&                  ex = detail::exited_thread_pools();
+            auto&                  ex = internal::exited_thread_pools();
             const std::scoped_lock lock(ex.mutex);
             retired.swap(ex.list);
         }
@@ -574,7 +573,7 @@ inline void reset_ctx_allocators()
  *  - allocs() is thread_local: only the calling thread's descriptor
  *    vector is cleared. Worker threads' registries are untouched.
  *  - FastAllocatorConcrete descriptors do not own the memory:
- *    allocator() (TCAllocator pool) and free_list() are STATIC
+ *    allocator() (InPayloadSlab pool) and free_list() are STATIC
  *    thread_local, independent of descriptor lifetime. Destroying
  *    descriptors releases nothing; blocks live for program lifetime.
  *

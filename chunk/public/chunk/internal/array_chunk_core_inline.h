@@ -81,7 +81,7 @@ void ArrayChunkCore<ChunkT>::assign_alloc_key()
     // already keyed keeps its key). A set costs one partly-filled slab per (rank, size),
     // for a benefit -- whole slabs emptied by the NEXT re-chunk -- that only a
     // re-chunked array collects.
-    if (alloc_key_ == 0 && !alloc_affinity_detail::g_eager && !alloc_affinity_detail::g_building_rechunk_storage)
+    if (alloc_key_ == 0 && !internal::g_eager && !internal::g_building_rechunk_storage)
     {
         return;
     }

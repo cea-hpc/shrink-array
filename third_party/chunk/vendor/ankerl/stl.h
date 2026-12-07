@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 // shrink-array vendored copy (unmodified).
 //   upstream: https://github.com/martinus/unordered_dense
-//   version : v5.3.3 (commit 7c58a8b7a48e790fe72f6508eb3b46317cbba9d5)
+//   version : v5.4.0 (commit 6d8ee70d02c1aed774c0070129ced6e71dfaccbd)
 //   license : MIT (below; third_party/licenses/unordered_dense-MIT.txt)
 // See third_party/README.md in the shrink-array repository.
 
 ///////////////////////// ankerl::unordered_dense::{map, set} /////////////////////////
 
 // A fast & densely stored hashmap and hashset based on robin-hood backward shift deletion.
-// Version 5.3.3
+// Version 5.4.0
 // https://github.com/martinus/unordered_dense
 //
 // Licensed under the MIT License <http://opensource.org/licenses/MIT>.
@@ -57,8 +57,9 @@
 // targeting GCC >= 13 with the (rewritten) win32 thread model, and
 // targeting Windows earlier than Vista (0x600).  GCC predefines
 // _REENTRANT when using the 'posix' model, and doesn't when using the
-// 'win32' model.
-#if defined __MINGW64__ && defined __GNUC__ && __GNUC__ >= 13 && !defined _REENTRANT
+// 'win32' model. __MINGW32__, not __MINGW64__: GCC defines __MINGW64__ for
+// 64 bit targets only, so that guard left 32 bit MinGW targeting XP broken.
+#if defined __MINGW32__ && defined __GNUC__ && __GNUC__ >= 13 && !defined _REENTRANT
 // _WIN32_WINNT is guaranteed to be defined here because of the
 // <cstdint> inclusion above.
 #    ifndef _WIN32_WINNT

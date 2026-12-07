@@ -27,6 +27,10 @@ endif ()
 find_package(Threads REQUIRED)
 
 option(CHUNK_STD_ALLOC "Use standard allocator for chunk." OFF)
+# Pure reads re-checked against the reclaim epoch instead of announced (read_reclaim.h).
+# Takes effect only where the argument holds -- x86-64 / AArch64, the fast allocator,
+# no ThreadSanitizer (chunk_config::optimistic_reads); OFF: the announce everywhere.
+option(CHUNK_OPTIMISTIC_READS "Optimistic pure reads where they are safe (x86-64, AArch64, fast allocator)" ON)
 
 # --- Multi-size declinations --------------------------------------------
 # The compile-time chunk size (static_chunk_size) is frozen per library by
@@ -156,6 +160,7 @@ _chunk_opt(CHUNK_OPT_MM_PROTECT CHUNK_MM_PROTECT)
 _chunk_opt(CHUNK_OPT_SECOND_VALUE_INDEXED CHUNK_SECOND_VALUE_INDEXED)
 _chunk_opt(CHUNK_OPT_AGGRESSIVE_COMPRESSION CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
 _chunk_opt(CHUNK_OPT_POOL_NO_REUSE CHUNK_POOL_NO_REUSE)
+_chunk_opt(CHUNK_OPT_OPTIMISTIC_READS CHUNK_OPTIMISTIC_READS)
 _chunk_opt(CHUNK_OPT_ALIGN_CHECK CHUNK_ALIGN_CHECK)
 _chunk_opt(CHUNK_OPT_FORCE_LEDGER CHUNK_FORCE_LEDGER)
 _chunk_opt(CHUNK_OPT_TEST_HOOKS CHUNK_TEST_HOOKS)
@@ -358,6 +363,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/cpu_pause.h
         public/chunk/internal/crtp_support.h
         public/chunk/internal/const_slot.h
+        public/chunk/internal/constant_walk.h
         public/chunk/internal/def_force_inline.h
         public/chunk/internal/deferred_lifecycle_check.h
         public/chunk/internal/deferred_op_pool.h
@@ -366,6 +372,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/freepath_counters.h
         public/chunk/internal/pow2.h
         public/chunk/internal/global_check.h
+        public/chunk/internal/host_device.h
         public/chunk/internal/immortal.h
         public/chunk/internal/in_t.h
         public/chunk/internal/invariant_check.h
@@ -560,6 +567,12 @@ function(chunk_add_variant target_name variant_define size is_dyn)
     target_compile_definitions(${target_name} PUBLIC CHUNK_DYNAMIC)
   elseif (NOT "${size}" STREQUAL "")
     target_compile_definitions(${target_name} PUBLIC CHUNK_SIZE=${size})
+  elseif (DEFINED CHUNK_SIZE)
+    # No size of its own (chunk, chunk_vector): built at the -DCHUNK_SIZE the
+    # top level adds to every TU of this tree, which an installed consumer
+    # does not see -- it compiled the headers at the default 64 against a
+    # library built at another size. Carried as a usage requirement.
+    target_compile_definitions(${target_name} PUBLIC CHUNK_SIZE=${CHUNK_SIZE})
   endif()
 
   # CHECK_OPTIM, CHUNK_STATS, CHUNK_STD_ALLOC and the other options shared by
@@ -755,7 +768,7 @@ endforeach()
 # The fast_allocators version chunk-config.cmake asks for (find_dependency).
 # fast_allocators/CMakeLists.txt, configured after this file, checks it against
 # its own ALLOCATORS_VERSION through this global property.
-set(CHUNK_FAST_ALLOCATORS_VERSION 2.5.0)
+set(CHUNK_FAST_ALLOCATORS_VERSION 3.0.0)
 set_property(GLOBAL PROPERTY CHUNK_FAST_ALLOCATORS_VERSION ${CHUNK_FAST_ALLOCATORS_VERSION})
 
 install(TARGETS ${_chunk_install_targets}

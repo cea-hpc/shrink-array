@@ -29,8 +29,8 @@ namespace shrink_array
 template <typename T>
 struct SecondValueInfo
 {
-    T   second_value{}; ///< the array's second constant
-    int idx      = 0;   ///< its slot in the second-value registry (chunk_config::no_second_value_index: none)
-    int array_id = 0;   ///< the array's table number
+    T   second_value{};   ///< the array's second constant
+    int second_index = 0; ///< its slot in the second-value registry (chunk_config::no_second_value_index: none)
+    int array_id     = 0; ///< the array's table number
 };
 } // namespace shrink_array

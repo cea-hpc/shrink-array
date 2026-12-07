@@ -37,6 +37,7 @@ class ShrinkArray(CMakePackage):
     version("develop", branch="develop")
     version("main", branch="main")
     version("cpp23", branch="cpp23")
+    version("0.4.1", tag="v0.4.1", commit="3c86cf1ba0e53af9a1feda8aa94954c310ec7b5e")
     version("0.4.0", tag="v0.4.0", commit="8300626e89f0a8a8a29565de9fdf426d0f842483")
     version("0.3.0", tag="v0.3.0", commit="7c979b1bf831fee3d452627cd9f3bcf73c181d8f")
     version("0.2.1", tag="v0.2.1", commit="0a524305e7f4e94713c993f14bb83040dc3fc09b")
@@ -106,8 +107,10 @@ class ShrinkArray(CMakePackage):
     depends_on("c", type="build")
     depends_on("cmake@3.20:", type="build")
     depends_on("tbb", when="+tbb")
-    # shrink_bench compresses its reference data (find_package(BZip2 REQUIRED)).
+    # shrink_bench compresses its reference data (find_package(BZip2 REQUIRED));
+    # with libzstd, much faster (SHRINK_BENCH_ZSTD, found when present).
     depends_on("bzip2", when="+examples")
+    depends_on("zstd", when="+examples")
     # The source checks registered as tests (scripts/check_*.py) and the scripts
     # the validation runs.
     depends_on("python@3.8:", type="test")

@@ -26,10 +26,11 @@
 #include <cstddef>     // std::size_t
 #include <type_traits> // std::remove_reference_t (the sweep's type)
 #include <utility>     // std::swap (the array swap)
+#include <vector>      // std::vector (the recycled slabs)
 
 #include "chunk/internal/in_t.h"                       // InT<T>: the captured state
 #include "chunk/internal/array_chunk_base.h"           // ArrayChunkBase: self().set_chunk_size, invalidate_proxies
-#include "chunk/internal/array_chunk_core.h"           // alloc_affinity_detail::RechunkStorageScope
+#include "chunk/internal/array_chunk_core.h"           // internal::RechunkStorageScope
 #include "chunk/internal/array_chunk_rechunk.h"        // RechunkSupport, the class these bodies belong to
 #include "chunk/internal/array_chunk_rechunk_refill.h" // RechunkSupport::Refill (rechunk_refill)
 #include "chunk/internal/array_chunk_rechunk_trace.h"  // RechunkPhaseTrace
@@ -40,6 +41,7 @@
 #include "chunk/config.h"                              // build_config::threaded, use_fast_alloc, any_check
 #include "chunk/internal/chunk_size_policy.h"          // set_*_chunk_size, DynChunkSizeGuard, BirthAtActiveSize
 #include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED (the identity swap)
+#include "chunk/internal/env_parse.h"                  // env_flag (CHUNK_RECHUNK_SWEEP_ADVISE)
 
 namespace shrink_array
 {
@@ -129,8 +131,8 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         // (guaranteed elision: tmp is the lambda's return object).
         Derived tmp = [total]
         {
-            const alloc_affinity_detail::RechunkStorageScope affinity_scope;
-            const BirthAtActiveSize                          birth_scope;
+            const internal::RechunkStorageScope affinity_scope;
+            const BirthAtActiveSize             birth_scope;
             return Derived(total);
         }();
 
@@ -192,6 +194,7 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         swap(self().alloc_key_, tmp.alloc_key_);
         self().swap_dirty_bitset(tmp);
         swap(self().m_size_, tmp.m_size_);
+        swap(self().elem_count_, tmp.elem_count_);
         swap(self().chunk_count_, tmp.chunk_count_);
         swap(self().size_policy_, tmp.size_policy_);
         self().invalidate_proxies();
@@ -265,7 +268,7 @@ void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, uns
     // per-type pool every array below CHUNK_ALLOC_AFFINITY_MIN_BYTES falls
     // back to, where most of that residue sits.
     //
-    // Sweeping a SHARED pool means trusting nn_ref, which the hot path may
+    // Sweeping a SHARED pool means trusting n_live, which the hot path may
     // not do: manage_full_empty() fires on every free, concurrently, where a
     // transient zero is possible. This runs at the serial, quiescent end of a
     // re-chunk, with no concurrent free in flight, so an empty slab is empty.
@@ -274,6 +277,29 @@ void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, uns
     if constexpr (build_config::use_fast_alloc && build_config::threaded)
     {
         const DynChunkSizeGuard at_old{old_size};
+        // By default the empty slabs go to the value arena, resident, as the
+        // slices' do (Refill::run_slice): the next re-chunk and the next writes
+        // allocate about as much at the same slab size and take them back
+        // without a page fault. Advising them away cost, per re-chunk, a
+        // madvise per run of adjacent slabs (a TLB shootdown to every CPU of
+        // the process each) and then one page fault and kernel zeroing per page
+        // when they were allocated again: on Turin, 128 threads, zero_or_value
+        // int64 dyn --multiply 10, ~89 M page faults for ~336 GiB advised per
+        // run. CHUNK_RECHUNK_SWEEP_ADVISE=1 advises them away as before.
+        static const bool advise = env_flag("CHUNK_RECHUNK_SWEEP_ADVISE");
+        if (!advise)
+        {
+            std::vector<void*> scratch;
+            for (int r = 0; r < CHUNK_PMP_RANK_BOUND; ++r)
+            {
+                if (old_key != 0)
+                {
+                    (void)ChunkType::get_chunk_allocator(r, old_key).recycle_empty_slabs(scratch);
+                }
+                (void)ChunkType::get_chunk_allocator(r, 0u).recycle_empty_slabs(scratch);
+            }
+            return;
+        }
         // Every rank, both keys, into ONE sweep: the abandoned set's slabs were
         // carved back to back across ranks, so one madvise per contiguous run
         // instead of one per slab (each one a TLB shootdown on every CPU).
@@ -322,8 +348,8 @@ void RechunkSupport<Derived, true>::log_old_pool_census(unsigned int old_key, un
                     for (; node != nullptr; node = node->next)
                     {
                         ++occ.slabs;
-                        occ.live += static_cast<std::size_t>(node->nn_ref);
-                        if (node->nn_ref == 0)
+                        occ.live += static_cast<std::size_t>(node->n_live);
+                        if (node->n_live == 0)
                         {
                             ++occ.empty;
                         }

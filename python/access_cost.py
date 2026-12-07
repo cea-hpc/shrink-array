@@ -19,8 +19,9 @@ The build dir is the configured tree (a perf configuration: Release, no CHECK);
 the binaries are looked for under examples/access_cost, at the build's
 CHUNK_DEFAULT_SIZE unless --chunk-size says otherwise. A run that fails or
 prints no CSV is listed under the table, and the exit code is then 1. The runs
-are pinned (OMP_PROC_BIND=close, OMP_PLACES=cores) unless the environment sets
-them.
+are pinned (OMP_PROC_BIND=close, OMP_PLACES=cores) unless the environment names
+another policy: an unspecific OMP_PROC_BIND=true (Grace's gcc modules set it) is
+read as close, since libomp spreads it over the sockets (numa_launch.pinned_env).
 """
 import argparse
 import csv
@@ -42,6 +43,19 @@ except ImportError:
 
     def normalize_variant(label):
         return label
+
+try:
+    from numa_launch import pinned_env
+except ImportError:
+    def pinned_env(env):   # copied alone: numa_launch.pinned_env's rule
+        out = dict(env)
+        if str(out.get("OMP_PROC_BIND", "")).strip().lower() in ("", "true"):
+            out["OMP_PROC_BIND"] = "close"
+        if not str(out.get("OMP_PLACES", "")).strip():
+            out["OMP_PLACES"] = "cores"
+        if not str(out.get("OMP_WAIT_POLICY", "")).strip():
+            out["OMP_WAIT_POLICY"] = "active"
+        return out
 
 CASES = ["read-varied", "read-constant", "read-random", "write-varied", "write-fresh", "rmw", "read-second", "read-bulk"]
 
@@ -95,10 +109,8 @@ def find_binary(build, variant, size):
 
 def run_one(binary, threads, n, reps):
     """(rows, None), or ([], why) for a run that gave no row: main() counts those."""
-    env = dict(os.environ)
+    env = pinned_env(os.environ)
     env["OMP_NUM_THREADS"] = str(threads)
-    env.setdefault("OMP_PROC_BIND", "close")
-    env.setdefault("OMP_PLACES", "cores")
     cmd = [str(binary), "--csv", "--reps", str(reps)] + (["--n", str(n)] if n else [])
     res = subprocess.run(cmd, env=env, capture_output=True, text=True)
     if res.returncode != 0:

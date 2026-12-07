@@ -37,7 +37,10 @@ cmake --build build -j && export PATH=$PWD/build/bin:/usr/lib/llvm-19/bin:$PATH
 ```
 
 Without root, Spack provides the same (`spack install llvm@19 +clang`, then the `cmake` lines above
-against its prefix). Then, from the repository:
+against its prefix), or a container of that Ubuntu (podman, the lines above inside it). Check the
+build against `run_genmc.sh` before believing a verdict: one built against LLVM 21 (an install of
+per-component libraries, without RTTI) got 38 of its 110 verdicts wrong, mutations accepted and the
+C11 seqlock refused, in every model. Then, from the repository:
 
 ```shell
 formal/run_genmc.sh            # every configuration and mutation, RC11; exit 1 on a verdict not expected
@@ -179,6 +182,36 @@ reads a value the chunk never held, and the grace period terminates.
 
 The protocol holds, every mutation is refused, and the two lines marked F3 and F4 are the
 library as it was before this work (section 8): refused as it was, passing as it is.
+
+### 6.1 The optimistic readers (`formal/optimistic_read.c`)
+
+The same handshake with the reader of `chunk_config::optimistic_reads` (section 5.5 of
+[synchronisation_dekker.md](synchronisation_dekker.md)): it announces nothing, loads the epoch,
+`values` and the element (NELEMS = 1, or a block of 2 and its fold), and re-checks the epoch with
+an address that depends on the value. The pass steals the buffer, bumps the epoch, and reuses the
+block at once -- poison stores, by its own thread or, with `RECYCLER_THREAD`, by another one
+handed the block through a flag. The block is never freed: the premise of the protocol. The
+property: a read the re-check accepts never returns the poison. Every case names its memory
+model: the argument is the hardware's, so the verdict must differ between them -- correct under
+ARMv8 and TSO, refused under RC11 and IMM, which is the calibration that the model sees the
+difference. GenMC 0.20, 2026-11-25 (on branch exp/optimistic-read, the same protocol):
+
+| case | ARMv8 | TSO | RC11 | IMM |
+|---|---|---|---|---|
+| source: 1 element; a block of 2; 2 readers x 2 reads; the block reused by another thread | pass | pass | fail (block of 2) | fail (block of 2, with or without a release fence in the pass) |
+| `ENTRY_DEP`: the epoch relaxed, `values` at an address that depends on it (clang's entry) | pass | pass | -- | -- |
+| `MUT_ENTRY_NO_DEP`: `values` relaxed without the dependency | fail | pass (TSO keeps load order) | -- | -- |
+| `MUT_NO_RECHECK`; `MUT_BUMP_AFTER_RELEASE` | fail | fail | -- | -- |
+| `MUT_RECHECK_UNORDERED`; `MUT_ENTER_RELAXED` | fail | pass (TSO) | -- | -- |
+| `MUT_FOLD_FIRST_ONLY`: the block's dependency on element 0 only | fail | -- | -- | -- |
+| `SHAPE_FENCE` (an acquire fence before the re-check) alone; with `PASS_RELEASE_FENCE` (the C11 seqlock) | -- | pass, the block reused by another thread too | fail; pass | --; pass |
+| the C11 seqlock, the block reused by another thread | -- | -- | fail (its stores need a release too) | -- |
+
+`SHAPE_FENCE` under TSO is the block reads' own shape on x86 (`read_reclaim::fold_block` is false
+there): it passes, with the block reused by the pass's thread (8 executions) or by another one (13),
+GenMC 0.20 against LLVM 19, 2026-11-27, every other verdict of `run_genmc.sh` as expected (110
+cases). Its native build (`formal/CMakeLists.txt`) runs on every push, on x86
+and AArch64 (`ctest -L formal`, ci.yml).
 
 ## 7. The model of handshake 4: motif readers against the rewrites of the offset slot
 

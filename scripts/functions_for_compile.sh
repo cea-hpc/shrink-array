@@ -136,12 +136,52 @@ hardening_opts_for() {  # <cmake-args> → echo extra -D flags ("" if none)
     printf '%s' "${out# }"
 }
 
-# Insert the hardening flags into a full `... cmake -S ... -B ... [|| fallback]`
+# --lto (CHUNK_LTO=on, compile_all.sh / compile_all_gnu.sh): link-time
+# optimisation, CMake's CMAKE_INTERPROCEDURAL_OPTIMIZATION (-flto=auto with
+# GCC, -flto=thin with Clang and its derivatives; the archives through gcc-ar /
+# llvm-ar, which CMake picks next to the compiler). Only on the optimised
+# builds: not on Debug, not on a sanitizer build, not with nvc++ (no IPO in
+# CMake for NVHPC). Every other configure gets an explicit OFF, so that a
+# cache left ON by an earlier --lto run does not stay so. The flag lives in the
+# cache of the build dir: point CHUNK_BUILD_ROOT elsewhere for an LTO run to
+# keep the non-LTO builds next to it (a switch rebuilds the dir in full).
+lto_opts_for() {  # <cmake-args or cmd-string> → echo the IPO -D flag
+    local args=$1
+    case "$args" in *CMAKE_INTERPROCEDURAL_OPTIMIZATION*) return 0 ;; esac
+    if [ "${CHUNK_LTO:-off}" = on ]; then
+        case "$args" in
+            *-DCMAKE_BUILD_TYPE=Debug*|*-DCHUNK_SANITIZER=*|*nvc++*|*nvcxx*) ;;
+            *) printf '%s' "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON"; return 0 ;;
+        esac
+    fi
+    printf '%s' "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF"
+}
+
+# --pgo=generate|use (CHUNK_PGO): profile-guided optimisation, the CMake
+# option CHUNK_PGO (top-level CMakeLists.txt): GENERATE instruments, USE
+# recompiles with the profiles the instrumented executables wrote into their
+# build dir (pgo-profile/). The same optimised builds as --lto; OFF elsewhere,
+# and on every build of a run without --pgo.
+pgo_opts_for() {  # <cmake-args or cmd-string> → echo the CHUNK_PGO -D flag
+    local args=$1
+    case "$args" in *-DCHUNK_PGO=*) return 0 ;; esac
+    case "${CHUNK_PGO:-off}" in
+        generate|use)
+            case "$args" in
+                *-DCMAKE_BUILD_TYPE=Debug*|*-DCHUNK_SANITIZER=*|*nvc++*|*nvcxx*) ;;
+                *) printf '%s' "-DCHUNK_PGO=$(printf '%s' "$CHUNK_PGO" | tr '[:lower:]' '[:upper:]')"; return 0 ;;
+            esac ;;
+    esac
+    printf '%s' "-DCHUNK_PGO=OFF"
+}
+
+# Insert the hardening, LTO and PGO flags into a full `... cmake -S ... -B ... [|| fallback]`
 # command string (compile_all.sh style). Flags go before any trailing `||` so
 # the fallback branch is preserved; cmake does not care about -D ordering.
 __with_hardening() {  # <cmd-string> → echo rewritten command
     local cmd=$1 extra
     extra=$(hardening_opts_for "$cmd")
+    extra="${extra:+$extra }$(lto_opts_for "$cmd") $(pgo_opts_for "$cmd")"
     [ -z "$extra" ] && { printf '%s' "$cmd"; return 0; }
     case "$cmd" in
         *" || "*) printf '%s %s || %s' "${cmd%% || *}" "$extra" "${cmd#* || }" ;;
@@ -774,14 +814,18 @@ __jobs_for_budget() {  # <mb-per-job>
 # A --target that keeps fewer configurations than CHUNK_MAX_JOBS leaves the
 # other slots empty, and their share of the cores with them: --target=omp-gnu
 # alone ran ONE build with a quarter of the budget (2 compile jobs on a
-# 24-thread machine). Size the slots by what can actually run.
-if [ -n "${CHUNK_BUILD_TARGET:-}" ] && [ -z "$__max_jobs_given" ]; then
+# 24-thread machine). Size the slots by what can actually run. An explicit
+# --jobs is capped too: it is an upper bound on builds at a time, and slots
+# beyond the selected builds only shrink each one's share (--target=omp-oneapi
+# --jobs=160 compiled on 1 core out of 160).
+if [ -n "${CHUNK_BUILD_TARGET:-}" ]; then
     __n_selected=0
     for __n in $(known_build_names "$(dirname "${BASH_SOURCE[0]}")/compile_all.sh" \
                                    "$(dirname "${BASH_SOURCE[0]}")/compile_all_gnu.sh"); do
         __target_wants "$__n" && __n_selected=$(( __n_selected + 1 ))
     done
     if [ "$__n_selected" -ge 1 ] && [ "$__n_selected" -lt "$CHUNK_MAX_JOBS" ]; then
+        [ -n "$__max_jobs_given" ] && __capped_from=$CHUNK_MAX_JOBS
         CHUNK_MAX_JOBS="$__n_selected"
         export CHUNK_MAX_JOBS # compile_all_gnu.sh, run by compile_all.sh, shares the slots
     fi
@@ -838,6 +882,10 @@ fi
 printf '[JOBS] %s usable core(s), %s build(s) at a time, %s compile job(s) each (%s) -> ~%s compiler process(es)\n' \
        "$__ncores" "$CHUNK_MAX_JOBS" "$CMAKE_BUILD_PARALLEL_LEVEL" "$__derived" \
        "$(( CHUNK_MAX_JOBS * CMAKE_BUILD_PARALLEL_LEVEL ))"
+if [ -n "${__capped_from:-}" ]; then
+    printf '[JOBS] %s build(s) at a time instead of --jobs=%s: --target selects only %s configuration(s)\n' \
+           "$CHUNK_MAX_JOBS" "$__capped_from" "$CHUNK_MAX_JOBS"
+fi
 if [ -n "${__narrowed_from:-}" ]; then
     printf '[JOBS] %s build(s) at a time instead of %s: the budget gives each at least %s job(s) (CHUNK_MIN_JOBS_PER_BUILD; --jobs=N overrides)\n' \
            "$CHUNK_MAX_JOBS" "$__narrowed_from" "$CHUNK_MIN_JOBS_PER_BUILD"
@@ -980,7 +1028,7 @@ if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && 
     fi
     unset __js_size __js_fifo
 fi
-unset __ncores __derived __quota __mem_mb __mem_source __narrowed_from
+unset __ncores __derived __quota __mem_mb __mem_source __narrowed_from __capped_from
 
 launch_build() {  # <build-dir> [cmake --build extra args…]
     local dir=$1; shift
@@ -1696,7 +1744,7 @@ compile_with_cmake() {
     local _hard
     _hard=$(hardening_opts_for "$cmake_args")
     [ -n "$_hard" ] && cmake_args="$cmake_args $_hard"
-    cmake_args="$cmake_args$(__ninja_opt)"
+    cmake_args="$cmake_args $(lto_opts_for "$cmake_args") $(pgo_opts_for "$cmake_args")$(__ninja_opt)"
 
     if [ "$DRYRUN" = true ]; then
         if [ "$BUILD_ONLY" = false ]; then

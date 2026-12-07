@@ -105,6 +105,42 @@ def interleave_nodes(env):
     return sorted({c2n[c] for c in used if c in c2n})
 
 
+def pinned_env(env):
+    """A copy of @p env with the OpenMP threads pinned: OMP_PROC_BIND close
+    unless it names a policy, OMP_PLACES cores unless set.
+
+    Why not a default the environment overrides: the gcc modules of Grace
+    (gcc/15.2.0, gcc/16.1.0) setenv OMP_PROC_BIND=true. `true` names no
+    policy, and the runtimes differ on it: libgomp keeps the threads packed
+    on the first socket, libomp spreads them over the 4 sockets (rank r on
+    core 4r), its pages then evenly on the 4 nodes. shrink_bench zero_any,
+    72 threads, compute: llvm 10.0-10.4 s under `true`, 6.3 s under close;
+    gcc 6.6 s either way. `true` is therefore read as close; a policy the
+    caller names (close, spread, primary, master, a list, false) is kept.
+
+    OMP_WAIT_POLICY active unless set: libgomp's default spins a while, then
+    sleeps in the kernel, and waking a team of 256 threads over GH200's 4
+    sockets at each region cost shrink_bench zero_any@dyn 11.2 s of compute
+    against 6.75 s active (6.5 s at 128 threads, either way): the curves
+    turned down past 128 threads for the runtime, not the library. A run that
+    shares its cores (a build beside it) should pass OMP_WAIT_POLICY=passive.
+    """
+    out = dict(env)
+    if str(out.get("OMP_PROC_BIND", "")).strip().lower() in ("", "true"):
+        out["OMP_PROC_BIND"] = "close"
+    if not str(out.get("OMP_PLACES", "")).strip():
+        out["OMP_PLACES"] = "cores"
+    if not str(out.get("OMP_WAIT_POLICY", "")).strip():
+        out["OMP_WAIT_POLICY"] = "active"
+    return out
+
+
+def binding_line(env):
+    """`OMP_PROC_BIND=... OMP_PLACES=... OMP_WAIT_POLICY=...` of @p env, for a run's header."""
+    return (f"OMP_PROC_BIND={env.get('OMP_PROC_BIND', '')} OMP_PLACES={env.get('OMP_PLACES', '')} "
+            f"OMP_WAIT_POLICY={env.get('OMP_WAIT_POLICY', '')}")
+
+
 def interleave_prefix(env, mode="auto"):
     """`numactl --interleave=<nodes>` when the run spans 2+ CPU nodes, else []."""
     if mode == "off" or not _numactl():

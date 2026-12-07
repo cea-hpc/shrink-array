@@ -34,7 +34,9 @@ Un **run** est un dossier sur le calculateur, `<dossier des runs>/<id>/` :
 
 ## 2. Prérequis et lancement
 
-- Sur le portable : Python 3.9 ou plus récent et **PySide6** 6.2 ou plus récent (`pip install PySide6`).
+- Sur le portable : Python 3.9 ou plus récent et **PySide6** 6.2 ou plus récent : `pip install ".[gui]"`
+  depuis la racine du dépôt (`pyproject.toml` déclare les dépendances des outils ; il n'installe aucun
+  module, l'interface se lance toujours depuis `python/`).
 - Sur le calculateur : Python 3.6 ou plus récent, le dépôt shrink-array cloné, et la commande de
   soumission du site pour le mode batch (`ccc_msub` sur inti ; voir §6).
 - Une connexion maître ssh ouverte, une fois par session :
@@ -114,8 +116,8 @@ et `--exec` ont un bouton « Choisir… » qui liste les configurations et les e
 trouvés sur le calculateur.
 
 **Compiler sur plusieurs nœuds.** Avec « Nœuds » N > 1 et « N jobs d'un nœud », « Soumettre » crée N jobs batch d'un
-nœud chacun, avec les mêmes directives et la même commande plus `--pool=<l'id de la
-soumission>`. Ils apparaissent dans le tableau comme `compile_all.sh [k/N]`, runs `<id>-n1` à
+nœud chacun, avec les mêmes directives et la même commande plus ``--pool=<l'id de la
+soumission>``. Ils apparaissent dans le tableau comme `compile_all.sh [k/N]`, runs `<id>-n1` à
 `<id>-nN`. Chaque job parcourt les configurations dans l'ordre habituel et ne construit une
 configuration que s'il est le premier à la réclamer (un `mkdir` atomique dans
 `$CHUNK_BUILD_ROOT/.pools/<id>/`) ; il saute celles qu'un autre job a réclamées. La charge
@@ -341,7 +343,7 @@ Pour en écrire un, copier un exemple dans `~/.config/shrink_gui/site.toml` et l
 | `[detached]` | la commande du mode détaché et ses options de durée et de QoS ; absente si le site n'en a pas |
 | `[qos]` | les limites des QoS en attendant que la vérification de la connexion les lise |
 | `[partitions.<nom>]` | libellé, architecture, directives, lanceur, options du mode détaché |
-| `[discovered]` | les gabarits des partitions que liste `[batch] partition_info` (`ccc_mpinfo`, `sinfo -o '%P %c %D %a'`) et que `[partitions]` ne décrit pas : directives, lanceur et options du mode détaché avec `{name}` et `{cores}` (les cœurs d'un nœud), un motif sur le nom pour les partitions ARM (`arm`, les autres sont x86) et un pour celles à ne pas proposer (`skip`) |
+| `[discovered]` | les gabarits des partitions que liste `[batch] partition_info` (`ccc_mpinfo`, ``sinfo -o '%P %c %D %a'``) et que `[partitions]` ne décrit pas : directives, lanceur et options du mode détaché avec `{name}` et `{cores}` (les cœurs d'un nœud), un motif sur le nom pour les partitions ARM (`arm`, les autres sont x86) et un pour celles à ne pas proposer (`skip`) |
 | `[defaults."<programme>".<arch>]` | les valeurs par défaut des options par programme et architecture (`{build_root}` est celle du site) |
 
 Les partitions que liste la machine sont lues à chaque vérification de la connexion et mémorisées
@@ -372,10 +374,12 @@ se change en haut à droite (français ou anglais).
 ## 7. Tests
 
 ```sh
+pip install ".[test]"   # pytest et PySide6, depuis la racine du dépôt
 cd python && python3 -m pytest shrink_gui/tests -q
 ```
 
-Les tests tournent sans écran (`QT_QPA_PLATFORM=offscreen`) contre un faux calculateur local :
+La CI les lance aux versions que fixe `python/constraints-ci.txt`
+(`pip install -c python/constraints-ci.txt ".[test]"`). Les tests tournent sans écran (`QT_QPA_PLATFORM=offscreen`) contre un faux calculateur local :
 de faux `ssh`, `ccc_msub`, `squeue`, `ccc_mdel`, `ccc_mprun`, `ccc_mqinfo` et `ccc_mpinfo` (`tests/fakes`), avec
 le fichier de site d'inti quel que soit le contenu de `~/.config` ; `test_site.py` fait aussi
 tourner un site Slurm standard (faux `sbatch` et `scancel`).

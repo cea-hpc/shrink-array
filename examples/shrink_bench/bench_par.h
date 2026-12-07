@@ -65,7 +65,8 @@
 #pragma once
 
 #include <algorithm>       // std::min (the block schedule's last block), std::sort, std::adjacent_find (shared%)
-#include <atomic>          // std::atomic_ref (the reductions' partials, atomic_add)
+#include <array>           // std::array (rank_timing::Call's lap labels)
+#include <atomic>          // std::atomic_ref (the reductions' partials, atomic_add), std::atomic
 #include <cstddef>         // std::size_t (the TBB thread count)
 #include <cstdint>         // std::uint64_t (the TBB regions' construct numbers)
 #include <cstdlib>         // std::abort (a construct the TBB regions do not have)
@@ -78,7 +79,7 @@
 #include <source_location> // std::source_location (the timed call sites)
 #include <string>          // std::string (a call site's name)
 #include <string_view>     // std::string_view (its file name)
-#include <thread>          // std::this_thread::yield (BENCH_TBB_LINGER_US)
+#include <thread>          // std::this_thread::yield (SpinWait)
 #include <vector>          // std::vector (a call's rank times, the sites)
 
 #include "bench_int.h"                // Int
@@ -193,6 +194,22 @@ struct Site
     double      max_late  = 0; ///< the latest rank start of all calls
     long long   shared    = 0; ///< calls in which a thread ran two ranks or more (TBB)
     long long   threads   = 0; ///< sum over calls of the distinct threads that ran ranks (TBB)
+
+    /// @brief One segment between two lap() points of the site's calls, by label.
+    struct Lap
+    {
+        std::string            label;
+        long long              calls  = 0;
+        double                 mean   = 0; ///< sum over calls of the ranks' mean time in the segment
+        double                 max    = 0; ///< sum over calls of the slowest rank's time in the segment
+        double                 excess = 0; ///< sum over calls of (the last rank to end's time - the mean)
+        std::vector<long long> slowest;    ///< per rank: calls in which it was the slowest in the segment
+        std::vector<double>    rank_time;  ///< per rank: sum over calls of its time in the segment
+    };
+    std::vector<Lap>       laps;
+    std::vector<long long> last_rank;     ///< per rank: calls (with laps) in which it ended the region last
+    long long              lap_calls = 0; ///< calls with laps (every rank the same number)
+    double                 lap_gap   = 0; ///< sum over those calls of (the last rank's end - the mean end)
 };
 
 /// @brief TBB: the workers in the bench's arena now, and how many entered and
@@ -216,9 +233,42 @@ struct Call
     }
     std::vector<double> start;
     std::vector<double> end;
-    std::vector<int>    thread;            ///< TBB: each rank's thread index in the arena; empty otherwise
-    Clock::time_point   t0 = Clock::now(); ///< last: the vectors are allocated before it
+    std::vector<int>    thread; ///< TBB: each rank's thread index in the arena; empty otherwise
+
+    /// @brief lap() points a rank records per call, at most.
+    static constexpr int max_laps = 16;
+    std::vector<double>  lap_at   = std::vector<double>(start.size() * max_laps); ///< rank k's i-th: [k * max_laps + i]
+    std::vector<int>     lap_count = std::vector<int>(start.size(), 0);           ///< each rank's own entry
+    std::array<const char*, max_laps> lap_label{};                                ///< rank 0's labels
+
+    Clock::time_point t0 = Clock::now(); ///< last: the vectors are allocated before it
 };
+
+/// @brief The outermost region being timed, for lap() (nullptr: none). One at a
+///        time: the bench's regions are called one after the other.
+inline std::atomic<Call*> active_call{nullptr};
+
+/// @brief Rank @p rank of the timed region reached the point @p label.
+inline void lap(int rank, const char* label) noexcept
+{
+    Call* const c = active_call.load(std::memory_order_relaxed);
+    if (c == nullptr || rank < 0 || static_cast<std::size_t>(rank) >= c->lap_count.size())
+    {
+        return;
+    }
+    const auto k = static_cast<std::size_t>(rank);
+    int&       i = c->lap_count[k];
+    if (i >= Call::max_laps)
+    {
+        return;
+    }
+    c->lap_at[(k * Call::max_laps) + static_cast<std::size_t>(i)] = seconds(Clock::now() - c->t0);
+    if (k == 0)
+    {
+        c->lap_label[static_cast<std::size_t>(i)] = label;
+    }
+    ++i;
+}
 
 /**
  * @brief TBB: the library's teams, timed by the bench's team launcher
@@ -410,6 +460,7 @@ class Registry
             ++slot_calls_;
         }
         Site& s = site(loc);
+        record_laps(s, c);
         ++s.calls;
         s.wall += w;
         s.busy += bsum;
@@ -457,7 +508,7 @@ class Registry
         std::string            name(cut == std::string_view::npos ? file : file.substr(cut + 1));
         name += ':';
         name += std::to_string(loc.line());
-        for (auto& s : sites_)
+        for (const auto& s : sites_)
         {
             if (s->name == name)
             {
@@ -538,8 +589,172 @@ class Registry
                          sp(s->busy), sp(s->imbalance), sp(s->launch), sp(s->tail), 1e3 * s->late / calls,
                          1e3 * s->max_late, shared);
         }
+        for (const Site* s : order)
+        {
+            report_laps(*s);
+        }
         report_slots();
         report_arena();
+    }
+
+    /// @brief Split a call's ranks between its lap() points: per segment, the
+    ///        mean and slowest rank's times, and how much longer the rank that
+    ///        ended last spent in it than the mean. Those excesses add up to that
+    ///        rank's end minus the mean end (plus its start's lead, ~0): which
+    ///        segment made it last. Skipped unless every rank has the same laps.
+    static void record_laps(Site& s, const Call& c)
+    {
+        const std::size_t n = c.start.size();
+        if (n == 0 || c.lap_count[0] == 0)
+        {
+            return;
+        }
+        const auto m = static_cast<std::size_t>(c.lap_count[0]);
+        for (std::size_t k = 1; k < n; ++k)
+        {
+            if (static_cast<std::size_t>(c.lap_count[k]) != m)
+            {
+                return;
+            }
+        }
+        std::size_t last     = 0;
+        double      mean_end = 0;
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            last = c.end[k] > c.end[last] ? k : last;
+            mean_end += c.end[k] / static_cast<double>(n);
+        }
+        const auto at = [&c, m](std::size_t k, std::size_t j) // segment j's end for rank k
+        { return j < m ? c.lap_at[(k * Call::max_laps) + j] : c.end[k]; };
+        for (std::size_t j = 0; j <= m; ++j)
+        {
+            Site::Lap& l = lap_of(s, j < m ? c.lap_label[j] : nullptr);
+            if (l.slowest.size() < n)
+            {
+                l.slowest.resize(n, 0);
+                l.rank_time.resize(n, 0.0);
+            }
+            double      mean    = 0;
+            double      max     = 0;
+            std::size_t slowest = 0;
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                const double d = at(k, j) - (j == 0 ? c.start[k] : at(k, j - 1));
+                mean += d / static_cast<double>(n);
+                slowest = d > max ? k : slowest;
+                max     = std::max(max, d);
+                l.rank_time[k] += d;
+            }
+            ++l.slowest[slowest];
+            const double mine = at(last, j) - (j == 0 ? c.start[last] : at(last, j - 1));
+            ++l.calls;
+            l.mean += mean;
+            l.max += max;
+            l.excess += mine - mean;
+        }
+        ++s.lap_calls;
+        s.lap_gap += c.end[last] - mean_end;
+        if (s.last_rank.size() < n)
+        {
+            s.last_rank.resize(n, 0);
+        }
+        ++s.last_rank[last];
+    }
+
+    static Site::Lap& lap_of(Site& s, const char* label)
+    {
+        const std::string name = label != nullptr ? label : "(last lap to the rank's end)";
+        for (auto& l : s.laps)
+        {
+            if (l.label == name)
+            {
+                return l;
+            }
+        }
+        s.laps.emplace_back();
+        s.laps.back().label = name;
+        return s.laps.back();
+    }
+
+    /// @brief The lap() segments of @p s, in their first order, ms per call.
+    static void report_laps(const Site& s)
+    {
+        if (s.laps.empty() || s.lap_calls == 0)
+        {
+            return;
+        }
+        const double calls = static_cast<double>(s.lap_calls);
+        std::fprintf(stderr,
+                     "[rank-timing] %s by lap (%lld calls; the last rank ends %.3f ms after the mean, per call):\n",
+                     s.name.c_str(), s.lap_calls, 1e3 * s.lap_gap / calls);
+        std::fprintf(stderr, "[rank-timing]   %-30s %8s %10s %10s %9s %12s %8s\n", "segment (ends at)", "calls",
+                     "mean ms", "max ms", "max/mean", "last rank +ms", "% of gap");
+        for (const Site::Lap& l : s.laps)
+        {
+            const double lc = l.calls > 0 ? static_cast<double>(l.calls) : 1.0;
+            std::fprintf(stderr, "[rank-timing]   %-30s %8lld %10.3f %10.3f %9.2f %12.3f %8.1f\n", l.label.c_str(),
+                         l.calls, 1e3 * l.mean / lc, 1e3 * l.max / lc, l.mean > 0 ? l.max / l.mean : 0.0,
+                         1e3 * l.excess / lc, s.lap_gap > 0 ? 100.0 * l.excess / s.lap_gap : 0.0);
+        }
+        // Who is late: a rank often the slowest points at a cause tied to the
+        // rank (its slice's data, its memory); a spread-out count, at noise.
+        top_ranks("ended the region last", s.last_rank, nullptr, calls);
+        for (const Site::Lap& l : s.laps)
+        {
+            if (l.mean > 0.05 * s.lap_gap || &l == &s.laps.front())
+            {
+                const std::string what = "slowest in " + l.label;
+                top_ranks(what.c_str(), l.slowest, &l.rank_time, static_cast<double>(l.calls));
+            }
+        }
+    }
+
+    /// @brief The 8 ranks @p count names most often, as % of @p calls, with
+    ///        each one's mean time in the segment against all ranks' (@p time).
+    static void
+    top_ranks(const char* what, const std::vector<long long>& count, const std::vector<double>* time, double calls)
+    {
+        if (count.empty() || calls <= 0)
+        {
+            return;
+        }
+        std::vector<std::size_t> idx(count.size());
+        for (std::size_t k = 0; k < idx.size(); ++k)
+        {
+            idx[k] = k;
+        }
+        std::sort(idx.begin(), idx.end(), [&count](std::size_t a, std::size_t b) { return count[a] > count[b]; });
+        std::size_t distinct = 0;
+        for (const long long v : count)
+        {
+            distinct += v > 0 ? 1 : 0;
+        }
+        double all_mean = 0;
+        if (time != nullptr)
+        {
+            for (const double t : *time)
+            {
+                all_mean += t / static_cast<double>(time->size());
+            }
+        }
+        std::fprintf(stderr, "[rank-timing]   %s (%zu ranks in all):", what, distinct);
+        for (std::size_t j = 0; j < idx.size() && j < 8 && count[idx[j]] > 0; ++j)
+        {
+            const std::size_t k = idx[j];
+            std::fprintf(stderr, " r%zu %.0f%%", k, 100.0 * static_cast<double>(count[k]) / calls);
+            if (time != nullptr && all_mean > 0)
+            {
+                std::fprintf(stderr, " (%+.1f%%)", 100.0 * ((*time)[k] - all_mean) / all_mean);
+            }
+            std::fputc(',', stderr);
+        }
+        if (time != nullptr && all_mean > 0)
+        {
+            const auto [lo, hi] = std::minmax_element(time->begin(), time->end());
+            std::fprintf(stderr, " ranks' mean %.3f ms, fastest %+.1f%%, slowest %+.1f%%", 1e3 * all_mean / calls,
+                         100.0 * (*lo - all_mean) / all_mean, 100.0 * (*hi - all_mean) / all_mean);
+        }
+        std::fputc('\n', stderr);
     }
 
     /// @brief TBB: the workers' comings and goings in the bench's arena, per region.
@@ -669,6 +884,24 @@ class Registry
 inline thread_local int depth = 0;
 } // namespace rank_timing
 } // namespace detail
+
+/**
+ * @brief BENCH_RANK_TIMING: the calling rank of @p team reached the point
+ *        @p label of its region -- after a nowait loop, say. The report then
+ *        splits the region's ranks between its points: the time each segment
+ *        takes, and which one made the last rank to end late. A no-op otherwise
+ *        (one test of a static bool), and outside the outermost timed region.
+ *        Every rank must pass the same points, in the same order; @p label, a
+ *        string literal, names the segment that ends here.
+ */
+template <typename TeamT>
+inline void lap(const TeamT& team, const char* label) noexcept
+{
+    if (detail::rank_timing::enabled()) [[unlikely]]
+    {
+        detail::rank_timing::lap(team.rank(), label);
+    }
+}
 
 #if defined(BENCH_PAR_TBB) && BENCH_PAR_TBB
 
@@ -1178,6 +1411,43 @@ inline void run_team_task(void (*task)(std::uint64_t),
 }
 
 /**
+ * @brief One round of the TBB regions' own waits (BENCH_TBB_LINGER_US, and
+ *        BENCH_TBB_FINALIZE_INSIDE's leader and servers): a spin hint, and a
+ *        yield to the OS at most every 50 us.
+ * @details These loops called std::this_thread::yield() at every round: one
+ *          sched_yield() system call per spin, from every task waiting for the
+ *          slowest rank. strace on a 2x64-core Milan node (zero_any, 128
+ *          threads, linger 20 ms): 6.3 M sched_yield calls, 92 % of the
+ *          traced system call time. The spin hint (std_backend::cpu_relax(),
+ *          x86 pause, AArch64 yield) keeps the core's sibling and the memory
+ *          traffic quiet; the rarer yield still lets the waited-for rank have
+ *          the core on a busy machine. The clock is read every 64 rounds.
+ */
+class SpinWait
+{
+  public:
+    void operator()() noexcept;
+
+  private:
+    unsigned                       rounds_     = 0;
+    rank_timing::Clock::time_point last_yield_ = rank_timing::Clock::now();
+};
+
+inline void SpinWait::operator()() noexcept
+{
+    fast_alloc::pmp::std_backend::cpu_relax();
+    if ((++rounds_ & 63U) != 0U)
+    {
+        return;
+    }
+    if (const auto now = rank_timing::Clock::now(); now - last_yield_ >= std::chrono::microseconds(50))
+    {
+        std::this_thread::yield();
+        last_yield_ = rank_timing::Clock::now();
+    }
+}
+
+/**
  * @brief BENCH_TBB_FINALIZE_INSIDE: the mailbox through which the region's
  *        tasks serve the library's teams during a finalize run inside it.
  * @details open() by the task that runs the finalize, close() after it. The
@@ -1226,12 +1496,13 @@ struct TeamServe
     /// @brief Serve the teams until @p done (the finalize returned).
     void serve_until(const std::atomic<bool>& done, std::uint64_t seen)
     {
+        SpinWait spin;
         while (!done.load(std::memory_order_acquire))
         {
             const std::uint64_t q = seq.load(std::memory_order_acquire);
             if (q == seen)
             {
-                std::this_thread::yield();
+                spin();
                 continue;
             }
             seen                              = q;
@@ -1354,7 +1625,7 @@ inline const bool library_teams_bench = library_teams_on_tbb && (rank_timing::en
  *          (a task spinning in place steals nothing: a rank still without a
  *          thread needs the others back in TBB), and never longer than the
  *          budget, so a task that never starts cannot hold the others. The
- *          wait spins (yield) on cores that would idle; it is counted in the
+ *          wait spins (SpinWait) on cores that would idle; it is counted in the
  *          imbalance, the rank's busy time ending with its body. Outermost
  *          regions only. One line on stderr when it is on.
  */
@@ -1402,6 +1673,7 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
     {
         call = std::make_unique<rt::Call>(n, true);
         rt::Registry::get().enter(call->t0);
+        rt::active_call.store(call.get(), std::memory_order_relaxed); // the tasks' enqueue publishes it
     }
     detail::ArenaWatch* const watch    = timed ? detail::arena_watch() : nullptr;
     const rt::ArenaCount      at_start = watch != nullptr ? watch->now() : rt::ArenaCount{};
@@ -1471,11 +1743,12 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
         }
         if (linger > rt::Clock::duration::zero())
         {
-            const auto until = rt::Clock::now() + linger;
+            const auto       until = rt::Clock::now() + linger;
+            detail::SpinWait spin;
             while (done.load(std::memory_order_acquire) < n && started.load(std::memory_order_relaxed) == n &&
                    rt::Clock::now() < until)
             {
-                std::this_thread::yield();
+                spin();
             }
         }
         if (!inside)
@@ -1506,10 +1779,11 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
         bool expected = false;
         if (leader.compare_exchange_strong(expected, true, std::memory_order_seq_cst))
         {
-            const int begun = tasks_begun.load(std::memory_order_seq_cst);
+            const int        begun = tasks_begun.load(std::memory_order_seq_cst);
+            detail::SpinWait spin;
             while (decided.load(std::memory_order_seq_cst) < begun)
             {
-                std::this_thread::yield();
+                spin();
             }
             if (staying.load(std::memory_order_seq_cst) != begun)
             {
@@ -1550,6 +1824,7 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
     --rt::depth;
     if (timed)
     {
+        rt::active_call.store(nullptr, std::memory_order_relaxed);
         rt::team_stats().in_region.store(false, std::memory_order_release);
         rt::Registry::get().record(loc, *call, wall_end, fin_inside ? fin_end : rt::Clock::now());
         if (watch != nullptr)
@@ -1595,6 +1870,7 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
     rt::Registry::get().enter(call.t0);
     int size = 0; // the team's real size, written by its rank 0
     ++rt::depth;
+    rt::active_call.store(&call, std::memory_order_relaxed); // the team's launch publishes it
     shrink_array::pmp::team(opt,
                             [&](Team& team)
                             {
@@ -1613,6 +1889,7 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
                                 }
                             });
     --rt::depth;
+    rt::active_call.store(nullptr, std::memory_order_relaxed);
     const auto wall_end = rt::Clock::now();
     const auto n        = static_cast<std::size_t>(size > 0 ? size : 1);
     call.start.resize(std::min(n, call.start.size()));

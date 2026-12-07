@@ -56,6 +56,25 @@ const zero::Proxy<T>& zero::Proxy<T>::operator=(const zero::Proxy<T>& from) noex
     return *this;
 }
 
+template <typename Derived, typename T>
+void zero::ProxyFastCompPolicy<Derived, T, false>::manage_full_zero(bool pending) const
+{
+    const T            zero = Chunk<T>::first_value;
+    const unsigned int n    = this->count_raw_equal(zero, pending);
+    if (n == this->chunk_size())
+    {
+        chunk_.compress_and_release();
+        return;
+    }
+    // The counter drifted (a raw store): keep the chunk, finish the write, re-state the count.
+    if (pending)
+    {
+        this->raw_elem_set(zero);
+    }
+    // Through the proxy: the counter base of Chunk<T> befriends zero::Proxy<T> only.
+    static_cast<const Derived&>(*this).resync_n_val_eq_zero(static_cast<CounterValueT>(n));
+}
+
 template <typename T>
 T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
 {
@@ -63,7 +82,7 @@ T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
     {
         if (same_value(value, static_cast<T>(Chunk<T>::first_value)))
         {
-            if (is_not_const_val())
+            if (is_not_constant())
             {
                 // raw-read: serial counter mode (no fast block compression, no concurrent pass)
                 if (!same_value(values_[elem_offset_], Chunk<T>::first_value))
@@ -73,13 +92,13 @@ T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
 
                 if (chunk_.is_full_zero(this->chunk_size()))
                 {
-                    this->manage_full_zero();
+                    this->manage_full_zero(/*pending=*/true);
                     return vals;
                 }
             }
         }
         // raw-read: serial counter mode (no fast block compression, no concurrent pass)
-        else if (is_not_const_val() && same_value(values_[elem_offset_], Chunk<T>::first_value))
+        else if (is_not_constant() && same_value(values_[elem_offset_], Chunk<T>::first_value))
         {
             chunk_.dec_n_val_eq_zero();
         }
@@ -100,7 +119,7 @@ T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
             {
                 if constexpr (chunk_config::use_compression_with_counter)
                 {
-                    was_const = proxy->is_const_val();
+                    was_const = proxy->is_constant();
                 }
             }
 
@@ -316,19 +335,19 @@ template <typename U>
 T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
 {
     this->check_not_stale();
-    if (is_const_val_and_v_equal_zero(value))
+    if (is_constant_and_zero(value))
     {
         return value;
     }
 
-    // Do not hoist `need_alloc = is_const_val()` here: an acquire load paid by
+    // Do not hoist `need_alloc = is_constant()` here: an acquire load paid by
     // every write for a test only the `value == zero` branch makes.
     if constexpr (chunk_config::use_compression_with_counter)
     {
         // The stored value, not the operand: char = 256 stores a zero.
         if (same_value(static_cast<T>(value), zero))
         {
-            if (is_const_val())
+            if (is_constant())
             {
                 return zero;
             }
@@ -341,18 +360,18 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
 
             if (chunk_.is_full_zero(this->chunk_size()))
             {
-                this->manage_full_zero();
+                this->manage_full_zero(/*pending=*/true);
                 return zero;
             }
         }
         // raw-read: serial counter mode (no fast block compression, no concurrent pass)
-        else if (!is_const_val() && same_value(values_[elem_offset_], zero))
+        else if (!is_constant() && same_value(values_[elem_offset_], zero))
         {
             chunk_.dec_n_val_eq_zero();
         }
     }
     // Without the counter, the early-out for `= 0` on a compressed chunk is
-    // is_const_val_and_v_equal_zero() above, and only it. It must not apply over a
+    // is_constant_and_zero() above, and only it. It must not apply over a
     // pending deferred op (the `= 0` would be skipped, then the replay lands).
 
     // By reference: value is this call's parameter, alive for the synchronous
@@ -414,7 +433,7 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
                 // reloaded once after a materialisation, as in lbd_equal_core.
                 T* values = chunk.values_load();
 
-                const bool is_constant = chunk.is_first_value(values);
+                const bool at_first_value = chunk.is_first_value(values);
 
                 // Capture the old value BEFORE materialising: create_value()
                 // installs an all-zero buffer, and the non-zero -> zero transition
@@ -431,7 +450,7 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
                     }
                 }();
 
-                if (is_constant)
+                if (at_first_value)
                 {
                     chunk.create_value();
                     values = chunk.values_load();
@@ -457,7 +476,7 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
         // and manage_full_zero would fire on a chunk that is not all-zero.
         // Apply the write directly (arm + store), with only the arm-time
         // counter init.
-        if (const bool need_alloc = is_const_val(); need_alloc)
+        if (const bool need_alloc = is_constant(); need_alloc)
         {
             create_value();
             if constexpr (chunk_config::use_compression_with_counter)
@@ -559,7 +578,7 @@ void zero::Proxy<T>::execute_inplace_operation(Lambda operation)
     [[maybe_unused]] const bool was_first_value =
         same_value(values_[elem_offset_], static_cast<T>(Chunk<T>::first_value));
 
-    const bool         is_val = is_const_val();
+    const bool         is_val = is_constant();
     [[maybe_unused]] T v_old  = T{};
 
     if constexpr (chunk_config::use_compression_with_counter)
@@ -694,7 +713,7 @@ void zero::Proxy<T>::apply_compound_operation(InT<U> operand, BinaryOp op)
             // Test the result, not the operand: `x /= 0.0` is +-inf, and
             // counting it as a zero would recompress a chunk holding infinities.
             // raw-read: serial counter mode (no fast block compression, no concurrent pass)
-            if (same_value(values_[elem_offset_], zero) && !is_const_val())
+            if (same_value(values_[elem_offset_], zero) && !is_constant())
             {
                 chunk_.inc_n_val_eq_zero();
                 if (chunk_.is_full_zero(this->chunk_size()))
@@ -920,8 +939,17 @@ zero::Proxy<T>::operator T() const noexcept
                 // pass in the region may release the buffer between the
                 // pointer load and the element load (read_reclaim.h).
                 const read_reclaim::ReadSection section;
-                // raw-read: inside a read_reclaim::ReadSection
-                return values_[elem_offset_];
+                // Optimistic reads: read again if a grace period began meanwhile --
+                // values_ is the chunk's pointer, reloaded (acquire) by each [].
+                for (;;)
+                {
+                    // raw-read: inside a read_reclaim::ReadSection
+                    const T value = values_[elem_offset_];
+                    if (!section.retry_after(value)) [[likely]]
+                    {
+                        return value;
+                    }
+                }
             }
         }
         return Base::read_pure();

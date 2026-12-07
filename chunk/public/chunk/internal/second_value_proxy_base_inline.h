@@ -35,13 +35,14 @@ template <typename... Args>
 void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_core(InT<T> old_value,
                                                                          InT<T> new_value,
                                                                          InT<T> expected_in_memory,
-                                                                         bool   isv,
+                                                                         bool   passes_pre_check,
                                                                          Args&&... compression_args) const
 {
     // Check if transition is valid for compression OR if memory changed unexpectedly (Race)
-    // isv (Is Valid) guards the entire check for performance.
-    if (isv && (derived().should_mark_for_compression(old_value, new_value, std::forward<Args>(compression_args)...) ||
-                !same_value(static_cast<T>(Base::load_value()), static_cast<T>(expected_in_memory)))) [[unlikely]]
+    // passes_pre_check (passes_mark_pre_check()) guards the entire check for performance.
+    if (passes_pre_check &&
+        (derived().should_mark_for_compression(old_value, new_value, std::forward<Args>(compression_args)...) ||
+         !same_value(static_cast<T>(Base::load_value()), static_cast<T>(expected_in_memory)))) [[unlikely]]
     {
         queue_as_candidate();
     }
@@ -54,12 +55,12 @@ void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_core(InT<T> 
 template <typename Derived, typename T, typename ChunkT>
 void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_if_needed(bool new_value) const
 {
-    const bool isv = passes_mark_pre_check(new_value, false, true);
+    const bool passes_pre_check = passes_mark_pre_check(new_value, false, true);
     // Base::read_values() (qualified: dependent base), never values[elem_offset]:
     // it is the write path's read entry and the only one that resolves a
     // compressed chunk's constant (an unbacked identifier slot); indexing
     // reads a zero page and the decision below is taken against 0.
-    mark_for_compression_impl(Base::read_values(), new_value, isv, false, true);
+    mark_for_compression_impl(Base::read_values(), new_value, passes_pre_check, false, true);
 }
 
 template <typename Derived, typename T, typename ChunkT>
@@ -68,7 +69,7 @@ void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_before_store
                                                                                  InT<T>   first_value,
                                                                                  const T* vals) const
 {
-    // isv false makes the whole test a no-op: skip the read of the old
+    // passes_pre_check false makes the whole test a no-op: skip the read of the old
     // value too, which mark_for_compression_core() would not look at.
     if (!passes_mark_pre_check(new_value, first_value, second_val))
     {
@@ -117,7 +118,7 @@ template <typename Derived, typename T, typename ChunkT>
     // should_mark_for_compression() accepts a case this test would reject.
     //
     // INVARIANT: pre_check_mark_for_compression() must never return false
-    // for a write that should_mark_for_compression() would accept. `isv` is
+    // for a write that should_mark_for_compression() would accept. `passes_pre_check` is
     // only a performance filter; if it rejects a qualifying write the chunk
     // is silently never queued for compression and its buffer is never
     // returned to the reuse list.

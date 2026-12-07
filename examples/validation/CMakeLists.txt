@@ -78,6 +78,15 @@
 #                           sized for it), and a team past the capacity stops
 #                           with an invariant failure (the executable re-runs
 #                           itself with --beyond to check it).
+#   membarrier_init_validation the first arrays of eight element types,
+#                           built on eight threads at once, register
+#                           membarrier() once for the process (one body of
+#                           dekker::register_membarrier, whatever the number
+#                           of policies), counted by dekker::registrations.
+#   choice_guard_validation the guard of dekker::choose_next_phase_protocol():
+#                           calls in turn run on, two at once stop (in a
+#                           child). Check builds with the asymmetric
+#                           handshake; zero only.
 #   phase_protocol_validation the guard of the phase protocol
 #                           (chunk/internal/phase_guard.h), team size
 #                           changing between regions, deferrals forced: a
@@ -102,15 +111,39 @@
 #                           resize's release) and zero_any's operator== equal a
 #                           std::vector's, with the phase bracketed; inside a
 #                           region they stay on the calling thread.
+#   differential_validation random sequences of container operations on an
+#                           array and on a std::vector, the two read back
+#                           in full after every operation (40 seeds of 120
+#                           operations; double, int, bool): writes, compound
+#                           operations, sizes, swap, copies and moves,
+#                           compression, range operations, alloc_chunk,
+#                           export / import, parallel phases, rechunk_to at
+#                           dyn. A difference prints the seed and the last
+#                           operations.
+#   transform_ranges_validation transform_ranges_mt(), dst[i] = op(a[i], b[i],
+#                           ...) by chunks: sources on a pattern by whole
+#                           chunks (T{}, a constant, data) shifted from one
+#                           to the next, so that a target chunk meets every
+#                           combination; from a team, on slices cut inside
+#                           chunks. Two chunked sources, onto a new target
+#                           and onto data; the chunks whose sources both
+#                           read T{} stay without a buffer; three sources
+#                           of two element types and a std::vector; a bool
+#                           source and a std::vector target (element path);
+#                           empty, clamped and one-chunk ranges; at dyn, a
+#                           source of another chunk size.
 #   alloc_chunk_validation  alloc_chunk() then the raw reference, operator()(i):
 #                           a preallocated chunk is materialised and holds
 #                           what it held (T{}, the second value it was
 #                           compressed to, its elements), raw stores stay in
-#                           their chunk; at dyn, its buffer has the array's
-#                           chunk size.
+#                           their chunk, and survive the operator[] writes of
+#                           the constant around them (serial counters); at
+#                           dyn, its buffer has the array's chunk size.
 #   shrink_to_fit_validation a few uniform chunks, then shrink_to_fit(): none
 #                           keeps a buffer, in every build (a serial zero_any
-#                           left its last partial batch of candidates).
+#                           left its last partial batch of candidates); and a
+#                           partial last chunk made uniform folds (its scan
+#                           stops at size()), then a resize() up reads T{}.
 #   chunk_exchange_validation  export_chunk() / import_chunk() and
 #                           export_array() / import_array() (chunk/chunk_exchange.h):
 #                           an array rebuilt from its exported states reads,
@@ -275,9 +308,11 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         stale_proxy_validation
                         region_storage_validation compound_ops_validation bulk_write_team_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
-                        no_init_release_validation nan_check_validation alloc_chunk_validation)
+                        no_init_release_validation nan_check_validation alloc_chunk_validation
+                        differential_validation transform_ranges_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
-                        alloc_chunk_validation)
+                        alloc_chunk_validation swap_move_validation differential_validation
+                        transform_ranges_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)
@@ -450,12 +485,25 @@ foreach(_geom IN LISTS _rt_geometries)
     if (CHUNK_WITH_TBB AND NOT CHUNK_THREADS_BACKEND STREQUAL "openmp")
       list(APPEND _group tbb_validation)
     endif()
-    # read_reclaim_validation: a read or a compound op against an in-region
-    # pass that releases the buffer, and a pass that must not erase another
-    # pass's claim (the harness says why). OpenMP builds only, default static
+    # read_reclaim_validation: a read (one element, or a block: bulk) or a
+    # compound op against an in-region pass that releases the buffer, and a
+    # pass that must not erase another pass's claim (the harness says why). OpenMP builds only, default static
     # size, at 8 threads (2 writers, 6 readers); 77 = skipped.
     if (CHUNK_OPENMP AND NOT _geom STREQUAL "dyn")
       list(APPEND _group read_reclaim_validation)
+    endif()
+    # membarrier_init_validation: the first arrays of eight element types
+    # built on eight threads at once register membarrier() once for the
+    # process (dekker::register_membarrier, counted by dekker::registrations).
+    # Every variant, default static size; 77 = skipped (serial builds).
+    if (NOT _geom STREQUAL "dyn")
+      list(APPEND _group membarrier_init_validation)
+    endif()
+    # choice_guard_validation: two callers of dekker::choose_next_phase_protocol()
+    # at once stop a check build (ChoiceGuard). Variant-agnostic: zero, default
+    # static size; 77 = skipped (release, ThreadSanitizer).
+    if (_vname STREQUAL "zero" AND NOT _geom STREQUAL "dyn")
+      list(APPEND _group choice_guard_validation)
     endif()
     # phase_protocol_validation: the guard of the phase protocol (phase_guard.h)
     # stops a forgotten finalize / begin and lets the correct uses run, each
@@ -543,14 +591,21 @@ foreach(_geom IN LISTS _rt_geometries)
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
+      elseif (_h STREQUAL "choice_guard_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
+      elseif (_h STREQUAL "membarrier_init_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "phase_protocol_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "read_reclaim_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
+        validation_add_test(${_base}_bulk ${_exe} ${_h} "8" bulk)
         validation_add_test(${_base}_compound ${_exe} ${_h} "8" compound)
         validation_add_test(${_base}_remark ${_exe} ${_h} "8" remark)
-        foreach(_t ${_base}_8thr ${_base}_compound_8thr ${_base}_remark_8thr)
+        foreach(_t ${_base}_8thr ${_base}_bulk_8thr ${_base}_compound_8thr ${_base}_remark_8thr)
           set_property(TEST ${_t} PROPERTY SKIP_RETURN_CODE 77)
           set_property(TEST ${_t} PROPERTY TIMEOUT 120)
         endforeach()
@@ -901,6 +956,27 @@ if (CHUNK_OPENMP AND NOT CHUNK_STD_ALLOC)
   set_property(TEST slab_geometry_validation PROPERTY LABELS validation)
 endif()
 
+
+# --- device_core_validation: the core layer (chunk/internal/host_device.h) compiled
+# for a CUDA device and compared with the host. Opt-in: the CPU builds need no CUDA.
+# Only the include path and the definitions of a library target, not its compile
+# options (host flags such as -march would reach the CUDA compiler).
+if (CHUNK_DEVICE_CORE_CHECK)
+  enable_language(CUDA)
+  add_executable(device_core_validation device_core_validation.cu)
+  set_target_properties(device_core_validation PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+  # nvcc only warns (#20013) when a CHUNK_HD function calls a constexpr host function
+  # (std::complex::real(), std::array::size()...): an error here, or the check proves nothing.
+  target_compile_options(device_core_validation PRIVATE
+          $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+  target_include_directories(device_core_validation PRIVATE
+          $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+          ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+  target_compile_definitions(device_core_validation PRIVATE
+          $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_COMPILE_DEFINITIONS>)
+  add_test(NAME device_core_validation COMMAND device_core_validation)
+  set_property(TEST device_core_validation PROPERTY LABELS validation)
+endif()
 
 # shrink-build-stamp: every executable of this directory prints the build stamp
 # and is built by `check` (cmake/shrink_build_stamp.cmake).

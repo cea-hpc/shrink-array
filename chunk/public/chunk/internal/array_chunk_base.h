@@ -39,7 +39,6 @@
 
 #include <compare>     // std::strong_ordering (const_iterator's operator<=>)
 #include <cstddef>     // std::size_t (size_type)
-#include <span>        // std::span (for_each_span)
 #include <utility>     // std::swap, std::as_const
 #include <iterator>    // std::reverse_iterator, iterator tags — const_iterator, input_iterator (assign)
 #include <type_traits> // std::conditional_t
@@ -50,7 +49,6 @@
 #include "chunk/internal/crtp_support.h"        // CRTPSupport
 #include "chunk/internal/array_chunk_core.h"    // ArrayChunkCore — geometry, chunks, bitset, identity
 #include "chunk/internal/array_chunk_rechunk.h" // RechunkSupport — CHUNK_DYNAMIC-only mixin
-#include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED — used HERE (swap check)
 #include "chunk/internal/def_force_inline.h"    // CHUNK_FORCE_INLINE
 #include "chunk/internal/element_ref.h"         // ElementRef: what operator[] returns
 #include "chunk/internal/live_arrays.h"         // LiveArrayToken — the teardown verbs' live-array count
@@ -616,6 +614,20 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      */
     template <typename OutIt>
     OutIt read_range(IndexType first, IndexType last, OutIt out) const;
+
+    /**
+     * @brief read_range() into a T*, unless [@p first, @p last) lies in one
+     *        chunk that is compressed: then nothing is copied and
+     *        @p constant receives what every element of the range reads.
+     * @details What transform_ranges_mt() reads its sources with: a
+     *          compressed chunk costs one test, and the caller can keep the
+     *          result compressed too. A range over several chunks is always
+     *          copied, each block straight into @p out.
+     * @pre  0 <= @p first < @p last <= size(); read_range()'s otherwise.
+     * @return true when @p constant was set (and @p out left untouched),
+     *         false when @p out holds the last - first elements.
+     */
+    bool read_range_or_constant(IndexType first, IndexType last, T* out, T& constant) const;
     /** @} */
 
     /**
@@ -629,7 +641,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     {
         if (!empty())
         {
-            --m_size_;
+            set_element_count(m_size_ - 1);
         }
     }
 
@@ -719,8 +731,10 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @param other the container to exchange state with
      * @note noexcept: the drain and registry update only fail on memory
      *       exhaustion or a corrupt registry, which terminates.
-     * @pre Both operands must share chunk geometry (enforced under check; with
-     *      StaticChunkSize this is always true).
+     * @note The geometries may differ (a run-time geometry build, after
+     *       rechunk_to()): the geometry is exchanged with the chunks, as a move
+     *       does -- each array keeps reading its values at the chunk size they
+     *       came with.
      */
     void swap(Derived& other) noexcept;
 
@@ -939,7 +953,15 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      */
     void swap_storage_and_identity(Derived& other);
 
-    IndexType m_size_ = 0; ///< Number of elements exposed by size().
+    IndexType m_size_ = 0; ///< Number of elements exposed by size(); written through set_element_count().
+
+    /// @brief size() becomes @p n: m_size_ and the core's copy (ArrayChunkCore::scan_elems(),
+    ///        the scan of a partial last chunk). Every write of m_size_ goes through it.
+    void set_element_count(IndexType n) noexcept
+    {
+        m_size_ = n;
+        this->elem_count_.store(static_cast<long long>(n));
+    }
 
     /// @brief Bumped by every operation that invalidates a proxy (see operator[]).
     ///        Check builds' proxies abort on use when it changed
@@ -1038,6 +1060,10 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @note Compiles to nothing in a serial build (`if constexpr (threaded)`).
      */
     void sync_chunk(const ChunkType& chunk_t, int chunk_index, int offset) const noexcept;
+    /// @brief sync_chunk()'s dirty branch, out of line: its acquire fence and gate
+    ///        would otherwise sit in the caller's loop, where clang then keeps every
+    ///        escaped local (an OpenMP reduction variable) in memory.
+    [[gnu::noinline, gnu::cold]] void sync_chunk_dirty(const ChunkType& chunk_t, int offset) const noexcept;
 
     /// @brief The core's rechunk_fn_: casts @p core back to Derived and calls rechunk_to(@p new_size).
     static void rechunk_thunk(Core& core, unsigned int new_size)

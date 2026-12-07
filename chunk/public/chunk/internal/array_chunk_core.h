@@ -44,7 +44,7 @@
 #include <atomic>      // std::atomic (next_alloc_key_)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uint64_t
-#include <memory>      // std::construct_at (construct_chunk)
+#include <memory>      // std::construct_at (construct_chunk), std::unique_ptr (SizeCell)
 #include <string>      // std::string (debug_name_)
 #include <type_traits> // std::conditional_t
 #include <utility>     // std::move (set_debug_name)
@@ -52,7 +52,7 @@
 
 #include "chunk/config.h"                            // build_config::alloc_affinity_min_bytes, build_config::any_check
 #include "chunk/internal/chunk_traits.h"             // ChunkTraits (ProxyType, ManagerType)
-#include "chunk/internal/chunk_size_policy.h"        // ActiveSizePolicy
+#include "chunk/internal/chunk_size_policy.h"        // ActiveSizePolicy, ChunkElems (scan_elems)
 #include "chunk/internal/array_chunk_dirty_bitset.h" // DirtyBitsetSupport
 #include "chunk/internal/array_chunk_for.h"          // ArrayKey (registry_key)
 #include "chunk/internal/parallel_storage_init.h"    // NoInitAllocator (chunk_list_)
@@ -60,7 +60,7 @@
 namespace shrink_array
 {
 
-namespace alloc_affinity_detail
+namespace internal
 {
 /// Eager (an allocator set per large array at creation) or lazy (only the
 /// storage a re-chunk builds gets one, see assign_alloc_key()) -- eager by
@@ -99,13 +99,59 @@ struct RechunkStorageScope
     RechunkStorageScope(RechunkStorageScope&&)                 = delete;
     RechunkStorageScope& operator=(RechunkStorageScope&&)      = delete;
 };
-} // namespace alloc_affinity_detail
+} // namespace internal
 
 // chunk_list_'s allocator is NoInitAllocator (parallel_storage_init.h): resize() only
 // reserves, and the init loops construct each chunk (ArrayChunkCore::construct_chunk) on
 // the thread that initialises it -- first touch and NUMA placement there, not a serial
 // value-init sweep on the calling thread. The resize sites and their init loops:
 // zero::Array*::create (through acquire_chunk_list) and zero::Array*::resize.
+
+namespace internal
+{
+
+/// @brief An array's size, in a cell of its own on the heap (ArrayChunkCore::size_cell()).
+/// @details Copying copies the value into a new cell; swap() exchanges the cells.
+class SizeCell
+{
+  public:
+    SizeCell() : cell_(std::make_unique<std::atomic<long long>>(0)) {}
+    SizeCell(const SizeCell& other) : cell_(std::make_unique<std::atomic<long long>>(other.load())) {}
+    SizeCell& operator=(const SizeCell& other) noexcept
+    {
+        store(other.load());
+        return *this;
+    }
+    SizeCell(SizeCell&&)            = delete;
+    SizeCell& operator=(SizeCell&&) = delete;
+    ~SizeCell()                     = default;
+
+    /// @brief The size.
+    [[nodiscard]] long long load() const noexcept
+    {
+        return cell_->load(std::memory_order_relaxed);
+    }
+    /// @brief The size becomes @p n.
+    void store(long long n) noexcept
+    {
+        cell_->store(n, std::memory_order_relaxed);
+    }
+    /// @brief The cell's address, stable for the cell's life.
+    [[nodiscard]] const std::atomic<long long>* get() const noexcept
+    {
+        return cell_.get();
+    }
+    /// @brief Exchange the cells (not the values): each one goes with its chunks.
+    friend void swap(SizeCell& a, SizeCell& b) noexcept
+    {
+        a.cell_.swap(b.cell_);
+    }
+
+  private:
+    std::unique_ptr<std::atomic<long long>> cell_;
+};
+
+} // namespace internal
 
 /// @brief The index-type-independent part of a chunked array of ChunkT (see the description at the top of
 ///        this file).
@@ -132,6 +178,20 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     [[nodiscard]] int chunk_count() const noexcept
     {
         return chunk_count_;
+    }
+    /// @brief The elements of chunk @p chunk_index below size(): chunk_size(), except
+    ///        for a partial last chunk; a chunk wholly past size() (reserve()'s) also
+    ///        gives chunk_size(), its scan unchanged. ChunkElems::scan_count().
+    [[nodiscard]] unsigned int scan_elems(int chunk_index) const noexcept
+    {
+        return ChunkElems{chunk_size(), size_cell()}.at(chunk_index).scan_count();
+    }
+    /// @brief size(), as a queued candidate reads it (ChunkElems::at()): the cell
+    ///        moves with chunk_list_ (swap(), rechunk_to()), as the chunks a
+    ///        candidate points to do, and lives as long as they do.
+    [[nodiscard]] const std::atomic<long long>* size_cell() const noexcept
+    {
+        return elem_count_.get();
     }
 
     /**
@@ -283,6 +343,13 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 
     ChunkListType chunk_list_;     ///< The chunks, in index order.
     int           chunk_count_{0}; ///< Number of live chunks in `chunk_list_`.
+    /// size(), index-type free, for the scans of a partial last chunk (size_cell()):
+    /// written next to m_size_ by ArrayChunkBase::set_element_count(), exchanged
+    /// with chunk_list_ (swap(), rechunk_to()). On the heap so that it does not move
+    /// with the array object: a queued candidate keeps its address. Relaxed: a pass
+    /// that reads it is ordered with the write that follows a push_back() by the
+    /// chunk's claim, as the element itself is.
+    internal::SizeCell elem_count_;
 
     int array_id_{0}; ///< Identity of this array in the per-type registries.
     /// @brief Number of arrays of this element type created so far (source of

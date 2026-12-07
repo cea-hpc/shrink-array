@@ -34,7 +34,9 @@ A **run** is a directory on the cluster, `<runs directory>/<id>/`:
 
 ## 2. Requirements and start
 
-- On the laptop: Python 3.9 or later and **PySide6** 6.2 or later (`pip install PySide6`).
+- On the laptop: Python 3.9 or later and **PySide6** 6.2 or later: `pip install ".[gui]"` from the
+  repository root (`pyproject.toml` declares the tools' dependencies; it installs no module, the GUI
+  still runs from `python/`).
 - On the cluster: Python 3.6 or later, the shrink-array repository cloned, and the site's
   submit command for the batch mode (`ccc_msub` on inti; see §6).
 - An ssh master connection, opened once per session:
@@ -113,7 +115,7 @@ turns this check off for a program.
 the cluster.
 
 **Compiling on several nodes.** With "Nodes" N > 1 and "N jobs of one node", "Submit" creates N batch jobs, one node
-each, with the same directives and the same command plus `--pool=<the submission's id>`.
+each, with the same directives and the same command plus ``--pool=<the submission's id>``.
 They appear in the table as `compile_all.sh [k/N]`, runs `<id>-n1` to `<id>-nN`. Each job walks
 the configurations in the usual order and builds a configuration only if it is the first to
 claim it (an atomic `mkdir` in `$CHUNK_BUILD_ROOT/.pools/<id>/`); it skips those another job
@@ -324,7 +326,7 @@ To create one, copy an example to `~/.config/shrink_gui/site.toml` and edit it:
 | `[detached]` | the detached mode's command and its time and QoS options; left out when the site has none |
 | `[qos]` | the QoS limits used until the connection check reads them |
 | `[partitions.<name>]` | label, architecture, directives, launcher, detached options |
-| `[discovered]` | the templates of the partitions `[batch] partition_info` lists (`ccc_mpinfo`, `sinfo -o '%P %c %D %a'`) that `[partitions]` does not describe: directives, launcher and detached options with `{name}` and `{cores}` (the cores of one node), a pattern on the name for the ARM ones (`arm`, the others are x86) and one for those not to offer (`skip`) |
+| `[discovered]` | the templates of the partitions `[batch] partition_info` lists (`ccc_mpinfo`, ``sinfo -o '%P %c %D %a'``) that `[partitions]` does not describe: directives, launcher and detached options with `{name}` and `{cores}` (the cores of one node), a pattern on the name for the ARM ones (`arm`, the others are x86) and one for those not to offer (`skip`) |
 | `[defaults."<program>".<arch>]` | the option defaults per program and architecture (`{build_root}` is the site's) |
 
 The partitions the machine lists are read at each connection check and remembered for the next
@@ -354,10 +356,12 @@ language is chosen at the top right (French or English).
 ## 7. Tests
 
 ```sh
+pip install ".[test]"   # pytest and PySide6, from the repository root
 cd python && python3 -m pytest shrink_gui/tests -q
 ```
 
-The tests run without a display (`QT_QPA_PLATFORM=offscreen`) against a fake local cluster:
+The CI runs them at the versions `python/constraints-ci.txt` pins
+(`pip install -c python/constraints-ci.txt ".[test]"`). The tests run without a display (`QT_QPA_PLATFORM=offscreen`) against a fake local cluster:
 fake `ssh`, `ccc_msub`, `squeue`, `ccc_mdel`, `ccc_mprun`, `ccc_mqinfo` and `ccc_mpinfo` (`tests/fakes`), with
 the inti site file regardless of what `~/.config` holds; `test_site.py` also runs a plain Slurm site
 (fake `sbatch` and `scancel`).
