@@ -140,6 +140,12 @@ the tag's checksum to the recipe.
   `TCAllocatorEB`); the size-class allocator `StaticConstArray` is `SizeClassLadder`, and a
   slab's size is read through `TCSlab::slab_bytes()` (the public member `block_allocator` is
   gone).
+- Vendored ankerl::unordered_dense updated from 5.3.3 to 5.4.0
+  (`third_party/chunk/vendor/ankerl/unordered_dense.h`, `third_party/chunk/vendor/ankerl/stl.h`).
+  Same hash values and iteration order. Upstream dropped its FLATTEN macro: the insert's
+  append_value is no longer `flatten` (faster compiles; upstream measures a few percent more
+  instructions on gcc inserts, none on clang). The two nvc++ patches are carried over, the
+  NOINLINE one without its FLATTEN line.
 
 ### Fixed
 
