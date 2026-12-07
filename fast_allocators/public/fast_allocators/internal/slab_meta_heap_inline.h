@@ -129,7 +129,13 @@ inline void deallocate(void* ptr, std::size_t bytes) noexcept
     const std::size_t size = detail::rounded(bytes);
     if (use_global || size > max_bytes) [[unlikely]]
     {
+        // Clang before 19 (AOCC 5) leaves sized deallocation off by default,
+        // and libstdc++ then does not declare the sized overloads.
+#if defined(__cpp_sized_deallocation)
         ::operator delete(ptr, size, std::align_val_t{unit});
+#else
+        ::operator delete(ptr, std::align_val_t{unit});
+#endif
         return;
     }
     detail::ThreadCache* cache = detail::tls_cache;
