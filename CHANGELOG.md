@@ -54,6 +54,21 @@ the tag's checksum to the recipe.
 
 ## Unreleased
 
+### Fixed
+
+- nvc++ builds the library again (nvhpc 26.3; the nvhpc section of `compile_all.sh` is off by
+  default, so nobody had seen it fail). Three front-end problems, each worked around (each also
+  reduced to a few-line reproducer):
+  - every nvhpc since 22.2 rejects an in-class `static inline V& x = x_storage_.value;` member
+    of a class template ("has already been initialized"). The 24 such references (the
+    `Immortal` recipe of `internal/immortal.h`) are declared in the class and defined after it;
+    still references to constant-initialised storage, with unchanged uses;
+  - nvc++ does not know `#pragma omp masked`: `master` under `__NVCOMPILER` (`pmp::Team::masked`
+    and two validations);
+  - since nvhpc 25.9, a constraint `requires(const P& p) { p.operator bool(); }` is false when
+    `P` was given through an alias, so `bool b = bits[i]` found no conversion on a `BitArray`.
+    `ElementRef`'s `operator bool` is constrained by `is_packed_bit_v<T>`, like the proxy's.
+
 ## 0.4.1 -- 2026-12-07
 
 Additions and fixes, no change to the chunk library's interface (before 1.0, a PATCH).

@@ -750,7 +750,7 @@ class WriteCompressSyncPolicy
 
     /// @brief One writer flag per thread rank, sized by ensure_initialized().
     static inline constinit internal::Immortal<std::vector<WritingFlag>> per_thread_writing_storage_{};
-    static inline std::vector<WritingFlag>& per_thread_writing = per_thread_writing_storage_.value;
+    static std::vector<WritingFlag>& per_thread_writing; // defined below the class (nvc++)
 
     /// @brief Number of threads currently inside a flush critical section
     ///        (begin_flush()/end_flush()).
@@ -763,6 +763,12 @@ class WriteCompressSyncPolicy
     ///          thread counts.
     alignas(128) static inline std::atomic<int> num_thread_flushing{0};
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename ProxyT, bool Enabled>
+std::vector<typename WriteCompressSyncPolicy<ProxyT, Enabled>::WritingFlag>&
+    WriteCompressSyncPolicy<ProxyT, Enabled>::per_thread_writing =
+        WriteCompressSyncPolicy<ProxyT, Enabled>::per_thread_writing_storage_.value;
 
 /**
  * @brief Serial specialisation: empty, since a single thread cannot race itself.

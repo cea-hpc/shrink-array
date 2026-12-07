@@ -326,7 +326,11 @@ int run(int argc, char** argv)
             int               team           = 0;
 #pragma omp parallel
             {
-#pragma omp masked
+#ifdef __NVCOMPILER // no `masked` in nvc++ 26.3: `master` is the same construct
+    #pragma omp master
+#else
+    #pragma omp masked
+#endif
                 {
                     team      = CHUNK_PMP_NUM_THREADS;
                     in_region = reclaim();

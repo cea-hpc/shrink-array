@@ -286,7 +286,7 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
 
     /// @brief The one compression manager for this (T, ChunkT) pair.
     static inline constinit internal::Immortal<CompressionManager<T, ChunkT>> compression_mgr_storage_{};
-    static inline CompressionManager<T, ChunkT>& compression_mgr = compression_mgr_storage_.value;
+    static CompressionManager<T, ChunkT>& compression_mgr; // defined below the class (nvc++)
 
     /// @brief This proxy's entry in #candidate_flags, or
     ///        null before bind_candidate_flag() runs.
@@ -299,8 +299,16 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
      */
 
     static inline constinit internal::Immortal<internal::StableTable<ChunkFlagRowT>> candidate_flags_storage_{};
-    static inline internal::StableTable<ChunkFlagRowT>& candidate_flags = candidate_flags_storage_.value;
+    static internal::StableTable<ChunkFlagRowT>& candidate_flags; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename Derived, typename T, typename ChunkT, bool Enabled>
+CompressionManager<T, ChunkT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::compression_mgr =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::compression_mgr_storage_.value;
+template <typename Derived, typename T, typename ChunkT, bool Enabled>
+internal::StableTable<ChunkFlagRowT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::candidate_flags =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::candidate_flags_storage_.value;
 
 /**
  * @brief ProxyBaseFastCompPolicy with fast block compression compiled out.
@@ -347,11 +355,19 @@ class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<De
 
     // Management members
     static inline constinit internal::Immortal<CompressionManager<T, ChunkT>> compression_mgr_storage_{};
-    static inline CompressionManager<T, ChunkT>& compression_mgr = compression_mgr_storage_.value;
-    std::atomic<char>*                           candidate_flag_;
+    static CompressionManager<T, ChunkT>& compression_mgr; // defined below the class (nvc++)
+    std::atomic<char>*                    candidate_flag_;
     static inline constinit internal::Immortal<internal::StableTable<ChunkFlagRowT>> candidate_flags_storage_{};
-    static inline internal::StableTable<ChunkFlagRowT>& candidate_flags = candidate_flags_storage_.value;
+    static internal::StableTable<ChunkFlagRowT>& candidate_flags; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename Derived, typename T, typename ChunkT>
+CompressionManager<T, ChunkT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::compression_mgr =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::compression_mgr_storage_.value;
+template <typename Derived, typename T, typename ChunkT>
+internal::StableTable<ChunkFlagRowT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::candidate_flags =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::candidate_flags_storage_.value;
 
 namespace internal
 {
