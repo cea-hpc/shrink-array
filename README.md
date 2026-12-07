@@ -403,7 +403,7 @@ Every call, by task: [docs/api.md](docs/api.md).
 
 ## In progress
 
-Two development branches, not in a release yet, and what comes next:
+Three development branches, not in a release yet:
 
 - **`cpp23` -- C++23 and `mdspan`.** A multidimensional view on any array: `f[i, j]` goes
   through the same write proxy, and a tiled layout (16 x 16 tiles for 256-element chunks) makes
@@ -418,9 +418,15 @@ Two development branches, not in a release yet, and what comes next:
   (`CHUNK_CXX_STANDARD=26`, or `--std=26`). An experiment: the codes the library is meant for
   stay in C++20.
 
-- **GPU -- coming soon.** A backend for NVIDIA and AMD GPUs is being designed: phases rather
-  than handshakes, a device-side chunk format, a staged plan
-  ([docs/gpu_design.md](docs/gpu_design.md)).
+- **`gpu` -- NVIDIA and AMD GPUs.** The arrays on the device, in CUDA or HIP
+  (`chunk/public/chunk/device/`, the CMake target `shrink_array::device`): `zero`,
+  `zero_or_value`, `zero_any`, `pattern` and the packed bools, with phases rather than
+  handshakes, a Kokkos and an Arcane facade, dynamic chunk sizes and, on coherent-memory
+  machines, an array read and written by the GPU and the host with no copy. Every stage of the
+  plan is validated on a GH200 and an MI300A; the CI compiles for sm_75, sm_90 and gfx942 but has
+  no GPU to run the tests on. Still experimental: a write kernel costs several times a flat
+  array's. [docs/gpu_design.md](docs/gpu_design.md) section 13, the measurements in
+  [docs/gpu_journal.md](docs/gpu_journal.md).
 
 `develop` is merged into `cpp23` as it moves, and `cpp23` into `cpp26`; `cpp23` is also a
 Spack version (`spack install shrink-array@cpp23`).

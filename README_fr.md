@@ -417,7 +417,7 @@ Tous les appels, classés par tâche : [docs/api_fr.md](docs/api_fr.md).
 
 ## En cours
 
-Deux branches de développement, pas encore dans une version, et la suite :
+Trois branches de développement, pas encore dans une version :
 
 - **`cpp23` -- C++23 et `mdspan`.** Une vue multidimensionnelle sur n'importe quel tableau :
   `f[i, j]` passe par le même proxy d'écriture, et une disposition en tuiles (tuiles de 16 x 16
@@ -433,9 +433,16 @@ Deux branches de développement, pas encore dans une version, et la suite :
   que les configurations gnu (`CHUNK_CXX_STANDARD=26`, ou `--std=26`). C'est un essai : les codes
   visés par la bibliothèque restent en C++20.
 
-- **GPU -- bientôt.** Un backend pour les GPU NVIDIA et AMD est en cours de conception : des
-  phases plutôt que des protocoles d'échange, un format de chunk côté device, un plan par étapes
-  ([docs/conception_gpu_fr.md](docs/conception_gpu_fr.md)).
+- **`gpu` -- les GPU NVIDIA et AMD.** Les tableaux côté device, en CUDA ou en HIP
+  (`chunk/public/chunk/device/`, la cible CMake `shrink_array::device`) : `zero`,
+  `zero_or_value`, `zero_any`, `pattern` et les booléens compactés, avec des phases plutôt que
+  des protocoles d'échange, une façade Kokkos et une façade Arcane, des tailles de chunk
+  dynamiques et, sur les machines à mémoire cohérente, un tableau lu et écrit par le GPU et
+  l'hôte sans copie. Toutes les étapes du plan sont validées sur un GH200 et un MI300A ; la CI
+  compile pour sm_75, sm_90 et gfx942 mais n'a pas de GPU pour lancer les tests. Encore
+  expérimental : un noyau d'écriture coûte plusieurs fois celui d'un tableau plat.
+  [docs/conception_gpu_fr.md](docs/conception_gpu_fr.md) section 13, les mesures dans
+  [docs/gpu_journal.md](docs/gpu_journal.md) (en anglais).
 
 `develop` est fusionnée dans `cpp23` au fil de l'eau, et `cpp23` dans `cpp26` ; `cpp23` est
 aussi une version Spack (`spack install shrink-array@cpp23`).
