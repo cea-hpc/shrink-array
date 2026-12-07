@@ -20,7 +20,7 @@
  * @brief Multidimensional views (Kokkos::mdspan) over a device array's read or write access,
  *        for Kokkos kernels: `f(i, j)` is `r(k)` or `w(k)`, k given by the layout.
  *
- * @details The GPU counterpart of chunk/mdspan.h (the cpp23 branch's host views), in C++20:
+ * @details The GPU counterpart of mdspan.h (the cpp23 branch's host views), in C++20:
  *          the mdspan is Kokkos's (the reference implementation Kokkos ships, its members
  *          __host__ __device__), the element access `f(i, j)` -- C++20 has no multi-index
  *          operator[], and nvcc 13 no C++23.
@@ -57,7 +57,7 @@
  *          tiles it with one chunk a tile (tile_shape<Rank>(S): 16 x 16 at 256, 32 x 32 at
  *          1024), md::chunk_tiled_size(s, e...) sizes the array at run time.
  *
- * @warning Experimental, as chunk/mdspan.h: the names and signatures may change in a MINOR
+ * @warning Experimental, as the cpp23 branch's mdspan.h: the names and signatures may change in a MINOR
  *          release.
  */
 
@@ -83,31 +83,31 @@ namespace detail
 /// @brief The element type of the views over @p Access: const T over a read access, T over a
 ///        write access.
 template <typename Access>
-struct element_of;
+struct ElementOf;
 
 template <typename T, unsigned int S, Variant V>
-struct element_of<View<T, S, V>>
+struct ElementOf<View<T, S, V>>
 {
     using type = const T;
 };
 
 template <typename T, unsigned int S, Variant V>
-struct element_of<facade::WriteAccess<T, S, V>>
+struct ElementOf<facade::WriteAccess<T, S, V>>
 {
     using type = T;
 };
 
 /// @brief The chunk size of the array behind @p Access.
 template <typename Access>
-struct chunk_of;
+struct ChunkOf;
 
 template <typename T, unsigned int S, Variant V>
-struct chunk_of<View<T, S, V>> : std::integral_constant<unsigned int, S>
+struct ChunkOf<View<T, S, V>> : std::integral_constant<unsigned int, S>
 {
 };
 
 template <typename T, unsigned int S, Variant V>
-struct chunk_of<facade::WriteAccess<T, S, V>> : std::integral_constant<unsigned int, S>
+struct ChunkOf<facade::WriteAccess<T, S, V>> : std::integral_constant<unsigned int, S>
 {
 };
 } // namespace detail
@@ -132,7 +132,7 @@ struct handle
 template <typename Access>
 struct accessor
 {
-    using element_type     = typename detail::element_of<Access>::type;
+    using element_type     = typename detail::ElementOf<Access>::type;
     using data_handle_type = handle<Access>;
     using reference        = decltype(std::declval<const Access&>()(index_type{}));
     using offset_policy    = accessor;
@@ -156,7 +156,7 @@ struct accessor
  * @details With a tile of as many elements as a chunk, tile k is chunk k: a uniform block of
  *          the field makes a uniform chunk. The extents need not be multiples of the tile: the
  *          last tiles are padded, required_span_size() counts the padding (tiled_size()). The
- *          same storage as chunk/mdspan.h's layout_tiled<Tile...> (the cpp23 branch), so that
+ *          same storage as mdspan.h's layout_tiled<Tile...> (the cpp23 branch), so that
  *          an array written through one reads alike through the other.
  * @tparam Tile Tile extent in each dimension (rank = sizeof...(Tile)).
  */
@@ -185,21 +185,10 @@ struct layout_tiled
 
         mapping() = default;
         /// @brief Extents @p e cut in tiles, the tiles row-major.
-        CHUNK_HD constexpr explicit mapping(const extents_type& e) noexcept : ext_(e)
-        {
-            index_type s = 1;
-            for (rank_type r = rank; r-- > 0;)
-            {
-                const index_type t = tile_extent(r);
-                ntiles_[r]         = (ext_.extent(r) + t - 1) / t;
-                tstride_[r]        = s;
-                s *= ntiles_[r];
-            }
-        }
+        CHUNK_HD constexpr explicit mapping(const extents_type& e) noexcept;
         /// @brief A sub-view's mapping: extents @p e laid in a tile grid of strides @p tile_strides
         ///        (its parent's; submdspan_mapping).
-        CHUNK_HD constexpr mapping(const extents_type& e, const index_type (&tile_strides)[rank]) noexcept
-            : mapping(e)
+        CHUNK_HD constexpr mapping(const extents_type& e, const index_type (&tile_strides)[rank]) noexcept : mapping(e)
         {
             for (rank_type r = 0; r < rank; ++r)
             {
@@ -243,41 +232,17 @@ struct layout_tiled
 
         /// @brief All the tiles, padding included: the array size the view needs (from its
         ///        offset 0: for a sub-view, up to its last tile).
-        CHUNK_HD constexpr index_type required_span_size() const noexcept
-        {
-            index_type last = 0; // the last tile, in storage order
-            for (rank_type r = 0; r < rank; ++r)
-            {
-                if (ntiles_[r] == 0)
-                {
-                    return 0;
-                }
-                last += (ntiles_[r] - 1) * tstride_[r];
-            }
-            return (last + 1) * tile_elems;
-        }
+        CHUNK_HD constexpr index_type required_span_size() const noexcept;
 
         /// @brief The array index of element (idx...): its tile in the grid, then its place in
         ///        the tile, row-major.
         /// @details Unsigned: the indices are non-negative (mdspan's precondition), and an
         ///          unsigned division by a power of two is a shift (the signed one needs a
         ///          correction for negative values).
+        // sizeof...(Tile) is the rank, spelt so that the definition out of the class repeats it.
         template <typename... Idx>
-            requires(sizeof...(Idx) == rank)
-        CHUNK_HD constexpr index_type operator()(Idx... idx) const noexcept
-        {
-            using U                   = std::make_unsigned_t<index_type>;
-            const U i[sizeof...(Idx)] = {static_cast<U>(idx)...};
-            U       which             = 0; // the tile
-            U       in                = 0; // the element in its tile
-            for (rank_type r = 0; r < rank; ++r)
-            {
-                const auto t = static_cast<U>(tile_extent(r));
-                which += (i[r] / t) * static_cast<U>(tstride_[r]);
-                in = in * t + i[r] % t;
-            }
-            return static_cast<index_type>(which * static_cast<U>(tile_elems) + in);
-        }
+            requires(sizeof...(Idx) == sizeof...(Tile))
+        CHUNK_HD constexpr index_type operator()(Idx... idx) const noexcept;
 
         CHUNK_HD static constexpr bool is_always_unique() noexcept
         {
@@ -295,19 +260,7 @@ struct layout_tiled
         {
             return true;
         }
-        CHUNK_HD constexpr bool is_exhaustive() const noexcept
-        {
-            index_type s = 1; // a sub-view's tiles are spread over its parent's grid
-            for (rank_type r = rank; r-- > 0;)
-            {
-                if (ext_.extent(r) % tile_extent(r) != 0 || tstride_[r] != s)
-                {
-                    return false;
-                }
-                s *= ntiles_[r];
-            }
-            return true;
-        }
+        CHUNK_HD constexpr bool        is_exhaustive() const noexcept;
         CHUNK_HD static constexpr bool is_strided() noexcept
         {
             return false;
@@ -334,11 +287,10 @@ struct layout_tiled
          * @brief Kokkos::submdspan of a tiled view: a tiled view again, over the same tiles
          *        (each still one chunk), in its parent's tile grid.
          * @details Every slice keeps its dimension -- md::full_extent, or a pair (first, last),
-         *          which Kokkos::submdspan passes on as an extent_slice -- and is aligned on the tiles: it starts on a tile and ends on a tile
-         *          or at the view's extent. A tile of the sub-view is then a tile of the parent,
-         *          and its padding the parent's: the tile operations, which write whole tiles,
-         *          touch nothing outside the sub-view. A slice off the tiles aborts
-         *          (Kokkos::abort).
+         *          which Kokkos::submdspan passes on as an extent_slice -- and is aligned on the tiles: it starts on a
+         * tile and ends on a tile or at the view's extent. A tile of the sub-view is then a tile of the parent, and its
+         * padding the parent's: the tile operations, which write whole tiles, touch nothing outside the sub-view. A
+         * slice off the tiles aborts (Kokkos::abort).
          */
         template <typename... Slices>
         CHUNK_HD friend auto submdspan_mapping(const mapping& m, Slices... slices)
@@ -379,27 +331,8 @@ struct layout_tiled
         ///        offset, extent and stride for a pair); a stride other than 1 over more than
         ///        one index gives a size of -1 (refused by the caller).
         template <typename Slice>
-        CHUNK_HD static constexpr void slice_bounds(const Slice& s, index_type ext, index_type& first,
-                                                    index_type& size) noexcept
-        {
-            if constexpr (std::is_convertible_v<Slice, Kokkos::full_extent_t>)
-            {
-                first = 0;
-                size  = ext;
-            }
-            else
-            {
-                static_assert(requires { s.offset; s.extent; s.stride; },
-                              "md::layout_tiled: a slice is md::full_extent or a pair (first, last): the rank kept");
-                first                   = static_cast<index_type>(s.offset);
-                size                    = static_cast<index_type>(s.extent);
-                const index_type stride = static_cast<index_type>(s.stride);
-                if (stride != 1 && size > 1)
-                {
-                    size = -1;
-                }
-            }
-        }
+        CHUNK_HD static constexpr void
+        slice_bounds(const Slice& s, index_type ext, index_type& first, index_type& size) noexcept;
 
         extents_type ext_{};
         index_type   ntiles_[rank]{};
@@ -459,7 +392,7 @@ auto tiled_view(const Access& a, Ext... ext)
  *        allow, the longer extents last (a tile row is contiguous): 256 -> 16 x 16,
  *        512 -> 16 x 32, 1024 -> 32 x 32, 2048 -> 32 x 64; 1024 in 3D -> 8 x 8 x 16.
  * @details Dimension r takes the largest divisor of what is left that does not exceed its fair
- *          share (the (Rank - r)-th root), so the product is exactly @p elems. chunk/mdspan.h's
+ *          share (the (Rank - r)-th root), so the product is exactly @p elems. mdspan.h's
  *          tile_shape (cpp23 branch), the same shapes.
  */
 template <std::size_t Rank>
@@ -509,20 +442,20 @@ constexpr std::array<index_type, Rank> tile_shape(std::size_t elems) noexcept
 namespace detail
 {
 template <unsigned int S, std::size_t Rank, typename Seq = std::make_index_sequence<Rank>>
-struct chunk_layout;
+struct ChunkLayout;
 
 template <unsigned int S, std::size_t Rank, std::size_t... K>
-struct chunk_layout<S, Rank, std::index_sequence<K...>>
+struct ChunkLayout<S, Rank, std::index_sequence<K...>>
 {
     static constexpr std::array<index_type, Rank> shape = tile_shape<Rank>(S);
-    using type = layout_tiled<static_cast<std::size_t>(shape[K])...>;
+    using type                                          = layout_tiled<static_cast<std::size_t>(shape[K])...>;
 };
 } // namespace detail
 
 /// @brief The tiled layout whose tile is a chunk of @p S cells in @p Rank dimensions
 ///        (tile_shape<Rank>(S)).
 template <unsigned int S, std::size_t Rank>
-using chunk_layout_t = typename detail::chunk_layout<S, Rank>::type;
+using chunk_layout_t = typename detail::ChunkLayout<S, Rank>::type;
 
 /**
  * @brief Tiled view of the access @p a whose tile is one chunk of its array, the tile shape
@@ -536,9 +469,9 @@ using chunk_layout_t = typename detail::chunk_layout<S, Rank>::type;
 template <typename Access, typename... Ext>
 auto chunk_tiled_view(const Access& a, Ext... ext)
 {
-    constexpr unsigned int S = detail::chunk_of<Access>::value;
-    using L                  = chunk_layout_t<S, sizeof...(Ext)>;
-    using VT                 = view_type<Access, L, sizeof...(Ext)>;
+    constexpr unsigned int chunk = detail::ChunkOf<Access>::value;
+    using L                      = chunk_layout_t<chunk, sizeof...(Ext)>;
+    using VT                     = view_type<Access, L, sizeof...(Ext)>;
     return VT(handle<Access>{a, 0},
               typename VT::mapping_type(typename VT::extents_type(static_cast<index_type>(ext)...)),
               accessor<Access>{});
@@ -551,11 +484,11 @@ auto chunk_tiled_view(const Access& a, Ext... ext)
 template <typename... Ext>
 constexpr index_type chunk_tiled_size(unsigned int chunk_size, Ext... ext) noexcept
 {
-    constexpr std::size_t                 R = sizeof...(Ext);
-    const std::array<index_type, R>       t = tile_shape<R>(chunk_size);
-    const index_type                      e[R] = {static_cast<index_type>(ext)...};
-    index_type                            n    = 1;
-    for (std::size_t r = 0; r < R; ++r)
+    constexpr std::size_t              rank    = sizeof...(Ext);
+    const std::array<index_type, rank> t       = tile_shape<rank>(chunk_size);
+    const index_type                   e[rank] = {static_cast<index_type>(ext)...};
+    index_type                         n       = 1;
+    for (std::size_t r = 0; r < rank; ++r)
     {
         n *= ((e[r] + t[r] - 1) / t[r]) * t[r];
     }
@@ -571,3 +504,5 @@ using Kokkos::full_extent;
 using Kokkos::submdspan;
 
 } // namespace shrink_array::device::md
+
+#include "chunk/device/internal/kokkos_mdspan_inline.h" // the template bodies

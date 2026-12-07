@@ -804,30 +804,31 @@ class Array
     FoldCounts*      folded_seen_ = nullptr; ///< their pinned host copy (compress_all)
     /// One counter for compress() and materialised(), allocated once instead of a device
     /// allocation and free per call.
-    unsigned long long*             scratch_ = nullptr;
-    unsigned long long              failed_capacity_;
-    unsigned long long              lost_capacity_;
-    P**                             spare_        = nullptr;
-    std::int64_t*                   append_index_ = nullptr;
-    T*                              append_value_ = nullptr;
-    unsigned long long              append_capacity_;
-    unsigned long long              cas_lost_seen_ = 0; ///< cas_lost when finish() last gave the parked buffers back
-    T                               second_{};          ///< zero_or_value's second value, T{} while none
-    unsigned*                       appended_         = nullptr; ///< Writer::appended, a bit per chunk
-    unsigned long long              appended_total_   = 0;       ///< appended()
-    unsigned*                       born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
-    unsigned long long              transient_total_  = 0;       ///< transient_chunks()
-    bool                            warned_transient_ = false;   ///< this array's warning written
-    unsigned long long              peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
-    unsigned long long              first_arena_      = 0;       ///< the constructor's arena_buffers: what finish() counts of failed spans at most
-    unsigned long long              cycle_demand_     = 0;       ///< buffers the phases since the last pass needed
-    unsigned long long              peak_cycle_       = 0;       ///< most buffers the phases between two passes needed
-    unsigned long long              free_hint_        = 0;       ///< free buffers at most, while free_known_
-    bool                            free_known_       = false;   ///< free_hint_ counted since the last in_use()
-    bool                            headroom_due_     = false; ///< a phase ended: the next writer() checks the headroom
-    T*                              motifs_           = nullptr; ///< pattern: max_motifs entries of S elements
-    unsigned long long*             motif_hash_       = nullptr; ///< pattern: their hashes (device)
-    std::vector<unsigned long long> motif_hash_host_;            ///< pattern: the same, n_motifs_ of them
+    unsigned long long* scratch_ = nullptr;
+    unsigned long long  failed_capacity_;
+    unsigned long long  lost_capacity_;
+    P**                 spare_        = nullptr;
+    std::int64_t*       append_index_ = nullptr;
+    T*                  append_value_ = nullptr;
+    unsigned long long  append_capacity_;
+    unsigned long long  cas_lost_seen_ = 0;          ///< cas_lost when finish() last gave the parked buffers back
+    T                   second_{};                   ///< zero_or_value's second value, T{} while none
+    unsigned*           appended_         = nullptr; ///< Writer::appended, a bit per chunk
+    unsigned long long  appended_total_   = 0;       ///< appended()
+    unsigned*           born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
+    unsigned long long  transient_total_  = 0;       ///< transient_chunks()
+    bool                warned_transient_ = false;   ///< this array's warning written
+    unsigned long long  peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
+    /// The constructor's arena_buffers: what finish() counts of failed spans at most.
+    unsigned long long              first_arena_  = 0;
+    unsigned long long              cycle_demand_ = 0;       ///< buffers the phases since the last pass needed
+    unsigned long long              peak_cycle_   = 0;       ///< most buffers the phases between two passes needed
+    unsigned long long              free_hint_    = 0;       ///< free buffers at most, while free_known_
+    bool                            free_known_   = false;   ///< free_hint_ counted since the last in_use()
+    bool                            headroom_due_ = false;   ///< a phase ended: the next writer() checks the headroom
+    T*                              motifs_       = nullptr; ///< pattern: max_motifs entries of S elements
+    unsigned long long*             motif_hash_   = nullptr; ///< pattern: their hashes (device)
+    std::vector<unsigned long long> motif_hash_host_;        ///< pattern: the same, n_motifs_ of them
     int                             n_motifs_   = 0;
     unsigned long long*             seen_hash_  = nullptr; ///< pattern: the pass's set of hashes (MotifRepeats::seen)
     unsigned long long              seen_slots_ = 0;       ///< a power of two, twice the chunks (1024 to 2^21)
@@ -1085,7 +1086,7 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
         settle_listed(first.fresh);
     }
     unsigned long long spans_seen = 0; // the failed spans written again, every round
-    while (first.n_failed != 0) // left by its break once the spans are all written
+    while (first.n_failed != 0)        // left by its break once the spans are all written
     {
         WriteCounters c{};
         copy(&c, counters_, 1);

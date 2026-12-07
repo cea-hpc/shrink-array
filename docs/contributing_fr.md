@@ -94,7 +94,10 @@ Les vérifications des sources tournent avec les autres (`ctest -R check_`) :
   se lit comme une macro, et peut en rencontrer une. Les formes de la bibliothèque standard
   gardent leur graphie : les types membres de ses protocoles (`value_type`, `size_type`, ... ;
   nos propres types membres sont en PascalCase, `ChunkType`), les traits et les tags (`is_cplx`,
-  `rebind`). Dans un nom en snake_case, la
+  `rebind`). De même pour les types publics `md::` de `chunk/device/kokkos_mdspan.h`, écrits
+  comme `std::mdspan` écrit les siens (`layout_tiled`, `accessor`, `offset_policy`) : une vue
+  écrite pour `Kokkos::mdspan` se lit de même avec eux (`STD_STYLE_API` dans
+  `scripts/check_naming.py`) ; leurs aides `detail::` sont en PascalCase. Dans un nom en snake_case, la
   variante s'écrit `zero_any`, comme dans les noms de fichiers (`zero_any_array.h`). Les
   globales prennent le préfixe `g_` ; aucun nom ne commence par `__` (réservé). Un nom public qui
   change garde son ancienne graphie en alias `[[deprecated]]` aussi longtemps que le dit la

@@ -157,7 +157,13 @@ rechunk_wait_reason(bool optimal, bool cooling, bool reverting, bool below, bool
 ///        @p max_factor x the current size (<= 1: no cap); past it, the least @p mem in (cur,
 ///        cap], @p cur if none is below it. A large coarsening leans on the least reliable
 ///        part of the model; a capped step lets the next report measure it at unchanged data.
+/// @param table the decider's rows, each with its chunk size (\c size)
+/// @param cur the current row
+/// @param best the advisor's best row
+/// @param max_factor the largest coarsening in one step, as a factor of the current size
+/// @param banned the array may not coarsen (the host's ban after an under-delivery)
 /// @param mem a row's model memory (the host's mem_bytes, the device's bytes)
+/// @return the row to move to
 template <typename Table, typename Mem>
 [[nodiscard]] int capped_coarsening(const Table& table, int cur, int best, unsigned max_factor, bool banned, Mem mem)
 {

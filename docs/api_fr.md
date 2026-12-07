@@ -356,7 +356,7 @@ L'export d'un `pattern::Array` de l'hôte garde ses chunks motif dans les deux s
 écriture dans un chunk motif lui donne un buffer, rempli depuis son motif (conception_gpu_fr.md 8.4).
 
 Vues multidimensionnelles (`chunk/device/kokkos_mdspan.h`, `chunk/device/kokkos_mdspan_tile_ops.h`,
-Kokkos seulement, expérimental) : le pendant GPU de `chunk/mdspan.h`, en C++20 sur
+Kokkos seulement, expérimental) : le pendant GPU des vues host de la branche cpp23 (son mdspan.h), en C++20 sur
 `Kokkos::mdspan`. `md::view(acc, nx, ny)` (par lignes) et `md::tiled_view<32, 32>(acc, nx, ny)`
 (`md::layout_tiled` : la tuile k est le chunk k quand la tuile a S cellules, 32 x 32 à 1024,
 8 x 8 x 16 en 3D) sur `a.read()` (l'élément est une valeur) ou `a.write()` (l'élément est un

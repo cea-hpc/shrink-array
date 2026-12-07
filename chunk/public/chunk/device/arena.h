@@ -249,10 +249,10 @@ class DeviceArena
     /// @brief Normalises and counts the buffers in use in each arena: one kernel, one wait,
     ///        one copy of n_arenas counts.
     [[nodiscard]] std::vector<unsigned long long> count_used();
-    unsigned long long           total_   = 0;
-    ArenaRef<T, S>               ref_{};
-    Memory                       where_     = Memory::device;
-    bool                         zero_fill_ = false;
+    unsigned long long                            total_ = 0;
+    ArenaRef<T, S>                                ref_{};
+    Memory                                        where_     = Memory::device;
+    bool                                          zero_fill_ = false;
 };
 
 namespace kernels

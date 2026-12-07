@@ -341,7 +341,7 @@ their motifs in the table, `image()` exports them as motif chunks. A write into 
 gives it a buffer, filled from its motif (gpu_design.md 8.4).
 
 Multidimensional views (`chunk/device/kokkos_mdspan.h`, `chunk/device/kokkos_mdspan_tile_ops.h`,
-Kokkos only, experimental): the GPU counterpart of `chunk/mdspan.h`, in C++20 over
+Kokkos only, experimental): the GPU counterpart of the cpp23 branch's host views (its mdspan.h), in C++20 over
 `Kokkos::mdspan`. `md::view(acc, nx, ny)` (row-major) and `md::tiled_view<32, 32>(acc, nx, ny)`
 (`md::layout_tiled`: tile k is chunk k when the tile has S cells, 32 x 32 at 1024, 8 x 8 x 16 in
 3D) over `a.read()` (the element a value) or `a.write()` (the element a `Ref`: `f(i, j) = v`,

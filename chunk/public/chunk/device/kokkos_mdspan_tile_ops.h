@@ -20,7 +20,7 @@
  * @brief Tile by tile on the GPU over a tiled view (chunk/device/kokkos_mdspan.h) whose tile is a
  *        chunk: fill_box, update_tiles, reduce_tiles.
  *
- * @details The GPU counterpart of chunk/mdspan_tile_ops.h (the cpp23 branch's host tile
+ * @details The GPU counterpart of mdspan_tile_ops.h (the cpp23 branch's host tile
  *          operations). A tile of S elements is chunk k for tile k, so:
  *          - a write goes through the block write path (Writer::write, as parallel_for_chunks:
  *            one block per tile, the vote before materialising): a tile that comes out uniform
@@ -66,7 +66,7 @@
 
 #include <Kokkos_Core.hpp> // Kokkos::fence, TeamPolicy, parallel_reduce
 
-#include "chunk/device/block_write.h"   // Writer::write
+#include "chunk/device/block_write.h"    // Writer::write
 #include "chunk/device/kokkos_adaptor.h" // device::kokkos::Array
 #include "chunk/device/kokkos_mdspan.h"  // md::layout_tiled, accessor, handle
 #include "chunk/internal/host_device.h"  // CHUNK_HD
@@ -79,9 +79,7 @@ namespace detail
 
 /// @brief Whether @p Map is a layout_tiled mapping.
 template <typename Map>
-struct tiled_mapping : std::bool_constant<requires { Map::shrink_array_tiled; }>
-{
-};
+inline constexpr bool is_tiled_mapping = requires { Map::shrink_array_tiled; };
 
 /// @brief The tiles of a box of a tiled view, as a device functor needs them. The view may be a
 ///        sub-view: its tiles are its parent's, laid in the parent's grid (tile strides), from
@@ -101,27 +99,10 @@ struct TileBox
     index_type hi[R];      ///< the box's end per dimension (clipped to the extents)
 
     /// @brief Tiles in the box.
-    [[nodiscard]] CHUNK_HD index_type count() const noexcept
-    {
-        index_type n = 1;
-        for (std::size_t r = 0; r < R; ++r)
-        {
-            n *= t_count[r];
-        }
-        return n;
-    }
+    [[nodiscard]] CHUNK_HD index_type count() const noexcept;
 
     /// @brief The chunk of the box's @p k-th tile (row-major over the box's tiles).
-    [[nodiscard]] CHUNK_HD index_type chunk(index_type k) const noexcept
-    {
-        index_type c = 0;
-        for (std::size_t r = R; r-- > 0;)
-        {
-            c += (origin[r] + t_first[r] + k % t_count[r]) * tstride[r];
-            k /= t_count[r];
-        }
-        return c;
-    }
+    [[nodiscard]] CHUNK_HD index_type chunk(index_type k) const noexcept;
 
     /// @brief The view's tile coordinates of chunk @p c in @p t.
     CHUNK_HD void coords(index_type c, index_type (&t)[R]) const noexcept
@@ -135,56 +116,21 @@ struct TileBox
     /// @brief The cell of array index @p i (chunk i / S, element i % S in it, row-major): its
     ///        indices in the view in @p idx; whether it is inside the view's extents.
     template <unsigned int S>
-    CHUNK_HD bool cell(index_type i, index_type (&idx)[R]) const noexcept
-    {
-        index_type t[R];
-        coords(i / static_cast<index_type>(S), t);
-        index_type e  = i % static_cast<index_type>(S);
-        bool       in = true;
-        for (std::size_t r = R; r-- > 0;)
-        {
-            idx[r] = t[r] * tile[r] + e % tile[r];
-            e /= tile[r];
-            in = in && idx[r] < extent[r];
-        }
-        return in;
-    }
+    CHUNK_HD bool cell(index_type i, index_type (&idx)[R]) const noexcept;
 
     /// @brief Whether @p idx is inside the box.
-    [[nodiscard]] CHUNK_HD bool in_box(const index_type (&idx)[R]) const noexcept
-    {
-        for (std::size_t r = 0; r < R; ++r)
-        {
-            if (idx[r] < lo[r] || idx[r] >= hi[r])
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+    [[nodiscard]] CHUNK_HD bool in_box(const index_type (&idx)[R]) const noexcept;
 
     /// @brief Cells of the tile of chunk @p c inside the view's extents.
-    [[nodiscard]] CHUNK_HD index_type cells_inside(index_type c) const noexcept
-    {
-        index_type t[R];
-        coords(c, t);
-        index_type n = 1;
-        for (std::size_t r = 0; r < R; ++r)
-        {
-            const index_type from = t[r] * tile[r];
-            const index_type to   = from + tile[r] < extent[r] ? from + tile[r] : extent[r];
-            n *= to - from;
-        }
-        return n;
-    }
+    [[nodiscard]] CHUNK_HD index_type cells_inside(index_type c) const noexcept;
 };
 
 /// @brief The TileBox of a tiled mapping @p m whose view starts at array index @p base (a
 ///        multiple of the tile: a sub-view's offset), and the box [@p lo, @p hi) clipped to its
 ///        extents (empty: a count of 0).
 template <typename Map, std::size_t R>
-TileBox<R> tile_box(const Map& m, index_type base, const std::array<index_type, R>& lo,
-                    const std::array<index_type, R>& hi)
+TileBox<R>
+tile_box(const Map& m, index_type base, const std::array<index_type, R>& lo, const std::array<index_type, R>& hi)
 {
     TileBox<R> b{};
     index_type first = base / Map::tile_elements(); // the view's first tile, in storage order
@@ -264,27 +210,7 @@ struct UpdateTiles
     Op            op;
     OnUniform     on_uniform;
 
-    CHUNK_HD T operator()(std::int64_t i) const noexcept
-    {
-        const T v = old(i);
-        if constexpr (!std::is_same_v<OnUniform, std::nullptr_t>)
-        {
-            if (!old.materialised(i / static_cast<std::int64_t>(S)))
-            {
-                T u = v;
-                if (on_uniform(u))
-                {
-                    return u;
-                }
-            }
-        }
-        index_type idx[R];
-        if (!box.template cell<S>(i, idx))
-        {
-            return v;
-        }
-        return static_cast<T>(call(op, v, idx, std::make_index_sequence<R>{}));
-    }
+    CHUNK_HD T operator()(std::int64_t i) const noexcept;
 };
 
 /// @brief One block per tile of @p box: chunk box.chunk(k), written by f (Writer::write).
@@ -306,15 +232,15 @@ template <typename T, unsigned int S, Variant V, std::size_t R, typename F>
 void write_box(kokkos::Array<T, S, V>& a, const TileBox<R>& box, const F& f)
 {
     Kokkos::fence("shrink_array::device::md::write_tiles");
-    const index_type n = box.count();
-    auto&            na = a.native();
-    constexpr int    B  = device::Array<T, S, V>::default_block;
+    const index_type n     = box.count();
+    auto&            na    = a.native();
+    constexpr int    block = device::Array<T, S, V>::default_block;
     if (n > 0)
     {
         const auto blocks = static_cast<unsigned int>(n < 4096 ? n : 4096);
-        write_tiles<B><<<blocks, B>>>(na.writer(), box, f);
+        write_tiles<block><<<blocks, block>>>(na.writer(), box, f);
     }
-    na.template finish<B>(f);
+    na.template finish<block>(f);
 }
 
 /// @brief Checks that @p m is a tiled mapping of S elements a tile over an array of a.size()
@@ -323,7 +249,7 @@ template <unsigned int S, typename View_>
 void check_tiles(const View_& f, std::int64_t size, const char* who)
 {
     using Map = typename View_::mapping_type;
-    static_assert(tiled_mapping<Map>::value, "md tile operations: a tiled view (md::tiled_view)");
+    static_assert(is_tiled_mapping<Map>, "md tile operations: a tiled view (md::tiled_view)");
     static_assert(Map::tile_elems == static_cast<index_type>(S),
                   "md tile operations: the tile has the array's chunk size S elements (32 x 32 at 1024)");
     const index_type need = f.data_handle().base + f.mapping().required_span_size();
@@ -339,37 +265,14 @@ void check_tiles(const View_& f, std::int64_t size, const char* who)
 template <typename T, unsigned int S, Variant V, std::size_t R, typename Result, typename OnElem, typename OnUniform>
 struct ReduceTiles
 {
-    using member = Kokkos::TeamPolicy<>::member_type;
+    using Member = Kokkos::TeamPolicy<>::member_type;
 
     TileBox<R>    box;
     View<T, S, V> view;
     OnElem        on_elem;
     OnUniform     on_uniform;
 
-    KOKKOS_INLINE_FUNCTION void operator()(const member& team, Result& acc) const
-    {
-        const index_type c = box.chunk(static_cast<index_type>(team.league_rank()));
-        if (!view.materialised(c))
-        {
-            Kokkos::single(Kokkos::PerTeam(team), [&]() {
-                acc += static_cast<Result>(on_uniform(view(c * static_cast<index_type>(S)), box.cells_inside(c)));
-            });
-            return;
-        }
-        Result part{};
-        Kokkos::parallel_reduce(
-            Kokkos::TeamThreadRange(team, static_cast<int>(S)),
-            [&](int e, Result& p) {
-                const index_type i = c * static_cast<index_type>(S) + e;
-                index_type       idx[R];
-                if (box.template cell<S>(i, idx))
-                {
-                    p += static_cast<Result>(call(on_elem, view(i), idx, std::make_index_sequence<R>{}));
-                }
-            },
-            part);
-        Kokkos::single(Kokkos::PerTeam(team), [&]() { acc += part; });
-    }
+    KOKKOS_INLINE_FUNCTION void operator()(const Member& team, Result& acc) const;
 };
 
 } // namespace detail
@@ -379,15 +282,19 @@ struct ReduceTiles
  *        extents, to @p value. A tile the box covers whole is written whole, padding included,
  *        and comes out uniform (a constant, no buffer, where the variant holds @p value); a tile
  *        it crosses keeps its other cells. The tiles outside the box are not touched. Waits.
+ * @param a the array to write
  * @param f a tiled view of @p a (md::tiled_view over a.read() or a.write()), tiles of S cells:
  *        only its geometry is used.
+ * @param lo the box's first cell in each dimension
+ * @param hi the box's end in each dimension (excluded)
+ * @param value the value the box's cells take
  */
 template <typename T, unsigned int S, Variant V, typename View_, std::size_t R = View_::rank()>
-void fill_box(kokkos::Array<T, S, V>&           a,
-              const View_&                      f,
+void fill_box(kokkos::Array<T, S, V>&          a,
+              const View_&                     f,
               const std::array<index_type, R>& lo,
               const std::array<index_type, R>& hi,
-              const T&                          value)
+              const T&                         value)
 {
     detail::check_tiles<S>(f, a.size(), "md::fill_box");
     const auto box = detail::tile_box(f.mapping(), f.data_handle().base, lo, hi);
@@ -402,10 +309,10 @@ void fill_box(kokkos::Array<T, S, V>&           a,
 template <typename T, unsigned int S, Variant V, typename View_, typename Op>
 void update_tiles(kokkos::Array<T, S, V>& a, const View_& f, const Op& op)
 {
-    constexpr std::size_t R = View_::rank();
+    constexpr std::size_t rank = View_::rank();
     detail::check_tiles<S>(f, a.size(), "md::update_tiles");
     const auto box = detail::whole(f.mapping(), f.data_handle().base);
-    detail::write_box(a, box, detail::UpdateTiles<T, S, V, R, Op, std::nullptr_t>{box, a.read(), op, nullptr});
+    detail::write_box(a, box, detail::UpdateTiles<T, S, V, rank, Op, std::nullptr_t>{box, a.read(), op, nullptr});
 }
 
 /**
@@ -419,10 +326,10 @@ void update_tiles(kokkos::Array<T, S, V>& a, const View_& f, const Op& op)
 template <typename T, unsigned int S, Variant V, typename View_, typename Op, typename OnUniform>
 void update_tiles(kokkos::Array<T, S, V>& a, const View_& f, const Op& op, const OnUniform& on_uniform)
 {
-    constexpr std::size_t R = View_::rank();
+    constexpr std::size_t rank = View_::rank();
     detail::check_tiles<S>(f, a.size(), "md::update_tiles");
     const auto box = detail::whole(f.mapping(), f.data_handle().base);
-    detail::write_box(a, box, detail::UpdateTiles<T, S, V, R, Op, OnUniform>{box, a.read(), op, on_uniform});
+    detail::write_box(a, box, detail::UpdateTiles<T, S, V, rank, Op, OnUniform>{box, a.read(), op, on_uniform});
 }
 
 /**
@@ -432,15 +339,21 @@ void update_tiles(kokkos::Array<T, S, V>& a, const View_& f, const Op& op, const
  *        returning something convertible to @p Result. One Kokkos team per tile. Waits.
  * @return the sum, as @p Result (double by default).
  */
-template <typename Result = double, typename T, unsigned int S, Variant V, typename Layout, typename Ext,
-          typename OnElem, typename OnUniform>
+template <typename Result = double,
+          typename T,
+          unsigned int S,
+          Variant      V,
+          typename Layout,
+          typename Ext,
+          typename OnElem,
+          typename OnUniform>
 Result reduce_tiles(const Kokkos::mdspan<const T, Ext, Layout, accessor<View<T, S, V>>>& r,
-                    const OnElem&                                                    on_elem,
-                    const OnUniform&                                                 on_uniform)
+                    const OnElem&                                                        on_elem,
+                    const OnUniform&                                                     on_uniform)
 {
-    using Map             = typename Layout::template mapping<Ext>;
-    constexpr std::size_t R = Ext::rank();
-    static_assert(detail::tiled_mapping<Map>::value && Map::tile_elems == static_cast<index_type>(S),
+    using Map                  = typename Layout::template mapping<Ext>;
+    constexpr std::size_t rank = Ext::rank();
+    static_assert(detail::is_tiled_mapping<Map> && Map::tile_elems == static_cast<index_type>(S),
                   "md::reduce_tiles: a tiled view whose tile has S cells");
     const auto& view = r.data_handle().access;
     if (r.data_handle().base + r.mapping().required_span_size() > view.size())
@@ -451,12 +364,13 @@ Result reduce_tiles(const Kokkos::mdspan<const T, Ext, Layout, accessor<View<T, 
     Result     out{};
     if (box.count() > 0)
     {
-        Kokkos::parallel_reduce("shrink_array::device::md::reduce_tiles",
-                                Kokkos::TeamPolicy<>(static_cast<int>(box.count()), Kokkos::AUTO),
-                                detail::ReduceTiles<T, S, V, R, Result, OnElem, OnUniform>{box, view, on_elem, on_uniform},
-                                out);
+        Kokkos::parallel_reduce(
+            "shrink_array::device::md::reduce_tiles", Kokkos::TeamPolicy<>(static_cast<int>(box.count()), Kokkos::AUTO),
+            detail::ReduceTiles<T, S, V, rank, Result, OnElem, OnUniform>{box, view, on_elem, on_uniform}, out);
     }
     return out;
 }
 
 } // namespace shrink_array::device::md
+
+#include "chunk/device/internal/kokkos_mdspan_tile_ops_inline.h" // the template bodies

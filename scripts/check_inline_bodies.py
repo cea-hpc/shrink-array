@@ -50,7 +50,9 @@ SCOPES = [
 KEEP: dict[str, str] = {}
 
 SPECIFIERS = {"static", "virtual", "explicit", "inline", "constexpr", "consteval", "friend",
-              "CHUNK_FORCE_INLINE", "CHUNK_FLATTEN", "FAST_ALLOC_COLD", "extern"}
+              "CHUNK_FORCE_INLINE", "CHUNK_FLATTEN", "FAST_ALLOC_COLD", "extern",
+              # the device code's execution spaces: on the definition too
+              "CHUNK_HD", "KOKKOS_INLINE_FUNCTION", "KOKKOS_FUNCTION"}
 DROP_IN_DEF = {"static", "virtual", "explicit", "friend"}
 KEYWORDS_NOT_NAMES = {"decltype", "noexcept", "sizeof", "alignas", "alignof", "requires",
                       "static_assert", "__attribute__", "typeid", "if", "for", "while",

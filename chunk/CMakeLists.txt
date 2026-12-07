@@ -384,6 +384,10 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/device/compress.h
         public/chunk/device/facade.h
         public/chunk/device/kokkos_adaptor.h
+        public/chunk/device/kokkos_mdspan.h
+        public/chunk/device/kokkos_mdspan_tile_ops.h
+        public/chunk/device/internal/kokkos_mdspan_inline.h
+        public/chunk/device/internal/kokkos_mdspan_tile_ops_inline.h
         public/chunk/device/motif.h
         public/chunk/device/packed.h
         public/chunk/device/view.h
