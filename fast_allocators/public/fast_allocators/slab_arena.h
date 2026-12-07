@@ -57,6 +57,7 @@
 #include <charconv>      // std::from_chars (CHUNK_RECLAIM_THREADS)
 #include <cstring>       // std::strerror
 #include <string_view>   // std::string_view (reclaim_env_number)
+#include <array>         // std::array (reclaim_gap_count)
 #include <unordered_map> // std::unordered_map
 #include <system_error>  // std::errc (std::from_chars)
 
@@ -125,6 +126,22 @@ inline std::atomic<std::size_t>& reclaim_skip_small() noexcept
     static std::atomic<std::size_t> count{0};
     return count;
 }
+/// @brief Where an EmptySlabSweep's runs break (CHUNK_LOG=arena=info only):
+///        the gaps between two consecutive runs of one flush, by size in
+///        slabs of the run they end -- [0] one slab, [1] 2-3, [2] 4-15,
+///        [3] 16 or more, [4] not a whole number of slabs -- and in bytes.
+///@{
+inline std::array<std::atomic<std::size_t>, 5>& reclaim_gap_count() noexcept
+{
+    static std::array<std::atomic<std::size_t>, 5> count{};
+    return count;
+}
+inline std::atomic<std::size_t>& reclaim_gap_bytes() noexcept
+{
+    static std::atomic<std::size_t> count{0};
+    return count;
+}
+///@}
 inline std::atomic<std::size_t>& reclaim_entered() noexcept
 {
     static std::atomic<std::size_t> count{0};
@@ -765,6 +782,9 @@ inline void report_all_arenas(const char* when) noexcept
         reclaim_skip_small().load(std::memory_order_relaxed),
         static_cast<double>(reclaim_sweep_ns().load(std::memory_order_relaxed)) * 1e-6,
         reclaim_sweeps().load(std::memory_order_relaxed), detail::reclaim_sweep_threads());
+    const auto gap = [](std::size_t i) { return reclaim_gap_count()[i].load(std::memory_order_relaxed); };
+    CHUNK_LOG_ALWAYS(arena, "gaps    {:<16} 1 slab={}  2-3={}  4-15={}  16+={}  other={}  bytes={} MiB", when, gap(0),
+                     gap(1), gap(2), gap(3), gap(4), reclaim_gap_bytes().load(std::memory_order_relaxed) >> 20U);
     CHUNK_LOG_ALWAYS(arena, "partial {:<16} madvise_calls={}  advised={} MiB  (slabs in use scanned={})", when,
                      reclaim_partial_syscalls().load(std::memory_order_relaxed),
                      reclaim_partial_bytes().load(std::memory_order_relaxed) >> 20U,

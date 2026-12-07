@@ -128,6 +128,20 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
             ++inline_calls;
         }
         bytes += end - begin;
+        if (last + 1 < items_.size() && arena_report_enabled()) [[unlikely]]
+        {
+            // The gap to the next run, in slabs of the one this run ends with.
+            const std::uintptr_t gap_bytes = items_[last + 1].begin - end;
+            const std::uintptr_t slab      = items_[last].slab->slab_bytes();
+            const std::uintptr_t n         = slab != 0 ? gap_bytes / slab : 0;
+            std::size_t          bucket    = 4;
+            if (slab != 0 && gap_bytes % slab == 0)
+            {
+                bucket = n <= 1 ? 0 : (n < 4 ? 1 : (n < 16 ? 2 : 3));
+            }
+            reclaim_gap_count()[bucket].fetch_add(1, std::memory_order_relaxed);
+            reclaim_gap_bytes().fetch_add(gap_bytes, std::memory_order_relaxed);
+        }
         first = last + 1;
     }
     const std::size_t slabs = items_.size();
