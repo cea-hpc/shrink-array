@@ -39,23 +39,31 @@
  *                                     10] [variants: zero_any, zero, zero_or_value, both
  *                                     (zero_any and zero) or all, default both] [arenas from
  *                                     1/N of the chunks, default 64] [queue: async or sync,
- *                                     default async] [reducer: sum2 or generic, default sum2]
+ *                                     default async] [reducer: sum2, sum2:T:P, generic or
+ *                                     generic_reuse, default sum2]
  *          The arguments starting with '-' are Arcane's. An async queue (RunQueue::setAsync)
  *          returns from a command before the device has run it, as Kokkos does; a sync one
  *          waits at the end of every command (Arcane's default). The flat run comes first; each
  *          run frees its arrays before the next. The reducer: sum2, a ReducerSum2 in a
  *          RUNCOMMAND_LOOP1; generic, a GenericReducer's applySumWithIndex (the backend's own
- *          device reduction, CUB or rocprim) -- a reduction's cost on HIP over long ranges.
+ *          device reduction, CUB or rocprim) -- a reduction's cost on HIP over long ranges;
+ *          sum2:T:P, a ReducerSum2 whose command has T threads a block and P grid-stride
+ *          parts (RunCommand::addNbThreadPerBlock, addNbStride, ARCCORE_EXPERIMENTAL_GRID_STRIDE;
+ *          0 keeps Arcane's default, refused at start by an Arcane without them);
+ *          generic_reuse, one GenericReducer for every reduction (its temporary storage kept).
  */
+
+// Before Arcane's headers: RunCommand::addNbStride (sum2:T:P).
+#define ARCCORE_EXPERIMENTAL_GRID_STRIDE
 
 #include <algorithm>   // std::max, std::min
 #include <chrono>      // std::chrono::steady_clock
 #include <cmath>       // ::sin, ::cos, ... (host and device)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::int64_t
-#include <cstdio>      // std::printf, std::setvbuf
+#include <cstdio>      // std::printf, std::setvbuf, std::sscanf
 #include <cstdlib>     // std::atoi, std::atoll
-#include <cstring>     // std::strcmp
+#include <cstring>     // std::strcmp, std::strncmp
 #include <exception>   // std::exception
 #include <iostream>    // std::cerr
 #include <optional>    // std::optional
@@ -88,6 +96,42 @@ Int g_arena_div = 64;
 
 /// The reductions by a GenericReducer instead of a ReducerSum2 (eighth argument: generic).
 bool g_generic = false;
+
+/// The one GenericReducer every reduction uses (eighth argument: generic_reuse), or null.
+Arcane::Accelerator::GenericReducer<double>* g_reused = nullptr;
+
+/// ReducerSum2's threads a block and grid-stride parts (eighth argument sum2:T:P; 0: default).
+int g_threads = 0;
+int g_stride  = 0;
+
+/// Whether this Arcane's command @p C has addNbThreadPerBlock and addNbStride (sum2:T:P).
+template <typename C>
+constexpr bool has_launch_options = requires(C& c) {
+    c.addNbThreadPerBlock(1);
+    c.addNbStride(1);
+};
+
+/// The command's launch options of sum2:T:P, where this Arcane has them; false otherwise.
+template <typename C>
+bool set_launch(C& command)
+{
+    if constexpr (has_launch_options<C>)
+    {
+        if (g_threads > 0)
+        {
+            command.addNbThreadPerBlock(g_threads);
+        }
+        if (g_stride > 0)
+        {
+            command.addNbStride(g_stride);
+        }
+        return true;
+    }
+    else
+    {
+        return false;
+    }
+}
 
 /// The window's largest size (third argument): the append-buffers hold a phase's assigns of it.
 Int g_interval = 0;
@@ -122,6 +166,12 @@ double reduce(Queue& queue, Int lo, Int hi, const F& f)
     {
         return 0;
     }
+    if (g_reused != nullptr)
+    {
+        g_reused->applySumWithIndex(static_cast<Arcane::Int32>(hi - lo),
+                                    [=] ARCCORE_HOST_DEVICE(Arcane::Int32 k) -> double { return f(lo + static_cast<Int>(k)); });
+        return g_reused->reducedValue();
+    }
     if (g_generic)
     {
         Arcane::Accelerator::GenericReducer<double> reducer(queue);
@@ -131,6 +181,7 @@ double reduce(Queue& queue, Int lo, Int hi, const F& f)
     }
     auto                                       command = makeCommand(queue);
     Arcane::Accelerator::ReducerSum2<double> sum(command);
+    (void)set_launch(command);
     command << RUNCOMMAND_LOOP1(iter, static_cast<Arcane::Int32>(hi - lo), sum)
     {
         auto [k] = iter();
@@ -722,17 +773,38 @@ int bench(const std::vector<const char*>& args)
         return 1;
     }
 
-    if (std::strcmp(rmode, "sum2") != 0 && std::strcmp(rmode, "generic") != 0)
+    const bool reuse = std::strcmp(rmode, "generic_reuse") == 0;
+    g_generic        = reuse || std::strcmp(rmode, "generic") == 0;
+    if (std::strncmp(rmode, "sum2:", 5) == 0)
     {
-        std::printf("arcane_shrink_bench: reducer sum2 or generic, not '%s'\n", rmode);
+        if (std::sscanf(rmode + 5, "%d:%d", &g_threads, &g_stride) != 2 || g_threads < 0 || g_stride < 0)
+        {
+            std::printf("arcane_shrink_bench: reducer sum2:T:P with T, P >= 0, not '%s'\n", rmode);
+            return 1;
+        }
+    }
+    else if (std::strcmp(rmode, "sum2") != 0 && !g_generic)
+    {
+        std::printf("arcane_shrink_bench: reducer sum2, sum2:T:P, generic or generic_reuse, not '%s'\n", rmode);
         return 1;
     }
-    g_generic = std::strcmp(rmode, "generic") == 0;
 
     StandaloneAcceleratorMng launcher(ArcaneLauncher::createStandaloneAcceleratorMng());
     IAcceleratorMng*         acc_mng = launcher.acceleratorMng();
     RunQueue&                q       = *acc_mng->defaultQueue();
     q.setAsync(std::strcmp(qmode, "async") == 0);
+    if ((g_threads > 0 || g_stride > 0) && !has_launch_options<Arcane::Accelerator::RunCommand>)
+    {
+        std::printf("arcane_shrink_bench: this Arcane has no addNbThreadPerBlock / addNbStride (sum2:T:P)\n");
+        return 1;
+    }
+    // Declared after the launcher: destroyed before it.
+    std::optional<Arcane::Accelerator::GenericReducer<double>> reused;
+    if (reuse)
+    {
+        reused.emplace(q);
+        g_reused = &*reused;
+    }
     const auto policy = q.executionPolicy();
     if (policy != eExecutionPolicy::CUDA && policy != eExecutionPolicy::HIP)
     {
