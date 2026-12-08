@@ -332,6 +332,7 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
                     return false;
                 }
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                CHUNK_LOG(info, rechunk, "done {}: {} -> {} in {:.0f} ms", name, cur_sz, tgt, 1e3 * secs);
                 // Logged for print_rechunk_log(); mem figures 0 (not measured).
                 log_.emplace_back(RechunkEvent{iter, std::string(name), cur_sz, tgt, 0.0, 0.0, 0.0});
                 log_.back().seconds = secs;
@@ -514,6 +515,8 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
                 return false;
             }
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            // rechunk=info: the measured time, next to decide()'s estimate.
+            CHUNK_LOG(info, rechunk, "done {}: S={} -> S'={} in {:.0f} ms", name, old_sz, new_sz, 1e3 * secs);
 
             // "after" is measured at the NEXT tick; seed it with the prediction
             // for a run that ends before then.

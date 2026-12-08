@@ -47,7 +47,10 @@ namespace shrink_array::internal
 
 /// @brief Per array of chunk type @p ChunkT: the ranks that queued one of its
 ///        chunks or deferred a write to it.
-/// @tparam ChunkT The chunk type (one array_id sequence per chunk type).
+/// @tparam ChunkT The chunk type (one array_id sequence per chunk type). A tag
+///         only, unused in the body: every member is static, so it gives each
+///         chunk type its own table, and array n of one type never shares a
+///         row with array n of another.
 template <typename ChunkT>
 class ArrayUsers
 {
