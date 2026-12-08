@@ -638,3 +638,18 @@ def test_eta_follows_a_slower_end_of_campaign():
     assert rh.eta_from_progress(uniform, start) == pytest.approx(2.0 * 1000)
     ev = [dict(start, total_runs=2000)] + progs
     assert rh.progress_from_events(ev)[2] == pytest.approx(eta)
+
+
+def test_current_run_of():
+    """thread_speedup.py's run_progress records: the last one until a run or
+    the script ends after it."""
+    from shrink_gui import remote_helper as rh
+    rp = lambda t, k: {"t": t, "kind": "run_progress", "exe": "shrink_bench_omp_zero_dyn", "threads": 4,
+                       "rep": 1, "k": k, "iters": 2000, "elapsed": t - 10}
+    assert rh.current_run_of([]) is None
+    ev = [{"t": 1, "kind": "start", "total_runs": 3}, {"t": 5, "kind": "progress", "done": 1, "total": 3},
+          rp(10, None), rp(40, 839)]
+    cur = rh.current_run_of(ev)
+    assert (cur["k"], cur["iters"], cur["threads"], cur["elapsed"]) == (839, 2000, 4, 30)
+    assert rh.current_run_of(ev + [{"t": 41, "kind": "progress", "done": 2, "total": 3}]) is None
+    assert rh.current_run_of(ev + [{"t": 41, "kind": "end"}]) is None

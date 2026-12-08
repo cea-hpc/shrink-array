@@ -707,6 +707,21 @@ def progress_from_events(ev):
         phase = prog["phase"]
     return [done, total, eta, phase]
 
+def current_run_of(ev):
+    """The run under way (thread_speedup.py's run_progress records): {exe,
+    threads, rep, k, iters, elapsed, t} of the last one, or None when a run
+    ended after it (a progress record) or the script did."""
+    cur = None
+    for e in ev or []:
+        kind = e.get("kind")
+        if kind == "run_progress":
+            cur = e
+        elif kind in ("progress", "end", "phase_end") and cur is not None and e.get("t", 0) >= cur.get("t", 0):
+            cur = None
+    if cur is None:
+        return None
+    return dict((key, cur.get(key)) for key in ("exe", "threads", "rep", "k", "iters", "elapsed", "t"))
+
 def progress_of(path, meta, ev=None):
     """(done, total, eta_s[, phase]): bench_and_test.py's events.jsonl when
     there is one (@p ev, already read), else the log with the program's own
@@ -891,6 +906,7 @@ def act_list(a):
                          "errors": errors_of(d, meta, st, ev),
                          "jobid": (read(os.path.join(d, "jobid")) or "").strip(),
                          "progress": run_progress(d, meta, ev),
+                         "current": current_run_of(ev) if st in ("en cours", "démarrage") else None,
                          "git_start": (read(os.path.join(d, "git_start")) or "").strip(),
                          "times": run_times(d, st in ("fini", "arrêté", "interrompu")
                                             or st.startswith("terminé")),

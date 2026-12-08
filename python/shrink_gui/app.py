@@ -26,7 +26,8 @@ from shrink_gui.tab_errors import ErrorsTab
 from shrink_gui.tab_speedup_chart import SpeedupChart
 from shrink_gui.tab_summary import SummaryTab
 from shrink_gui.tooltips import Tooltips
-from shrink_gui.widgets import DurationBox, LogView, OptionsForm, RowVisibleFormLayout, TLabel, VScrollArea
+from shrink_gui.widgets import (DurationBox, LogView, OptionsForm, RowVisibleFormLayout, RunProgress, TLabel,
+                               VScrollArea)
 
 
 class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryTab, ChartTab, BenchChart, ErrorsTab,
@@ -387,6 +388,8 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         tl = QVBoxLayout(tw)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.addWidget(self.table)
+        self.run_progress = RunProgress()
+        tl.addWidget(self.run_progress)
         tl.addLayout(acts)
         split_v = QSplitter(Qt.Vertical)
         split_v.addWidget(tw)
@@ -608,6 +611,7 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
             self.table.blockSignals(False)
             if select:
                 self.select()
+            self.show_progress()
 
         self.remote.helper("list", [self.runs_dir.text().strip()], done)
 
@@ -670,6 +674,13 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
             self.pt_data = None
             self.fill_compare()
             self.tab_changed(self.tabs.currentIndex())
+        self.show_progress()
+
+    def show_progress(self):
+        """The progress bars of the current run (RunProgress)."""
+        run = next((x for x in self.runs if x["id"] == self.current), None) if self.current else None
+        self.run_progress.show_run(run, T(self.progress_text(run)) if run else "",
+                                   time.time() - self.clock_skew, self.fmt_elapsed)
 
     def poll_tail(self):
         if not self.current or self.tail_busy:
@@ -780,6 +791,8 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
 
     def tick_durations(self):
         """Advances the Durée of the running runs between two lists."""
+        if self.run_progress.isVisible() and self.run_progress.run_bar.isVisible():
+            self.show_progress()          # the current run's time
         for i, run in enumerate(self.runs[:self.table.rowCount()]):
             s, over = self.elapsed(run)
             if s is None or over:
