@@ -259,12 +259,14 @@ void home_shards()
     std::printf("[home shard] S=%u, %d buffers (4 per shard), one taker per shard\n", S, 4 * sd::n_shards);
     Arena                 arena(4 * sd::n_shards);
     const std::vector<T*> got  = take(arena, sd::n_shards, 3 * sd::n_shards); // homes 384..511
-    const T*              base = lowest(got);
+    const T*              base = lowest(got); // shard 0's first buffer: the arena's base
     bool                  home = true;
     for (int t = 0; t < sd::n_shards; ++t)
     {
+        // Interleaved shards (arena.h): buffer i is shard i % n_shards's, the first bump of
+        // shard t is buffer t.
         home = home && got[static_cast<std::size_t>(t)] != nullptr &&
-               (got[static_cast<std::size_t>(t)] - base) / S / 4 == t;
+               (got[static_cast<std::size_t>(t)] - base) / S == t;
     }
     expect(home, "each take served by its home shard (home % n_shards)");
 }
