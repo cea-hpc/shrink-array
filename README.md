@@ -294,6 +294,14 @@ stays between 43 and 66 up to 288, where `std::vector` drops to about 26.
 
 ![OpenMP speedup of the int64 builds on Grace, omp-llvm, --multiply 3](docs/images/speedup_grace_omp-llvm_int64_x3.png)
 
+The same int64 builds at `--multiply 3` on x86, AMD EPYC 9845 (Turin, 2 sockets × 160 cores),
+Intel oneAPI with OpenMP: every variant stays close to the ideal line up to 16 threads (13 to 16
+there), reaches 60 to 89 at 128 threads and keeps rising up to 320, to 80 to 109 (154 for
+`zero` at size 1024), while `std::vector` peaks near 50 at 128 threads and drops to about 36
+at 320.
+
+![OpenMP speedup of the int64 builds on AMD EPYC 9845 (Turin, 2 × 160 cores), omp-oneapi, --multiply 3](docs/images/speedup_turin_omp-oneapi_int64_x3.png)
+
 On x86, AMD EPYC 7763 (Milan, 2 sockets × 64 cores), Intel oneAPI with the std::thread backend
 (`CHUNK_THREADS=std`), at the reference size (`--multiply 1`): every variant stays close to
 the ideal line up to 16 threads (12 to 15 there) and reaches 29 to 46 at 128, while
