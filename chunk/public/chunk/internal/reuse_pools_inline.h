@@ -535,14 +535,25 @@ void ReusePools<ChunkT, T>::drain_reuse_list_for_size([[maybe_unused]] unsigned 
                 }
                 if (geometry != nullptr)
                 {
-                    std::vector<std::vector<std::vector<T*>>> bucket(
-                        static_cast<std::size_t>(n_thr), std::vector<std::vector<T*>>(static_cast<std::size_t>(n_thr)));
+                    // The kept matrix when it is free (serial_drain_storage_), a
+                    // one-off one otherwise; either way every cell is empty here
+                    // and emptied again by the free pass.
+                    auto&                              kept = serial_drain_storage_.value;
+                    const std::unique_lock<std::mutex> own(kept.mtx, std::try_to_lock);
+                    DrainBuckets                       one_off;
+                    DrainBuckets&                      bucket = own.owns_lock() ? kept.bucket : one_off;
+                    const auto                         need   = static_cast<std::size_t>(n_thr);
+                    if (bucket.size() < need)
+                    {
+                        bucket.assign(need, std::vector<std::vector<T*>>(need));
+                    }
+                    const bool release_cells = !own.owns_lock();
 
                     // Passes shared with drain_reuse_list_for_size_team().
                     const auto sort_own_list = [&](int rank) noexcept
                     { drain_sort_rank(per_thr, n_thr, rank, geometry, bucket); };
                     const auto free_own_buckets = [&](int rank) noexcept
-                    { drain_free_rank(n_thr, rank, geometry, bucket, /*release_cells=*/true); };
+                    { drain_free_rank(n_thr, rank, geometry, bucket, release_cells); };
 
                     if constexpr (chunk_config::not_use_compression_with_ompt)
                     {

@@ -31,6 +31,7 @@
 #include <cstdint>       // pool keys (drain_reuse_list_for_size, keyed lists)
 #include <map>           // std::map
 #include <memory>        // std::unique_ptr (the same flags)
+#include <mutex>         // std::mutex (the serial drain's scratch)
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
@@ -404,6 +405,22 @@ class ReusePools
     template <typename Alloc>
     static void
     drain_free_rank(int n_thr, int rank, Alloc* geometry, DrainBuckets& bucket, bool release_cells) noexcept;
+
+    /// @brief The serial drain's owner buckets, kept from one call to the
+    ///        next with their capacity, as the team drain keeps its own.
+    /// @details Built per call they cost, at 256 threads, a 65,536-cell matrix
+    ///          whose header array (~1.5 MB) is above glibc's mmap threshold:
+    ///          fresh pages zeroed, then munmap'ed (a TLB shootdown to every
+    ///          CPU), and cells grown and freed: up to ~590 k page faults over the
+    ///          re-chunks of a Turin zero_any run, almost half of theirs. A
+    ///          caller that finds it taken (two std threads tearing down arrays
+    ///          of one type at once) builds its own, as before.
+    struct SerialDrainScratch
+    {
+        std::mutex   mtx;
+        DrainBuckets bucket;
+    };
+    static inline constinit internal::Immortal<SerialDrainScratch> serial_drain_storage_{};
 
     /// @brief What drain_reuse_list_for_size_team() keeps from one slice
     ///        boundary to the next: the owner buckets (grown once, then reused
