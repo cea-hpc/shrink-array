@@ -65,7 +65,8 @@ scales, not how fast the library is. It runs in the oracle directory that
 bench_and_test.py generated for the target (--oracle-dir, default
 <bench_results>/<arch>/oracle/cmake-build-<target>), at the size the oracle
 was made: --multiply 1, no --no_io. The build root is --build-root, else
-$CHUNK_BUILD_ROOT (scripts/site_env.sh), else the repository; the
+$CHUNK_BUILD_ROOT, else $CCCWORKDIR/shrink-array when it exists (where
+scripts/site_env.sh builds on CCC machines), else the repository; the
 executable is looked up under
 <root>/cmake-build-<target>/<dir ending with this machine's arch, this system's first>/examples/shrink_bench/.
 
@@ -252,9 +253,16 @@ def default_oracle_dir(target):
 
 
 def build_root(arg):
+    """--build-root, else $CHUNK_BUILD_ROOT, else where scripts/site_env.sh puts
+    the trees when the shell does not export it: $CCCWORKDIR/shrink-array when
+    that directory exists (CCC machines: compile_all builds there), else the
+    repository."""
     for v in (arg, os.environ.get("CHUNK_BUILD_ROOT")):
         if v and v != ".":
             return os.path.abspath(os.path.expanduser(os.path.expandvars(v)))
+    work = os.environ.get("CCCWORKDIR", "")
+    if work and os.path.isdir(os.path.join(work, "shrink-array")):
+        return os.path.join(work, "shrink-array")
     return REPO
 
 
@@ -987,7 +995,8 @@ def parse_args(argv=None):
                    help="every S seconds of a run, a line saying how long it has run and its bench "
                         "iteration (default 300, 0 = none); the run's log fills as it goes (tail -f)")
     p.add_argument("--build-root", default=None,
-                   help="holds cmake-build-<target>/ (default $CHUNK_BUILD_ROOT, the repository)")
+                   help="holds cmake-build-<target>/ (default $CHUNK_BUILD_ROOT, "
+                        "$CCCWORKDIR/shrink-array when it exists, the repository)")
     p.add_argument("--out", default=None, help="output directory (default <CCC work or ~>/thread_speedup/speedup_<target>_<host>_<date>)")
     p.add_argument("--pool", default=None, metavar="ID",
                    help="share the executables with the other runs given the same ID (one batch job per node, "
