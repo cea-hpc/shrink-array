@@ -57,6 +57,7 @@
 #include <charconv>      // std::from_chars (CHUNK_RECLAIM_THREADS)
 #include <cstring>       // std::strerror
 #include <string_view>   // std::string_view (reclaim_env_number)
+#include <array>         // std::array (reclaim_gap_count)
 #include <unordered_map> // std::unordered_map
 #include <system_error>  // std::errc (std::from_chars)
 
@@ -121,6 +122,29 @@ inline std::atomic<std::size_t>& reclaim_skip_unaligned() noexcept
     return count;
 }
 inline std::atomic<std::size_t>& reclaim_skip_small() noexcept
+{
+    static std::atomic<std::size_t> count{0};
+    return count;
+}
+/// @brief Where an EmptySlabSweep's runs break (CHUNK_LOG=arena=info only):
+///        the gaps between two consecutive runs of one flush, by size in
+///        slabs of the run they end -- [0] one slab, [1] 2-3, [2] 4-15,
+///        [3] 16 or more, [4] not a whole number of slabs -- and in bytes.
+///@{
+inline std::array<std::atomic<std::size_t>, 5>& reclaim_gap_count() noexcept
+{
+    static std::array<std::atomic<std::size_t>, 5> count{};
+    return count;
+}
+inline std::atomic<std::size_t>& reclaim_gap_bytes() noexcept
+{
+    static std::atomic<std::size_t> count{0};
+    return count;
+}
+///@}
+/// @brief Empty slabs a sweep found already advised away and not allocated
+///        from since (backptr_dropped): no madvise for them again.
+inline std::atomic<std::size_t>& reclaim_skip_dropped() noexcept
 {
     static std::atomic<std::size_t> count{0};
     return count;
@@ -325,6 +349,12 @@ bool advise_one_slab(Slab* slab) noexcept
     {
         return false;
     }
+    if (slab->backptr_dropped)
+    {
+        // Already given back, and nothing allocated from it since.
+        reclaim_skip_dropped().fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
     // Flag first: from here the trailing back-pointer is not to be trusted, and
     // alloc() is what puts it back.
     slab->backptr_dropped = true;
@@ -379,6 +409,12 @@ bool advise_one_slab(Slab* slab) noexcept
  *          the slab (not a page multiple) ends its run, so nothing outside a
  *          slab is ever advised.
  *
+ *          A slab an earlier sweep advised away and nothing has allocated from
+ *          since (backptr_dropped still set) has no resident page to give back:
+ *          it bridges two runs, so its neighbours still merge, but a run made of
+ *          such slabs only is not advised again. Without this, every sweep
+ *          between phases re-advised every slab still empty since the last one.
+ *
  *          The floor is the sweep's, not each instance's: each rank holds only
  *          ~1/ranks of the abandoned set, and a per-instance floor would drop
  *          whole ranks -- holes in the runs the batching is there to merge.
@@ -424,9 +460,10 @@ class EmptySlabSweep
   private:
     struct Item
     {
-        std::uintptr_t begin; ///< slab->data, set by flush()
-        std::size_t    len;   ///< advisable bytes (page multiple), set by flush()
-        Slab*          slab;  ///< to set backptr_dropped
+        std::uintptr_t begin;   ///< slab->data, set by flush()
+        std::size_t    len;     ///< advisable bytes (page multiple), set by flush()
+        Slab*          slab;    ///< to set backptr_dropped
+        bool           dropped; ///< already advised away, untouched since; set by flush()
     };
     struct Run
     {
@@ -758,13 +795,16 @@ inline void report_all_arenas(const char* when) noexcept
     CHUNK_LOG_ALWAYS(
         arena,
         "reclaim {:<16} madvise_calls={}  slabs={}  advised={} MiB  (emptied-slab calls={}, skipped: still-live={} "
-        "unaligned={} too-small={})  sweep={:.1f} ms in {} flushes (threads={})",
+        "unaligned={} too-small={} already-advised={})  sweep={:.1f} ms in {} flushes (threads={})",
         when, reclaim_syscalls().load(std::memory_order_relaxed), reclaim_calls().load(std::memory_order_relaxed),
         reclaim_bytes().load(std::memory_order_relaxed) >> 20U, reclaim_entered().load(std::memory_order_relaxed),
         reclaim_skip_live().load(std::memory_order_relaxed), reclaim_skip_unaligned().load(std::memory_order_relaxed),
-        reclaim_skip_small().load(std::memory_order_relaxed),
+        reclaim_skip_small().load(std::memory_order_relaxed), reclaim_skip_dropped().load(std::memory_order_relaxed),
         static_cast<double>(reclaim_sweep_ns().load(std::memory_order_relaxed)) * 1e-6,
         reclaim_sweeps().load(std::memory_order_relaxed), detail::reclaim_sweep_threads());
+    const auto gap = [](std::size_t i) { return reclaim_gap_count()[i].load(std::memory_order_relaxed); };
+    CHUNK_LOG_ALWAYS(arena, "gaps    {:<16} 1 slab={}  2-3={}  4-15={}  16+={}  other={}  bytes={} MiB", when, gap(0),
+                     gap(1), gap(2), gap(3), gap(4), reclaim_gap_bytes().load(std::memory_order_relaxed) >> 20U);
     CHUNK_LOG_ALWAYS(arena, "partial {:<16} madvise_calls={}  advised={} MiB  (slabs in use scanned={})", when,
                      reclaim_partial_syscalls().load(std::memory_order_relaxed),
                      reclaim_partial_bytes().load(std::memory_order_relaxed) >> 20U,

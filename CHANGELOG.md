@@ -54,6 +54,12 @@ the tag's checksum to the recipe.
 
 ## Unreleased
 
+## 0.4.1 -- 2026-12-07
+
+Additions and fixes, no change to the chunk library's interface (before 1.0, a PATCH).
+fast_allocators is 3.0.0: its slab types are renamed with no compatibility path (see Changed),
+a MAJOR for its own interface; the chunk library pins 3.0.0.
+
 ### Added
 
 - The hybrid mode of the GPU arrays (experimental, stage 6 of docs/gpu_design.md 11):
@@ -275,11 +281,25 @@ the tag's checksum to the recipe.
 - `ProxyBase::load_value()` -- the re-read of a read-modify-write, of a compound operation, of the
   marking after a store -- no longer opens a read section: its callers hold the write session, so
   no pass can release the buffer under it.
-- fast_allocators: the slab types are named after their free list, `fast_alloc::InPayloadSlab`
+- fast_allocators (breaking: 3.0.0): the slab types are named after their free list, `fast_alloc::InPayloadSlab`
   (was `TCAllocator`), `SideLinkSlab` (was `TCCAllocator`) and `FixedGeometrySlab` (was
   `TCAllocatorEB`); the size-class allocator `StaticConstArray` is `SizeClassLadder`, and a
   slab's size is read through `TCSlab::slab_bytes()` (the public member `block_allocator` is
   gone).
+- Vendored ankerl::unordered_dense updated from 5.3.3 to 5.4.0
+  (`third_party/chunk/vendor/ankerl/unordered_dense.h`, `third_party/chunk/vendor/ankerl/stl.h`).
+  Same hash values and iteration order. Upstream dropped its FLATTEN macro: the insert's
+  append_value is no longer `flatten` (faster compiles; upstream measures a few percent more
+  instructions on gcc inserts, none on clang). The two nvc++ patches are carried over, the
+  NOINLINE one without its FLATTEN line.
+- Fast allocator, re-chunks: the empty slabs of the old geometry go to the value arena's recycled
+  lists, resident, instead of being advised away at the end of each re-chunk; the next re-chunk
+  and the next writes take them back without faulting the pages in again (Turin, 128 threads,
+  zero_or_value int64 dyn: ~89 M page faults per run and a TLB shootdown per `madvise()`).
+  `CHUNK_RECHUNK_SWEEP_ADVISE=1` advises them away as before. `trim_reuse_pools()` now gives
+  back the recycled slabs nobody took (one `madvise()` per run of adjacent slabs), and a sweep
+  no longer advises again a slab it already gave back (502 `madvise()` instead of 815 on a small
+  local run). End-of-run RSS on the laptop, 8 threads: 1741 -> 1613 MB.
 
 ### Fixed
 
