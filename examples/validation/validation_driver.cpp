@@ -30,6 +30,7 @@
 #include <cstring>      // std::strcmp
 #include <filesystem>   // std::filesystem::temp_directory_path, remove_all (temp_path)
 #include <iterator>     // std::size
+#include <format>       // std::format (the child logs' names)
 #include <string>       // std::string, std::to_string (run_self, temp_path)
 #include <system_error> // std::error_code (temp_path's cleanup)
 #include <utility>      // std::move (run_self)
@@ -86,7 +87,7 @@ validation::run_self(const char* argv0, const std::vector<std::string>& args, Pr
     if (opt.output.empty())
     {
         static int n_children = 0; // the harnesses run their children one at a time, from the main thread
-        opt.output            = temp_path("child." + std::to_string(++n_children) + ".log");
+        opt.output            = temp_path(std::format("child.{}.log", ++n_children));
     }
     return run_process(std::move(argv), opt);
 }

@@ -350,7 +350,7 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
         !is_zero_any_family_v<ChunkT> || requires(ProxyT probe) { probe.set_array_id(0); },
         "make_proxy_with_info: a zero_any proxy's set_array_id(int) must be reachable from here "
         "(it is private: the proxy befriends ::shrink_array::ProxyBaseFastCompPolicy)");
-    if constexpr (requires(ProxyT probe) { probe.set_array_id(0); })
+    if constexpr (requires(ProxyT candidate) { candidate.set_array_id(0); })
     {
         proxy.set_array_id(ctx->array_id);
     }

@@ -170,7 +170,7 @@ void Simu::input_data()
             for (int m = 0; m < n_materials; ++m)
             {
                 dis[m] = distrib(gen) < threshold;
-                chunk_count += dis[m];
+                chunk_count += dis[m] ? 1 : 0;
                 std::cout << "Material #" << m << ": " << (dis[m] ? "chunk" : "vector") << "\n";
             }
 

@@ -492,9 +492,9 @@ inline bool configure_thread_rank_registry(int capacity) noexcept
                 cap = std::max({cap, std_backend::nthreads_var(), std_backend::env_threads("CHUNK_THREAD_CAPACITY")});
             }
         }
-        auto* registry = new RankRegistry(cap); // NOLINT(cppcoreguidelines-owning-memory): immortal
+        auto* built = new RankRegistry(cap); // NOLINT(cppcoreguidelines-owning-memory): immortal
         detail::g_registry_built.store(true, std::memory_order_release);
-        return registry;
+        return built;
     }();
     return *registry;
 }

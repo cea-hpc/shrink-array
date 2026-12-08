@@ -1399,9 +1399,9 @@ void zero_any::PointerMap<ChunkT, SmallN>::insert(Key key, int array_id)
         {
             using_big_ = true;
             big_.reserve(small_.size());
-            for (const auto& [key, arr] : small_)
+            for (const auto& [small_key, arr] : small_)
             {
-                big_[key] = arr;
+                big_[small_key] = arr;
             }
             small_.clear();
         }

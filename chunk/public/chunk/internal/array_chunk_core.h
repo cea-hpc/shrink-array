@@ -112,7 +112,7 @@ namespace internal
 
 /// @brief An array's size, in a cell of its own on the heap (ArrayChunkCore::size_cell()).
 /// @details Copying copies the value into a new cell; swap() exchanges the cells.
-class SizeCell
+class SizeCell // NOSONAR(cpp:S3624): the cell is the unique_ptr's; a copy makes a cell of its own
 {
   public:
     SizeCell() : cell_(std::make_unique<std::atomic<long long>>(0)) {}

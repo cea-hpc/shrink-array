@@ -55,7 +55,7 @@
  *          Usage: second_value_reclaim_validation [chunks]
  */
 
-#include <cstdio> // std::snprintf
+#include <format> // std::format
 #include <string> // std::string, std::to_string, std::getline
 
 #include "chunk/internal/chunk_traits.h"      // forward decls (zero_any::Chunk) + default IntType = int
@@ -210,7 +210,7 @@ static void check_rounds_under_limit(const char* self, long nch)
     const long limit = 3 * nch;
     // The child: this harness again, no shell (validation_process.h).
     validation::ProcessOptions opt;
-    opt.env                               = {"CHUNK_SECOND_VALUE_ID_LIMIT=" + std::to_string(limit)};
+    opt.env                               = {std::format("CHUNK_SECOND_VALUE_ID_LIMIT={}", limit)};
     const validation::ProcessResult child = validation::run_self(self, {"--rounds", std::to_string(nch), "12"}, opt);
     const bool                      ok    = child.ok();
     const bool                      said  = child.output.find("RAN TO THE END") != std::string::npos;
@@ -249,21 +249,15 @@ int run(int argc, char** argv)
         {
             const double base = 1000. * (r + 1);
             fill(arr, nch, chunk_sz, base);
-            char where[64];
-            std::snprintf(where, sizeof where, "round %d: entries before the reclaim", r);
-            expect_eq(where, entries(), r == 0 ? nch : 2 * nch);
-            std::snprintf(where, sizeof where, "round %d: freed", r);
+            const auto where = [r](const char* what) { return std::format("round {}: {}", r, what); };
+            expect_eq(where("entries before the reclaim").c_str(), entries(), r == 0 ? nch : 2 * nch);
             const long freed = reclaim();
             freed_a += freed;
-            expect_eq(where, freed, r == 0 ? 0 : nch);
-            std::snprintf(where, sizeof where, "round %d: entries after", r);
-            expect_eq(where, entries(), nch);
-            std::snprintf(where, sizeof where, "round %d: identifiers in use (stats)", r);
-            expect_eq(where, in_use(), entries());
-            std::snprintf(where, sizeof where, "round %d: identifiers handed out", r);
-            expect_le(where, handed_out(), 2 * nch);
-            std::snprintf(where, sizeof where, "round %d: values", r);
-            expect_values(where, arr, nch, chunk_sz, base, base);
+            expect_eq(where("freed").c_str(), freed, r == 0 ? 0 : nch);
+            expect_eq(where("entries after").c_str(), entries(), nch);
+            expect_eq(where("identifiers in use (stats)").c_str(), in_use(), entries());
+            expect_le(where("identifiers handed out").c_str(), handed_out(), 2 * nch);
+            expect_values(where("values").c_str(), arr, nch, chunk_sz, base, base);
         }
         const SecondValueStats after_a = Arr::second_value_stats();
         expect_eq("stats: reclaims counted", static_cast<long>(after_a.reclaims - before_a.reclaims), 4);

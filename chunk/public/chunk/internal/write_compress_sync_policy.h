@@ -99,21 +99,22 @@ enum class ProtocolChoice : std::uint8_t
 {
     static const ProtocolChoice choice = []
     {
+        using enum ProtocolChoice;
         const char* env = std::getenv("CHUNK_DEKKER");
         if (env == nullptr || env[0] == '\0' || std::strcmp(env, "0") == 0 || std::strcmp(env, "auto") == 0)
         {
-            return ProtocolChoice::automatic;
+            return automatic;
         }
         if (std::strcmp(env, "asymmetric") == 0)
         {
-            return ProtocolChoice::asymmetric;
+            return asymmetric;
         }
         if (std::strcmp(env, "symmetric") == 0)
         {
-            return ProtocolChoice::symmetric;
+            return symmetric;
         }
         warn_invalid_env("CHUNK_DEKKER", env);
-        return ProtocolChoice::automatic;
+        return automatic;
     }();
     return choice;
 }

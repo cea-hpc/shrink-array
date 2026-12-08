@@ -100,8 +100,7 @@ inline void* allocate(std::size_t bytes)
         return object;
     }
     detail::ThreadCache& cache = detail::thread_cache();
-    detail::FreeNode*&   head  = cache.free_lists[(size / unit) - 1];
-    if (head != nullptr)
+    if (detail::FreeNode*& head = cache.free_lists[(size / unit) - 1]; head != nullptr)
     {
         detail::FreeNode* const node = head;
         head                         = node->next;
