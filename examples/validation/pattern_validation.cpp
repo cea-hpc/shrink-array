@@ -74,6 +74,11 @@
  *            K  reads through the write proxy: right, and nothing materialised;
  *            L  a compound += on motif chunks (the old value read through the
  *               proxy), then the same comparison.
+ *            L2 *=, /= and %= on motif chunks (apply_atomic_op(), not the
+ *               path of +=), with other chunks on the same motifs: the
+ *               motifs left as they were.
+ *            L3 a compound result equal to the chunk's offset (*= 0 at
+ *               offset 0): written, not taken for "the second value again".
  *          M  fill_range over motif chunks (int, short): part of one with its
  *             own first element, all of one with a uniform chunk's value; the
  *             fill and the motif around it read back.
@@ -561,6 +566,77 @@ static void motif_state(const char* tname, long nch)
         }
         expect_same("L  compound += on motif chunks", arr2, ref2);
         expect_eq("L  motif chunks materialised", materialised(arr2, 1), n_motif2);
+    }
+    // L, by *=, /= and %=: apply_atomic_op(), not arithmetic_assign(). It took a
+    // motif chunk for materialised and stored into the shared motif, which every
+    // chunk on it reads (operators_validation, 48 threads and more).
+    {
+        std::vector<T> ref3(static_cast<std::size_t>(n), T{});
+        Arr            arr3(n);
+        const long     n_motif3 = install(arr3, ref3, 2, 23);
+        // Two chunks on the motif of each written one: the motif is shared.
+        static_cast<void>(install(arr3, ref3, 1, 29));
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp single
+            for (long c = 2; c < nch; c += 3)
+            {
+                const long i = c * csz + 5 + (c % 3);
+                switch ((c / 3) % 3)
+                {
+                    case 0:
+                        arr3[i] *= static_cast<T>(3);
+                        break;
+                    case 1:
+                        arr3[i] /= static_cast<T>(2);
+                        break;
+                    default:
+                        arr3[i] %= static_cast<T>(7);
+                        break;
+                }
+            }
+        }
+        end_phase<Arr>();
+        for (long c = 2; c < nch; c += 3)
+        {
+            auto& e = ref3[static_cast<std::size_t>(c * csz + 5 + (c % 3))];
+            switch ((c / 3) % 3)
+            {
+                case 0:
+                    e = static_cast<T>(e * 3);
+                    break;
+                case 1:
+                    e = static_cast<T>(e / 2);
+                    break;
+                default:
+                    e = static_cast<T>(e % 7);
+                    break;
+            }
+        }
+        expect_same("L2 compound *=, /=, %= on motif chunks", arr3, ref3);
+        expect_eq("L2 motif chunks materialised", materialised(arr3, 2), n_motif3);
+    }
+    // L3: a result equal to the chunk's OFFSET. The motif chunk counts as compressed
+    // for the write engine, and its slot holds the offset: the shortcut "the result
+    // is the second value, nothing changes" took the offset for one, dropped the
+    // write and then read the motif without its offset (a CRITICAL failure).
+    // Chunk 2 at offset 0, its element 5 at 13, times 0.
+    {
+        std::vector<T> ref4(static_cast<std::size_t>(n), T{});
+        Arr            arr4(n);
+        static_cast<void>(install(arr4, ref4, 2, (nch / 2 - 2) * 1000003L));
+        const long i = 2 * csz + 5;
+        expect_eq("L3 element before (offset 0)", static_cast<long>(static_cast<T>(std::as_const(arr4)[i])), 13);
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp single
+            arr4[i] *= static_cast<T>(0);
+        }
+        end_phase<Arr>();
+        ref4[static_cast<std::size_t>(i)] = T{};
+        expect_same("L3 *= 0 on a motif chunk at offset 0", arr4, ref4);
     }
 }
 
