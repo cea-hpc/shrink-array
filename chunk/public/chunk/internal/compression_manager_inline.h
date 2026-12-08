@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <chrono>      // std::chrono::steady_clock (CHUNK_STATS: start()'s writer window timed)
 #include <atomic>      // std::atomic, std::memory_order, std::atomic_thread_fence
 #include <cstdint>     // std::uintptr_t, uint32_t, int64_t
 #include <exception>   // std::exception (erase failures)
@@ -653,7 +654,34 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
             return WriteCompressSyncPolicy<ProxyT>::any_thread_writing(max_thr);
         }
     };
-    while (window_shut())
+    // CHUNK_STATS: every scan and the whole window timed (add_chunk_gate_*).
+    [[maybe_unused]] const auto window_t0 =
+        chunk_config::stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const auto window_end = [&window_t0]
+    {
+        if constexpr (chunk_config::stats)
+        {
+            add_chunk_gate_window<ChunkT>(static_cast<long>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - window_t0)
+                    .count()));
+        }
+    };
+    const auto scan = [&window_shut]
+    {
+        if constexpr (chunk_config::stats)
+        {
+            const auto t0   = std::chrono::steady_clock::now();
+            const bool shut = window_shut();
+            add_chunk_gate_scan<ChunkT>(static_cast<long>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
+            return shut;
+        }
+        else
+        {
+            return window_shut();
+        }
+    };
+    while (scan())
     {
         if (++spin > 1000)
         {
@@ -662,6 +690,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
             if (++yields > max_yields)
             {
                 // Give up: undo add_compression_active() (as the flush early-out does).
+                window_end();
                 inc_chunk_gate_start_deferred<ChunkT>();
                 decrement_inflight();
                 if constexpr (chunk_config::ring_log_debug)
@@ -676,6 +705,8 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
             CHUNK_CPU_PAUSE();
         }
     }
+
+    window_end();
 
     // Writer gate established. Publish the transition Parked -> Stealing;
     // finish() undoes it. seq_cst pairs with the waiters' loads in
