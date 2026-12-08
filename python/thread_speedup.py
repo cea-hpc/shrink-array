@@ -106,6 +106,7 @@ import csv
 import datetime
 import glob
 import json
+import math
 import os
 import platform
 import re
@@ -553,6 +554,54 @@ def run_one(exe, threads, bench_args, a, log_path, ev=None, rep=1):
     return {"wall_s": wall, "compute_s": float(m[-1]) if m else None,
             "mem_mo": max(float(x) for x in mem) if mem else None, "rc": rc,
             "error": " / ".join(err[:2])}
+
+
+DEFAULT_ALPHA = 0.7   # time ~ threads^-alpha until the runs say better (ETA only)
+
+
+def scaling_alpha(points):
+    """The exponent alpha of wall ~ threads^-alpha between the fewest and the
+    most threads of @p points ({threads: wall}), clamped to [0, 1]; None with
+    a single thread count."""
+    ts = sorted(points)
+    if len(ts) < 2 or points[ts[0]] <= 0 or points[ts[-1]] <= 0:
+        return None
+    alpha = math.log(points[ts[0]] / points[ts[-1]]) / math.log(float(ts[-1]) / ts[0])
+    return min(1.0, max(0.0, alpha))
+
+
+def eta_seconds(rows, remaining):
+    """Seconds left for the @p remaining runs [(threads, exe name)], from the
+    wall times of the @p rows done. A run is estimated from its executable's
+    run at the nearest thread count, scaled by threads^-alpha (alpha: the
+    executable's own scaling so far, else the median of the others', else
+    DEFAULT_ALPHA); an executable not run yet, as the median of the others at
+    that thread count. The mean of the runs done was far off: the first runs
+    are the 1-thread ones, 10 to 300 times the longest of the last ones."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["exe"], {}).setdefault(r["threads"], []).append(r["wall_s"])
+    pts = {e: {t: sum(w) / len(w) for t, w in d.items()} for e, d in by.items()}
+    alphas = {e: scaling_alpha(p) for e, p in pts.items()}
+    known = sorted(x for x in alphas.values() if x is not None)
+    alpha_all = known[len(known) // 2] if known else DEFAULT_ALPHA
+
+    def est(e, t):
+        p = pts[e]
+        if t in p:
+            return p[t]
+        alpha = alphas[e] if alphas[e] is not None else alpha_all
+        t0 = min(p, key=lambda x: abs(math.log(float(x) / t)))
+        return p[t0] * (float(t0) / t) ** alpha
+
+    total = 0.0
+    for t, e in remaining:
+        if e in pts:
+            total += est(e, t)
+        elif pts:
+            v = sorted(est(o, t) for o in pts)
+            total += v[len(v) // 2]
+    return total
 
 
 def summarize(rows, metric, tmin):
@@ -1080,6 +1129,10 @@ def main(argv=None):
                    "date": datetime.datetime.now().isoformat(timespec="seconds")}, f, indent=1)
     rows, t_start, n_fail = [], time.time(), 0
     interrupted = False
+    # What is left to run, for the ETA: every planned run not done, less the
+    # executables another run of the pool took.
+    todo = [(r, t, name) for r in range(1, a.reps + 1) for t in ts for name, _ in execs]
+    taken_elsewhere = set()
 
     def runs():
         """(rep, threads, name, exe) in order; with --pool, an executable's
@@ -1091,6 +1144,7 @@ def main(argv=None):
         for name, exe in execs:
             if not pool.claim(name):
                 total -= per_exe
+                taken_elsewhere.add(name)
                 continue
             for r in range(1, a.reps + 1):
                 for t in ts:
@@ -1104,8 +1158,8 @@ def main(argv=None):
             r = run_one(exe, t, bench_args, a, log, ev=ev, rep=rep)
             r.update(exe=name, threads=t, rep=rep)
             rows.append(r)
-            done = time.time() - t_start
-            eta = done / i * (total - i)
+            todo.remove((rep, t, name))
+            eta = eta_seconds(rows, [(tt, n) for _, tt, n in todo if n not in taken_elsewhere])
             tm = r["compute_s"] if a.metric == "compute_s" and r["compute_s"] is not None else r["wall_s"]
             status = ("%8.3f s" % tm) if r["rc"] == 0 else "FAIL rc=%s %s" % (r["rc"], why(r["rc"]) if isinstance(r["rc"], int) else "")
             if r["rc"] != 0:
@@ -1118,7 +1172,7 @@ def main(argv=None):
                     f.write(head.rstrip() + "\n" + ("  " + r["error"] + "\n" if r["error"] else "")
                             + "  full output: %s\n" % log)
                 ev.emit("error", phase="speedup", error_kind="RUN_FAIL", summary=head.rstrip()[:300])
-            ev.emit("progress", phase="speedup", done=i, total=total)
+            ev.emit("progress", phase="speedup", done=i, total=total, eta_s=round(eta, 1))
             print("[%d/%d] rep %d %4d th  %-28s %s%s   ETA %s (%d s)"
                   % (i, total, rep, t, name.replace("shrink_bench_", ""), status,
                      "  %.0f Mo" % r["mem_mo"] if r["mem_mo"] else "", fmt_hms(eta), eta), flush=True)

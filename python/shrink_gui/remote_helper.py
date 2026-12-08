@@ -701,7 +701,11 @@ def progress_from_events(ev):
     done = prog["done"] if prog else 0
     total = prog["total"] if prog else (start or {}).get("total_runs", 0)
     eta = None
-    if prog and start and done and total and phase != "fin":
+    if prog and prog.get("eta_s") is not None and phase != "fin":
+        # The script's own estimate (thread_speedup.py: per run, by thread
+        # count), less the time since it was made.
+        eta = max(0.0, prog["eta_s"] - max(0.0, time_now() - prog.get("t", time_now())))
+    elif prog and start and done and total and phase != "fin":
         eta = eta_from_progress(progs, start)
     if prog and prog.get("phase") and prog["phase"] != phase and phase != "fin":
         phase = prog["phase"]
