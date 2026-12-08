@@ -1413,7 +1413,7 @@ inline void run_team_task(void (*task)(std::uint64_t),
 /**
  * @brief One round of the TBB regions' own waits (BENCH_TBB_LINGER_US, and
  *        BENCH_TBB_FINALIZE_INSIDE's leader and servers): a spin hint, and a
- *        yield to the OS at most every 50 us.
+ *        yield to the OS at most every 20 us.
  * @details These loops called std::this_thread::yield() at every round: one
  *          sched_yield() system call per spin, from every task waiting for the
  *          slowest rank. strace on a 2x64-core Milan node (zero_any, 128
@@ -1422,6 +1422,11 @@ inline void run_team_task(void (*task)(std::uint64_t),
  *          x86 pause, AArch64 yield) keeps the core's sibling and the memory
  *          traffic quiet; the rarer yield still lets the waited-for rank have
  *          the core on a busy machine. The clock is read every 64 rounds.
+ *          20 us, not 50: on the GH200 CPU (288 cores) 50 us made the TBB
+ *          runs 3 to 11 % slower than a yield per round, 20 us -2 to +4 %
+ *          (within the spread), system time -28 to -50 % (zero_any and zero,
+ *          128 and 256 threads, December 2026); on Milan no interval moved
+ *          the time out of the spread.
  */
 class SpinWait
 {
@@ -1440,7 +1445,7 @@ inline void SpinWait::operator()() noexcept
     {
         return;
     }
-    if (const auto now = rank_timing::Clock::now(); now - last_yield_ >= std::chrono::microseconds(50))
+    if (const auto now = rank_timing::Clock::now(); now - last_yield_ >= std::chrono::microseconds(20))
     {
         std::this_thread::yield();
         last_yield_ = rank_timing::Clock::now();
