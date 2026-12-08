@@ -42,6 +42,11 @@
  *            clears it, a growth leaves the new arena's clear. A take loads its word with the
  *            avail word and pops only where it is set: a grown arena bumps without a failed pop
  *            first, one device-scope atomic less on the way to every publication.
+ *          - The shards are interleaved: buffer i of an arena is shard i % n_shards's
+ *            (i / n_shards)-th, and entry j of shard s's free-stack segment is the arena's
+ *            s + n_shards * j-th. A larger arena only lengthens every shard, nothing moves:
+ *            the layout an arena that grows in place needs (a virtual range mapped piece by
+ *            piece). Contiguous blocks of n / n_shards made the shard of a buffer depend on n.
  *          - The compression pass gives back (ArenaRef::give_back): a buffer goes to the
  *            shard of its address, so a segment never overflows. Pushes only, after
  *            DeviceArena::normalise() (the failed pops of a write kernel leave a top below
@@ -98,8 +103,7 @@ struct ArenaDesc
 {
     T*                 base;
     unsigned long long n;            ///< buffers
-    unsigned long long shard_size;   ///< buffers per shard (the last shards may hold fewer, or none)
-    unsigned long long stack_offset; ///< first free-stack entry of this arena
+    unsigned long long stack_offset; ///< first free-stack entry of this arena (n entries from it)
     Shard*             shards;       ///< n_shards counters
     unsigned*          avail;        ///< mask_words words: bit s, shard s may hold a buffer
                                      ///< (bumped or stacked); then mask_words words: bit s,
@@ -113,11 +117,31 @@ struct ArenaDesc
         return avail + mask_words;
     }
 
-    /// @brief Buffers of shard @p s.
+    /// @brief Buffers of shard @p s: the shards are interleaved, buffer i is shard i % n_shards's
+    ///        (i / n_shards)-th, so that a larger n lengthens every shard and moves nothing.
     [[nodiscard]] CHUNK_HD unsigned long long shard_len(int s) const noexcept
     {
-        const unsigned long long first = static_cast<unsigned long long>(s) * shard_size;
-        return first >= n ? 0 : (n - first < shard_size ? n - first : shard_size);
+        const auto first = static_cast<unsigned long long>(s);
+        return first >= n ? 0 : (n - first + n_shards - 1) / n_shards;
+    }
+
+    /// @brief Buffer @p b of shard @p s.
+    [[nodiscard]] CHUNK_HD T* buffer(unsigned long long s, unsigned long long b) const noexcept
+    {
+        return base + (s + n_shards * b) * S;
+    }
+
+    /// @brief The shard of @p buf, one of this arena's buffers.
+    [[nodiscard]] CHUNK_HD unsigned long long shard_of(const T* buf) const noexcept
+    {
+        return static_cast<unsigned long long>(buf - base) / S % n_shards;
+    }
+
+    /// @brief Entry @p j of shard @p s's free-stack segment, interleaved as the buffers: the
+    ///        arena's n entries from stack_offset hold every segment, whatever n.
+    [[nodiscard]] CHUNK_HD unsigned long long stack_slot(unsigned long long s, unsigned long long j) const noexcept
+    {
+        return stack_offset + s + n_shards * j;
     }
 
     /// @brief Whether @p buf is one of this arena's buffers.
@@ -406,8 +430,8 @@ ArenaRef<T, S>::take_from(const ArenaDesc<T, S>& ar, int s, unsigned stack_bits)
         const long long top = fetch_add(&sh.top, -1LL) - 1;
         if (top >= 0)
         {
-            return free_stack[ar.stack_offset + static_cast<unsigned long long>(s) * ar.shard_size +
-                              static_cast<unsigned long long>(top)];
+            return free_stack[ar.stack_slot(static_cast<unsigned long long>(s),
+                                            static_cast<unsigned long long>(top))];
         }
         // Nothing is pushed while a phase takes: the segment stays empty until the next pass.
         (void)fetch_and(&ar.stacked()[s / 32], ~(1U << (s % 32)));
@@ -415,7 +439,7 @@ ArenaRef<T, S>::take_from(const ArenaDesc<T, S>& ar, int s, unsigned stack_bits)
     const unsigned long long b = fetch_add(&sh.bump, 1ULL);
     if (b < len)
     {
-        return ar.base + (static_cast<unsigned long long>(s) * ar.shard_size + b) * S;
+        return ar.buffer(static_cast<unsigned long long>(s), b);
     }
     return nullptr;
 }
@@ -428,10 +452,9 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
         const ArenaDesc<T, S>& ar = arenas[a];
         if (ar.owns(buf))
         {
-            const unsigned long long idx = static_cast<unsigned long long>(buf - ar.base) / S;
-            const unsigned long long s   = idx / ar.shard_size;
+            const unsigned long long s   = ar.shard_of(buf);
             const long long          top = fetch_add(&ar.shards[s].top, 1LL);
-            free_stack[ar.stack_offset + s * ar.shard_size + static_cast<unsigned long long>(top)] = buf;
+            free_stack[ar.stack_slot(s, static_cast<unsigned long long>(top))] = buf;
             // The mask is 4 words: every buffer a pass gives back went through an atomic on
             // them (MI300A, a connectivity's 2^20 chunks into motifs). The pass only pushes,
             // so a bit it sees set stays set until its end: a load first.
@@ -508,11 +531,10 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     }
     Shard* shards = allocate<Shard>(n_shards, where_);
     zero(shards, n_shards);
-    const unsigned long long shard_size = (more + n_shards - 1) / n_shards;
     std::vector<unsigned>    mask(32, 0U); // 32 words: the two masks alone on their 128-byte line
     for (int s = 0; s < n_shards; ++s)
     {
-        if (static_cast<unsigned long long>(s) * shard_size < more)
+        if (static_cast<unsigned long long>(s) < more)
         {
             mask[static_cast<std::size_t>(s / 32)] |= 1U << (s % 32);
         }
@@ -528,7 +550,7 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     bases_.push_back(base);
     shards_.push_back(shards);
     masks_.push_back(avail);
-    descs_.push_back(ArenaDesc<T, S>{base, more, shard_size, total_, shards, avail});
+    descs_.push_back(ArenaDesc<T, S>{base, more, total_, shards, avail});
     total_ += more;
     copy(d_descs_, descs_.data(), descs_.size());
     ref_.free_stack = stack;
@@ -687,8 +709,8 @@ template <typename T, unsigned int S>
                 const long long t = top.fetch_sub(1, std::memory_order_acq_rel) - 1;
                 if (t >= 0)
                 {
-                    return ref_.free_stack[ar.stack_offset + static_cast<unsigned long long>(s) * ar.shard_size +
-                                           static_cast<unsigned long long>(t)];
+                    return ref_.free_stack[ar.stack_slot(static_cast<unsigned long long>(s),
+                                                         static_cast<unsigned long long>(t))];
                 }
             }
             if (bump.load(std::memory_order_relaxed) < len)
@@ -696,7 +718,7 @@ template <typename T, unsigned int S>
                 const unsigned long long b = bump.fetch_add(1, std::memory_order_relaxed);
                 if (b < len)
                 {
-                    return ar.base + (static_cast<unsigned long long>(s) * ar.shard_size + b) * S;
+                    return ar.buffer(static_cast<unsigned long long>(s), b);
                 }
             }
         }
@@ -726,10 +748,9 @@ void DeviceArena<T, S>::give_back_host(T* buf)
     {
         if (ar.owns(buf))
         {
-            const unsigned long long idx = static_cast<unsigned long long>(buf - ar.base) / S;
-            const unsigned long long s   = idx / ar.shard_size;
-            Shard&                   sh  = ar.shards[s];
-            ref_.free_stack[ar.stack_offset + s * ar.shard_size + static_cast<unsigned long long>(sh.top)] = buf;
+            const unsigned long long s  = ar.shard_of(buf);
+            Shard&                   sh = ar.shards[s];
+            ref_.free_stack[ar.stack_slot(s, static_cast<unsigned long long>(sh.top))] = buf;
             ++sh.top;
             ar.avail[s / 32] |= 1U << (s % 32);
             ar.stacked()[s / 32] |= 1U << (s % 32);
