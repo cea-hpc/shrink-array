@@ -63,7 +63,7 @@
 #include <cstddef>     // std::size_t, std::byte (the slab blocks)
 #include <cstring>     // std::strerror
 #include <cstdint>     // uintptr_t
-#include <limits>      // std::numeric_limits: FixedGeometrySlab's index range
+#include <limits>      // std::numeric_limits: FixedGeometrySlab's index range, slab_bytes_for()'s bound
 #include <type_traits> // std::conditional_t (FreeIndexT)
 #include <cassert>     // assert (FAST_ALLOC_DBG_ASSERT)
 #include <sys/mman.h>  // mmap, munmap
@@ -332,7 +332,8 @@ class alignas(64) TCSlab
     }
 
     /// @brief Effective slab size for a requested @p block_bytes: rounded up to
-    ///        a power of two. ONE rule, shared by alloc_block(), the pool's
+    ///        a power of two, and to SlabArena::min_slab_bytes at least (the
+    ///        arena refuses a smaller slab). ONE rule, shared by alloc_block(), the pool's
     ///        init() and slab_of(), so a pool resolves a pointer to its slab
     ///        without a slab to ask.
     /// @details Must not depend on the element size. A buffer is freed through
@@ -343,10 +344,7 @@ class alignas(64) TCSlab
     ///          So the side-link index width caps the CAPACITY (alloc_block()),
     ///          never the slab size; otherwise slab_of() reads a "slab" pointer
     ///          from the middle of a block (slab_geometry_validation).
-    [[nodiscard]] static uintptr_t slab_bytes_for(uintptr_t block_bytes) noexcept
-    {
-        return next_power_of_2(block_bytes);
-    }
+    [[nodiscard]] static uintptr_t slab_bytes_for(uintptr_t block_bytes) noexcept;
 
     /// @brief The slab of @p slab_bytes (a power of two) holding @p ptr:
     ///        mask down to the slab base, read the back-pointer in its last word.

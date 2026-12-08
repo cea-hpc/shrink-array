@@ -47,7 +47,7 @@
 #include <sys/mman.h>    // mmap, madvise
 #include <unistd.h>      // sysconf(_SC_PAGESIZE)
 #include <algorithm>     // std::max, the high-water mark
-#include <bit>           // std::bit_cast (addr_ptr), std::countr_zero (size_tag)
+#include <bit>           // std::bit_cast (addr_ptr), std::countr_zero (size_tag), std::has_single_bit
 #include <cstddef>       // std::size_t, std::byte (region_base_)
 #include <cstdint>       // std::uintptr_t, std::uint8_t
 #include <cstdlib>       // std::getenv
@@ -496,6 +496,12 @@ class EmptySlabSweep
 class SlabArena
 {
   public:
+    /// @brief The smallest slab alignment, and so slab size, allocate() takes: the
+    ///        arena keeps log2(size) in the low bits of a slab's address
+    ///        (FlatAddressSet). TCSlab::slab_bytes_for() rounds up to it.
+    static constexpr std::size_t min_slab_bytes = detail::FlatAddressSet::tag_align;
+    static_assert(std::has_single_bit(min_slab_bytes), "min_slab_bytes: a power of two");
+
     /**
      * @brief Create an empty arena; the first allocate() maps its first region.
      * @param name Short label, used only in diagnostics.
@@ -512,7 +518,7 @@ class SlabArena
      * @param size  Slab size in bytes, a power of two; also the free-list key
      *        it is recycled under.
      * @param align Required alignment of the slab: a power of two, at least
-     *        64 (FlatAddressSet::tag_align). Fatal otherwise: the arena keeps
+     *        #min_slab_bytes (64). Fatal otherwise: the arena keeps
      *        log2(@p size) in the low bits of the slab's address.
      * @param rank Rank asking (TCSlab::owner_rank), -1 if none: a slab a
      *        re-chunk recycled (recycle_batch) is taken first from this rank's

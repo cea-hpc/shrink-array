@@ -19,7 +19,8 @@
 #                   under /tmp/$USER/coverity, unpacked from
 #                   ~/Downloads/cov-analysis-linux64-2024.12.1.tar.gz if absent).
 #                   Coverity Scan only accepts cov-build 2024.12.1 or 2024.6.1.
-#   COV_BUILD_DIR   the build tree (default: /tmp/$USER/build-cov; emptied)
+#   COV_BUILD_DIR   the build tree (default: /tmp/$USER/build-cov; emptied, so
+#                   only under /tmp/, $RUNNER_TEMP or the repository's build-*)
 #   GCC_MODULE      compiler module, where modules exist (default: gcc/gcc-14.2.0-x86_64)
 #   CXX             the C++ compiler (default: the g++ on PATH after the module)
 #   CMAKE_ARGS      extra CMake arguments (default: -DCHUNK_OPENMP=ON, size 256)
@@ -39,7 +40,7 @@ case "${1:-}" in
     --capture-only) MODE=capture ;;
     --submit-only) MODE=submit ;;
     "") ;;
-    *) sed -n '4,30p' "$0"; exit 2 ;;
+    *) sed -n '4,33p' "$0"; exit 2 ;;
 esac
 
 COV_BUILD_DIR=${COV_BUILD_DIR:-/tmp/$USER/build-cov}
@@ -48,6 +49,28 @@ CMAKE_ARGS=${CMAKE_ARGS:--DCHUNK_OPENMP=ON -DCHUNK_STATIC_SIZES=256 -DCHUNK_BUIL
 JOBS=${JOBS:-2}
 
 die() { echo "coverity_submit: $*" >&2; exit 1; }
+
+# COV_BUILD_DIR is emptied with rm -rf: only a tree under /tmp/, under the
+# runner's temp, or a build-* directory at the top of the repository (the CI's
+# build-cov), resolved first so that .. and links cannot step out of it; never
+# the repository, one of its parents, or anything else in it.
+check_build_dir() {
+    local dir repo runner_temp
+    [ -n "${COV_BUILD_DIR:-}" ] || die "COV_BUILD_DIR is empty"
+    dir=$(realpath -m -- "$COV_BUILD_DIR")
+    repo=$(realpath -m -- "$REPO")
+    if [[ "$dir" == "$repo"/build-?* && "$dir" != "$repo"/build-*/* ]]; then
+        return
+    fi
+    if [[ "$repo/" != "$dir"/* && "$dir" != "$repo"/* ]]; then
+        [[ "$dir" == /tmp/?* ]] && return
+        if [ -n "${RUNNER_TEMP:-}" ]; then
+            runner_temp=$(realpath -m -- "$RUNNER_TEMP")
+            [[ "$dir" == "$runner_temp"/?* ]] && return
+        fi
+    fi
+    die "COV_BUILD_DIR=${COV_BUILD_DIR:-} ($dir) is emptied with rm -rf: give a directory under /tmp/, \$RUNNER_TEMP or $REPO/build-*"
+}
 
 capture() {
     local cov_root=/tmp/$USER/coverity/cov-analysis-linux64-2024.12.1
@@ -66,6 +89,7 @@ capture() {
 
     # A clean tree: cov-build only sees what it watches being compiled.
     # (\rm: rm may be aliased to rm -i in the login shell.)
+    check_build_dir
     \rm -rf "$COV_BUILD_DIR"
     # shellcheck disable=SC1091
     if command -v module > /dev/null 2>&1 || [ -f /etc/profile.d/modules.sh ]; then

@@ -24,6 +24,7 @@
 #include <cstdint>    // std::uintptr_t
 #include <cstring>    // std::strerror
 #include <functional> // std::less
+#include <limits>     // std::numeric_limits (the slab size bound)
 #include <mutex>      // std::scoped_lock
 #include <utility>    // std::cmp_less
 #include <vector>     // std::vector
@@ -299,9 +300,16 @@ inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int
     }
 
     // Otherwise bump-allocate, growing the reservation if needed.
+    // Compared by difference: aligned + size would wrap for a size near SIZE_MAX.
     std::uintptr_t aligned = align_up(cursor_, align);
-    if (aligned + size > region_end_)
+    if (aligned > region_end_ || size > region_end_ - aligned)
     {
+        // Both bounded: size + align, and grow()'s rounding of it, cannot wrap.
+        if (constexpr std::size_t bound = std::numeric_limits<std::size_t>::max() / 4; size > bound || align > bound)
+            [[unlikely]]
+        {
+            FAST_ALLOC_FATAL("arena {}: slab of {} bytes (align {}) is past the address space", name_, size, align);
+        }
         grow(size + align);
         aligned = align_up(cursor_, align);
     }
