@@ -430,6 +430,9 @@ class alignas(64) TCSlab
     struct NoSideArray
     {
     };
+    struct NoLinkBytes
+    {
+    };
 
     /// @brief The free-list link of element @p elem.
     [[nodiscard]] IndexType link(int elem) const noexcept;
@@ -470,6 +473,11 @@ class alignas(64) TCSlab
     ///        losing them. From slab_meta (alloc_block()), not glibc: see
     ///        slab_meta_heap.h.
     [[no_unique_address]] std::conditional_t<side_links, unsigned short*, NoSideArray> array_first_free_{};
+    /// The size #array_first_free_ was allocated at, given back to
+    /// slab_meta::deallocate() as it is: recomputed from #block_size (public,
+    /// and rewritten by the next init()) it could name another size class, or
+    /// the global operator new's path past slab_meta::max_bytes.
+    [[no_unique_address]] std::conditional_t<side_links, std::uint32_t, NoLinkBytes> array_bytes_{};
 };
 
 /// @brief Slab with its free list threaded through the freed elements: the op

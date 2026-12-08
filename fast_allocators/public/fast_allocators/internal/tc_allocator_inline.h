@@ -59,8 +59,9 @@ inline void TCSlab<Links>::alloc_block(void* block)
 
     if constexpr (side_links)
     {
-        slab_meta::deallocate(array_first_free_, link_bytes()); // a slab laid out again: its old links
+        slab_meta::deallocate(array_first_free_, array_bytes_); // a slab laid out again: its old links
         array_first_free_ = nullptr;
+        array_bytes_      = 0;
     }
 
     block_size = static_cast<int>((slab_bytes_ - sizeof(void*)) / static_cast<uintptr_t>(element_size));
@@ -72,7 +73,8 @@ inline void TCSlab<Links>::alloc_block(void* block)
             block_size = free_list_end - 1;
         }
 
-        array_first_free_ = static_cast<unsigned short*>(slab_meta::allocate(link_bytes()));
+        array_bytes_      = static_cast<std::uint32_t>(link_bytes()); // < 64 KiB: block_size < free_list_end
+        array_first_free_ = static_cast<unsigned short*>(slab_meta::allocate(array_bytes_));
     }
 
     // From the slab's own arena, never glibc: arena addresses are never returned to the OS
@@ -103,8 +105,9 @@ inline void TCSlab<Links>::destroy()
 {
     if constexpr (side_links)
     {
-        slab_meta::deallocate(array_first_free_, link_bytes()); // releases the free-list links
+        slab_meta::deallocate(array_first_free_, array_bytes_); // releases the free-list links
         array_first_free_ = nullptr;
+        array_bytes_      = 0;
     }
 
     // Back to the slab's own arena's free-list, never to glibc: the address
