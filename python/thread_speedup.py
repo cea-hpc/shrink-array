@@ -452,7 +452,37 @@ def fmt_hms(s):
 
 
 # --------------------------------------------------------------------- runs
-def run_one(exe, threads, bench_args, a, log_path):
+K_RE = re.compile(rb"^k : (\d+) ", re.M)
+
+
+def iter_max_of(bench_args):
+    """The bench's iteration count: --iter_max N among its arguments, else 2000
+    (examples/shrink_bench/bench_args.cpp)."""
+    for i, x in enumerate(bench_args):
+        if x == "--iter_max" and i + 1 < len(bench_args):
+            try:
+                return max(1, int(bench_args[i + 1]))
+            except ValueError:
+                pass
+    return 2000
+
+
+def last_iteration(log_path):
+    """The last "k : N" the bench printed in @p log_path (its tail), or None."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            ks = K_RE.findall(f.read())
+        return int(ks[-1]) if ks else None
+    except OSError:
+        return None
+
+
+RUN_EVENT_S = 30     # a run_progress record every this many seconds (shrink_gui's progress bars)
+
+
+def run_one(exe, threads, bench_args, a, log_path, ev=None, rep=1):
     env = dict(os.environ, OMP_NUM_THREADS=str(threads),
                OMP_PROC_BIND=os.environ.get("OMP_PROC_BIND", "close"),
                OMP_PLACES=os.environ.get("OMP_PLACES", "cores"),
@@ -463,19 +493,59 @@ def run_one(exe, threads, bench_args, a, log_path):
     # OMP_NUM_THREADS: left in the environment, it would pin every point.
     env.pop("CHUNK_NUM_THREADS", None)
     cmd = numa_prefix(a.numa, threads) + [exe] + bench_args
+    # The output goes to the log as it comes (tail -f follows a run), and a
+    # long run says every --progress seconds where it is (the bench's last
+    # "k : N" iteration): its [n/N] line comes only at its end.
+    name = os.path.basename(exe).replace("shrink_bench_", "")
+    iters = iter_max_of(bench_args)
     t0 = time.time()
-    try:
-        p = subprocess.run(cmd, env=env, cwd=a.workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           universal_newlines=True, timeout=a.timeout or None)
-        out, rc = p.stdout, p.returncode
-    except subprocess.TimeoutExpired as e:
-        out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
-        out += "\n[thread_speedup] TIMEOUT after %ss\n" % a.timeout
-        rc = "timeout"
-    wall = time.time() - t0
+    next_note = a.progress if a.progress > 0 else None
+    next_event = RUN_EVENT_S
+
+    def run_event(el, k=None):
+        if ev is not None:
+            ev.emit("run_progress", phase="speedup", exe=os.path.basename(exe), threads=threads, rep=rep,
+                    k=k, iters=iters, elapsed=round(el, 1))
     with open(log_path, "w") as f:
-        f.write("# cmd: OMP_NUM_THREADS=%d %s\n# rc: %s  wall: %.3f s\n" % (threads, " ".join(cmd), rc, wall))
-        f.write(out)
+        f.write("# cmd: OMP_NUM_THREADS=%d %s\n" % (threads, " ".join(cmd)))
+        f.flush()
+        p = subprocess.Popen(cmd, env=env, cwd=a.workdir, stdout=f, stderr=subprocess.STDOUT)
+        run_event(0.0)
+        rc = None
+        while rc is None:
+            try:
+                rc = p.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            except BaseException:      # Ctrl-C, ...: the run does not outlive us
+                p.kill()
+                p.wait()
+                raise
+            if rc is not None:
+                break
+            el = time.time() - t0
+            if a.timeout and el > a.timeout:
+                p.kill()
+                p.wait()
+                rc = "timeout"
+                continue
+            k = None
+            if el >= next_event:
+                next_event += RUN_EVENT_S
+                k = last_iteration(log_path)
+                run_event(el, k)
+            if next_note is not None and el >= next_note:
+                next_note += a.progress
+                k = last_iteration(log_path) if k is None else k
+                where = ("  k %d/%d (%.0f %%)" % (k, iters, 100.0 * (k + 1) / iters)) if k is not None \
+                    else "  (set-up, no iteration yet)"
+                print("      ... %4d th  %-28s running for %s%s" % (threads, name, fmt_hms(el), where), flush=True)
+        wall = time.time() - t0
+        if rc == "timeout":
+            f.write("\n[thread_speedup] TIMEOUT after %ss\n" % a.timeout)
+        f.write("\n# rc: %s  wall: %.3f s\n" % (rc, wall))
+    with open(log_path, errors="replace") as f:
+        out = f.read()
     text = ANSI_RE.sub("", out)
     m = COMPUTE_RE.findall(text)
     mem = MEM_RE.findall(text)
@@ -864,6 +934,9 @@ def parse_args(argv=None):
                    help="auto: numactl --interleave over the nodes a run spans (numa_launch.py); "
                         "off (default): first touch, as the scalability guard")
     p.add_argument("--timeout", type=float, default=0, help="seconds per run, 0 = none (default)")
+    p.add_argument("--progress", type=float, default=300, metavar="S",
+                   help="every S seconds of a run, a line saying how long it has run and its bench "
+                        "iteration (default 300, 0 = none); the run's log fills as it goes (tail -f)")
     p.add_argument("--build-root", default=None,
                    help="holds cmake-build-<target>/ (default $CHUNK_BUILD_ROOT, the repository)")
     p.add_argument("--out", default=None, help="output directory (default <CCC work or ~>/thread_speedup/speedup_<target>_<host>_<date>)")
@@ -1028,7 +1101,7 @@ def main(argv=None):
     try:
         for i, (rep, t, name, exe) in enumerate(runs(), 1):
             log = os.path.join(logs, "%s__omp%d__r%d.log" % (name, t, rep))
-            r = run_one(exe, t, bench_args, a, log)
+            r = run_one(exe, t, bench_args, a, log, ev=ev, rep=rep)
             r.update(exe=name, threads=t, rep=rep)
             rows.append(r)
             done = time.time() - t_start
