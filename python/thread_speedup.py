@@ -54,7 +54,9 @@ for this machine: vector, then zero / zero_or_value / zero_any in each size
 (--size narrows it), then the TBB bench of each (shrink_bench_tbb_<variant>_<size>,
 in std builds made with oneTBB); with --int64 their 64-bit declinations
 (shrink_bench_<backend>_*_int64_* and shrink_bench_tbb_*_int64_*, the only ones past
-INT_MAX elements: --multiply 2 and up).
+INT_MAX elements: --multiply 2 and up). --int64 turns the --exec short names
+into their int64 twins too (zero_any@dyn -> shrink_bench_<backend>_zero_any_int64_dyn,
+vector -> _vector_int64_perf); a full name or a glob is taken as given.
 
 --mode perf (the default) is the measurement: 1e9 elements x --multiply,
 --no_io. --mode check runs the correctness mode (5e6 elements, read back
@@ -163,6 +165,20 @@ def exe_name(spec, mode="perf"):
     if "@" in spec:
         base, size = spec.split("@", 1)
         return "%s_%s" % (base, size)
+    return spec
+
+
+def int64_spec(spec):
+    """--int64 on an --exec spec: zero_any@dyn -> zero_any_int64@dyn, vector ->
+    vector_int64_perf, tbb_zero@1024 -> tbb_zero_int64@1024. A spec already
+    int64, a full name, a path or a glob is left as it is."""
+    if "int64" in spec or os.sep in spec or spec.startswith("shrink_bench_") or any(c in spec for c in "*?["):
+        return spec
+    if spec == "vector":
+        return "vector_int64_perf"
+    if "@" in spec:
+        base, size = spec.split("@", 1)
+        return "%s_int64@%s" % (base, size)
     return spec
 
 
@@ -825,8 +841,9 @@ def parse_args(argv=None):
     p.add_argument("--size", type=lambda v: [x for x in v.split(",") if x], default=None,
                    metavar="dyn,1024,...", help="--all-exec: these sizes only (default: %s)" % ",".join(SIZES))
     p.add_argument("--int64", action="store_true",
-                   help="--all-exec: the 64-bit declinations (shrink_bench_<backend>_*_int64_*), needed past INT_MAX "
-                        "elements (--multiply 2 and up); perf mode only")
+                   help="the 64-bit declinations (shrink_bench_<backend>_*_int64_*), needed past INT_MAX "
+                        "elements (--multiply 2 and up): for --all-exec, and for the --exec short names "
+                        "(zero_any@dyn -> zero_any_int64@dyn, vector -> vector_int64_perf); perf mode only")
     p.add_argument("--mode", choices=["perf", "check"], default="perf",
                    help="perf (default): the measurement. check: the correctness mode, run in the target's "
                         "oracle directory, --multiply 1 (see --oracle-dir)")
@@ -905,9 +922,16 @@ def main(argv=None):
             continue
         if os.sep not in spec and not spec.startswith("shrink_bench_"):
             spec = check_variant_label(spec, "--exec")    # chunk2a@dyn: refused
+            if a.int64:
+                spec = int64_spec(spec)                   # zero_any@dyn -> zero_any_int64@dyn
         name = exe_name(spec, a.mode)
         exe = find_exe(root, target, name)
         (execs.append((os.path.basename(exe), exe)) if exe else missing.append(shown_name(name)))
+    if a.int64:
+        narrow = [n for n, _ in execs if "int64" not in n]
+        if narrow:
+            print("warning: --int64, but these are not int64 executables (full name or glob, taken as "
+                  "given): %s" % ", ".join(narrow), file=sys.stderr)
     if a.all_exec:
         found = all_execs(root, target, a)
         if not found:
