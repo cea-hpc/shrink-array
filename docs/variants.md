@@ -153,49 +153,61 @@ and around it, and `compress()` (about 0.6 ms a pass for the five arrays).
 work as OpenMP loops on the host arrays (the same bands, windows, seed and phases): five arrays of
 2^29 `double` (21.5 GB flat), small windows (2000 iterations of up to 53687 elements) and large
 ones (200 of up to 10^7), `compress()` every 10. A CPU is a whole node, one thread a core, gcc,
-`OMP_PROC_BIND=spread`, and Intel's libm on the x86 nodes (found by the build,
-`SHRINK_INTEL_LIBM`); a GPU is one device, one GCD for the MI250. December 2026, gpu at
-971ee91c1, the median of 2 runs (6 on Milan-BXI); the checksums equal the flat run's on all seven
-machines. The loop of the five arrays, and in bold its speed against Turin's:
+`OMP_PROC_BIND=spread`, `OMP_WAIT_POLICY=active`, and Intel's libm on the x86 nodes (found by the
+build, `SHRINK_INTEL_LIBM`); a GPU is one device, one GCD for the MI250. The GH200 CPU is the four
+Grace of a GH200 node, the H100 a GPU of the same node. December 2026, gpu at 971ee91c1, the
+median of 2 runs (4 on Milan-BXI); the checksums equal the flat run's on all eight machines. The
+loop of the five arrays, and in bold its speed against Turin's:
 
 | | small, `zero` | small, `zero_or_value` | small, `zero_any` | large, `zero` | large, `zero_or_value` | large, `zero_any` |
 |---|---|---|---|---|---|---|
-| Turin, 320 c. | 3564 ms | 3512 ms | 2962 ms | 3557 ms | 3615 ms | 4055 ms |
-| Grace, 144 c. | 3213 ms, **1.11x** | 3169 ms, **1.11x** | 3080 ms, **0.96x** | 9227 ms, **0.39x** | 9308 ms, **0.39x** | 10105 ms, **0.40x** |
-| Milan-BXI, 128 c. | 2706 ms, **1.32x** | 3264 ms, **1.08x** | 2065 ms, **1.43x** | 13108 ms, **0.27x** | 11058 ms, **0.33x** | 12529 ms, **0.32x** |
-| H100 (GH200) | 1079 ms, **3.30x** | 1047 ms, **3.35x** | 1051 ms, **2.82x** | 646 ms, **5.50x** | 685 ms, **5.28x** | 717 ms, **5.66x** |
-| A100 40 GB | 1604 ms, **2.22x** | 1549 ms, **2.27x** | 1562 ms, **1.90x** | 1197 ms, **2.97x** | 1359 ms, **2.66x** | 1423 ms, **2.85x** |
-| MI300A | 1722 ms, **2.07x** | 1755 ms, **2.00x** | 1732 ms, **1.71x** | 1288 ms, **2.76x** | 1378 ms, **2.62x** | 1473 ms, **2.75x** |
-| MI250, 1 GCD | 2715 ms, **1.31x** | 2785 ms, **1.26x** | 2786 ms, **1.06x** | 1816 ms, **1.96x** | 1864 ms, **1.94x** | 1907 ms, **2.13x** |
+| Turin, 320 c. | 3516 ms | 3563 ms | 2933 ms | 3571 ms | 3578 ms | 4022 ms |
+| Grace, 144 c. | 3108 ms, **1.13x** | 3206 ms, **1.11x** | 3125 ms, **0.94x** | 8887 ms, **0.40x** | 8827 ms, **0.41x** | 10177 ms, **0.40x** |
+| Milan-BXI, 128 c. | 2670 ms, **1.32x** | 3248 ms, **1.10x** | 1994 ms, **1.47x** | 13236 ms, **0.27x** | 11035 ms, **0.32x** | 11707 ms, **0.34x** |
+| GH200 CPU, 288 c. | 5609 ms, **0.63x** | 6162 ms, **0.58x** | 5819 ms, **0.50x** | 5129 ms, **0.70x** | 5922 ms, **0.60x** | 5858 ms, **0.69x** |
+| H100 (GH200) | 1079 ms, **3.26x** | 1047 ms, **3.40x** | 1051 ms, **2.79x** | 646 ms, **5.52x** | 685 ms, **5.22x** | 717 ms, **5.61x** |
+| A100 40 GB | 1604 ms, **2.19x** | 1549 ms, **2.30x** | 1562 ms, **1.88x** | 1197 ms, **2.98x** | 1359 ms, **2.63x** | 1423 ms, **2.83x** |
+| MI300A | 1722 ms, **2.04x** | 1755 ms, **2.03x** | 1732 ms, **1.69x** | 1288 ms, **2.77x** | 1378 ms, **2.60x** | 1473 ms, **2.73x** |
+| MI250, 1 GCD | 2715 ms, **1.29x** | 2785 ms, **1.28x** | 2786 ms, **1.05x** | 1816 ms, **1.97x** | 1864 ms, **1.92x** | 1907 ms, **2.11x** |
 
 Each machine's loop against its own flat arrays:
 
 | loop / flat | small, `zero` | small, `zero_or_value` | small, `zero_any` | large, `zero` | large, `zero_or_value` | large, `zero_any` |
 |---|---|---|---|---|---|---|
-| Turin, 320 c. | 1.15x | 1.17x | 1.20x | 1.47x | 1.48x | 1.67x |
-| Grace, 144 c. | 1.21x | 1.25x | 1.17x | 1.49x | 1.50x | 1.64x |
-| Milan-BXI, 128 c. | 1.58x | 1.91x | 1.32x | 1.46x | 1.35x | 1.52x |
+| Turin, 320 c. | 1.16x | 1.17x | 1.21x | 1.47x | 1.47x | 1.67x |
+| Grace, 144 c. | 1.19x | 1.20x | 1.17x | 1.51x | 1.50x | 1.73x |
+| Milan-BXI, 128 c. | 1.55x | 1.91x | 1.28x | 1.48x | 1.44x | 1.53x |
+| GH200 CPU, 288 c. | 1.08x | 1.19x | 1.12x | 1.34x | 1.57x | 1.54x |
 | H100 (GH200) | 1.43x | 1.39x | 1.39x | 1.21x | 1.28x | 1.34x |
 | A100 40 GB | 1.42x | 1.37x | 1.38x | 1.19x | 1.35x | 1.41x |
 | MI300A | 1.38x | 1.41x | 1.39x | 1.29x | 1.38x | 1.47x |
 | MI250, 1 GCD | 1.55x | 1.59x | 1.59x | 1.25x | 1.28x | 1.31x |
 
 - **The GPUs are ahead of Turin everywhere.** The H100 does 2.8 to 3.4 times Turin on the small
-  windows and 5.3 to 5.7 on the large ones; the A100 and the MI300A about 2 and 2.6 to 3; one GCD
+  windows and 5.2 to 5.6 on the large ones; the A100 and the MI300A about 2 and 2.6 to 3; one GCD
   of the MI250 1.1 to 1.3 and about 2, which on the small windows Milan-BXI matches or beats
   (`zero_or_value` apart).
 - **Small windows** (about 27,000 elements a pass): the GPUs are bound by their kernel launches,
-  the CPUs by their synchronisations, so Milan-BXI's 128 cores beat Turin's 320 there.
+  the CPUs by their synchronisations, so Milan-BXI's 128 cores beat Turin's 320 there, and the
+  GH200's 288 cores on four sockets do half to two thirds of Turin.
 - **Large windows**: the GPUs read at their flat speed (0.92x to 1.12x), the CPUs are bound by
   their maths library (about eight transcendental functions an element), and Grace and Milan-BXI
-  fall to 0.3 to 0.4 times Turin.
-- **Milan-BXI's large windows vary from run to run**: up to 64 % between the six runs of
-  `zero_any`, at most 3 % on the other machines. Its figures are medians.
+  fall to 0.3 to 0.4 times Turin; the GH200's four Grace do 0.6 to 0.7, 1.5 to 1.7 times the
+  two of the Grace node.
+- **The OpenMP wait policy matters on the GH200 only.** With libgomp's default (passive) the
+  GH200 CPU spends about 1.1 ms a parallel region waking its threads across the four sockets: 57 s
+  for the small windows' loop instead of 5.6 to 6.2, 10.2 to 17.4 s instead of 5.0 to 5.9 for
+  the large ones, the flat arrays as much as the compressed ones. On Turin, Grace and Milan-BXI
+  `active` changes the loops by 0 to 5 %, within Milan-BXI's spread for its large windows.
+- **Milan-BXI's large windows vary from run to run**: 16 to 21 % between its four runs, up to
+  64 % between the six of a first campaign, 5 % at most on the other machines (29 % once on the
+  GH200 CPU, `zero_or_value`). Its figures are medians.
 - **The memory** is the same on every machine to within two points: 44.7 / 11.8 / 3.9 % of flat
   on the small windows (`zero` / `zero_or_value` / `zero_any`; 45.6 / 12.2 / 4.1 % on the GPUs,
   their tables left out), 65.7 / 31.0 / 29.6 % on the large ones (66.9 / 31.7 / 27.6 %).
 
-The phases, machine by machine: [gpu_journal.md](gpu_journal.md), "Seven machines, one workload".
+The phases, machine by machine: [gpu_journal.md](gpu_journal.md), "Seven machines, one workload"
+(passive wait), and "Eight machines" for the GH200 CPU and the wait policy.
 
 Which one on the GPU: the same rule as on the host (section 4). `zero_any` holds the least
 memory for 9 to 15 % more time in the loop than `zero`; `zero` is the fastest and holds the most;

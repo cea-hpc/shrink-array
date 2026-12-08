@@ -1697,3 +1697,40 @@ Small windows (13421): equal on both, the GH200's rewrite 1 to 2 % lower. The GH
 on the rewrite and 4 % in all; the MI300A is within the noise, about 1.5 % slower in total
 (its compiler was not the one spilling these arrays, presumably). Kept, one code path for
 both. The write kernels stay 5 to 14x the flat array: this was not the main cost.
+
+## Eight machines: the GH200's CPU side, and the OpenMP wait policy (December 2026, at 971ee91c1)
+
+"Seven machines" above lacked the GH200 node's own CPU: four Grace, 288 cores (cmp7/gh200cpu.sh,
+gcc 14.1, the same `host_twin_bench` binaries as the Grace node's build). Run first like the other
+CPUs, with libgomp's default wait policy (passive), it was absurd: the small windows' flat loop
+took 55 s against 2.6 s on the two-Grace node, about 1.1 ms a parallel region, the compressed
+arrays as slow as the flat ones. The threads sleep between regions, and waking 288 of them across
+four sockets costs more than the region's work. `OMP_WAIT_POLICY=active` (cmp7/gh200cpu-active.sh)
+removes it; the other three CPUs were then rerun with it too (cmp7/run.sh `<machine> active`,
+logs/<machine>_active), so that variants.md section 5 compares them under one setting.
+
+GH200 CPU, `zero_any`, `OMP_PROC_BIND=spread`, ms (x flat), passive -> active:
+
+| phase | small, passive | small, active | large, passive | large, active |
+|---|---|---|---|---|
+| writes around the window | 4155.6 (1.27x) | 423.4 (1.58x) | 488.9 (1.52x) | 44.7 (1.83x) |
+| window rewritten | 2772.5 (1.23x) | 378.6 (1.81x) | 822.7 (1.55x) | 615.3 (2.13x) |
+| 20 read passes | 44961.4 (1.00x) | 4468.0 (1.04x) | 8736.2 (1.17x) | 4311.7 (1.40x) |
+| 2 read-modify-write passes | 5015.8 (1.11x) | 510.7 (1.26x) | 980.4 (1.22x) | 812.3 (2.01x) |
+| total | 57049.9 (1.04x) | 5819.0 (1.12x) | 11126.9 (1.22x) | 5858.5 (1.54x) |
+
+- **Every variant, every regime**: the loop goes from 57.0 to 58.7 s to 5.6 to 6.2 s on the small
+  windows, from 10.2 to 17.4 s to 5.0 to 5.9 s on the large ones. The passive loop/flat ratios
+  (1.01x to 1.22x) only looked good because the wake-ups swamped both sides.
+- **`spread` or `close`** makes 0 to 3 % with `active` (one large `zero_or_value` spread run apart,
+  29 % above its twin); `spread` is kept, as on the other CPUs.
+- **Turin, Grace and Milan-BXI** move by 0 to 5 % with `active` (loops: Turin 2933 to 4022 ms
+  against 2962 to 4055 passive, Grace 3108 to 10177 against 3080 to 10105, Milan-BXI within its
+  usual spread). Their wake-ups stay within one or two sockets.
+- **Against the other CPUs**, active: the GH200's 288 cores do 0.50x to 0.63x Turin on the small
+  windows (more threads to synchronise across four sockets, like Turin against Milan-BXI) and
+  0.60x to 0.70x on the large ones, 1.5 to 1.7 times the Grace node: the same Neoverse V2 cores,
+  twice as many, and glibc's libm on both.
+- **Checksums** equal to the flat run's in every run. The library's own scripts (thread_speedup.py,
+  the pinned environments) already set `OMP_WAIT_POLICY=active` since 01cc8f355; cmp5 and cmp7's
+  first campaign did not.
