@@ -1618,3 +1618,56 @@ Phases, shrink ms (x flat):
 | resets | 26.6 (1.98x) | 28.7 (5.55x) | 57.5 (1.36x) | 5.6 (7.02x) | 15.0 (8.05x) | 10.6 (15.28x) | 12.9 (7.52x) |
 | compress() | 44.0 (63794.68x) | 67.2 (117081.35x) | 120.7 (221552.84x) | 19.0 (1804.92x) | 34.6 (1940.08x) | 42.2 (10540.05x) | 49.9 (10140.69x) |
 | total | 4054.6 (1.67x) | 10104.8 (1.64x) | 12528.9 (1.52x) | 716.5 (1.34x) | 1422.8 (1.41x) | 1473.1 (1.48x) | 1907.0 (1.31x) |
+
+## A near-scope descriptor load (December 2026, at 971ee91c1): no gain
+
+Tried and dropped: in `Writer::load` and `Writer::assign`, read the descriptor first at block
+scope (`ld.relaxed.cta` in CUDA, workgroup scope in HIP), a load the L1 can serve, and redo the
+GPU-scope load only when it returns empty or taken. Safe because during a write kernel `d.buf`
+only goes empty -> taken -> pointer and a published pointer is never replaced (only `settle` and
+`compress`, separate kernels, assign it): a stale read that returns a pointer is the right one.
+The `appended` word was still read as before.
+
+All device validations, `kokkos_validation` and `kokkos_mdspan_validation` pass with it (RTX
+A1000). `kokkos_shrink_bench` zero_any 2^27, 200 iterations, small (13421) and large (1000000)
+windows, base and near alternated over 3 rounds, one binary each:
+
+| | base | near |
+|---|---|---|
+| GH200, small, 1st column | 17.24 to 17.32 | 17.67 to 18.55 |
+| GH200, large, 1st column | 24.21 to 26.51 | 24.82 to 28.94 |
+| MI300A, small, 1st column | 32.26 to 32.87 | 32.58 to 34.16 |
+| MI300A, large, 1st column | 40.52 to 40.80 | 40.77 to 41.18 |
+
+The other columns agree: within the noise, near sometimes slower (one GH200 large round 119
+against 83, one MI300A small round 252 against 229). The descriptor load is not where the write
+kernels spend their time. The patch is kept out of the tree.
+
+## GPU-scope loads in `atomics.h` (December 2026, at 971ee91c1): slower on the GH200
+
+Tried and dropped: on CUDA, `load(const unsigned*)` and `load(const C*)` read through a
+`volatile` pointer, which compiles to system-scope loads (`LD.E.STRONG.SYS`, `LDG...STRONG.SYS`;
+198 and 66 of them in `rmw_all` for zero_any on sm_86). They serve every element: the
+`appended` bit, the `written` bitmap, the counters. HIP already reads at agent scope. The trial
+read at GPU scope instead (`ld.relaxed.gpu.u32` / `.u64`); no `.SYS` load was left in the
+machine code.
+
+All device validations, `kokkos_validation` and `kokkos_mdspan_validation` pass with it (RTX
+A1000), checksums equal to the flat array. On the A1000 (2^24) no gain: rmw 1.16x either way,
+writes around a little slower (14.7 to 15.0 ms against 13.0). The GH200, whose memory is
+coherent with the CPU over NVLink-C2C, was the one machine where system scope could cost.
+`kokkos_shrink_bench` zero_any 2^27, 200 iterations, base and scope alternated over 3 rounds,
+ms (x flat):
+
+| GH200 | base | scope |
+|---|---|---|
+| small, writes around | 17.18 to 17.33 (5.98x) | 18.67 to 18.77 (6.51x) |
+| small, window rewritten | 12.30 to 12.41 (5.19x) | 13.85 to 13.89 (5.85x) |
+| large, writes around | 24.11 to 24.39 (8.08x) | 27.83 to 28.18 (9.36x) |
+| large, window rewritten | 57.07 to 57.20 (11.92x) | 68.31 to 68.38 (14.33x) |
+| large, 2 rmw passes | 83.0 to 83.2 (one round 111.3) | 82.7 to 84.4 |
+| large, total | 325.5 to 326.9 (one round 355.1) | 340.6 to 342.7 |
+
+GPU scope is 8 to 20 % slower on the write kernels and no faster on rmw. The system-scope loads
+are not what makes the write kernels cost 5 to 14x the flat array. The patch is kept out of the
+tree.
