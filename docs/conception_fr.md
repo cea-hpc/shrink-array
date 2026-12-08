@@ -180,7 +180,7 @@ tourne :
 | géométrie | tailles statiques (`CHUNK_STATIC_SIZES`, bibliothèques `_256`, `_1024`…) ou dynamique (`CHUNK_BUILD_DYN`, bibliothèques `_dyn`, `CHUNK_DYNAMIC`) | une taille statique fait de `i >> shift` et `i & mask` des immédiats ; une dynamique les lit dans le tableau |
 | backend de threads | `CHUNK_THREADS` : `openmp`, `std` ou `serial` | les structures par rang, les protocoles d'échange et les compteurs n'existent que dans les builds threadés |
 | qui marque les phases | `CHUNK_OPT_OMPT` | avec OMPT le runtime marque les phases ; sans, c'est le programme |
-| allocateur | fast allocators (par défaut) ou `CHUNK_STD_ALLOC` | l'allocateur standard est celui que comprend AddressSanitizer |
+| allocateur | fast allocators (par défaut) ou `CHUNK_STD_ALLOC` | l'allocateur standard est celui que comprend AddressSanitizer ; les fast allocators ne démappent jamais un slab de valeurs, ce dont les lectures optimistes ont besoin (une lecture qui perd la course charge dans un buffer rendu et ne doit pas fauter), si bien que sous `CHUNK_STD_ALLOC` chaque lecture pure s'annonce, une écriture et une barrière : les lectures d'éléments prennent 27 à 54 % de temps en moins avec les fast allocators sur Grace |
 | vérifications | les builds de vérification (`any_check`, `CHUNK_DO_CHECK`) | les contrôles d'invariants et les assertions de protocole coûtent à chaque accès |
 
 `pattern::Array` et `BitArray` ne sont pas des bibliothèques à part : ils viennent
@@ -306,7 +306,7 @@ et un vidage, tous deux rares, les deux côtés paient :
 |---|---|---|---|
 | écrivains ↔ compresseur | écrivain : `announce_write`, revérifie le `steal_mark_` du chunk, écrit, `end_write` | passe : marque, `hard_inflight_`, `membarrier`, attente bornée des écrivains des chunks marqués | un écrivain qui stocke dans un buffer que la passe est en train de rendre |
 | compresseur ↔ vidage | vidage : `announce_flush`, puis attend tant que `stealing_inflight_` est levé ; ne recule jamais | passe : après `stealing_inflight_`, un second regard sur les vidages ; recule si elle en voit un | un rejeu dans un chunk que la passe ramène à sa constante |
-| lecteurs ↔ récupération | lecteur : `ReadSection` -- optimiste sur x86-64 et AArch64 (revérifie l'époque de récupération après ses chargements, relit si elle a bougé), sinon un numéro de séquence impair pendant une lecture | passe dans une région : `PassScope`, incrémente l'époque, une barrière `seq_cst` (`heavy_barrier()` quand les lectures s'annoncent), attente des lecteurs impairs (annoncés) | un lecteur qui charge dans un buffer déjà réemployé |
+| lecteurs ↔ récupération | lecteur : `ReadSection` -- optimiste sur x86-64 et AArch64, avec les fast allocators, hors ThreadSanitizer (revérifie l'époque de récupération après ses chargements, relit si elle a bougé ; la section 5.5 de [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) dit pourquoi chaque condition), sinon un numéro de séquence impair pendant une lecture | passe dans une région : `PassScope`, incrémente l'époque, une barrière `seq_cst` (`heavy_barrier()` quand les lectures s'annoncent), attente des lecteurs impairs (annoncés) | un lecteur qui charge dans un buffer déjà réemployé |
 
 Sans `membarrier` (noyau trop ancien, seccomp, TSan), les deux côtés se replient sur des barrières
 `seq_cst`. Toute attente est bornée et chaque côté a une issue -- un écrivain diffère, une passe
