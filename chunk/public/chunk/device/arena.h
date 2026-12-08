@@ -316,17 +316,46 @@ __global__ void normalise_shards(ArenaRef<T, S> r)
  *          the next marked shards circularly, from these copies. A shard found empty clears
  *          its bit in the copy and in the arena. Before, the home shard's word was loaded,
  *          then each word of the scan again, one round trip after the other, on the way to
- *          the publication every writer of the chunk waits for.
+ *          the publication every writer of the chunk waits for. The copies are only indexed
+ *          through word_at() and clear_bit(), unrolled selects: a word index known at run time
+ *          only would put them in local memory, a stack round trip on that same path.
  */
 template <typename T, unsigned int S>
 [[nodiscard]] __device__ T* ArenaRef<T, S>::take(long long home) const noexcept
 {
+    // Word i of v, as a select over the constant indices.
+    const auto word_at = [](const unsigned (&v)[mask_words], int i) noexcept
+    {
+        unsigned r = v[0];
+#pragma unroll
+        for (int w = 1; w < mask_words; ++w)
+        {
+            if (i == w)
+            {
+                r = v[w];
+            }
+        }
+        return r;
+    };
+    // Bit s of v cleared, likewise.
+    const auto clear_bit = [](unsigned (&v)[mask_words], int s) noexcept
+    {
+#pragma unroll
+        for (int w = 0; w < mask_words; ++w)
+        {
+            if (s / 32 == w)
+            {
+                v[w] &= ~(1U << (s % 32));
+            }
+        }
+    };
     const int s0 = static_cast<int>(static_cast<unsigned long long>(home) % n_shards);
     for (int a = n_arenas - 1; a >= 0; --a)
     {
         const ArenaDesc<T, S>& ar = arenas[a];
         unsigned               av[mask_words];
         unsigned               st[mask_words];
+#pragma unroll
         for (int w = 0; w < mask_words; ++w)
         {
             av[w] = load(&ar.avail[w]);
@@ -340,7 +369,7 @@ template <typename T, unsigned int S>
             for (int k = 0; k <= mask_words && next < 0; ++k)
             {
                 const int word = (s / 32 + k) % mask_words;
-                unsigned  bits = av[word];
+                unsigned  bits = word_at(av, word);
                 if (k == 0)
                 {
                     bits &= ~0U << (s % 32);
@@ -355,11 +384,11 @@ template <typename T, unsigned int S>
                 break; // the arena's mask is empty
             }
             s = next;
-            if (T* const b = take_from(ar, s, st[s / 32]); b != nullptr)
+            if (T* const b = take_from(ar, s, word_at(st, s / 32)); b != nullptr)
             {
                 return b;
             }
-            av[s / 32] &= ~(1U << (s % 32));
+            clear_bit(av, s);
             (void)fetch_and(&ar.avail[s / 32], ~(1U << (s % 32)));
         }
     }

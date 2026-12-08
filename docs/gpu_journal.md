@@ -1671,3 +1671,29 @@ ms (x flat):
 GPU scope is 8 to 20 % slower on the write kernels and no faster on rmw. The system-scope loads
 are not what makes the write kernels cost 5 to 14x the flat array. The patch is kept out of the
 tree.
+
+## `take()` without local memory (December 2026, at 867fc7fd5)
+
+`ArenaRef::take()` copies the arena's two masks into `av[mask_words]` and `st[mask_words]` and
+indexed them by `s / 32`, a value known at run time only: nvcc put both arrays in local memory,
+a stack round trip on the path of the thread that wins a claim, the one every writer of the
+chunk waits for. They are now read and cleared through unrolled selects over the four words
+(`word_at`, `clear_bit`). On sm_75, `around_all` zero_any goes from 353 `LDL` and 152 `STL` to
+3 and 2 (the whole `kokkos_shrink_bench` from 6024 to 447 `LDL`); the write kernels take 4
+more registers (56 -> 60, 88 -> 92) and 40 bytes of stack instead of 80. All 18 device and
+Kokkos validations pass (T1000), checksums equal to the flat array.
+
+`kokkos_shrink_bench` zero_any 2^27, 200 iterations, base and take alternated over 3 rounds,
+ms (x flat), large windows (1000000):
+
+| | GH200 base | GH200 take | MI300A base | MI300A take |
+|---|---|---|---|---|
+| writes around | 25.3 to 25.9 | 24.6 to 25.4 | 40.8 to 42.1 | 40.9 to 41.1 |
+| window rewritten | 58.4 to 58.7 (11.2-11.5x) | 52.7 to 54.1 (10.2-10.6x) | 88.2 to 90.8 | 90.0 to 91.2 |
+| 2 rmw passes | 87.7 to 96.3 (one round 128.8) | 81.4 to 83.7 | 215.6 to 217.2 (one round 284.1) | 218.5 to 224.3 |
+| total | 349.8 to 352.2 (one round 388.4) | 335.6 to 337.2 | 636.6 to 640.1 (one round 720.8) | 644.6 to 651.3 |
+
+Small windows (13421): equal on both, the GH200's rewrite 1 to 2 % lower. The GH200 gains 8 %
+on the rewrite and 4 % in all; the MI300A is within the noise, about 1.5 % slower in total
+(its compiler was not the one spilling these arrays, presumably). Kept, one code path for
+both. The write kernels stay 5 to 14x the flat array: this was not the main cost.
