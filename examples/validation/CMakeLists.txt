@@ -933,9 +933,16 @@ if (NOT CHUNK_STD_ALLOC)
   chunk_require_cxx20(blk_allocator_validation PRIVATE)
   # chunk/print.h (println), header-only: the include path, not the library.
   target_include_directories(blk_allocator_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public)
+  # The 1-thread run also takes the sizes past 2 GiB and 4 GiB (BLK_HUGE):
+  # address space only -- 4 KiB written at each end -- 0.2 s and under
+  # 100 MB resident. Once is enough: that check runs on one thread.
   foreach(_nthr 1 8)
     add_test(NAME blk_allocator_validation_${_nthr}thr COMMAND blk_allocator_validation)
-    set_property(TEST blk_allocator_validation_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
+    set(_blk_env OMP_NUM_THREADS=${_nthr})
+    if (_nthr EQUAL 1)
+      list(APPEND _blk_env BLK_HUGE=1)
+    endif ()
+    set_property(TEST blk_allocator_validation_${_nthr}thr PROPERTY ENVIRONMENT ${_blk_env})
     set_property(TEST blk_allocator_validation_${_nthr}thr PROPERTY LABELS validation)
   endforeach()
 endif()
