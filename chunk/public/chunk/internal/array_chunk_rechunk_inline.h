@@ -26,6 +26,7 @@
 #include <cstddef>     // std::size_t
 #include <type_traits> // std::remove_reference_t (the sweep's type)
 #include <utility>     // std::swap (the array swap)
+#include <vector>      // std::vector (the recycled slabs)
 
 #include "chunk/internal/in_t.h"                       // InT<T>: the captured state
 #include "chunk/internal/array_chunk_base.h"           // ArrayChunkBase: self.set_chunk_size, invalidate_proxies
@@ -40,6 +41,7 @@
 #include "chunk/config.h"                              // build_config::threaded, use_fast_alloc, any_check
 #include "chunk/internal/chunk_size_policy.h"          // set_*_chunk_size, DynChunkSizeGuard, BirthAtActiveSize
 #include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED (the identity swap)
+#include "chunk/internal/env_parse.h"                  // env_flag (CHUNK_RECHUNK_SWEEP_ADVISE)
 
 namespace shrink_array
 {
@@ -287,6 +289,29 @@ void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, uns
     if constexpr (build_config::use_fast_alloc && build_config::threaded)
     {
         const DynChunkSizeGuard at_old{old_size};
+        // By default the empty slabs go to the value arena, resident, as the
+        // slices' do (Refill::run_slice): the next re-chunk and the next writes
+        // allocate about as much at the same slab size and take them back
+        // without a page fault. Advising them away cost, per re-chunk, a
+        // madvise per run of adjacent slabs (a TLB shootdown to every CPU of
+        // the process each) and then one page fault and kernel zeroing per page
+        // when they were allocated again: on Turin, 128 threads, zero_or_value
+        // int64 dyn --multiply 10, ~89 M page faults for ~336 GiB advised per
+        // run. CHUNK_RECHUNK_SWEEP_ADVISE=1 advises them away as before.
+        static const bool advise = env_flag("CHUNK_RECHUNK_SWEEP_ADVISE");
+        if (!advise)
+        {
+            std::vector<void*> scratch;
+            for (int r = 0; r < CHUNK_PMP_RANK_BOUND; ++r)
+            {
+                if (old_key != 0)
+                {
+                    (void)ChunkType::get_chunk_allocator(r, old_key).recycle_empty_slabs(scratch);
+                }
+                (void)ChunkType::get_chunk_allocator(r, 0u).recycle_empty_slabs(scratch);
+            }
+            return;
+        }
         // Every rank, both keys, into ONE sweep: the abandoned set's slabs were
         // carved back to back across ranks, so one madvise per contiguous run
         // instead of one per slab (each one a TLB shootdown on every CPU).

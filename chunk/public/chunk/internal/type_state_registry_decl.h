@@ -350,7 +350,10 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      * @details Keeps @p keep_per_thread buffers per (geometry, rank) and frees
      *          the rest, then hands the pages back to the kernel. See
      *          TypeState::trim_reuse_pools for why this is needed and when to
-     *          call it. No-op under the fast allocator.
+     *          call it. The pools are a no-op under the fast allocator; there,
+     *          the value arena's recycled slabs that nobody took (left by the
+     *          re-chunks) have their pages given back instead
+     *          (SlabArena::advise_recycled), whatever @p keep_per_thread.
      *
      * @param keep_per_thread working margin kept in each list
      * @return bytes returned to the allocator

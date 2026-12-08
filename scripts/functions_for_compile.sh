@@ -816,14 +816,18 @@ __jobs_for_budget() {  # <mb-per-job>
 # A --target that keeps fewer configurations than CHUNK_MAX_JOBS leaves the
 # other slots empty, and their share of the cores with them: --target=omp-gnu
 # alone ran ONE build with a quarter of the budget (2 compile jobs on a
-# 24-thread machine). Size the slots by what can actually run.
-if [ -n "${CHUNK_BUILD_TARGET:-}" ] && [ -z "$__max_jobs_given" ]; then
+# 24-thread machine). Size the slots by what can actually run. An explicit
+# --jobs is capped too: it is an upper bound on builds at a time, and slots
+# beyond the selected builds only shrink each one's share (--target=omp-oneapi
+# --jobs=160 compiled on 1 core out of 160).
+if [ -n "${CHUNK_BUILD_TARGET:-}" ]; then
     __n_selected=0
     for __n in $(known_build_names "$(dirname "${BASH_SOURCE[0]}")/compile_all.sh" \
                                    "$(dirname "${BASH_SOURCE[0]}")/compile_all_gnu.sh"); do
         __target_wants "$__n" && __n_selected=$(( __n_selected + 1 ))
     done
     if [ "$__n_selected" -ge 1 ] && [ "$__n_selected" -lt "$CHUNK_MAX_JOBS" ]; then
+        [ -n "$__max_jobs_given" ] && __capped_from=$CHUNK_MAX_JOBS
         CHUNK_MAX_JOBS="$__n_selected"
         export CHUNK_MAX_JOBS # compile_all_gnu.sh, run by compile_all.sh, shares the slots
     fi
@@ -880,6 +884,10 @@ fi
 printf '[JOBS] %s usable core(s), %s build(s) at a time, %s compile job(s) each (%s) -> ~%s compiler process(es)\n' \
        "$__ncores" "$CHUNK_MAX_JOBS" "$CMAKE_BUILD_PARALLEL_LEVEL" "$__derived" \
        "$(( CHUNK_MAX_JOBS * CMAKE_BUILD_PARALLEL_LEVEL ))"
+if [ -n "${__capped_from:-}" ]; then
+    printf '[JOBS] %s build(s) at a time instead of --jobs=%s: --target selects only %s configuration(s)\n' \
+           "$CHUNK_MAX_JOBS" "$__capped_from" "$CHUNK_MAX_JOBS"
+fi
 if [ -n "${__narrowed_from:-}" ]; then
     printf '[JOBS] %s build(s) at a time instead of %s: the budget gives each at least %s job(s) (CHUNK_MIN_JOBS_PER_BUILD; --jobs=N overrides)\n' \
            "$CHUNK_MAX_JOBS" "$__narrowed_from" "$CHUNK_MIN_JOBS_PER_BUILD"
@@ -1022,7 +1030,7 @@ if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && 
     fi
     unset __js_size __js_fifo
 fi
-unset __ncores __derived __quota __mem_mb __mem_source __narrowed_from
+unset __ncores __derived __quota __mem_mb __mem_source __narrowed_from __capped_from
 
 launch_build() {  # <build-dir> [cmake --build extra args…]
     local dir=$1; shift

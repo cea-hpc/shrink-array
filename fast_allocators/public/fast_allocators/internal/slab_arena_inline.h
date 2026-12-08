@@ -45,7 +45,7 @@ void EmptySlabSweep<Slab>::add(Slab* slab) noexcept
     }
     try
     {
-        items_.push_back(Item{0, 0, slab});
+        items_.push_back(Item{0, 0, slab, false});
     }
     catch (...)
     {
@@ -90,14 +90,17 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
                  items_.end());
     for (Item& it : items_)
     {
-        it.len   = detail::reclaimable_bytes(it.slab);
-        it.begin = fast_alloc::address_bits(it.slab->data);
+        it.len     = detail::reclaimable_bytes(it.slab);
+        it.begin   = fast_alloc::address_bits(it.slab->data);
+        it.dropped = it.slab->backptr_dropped;
     }
     items_.erase(std::remove_if(items_.begin(), items_.end(), [](const Item& it) { return it.len == 0; }),
                  items_.end());
     std::sort(items_.begin(), items_.end(), [](const Item& lhs, const Item& rhs) { return lhs.begin < rhs.begin; });
 
     std::size_t bytes        = 0;
+    std::size_t advised      = 0; // slabs given back by this flush
+    std::size_t dropped      = 0; // slabs found already given back (bridges only)
     std::size_t inline_calls = 0; // runs advised at once because runs_ could not grow
     runs_.clear();
     std::size_t first = 0;
@@ -112,6 +115,19 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
         }
         const std::uintptr_t begin = items_[first].begin;
         const std::uintptr_t end   = items_[last].begin + items_[last].len;
+        std::size_t          fresh = 0; // slabs of the run with pages to give back
+        for (std::size_t i = first; i <= last; ++i)
+        {
+            fresh += items_[i].dropped ? 0 : 1;
+        }
+        dropped += (last + 1 - first) - fresh;
+        if (fresh == 0)
+        {
+            // Every slab of the run was advised away already: nothing to give back.
+            first = last + 1;
+            continue;
+        }
+        advised += fresh;
         // Flag first, for every slab of the run: from here their trailing
         // back-pointers are not to be trusted, and alloc() puts them back.
         for (std::size_t i = first; i <= last; ++i)
@@ -128,10 +144,25 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
             ++inline_calls;
         }
         bytes += end - begin;
+        if (last + 1 < items_.size() && arena_report_enabled()) [[unlikely]]
+        {
+            // The gap to the next run, in slabs of the one this run ends with.
+            const std::uintptr_t gap_bytes = items_[last + 1].begin - end;
+            const std::uintptr_t slab      = items_[last].slab->slab_bytes();
+            const std::uintptr_t n         = slab != 0 ? gap_bytes / slab : 0;
+            std::size_t          bucket    = 4;
+            if (slab != 0 && gap_bytes % slab == 0)
+            {
+                bucket = n <= 1 ? 0 : (n < 4 ? 1 : (n < 16 ? 2 : 3));
+            }
+            reclaim_gap_count()[bucket].fetch_add(1, std::memory_order_relaxed);
+            reclaim_gap_bytes().fetch_add(gap_bytes, std::memory_order_relaxed);
+        }
         first = last + 1;
     }
-    const std::size_t slabs = items_.size();
+    const std::size_t slabs = advised;
     reclaim_calls().fetch_add(slabs, std::memory_order_relaxed);
+    reclaim_skip_dropped().fetch_add(dropped, std::memory_order_relaxed);
     reclaim_syscalls().fetch_add(runs_.size() + inline_calls, std::memory_order_relaxed);
     reclaim_bytes().fetch_add(bytes, std::memory_order_relaxed);
 

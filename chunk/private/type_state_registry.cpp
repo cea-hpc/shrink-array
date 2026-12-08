@@ -42,7 +42,7 @@
 // Must stay a directive: a std-alloc build does not put fast_allocators/public on the
 // include path, so the header is unreachable there. Same for the two report_all_arenas() calls.
 #if !CHUNK_OPT_STD_ALLOC
-    #include "fast_allocators/slab_arena.h" // step-1 arena RSS instrumentation
+    #include "fast_allocators/slab_arena.h" // step-1 arena RSS instrumentation, value_arena (the trim)
 #endif
 
 namespace shrink_array
@@ -528,6 +528,16 @@ std::size_t TypeStateRegistry::trim_reuse_pools(std::size_t keep_per_thread) con
     {
         freed += elm->trim_reuse_pools_int(keep_per_thread);
     }
+
+#if !CHUNK_OPT_STD_ALLOC
+    // The empty slabs a re-chunk recycled (sweep_old_geometry, the slices'
+    // recycle_empty_slabs) stay resident in the value arena for the next
+    // re-chunk and the next writes. A trim is the point where the caller wants
+    // that memory back: advise every one nobody took, one madvise per run of
+    // adjacent slabs. They stay on the arena's lists, without pages. Counted in
+    // slabs, not bytes, so not added to the return value.
+    (void)fast_alloc::value_arena().advise_recycled(0);
+#endif
 
 #ifdef __GLIBC__
     // Give the pages back to the KERNEL, not just to malloc: free() alone leaves
