@@ -18,6 +18,7 @@
 #include <ranges>     // std::views::reverse (the recycled list, from the back)
 #include <algorithm>  // std::max, std::ranges::sort, std::stable_partition
 #include <atomic>     // std::memory_order_relaxed
+#include <bit>        // std::has_single_bit, std::countr_zero (live_'s size tags)
 #include <chrono>     // std::chrono::duration_cast, std::chrono::nanoseconds, std::chrono::steady_clock
 #include <cstddef>    // std::byte, std::size_t
 #include <cstdint>    // std::uintptr_t
@@ -197,14 +198,28 @@ void EmptySlabSweep<Slab>::advise_runs() noexcept
 // fast_alloc::SlabArena
 // ---------------------------------------------------------------------------
 
+inline void SlabArena::check_geometry(std::size_t size, std::size_t align) const
+{
+    // live_ keeps log2(size) in the low bits of the slab's address.
+    if (!std::has_single_bit(size) || !std::has_single_bit(align) || align < detail::FlatAddressSet::tag_align)
+        [[unlikely]]
+    {
+        FAST_ALLOC_FATAL("arena {}: slab of {} bytes aligned on {}: the size must be a power of two and the alignment "
+                         "a power of two of at least {}",
+                         name_, size, align, detail::FlatAddressSet::tag_align);
+    }
+}
+
 inline void* SlabArena::allocate(std::size_t size, std::size_t align, int rank)
 {
+    check_geometry(size, align);
     const std::scoped_lock lk(mtx_);
     return allocate_locked(size, align, rank);
 }
 
 inline std::size_t SlabArena::allocate_batch(std::size_t size, std::size_t align, int rank, void** out, std::size_t n)
 {
+    check_geometry(size, align);
     const std::scoped_lock lk(mtx_);
     // Only this rank's own resident recycled slabs come in a batch: they
     // already count in the RSS. A fresh or advised slab would be touched
@@ -225,7 +240,7 @@ inline std::size_t SlabArena::allocate_batch(std::size_t size, std::size_t align
             list.pop_back();
             --it->second.count;
             ++recycled_out_;
-            live_.insert(fast_alloc::address_bits(block));
+            live_.insert(fast_alloc::address_bits(block), size_tag(size));
             bytes_live_ += size;
             ++alloc_calls_;
             out[n - 1 - taken] = block;
@@ -257,7 +272,7 @@ inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int
             FAST_ALLOC_FATAL("arena {}: DOUBLE-ALLOC recycled slab {} (size={}): handed out while still live", name_,
                              block, size);
         }
-        live_.insert(fast_alloc::address_bits(block));
+        live_.insert(fast_alloc::address_bits(block), size_tag(size));
         bytes_live_ += size;
         bytes_high_ = std::max(bytes_high_, bytes_live_);
         ++alloc_calls_;
@@ -276,7 +291,7 @@ inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int
                              "recycled with live blocks still in it",
                              name_, block, size);
         }
-        live_.insert(fast_alloc::address_bits(block));
+        live_.insert(fast_alloc::address_bits(block), size_tag(size));
         bytes_live_ += size;
         bytes_high_ = std::max(bytes_high_, bytes_live_);
         ++alloc_calls_;
@@ -291,7 +306,7 @@ inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int
         aligned = align_up(cursor_, align);
     }
     cursor_ = aligned + size;
-    live_.insert(aligned);
+    live_.insert(aligned, size_tag(size));
     bytes_live_ += size;
     bytes_high_ = std::max(bytes_high_, bytes_live_);
     ++alloc_calls_;
@@ -306,15 +321,24 @@ inline void SlabArena::deallocate(void* block, std::size_t size) noexcept
     }
     const std::scoped_lock lk(mtx_);
     // Not live: warn, do NOT abort (see @note).
-    if (live_.erase(fast_alloc::address_bits(block)) == 0)
+    unsigned tag = 0;
+    if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
     {
         CHUNK_LOG(warn, arena, "{}: double-free/unknown slab {} (size={}) -- ignored", name_, block, size);
         return; // don't push an unknown slab onto the free-list
     }
-    bytes_live_ -= size;
+    // The size it was handed out at, not the caller's: on another size's list
+    // it would go out again at that size, over its neighbour.
+    const std::size_t given = tag_size(tag);
+    if (given != size) [[unlikely]]
+    {
+        CHUNK_LOG(warn, arena, "{}: slab {} freed at size {}, handed out at {} -- freed at {}", name_, block, size,
+                  given, given);
+    }
+    bytes_live_ -= given;
     ++dealloc_calls_;
-    dealloc_bytes_ += size;
-    free_lists_[size].push_back(block);
+    dealloc_bytes_ += given;
+    free_lists_[given].push_back(block);
 }
 
 inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std::size_t size, int rank) noexcept
@@ -338,9 +362,22 @@ inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std
         {
             continue;
         }
-        if (live_.erase(fast_alloc::address_bits(block)) == 0)
+        unsigned tag = 0;
+        if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
         {
             CHUNK_LOG(warn, arena, "{}: recycle of an unknown/free slab {} (size={}) -- ignored", name_, block, size);
+            continue;
+        }
+        if (const std::size_t given = tag_size(tag); given != size) [[unlikely]]
+        {
+            // Not on this size's recycled lists: freed at the size it was
+            // handed out at, as deallocate() does.
+            CHUNK_LOG(warn, arena, "{}: slab {} recycled at size {}, handed out at {} -- freed at {}", name_, block,
+                      size, given, given);
+            bytes_live_ -= given;
+            ++dealloc_calls_;
+            dealloc_bytes_ += given;
+            free_lists_[given].push_back(block);
             continue;
         }
         bytes_live_ -= size;
