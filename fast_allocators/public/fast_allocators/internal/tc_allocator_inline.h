@@ -20,7 +20,7 @@
 // file at its end.
 
 #include <sys/mman.h> // madvise, MADV_DONTNEED (advise_free_pages)
-#include <algorithm>  // std::min
+#include <algorithm>  // std::min, std::max (slab_bytes_for)
 #include <bit>        // std::bit_width, the element-size shift
 #include <cstddef>    // std::ptrdiff_t, the element offsets; std::byte (the blocks)
 #include <cstdint>    // std::uintptr_t
@@ -59,8 +59,9 @@ inline void TCSlab<Links>::alloc_block(void* block)
 
     if constexpr (side_links)
     {
-        slab_meta::deallocate(array_first_free_, link_bytes()); // a slab laid out again: its old links
+        slab_meta::deallocate(array_first_free_, array_bytes_); // a slab laid out again: its old links
         array_first_free_ = nullptr;
+        array_bytes_      = 0;
     }
 
     block_size = static_cast<int>((slab_bytes_ - sizeof(void*)) / static_cast<uintptr_t>(element_size));
@@ -72,7 +73,8 @@ inline void TCSlab<Links>::alloc_block(void* block)
             block_size = free_list_end - 1;
         }
 
-        array_first_free_ = static_cast<unsigned short*>(slab_meta::allocate(link_bytes()));
+        array_bytes_      = static_cast<std::uint32_t>(link_bytes()); // < 32767 x 2 B < 64 KiB
+        array_first_free_ = static_cast<unsigned short*>(slab_meta::allocate(array_bytes_));
     }
 
     // From the slab's own arena, never glibc: arena addresses are never returned to the OS
@@ -104,8 +106,9 @@ inline void TCSlab<Links>::destroy()
 {
     if constexpr (side_links)
     {
-        slab_meta::deallocate(array_first_free_, link_bytes()); // releases the free-list links
+        slab_meta::deallocate(array_first_free_, array_bytes_); // releases the free-list links
         array_first_free_ = nullptr;
+        array_bytes_      = 0;
     }
 
     // Back to the slab's own arena's free-list, never to glibc: the address
@@ -954,6 +957,21 @@ void TCSlabPool<Derived, ElemT, Slab>::recycle_spares() noexcept
             .recycle_batch(spare_.data(), static_cast<std::size_t>(n_spare_), slab_bytes_, rank_);
         n_spare_ = 0;
     }
+}
+
+// ---------------------------------------------------------------------------
+// fast_alloc::TCSlab<Links>
+// ---------------------------------------------------------------------------
+
+template <FreeLinks Links>
+[[nodiscard]] uintptr_t TCSlab<Links>::slab_bytes_for(uintptr_t block_bytes) noexcept
+{
+    // std::bit_ceil has no result past the top power of two.
+    if (block_bytes > (std::numeric_limits<uintptr_t>::max() / 2) + 1) [[unlikely]]
+    {
+        FAST_ALLOC_FATAL("slab of {} bytes: no power of two holds it", block_bytes);
+    }
+    return std::max<uintptr_t>(next_power_of_2(block_bytes), SlabArena::min_slab_bytes);
 }
 
 } // namespace fast_alloc

@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include <algorithm>   // std::ranges::contains (healed-chunk report), std::min, std::fill_n (mm_protect blocks)
+#include <algorithm>   // std::ranges::contains (healed-chunk report), std::min, std::fill_n (second-value blocks)
 #include <array>       // std::array (the residual's sample)
 #include <cerrno>      // errno (the second_value blocks' mmap)
 #include <cstring>     // std::strerror (same)
@@ -304,10 +304,8 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
             else
             {
                 Chunk<T>::second_value_buffers->resize(second_index + 1);
-                for (int i = 0; i < static_cast<int>(this->size_policy_.size()); ++i)
-                {
-                    (*Chunk<T>::second_value_buffers)[second_index][i] = sec_value;
-                }
+                std::fill_n((*Chunk<T>::second_value_buffers)[second_index].begin(), this->size_policy_.size(),
+                            sec_value);
             }
 
             registry.replace(this->registry_key(), sec_value, second_index);
@@ -353,10 +351,8 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
             // const_buffer_size when first mapped (above).
             if constexpr (!build_config::use_mm_protect)
             {
-                for (int i = 0; i < static_cast<int>(this->size_policy_.size()); ++i)
-                {
-                    (*Chunk<T>::second_value_buffers)[second_index][i] = sec_value;
-                }
+                std::fill_n((*Chunk<T>::second_value_buffers)[second_index].begin(), this->size_policy_.size(),
+                            sec_value);
             }
 
             second_index_ = second_index;
@@ -380,10 +376,7 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
         if constexpr (is_not_bool)
         {
             Chunk<T>::second_value_buffers->resize(+1);
-            for (int i = 0; i < static_cast<int>(this->size_policy_.size()); ++i)
-            {
-                (*Chunk<T>::second_value_buffers)[0][i] = true;
-            }
+            std::fill_n((*Chunk<T>::second_value_buffers)[0].begin(), this->size_policy_.size(), true);
         }
         if constexpr (chunk_config::use_fast_block_compression)
         {

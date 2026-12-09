@@ -319,7 +319,11 @@ int run(int /*argc*/, char** /*argv*/)
         long bad_masked = 0;
 #pragma omp parallel
         {
-#pragma omp masked
+#ifdef __NVCOMPILER // no `masked` in nvc++ 26.3: `master` is the same construct
+    #pragma omp master
+#else
+    #pragma omp masked
+#endif
             {
                 Arrays arr(count); // the primary thread; the others go to the region's end
                 bad_masked = life_of_one_array(arr, count);

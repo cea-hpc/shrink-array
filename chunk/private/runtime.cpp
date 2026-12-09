@@ -41,7 +41,7 @@
 #include "chunk/internal/chunk_size_policy.h"          // active_chunk_size
 #include "chunk/internal/chunk_stats.h"                // per-variant stats reduce/print
 #include "chunk/runtime.h"                             // the declarations defined here
-#include "chunk/internal/pmp_chunk.h"                  // CHUNK_PMP_MAX_THREADS
+#include "chunk/internal/pmp_chunk.h"                  // CHUNK_PMP_MAX_THREADS, CHUNK_PMP_RANK_BOUND
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::protocol_name (CHUNK_STATS report only)
 #include "chunk/internal/type_state_registry.h"        // TypeStateRegistry
 #include "chunk/log.h"                                 // CHUNK_LOG
@@ -204,6 +204,9 @@ void Runtime::chunk_stats()
         all.gate_start_flush_yield += stats.gate_start_flush_yield;
         all.gate_start_yield_late += stats.gate_start_yield_late;
         all.gate_start_deferred += stats.gate_start_deferred;
+        all.gate_scan += stats.gate_scan;
+        all.gate_scan_ns += stats.gate_scan_ns;
+        all.gate_window_ns += stats.gate_window_ns;
         all.gate_flush += stats.gate_flush;
         all.gate_driver += stats.gate_driver;
         all.gate_deferred += stats.gate_deferred;
@@ -295,6 +298,9 @@ void Runtime::chunk_stats()
                    "                 heavy barrier in an asymmetric Dekker:\n"
                    "   start         compression start() entered (yield: gave way to a\n"
                    "                 flush; deferred: gave up waiting for writers)\n"
+                   "   scan          start()'s scans of the writer flags (O(ranks)): their\n"
+                   "                 time, and the whole writer window they sit in, also\n"
+                   "                 as a share of the run's thread-time (wall x ranks)\n"
                    "   flush         announce_flush() calls\n"
                    "   driver        writers sent to the slow path\n");
     }
@@ -439,6 +445,19 @@ void Runtime::chunk_stats()
             std::println("  gate start     = {}  ({:.0f}/s; yield {} of which late {}, deferred {})", stats.gate_start,
                          rate(stats.gate_start), stats.gate_start_flush_yield, stats.gate_start_yield_late,
                          stats.gate_start_deferred);
+            if (stats.gate_scan != 0)
+            {
+                const double thread_ns = secs * 1e9 * CHUNK_PMP_RANK_BOUND;
+                const auto   share     = [thread_ns](long ns)
+                { return thread_ns > 0 ? 100.0 * static_cast<double>(ns) / thread_ns : 0.0; };
+                std::println(
+                    "  gate scan      = {} scans, {:.1f} ms in them ({:.1f} ns/scan, {:.3f} % of thread-time); "
+                    "window {:.1f} ms ({:.3f} %)",
+                    stats.gate_scan, static_cast<double>(stats.gate_scan_ns) / 1e6,
+                    static_cast<double>(stats.gate_scan_ns) / static_cast<double>(stats.gate_scan),
+                    share(stats.gate_scan_ns), static_cast<double>(stats.gate_window_ns) / 1e6,
+                    share(stats.gate_window_ns));
+            }
             std::println("  gate flush     = {}  ({:.0f}/s)", stats.gate_flush, rate(stats.gate_flush));
             std::println("  gate driver    = {}  ({:.0f}/s)", stats.gate_driver, rate(stats.gate_driver));
             std::println("  gate deferred  = {}  ({:.0f}/s; writes parked in a rank queue while a compressor was in "

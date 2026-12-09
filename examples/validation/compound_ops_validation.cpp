@@ -199,10 +199,10 @@ long narrow_divisor_case(const std::vector<int>& divisors, bool in_team)
 
 int narrow_divisor()
 {
-    const std::vector<int> short_div{70000, -70000, 65536, 32768, -32769, 100000, 3};
-    const std::vector<int> uchar_div{-1, 256, 300, -7, 70000, 5};
-    const std::vector<int> char_div{200, -200, 128, -129, 256, 3};
-    long                   bad = 0;
+    const std::vector short_div{70000, -70000, 65536, 32768, -32769, 100000, 3};
+    const std::vector uchar_div{-1, 256, 300, -7, 70000, 5};
+    const std::vector char_div{200, -200, 128, -129, 256, 3};
+    long              bad = 0;
     for (const bool in_team : {false, true})
     {
         bad += narrow_divisor_case<short>(short_div, in_team);

@@ -54,7 +54,6 @@
 // tests run it at 1 and 8).
 
 #include <algorithm>        // std::lower_bound, std::sort, std::ranges::equal_range
-#include <cstdio>           // std::snprintf
 #include <initializer_list> // std::initializer_list (range-for over a braced list)
 #include <functional>       // std::greater
 #include <iterator>         // std::random_access_iterator, std::iterator_traits, std::distance

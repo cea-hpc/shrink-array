@@ -28,10 +28,10 @@
 //             (each is filled with its own pattern and checked after all the
 //             others were written), then all are freed and taken again;
 //   array       alloc_array's result is aligned to fast_alloc::alignment;
-//   huge      (opt-in, BLK_HUGE=1) 2 GiB - 64, 2 GiB + 64 and 4 GiB + 64
-//             through both pairs: the size_t -> int / unsigned truncations
-//             (first and last 4 KiB written and read back; up to ~4 GiB
-//             resident, one block at a time);
+//   huge      (BLK_HUGE=1, set by ctest on the 1-thread run) 2 GiB - 64,
+//             2 GiB + 64 and 4 GiB + 64 through both pairs: the size_t -> int /
+//             unsigned truncations (first and last 4 KiB written and read
+//             back: ~4 GiB of address space, under 100 MB resident);
 //   totals    compute_sum_allocated_size_tc_alloc(): the live bytes grow by
 //             exactly what 20000 blocks of 64 B take, full slabs included;
 //   parallel  (OpenMP builds) the same from every thread at once -- the
@@ -132,8 +132,10 @@ void check_sizes()
 /// @brief Sizes past INT_MAX and UINT_MAX, where the front end must not
 ///        narrow before routing (free_block() sending [2 GiB, 4 GiB) to the
 ///        ladder, alloc_block() serving 4 GiB + 64 from the 64-byte bucket,
-///        an int header in alloc_array()). Opt-in (BLK_HUGE=1): it touches
-///        gigabytes. A regression crashes rather than reporting FAIL.
+///        an int header in alloc_array()). Under BLK_HUGE=1 (ctest sets it
+///        on the 1-thread run): it maps ~4 GiB of address space, which a
+///        tight ulimit -v refuses. A regression crashes rather than
+///        reporting FAIL.
 void check_huge()
 {
     if (sizeof(std::size_t) < 8 || std::getenv("BLK_HUGE") == nullptr)

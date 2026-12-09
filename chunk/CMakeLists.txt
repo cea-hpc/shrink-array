@@ -26,7 +26,7 @@ endif ()
 # Threads::Threads, linked PUBLIC by every variant (see chunk_add_variant).
 find_package(Threads REQUIRED)
 
-option(CHUNK_STD_ALLOC "Use standard allocator for chunk." OFF)
+# CHUNK_STD_ALLOC: declared in the top-level CMakeLists.txt.
 # Pure reads re-checked against the reclaim epoch instead of announced (read_reclaim.h).
 # Takes effect only where the argument holds -- x86-64 / AArch64, the fast allocator,
 # no ThreadSanitizer (chunk_config::optimistic_reads); OFF: the announce everywhere.

@@ -389,7 +389,7 @@ void RechunkSupport<Derived, true>::Refill::recycle_new_spares() const noexcept
     {
         const DynChunkSizeGuard at_new{static_cast<unsigned int>(new_size_)};
         const unsigned int      new_key = tmp_.alloc_key();
-        for (int r = 0; r < static_cast<int>(CHUNK_PMP_RANK_BOUND); ++r)
+        for (int r = 0; r < CHUNK_PMP_RANK_BOUND; ++r)
         {
             ChunkType::get_chunk_allocator(r, new_key).recycle_spares();
         }

@@ -657,7 +657,7 @@ try
             note(c, 1, rep, sa.seconds, passes);
             return SamplePair{sv, sa};
         };
-        const auto nothing = [] {};
+        const auto nothing = [] { /* no preparation: the case reads as it is */ };
         const auto pair    = [&](int c, const auto& run_vec, const auto& run_arr)
         { return pair_prepared(c, nothing, run_vec, nothing, run_arr); };
 

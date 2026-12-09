@@ -618,7 +618,7 @@ struct FatalRun
 FatalRun
 run_child(const char* self, int which, const std::vector<std::string>& env = {}, std::vector<std::string> wrapper = {})
 {
-    const std::string        base = private_temp_dir() + "/fatal." + std::to_string(which);
+    const std::string        base = std::format("{}/fatal.{}", private_temp_dir(), which);
     std::vector<std::string> argv = std::move(wrapper);
     argv.insert(argv.end(), {self, "--fatal", std::to_string(which)});
     validation::ProcessOptions opt;
@@ -844,7 +844,7 @@ int main(int argc, char** argv)
     }
 
     // Before the first message: the configuration is read at it.
-    g_log_path = private_temp_dir() + "/shrink_log_validation." + std::to_string(::getpid()) + ".log";
+    g_log_path = std::format("{}/shrink_log_validation.{}.log", private_temp_dir(), ::getpid());
     std::remove(g_log_path.c_str());
     setenv("CHUNK_LOG", "warn, rechunk=debug, verbose", 1);
     setenv("FAST_ALLOC_TRACE", "1", 1);    // gone in 0.4 (CHUNK_LOG=alloc=trace): no longer read

@@ -264,15 +264,17 @@ la fin des régions. Sans OMPT (libgomp de GCC), c'est le programme qui le fait 
 shrink_array::finalize_parallel_phase();      // une fois, après la région
 ```
 
-Si on les oublie, rien n'échoue tout de suite. Avec la même équipe d'une région à l'autre, les
-valeurs restent justes, mais les passes de compression entre régions n'ont pas lieu : la
-mémoire reste plus élevée qu'elle ne devrait. Quand la taille de l'équipe change d'une région à
-l'autre, un `finalize_parallel_phase()` oublié applique une écriture différée déjà libérée, et
-si les deux appels sont oubliés, des valeurs sont fausses, sans message. Le programme
-s'arrête, dans tous les builds, sur un `begin_parallel_phase()` sans
-`finalize_parallel_phase()` depuis la région précédente ; les builds de contrôle (Debug,
-`CHUNK_CHECK_OPTIM`) s'arrêtent aussi sur une écriture différée par un thread qui n'a pas appelé
-`begin_parallel_phase()`. Placer ces appels sous
+Si on les oublie, les valeurs ne sont jamais fausses sans message. Tant qu'aucune écriture
+n'est différée, elles restent justes, mais les passes de compression entre régions n'ont pas
+lieu : la mémoire reste plus élevée qu'elle ne devrait. Le programme s'arrête, dans tous les
+builds, release compris, à la première écriture différée par un thread qui n'a pas appelé
+`begin_parallel_phase()` -- un `#pragma omp parallel` nu s'arrête là -- et sur un
+`begin_parallel_phase()` sans `finalize_parallel_phase()` depuis la région précédente. Avant
+ces contrôles, une taille d'équipe qui change d'une région à l'autre appliquait une écriture
+différée déjà libérée (finalize oublié) ou laissait des valeurs fausses (les deux oubliés). Les
+écritures différées sont rares : un run peut passer sans en faire et s'arrêter sur une entrée
+ou un nombre de threads plus grands. Lancer le programme une fois dans un build de contrôle
+(Debug, `CHUNK_CHECK_OPTIM`), ou utiliser `parallel_phase()` ci-dessous. Placer ces appels sous
 `if constexpr (sa::build_config::needs_explicit_phases)`, comme ci-dessus, permet de garder un seul source
 pour les deux runtimes.
 

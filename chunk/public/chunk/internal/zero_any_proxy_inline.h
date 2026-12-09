@@ -947,6 +947,22 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
         shrink_array::set_thread_alloc_key(self.alloc_key());
     }
 
+    // A motif chunk (pattern): its elements are motif + offset, its slot holds the
+    // offset, not a second value. is_second_value() counts it as compressed, so a
+    // result equal to the OFFSET took the "still the second value" branch below:
+    // the write was dropped, and the caller's marking then read the motif without
+    // its offset (pattern_validation L3: x *= 0 at offset 0). Materialised first,
+    // as the replay (execute_arithmetic_compound_operation_async) and the
+    // assignment (handle_no_bool_assignment) do; inside the write session, no
+    // pass compresses it again before the store.
+    if constexpr (has_motif_state_v<ChunkT>)
+    {
+        if (ChunkT::is_motif_ptr(self.chunk_.values_load())) [[unlikely]]
+        {
+            self.chunk_.create_value(true, self.BaseSpec::second_value_slot_);
+        }
+    }
+
     const InT<T> v_old = self.read_values();
 
     const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
@@ -1407,9 +1423,9 @@ void zero_any::PointerMap<ChunkT, SmallN>::insert(Key key, int array_id)
         {
             using_big_ = true;
             big_.reserve(small_.size());
-            for (const auto& [key, arr] : small_)
+            for (const auto& [small_key, arr] : small_)
             {
-                big_[key] = arr;
+                big_[small_key] = arr;
             }
             small_.clear();
         }
