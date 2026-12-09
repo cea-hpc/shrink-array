@@ -92,16 +92,16 @@ inline thread_local constinit ThreadCache* tls_cache = nullptr;
 
 inline void* allocate(std::size_t bytes)
 {
-    const std::size_t size = detail::rounded(bytes);
-    if (use_global || size > max_bytes) [[unlikely]]
+    // Tested before rounding: a request near SIZE_MAX would round to 0.
+    if (use_global || bytes > max_bytes) [[unlikely]]
     {
-        void* const object = ::operator new(size, std::align_val_t{unit});
-        std::memset(object, 0, size); // allocate() promises zeroed memory
+        void* const object = ::operator new(bytes, std::align_val_t{unit});
+        std::memset(object, 0, bytes); // allocate() promises zeroed memory
         return object;
     }
+    const std::size_t    size  = detail::rounded(bytes);
     detail::ThreadCache& cache = detail::thread_cache();
-    detail::FreeNode*&   head  = cache.free_lists[(size / unit) - 1];
-    if (head != nullptr)
+    if (detail::FreeNode*& head = cache.free_lists[(size / unit) - 1]; head != nullptr)
     {
         detail::FreeNode* const node = head;
         head                         = node->next;
@@ -126,13 +126,12 @@ inline void deallocate(void* ptr, std::size_t bytes) noexcept
     {
         return;
     }
-    const std::size_t size = detail::rounded(bytes);
-    if (use_global || size > max_bytes) [[unlikely]]
+    if (use_global || bytes > max_bytes) [[unlikely]] // as allocate(): before rounding
     {
         // Clang before 19 (AOCC 5) leaves sized deallocation off by default,
         // and libstdc++ then does not declare the sized overloads.
 #if defined(__cpp_sized_deallocation)
-        ::operator delete(ptr, size, std::align_val_t{unit});
+        ::operator delete(ptr, bytes, std::align_val_t{unit});
 #else
         ::operator delete(ptr, std::align_val_t{unit});
 #endif
@@ -150,7 +149,7 @@ inline void deallocate(void* ptr, std::size_t bytes) noexcept
             return; // no chunk for this thread's lists: the object stays unused
         }
     }
-    detail::FreeNode*& head = cache->free_lists[(size / unit) - 1];
+    detail::FreeNode*& head = cache->free_lists[(detail::rounded(bytes) / unit) - 1];
     head                    = new (ptr) detail::FreeNode{head};
 }
 

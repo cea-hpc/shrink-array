@@ -47,7 +47,7 @@
 #include <sys/mman.h>    // mmap, madvise
 #include <unistd.h>      // sysconf(_SC_PAGESIZE)
 #include <algorithm>     // std::max, the high-water mark
-#include <bit>           // std::bit_cast (addr_ptr)
+#include <bit>           // std::bit_cast (addr_ptr), std::countr_zero (size_tag), std::has_single_bit
 #include <cstddef>       // std::size_t, std::byte (region_base_)
 #include <cstdint>       // std::uintptr_t, std::uint8_t
 #include <cstdlib>       // std::getenv
@@ -496,6 +496,12 @@ class EmptySlabSweep
 class SlabArena
 {
   public:
+    /// @brief The smallest slab alignment, and so slab size, allocate() takes: the
+    ///        arena keeps log2(size) in the low bits of a slab's address
+    ///        (FlatAddressSet). TCSlab::slab_bytes_for() rounds up to it.
+    static constexpr std::size_t min_slab_bytes = detail::FlatAddressSet::tag_align;
+    static_assert(std::has_single_bit(min_slab_bytes), "min_slab_bytes: a power of two");
+
     /**
      * @brief Create an empty arena; the first allocate() maps its first region.
      * @param name Short label, used only in diagnostics.
@@ -509,8 +515,11 @@ class SlabArena
 
     /**
      * @brief Hand out @p size bytes aligned to @p align.
-     * @param size  Slab size in bytes; also the free-list key it is recycled under.
-     * @param align Required alignment of the slab.
+     * @param size  Slab size in bytes, a power of two; also the free-list key
+     *        it is recycled under.
+     * @param align Required alignment of the slab: a power of two, at least
+     *        #min_slab_bytes (64). Fatal otherwise: the arena keeps
+     *        log2(@p size) in the low bits of the slab's address.
      * @param rank Rank asking (TCSlab::owner_rank), -1 if none: a slab a
      *        re-chunk recycled (recycle_batch) is taken first from this rank's
      *        list, then from the others', before the free list and the cursor.
@@ -544,8 +553,10 @@ class SlabArena
     /**
      * @brief Take a slab back into THIS arena's free list. Never to the OS.
      * @param block The slab, as returned by allocate(); null is a no-op.
-     * @param size Must be the size it was allocated with -- the free list is
-     *        keyed by it, and a wrong key makes the slab unreachable.
+     * @param size The size it was allocated with. The arena keeps that size
+     *        with the slab and frees it at it: another size warns (arena=warn)
+     *        and is not used -- the free list is keyed by size, and a slab on
+     *        another size's list would go out again at that size.
      * @note An unknown or already-freed slab warns and is dropped rather than
      *       aborting: at teardown a ~TCTypeCAllocator may free a slab whose
      *       bookkeeping is gone (harmless). A live slab handed out again is
@@ -560,6 +571,8 @@ class SlabArena
      *        gone (TCSlabPool::recycle_empty_slabs). Null entries are skipped.
      * @param count Number of entries in @p blocks.
      * @param size Their allocation size: the key allocate() looks them up by.
+     *        A slab handed out at another size warns and goes to the free list
+     *        of that size instead (as deallocate()).
      * @param rank The rank that held them (-1 counts as 0): allocate(size, ..,
      *        rank) takes them back first, their pages having been first
      *        touched there.
@@ -638,6 +651,23 @@ class SlabArena
 
     /// @brief allocate()'s body, #mtx_ held.
     void* allocate_locked(std::size_t size, std::size_t align, int rank);
+
+    /// @brief Fatal unless @p size and @p align are powers of two and @p align
+    ///        is at least FlatAddressSet::tag_align: #live_ keeps log2(@p size)
+    ///        in the low bits of the slab's address.
+    void check_geometry(std::size_t size, std::size_t align) const;
+
+    /// @brief The tag #live_ keeps for a slab of @p size (a power of two).
+    [[nodiscard]] static unsigned size_tag(std::size_t size) noexcept
+    {
+        return static_cast<unsigned>(std::countr_zero(size));
+    }
+
+    /// @brief The size a #live_ tag stands for.
+    [[nodiscard]] static std::size_t tag_size(unsigned tag) noexcept
+    {
+        return std::size_t{1} << tag;
+    }
 
     /// @brief A slab of @p size from the recycled lists (recycle_batch), or
     ///        null: rank @p rank's list first, then the following ranks' in

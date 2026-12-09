@@ -53,6 +53,7 @@
 #include <type_traits> // std::remove_cvref_t, std::is_same_v
 #include <utility>     // std::move, std::forward
 
+#include "chunk/bit.h"                       // is_packed_bit_v (operator bool)
 #include "chunk/internal/def_force_inline.h" // CHUNK_FORCE_INLINE: the wrapper must cost nothing
 
 namespace shrink_array
@@ -162,16 +163,19 @@ class ElementRef
 
     /// @brief BitArray: `bool b = a[i]`, the proxy's operator bool (a
     ///        Bit converts to bool, but C++ does not chain the two conversions).
+    /// @note Constrained like the proxy's operator bool (proxy_base.h), not by
+    ///       `requires(const P& p) { p.operator bool(); }`: nvc++ (26.3) finds no
+    ///       conversion function of the proxy in that dependent expression.
     // NOLINTNEXTLINE(google-explicit-constructor): the element reads as its value
     CHUNK_FORCE_INLINE operator bool() const&&
-        requires(!std::is_same_v<T, bool>) && requires(const P& proxy) { proxy.operator bool(); }
+        requires is_packed_bit_v<T>
     {
         return p_.operator bool();
     }
     /// @brief Refused: the bool conversion of a named element proxy.
     // NOLINTNEXTLINE(google-explicit-constructor): refused by its static_assert, implicit like its twin
     operator bool() const&
-        requires(!std::is_same_v<T, bool>) && requires(const P& proxy) { proxy.operator bool(); }
+        requires is_packed_bit_v<T>
     {
         static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return false;

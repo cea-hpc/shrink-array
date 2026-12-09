@@ -34,6 +34,16 @@
 //                    is unchanged and costs nothing:
 //                        static inline constinit Immortal<V> x_storage_{};
 //                        static inline V& x = x_storage_.value;
+//                    In a class template the reference is declared in the
+//                    class and defined after it, because nvc++ (EDG, every
+//                    nvhpc from 22.2 to 26.3 at least) rejects an in-class
+//                    `static inline V& x = ...;` of a template ("has already
+//                    been initialized"):
+//                        static V& x;                           // in the class
+//                        template <typename T>                  // after it
+//                        V& C<T>::x = C<T>::x_storage_.value;
+//                    with a nested V spelt `typename C<T>::V`. Still a
+//                    reference to constant-initialised storage.
 //   LazyImmortal<T>  for the others (std::map, std::unordered_map, the pointer
 //                    maps...): constant-initialised empty storage, the T built
 //                    in place at the first access, never destroyed. Reached

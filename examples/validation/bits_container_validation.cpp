@@ -54,7 +54,7 @@
 
 #include <algorithm> // std::min
 #include <cstdint>   // std::uint64_t, std::uint32_t, std::uint8_t (the copy source)
-#include <cstdio>    // std::snprintf
+#include <format>    // std::format
 #include <random>    // std::mt19937_64
 #include <utility>   // std::pair
 #include <vector>    // std::vector
@@ -485,9 +485,7 @@ int advisor_and_rechunk(long count)
                 println("[bits] FAIL rechunk: geometry {}, expected {}", arr.chunk_size(), to);
                 ++fails;
             }
-            char step[48];
-            std::snprintf(step, sizeof step, "after rechunk_to(%u)", to);
-            fails += compare(arr, ref, step) != 0;
+            fails += compare(arr, ref, std::format("after rechunk_to({})", to).c_str()) != 0;
         }
     }
 

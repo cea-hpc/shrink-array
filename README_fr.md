@@ -303,6 +303,14 @@ droite idéale jusqu'à 16 threads (un speedup de 14, puis 26 à 28 à 32), atte
 
 ![Speedup OpenMP des builds int64 sur Grace, omp-llvm, --multiply 3](docs/images/speedup_grace_omp-llvm_int64_x3.png)
 
+Les mêmes builds int64 à `--multiply 3` sur x86, AMD EPYC 9845 (Turin, 2 sockets × 160 cœurs),
+Intel oneAPI avec OpenMP : toutes les variantes restent proches de la droite idéale jusqu'à 16
+threads (13 à 16 à ce point), atteignent 60 à 89 à 128 threads et continuent de monter jusqu'à
+320, vers 80 à 109 (154 pour `zero` en taille 1024), là où `std::vector` plafonne vers 50 à 128
+threads et retombe vers 36 à 320.
+
+![Speedup OpenMP des builds int64 sur AMD EPYC 9845 (Turin, 2 × 160 cœurs), omp-oneapi, --multiply 3](docs/images/speedup_turin_omp-oneapi_int64_x3.png)
+
 Sur x86, AMD EPYC 7763 (Milan, 2 sockets × 64 cœurs), Intel oneAPI avec le backend
 std::thread (`CHUNK_THREADS=std`), à la taille de référence (`--multiply 1`) : toutes les
 variantes restent proches de la droite idéale jusqu'à 16 threads (12 à 15 à ce point) et

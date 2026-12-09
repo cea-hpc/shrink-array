@@ -177,7 +177,10 @@ int ompt_initialize(ompt_function_lookup_t lookup, int, ompt_data_t*)
     return 1;
 }
 
-void ompt_finalize(ompt_data_t*) {}
+void ompt_finalize(ompt_data_t*)
+{
+    // nothing to release: the callbacks hold no state of their own
+}
 
 } // namespace
 

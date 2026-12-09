@@ -231,11 +231,11 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
     }
     // "/proc/<pid>/comm" without std::format: append_text.h says why.
     char              path[48]; // "/proc/" + 20 digits + "/comm" + NUL fits
-    const char* const end = path + sizeof(path) - 1;
-    char*             out = append_text(path, end, "/proc/");
-    out                   = append_int(out, end, tracer);
-    out                   = append_text(out, end, "/comm");
-    *out                  = '\0';
+    const char* const end    = path + sizeof(path) - 1;
+    char*             cursor = append_text(path, end, "/proc/");
+    cursor                   = append_int(cursor, end, tracer);
+    cursor                   = append_text(cursor, end, "/comm");
+    *cursor                  = '\0';
     char comm[64];
     return is_debugger_name(std::string_view{comm, read_small_file(path, comm, sizeof(comm))});
 #else

@@ -554,20 +554,29 @@ void zero::Proxy<T>::execute_simple_operation(Lambda operation)
     }
 }
 
-/// @brief Replay of a plain store (zero).
+/// @brief Replay of a plain store (zero): a deferred `+=` / `-=`
+///        (ProxyBase::arithmetic_assign).
+/// @details Marks the chunk as its direct path does: a `-=` that brings the
+///          last non-zero element back to zero on this path must queue the
+///          chunk, else nothing folds it (zero_or_value and zero_any mark here too).
 /// @pre Called from a flush drain only -- see "The zero::Proxy replay bodies" above.
 template <typename Derived, typename T, bool Enabled>
 template <typename Lambda>
 void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_simple_operation_async(auto* ctx, Lambda operation)
 {
+    const Proxy proxy = Base::template make_proxy_with_info<Derived>(ctx);
+
     if (const bool is_first = ctx->chunk.is_first_value(); is_first)
     {
         ctx->chunk.create_value();
     }
 
-    T* values = ctx->chunk.values_load();
+    const InT<T> v_old  = Base::read_values_async(ctx);
+    T*           values = ctx->chunk.values_load();
     operation(values);
     internal::check_replay_store(ctx->chunk, values, "execute_simple_operation_async", ctx->elem_offset);
+
+    mark_for_compression_if_needed_with_value_async(proxy, v_old, Base::read_values_async(ctx));
 }
 
 template <typename T>

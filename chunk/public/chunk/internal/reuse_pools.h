@@ -224,7 +224,7 @@ class ReusePools
         max_parked_buffers_by_key_; ///< see get_max_parked_buffers(key)
 
     static inline constinit internal::Immortal<std::vector<PerThreadFreeList>> reuse_lists_storage_{};
-    static inline std::vector<PerThreadFreeList>&                              reuse_list = reuse_lists_storage_.value;
+    static std::vector<PerThreadFreeList>& reuse_list; // defined below the class (nvc++)
     // Multi-size: a separate reuse free-list per (size, thread); a reused block
     // must match the active chunk size. Written only at register_chunk_size
     // (sequential); read per-alloc/free.
@@ -251,7 +251,7 @@ class ReusePools
      *          to the one that frees it. Live during teardown only.
      */
     static inline constinit internal::Immortal<std::vector<std::vector<T*>>> teardown_to_free_storage_{};
-    static inline std::vector<std::vector<T*>>& teardown_to_free_ = teardown_to_free_storage_.value;
+    static std::vector<std::vector<T*>>& teardown_to_free_; // defined below the class (nvc++)
 
     /**
      * @brief Cross-bucket repeats found by clear_reuse_list_dedup(), one
@@ -260,9 +260,8 @@ class ReusePools
      *          phase after the barrier. Normally empty.
      */
     static inline constinit internal::Immortal<std::vector<std::vector<internal::TeardownRepeat<T>>>>
-                                                                         teardown_repeats_storage_{};
-    static inline std::vector<std::vector<internal::TeardownRepeat<T>>>& teardown_repeats_ =
-        teardown_repeats_storage_.value;
+                                                                  teardown_repeats_storage_{};
+    static std::vector<std::vector<internal::TeardownRepeat<T>>>& teardown_repeats_; // defined below the class (nvc++)
 
   public:
     /// @brief Buffers parked for reuse, every rank, every geometry.
@@ -446,5 +445,16 @@ class ReusePools
                                                [[maybe_unused]] unsigned int      size,
                                                [[maybe_unused]] TeamDrainScratch& scratch) noexcept;
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <template <typename> class ChunkT, typename T>
+std::vector<typename ReusePools<ChunkT, T>::PerThreadFreeList>& ReusePools<ChunkT, T>::reuse_list =
+    ReusePools<ChunkT, T>::reuse_lists_storage_.value;
+template <template <typename> class ChunkT, typename T>
+std::vector<std::vector<T*>>& ReusePools<ChunkT, T>::teardown_to_free_ =
+    ReusePools<ChunkT, T>::teardown_to_free_storage_.value;
+template <template <typename> class ChunkT, typename T>
+std::vector<std::vector<internal::TeardownRepeat<T>>>& ReusePools<ChunkT, T>::teardown_repeats_ =
+    ReusePools<ChunkT, T>::teardown_repeats_storage_.value;
 
 } // namespace shrink_array

@@ -89,6 +89,10 @@ option(CHUNK_MM_PROTECT "Read-only (mprotect) constant buffers: a stray write to
 # CHUNK_STATS: compression statistics (chunk_stats.h), printed by Runtime::chunk_stats().
 option(CHUNK_STATS "Collect compression statistics (Runtime::chunk_stats())" OFF)
 
+# CHUNK_STD_ALLOC: the standard allocator instead of fast_allocators. Declared
+# here, not in chunk/: this file reads it too (whether to build fast_allocators).
+option(CHUNK_STD_ALLOC "Use standard allocator for chunk." OFF)
+
 # ── Sanitizer option ──────────────────────────────────────────────────────────
 set(CHUNK_SANITIZER "none" CACHE STRING "Sanitizer to enable: none, thread, address, undefined, token")
 set_property(CACHE CHUNK_SANITIZER PROPERTY STRINGS none thread address undefined token)

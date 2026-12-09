@@ -131,8 +131,8 @@ int run(int /*argc*/, char** /*argv*/)
         println("FAIL: membarrier_ready set in a build without the asymmetric handshake");
         ++fails;
     }
-    const bool asym_expected = ready && dekker::protocol_choice() != dekker::ProtocolChoice::symmetric;
-    if (asym != asym_expected)
+    if (const bool asym_expected = ready && dekker::protocol_choice() != dekker::ProtocolChoice::symmetric;
+        asym != asym_expected)
     {
         println("FAIL: asymmetric_mode is {} before any phase, expected {}", asym, asym_expected);
         ++fails;

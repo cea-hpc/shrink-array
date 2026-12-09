@@ -49,7 +49,7 @@
  *          Usage: second_value_registry_validation [chunks]
  */
 
-#include <cstdio> // std::snprintf
+#include <format> // std::format
 #include <string> // std::string, std::to_string, std::getline
 
 #include "chunk/internal/chunk_traits.h" // forward decls (zero_any::Chunk) + default IntType = int
@@ -212,13 +212,9 @@ int run(int argc, char** argv)
             Arr arr(static_cast<int>(count));
             fill(arr, count, value);
             expect_values("gen alive: values", arr, count, value);
-            char where[64];
-            std::snprintf(where, sizeof where, "gen %d alive (value %g)", g + 1, value);
-            expect(where, 1, 1);
+            expect(std::format("gen {} alive (value {})", g + 1, value).c_str(), 1, 1);
         }
-        char where[64];
-        std::snprintf(where, sizeof where, "gen %d destroyed", g + 1);
-        expect(where, 0, -1);
+        expect(std::format("gen {} destroyed", g + 1).c_str(), 0, -1);
     }
 
     // B: an outer array alive across an inner one's life.
