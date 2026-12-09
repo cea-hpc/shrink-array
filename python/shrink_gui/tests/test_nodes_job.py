@@ -77,7 +77,7 @@ def test_two_nodes_share_the_runs_and_are_gathered(tmp_path, capsys):
     root, runs = tmp_path / "root", tmp_path / "runs"
     _fake_tree(root, tmp_path / "calls", fail_at=7)
     cmd = (f"python3 multi_launch_stress.py --builds omp-a,omp-b --build-root {root} --runs 200 "
-           "--min_threads 1 --max_threads 2 --numa-interleave off --pool=J")
+           "--min_threads 1 --max_threads 2 --numa-interleave off --pool=J --allow-stale-ref")
     d, meta = _job_run(runs, "J", 2, cmd)
     env = dict(os.environ)
     env.pop("CHUNK_BUILD_ROOT", None)

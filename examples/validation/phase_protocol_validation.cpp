@@ -33,14 +33,15 @@
 //     outside any region;
 //   - a forgotten finalize stops at the next begin, in every build (release
 //     included: the check is per region, not per write);
-//   - check builds: a forgotten begin stops at the first deferred write, and
-//     release_chunk_pools() inside a region stops, as does an explicit
+//   - a forgotten begin stops at the first deferred write, in every build,
+//     and so does a bare `#pragma omp parallel` (begin and finalize both
+//     forgotten: wrong values, no message, before the check ran in release);
+//   - check builds: release_chunk_pools() inside a region stops, as does an explicit
 //     make_block_compression() (a sequential point: without a proxy it takes
 //     no writer handshake and no reader grace period);
 //   - a forgotten begin with a stale rank cache (every thread handed another
-//     thread's rank, as a team that changed would leave it): release builds
-//     re-read the rank on every use (get_thr_rank_fast) and read back right;
-//     check builds stop on the stale cache.
+//     thread's rank, as a team that changed would leave it): check builds stop
+//     on the stale cache, release builds at the first deferred write.
 //
 // OpenMP without OMPT only (the protocol is manual there); 77 = skipped.
 // ============================================================================
@@ -108,6 +109,7 @@ enum class Bracket
     begin_serial, ///< by_hand, plus a begin outside any region first
     no_finalize,  ///< begin, never finalize
     no_begin,     ///< finalize, never begin
+    neither,      ///< no begin, no finalize: a bare #pragma omp parallel
     stale_rank,   ///< no_begin, each thread's rank cache set to another thread's rank
 };
 
@@ -157,7 +159,7 @@ long regions(Bracket how)
                 // clears it (no OMPT, no begin): another thread's rank.
                 chunk_rank_cache() = (chunk_pmp_team_rank() + 1) % team(r);
             }
-            else if (how != Bracket::no_begin)
+            else if (how != Bracket::no_begin && how != Bracket::neither)
             {
                 begin_parallel_phase();
             }
@@ -178,7 +180,7 @@ long regions(Bracket how)
         {
             finalize_parallel_phase_after_flush();
         }
-        else if (how != Bracket::no_finalize)
+        else if (how != Bracket::no_finalize && how != Bracket::neither)
         {
             finalize_parallel_phase();
         }
@@ -247,11 +249,12 @@ const Case case_table[] = {
     {"begin in a nested region", Bracket::nested_begin, InRegion::nothing, Builds::all, nullptr},
     {"begin outside any region", Bracket::begin_serial, InRegion::nothing, Builds::all, nullptr},
     {"finalize forgotten", Bracket::no_finalize, InRegion::nothing, Builds::all, msg_twice},
-    {"begin forgotten (deferred write)", Bracket::no_begin, InRegion::nothing, Builds::check_only, msg_deferred},
+    {"begin forgotten (deferred write)", Bracket::no_begin, InRegion::nothing, Builds::all, msg_deferred},
     {"release_chunk_pools() in a region", Bracket::by_hand, InRegion::release_pools, Builds::check_only, msg_in_region},
     {"make_block_compression() in a region", Bracket::by_hand, InRegion::block_pass, Builds::check_only, msg_block},
     {"stale rank cache, no begin", Bracket::stale_rank, InRegion::nothing, Builds::check_only, msg_stale},
-    {"stale rank cache, no begin", Bracket::stale_rank, InRegion::nothing, Builds::release_only, nullptr},
+    {"stale rank cache, no begin", Bracket::stale_rank, InRegion::nothing, Builds::release_only, msg_deferred},
+    {"begin and finalize forgotten", Bracket::neither, InRegion::nothing, Builds::all, msg_deferred},
 };
 constexpr int n_cases = static_cast<int>(std::size(case_table));
 

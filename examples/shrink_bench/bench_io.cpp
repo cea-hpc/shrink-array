@@ -169,6 +169,16 @@ bool is_zst(const std::string& name)
 {
     return name.ends_with(compressed_zstd_suffix);
 }
+
+/// @brief Abort: @p file needs a codec this build has not (libzstd / bzip2).
+/// @details Each branch of compress_file() / decompress_file() calls it in the
+///          #else of its own codec, so that no build has code after a branch
+///          that every codec ends with a return (Coverity: structurally dead code).
+[[noreturn]] [[maybe_unused]] void no_codec(const char* what, const std::string& file)
+{
+    std::println(stderr, "{} {}: this build has not its codec (libzstd / bzip2)", what, file);
+    std::abort();
+}
 } // namespace
 
 void compress_file(const std::string& source_file, const std::string& dest_file)
@@ -177,18 +187,18 @@ void compress_file(const std::string& source_file, const std::string& dest_file)
     {
 #ifdef BENCH_ZSTD
         zstd_compress(source_file, dest_file);
-        return;
+#else
+        no_codec("Cannot write", dest_file);
 #endif
     }
     else
     {
 #ifdef BZIP2
         bzip2_compress(source_file, dest_file);
-        return;
+#else
+        no_codec("Cannot write", dest_file);
 #endif
     }
-    std::println(stderr, "Cannot write {}: this build has not its codec", dest_file);
-    std::abort();
 }
 
 void decompress_file(const std::string& source_file, const std::string& dest_file)
@@ -197,20 +207,18 @@ void decompress_file(const std::string& source_file, const std::string& dest_fil
     {
 #ifdef BENCH_ZSTD
         zstd_decompress(source_file, dest_file);
-        std::println("Successful decompression : {} -> {}", source_file, dest_file);
-        std::fflush(stdout);
-        return;
+#else
+        no_codec("Cannot read", source_file);
 #endif
     }
     else
     {
 #ifdef BZIP2
         bzip2_decompress(source_file, dest_file);
-        std::println("Successful decompression : {} -> {}", source_file, dest_file);
-        std::fflush(stdout);
-        return;
+#else
+        no_codec("Cannot read", source_file);
 #endif
     }
-    std::println(stderr, "Cannot read {}: this build has not its codec (libzstd / bzip2)", source_file);
-    std::abort();
+    std::println("Successful decompression : {} -> {}", source_file, dest_file);
+    std::fflush(stdout);
 }

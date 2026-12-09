@@ -387,6 +387,26 @@ set_source_files_properties(validation_driver.cpp PROPERTIES SKIP_UNITY_BUILD_IN
 set_source_files_properties(mixed_operand_compound_validation.cpp deferred_path_validation.cpp PROPERTIES
                             COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-Wno-deprecated-declarations>")
 
+# The `stress` tests: OFF by default, out of `ctest` and of the CI. The ordinary
+# tests run at 1, 4 or 8 threads; the paths a big machine takes -- a compression
+# start() giving up past its yield budget, writes deferred past the writer's wait,
+# the per-rank tables beyond 64 ranks -- hardly ever run there. With
+# CHUNK_VALIDATION_STRESS=ON every harness registered with thread counts gets
+#   <test>_stress_<N>thr       at each N of CHUNK_VALIDATION_STRESS_THREADS (the
+#                              node's core count on a big node: 72 on Grace, 288 on a GH200);
+#   <test>_stress_hooks_8thr   at 8 threads, one write in 5 deferred and one start()
+#                              in 3 given up (test_hooks.h, set by validation_driver.cpp).
+# `ctest -L stress` runs them. See docs/contributing.md, section 2.
+# No hooks run for the harnesses that check a quiescent state with deferred writes
+# still queued, which a forced deferral leaves there -- export_array() (its contract:
+# no deferred write pending), written_chunk_count() -- nor for those whose premise
+# is a chunk compressed or folded, which a forced give-up or deferral postpones
+# (they say FAIL premise, or a buffer still held, with no wrong element).
+set(_validation_no_stress_hooks chunk_exchange_validation region_storage_validation bystander_validation
+    zero_or_value_shared_state_validation shrink_to_fit_validation read_reclaim_validation)
+option(CHUNK_VALIDATION_STRESS "Register the stress tests (label stress): many threads, forced deferrals and give-ups" OFF)
+set(CHUNK_VALIDATION_STRESS_THREADS "32;64" CACHE STRING "Thread counts of the stress tests (CHUNK_VALIDATION_STRESS)")
+
 # test name, executable, harness, thread counts ("" = one test, OMP_NUM_THREADS=8), args...
 function(validation_add_test name exe harness nthreads)
   if (nthreads STREQUAL "")
@@ -408,6 +428,25 @@ function(validation_add_test name exe harness nthreads)
       set_property(TEST ${name}_${_nthr}thr PROPERTY ENVIRONMENT ${_env})
       set_property(TEST ${name}_${_nthr}thr PROPERTY LABELS validation)
     endforeach()
+    if (CHUNK_VALIDATION_STRESS)
+      set(_cap)
+      if (harness STREQUAL "nested_region_validation")
+        set(_cap CHUNK_THREAD_CAPACITY=4)
+      endif()
+      foreach(_nthr IN LISTS CHUNK_VALIDATION_STRESS_THREADS)
+        add_test(NAME ${name}_stress_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
+        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr} ${_cap})
+        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY LABELS stress)
+        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
+      endforeach()
+      if (NOT harness IN_LIST _validation_no_stress_hooks)
+        add_test(NAME ${name}_stress_hooks_8thr COMMAND ${exe} ${harness} ${ARGN})
+        set_property(TEST ${name}_stress_hooks_8thr PROPERTY ENVIRONMENT
+                     OMP_NUM_THREADS=8 CHUNK_TEST_FORCE_DEFER_EVERY=5 CHUNK_TEST_START_GIVEUP_EVERY=3 ${_cap})
+        set_property(TEST ${name}_stress_hooks_8thr PROPERTY LABELS stress)
+        set_property(TEST ${name}_stress_hooks_8thr PROPERTY SKIP_RETURN_CODE 77)
+      endif()
+    endif()
   endif()
 endfunction()
 
@@ -971,9 +1010,16 @@ if (NOT CHUNK_STD_ALLOC)
   chunk_require_cxx_std(blk_allocator_validation PRIVATE)
   # chunk/print.h (println), header-only: the include path, not the library.
   target_include_directories(blk_allocator_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public)
+  # The 1-thread run also takes the sizes past 2 GiB and 4 GiB (BLK_HUGE):
+  # address space only -- 4 KiB written at each end -- 0.2 s and under
+  # 100 MB resident. Once is enough: that check runs on one thread.
   foreach(_nthr 1 8)
     add_test(NAME blk_allocator_validation_${_nthr}thr COMMAND blk_allocator_validation)
-    set_property(TEST blk_allocator_validation_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
+    set(_blk_env OMP_NUM_THREADS=${_nthr})
+    if (_nthr EQUAL 1)
+      list(APPEND _blk_env BLK_HUGE=1)
+    endif ()
+    set_property(TEST blk_allocator_validation_${_nthr}thr PROPERTY ENVIRONMENT ${_blk_env})
     set_property(TEST blk_allocator_validation_${_nthr}thr PROPERTY LABELS validation)
   endforeach()
 endif()

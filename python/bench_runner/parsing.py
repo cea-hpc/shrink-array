@@ -24,6 +24,20 @@ def parse_peak_memory_mo(stdout_text):
     return max(vals) if vals else None
 
 
+# shrink_bench's "Elapsed time computation : <s>s" (the timed loop of
+# iterations, after the fill and initialisation phases).
+_COMPUTE_RE = _re.compile(r"Elapsed time computation\s*:\s*([0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)\s*s")
+
+
+def parse_compute_time_s(stdout_text):
+    """The last 'Elapsed time computation : X s' of stdout in seconds, or None
+    (a binary that does not print it, or a run that stopped before)."""
+    if not stdout_text:
+        return None
+    vals = _COMPUTE_RE.findall(stdout_text)
+    return float(vals[-1]) if vals else None
+
+
 # Final-checksum line, e.g.:
 #   "k : 1641 val_sum = nan long_val_sum = 115... cv_val_sum = (-5.7e+09,-1.3e+13)"
 # \b before val_sum avoids matching inside long_val_sum / cv_val_sum (the char

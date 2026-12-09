@@ -54,7 +54,7 @@
 
 #include <algorithm> // std::min
 #include <cstdint>   // std::uint64_t, std::uint32_t, std::uint8_t (the copy source)
-#include <cstdio>    // std::snprintf
+#include <format>    // std::format
 #include <random>    // std::mt19937_64
 #include <utility>   // std::pair
 #include <vector>    // std::vector

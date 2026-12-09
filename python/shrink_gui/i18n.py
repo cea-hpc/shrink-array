@@ -16,7 +16,12 @@ LANG = "fr"
 EN = {
     # window, groups, form rows
     "shrink-array — runs sur inti (prototype)": "shrink-array — runs on inti (prototype)",
-    "Calculateur :": "Machine:", "Vérifier la connexion": "Check connection",
+    "Calculateur :": "Machine:",
+    "Ensemble :": "Overall:", "Run en cours :": "Current run:", "mise en place": "setting up",
+    "Itération du bench en cours (relevée toutes les 30 s par thread_speedup.py) et temps depuis le "
+    "début de ce run.":
+        "The bench's current iteration (read every 30 s by thread_speedup.py) and the time since this run "
+        "started.", "Vérifier la connexion": "Check connection",
     "Connexion perdue": "Connection lost",
     "Où et comment": "Where and how", "Quoi": "What", "Partition": "Partition",
     "Soumission": "Submission", "Durée max (-T)": "Max time (-T)", "Directives": "Directives",

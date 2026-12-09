@@ -267,8 +267,14 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
      * Indexed as array_second_value[array_id][chunk_index].
      */
     static inline constinit internal::Immortal<internal::StableTable<SecondValueRowT>> array_second_value_storage_{};
-    static inline internal::StableTable<SecondValueRowT>& array_second_value = array_second_value_storage_.value;
+    static internal::StableTable<SecondValueRowT>& array_second_value; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T, typename Derived, typename ChunkT>
+internal::StableTable<typename ProxySpec<T, Derived, ChunkT>::SecondValueRowT>&
+    ProxySpec<T, Derived, ChunkT>::array_second_value =
+        ProxySpec<T, Derived, ChunkT>::array_second_value_storage_.value;
 
 } // namespace zero_any
 
@@ -368,10 +374,14 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
      * Indexed as array_second_value[array_id][chunk_index].
      */
     static inline constinit internal::Immortal<internal::StableTable<std::unique_ptr<bool[]>>>
-                                                                  array_second_value_storage_{};
-    static inline internal::StableTable<std::unique_ptr<bool[]>>& array_second_value =
-        array_second_value_storage_.value;
+                                                           array_second_value_storage_{};
+    static internal::StableTable<std::unique_ptr<bool[]>>& array_second_value; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename Derived, typename ChunkT>
+internal::StableTable<std::unique_ptr<bool[]>>& ProxySpec<bool, Derived, ChunkT>::array_second_value =
+    ProxySpec<bool, Derived, ChunkT>::array_second_value_storage_.value;
 
 } // namespace zero_any
 
@@ -598,8 +608,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      */
     static inline constinit internal::Immortal<internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>>
         const_slots_storage_{}; ///< type-of-constant flags
-    static inline internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>& const_slots =
-        const_slots_storage_.value;
+    static internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>&
+        const_slots; // defined below the class (nvc++)
 
     /**
      * @brief Mapping from pointer to array information for chunk lookup.
@@ -784,6 +794,11 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
 
     ConstSlot* const_slot_ = nullptr; ///< pointer into const_slots[array_id]
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T, typename Derived, typename ChunkT>
+internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>& ProxyImpl<T, Derived, ChunkT>::const_slots =
+    ProxyImpl<T, Derived, ChunkT>::const_slots_storage_.value;
 
 /**
  * @brief Proxy to one element of a zero_any::Chunk<T> chunk: ProxyImpl with

@@ -52,11 +52,68 @@ exact fast_allocators version it was built with (`CHUNK_FAST_ALLOCATORS_VERSION`
 `chunk/CMakeLists.txt`, checked at configure time): bumping fast_allocators means bumping that
 pin too, and at least the PATCH of chunk.
 
-**Releasing**: move the entries of *Unreleased* under the new version and date, set the
+**Releasing**: run the stress campaign of [contributing.md](docs/contributing.md) (section 2) on a
+Grace and a Turin node, move the entries of *Unreleased* under the new version and date, set the
 numbers in the two `CMakeLists.txt`, tag `vX.Y.Z` (the Spack recipe downloads tags), and give
 the tag's checksum to the recipe.
 
 ## Unreleased
+
+### Added
+
+- `stress` tests (`-DCHUNK_VALIDATION_STRESS=ON`, `ctest -L stress`, off by default): every
+  validation harness with thread counts also at the counts of `CHUNK_VALIDATION_STRESS_THREADS`
+  (`32;64`; a big node's core count), and at 8 threads with one write in 5 deferred and one
+  compression `start()` in 3 given up -- a new test hook, `start_giveup_every`, set with the
+  forced deferrals from `CHUNK_TEST_START_GIVEUP_EVERY` / `CHUNK_TEST_FORCE_DEFER_EVERY`. The
+  harnesses ran at 8 threads at most, where those give-ups hardly ever happen. A release now
+  runs them on a Grace and a Turin node (docs/contributing.md, section 2).
+
+### Changed
+
+- PGO: `CHUNK_PGO=GENERATE` instruments with `-fprofile-update=single` by default, GCC and Clang
+  (new `CHUNK_PGO_UPDATE`: `single`, `atomic`, `prefer-atomic`; GCC used `prefer-atomic`, Clang
+  `atomic`). With atomic counters every hot branch is an atomic on a line all the threads write:
+  on Turin a training run at 160 threads had not filled its arrays after 20 minutes.
+- TBB benchmark: `BENCH_TBB_PIN` is on by default (`BENCH_TBB_PIN=0` turns it off). Unpinned, on a
+  GH200 node, TBB at 256 threads took 50-70 s on `zero_int64_1024`, against 14 s pinned (std:
+  8.5 s), which made the TBB speedup curves look far worse than the library is.
+- TBB (`shrink_array::tbb`, `use_tbb_for_library_teams()`): a library team's tasks are enqueued as
+  a tree (fan-out 8: each task enqueues its share of the rest before joining) instead of one after
+  the other by the thread that opens the team. On a GH200 node at 256 threads a TBB enqueue cost
+  3.9 us, so the 255 tasks of a team took 1 ms to start, for about 0.2 ms of work: the teams of
+  `finalize_parallel_phase()` went from 7.4-7.9 s to 3.9-4.0 s of a `zero_int64_1024` run
+  (`--multiply 3`), and its compute time from 15.9-16.3 s to 12.2-12.4 s (std: 8.6-8.8 s); at
+  128 threads, finalize 2.2-2.4 s to 1.5-1.6 s.
+
+### Fixed
+
+- Without OMPT (GCC's libgomp), a bare `#pragma omp parallel` -- `begin_parallel_phase()` and
+  `finalize_parallel_phase()` both forgotten -- left values wrong with no message in a release
+  build once the team size changed between regions (`zero_any`, 4 elements in 2^18). The check
+  on a write deferred by a thread that skipped `begin_parallel_phase()` now runs in every build,
+  release included: the program stops with a message instead. It sits on the deferred path
+  only, which a normal run almost never takes: no cost on the write path. A program that forgets
+  only `begin_parallel_phase()`, which read back right in release, now stops too, as it already
+  did in check builds. `phase_protocol_validation` gains the case.
+
+- Coverity, analysis of 2026-12-08 (5 new defects): the vendored `ankerl::unordered_dense` index
+  storage no longer allocates for zero groups (an `allocate(0)` block that `clear()` would never
+  give back; unreachable, as a table always has a group); `RechunkDecider` takes its policy by
+  `const&`; the bench's `compress_file` / `decompress_file` have no code after branches that all
+  return.
+- nvc++ builds the library again (nvhpc 26.3; the nvhpc section of `compile_all.sh` is off by
+  default, so nobody had seen it fail). Three front-end problems, each worked around (each also
+  reduced to a few-line reproducer):
+  - every nvhpc since 22.2 rejects an in-class `static inline V& x = x_storage_.value;` member
+    of a class template ("has already been initialized"). The 24 such references (the
+    `Immortal` recipe of `internal/immortal.h`) are declared in the class and defined after it;
+    still references to constant-initialised storage, with unchanged uses;
+  - nvc++ does not know `#pragma omp masked`: `master` under `__NVCOMPILER` (`pmp::Team::masked`
+    and two validations);
+  - since nvhpc 25.9, a constraint `requires(const P& p) { p.operator bool(); }` is false when
+    `P` was given through an alias, so `bool b = bits[i]` found no conversion on a `BitArray`.
+    `ElementRef`'s `operator bool` is constrained by `is_packed_bit_v<T>`, like the proxy's.
 
 ## 0.4.1 -- 2026-12-07
 

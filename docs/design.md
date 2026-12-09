@@ -176,7 +176,7 @@ What decides the cost of an access is fixed when the library is built, not when 
 | geometry | static sizes (`CHUNK_STATIC_SIZES`, libraries `_256`, `_1024`...) or dynamic (`CHUNK_BUILD_DYN`, libraries `_dyn`, `CHUNK_DYNAMIC`) | a static size makes `i >> shift` and `i & mask` immediates; a dynamic one reads them from the array |
 | threading backend | `CHUNK_THREADS`: `openmp`, `std` or `serial` | the per-rank structures, the handshakes and the counters exist only in threaded builds |
 | phase driver | `CHUNK_OPT_OMPT` | with OMPT the runtime marks the phases; without it the program does |
-| allocator | fast allocators (default) or `CHUNK_STD_ALLOC` | the standard allocator is what AddressSanitizer understands |
+| allocator | fast allocators (default) or `CHUNK_STD_ALLOC` | the standard allocator is what AddressSanitizer understands; the fast allocators never unmap a value slab, which the optimistic reads need (a read that loses the race loads from a released buffer and must not fault), so under `CHUNK_STD_ALLOC` every pure read announces itself, a store and a fence: element reads take 27 to 54 % less time with the fast allocators on Grace |
 | checks | the check builds (`any_check`, `CHUNK_DO_CHECK`) | invariant checks and protocol assertions cost time on every access |
 
 `pattern::Array` and `BitArray` are not separate libraries: they come with the `zero_any`
@@ -295,7 +295,7 @@ sides pay:
 |---|---|---|---|
 | writers ↔ compressor | writer: `announce_write`, re-check the chunk's `steal_mark_`, write, `end_write` | pass: mark, `hard_inflight_`, `membarrier`, bounded wait on the writers of marked chunks | a writer storing into a buffer the pass is handing back |
 | compressor ↔ flush | flush: `announce_flush`, then waits while `stealing_inflight_` is set; never backs off | pass: after `stealing_inflight_`, a second look at the flushes; backs off if it sees one | a replay into a chunk the pass is folding back to its constant |
-| readers ↔ reclamation | reader: `ReadSection` -- optimistic on x86-64 and AArch64 (re-checks the reclaim epoch after its loads, reads again if it moved), otherwise an odd sequence number during a read | pass inside a region: `PassScope`, bumps the epoch, a `seq_cst` fence (`heavy_barrier()` when reads announce), waits for odd (announced) readers | a reader loading from a buffer already reused |
+| readers ↔ reclamation | reader: `ReadSection` -- optimistic on x86-64 and AArch64, with the fast allocators, outside ThreadSanitizer (re-checks the reclaim epoch after its loads, reads again if it moved; section 5.5 of [synchronisation_dekker.md](synchronisation_dekker.md) says why each condition), otherwise an odd sequence number during a read | pass inside a region: `PassScope`, bumps the epoch, a `seq_cst` fence (`heavy_barrier()` when reads announce), waits for odd (announced) readers | a reader loading from a buffer already reused |
 
 Without `membarrier` (old kernel, seccomp, TSan) both sides fall back to `seq_cst` fences. Every
 wait is bounded and every side has a way out -- a writer defers, a pass gives up, a reader is

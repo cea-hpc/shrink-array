@@ -125,12 +125,18 @@ struct alignas(64) ChunkStatsThr
     long gate_start_yield_late =
         0; ///< ... of those, at the re-check AFTER the writer wait (hard held, writers deferred for nothing)
     long gate_start_deferred = 0; ///< ... of which gave up after the writer-wait budget
-    long gate_flush          = 0; ///< announce_flush() calls (flush_deferred, flush_chunk_all_ranks)
-    long gate_deferred       = 0; ///< writes deferred (enqueue_deferred_write): a compressor was in flight
-    long gate_wait           = 0; ///< wait_out_compressor() calls (a writer found the gate shut)
-    long gate_mark_hit       = 0; ///< ... of which because ITS chunk was marked by a compressor's pass
-    long gate_wait_yields    = 0; ///< ... yields spent there (one per 1000 pauses)
-    long gate_driver         = 0; ///< run_slow_path() drivers (a writer sent to the slow path)
+    /// start()'s writer window, timed: the scans of the writer flags
+    /// (any_thread_writing*, O(ranks)) and the whole wait they sit in -- the
+    /// cost of the scan against what a cheaper one could save.
+    long gate_scan        = 0; ///< writer-flag scans start() made
+    long gate_scan_ns     = 0; ///< ... nanoseconds inside them
+    long gate_window_ns   = 0; ///< nanoseconds start() spent in its writer window (scans, pauses, yields)
+    long gate_flush       = 0; ///< announce_flush() calls (flush_deferred, flush_chunk_all_ranks)
+    long gate_deferred    = 0; ///< writes deferred (enqueue_deferred_write): a compressor was in flight
+    long gate_wait        = 0; ///< wait_out_compressor() calls (a writer found the gate shut)
+    long gate_mark_hit    = 0; ///< ... of which because ITS chunk was marked by a compressor's pass
+    long gate_wait_yields = 0; ///< ... yields spent there (one per 1000 pauses)
+    long gate_driver      = 0; ///< run_slow_path() drivers (a writer sent to the slow path)
 
     /// Every counter equal: `stats == ChunkStatsThr{}` is "no activity at all".
     bool operator==(const ChunkStatsThr&) const = default;
@@ -325,6 +331,20 @@ template <typename C>
 void inc_chunk_gate_start_deferred() noexcept
 {
     chunk_stats_slot(C::stat_variant).gate_start_deferred++;
+}
+/// @brief Count one writer-flag scan of start(), of @p ns nanoseconds.
+template <typename C>
+void add_chunk_gate_scan(long ns) noexcept
+{
+    auto& slot = chunk_stats_slot(C::stat_variant);
+    slot.gate_scan++;
+    slot.gate_scan_ns += ns;
+}
+/// @brief Add @p ns nanoseconds of start()'s writer window.
+template <typename C>
+void add_chunk_gate_window(long ns) noexcept
+{
+    chunk_stats_slot(C::stat_variant).gate_window_ns += ns;
 }
 /// @brief Count one announce_flush().
 template <typename C>
@@ -612,6 +632,14 @@ void inc_chunk_gate_start_yield_late() noexcept
 }
 template <typename C>
 void inc_chunk_gate_start_deferred() noexcept
+{
+}
+template <typename C>
+void add_chunk_gate_scan(long /*ns*/) noexcept
+{
+}
+template <typename C>
+void add_chunk_gate_window(long /*ns*/) noexcept
 {
 }
 template <typename C>

@@ -31,14 +31,14 @@ namespace fast_alloc::detail
 inline std::size_t FlatAddressSet::find_slot(std::uintptr_t key) const noexcept
 {
     std::size_t i = home(key);
-    while (slots_[i] != 0 && slots_[i] != key)
+    while (slots_[i] != 0 && key_of(slots_[i]) != key)
     {
         i = (i + 1) & mask_;
     }
     return i;
 }
 
-inline bool FlatAddressSet::insert(std::uintptr_t key)
+inline bool FlatAddressSet::insert(std::uintptr_t key, unsigned tag)
 {
     // At most half full: short probe chains, and a free slot always exists.
     if ((size_ + 1) * 2 > slots_.size())
@@ -46,11 +46,11 @@ inline bool FlatAddressSet::insert(std::uintptr_t key)
         grow();
     }
     const std::size_t i = find_slot(key);
-    if (slots_[i] == key)
+    if (slots_[i] != 0)
     {
-        return false;
+        return false; // find_slot() stops on the key or on an empty slot
     }
-    slots_[i] = key;
+    slots_[i] = key | (static_cast<std::uintptr_t>(tag) & tag_mask);
     ++size_;
     return true;
 }
@@ -61,19 +61,23 @@ inline bool FlatAddressSet::contains(std::uintptr_t key) const noexcept
     {
         return false;
     }
-    return slots_[find_slot(key)] == key;
+    return slots_[find_slot(key)] != 0;
 }
 
-inline std::size_t FlatAddressSet::erase(std::uintptr_t key) noexcept
+inline std::size_t FlatAddressSet::erase(std::uintptr_t key, unsigned* tag) noexcept
 {
     if (size_ == 0)
     {
         return 0;
     }
     std::size_t i = find_slot(key);
-    if (slots_[i] != key)
+    if (slots_[i] == 0)
     {
         return 0;
+    }
+    if (tag != nullptr)
+    {
+        *tag = static_cast<unsigned>(slots_[i] & tag_mask);
     }
     // Backward shift: pull later members of the chain into the hole when their
     // home is not in the cyclic range (i, j] -- a lookup from their home must
@@ -85,7 +89,7 @@ inline std::size_t FlatAddressSet::erase(std::uintptr_t key) noexcept
         {
             break;
         }
-        const std::size_t h        = home(slots_[j]);
+        const std::size_t h        = home(key_of(slots_[j]));
         const bool        in_range = i <= j ? (i < h && h <= j) : (i < h || h <= j);
         if (!in_range)
         {
@@ -105,11 +109,11 @@ inline void FlatAddressSet::grow()
     old.swap(slots_); // throws before any change if the allocation fails
     mask_  = new_size - 1;
     shift_ = 64U - static_cast<unsigned>(std::countr_zero(new_size));
-    for (const std::uintptr_t key : old)
+    for (const std::uintptr_t slot : old)
     {
-        if (key != 0)
+        if (slot != 0)
         {
-            slots_[find_slot(key)] = key;
+            slots_[find_slot(key_of(slot))] = slot;
         }
     }
 }

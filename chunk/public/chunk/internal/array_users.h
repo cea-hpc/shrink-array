@@ -112,7 +112,11 @@ class ArrayUsers
     static constexpr int several = -1; ///< more than one rank; a single rank r is r + 1
 
     static inline constinit Immortal<StableTable<std::atomic<int>>> table_storage_{};
-    static inline StableTable<std::atomic<int>>&                    table = table_storage_.value;
+    static StableTable<std::atomic<int>>&                           table; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename ChunkT>
+StableTable<std::atomic<int>>& ArrayUsers<ChunkT>::table = ArrayUsers<ChunkT>::table_storage_.value;
 
 } // namespace shrink_array::internal

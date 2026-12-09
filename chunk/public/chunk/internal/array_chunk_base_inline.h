@@ -944,4 +944,20 @@ void ArrayChunkBase<Derived>::reset_regrown_tail(this Derived& self,
     }
 }
 
+// ---------------------------------------------------------------------------
+// shrink_array::ArrayChunkBase<Derived>
+// ---------------------------------------------------------------------------
+
+template <typename Derived>
+[[nodiscard]] int ArrayChunkBase<Derived>::chunks_for(IndexType count) const noexcept
+{
+    if (const auto chunks = size_policy_.chunk_of(count);
+        std::cmp_greater_equal(chunks, std::numeric_limits<int>::max())) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("{} elements need {} chunks of {}: past INT_MAX chunks (use larger chunks)", count,
+                               chunks, size_policy_.size());
+    }
+    return chunk_index_of(count) + 1;
+}
+
 } // namespace shrink_array

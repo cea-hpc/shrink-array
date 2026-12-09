@@ -99,21 +99,22 @@ enum class ProtocolChoice : std::uint8_t
 {
     static const ProtocolChoice choice = []
     {
+        using enum ProtocolChoice;
         const char* env = std::getenv("CHUNK_DEKKER");
         if (env == nullptr || env[0] == '\0' || std::strcmp(env, "0") == 0 || std::strcmp(env, "auto") == 0)
         {
-            return ProtocolChoice::automatic;
+            return automatic;
         }
         if (std::strcmp(env, "asymmetric") == 0)
         {
-            return ProtocolChoice::asymmetric;
+            return asymmetric;
         }
         if (std::strcmp(env, "symmetric") == 0)
         {
-            return ProtocolChoice::symmetric;
+            return symmetric;
         }
         warn_invalid_env("CHUNK_DEKKER", env, ParseError::unknown_word);
-        return ProtocolChoice::automatic;
+        return automatic;
     }();
     return choice;
 }
@@ -752,7 +753,7 @@ class WriteCompressSyncPolicy
 
     /// @brief One writer flag per thread rank, sized by ensure_initialized().
     static inline constinit internal::Immortal<std::vector<WritingFlag>> per_thread_writing_storage_{};
-    static inline std::vector<WritingFlag>& per_thread_writing = per_thread_writing_storage_.value;
+    static std::vector<WritingFlag>& per_thread_writing; // defined below the class (nvc++)
 
     /// @brief Number of threads currently inside a flush critical section
     ///        (begin_flush()/end_flush()).
@@ -765,6 +766,12 @@ class WriteCompressSyncPolicy
     ///          thread counts.
     alignas(128) static inline std::atomic<int> num_thread_flushing{0};
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename ProxyT, bool Enabled>
+std::vector<typename WriteCompressSyncPolicy<ProxyT, Enabled>::WritingFlag>&
+    WriteCompressSyncPolicy<ProxyT, Enabled>::per_thread_writing =
+        WriteCompressSyncPolicy<ProxyT, Enabled>::per_thread_writing_storage_.value;
 
 /**
  * @brief Serial specialisation: empty, since a single thread cannot race itself.

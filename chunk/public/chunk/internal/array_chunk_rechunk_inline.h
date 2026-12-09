@@ -298,8 +298,7 @@ void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, uns
         // when they were allocated again: on Turin, 128 threads, zero_or_value
         // int64 dyn --multiply 10, ~89 M page faults for ~336 GiB advised per
         // run. CHUNK_RECHUNK_SWEEP_ADVISE=1 advises them away as before.
-        static const bool advise = env_flag("CHUNK_RECHUNK_SWEEP_ADVISE");
-        if (!advise)
+        if (static const bool advise = env_flag("CHUNK_RECHUNK_SWEEP_ADVISE"); !advise)
         {
             std::vector<void*> scratch;
             for (int r = 0; r < CHUNK_PMP_RANK_BOUND; ++r)

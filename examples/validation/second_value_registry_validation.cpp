@@ -49,7 +49,7 @@
  *          Usage: second_value_registry_validation [chunks]
  */
 
-#include <cstdio> // std::snprintf
+#include <format> // std::format
 #include <string> // std::string, std::to_string, std::getline
 
 #include "chunk/internal/chunk_traits.h" // forward decls (zero_any::Chunk) + default IntType = int

@@ -115,7 +115,7 @@ class CompressCandidates
     // zero_any_candidates). Declared in EVERY build, empty under
     // OpenMP, for the reason given at reuse_lists_by_size_.
     static inline constinit internal::Immortal<ZeroComp<ChunkT, T>> zero_candidates_storage_{};
-    static inline ZeroComp<ChunkT, T>&                              zero_candidates = zero_candidates_storage_.value;
+    static ZeroComp<ChunkT, T>&                                     zero_candidates; // defined below the class (nvc++)
 
     // Atomic: set on the cold path (under its lock), read by every write.
     static inline constinit std::atomic<int> size_max_number_of_chunk_to_check_compress{0};
@@ -194,9 +194,8 @@ class CompressCandidates
 
     /// @brief zero_or_value's candidate lists: per rank, one list per second value.
     static inline constinit internal::Immortal<ZeroOrValueCompMap<ChunkT, T>>
-                                                 zero_or_value_candidates_map_thr_storage_{};
-    static inline ZeroOrValueCompMap<ChunkT, T>& zero_or_value_candidates_map_thr =
-        zero_or_value_candidates_map_thr_storage_.value;
+                                          zero_or_value_candidates_map_thr_storage_{};
+    static ZeroOrValueCompMap<ChunkT, T>& zero_or_value_candidates_map_thr; // defined below the class (nvc++)
 
     /**
      * @brief Rank @p thr's candidate list for second value @p key, or null
@@ -216,17 +215,36 @@ class CompressCandidates
     ///        zero_or_value::Array into zero_or_value_candidates_map_thr when it
     ///        registers a second value.
     static inline constinit internal::Immortal<ZeroOrValueCompThr<ChunkT, T>> zero_or_value_candidates_thr_storage_{};
-    static inline ZeroOrValueCompThr<ChunkT, T>&                              zero_or_value_candidates_thr =
-        zero_or_value_candidates_thr_storage_.value;
+    static ZeroOrValueCompThr<ChunkT, T>& zero_or_value_candidates_thr; // defined below the class (nvc++)
     /// @brief zero_any's per-rank candidate lists.
     static inline constinit internal::Immortal<ZeroAnyCompThr<ChunkT, T>> zero_any_candidates_thr_storage_{};
-    static inline ZeroAnyCompThr<ChunkT, T>& zero_any_candidates_thr = zero_any_candidates_thr_storage_.value;
+    static ZeroAnyCompThr<ChunkT, T>& zero_any_candidates_thr; // defined below the class (nvc++)
     /// @brief zero's per-rank candidate lists.
     static inline constinit internal::Immortal<ZeroCompThr<ChunkT, T>> zero_candidates_thr_storage_{};
-    static inline ZeroCompThr<ChunkT, T>& zero_candidates_thr = zero_candidates_thr_storage_.value;
+    static ZeroCompThr<ChunkT, T>& zero_candidates_thr; // defined below the class (nvc++)
     /// @brief zero_any's single candidate list of a serial build.
     static inline constinit internal::Immortal<ZeroAnyComp<ChunkT, T>> zero_any_candidates_storage_{};
-    static inline ZeroAnyComp<ChunkT, T>& zero_any_candidates = zero_any_candidates_storage_.value;
+    static ZeroAnyComp<ChunkT, T>& zero_any_candidates; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <template <typename> class ChunkT, typename T>
+ZeroComp<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_candidates =
+    CompressCandidates<ChunkT, T>::zero_candidates_storage_.value;
+template <template <typename> class ChunkT, typename T>
+ZeroOrValueCompMap<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_or_value_candidates_map_thr =
+    CompressCandidates<ChunkT, T>::zero_or_value_candidates_map_thr_storage_.value;
+template <template <typename> class ChunkT, typename T>
+ZeroOrValueCompThr<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_or_value_candidates_thr =
+    CompressCandidates<ChunkT, T>::zero_or_value_candidates_thr_storage_.value;
+template <template <typename> class ChunkT, typename T>
+ZeroAnyCompThr<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_any_candidates_thr =
+    CompressCandidates<ChunkT, T>::zero_any_candidates_thr_storage_.value;
+template <template <typename> class ChunkT, typename T>
+ZeroCompThr<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_candidates_thr =
+    CompressCandidates<ChunkT, T>::zero_candidates_thr_storage_.value;
+template <template <typename> class ChunkT, typename T>
+ZeroAnyComp<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_any_candidates =
+    CompressCandidates<ChunkT, T>::zero_any_candidates_storage_.value;
 
 } // namespace shrink_array

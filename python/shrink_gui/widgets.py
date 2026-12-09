@@ -8,9 +8,9 @@ import shlex
 from PySide6.QtCharts import QChartView
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QFont, QPainter, QTextCursor, QValidator
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QToolTip,
+                               QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QToolTip,
                                QVBoxLayout, QWidget)
 
 from shrink_gui import i18n, qos
@@ -224,6 +224,75 @@ class TLabel(QLabel):
 
     def setText(self, text):
         super().setText(T(text))
+
+class RunProgress(QWidget):
+    """The selected run's progress, as two bars under the run list: the whole
+    run (the Progression column: done/total runs, time left) and, while a run
+    of thread_speedup.py goes, that run (its bench iteration k of iter_max:
+    the run_progress records). Hidden when the run gives no progress."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        g = QGridLayout(self)
+        g.setContentsMargins(0, 2, 0, 2)
+        g.setVerticalSpacing(2)
+        self.all_label = QLabel("Ensemble :")
+        self.all_bar = QProgressBar()
+        self.run_label = QLabel("Run en cours :")
+        self.run_bar = QProgressBar()
+        for b in (self.all_bar, self.run_bar):
+            b.setTextVisible(True)
+            b.setMaximumHeight(18)
+        g.addWidget(self.all_label, 0, 0)
+        g.addWidget(self.all_bar, 0, 1)
+        g.addWidget(self.run_label, 1, 0)
+        g.addWidget(self.run_bar, 1, 1)
+        g.setColumnStretch(1, 1)
+        self.setVisible(False)
+
+    @staticmethod
+    def _set(bar, value, maximum, text):
+        bar.setRange(0, max(1, maximum))
+        bar.setValue(max(0, min(value, max(1, maximum))))
+        bar.setFormat(text)            # no %p / %v / %m in it: shown as it is
+
+    def show_run(self, run, progress_text, now, fmt_elapsed):
+        """@p run: the selected run (None: hidden); @p progress_text: its
+        Progression column; @p now: the cluster's clock; @p fmt_elapsed:
+        seconds -> text."""
+        p = (run or {}).get("progress")
+        cur = (run or {}).get("current")
+        if not p and not cur:
+            self.setVisible(False)
+            return
+        if p and p[1]:
+            self._set(self.all_bar, p[0], p[1], progress_text)
+            self.all_bar.setToolTip(T(progress_text))
+        else:
+            self.all_bar.setRange(0, 0)          # total unknown: busy
+            self.all_bar.setFormat(progress_text)
+        self.all_label.setVisible(True)
+        self.all_bar.setVisible(True)
+        show_cur = bool(cur)
+        self.run_label.setVisible(show_cur)
+        self.run_bar.setVisible(show_cur)
+        if show_cur:
+            el = (cur.get("elapsed") or 0) + max(0.0, now - (cur.get("t") or now))
+            name = (cur.get("exe") or "").replace("shrink_bench_", "")
+            head = "%s · %s th%s" % (name, cur.get("threads"),
+                                     " · rep %s" % cur["rep"] if (cur.get("rep") or 1) > 1 else "")
+            k, iters = cur.get("k"), cur.get("iters") or 0
+            if k is not None and iters:
+                done = min(k + 1, iters)
+                text = "%s · k %d/%d (%.0f %%) · %s" % (head, done, iters, 100.0 * done / iters, fmt_elapsed(el))
+                self._set(self.run_bar, done, iters, text)
+            else:
+                text = "%s · %s · %s" % (head, T("mise en place"), fmt_elapsed(el))
+                self._set(self.run_bar, 0, 1, text)
+            self.run_bar.setToolTip(tip(T("Itération du bench en cours (relevée toutes les 30 s par "
+                                          "thread_speedup.py) et temps depuis le début de ce run.")))
+        self.setVisible(True)
+
 
 class OptionsForm(QWidget):
     """The form of one script's argparse options. An empty field / a flag in

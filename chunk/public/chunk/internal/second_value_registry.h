@@ -831,7 +831,7 @@ class GlobalVecHolder
     ///        index_generations: a global array registers values during
     ///        static teardown too.
     static inline constinit internal::Immortal<std::vector<std::uint32_t>> free_ids_storage_{};
-    static inline std::vector<std::uint32_t>&                              free_ids = free_ids_storage_.value;
+    static std::vector<std::uint32_t>&                                     free_ids; // defined below the class (nvc++)
     /// @brief free_ids.size(), readable without the lock (free_id_count());
     ///        written with free_ids, under #insert_mutex or at the last clear.
     static inline std::atomic<std::size_t> free_ids_count{0};
@@ -845,8 +845,15 @@ class GlobalVecHolder
     ///        reader is in flight (its contract). They sum to less than the
     ///        live table, so this is bounded by the same factor of two.
     static inline constinit internal::Immortal<std::vector<std::unique_ptr<IndexTable>>> index_generations_storage_{};
-    static inline std::vector<std::unique_ptr<IndexTable>>& index_generations = index_generations_storage_.value;
+    static std::vector<std::unique_ptr<IndexTable>>& index_generations; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T>
+std::vector<std::uint32_t>& GlobalVecHolder<T>::free_ids = GlobalVecHolder<T>::free_ids_storage_.value;
+template <typename T>
+std::vector<std::unique_ptr<typename GlobalVecHolder<T>::IndexTable>>& GlobalVecHolder<T>::index_generations =
+    GlobalVecHolder<T>::index_generations_storage_.value;
 
 /**
  * @brief The shared second-value slots, as a chunk sees them.

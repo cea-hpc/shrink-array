@@ -748,21 +748,19 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
 
     /// One lock per rank; sized at init_deferred_queues() with max_thr entries.
     static inline constinit internal::Immortal<std::vector<PaddedFlushLock>> xflush_lock_rank_storage_{};
-    static inline std::vector<PaddedFlushLock>& xflush_lock_rank = xflush_lock_rank_storage_.value;
+    static std::vector<PaddedFlushLock>& xflush_lock_rank; // defined below the class (nvc++)
 
     /// Per rank: "this rank's candidate list has crossed the threshold and
     /// perform_compression() has not looked at it since". Read by the rank's
     /// own write engine after each write (write_with_optional_lock_impl).
     static inline constinit internal::Immortal<std::vector<PaddedDangerousFlag>> dangerous_lists_per_thread_storage_{};
-    static inline std::vector<PaddedDangerousFlag>&                              dangerous_lists_per_thread =
-        dangerous_lists_per_thread_storage_.value;
+    static std::vector<PaddedDangerousFlag>& dangerous_lists_per_thread; // defined below the class (nvc++)
 
     /// Per rank: the chunks with deferred ops queued on it (what
     /// flush_deferred() walks). Written under the rank's flush lock.
     static inline constinit internal::Immortal<std::vector<UnorderedSetDeferredChunks>>
-                                                           deferred_chunk_per_thread_storage_{};
-    static inline std::vector<UnorderedSetDeferredChunks>& deferred_chunk_per_thread =
-        deferred_chunk_per_thread_storage_.value;
+                                                    deferred_chunk_per_thread_storage_{};
+    static std::vector<UnorderedSetDeferredChunks>& deferred_chunk_per_thread; // defined below the class (nvc++)
 
     /// Per-rank pending-op counts, the mechanism that makes cross-thread ops
     /// visible to a reader running on a different rank than the writer.
@@ -771,8 +769,26 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     ///          shards: zero means no chunk anywhere has a pending op, so the
     ///          sync can early-out without scanning.
     static inline constinit internal::Immortal<std::vector<PaddedPendingCounter>> pending_ops_shard_storage_{};
-    static inline std::vector<PaddedPendingCounter>& pending_ops_shard = pending_ops_shard_storage_.value;
+    static std::vector<PaddedPendingCounter>& pending_ops_shard; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::PaddedFlushLock>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::xflush_lock_rank =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::xflush_lock_rank_storage_.value;
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::PaddedDangerousFlag>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::dangerous_lists_per_thread =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::dangerous_lists_per_thread_storage_.value;
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::UnorderedSetDeferredChunks>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::deferred_chunk_per_thread =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::deferred_chunk_per_thread_storage_.value;
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::PaddedPendingCounter>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::pending_ops_shard =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::pending_ops_shard_storage_.value;
 
 /**
  * @brief Serial specialisation: no threads to coordinate, so nothing to hold.

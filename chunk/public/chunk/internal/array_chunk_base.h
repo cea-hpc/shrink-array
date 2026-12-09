@@ -42,13 +42,15 @@
 #include <concepts>    // std::invocable (for_each_span's run overload)
 #include <cstddef>     // std::size_t (size_type)
 #include <expected>    // std::expected (try_set_chunk_size)
-#include <utility>     // std::swap, std::as_const
+#include <limits>      // std::numeric_limits (chunks_for's INT_MAX bound)
+#include <utility>     // std::swap, std::as_const, std::cmp_greater_equal
 #include <iterator>    // std::reverse_iterator, iterator tags — const_iterator, input_iterator (assign)
 #include <memory>      // std::addressof
 #include <type_traits> // std::conditional_t
 
 #include "chunk/config.h"                       // build_config::any_check, chunk_config::do_check
 #include "chunk/internal/in_t.h"                // InT<T>
+#include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED (chunks_for)
 #include "chunk/internal/chunk_traits.h"        // ArrayChunkTraits, zero_or_value::Proxy
 #include "chunk/internal/array_chunk_core.h"    // ArrayChunkCore — geometry, chunks, bitset, identity
 #include "chunk/internal/array_chunk_rechunk.h" // RechunkSupport — CHUNK_DYNAMIC-only mixin
@@ -913,10 +915,10 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
 
     /// @brief Chunks allocated for @p count elements: count / chunk_size() + 1 (the last
     ///        chunk is never full -- see capacity()).
-    [[nodiscard]] int chunks_for(IndexType count) const noexcept
-    {
-        return chunk_index_of(count) + 1;
-    }
+    /// @details Every chunk count (creation, resize, rechunk) is made here, so this is
+    ///          where the int chunk numbers of chunk_index_of() are guarded: a count
+    ///          past INT_MAX * chunk_size() stops the run instead of wrapping.
+    [[nodiscard]] int chunks_for(IndexType count) const noexcept;
 
     /** @} */
 

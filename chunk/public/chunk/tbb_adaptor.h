@@ -87,6 +87,7 @@
  * includes this header compiles and links with oneTBB (TBB::tbb).
  */
 
+#include <algorithm>   // std::min (the launch tree's pieces)
 #include <concepts>    // std::integral, std::invocable
 #include <stdexcept>   // std::invalid_argument (a step that is not positive)
 #include <type_traits> // std::is_same_v
@@ -166,38 +167,87 @@ template <std::integral Index>
     return named;
 }
 
+/// @brief Pieces per node of the launch tree (enqueue_team_tree()).
+inline constexpr int team_launch_fanout = 8;
+
+/**
+ * @brief Enqueues @p count tasks, each running @p body(), as a tree: the
+ *        caller enqueues at most team_launch_fanout of them, and each of
+ *        those first enqueues the rest of its piece the same way, then runs
+ *        @p body.
+ * @details A team's tasks were enqueued one after the other by the thread
+ *          that opens it, and the team starts once the last has joined. On
+ *          the GH200 CPU (4 sockets, 288 cores), a TBB enqueue cost 2.2 us
+ *          at 128 threads and 3.9 us at 256: the 255 tasks of a team took
+ *          1 ms to start, for about 0.2 ms of work, and the teams of
+ *          finalize_parallel_phase() took 7 s of an 18 s run (zero_int64_1024,
+ *          --multiply 3), where the std backend's pool, which wakes its
+ *          workers with one store, took nothing. The tree hands them out in
+ *          about log8(count) rounds of at most 8 enqueues. A task enqueues
+ *          its piece before running @p body, which, for a team's task, waits
+ *          for the team to start. An enqueue that throws (out of memory)
+ *          leaves its piece out: the team starts without those tasks, after
+ *          the join budget, as with tasks TBB starts late.
+ * @param enqueue called with each task (a callable without arguments); it is
+ *                copied into the tasks.
+ * @param count   the tasks to enqueue (a team's n - 1).
+ * @param body    copied into the tasks.
+ */
+template <typename Enqueue, typename Body>
+void enqueue_team_tree(const Enqueue& enqueue, int count, const Body& body)
+{
+    const int pieces = std::min(count, team_launch_fanout);
+    int       left   = count;
+    for (int p = 0; p < pieces; ++p)
+    {
+        const int size = left / (pieces - p);
+        left -= size;
+        enqueue(
+            [enqueue, body, size]
+            {
+                if (size > 1)
+                {
+                    try
+                    {
+                        enqueue_team_tree(enqueue, size - 1, body);
+                    }
+                    catch (...) // NOLINT(bugprone-empty-catch): the team starts without that piece
+                    {
+                    }
+                }
+                body();
+            });
+    }
+}
+
 /// @brief The library's teams' launcher (pmp::set_team_launcher()): @p count
 ///        tasks, each calling @p task(@p arg), in the arena the program named
-///        (team_arena()), else in the calling thread's.
+///        (team_arena()), else in the calling thread's; enqueued as a tree
+///        (enqueue_team_tree()).
 /// @details NOT an arena of the library's own: the program's regions run in
 ///          the program's arena, each followed by a finalize_parallel_phase(),
 ///          and TBB's workers would leave one arena for the other and come
 ///          back at every phase -- a rank of a 144-thread region waited 2.5 ms
 ///          for its task to start, for 3 ms of work. The calling thread's
 ///          arena is the one its algorithms just ran in; a thread that is in
-///          none gets TBB's default one, as its first algorithm would.
+///          none gets TBB's default one, as its first algorithm would. The
+///          tasks of the tree enqueue in the same arena as the caller: they
+///          run in it.
 inline void launch_team_tasks(int count, void (*task)(std::uint64_t), std::uint64_t arg)
 {
+    const auto body = [task, arg] { task(arg); };
     if (oneapi::tbb::task_arena* const named = team_arena().load(std::memory_order_acquire); named != nullptr)
     {
-        for (int k = 0; k < count; ++k)
-        {
-            named->enqueue([task, arg] { task(arg); });
-        }
+        enqueue_team_tree([named](auto&& t) { named->enqueue(std::forward<decltype(t)>(t)); }, count, body);
         return;
     }
 #if TBB_INTERFACE_VERSION >= 12060
-    for (int k = 0; k < count; ++k)
-    {
-        oneapi::tbb::this_task_arena::enqueue([task, arg] { task(arg); });
-    }
+    enqueue_team_tree([](auto&& t) { oneapi::tbb::this_task_arena::enqueue(std::forward<decltype(t)>(t)); }, count,
+                      body);
 #else
     // No this_task_arena::enqueue before oneTBB 2021.6: an arena of TBB's default size.
     static oneapi::tbb::task_arena* const arena = new oneapi::tbb::task_arena(); // NOLINT: immortal, as the pool
-    for (int k = 0; k < count; ++k)
-    {
-        arena->enqueue([task, arg] { task(arg); });
-    }
+    enqueue_team_tree([](auto&& t) { arena->enqueue(std::forward<decltype(t)>(t)); }, count, body);
 #endif
 }
 } // namespace internal

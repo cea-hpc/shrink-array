@@ -234,7 +234,7 @@ int bench(int nt)
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < reps; ++r)
                   {
-                      team.single([] {});
+                      team.single([] { /* empty: only the construct's barrier is tested */ });
                   }
                   team.masked(
                       [&]
@@ -249,7 +249,7 @@ int bench(int nt)
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
                   {
-                      team.for_dynamic(0, n, 1, [](int) {});
+                      team.for_dynamic(0, n, 1, [](int) { /* empty body: the loop's scheduling is tested */ });
                   }
                   team.masked([&] { dyn_wait_ns = ns_per(t0, dyn_reps); });
                   // ... without it, many in a row (every thread at the mutex at once) ...
@@ -257,7 +257,8 @@ int bench(int nt)
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
                   {
-                      team.for_dynamic(0, n, 1, [](int) {}, pmp::nowait);
+                      team.for_dynamic(
+                          0, n, 1, [](int) { /* empty body: the loop's scheduling is tested */ }, pmp::nowait);
                   }
                   team.barrier();
                   team.masked([&] { dyn_nowait_ns = ns_per(t0, dyn_reps); });
@@ -266,14 +267,14 @@ int bench(int nt)
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
                   {
-                      team.for_dynamic(0, 16 * n, 16, [](int) {});
+                      team.for_dynamic(0, 16 * n, 16, [](int) { /* empty body: the loop's scheduling is tested */ });
                   }
                   team.masked([&] { dyn_rebuild_ns = ns_per(t0, dyn_reps); });
               });
     const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; k < n_teams; ++k)
     {
-        pmp::team(pmp::Options{.num_threads = nt}, [](pmp::Team&) {});
+        pmp::team(pmp::Options{.num_threads = nt}, [](pmp::Team&) { /* empty team: its start and join are tested */ });
     }
     const double team_ns = ns_per(t0, n_teams);
     std::println("[team-sync] {} threads: barrier {:.2f} us | single (wait) {:.2f} us | team open+close {:.2f} us",

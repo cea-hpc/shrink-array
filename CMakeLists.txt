@@ -99,6 +99,10 @@ option(CHUNK_MM_PROTECT "Read-only (mprotect) constant buffers: a stray write to
 # CHUNK_STATS: compression statistics (chunk_stats.h), printed by Runtime::chunk_stats().
 option(CHUNK_STATS "Collect compression statistics (Runtime::chunk_stats())" OFF)
 
+# CHUNK_STD_ALLOC: the standard allocator instead of fast_allocators. Declared
+# here, not in chunk/: this file reads it too (whether to build fast_allocators).
+option(CHUNK_STD_ALLOC "Use standard allocator for chunk." OFF)
+
 # ── Sanitizer option ──────────────────────────────────────────────────────────
 set(CHUNK_SANITIZER "none" CACHE STRING "Sanitizer to enable: none, thread, address, undefined, token")
 set_property(CACHE CHUNK_SANITIZER PROPERTY STRINGS none thread address undefined token)
@@ -600,27 +604,39 @@ endif ()
 # The same directory for both, so that the profile of each object is found
 # under its own name (GCC names a .gcda after the object's path), and two
 # configurations never mix theirs.
-#   GCC        -fprofile-generate=<dir> -fprofile-update=prefer-atomic (the
-#              counters are shared by the threads: exact, but an instrumented
-#              run is several times slower in parallel), then -fprofile-use
+#   GCC        -fprofile-generate=<dir> -fprofile-update=<CHUNK_PGO_UPDATE>, then -fprofile-use
 #              -fprofile-partial-training: what the training did not run keeps
 #              its normal optimisation. A source changed since the profiles is
 #              a warning (coverage-mismatch), not an error: its stale profile
 #              is dropped, the build goes on.
-#   Clang, IntelLLVM  -fprofile-generate=<dir> writes .profraw files; USE merges
+#   Clang, IntelLLVM  -fprofile-generate=<dir> -fprofile-update=<CHUNK_PGO_UPDATE>
+#              writes .profraw files; USE merges
 #              them with llvm-profdata (from the compiler's directory first) into
 #              <dir>/merged.profdata at configure time, then -fprofile-use.
+# CHUNK_PGO_UPDATE: how the instrumented code updates its counters, which the
+# threads share. single (the default): plain increments, a few lost when two
+# threads hit the same counter at once -- what PGO reads is the branches'
+# proportions, which that does not move. atomic / prefer-atomic: exact, but
+# every branch of the hot code is an atomic on a line all the threads write:
+# on a 2x160-core Turin node, the fill of a 16-thread training run
+# (--multiply 0.25) took minutes instead of a second or two, and at 160
+# threads the fill of a --multiply 3 run had not ended after 20 minutes.
 # C (formal/) is left out, as for LTO. Debug or sanitizer builds: compile_all.sh
 # passes OFF.
+set(CHUNK_PGO_UPDATE "single" CACHE STRING "CHUNK_PGO=GENERATE: -fprofile-update= (single, atomic, prefer-atomic)")
+set_property(CACHE CHUNK_PGO_UPDATE PROPERTY STRINGS single atomic prefer-atomic)
 set(CHUNK_PGO "OFF" CACHE STRING "Profile-guided optimisation: OFF, GENERATE, USE (two passes, same build dir)")
 set_property(CACHE CHUNK_PGO PROPERTY STRINGS OFF GENERATE USE)
 set(CHUNK_PGO_DIR "${CMAKE_BINARY_DIR}/pgo-profile" CACHE PATH "Where CHUNK_PGO=GENERATE writes the profiles, and USE reads them")
 string(TOUPPER "${CHUNK_PGO}" _chunk_pgo)
+if(NOT CHUNK_PGO_UPDATE MATCHES "^(single|atomic|prefer-atomic)$")
+    message(FATAL_ERROR "CHUNK_PGO_UPDATE=${CHUNK_PGO_UPDATE}: expected single, atomic or prefer-atomic")
+endif()
 if(_chunk_pgo STREQUAL "GENERATE" OR _chunk_pgo STREQUAL "USE")
     set(_pgo_opts "")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         if(_chunk_pgo STREQUAL "GENERATE")
-            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=prefer-atomic")
+            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=${CHUNK_PGO_UPDATE}")
         else()
             file(GLOB_RECURSE _pgo_found "${CHUNK_PGO_DIR}/*.gcda")
             if(NOT _pgo_found)
@@ -632,7 +648,7 @@ if(_chunk_pgo STREQUAL "GENERATE" OR _chunk_pgo STREQUAL "USE")
         endif()
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|IntelLLVM")
         if(_chunk_pgo STREQUAL "GENERATE")
-            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=atomic")
+            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=${CHUNK_PGO_UPDATE}")
         else()
             get_filename_component(_cxx_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
             find_program(CHUNK_LLVM_PROFDATA llvm-profdata HINTS "${_cxx_dir}" "${_cxx_dir}/compiler")

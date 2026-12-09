@@ -1135,8 +1135,9 @@ inline void start_parallel_phase_if_asked(oneapi::tbb::task_arena& a)
 }
 
 /**
- * @brief BENCH_TBB_PIN=1: each thread of the bench's arena pinned to one CPU,
- *        the one of its arena slot -- the TBB counterpart of OMP_PROC_BIND=close.
+ * @brief BENCH_TBB_PIN (on by default, 0 turns it off): each thread of the bench's
+ *        arena pinned to one CPU, the one of its arena slot -- the TBB counterpart
+ *        of OMP_PROC_BIND=close.
  * @details The CPUs are those the process may run on at the arena's creation
  *          (sched_getaffinity: the job's cgroup, taskset), in increasing order;
  *          slot s gets the s-th of them (modulo their count). The static
@@ -1152,11 +1153,13 @@ inline void start_parallel_phase_if_asked(oneapi::tbb::task_arena& a)
  *          arena between every two regions, then ran the serial code (the
  *          reset sweep's scans, the library teams it opens) wherever the kernel
  *          put it, often a socket away from the data first touched by the
- *          arena's -- OpenMP's master stays on its place. Only for a machine the run has to itself: a pinned thread
- * cannot flee a core another process uses, and since every thread spins at the joins, the whole team waits for it --
- * with a 3-job build beside it (nice 19), 14 threads ran 15-30x slower than unpinned; idle, as
- *          fast or a little faster. Linux only; elsewhere the variable is
- *          ignored, and said so.
+ *          arena's -- OpenMP's master stays on its place. On by default;
+ *          BENCH_TBB_PIN=0 for a machine the run shares: a pinned thread
+ *          cannot flee a core another process uses, and since every thread
+ *          spins at the joins, the whole team waits for it -- with a 3-job
+ *          build beside it (nice 19), 14 threads ran 15-30x slower than
+ *          unpinned; idle, as fast or a little faster. Linux only; elsewhere
+ *          the variable is ignored, and said so.
  *          One line on stderr says whether it is on.
  */
 class ArenaPin final : public oneapi::tbb::task_scheduler_observer
@@ -1203,12 +1206,16 @@ class ArenaPin final : public oneapi::tbb::task_scheduler_observer
     cpu_set_t        out_; ///< out of the arena: its slots' CPUs
 };
 
-/// @brief BENCH_TBB_PIN: the pinning observer on @p a, when asked (see ArenaPin).
+/// @brief BENCH_TBB_PIN: the pinning observer on @p a, unless BENCH_TBB_PIN=0 (see ArenaPin).
+/// @details On by default: unpinned, on a 288-CPU GH200 node, TBB at 256 threads
+///          took 50-70 s where pinned it took 14 s (std, 8.5 s): the workers
+///          wandered, and every region waited for the late ones.
 inline void pin_if_asked(oneapi::tbb::task_arena& a)
 {
     const char* v = std::getenv("BENCH_TBB_PIN");
-    if (v == nullptr || v[0] == '\0' || v[0] == '0')
+    if (v != nullptr && v[0] == '0')
     {
+        std::fputs("[bench] BENCH_TBB_PIN=0: arena threads not pinned\n", stderr);
         return;
     }
     #if defined(__linux__)
@@ -1411,7 +1418,7 @@ inline void run_team_task(void (*task)(std::uint64_t),
 /**
  * @brief One round of the TBB regions' own waits (BENCH_TBB_LINGER_US, and
  *        BENCH_TBB_FINALIZE_INSIDE's leader and servers): a spin hint, and a
- *        yield to the OS at most every 50 us.
+ *        yield to the OS at most every 20 us.
  * @details These loops called std::this_thread::yield() at every round: one
  *          sched_yield() system call per spin, from every task waiting for the
  *          slowest rank. strace on a 2x64-core Milan node (zero_any, 128
@@ -1420,6 +1427,11 @@ inline void run_team_task(void (*task)(std::uint64_t),
  *          x86 pause, AArch64 yield) keeps the core's sibling and the memory
  *          traffic quiet; the rarer yield still lets the waited-for rank have
  *          the core on a busy machine. The clock is read every 64 rounds.
+ *          20 us, not 50: on the GH200 CPU (288 cores) 50 us made the TBB
+ *          runs 3 to 11 % slower than a yield per round, 20 us -2 to +4 %
+ *          (within the spread), system time -28 to -50 % (zero_any and zero,
+ *          128 and 256 threads, December 2026); on Milan no interval moved
+ *          the time out of the spread.
  */
 class SpinWait
 {
@@ -1438,7 +1450,7 @@ inline void SpinWait::operator()() noexcept
     {
         return;
     }
-    if (const auto now = rank_timing::Clock::now(); now - last_yield_ >= std::chrono::microseconds(50))
+    if (const auto now = rank_timing::Clock::now(); now - last_yield_ >= std::chrono::microseconds(20))
     {
         std::this_thread::yield();
         last_yield_ = rank_timing::Clock::now();
@@ -1536,9 +1548,30 @@ struct TeamServe
 }
 
 /**
+ * @brief BENCH_TBB_TEAM_LOOP=1: bench_team_launch() enqueues a team's tasks
+ *        one after the other, as the library did before its launch tree
+ *        (shrink_array::tbb::internal::enqueue_team_tree()): the A/B of the
+ *        tree under BENCH_RANK_TIMING. One line on stderr when it is on.
+ */
+[[nodiscard]] inline bool tbb_team_loop()
+{
+    static const bool on = []
+    {
+        const char* const v = std::getenv("BENCH_TBB_TEAM_LOOP");
+        const bool        b = v != nullptr && v[0] != '\0' && v[0] != '0';
+        if (b)
+        {
+            std::fputs("[bench] BENCH_TBB_TEAM_LOOP: a team's tasks enqueued one after the other\n", stderr);
+        }
+        return b;
+    }();
+    return on;
+}
+
+/**
  * @brief The library's team launcher (pmp::set_team_launcher) under
  *        BENCH_RANK_TIMING or BENCH_TBB_FINALIZE_INSIDE: as the TBB adaptor's
- *        -- @p count tasks enqueued in the bench's arena -- but each task timed
+ *        -- @p count tasks enqueued in the bench's arena, as a tree -- but each task timed
  *        from the launch (rank_timing::TeamStats) under BENCH_RANK_TIMING, and
  *        handed to the region's serving tasks (TeamServe) during a finalize
  *        run inside the region.
@@ -1587,10 +1620,18 @@ inline void bench_team_launch(int count, void (*task)(std::uint64_t), std::uint6
             sv.seq.store(sv.post, std::memory_order_release);
         }
     }
-    for (int k = served; k < count; ++k)
+    const auto body = [task, arg, gen, t0, budget_ns, timed] { run_team_task(task, arg, gen, t0, budget_ns, timed); };
+    if (tbb_team_loop())
     {
-        arena().enqueue([task, arg, gen, t0, budget_ns, timed]
-                        { run_team_task(task, arg, gen, t0, budget_ns, timed); });
+        for (int k = served; k < count; ++k)
+        {
+            arena().enqueue(body);
+        }
+    }
+    else
+    {
+        shrink_array::tbb::internal::enqueue_team_tree([](auto&& t) { arena().enqueue(std::forward<decltype(t)>(t)); },
+                                                       count - served, body);
     }
     if (finalize)
     {

@@ -85,8 +85,12 @@ def _write_full_log(cmd, child_env, returncode, stdout_text, stderr_text, status
 
 
 def _run_cmd_impl(cmd, env_vars, timeout, extra_ld_library_path=None, cwd=None, must_contain=None,
-                  numa_mode=None):
+                  numa_mode=None, on_stdout=None):
     """Run cmd. Returns (success, duration_s, returncode, stderr_tail, mem_mo).
+
+    on_stdout: called with the run's whole stdout once it has exited (not on
+    a timeout or a launch failure), for a caller that reads more of it than
+    mem_mo -- the return shape every phase depends on stays as it is.
 
     extra_ld_library_path: path(s) to PREPEND to LD_LIBRARY_PATH for this run.
     Needed for llvm binaries linked with -stdlib=libc++ that look for
@@ -122,6 +126,8 @@ def _run_cmd_impl(cmd, env_vars, timeout, extra_ld_library_path=None, cwd=None, 
         err_tail = "\n".join(res.stderr.splitlines()[-30:]) if res.stderr else ""
         mem_mo = parse_peak_memory_mo(res.stdout)
         _write_full_log(cmd, child_env, res.returncode, res.stdout, res.stderr)
+        if on_stdout is not None:
+            on_stdout(res.stdout or "")
         # Sanitizer hit detection: ASan/TSan write their report to stderr (and
         # sometimes stdout). A report means FAIL even if the process exited 0
         # (ASan can continue past an error depending on options). We surface it
@@ -243,11 +249,13 @@ def repro_line(cmd, env_vars, cwd=None):
     return line
 
 
-def run_cmd(cmd, env_vars, timeout, extra_ld_library_path=None, cwd=None, must_contain=None, numa_mode=None):
+def run_cmd(cmd, env_vars, timeout, extra_ld_library_path=None, cwd=None, must_contain=None, numa_mode=None,
+            on_stdout=None):
     """_run_cmd_impl(), recording a failed run for --rerun-failed. numa_mode
-    ("auto" / "off") overrides --numa-interleave for this run only."""
+    ("auto" / "off") overrides --numa-interleave for this run only; on_stdout
+    receives the run's stdout (see _run_cmd_impl)."""
     res = _run_cmd_impl(cmd, env_vars, timeout, extra_ld_library_path=extra_ld_library_path,
-                        cwd=cwd, must_contain=must_contain, numa_mode=numa_mode)
+                        cwd=cwd, must_contain=must_contain, numa_mode=numa_mode, on_stdout=on_stdout)
     _note_run("run_cmd", res[0], cmd, env_vars, timeout, extra_ld_library_path, cwd, must_contain,
               numa_mode=numa_mode)
     return res
