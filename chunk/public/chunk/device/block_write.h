@@ -813,9 +813,12 @@ __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::publish(std::int64_t c,
         CHUNK_TC(15, 1); // never: the claim held busy_mark(); a use of the exchange's result
     }
     const long long t2 = clock64();
-    CHUNK_TC(9, 1);
-    CHUNK_TC(10, t1 - t0);
-    CHUNK_TC(11, t2 - t1);
+    if ((c & 63) == 0) // one chunk in 64: the counters' own atomics would slow the phase
+    {
+        CHUNK_TC(9, 1);
+        CHUNK_TC(10, t1 - t0);
+        CHUNK_TC(11, t2 - t1);
+    }
 #else
     (void)exchange_ptr(&d.buf, publ);
 #endif
@@ -852,8 +855,11 @@ __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::wait_claim(ChunkDesc<T,
         found = load_ptr(&d.buf);
     }
 #if defined(CHUNK_EXP_TAKE_CLOCK)
-    CHUNK_TC(12, 1);
-    CHUNK_TC(13, clock64() - t0);
+    if ((reinterpret_cast<std::uintptr_t>(&d) / sizeof(d) & 63) == 0) // one descriptor in 64
+    {
+        CHUNK_TC(12, 1);
+        CHUNK_TC(13, clock64() - t0);
+    }
 #endif
     return found;
 }
