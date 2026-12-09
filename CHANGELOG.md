@@ -84,6 +84,13 @@ the tag's checksum to the recipe.
   whose `still compressed (at exit)` counter is unchanged. 2,000 work arrays of 65,536 `double`
   wrote 2,002 lines before.
 
+- `zero_any`, `pattern`: running out of second-value identifiers (4 M distinct constants per
+  element type by default, `CHUNK_SECOND_VALUE_MAX_IDS`) no longer stops the process. A chunk at a
+  new constant then stays materialised, its values right; the values already registered still
+  compress, and a `reclaim_second_values()` gives the freed identifiers to new ones. A warning (on
+  by default) says it when it first happens, and the number of refusals when the last array of the
+  type goes; `second_value_stats()` has a new field, `exhausted`, that counts them. Past
+  the limit, `import_chunk()` fills such a chunk as elements.
 - PGO: `CHUNK_PGO=GENERATE` instruments with `-fprofile-update=single` by default, GCC and Clang
   (new `CHUNK_PGO_UPDATE`: `single`, `atomic`, `prefer-atomic`; GCC used `prefer-atomic`, Clang
   `atomic`). With atomic counters every hot branch is an atomic on a line all the threads write:

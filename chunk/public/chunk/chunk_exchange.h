@@ -197,7 +197,8 @@ template <ExchangeableArray Arr>
  *          registry (pattern::Array::install_motif()); a materialised chunk is
  *          filled through copy_range(), which arms it. A state the array cannot
  *          hold as such -- a second value zero_or_value has not declared, a
- *          motif outside pattern -- is filled as elements: the values are
+ *          motif outside pattern, a zero_any constant the registry has no
+ *          identifier left for -- is filled as elements: the values are
  *          right, the chunk materialised until a pass.
  * @pre @p arr at the chunk size the state was exported at (and zero_or_value:
  *      with the same second value declared). To import over written chunks,
@@ -272,7 +273,12 @@ template <ExchangeableArray Arr>
         ConstSlot* ptc      = &ProxyType::const_slots[array_id][index];
         if constexpr (!std::is_same_v<T, bool>)
         {
-            (void)chunk.find_or_register_second_value(state.value, psv);
+            if (chunk.find_or_register_second_value(state.value, psv) == nullptr) [[unlikely]]
+            {
+                // No identifier left for a new constant: as elements, the chunk materialised.
+                fill_range(arr, begin, end, state.value, assume_drained);
+                return true;
+            }
         }
         ChunkType::set_to_second_value(ptc);
         chunk.init_values_const_val(ptc, psv);

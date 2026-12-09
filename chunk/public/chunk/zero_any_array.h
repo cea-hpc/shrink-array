@@ -329,8 +329,9 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *        reuses their identifiers instead of carving new ones.
      *
      * @details The registry (GlobalVecHolder) forgets nothing on its own: drifting constants
-     *          register new values until the identifiers run out (CHUNK_SECOND_VALUE_MAX_IDS),
-     *          which stops the run. This marks what is referenced, over every live array of
+     *          register new values until the identifiers run out (CHUNK_SECOND_VALUE_MAX_IDS);
+     *          past that, a chunk at a new constant stays materialised (it costs its buffer,
+     *          not the run). This marks what is referenced, over every live array of
      *          every member of the family sharing the registry, whatever its index type
      *          (mark_second_values(), one per member, GlobalVecHolder::mark_all()), and
      *          frees the rest. O(chunks of every such array) + O(registered values).
@@ -366,9 +367,10 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @brief Where this type's second-value identifiers stand: in use against
      *        the capacity, the reclaims run and refused, the degradation.
      *
-     * @details Running out of identifiers stops the run; sampled at the
-     *          application's own checkpoints, in_use() / capacity is the
-     *          early warning, and refused() tells a reclaim that freed
+     * @details Past the capacity, a chunk at a new constant stays materialised
+     *          (exhausted counts those refusals); sampled at the application's own
+     *          checkpoints, in_use() / capacity is the early warning, and
+     *          refused() tells a reclaim that freed
      *          nothing because it could not run. Covers every zero_any::Array<T>,
      *          whatever its index type, like reclaim_second_values(). Relaxed
      *          reads, callable at any time, from any thread: exact at a

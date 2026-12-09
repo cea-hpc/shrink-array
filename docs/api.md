@@ -77,7 +77,8 @@ their own `zero_any::Array<double>`, the sequential point must hold for all of t
   registration that overlaps a reclaim. Run the application once in a check build with its
   reclaim calls in place; release builds pay nothing and check nothing.
 - *Watching the identifiers*: `zero_any::Array<T>::second_value_stats()` (static, any time, any
-  thread) returns the identifiers in use against the capacity -- running out stops the run --,
+  thread) returns the identifiers in use against the capacity -- past it, chunks at a new
+  constant stay materialised, counted in `exhausted` --,
   the free ones, the reclaims run and what they freed, the reclaims refused by cause (a refused
   call returns 0 as one with nothing to free does) and whether the index is degraded (then every
   reclaim is refused and the identifiers only grow). Sampled at the application's checkpoints,

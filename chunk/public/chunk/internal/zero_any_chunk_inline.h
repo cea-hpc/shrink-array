@@ -330,7 +330,12 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
                         chunk_ptr->Holder::find_or_register_second_value(second_v, second_value_slot);
                 }
 
-                chunk_ptr->compress_to_constant(1, const_slot, second_value_slot, thr, new_second_value_ptr);
+                // Null: a new constant and no identifier left (second_value_stats().exhausted):
+                // the chunk stays materialised, its values right.
+                if (new_second_value_ptr != nullptr) [[likely]]
+                {
+                    chunk_ptr->compress_to_constant(1, const_slot, second_value_slot, thr, new_second_value_ptr);
+                }
             }
         }
         else
@@ -446,6 +451,8 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
                 {
                     new_second_value_ptr = Holder::find_or_register_second_value(second_v, second_value_slot);
                 }
+                // Null: no identifier left for a new constant; the chunk stays materialised.
+                compact2 = new_second_value_ptr != nullptr;
             }
         }
         else
