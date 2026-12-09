@@ -80,6 +80,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Coverity, analysis of 2026-12-08 (5 new defects): the vendored `ankerl::unordered_dense` index
+  storage no longer allocates for zero groups (an `allocate(0)` block that `clear()` would never
+  give back; unreachable, as a table always has a group); `RechunkDecider` takes its policy by
+  `const&`; the bench's `compress_file` / `decompress_file` have no code after branches that all
+  return.
 - nvc++ builds the library again (nvhpc 26.3; the nvhpc section of `compile_all.sh` is off by
   default, so nobody had seen it fail). Three front-end problems, each worked around (each also
   reduced to a few-line reproducer):
