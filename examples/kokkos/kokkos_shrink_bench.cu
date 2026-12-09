@@ -2083,7 +2083,7 @@ inline void arena_print()
     }
 #if defined(CHUNK_EXP_TAKE_CLOCK)
     std::printf("  take clock: phase publications | take cycles/pub | exchange cycles/pub | claim waits | "
-                "cycles/wait | waits x cycles / (pubs x take cycles) | no buffer\n");
+                "cycles/wait | waits x cycles / (pubs x take cycles) | no buffer | cache hits | stash fails\n");
     for (const auto& r : g_arena_phase)
     {
         const unsigned long long* c = r.c;
@@ -2092,10 +2092,11 @@ inline void arena_print()
             continue;
         }
         const double p = static_cast<double>(c[9]);
-        std::printf("  take clock: %-8s %llu | %.0f | %.0f | %llu | %.0f | %.2f | %llu\n", r.name.c_str(), c[9],
-                    static_cast<double>(c[10]) / p, static_cast<double>(c[11]) / p, c[12],
+        std::printf("  take clock: %-8s %llu | %.0f | %.0f | %llu | %.0f | %.2f | %llu | %.0f %% | %llu\n", r.name.c_str(),
+                    c[9], static_cast<double>(c[10]) / p, static_cast<double>(c[11]) / p, c[12],
                     c[12] != 0 ? static_cast<double>(c[13]) / static_cast<double>(c[12]) : 0.0,
-                    c[10] != 0 ? static_cast<double>(c[13]) / static_cast<double>(c[10]) : 0.0, c[14]);
+                    c[10] != 0 ? static_cast<double>(c[13]) / static_cast<double>(c[10]) : 0.0, c[14],
+                    100.0 * static_cast<double>(c[23]) / p, c[31]);
     }
 #endif
     g_arena_phase.clear();

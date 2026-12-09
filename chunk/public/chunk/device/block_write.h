@@ -788,7 +788,10 @@ __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::publish(std::int64_t c,
 #if defined(CHUNK_EXP_TAKE_CLOCK)
     const long long t0 = clock64();
 #endif
-    P* const mine = arena.take(c);
+    // Through the arena's cache: one exchange on a slot few warps share, where take() is three
+    // dependent round trips (a shard's atomic among them) on the way to the publication every
+    // other writer of the chunk waits for. The slot is filled again after the publication.
+    P* const mine = arena.take_cached(c);
 #if defined(CHUNK_EXP_TAKE_CLOCK)
     if (mine == nullptr)
     {
@@ -825,6 +828,16 @@ __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::publish(std::int64_t c,
     if (publ != nullptr)
     {
         note_fresh(c); // after the publication: no waiter waits for it
+        if (P* const extra = arena.refill(c); extra != nullptr)
+        {
+            // Placed nowhere (refills raced, every slot full): to the lost list, which finish()
+            // gives back. Never written: a zero-filled arena's clear of it is redundant.
+            const unsigned long long k = fetch_add(&counters->n_lost, 1ULL);
+            if (k < lost_capacity)
+            {
+                lost[k] = extra;
+            }
+        }
     }
     return publ;
 }

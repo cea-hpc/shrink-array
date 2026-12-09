@@ -79,6 +79,7 @@
 #include <algorithm>   // std::stable_sort
 #include <atomic>      // std::atomic_ref (take_host)
 #include <cstddef>     // std::size_t
+#include <cstdint>     // std::uintptr_t (the cache's reserved mark)
 #include <cstdlib>     // std::getenv (CHUNK_VM_ARENA)
 #include <numeric>     // std::iota
 #include <stdexcept>   // std::runtime_error
@@ -86,8 +87,9 @@
 #include <utility>     // std::move
 #include <vector>      // std::vector
 
-#include "chunk/device/atomics.h"       // fetch_add, fetch_and, fetch_or, load
+#include "chunk/device/atomics.h"       // backoff, cas_ptr, exchange_ptr, fetch_add, fetch_and, fetch_or, load, load_ptr
 #include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize, VmRange
+#include "chunk/device/warp.h"          // global_warp_id
 #include "chunk/internal/host_device.h" // CHUNK_HD
 
 namespace shrink_array::device
@@ -226,8 +228,11 @@ template <typename T, unsigned int S>
 struct ArenaRef
 {
     const ArenaDesc<T, S>* arenas     = nullptr; ///< n_arenas descriptors, the newest last
-    int                    n_arenas   = 0;
-    T**                    free_stack = nullptr; ///< one segment per shard of every arena
+    int                    n_arenas    = 0;
+    T**                    free_stack  = nullptr; ///< one segment per shard of every arena
+    T**                    cache         = nullptr; ///< buffers taken ahead (take_cached), as take() gave them
+    unsigned long long     cache_slots   = 0;       ///< the warps' slots, a power of two (0: no cache)
+    unsigned long long     cache_entries = 0;       ///< the slots, then the overflow of raced refills
 
     /// @brief A buffer for chunk @p home, or nullptr when every arena is exhausted. Write
     ///        kernels only. Its contents are whatever its last owner left (zero bytes in an
@@ -242,6 +247,23 @@ struct ArenaRef
     /// @brief @p buf back to the free-stack segment of its shard. The compression pass
     ///        only, after DeviceArena::normalise(); no take() runs meanwhile.
     __device__ void give_back(T* buf) const noexcept;
+
+    /// @brief take() through the cache: the buffer of the warp's slot (one exchange), else
+    ///        take(), else, the arena exhausted, any slot's (a refill in flight waited for a
+    ///        little). For the publication every other writer of a chunk waits for; refill()
+    ///        after it.
+    [[nodiscard]] __device__ T* take_cached(long long home) const noexcept;
+
+    /// @brief The warp's slot, if empty, filled by take(), off the waiters' path: reserved
+    ///        first, so that no buffer is taken without a place. Returns a buffer it could
+    ///        place nowhere (two refills raced on the slot; the caller parks it), else nullptr.
+    [[nodiscard]] __device__ T* refill(long long home) const noexcept;
+
+    /// @brief What a slot holds while its refill takes: never a buffer (misaligned).
+    [[nodiscard]] __device__ static T* reserved() noexcept
+    {
+        return reinterpret_cast<T*>(std::uintptr_t{1});
+    }
 };
 
 /**
@@ -263,10 +285,13 @@ class DeviceArena
     ///        once, one per chunk (0: unknown). Known, in device memory and of vm_min_granules
     ///        granules at least, the arena is one virtual range of twice that, which grows in
     ///        place (VmRange; CHUNK_VM_ARENA); its buffers() then round up to the granule.
+    ///        @p cache_slots: slots of take_cached()'s cache, a power of two (0: none); the
+    ///        buffers it holds go back at normalise() and are not counted in use.
     explicit DeviceArena(unsigned long long n_buffers,
                          Memory             where       = Memory::device,
                          bool               zero_fill   = false,
-                         unsigned long long max_buffers = 0);
+                         unsigned long long max_buffers = 0,
+                         unsigned long long cache_slots = 0);
     ~DeviceArena();
     DeviceArena(const DeviceArena&)            = delete;
     DeviceArena& operator=(const DeviceArena&) = delete;
@@ -290,8 +315,8 @@ class DeviceArena
         return vm_.base() != nullptr;
     }
 
-    /// @brief Every shard's top back to >= 0 and bump clamped to its length (a kernel):
-    ///        before a kernel that gives back. Asynchronous.
+    /// @brief Every shard's top back to >= 0 and bump clamped to its length (a kernel), the
+    ///        cache's buffers given back: before a kernel that gives back. Asynchronous.
     void normalise();
 
     /// @brief Buffers in every arena.
@@ -407,6 +432,21 @@ __global__ void normalise_count(ArenaRef<T, S> r, unsigned long long* used)
         {
             (void)fetch_add(&used[a], n);
         }
+    }
+}
+
+/// @brief The cache's buffers back to the free stack (after normalise_shards): never written
+///        since take() gave them.
+template <typename T, unsigned int S>
+__global__ void drain_cache(ArenaRef<T, S> r)
+{
+    for (unsigned long long k = threadIdx.x; k < r.cache_entries; k += blockDim.x)
+    {
+        if (r.cache[k] != nullptr && r.cache[k] != ArenaRef<T, S>::reserved()) // no refill between phases
+        {
+            r.give_back(r.cache[k]);
+        }
+        r.cache[k] = nullptr;
     }
 }
 
@@ -609,6 +649,96 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
     }
 }
 
+template <typename T, unsigned int S>
+[[nodiscard]] __device__ T* ArenaRef<T, S>::take_cached(long long home) const noexcept
+{
+    if (cache_slots != 0)
+    {
+        T** const slot = cache + (global_warp_id() & (cache_slots - 1));
+        T*        b    = exchange_ptr(slot, static_cast<T*>(nullptr));
+        if (b == reserved())
+        {
+            // A refill in flight: its mark back (off the hit's path), else that refill would
+            // displace the buffer of a later one. A buffer found instead is a hit.
+            b = exchange_ptr(slot, reserved());
+            b = b == reserved() ? nullptr : b;
+        }
+        if (b != nullptr)
+        {
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+            if ((home & 63) == 0)
+            {
+                CHUNK_TC(23, 1);
+            }
+#endif
+            return b;
+        }
+    }
+    T* const b = take(home);
+    if (b != nullptr || cache_slots == 0)
+    {
+        return b;
+    }
+    // Exhausted: the cache holds the last buffers, some of them between a refill's take() and
+    // its slot (a take() under contention: microseconds). Bounded: on AMD the refill may be a
+    // lane of this wavefront, which cannot progress while this lane polls.
+    for (int pass = 0; pass < 64; ++pass)
+    {
+        bool in_flight = false;
+        for (unsigned long long k = 0; k < cache_entries; ++k)
+        {
+            T* const v = load_ptr(cache + k);
+            if (v == reserved())
+            {
+                in_flight = true;
+            }
+            else if (v != nullptr && cas_ptr(cache + k, v, static_cast<T*>(nullptr)) == v)
+            {
+                return v;
+            }
+        }
+        if (!in_flight)
+        {
+            break;
+        }
+        backoff();
+    }
+    return nullptr;
+}
+
+template <typename T, unsigned int S>
+[[nodiscard]] __device__ T* ArenaRef<T, S>::refill(long long home) const noexcept
+{
+    if (cache_slots == 0)
+    {
+        return nullptr;
+    }
+    T** const slot = cache + (global_warp_id() & (cache_slots - 1));
+    if (load_ptr(slot) != nullptr || cas_ptr(slot, static_cast<T*>(nullptr), reserved()) != nullptr)
+    {
+        return nullptr; // full, or another refill's
+    }
+    T* const b   = take(home); // nullptr: exhausted, the slot empty again
+    T* const old = exchange_ptr(slot, b);
+    if (old == nullptr || old == reserved())
+    {
+        return nullptr;
+    }
+    // Two refills shared one mark (a take_cached() took it out and put it back meanwhile): the
+    // other's buffer, displaced, into any empty entry, the overflow's first.
+    for (unsigned long long k = cache_entries; k-- > 0;)
+    {
+        if (cas_ptr(cache + k, static_cast<T*>(nullptr), old) == nullptr)
+        {
+            return nullptr;
+        }
+    }
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    CHUNK_TC(31, 1);
+#endif
+    return old;
+}
+
 // ---------------------------------------------------------------------------
 // DeviceArena
 
@@ -636,12 +766,20 @@ template <typename T, unsigned int S>
 DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers,
                                Memory             where,
                                bool               zero_fill,
-                               unsigned long long max_buffers)
+                               unsigned long long max_buffers,
+                               unsigned long long cache_slots)
     : where_(where), zero_fill_(zero_fill)
 {
     d_descs_      = allocate<ArenaDesc<T, S>>(max_arenas, where_);
     d_used_       = allocate<unsigned long long>(max_arenas);
     ref_.arenas   = d_descs_;
+    if (cache_slots != 0)
+    {
+        ref_.cache_slots   = cache_slots;
+        ref_.cache_entries = cache_slots + (cache_slots > 64 ? cache_slots : 64);
+        ref_.cache         = allocate<T*>(static_cast<std::size_t>(ref_.cache_entries));
+        zero(ref_.cache, static_cast<std::size_t>(ref_.cache_entries));
+    }
     const int env = detail::vm_arena_env();
     if (where_ == Memory::device && max_buffers > 0 && env != 0)
     {
@@ -682,6 +820,7 @@ DeviceArena<T, S>::~DeviceArena()
     release(d_descs_);
     release(d_used_);
     release(ref_.free_stack);
+    release(ref_.cache);
 }
 
 /// @details The free stack grows with the arenas: the old segments are copied at the same
@@ -759,6 +898,10 @@ void DeviceArena<T, S>::normalise()
     if (ref_.n_arenas > 0)
     {
         kernels::normalise_shards<<<1, n_shards>>>(ref_);
+        if (ref_.cache_slots != 0)
+        {
+            kernels::drain_cache<<<1, 256>>>(ref_); // after the tops are >= 0: it pushes
+        }
     }
 }
 
@@ -769,6 +912,10 @@ template <typename T, unsigned int S>
     std::vector<unsigned long long> used(static_cast<std::size_t>(n), 0);
     if (n > 0)
     {
+        if (ref_.cache_slots != 0)
+        {
+            normalise(); // the cache's buffers are not in use
+        }
         kernels::normalise_count<<<1, n_shards>>>(ref_, d_used_);
         synchronize();
         copy(used.data(), d_used_, used.size());

@@ -271,6 +271,27 @@ struct FoldSlot
 
 namespace internal
 {
+/// @brief Slots of the arena's buffer cache (ArenaRef::take_cached) for an array of @p chunks:
+///        a power of two up to 256 and up to a 64th of the chunks, 0 under 4 (no cache).
+///        CHUNK_TAKE_CACHE=0 turns it off, =N gives N slots (rounded down to a power of two)
+///        whatever the chunks (the validations' small arrays); read once.
+[[nodiscard]] inline unsigned long long take_cache_slots(unsigned long long chunks) noexcept
+{
+    static const long long env = []
+    {
+        const char* const e = std::getenv("CHUNK_TAKE_CACHE");
+        return e == nullptr || *e == '\0' ? -1LL : static_cast<long long>(std::strtoull(e, nullptr, 10));
+    }();
+    unsigned long long cap = env >= 0 ? static_cast<unsigned long long>(env) : (chunks / 64 < 256 ? chunks / 64 : 256);
+    cap                    = cap < (1ULL << 20) ? cap : (1ULL << 20);
+    unsigned long long n   = 1;
+    while (2 * n <= cap)
+    {
+        n *= 2;
+    }
+    return cap == 0 || (n < 4 && env < 0) ? 0 : n;
+}
+
 /// @brief Whether the device arrays' warnings go to stderr: CHUNK_LOG (the host log's
 ///        variable, read once) below warn for its default level or for the compress channel
 ///        ("error", "fatal", "off"; "warn,compress=off") silences them.
@@ -871,8 +892,9 @@ Array<T, S, V>::Array(std::int64_t       n,
     , arena_(arena_buffers,
              where,
              zero_filled_v<T, S, V> || mark_units_v<T, S> != 0, // the bits behind a buffer start clear
-             static_cast<unsigned long long>(n_chunks_))        // a buffer per chunk at most: a large
+             static_cast<unsigned long long>(n_chunks_),        // a buffer per chunk at most: a large
                                                                 // array's arena grows in place
+             internal::take_cache_slots(static_cast<unsigned long long>(n_chunks_)))
 {
     if (V == Variant::zero && !same_value(constant, T{}))
     {
