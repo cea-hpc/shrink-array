@@ -142,7 +142,7 @@ def test_two_jobs_share_the_runs(tmp_path):
 def test_a_failure_stops_both_jobs(tmp_path):
     root = tmp_path / "root"
     _fake_tree(root, tmp_path / "calls", fail_at=5)
-    codes, outs = _run_pool(root, "P2", 200)
+    codes, outs = _run_pool(root, "P2", 200, ["--allow-stale-ref"])   # no reference: not the point here
     assert sorted(codes) == [1, 3], outs        # the failing one: its code; the other stopped
     stop = root / "multi_launch_runs" / ".pools" / "P2" / "stop"
     assert stop.exists() and "return code 3" in stop.read_text()
@@ -152,6 +152,35 @@ def test_a_failure_stops_both_jobs(tmp_path):
     assert [r["returncode"] for r in rows].count("3") >= 1
     assert "🛑 [pool] P2: stopped by " in outs[codes.index(1)]
     assert "stopped for every job" in outs[codes.index(3)]
+
+
+def test_a_stale_reference_stops_before_the_first_run(tmp_path):
+    """Without --regen-ref, a reference not written by the build's current
+    vector binary (no marker, or another fingerprint) refuses the run; one
+    --regen-ref wrote is accepted until that binary changes."""
+    root = tmp_path / "root"
+    _fake_tree(root, tmp_path / "calls")
+    env = dict(os.environ)
+    env.pop("CHUNK_BUILD_ROOT", None)
+
+    def run(*extra):
+        return subprocess.run([sys.executable, str(PYDIR / "multi_launch_stress.py"), "--builds", "omp-a,omp-b",
+                               "--build-root", str(root), "--runs", "2", "--min_threads", "1",
+                               "--max_threads", "2", "--numa-interleave", "off", *extra],
+                              capture_output=True, text=True, env=env, cwd=str(root), timeout=120)
+
+    (root / "cmake-build-omp-a" / "data_array_x_0.bin").write_text("old\n")   # a reference of unknown origin
+    r = run()
+    assert r.returncode == 1 and "not started" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert "no reference file" in r.stdout and "data_array_ORACLE_COMPLETE.marker" in r.stdout
+    assert not list(root.glob("multi_launch_runs/*/output_*.txt"))           # nothing ran
+    assert run("--allow-stale-ref").returncode == 0
+    assert run("--regen-ref").returncode == 0
+    assert run().returncode == 0                                              # its own reference
+    with open(root / "cmake-build-omp-b" / "shrink_bench_omp_vector_check", "a") as f:
+        f.write("# rebuilt\n")
+    r = run()
+    assert r.returncode == 1 and "written by another vector binary" in r.stdout, r.stdout
 
 
 def _draws(tmp_path, *extra):
@@ -165,7 +194,8 @@ def _draws(tmp_path, *extra):
     env.pop("CHUNK_BUILD_ROOT", None)
     subprocess.run([sys.executable, str(PYDIR / "multi_launch_stress.py"), "--builds", "omp-a",
                     "--build-root", str(tmp_path), "--run-dir", str(tmp_path / "out"), "--runs", "300",
-                    "--min_threads", "10", "--max_threads", "320", "--numa-interleave", "off", *extra],
+                    "--min_threads", "10", "--max_threads", "320", "--numa-interleave", "off",
+                    "--allow-stale-ref", *extra],
                    check=True, stdout=subprocess.DEVNULL, env=env, cwd=str(tmp_path), timeout=120)
     with open(tmp_path / "out" / "timings_summary.csv", newline="") as f:
         return [int(r["num_threads"]) for r in csv.DictReader(f)]
