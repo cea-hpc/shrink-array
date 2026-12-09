@@ -170,6 +170,8 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `CHUNK_FORCE_LEDGER` | `OFF` | keeps the block registry (`pool_ledger.h`) active under OpenMP, where it is off by default: its global mutex serialises every allocation and free. Detects double frees and illegal returns to the reserve |
 | `CHUNK_DEFERRED_DRAIN_THRESHOLD` | empty (4,096) | threshold at which a rank flushes its own queue |
 | `CHUNK_FORCE_DEFER_EVERY` | 0 | one write in N through the deferred path, across the whole tree (validation; 32 threads at most) |
+| `CHUNK_VALIDATION_STRESS` | `OFF` | registers the `stress` tests (`ctest -L stress`): every harness with thread counts at each count of `CHUNK_VALIDATION_STRESS_THREADS`, and at 8 threads with forced deferrals and forced give-ups of `start()` ([contributing.md](contributing.md), section 2) |
+| `CHUNK_VALIDATION_STRESS_THREADS` | `32;64` | the thread counts of the `stress` tests; on a big node, its core count |
 | `CHUNK_DEBUG` | depends on the build | the library's debug checks; `ON` with `CMAKE_BUILD_TYPE=Debug` (not cached: follows the current configuration) |
 | `CHUNK_OPTIMISTIC_READS` | `ON` | pure reads re-checked against the reclaim epoch instead of announced (`read_reclaim.h`); in effect on x86-64 and AArch64 with the fast allocator, outside ThreadSanitizer only. `OFF`: every pure read announces itself |
 | `CHUNK_POOL_NO_REUSE` | `OFF` | deferred-op pools without free list: every block a real `new` / `delete` (ASan, TSan) |
@@ -278,4 +280,5 @@ Read by the Python tools, the check scripts and a few harnesses, not by the libr
 | `CLANG_FORMAT` | unset | the clang-format binary `scripts/check_format.py` runs, before `clang-format-23` and `clang-format` on the PATH (version 23 is required). `ctest` sets it to the one CMake found |
 | `FK_SECONDS` | 2 | duration, in seconds, of the stress of `zero_or_value_foreign_key_validation` |
 | `BLK_HUGE` | unset | set: `blk_allocator_validation` also allocates its blocks past 2 GiB and 4 GiB (skipped otherwise) |
+| `CHUNK_TEST_FORCE_DEFER_EVERY`, `CHUNK_TEST_START_GIVEUP_EVERY` | unset | read by the validation driver (`validation_driver.cpp`), in the builds with the test hooks: one write in N through the deferred path, one compression `start()` in N given up as if its writer window never opened. Set by the `stress` tests; a harness that sets a hook itself overrides them |
 | `CHUNK_VALIDATION_CHILD` | unset | set by a harness on the child processes it runs to watch them fail: the child disables its core dump. Not to be set by hand |

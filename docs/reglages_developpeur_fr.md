@@ -173,6 +173,8 @@ Les options de [variables_environnement_fr.md](variables_environnement_fr.md) §
 | `CHUNK_FORCE_LEDGER` | `OFF` | garde le registre des blocs (`pool_ledger.h`) actif sous OpenMP, où il est éteint par défaut : son mutex global sérialise chaque allocation et libération. Détecte double libération et remise illégale en réserve |
 | `CHUNK_DEFERRED_DRAIN_THRESHOLD` | vide (4 096) | seuil de vidage de sa propre file par un rang |
 | `CHUNK_FORCE_DEFER_EVERY` | 0 | une écriture sur N par le chemin différé, dans tout l'arbre (validation ; 32 threads au plus) |
+| `CHUNK_VALIDATION_STRESS` | `OFF` | enregistre les tests `stress` (`ctest -L stress`) : chaque test avec des nombres de threads à chaque nombre de `CHUNK_VALIDATION_STRESS_THREADS`, et à 8 threads avec écritures différées et abandons de `start()` forcés ([contributing_fr.md](contributing_fr.md), section 2) |
+| `CHUNK_VALIDATION_STRESS_THREADS` | `32;64` | les nombres de threads des tests `stress` ; sur un gros nœud, son nombre de cœurs |
 | `CHUNK_DEBUG` | selon le build | les vérifications de mise au point de la bibliothèque ; `ON` avec `CMAKE_BUILD_TYPE=Debug` (non mis en cache : suit la configuration courante) |
 | `CHUNK_OPTIMISTIC_READS` | `ON` | lectures simples revérifiées contre l'époque de récupération au lieu d'être annoncées (`read_reclaim.h`) ; effectif sur x86-64 et AArch64 avec le fast allocator, hors ThreadSanitizer seulement. `OFF` : chaque lecture simple s'annonce |
 | `CHUNK_POOL_NO_REUSE` | `OFF` | pools d'opérations différées sans liste libre : chaque bloc un vrai `new` / `delete` (ASan, TSan) |
@@ -283,4 +285,5 @@ Lues par les outils Python, les scripts de vérification et quelques tests, pas 
 | `CLANG_FORMAT` | non défini | le binaire clang-format que lance `scripts/check_format.py`, avant `clang-format-23` et `clang-format` du PATH (la version 23 est exigée). `ctest` le positionne sur celui que CMake a trouvé |
 | `FK_SECONDS` | 2 | durée, en secondes, du stress de `zero_or_value_foreign_key_validation` |
 | `BLK_HUGE` | non défini | défini : `blk_allocator_validation` alloue aussi ses blocs au-delà de 2 Gio et 4 Gio (sautés sinon) |
+| `CHUNK_TEST_FORCE_DEFER_EVERY`, `CHUNK_TEST_START_GIVEUP_EVERY` | non définis | lus par le pilote des tests de validation (`validation_driver.cpp`), dans les builds avec les crochets de test : une écriture sur N par le chemin différé, un `start()` de compression sur N abandonné comme si sa fenêtre d'écrivains ne s'était jamais ouverte. Positionnés par les tests `stress` ; un test qui règle lui-même un crochet les remplace |
 | `CHUNK_VALIDATION_CHILD` | non défini | positionné par un test sur les processus fils qu'il lance pour les regarder échouer : le fils désactive son core dump. À ne pas positionner à la main |

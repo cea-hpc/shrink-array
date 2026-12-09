@@ -43,6 +43,27 @@ Les défauts de cette bibliothèque sont surtout des **courses rares**. Une modi
 testée tant qu'elle n'a pas tourné sous ThreadSanitizer, à plusieurs nombres de threads, et de nombreuses fois : utiliser
 `python/multi_launch_stress.py` (voir `docs/example_multi_launch_stress.txt`).
 
+Les tests de validation tournent à 1, 4 ou 8 threads : sur une grosse machine, la bibliothèque
+prend des chemins qu'un tel run n'atteint presque jamais -- un `start()` de compression qui
+abandonne au-delà de son budget de *yields*, des écritures différées au-delà de l'attente de
+l'écrivain, les tables par rang au-delà de 64 rangs. Configurer avec
+`-DCHUNK_VALIDATION_STRESS=ON` pour les tests `stress`, hors de `ctest` et de la CI sinon :
+chaque test enregistré avec des nombres de threads tourne aussi à chaque nombre de
+`CHUNK_VALIDATION_STRESS_THREADS` (`32;64` par défaut), et à 8 threads avec une écriture sur 5
+différée et un `start()` sur 3 abandonné (`CHUNK_TEST_FORCE_DEFER_EVERY`,
+`CHUNK_TEST_START_GIVEUP_EVERY` ; le test affiche combien de fois chacun s'est déclenché).
+`ctest -L stress` les lance.
+
+Avant une version, sur un nœud entier de chaque architecture -- un nœud Grace (72 cœurs) et un
+nœud Turin -- dans un build check (`CHUNK_CHECK_OPTIM` ou Debug, OpenMP) :
+
+```shell
+cmake -B build-stress -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_VALIDATION_STRESS=ON \
+      -DCHUNK_VALIDATION_STRESS_THREADS="8;<les cœurs du nœud>"
+cmake --build build-stress -j && ctest --test-dir build-stress -L "validation|stress"
+python/multi_launch_stress.py --builds <ce build> --runs 500 --max_threads <les cœurs du nœud>
+```
+
 Que lancer, selon ce que touche la modification :
 
 | modification | lancer au moins |

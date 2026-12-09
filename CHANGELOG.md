@@ -48,11 +48,22 @@ exact fast_allocators version it was built with (`CHUNK_FAST_ALLOCATORS_VERSION`
 `chunk/CMakeLists.txt`, checked at configure time): bumping fast_allocators means bumping that
 pin too, and at least the PATCH of chunk.
 
-**Releasing**: move the entries of *Unreleased* under the new version and date, set the
+**Releasing**: run the stress campaign of [contributing.md](docs/contributing.md) (section 2) on a
+Grace and a Turin node, move the entries of *Unreleased* under the new version and date, set the
 numbers in the two `CMakeLists.txt`, tag `vX.Y.Z` (the Spack recipe downloads tags), and give
 the tag's checksum to the recipe.
 
 ## Unreleased
+
+### Added
+
+- `stress` tests (`-DCHUNK_VALIDATION_STRESS=ON`, `ctest -L stress`, off by default): every
+  validation harness with thread counts also at the counts of `CHUNK_VALIDATION_STRESS_THREADS`
+  (`32;64`; a big node's core count), and at 8 threads with one write in 5 deferred and one
+  compression `start()` in 3 given up -- a new test hook, `start_giveup_every`, set with the
+  forced deferrals from `CHUNK_TEST_START_GIVEUP_EVERY` / `CHUNK_TEST_FORCE_DEFER_EVERY`. The
+  harnesses ran at 8 threads at most, where those give-ups hardly ever happen. A release now
+  runs them on a Grace and a Turin node (docs/contributing.md, section 2).
 
 ### Fixed
 

@@ -20,8 +20,9 @@
  * @file test_hooks.h
  * @brief TEST HOOKS: widen the windows the validation harnesses are about.
  *
- * @details Three hooks, each a run-time value that is 0 -- off -- until a
- *          harness sets it:
+ * @details Four hooks, each a run-time value that is 0 -- off -- until a
+ *          harness, or validation_driver.cpp from the environment (the
+ *          `stress` tests), sets it:
  *          - force_defer_every: one write in N of every thread takes the
  *            deferred path as if a compressor held the chunk
  *            (deferred_path_validation);
@@ -30,7 +31,11 @@
  *            (read_reclaim_validation, pure-read and `compound` modes);
  *          - pass_delay_every: one candidate in N of an opted-in thread's
  *            compression pass waits at the point where the pass hands it back
- *            (read_reclaim_validation, mode `remark`).
+ *            (read_reclaim_validation, mode `remark`);
+ *          - start_giveup_every: one compression start() in N of every
+ *            thread gives up as if its writer window never opened -- the
+ *            branch a busy machine takes past CHUNK_COMPRESS_MAX_YIELDS, which
+ *            a run at 8 threads hardly ever reaches.
  *
  *          They are COMPILED in only where the harnesses are built
  *          (CHUNK_TEST_HOOKS, defined for the whole tree by the top-level
@@ -167,6 +172,40 @@ inline void maybe_pass_delay() noexcept
         count = 0;
         spin_for_us(pass_delay_us);
     }
+}
+
+// ── Pass side: the writer window of start() ──────────────────────────────────
+
+/// @brief The forced give-up hook is compiled in: OpenMP builds only, as the
+///        writer window.
+inline constexpr bool start_giveup_compiled = build_config::threaded && compiled;
+
+/// @brief One start() in N of every thread gives up (0 = off).
+inline unsigned start_giveup_every = 0;
+
+/// @brief start() calls the hook has made give up so far.
+inline std::atomic<unsigned long> forced_start_giveups{0};
+
+/// @brief Must this start() give up, its writer window open or not?
+///        Always false when the hook is not compiled in or start_giveup_every is 0.
+inline bool forced_start_giveup() noexcept
+{
+    if constexpr (start_giveup_compiled)
+    {
+        const unsigned every = start_giveup_every;
+        if (every == 0)
+        {
+            return false;
+        }
+        thread_local unsigned count = 0;
+        if (++count >= every) [[unlikely]]
+        {
+            count = 0;
+            forced_start_giveups.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    }
+    return false;
 }
 
 /// @brief The forced-deferral decision for one write: 0 = take the normal

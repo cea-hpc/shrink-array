@@ -43,6 +43,26 @@ This library's defects are mostly **rare races**. A change to a concurrent path 
 tested until it has run under ThreadSanitizer, at several thread counts, and many times: use
 `python/multi_launch_stress.py` (see `docs/example_multi_launch_stress.txt`).
 
+The harnesses run at 1, 4 or 8 threads: on a big machine the library takes paths that such a
+run hardly ever reaches -- a compression `start()` giving up past its yield budget, writes
+deferred past the writer's wait, the per-rank tables beyond 64 ranks. Configure with
+`-DCHUNK_VALIDATION_STRESS=ON` for the `stress` tests, out of `ctest` and of the CI otherwise:
+every harness registered with thread counts also runs at each count of
+`CHUNK_VALIDATION_STRESS_THREADS` (`32;64` by default), and at 8 threads with one write in 5
+deferred and one `start()` in 3 given up (`CHUNK_TEST_FORCE_DEFER_EVERY`,
+`CHUNK_TEST_START_GIVEUP_EVERY`; the harness prints how often each fired). `ctest -L stress`
+runs them.
+
+Before a release, on a whole node of each architecture -- a Grace node (72 cores) and a Turin
+node -- in a check build (`CHUNK_CHECK_OPTIM` or Debug, OpenMP):
+
+```shell
+cmake -B build-stress -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_VALIDATION_STRESS=ON \
+      -DCHUNK_VALIDATION_STRESS_THREADS="8;<the node's cores>"
+cmake --build build-stress -j && ctest --test-dir build-stress -L "validation|stress"
+python/multi_launch_stress.py --builds <that build> --runs 500 --max_threads <the node's cores>
+```
+
 What to run, depending on what the change touches:
 
 | change | run at least |

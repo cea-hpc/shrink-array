@@ -26,7 +26,7 @@
 // ============================================================================
 
 #include <cstdio>       // std::fprintf, std::perror, stderr
-#include <cstdlib>      // std::getenv, std::atexit, std::abort, mkdtemp (POSIX)
+#include <cstdlib>      // std::getenv, std::atexit, std::abort, std::strtoul, mkdtemp (POSIX)
 #include <cstring>      // std::strcmp
 #include <filesystem>   // std::filesystem::temp_directory_path, remove_all (temp_path)
 #include <iterator>     // std::size
@@ -40,7 +40,8 @@
     #include <sys/prctl.h> // prctl(PR_SET_DUMPABLE)
 #endif
 
-#include "validation_harness.h" // validation::run_self, temp_path (defined here)
+#include "chunk/internal/test_hooks.h" // the `stress` tests' hook rates (stress_hooks_from_env)
+#include "validation_harness.h"        // validation::run_self, temp_path (defined here)
 
 
 #define VALIDATION_HARNESS(name)    \
@@ -68,6 +69,39 @@ const Harness harness_table[] = {
 constexpr int n_harnesses = static_cast<int>(std::size(harness_table));
 
 const char* g_running = nullptr; // the harness name given on the command line, if any
+
+/// @brief The `stress` tests (examples/validation/CMakeLists.txt): the test hooks'
+///        rates from the environment, so that any harness runs its writes through
+///        the deferred path (CHUNK_TEST_FORCE_DEFER_EVERY) and its compression
+///        starts through the give-up (CHUNK_TEST_START_GIVEUP_EVERY) at a rate a
+///        test machine's thread count never reaches. A harness that sets a hook
+///        itself overrides the rate. Prints at exit how often each one fired.
+void stress_hooks_from_env()
+{
+    namespace hooks = shrink_array::test_hooks;
+    if constexpr (hooks::compiled)
+    {
+        const auto rate = [](const char* name) -> unsigned
+        {
+            const char* value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): main(), before any thread
+            return value == nullptr ? 0U : static_cast<unsigned>(std::strtoul(value, nullptr, 10));
+        };
+        const unsigned defer  = rate("CHUNK_TEST_FORCE_DEFER_EVERY");
+        const unsigned giveup = rate("CHUNK_TEST_START_GIVEUP_EVERY");
+        if (defer == 0 && giveup == 0)
+        {
+            return;
+        }
+        hooks::force_defer_every  = defer;
+        hooks::start_giveup_every = giveup;
+        std::atexit(
+            []
+            {
+                std::fprintf(stderr, "[stress] forced deferrals %lu, forced start() give-ups %lu\n",
+                             hooks::forced_deferrals.load(), hooks::forced_start_giveups.load());
+            });
+    }
+}
 
 } // namespace
 
@@ -132,6 +166,7 @@ int main(int argc, char** argv)
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
 #endif
+    stress_hooks_from_env();
     if (argc > 1)
     {
         for (const Harness& harness : harness_table)

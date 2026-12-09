@@ -35,6 +35,7 @@
 #include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy
 #include "chunk/internal/read_reclaim.h"               // ReadSection (start()'s scan of the writers' chunks)
+#include "chunk/internal/test_hooks.h"                 // forced_start_giveup (start())
 
 namespace shrink_array
 {
@@ -681,6 +682,17 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
             return window_shut();
         }
     };
+    // Give up: undo add_compression_active() (as the flush early-out does).
+    const auto give_up = [this, &window_end]
+    {
+        window_end();
+        inc_chunk_gate_start_deferred<ChunkT>();
+        decrement_inflight();
+        if constexpr (chunk_config::ring_log_debug)
+        {
+            ring_log_end(get_tid(), EventCode::compress_finished);
+        }
+    };
     while (scan())
     {
         if (++spin > 1000)
@@ -689,14 +701,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
             spin = 0;
             if (++yields > max_yields)
             {
-                // Give up: undo add_compression_active() (as the flush early-out does).
-                window_end();
-                inc_chunk_gate_start_deferred<ChunkT>();
-                decrement_inflight();
-                if constexpr (chunk_config::ring_log_debug)
-                {
-                    ring_log_end(get_tid(), EventCode::compress_finished);
-                }
+                give_up();
                 return false;
             }
         }
@@ -704,6 +709,12 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
         {
             CHUNK_CPU_PAUSE();
         }
+    }
+    // The give-up above, forced one start() in N (test_hooks.h, the `stress` tests).
+    if (test_hooks::forced_start_giveup()) [[unlikely]]
+    {
+        give_up();
+        return false;
     }
 
     window_end();
