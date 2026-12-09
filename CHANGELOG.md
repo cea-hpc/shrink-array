@@ -67,6 +67,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- PGO: `CHUNK_PGO=GENERATE` instruments with `-fprofile-update=single` by default, GCC and Clang
+  (new `CHUNK_PGO_UPDATE`: `single`, `atomic`, `prefer-atomic`; GCC used `prefer-atomic`, Clang
+  `atomic`). With atomic counters every hot branch is an atomic on a line all the threads write:
+  on Turin a training run at 160 threads had not filled its arrays after 20 minutes.
 - TBB benchmark: `BENCH_TBB_PIN` is on by default (`BENCH_TBB_PIN=0` turns it off). Unpinned, on a
   GH200 node, TBB at 256 threads took 50-70 s on `zero_int64_1024`, against 14 s pinned (std:
   8.5 s), which made the TBB speedup curves look far worse than the library is.
