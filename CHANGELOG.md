@@ -84,6 +84,15 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Without OMPT (GCC's libgomp), a bare `#pragma omp parallel` -- `begin_parallel_phase()` and
+  `finalize_parallel_phase()` both forgotten -- left values wrong with no message in a release
+  build once the team size changed between regions (`zero_any`, 4 elements in 2^18). The check
+  on a write deferred by a thread that skipped `begin_parallel_phase()` now runs in every build,
+  release included: the program stops with a message instead. It sits on the deferred path
+  only, which a normal run almost never takes: no cost on the write path. A program that forgets
+  only `begin_parallel_phase()`, which read back right in release, now stops too, as it already
+  did in check builds. `phase_protocol_validation` gains the case.
+
 - Coverity, analysis of 2026-12-08 (5 new defects): the vendored `ankerl::unordered_dense` index
   storage no longer allocates for zero groups (an `allocate(0)` block that `clear()` would never
   give back; unreachable, as a table always has a group); `RechunkDecider` takes its policy by
