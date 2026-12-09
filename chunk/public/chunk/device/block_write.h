@@ -785,8 +785,18 @@ __device__ void Writer<T, S, V>::park(P* buf) const noexcept
 template <typename T, unsigned int S, Variant V>
 __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept
 {
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    const long long t0 = clock64();
+#endif
     P* const mine = arena.take(c);
-    P*       publ = nullptr;
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    if (mine == nullptr)
+    {
+        CHUNK_TC(14, 1); // a use of mine: the clock is read once take() has returned
+    }
+    const long long t1 = clock64();
+#endif
+    P* publ = nullptr;
     if (mine != nullptr)
     {
         // An arena buffer is zero bytes there: over a constant of zero bytes, no `written` bit.
@@ -797,7 +807,18 @@ __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::publish(std::int64_t c,
         }
         publ = zeroed ? tag_zeroed(mine) : tag_fresh(mine);
     }
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    if (exchange_ptr(&d.buf, publ) == publ)
+    {
+        CHUNK_TC(15, 1); // never: the claim held busy_mark(); a use of the exchange's result
+    }
+    const long long t2 = clock64();
+    CHUNK_TC(9, 1);
+    CHUNK_TC(10, t1 - t0);
+    CHUNK_TC(11, t2 - t1);
+#else
     (void)exchange_ptr(&d.buf, publ);
+#endif
     if (publ != nullptr)
     {
         note_fresh(c); // after the publication: no waiter waits for it
@@ -817,6 +838,9 @@ __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::wait_claim(ChunkDesc<T,
         return found;
     }
     fetch_add(&counters->claim_wait, 1ULL);
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    const long long t0 = clock64();
+#endif
     for (unsigned int spins = 0; found == busy_mark<P>(); ++spins)
     {
         if (spins == claim_spin_max)
@@ -827,6 +851,10 @@ __device__ typename Writer<T, S, V>::P* Writer<T, S, V>::wait_claim(ChunkDesc<T,
         backoff();
         found = load_ptr(&d.buf);
     }
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    CHUNK_TC(12, 1);
+    CHUNK_TC(13, clock64() - t0);
+#endif
     return found;
 }
 

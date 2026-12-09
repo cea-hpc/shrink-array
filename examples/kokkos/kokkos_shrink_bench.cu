@@ -2020,7 +2020,7 @@ double ten_checksum(const Ten& ten, Int sz)
     return s;
 }
 
-#if defined(CHUNK_EXP_ARENA_STATS)
+#if defined(CHUNK_EXP_ARENA_STATS) || defined(CHUNK_EXP_TAKE_CLOCK)
 /// Diagnostic only: arena.h's take() counters, summed per phase of the loop.
 struct ArenaPhaseStats
 {
@@ -2081,6 +2081,23 @@ inline void arena_print()
         }
         std::printf("\n");
     }
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    std::printf("  take clock: phase publications | take cycles/pub | exchange cycles/pub | claim waits | "
+                "cycles/wait | waits x cycles / (pubs x take cycles) | no buffer\n");
+    for (const auto& r : g_arena_phase)
+    {
+        const unsigned long long* c = r.c;
+        if (c[9] == 0)
+        {
+            continue;
+        }
+        const double p = static_cast<double>(c[9]);
+        std::printf("  take clock: %-8s %llu | %.0f | %.0f | %llu | %.0f | %.2f | %llu\n", r.name.c_str(), c[9],
+                    static_cast<double>(c[10]) / p, static_cast<double>(c[11]) / p, c[12],
+                    c[12] != 0 ? static_cast<double>(c[13]) / static_cast<double>(c[12]) : 0.0,
+                    c[10] != 0 ? static_cast<double>(c[13]) / static_cast<double>(c[10]) : 0.0, c[14]);
+    }
+#endif
     g_arena_phase.clear();
 }
     #define ARENA_SNAP(n) arena_snap(n)
@@ -3591,7 +3608,7 @@ Result run(Int                        sz,
     std::printf("  write path: %llu claim waits, %llu given up (appended), %llu appended in all, %llu lost CAS\n",
                 wc.claim_wait, wc.claim_spin, wc.n_append, wc.cas_lost);
     const sd::WriteCounters xc = xs.counters();
-#if defined(CHUNK_EXP_ARENA_STATS)
+#if defined(CHUNK_EXP_ARENA_STATS) || defined(CHUNK_EXP_TAKE_CLOCK)
     arena_print();
 #endif
     std::printf("  write path (struct, mask, conn): %llu claim waits, %llu given up, %llu appended in all, "

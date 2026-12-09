@@ -108,12 +108,14 @@ inline constexpr int max_arenas = 64;
 /// under 1/64 of them.
 inline constexpr unsigned long long vm_min_granules = 64;
 
-#if defined(CHUNK_EXP_ARENA_STATS)
+#if defined(CHUNK_EXP_ARENA_STATS) || defined(CHUNK_EXP_TAKE_CLOCK)
 // Diagnostic only (arena fragmentation): counters of every take() of the translation unit.
 // 0 takes, 1 arenas visited, 2 shards tried, 3 pops, 4 pops failed, 5 bumps, 6 bumps failed,
 // 7 takes that found nothing, 8 arenas whose mask was empty at their load;
 // 16 + b: takes that visited b-bucket arenas; 24 + b: takes with b-bucket arenas present
 // (buckets 1, 2, 3-4, 5-8, 9-16, 17-32, 33+).
+// CHUNK_EXP_TAKE_CLOCK (block_write.h, clock64 cycles): 9 publications, 10 their take(),
+// 11 their exchange, 12 claim waits, 13 their cycles, 14 publications without a buffer.
 static __device__ unsigned long long g_take_stats[32];
 __device__ inline int                stats_bucket(int n) noexcept
 {
@@ -146,9 +148,16 @@ inline void take_stats(unsigned long long (&host)[32])
 inline long long g_arenas_grown = 0, g_arenas_freed = 0, g_arenas_live_max = 0;
 /// Host: growths of a virtual range in place (each a piece mapped), its pieces given back.
 inline long long g_range_grown = 0, g_range_pieces_freed = 0;
+#endif
+#if defined(CHUNK_EXP_ARENA_STATS)
     #define CHUNK_TS(i, v) (void)fetch_add(&g_take_stats[(i)], static_cast<unsigned long long>(v))
 #else
     #define CHUNK_TS(i, v) ((void)0)
+#endif
+#if defined(CHUNK_EXP_TAKE_CLOCK)
+    #define CHUNK_TC(i, v) (void)fetch_add(&g_take_stats[(i)], static_cast<unsigned long long>(v))
+#else
+    #define CHUNK_TC(i, v) ((void)0)
 #endif
 
 /// @brief One shard's counters, alone on a 128-byte line.
