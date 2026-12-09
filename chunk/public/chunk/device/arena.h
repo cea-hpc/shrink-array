@@ -108,6 +108,49 @@ inline constexpr int max_arenas = 64;
 /// under 1/64 of them.
 inline constexpr unsigned long long vm_min_granules = 64;
 
+#if defined(CHUNK_EXP_ARENA_STATS)
+// Diagnostic only (arena fragmentation): counters of every take() of the translation unit.
+// 0 takes, 1 arenas visited, 2 shards tried, 3 pops, 4 pops failed, 5 bumps, 6 bumps failed,
+// 7 takes that found nothing, 8 arenas whose mask was empty at their load;
+// 16 + b: takes that visited b-bucket arenas; 24 + b: takes with b-bucket arenas present
+// (buckets 1, 2, 3-4, 5-8, 9-16, 17-32, 33+).
+static __device__ unsigned long long g_take_stats[32];
+__device__ inline int                stats_bucket(int n) noexcept
+{
+    int b = 0;
+    for (int lim = 1; b < 6 && n > lim; lim *= 2)
+    {
+        ++b;
+    }
+    return b;
+}
+template <int N>
+__global__ void read_take_stats(unsigned long long* out)
+{
+    for (int i = static_cast<int>(threadIdx.x); i < N; i += static_cast<int>(blockDim.x))
+    {
+        out[i]          = g_take_stats[i];
+        g_take_stats[i] = 0;
+    }
+}
+/// Host: the 32 counters since the last call, then zeroed.
+inline void take_stats(unsigned long long (&host)[32])
+{
+    unsigned long long* d = allocate<unsigned long long>(32);
+    read_take_stats<32><<<1, 32>>>(d);
+    synchronize();
+    copy(host, d, 32);
+    release(d);
+}
+/// Host: arenas created and freed (every DeviceArena), the most alive at once.
+inline long long g_arenas_grown = 0, g_arenas_freed = 0, g_arenas_live_max = 0;
+/// Host: growths of a virtual range in place (each a piece mapped), its pieces given back.
+inline long long g_range_grown = 0, g_range_pieces_freed = 0;
+    #define CHUNK_TS(i, v) (void)fetch_add(&g_take_stats[(i)], static_cast<unsigned long long>(v))
+#else
+    #define CHUNK_TS(i, v) ((void)0)
+#endif
+
 /// @brief One shard's counters, alone on a 128-byte line.
 struct alignas(128) Shard
 {
@@ -420,11 +463,30 @@ template <typename T, unsigned int S>
         }
     };
     const int s0 = static_cast<int>(static_cast<unsigned long long>(home) % n_shards);
+#if defined(CHUNK_EXP_ARENA_STATS)
+    int        visited = 0;
+    int        tried   = 0;
+    const auto done    = [&](bool found) noexcept
+    {
+        CHUNK_TS(0, 1);
+        CHUNK_TS(1, visited);
+        CHUNK_TS(2, tried);
+        if (!found)
+        {
+            CHUNK_TS(7, 1);
+        }
+        CHUNK_TS(16 + stats_bucket(visited), 1);
+        CHUNK_TS(24 + stats_bucket(n_arenas), 1);
+    };
+#endif
     for (int a = n_arenas - 1; a >= 0; --a)
     {
         const ArenaDesc<T, S>& ar = arenas[a];
-        unsigned               av[mask_words];
-        unsigned               st[mask_words];
+#if defined(CHUNK_EXP_ARENA_STATS)
+        ++visited;
+#endif
+        unsigned av[mask_words];
+        unsigned st[mask_words];
 #pragma unroll
         for (int w = 0; w < mask_words; ++w)
         {
@@ -451,17 +513,32 @@ template <typename T, unsigned int S>
             }
             if (next < 0)
             {
+#if defined(CHUNK_EXP_ARENA_STATS)
+                if (tries == 0)
+                {
+                    CHUNK_TS(8, 1);
+                }
+#endif
                 break; // the arena's mask is empty
             }
             s = next;
+#if defined(CHUNK_EXP_ARENA_STATS)
+            ++tried;
+#endif
             if (T* const b = take_from(ar, s, word_at(st, s / 32)); b != nullptr)
             {
+#if defined(CHUNK_EXP_ARENA_STATS)
+                done(true);
+#endif
                 return b;
             }
             clear_bit(av, s);
             (void)fetch_and(&ar.avail[s / 32], ~(1U << (s % 32)));
         }
     }
+#if defined(CHUNK_EXP_ARENA_STATS)
+    done(false);
+#endif
     return nullptr;
 }
 
@@ -474,6 +551,8 @@ ArenaRef<T, S>::take_from(const ArenaDesc<T, S>& ar, int s, unsigned stack_bits)
     if ((stack_bits >> (s % 32) & 1U) != 0)
     {
         const long long top = fetch_add(&sh.top, -1LL) - 1;
+        CHUNK_TS(3, 1);
+        CHUNK_TS(4, top < 0 ? 1 : 0);
         if (top >= 0)
         {
             return free_stack[ar.stack_slot(static_cast<unsigned long long>(s), static_cast<unsigned long long>(top))];
@@ -482,6 +561,8 @@ ArenaRef<T, S>::take_from(const ArenaDesc<T, S>& ar, int s, unsigned stack_bits)
         (void)fetch_and(&ar.stacked()[s / 32], ~(1U << (s % 32)));
     }
     const unsigned long long b = fetch_add(&sh.bump, 1ULL);
+    CHUNK_TS(5, 1);
+    CHUNK_TS(6, b < len ? 0 : 1);
     if (b < len)
     {
         return ar.buffer(static_cast<unsigned long long>(s), b);
@@ -640,6 +721,10 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     total_ += more;
     copy(d_descs_, descs_.data(), descs_.size());
     ref_.n_arenas = static_cast<int>(descs_.size());
+#if defined(CHUNK_EXP_ARENA_STATS)
+    ++g_arenas_grown;
+    g_arenas_live_max = std::max(g_arenas_live_max, g_arenas_grown - g_arenas_freed);
+#endif
 }
 
 template <typename T, unsigned int S>
@@ -764,6 +849,9 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsi
     {
         if (drop[a])
         {
+#if defined(CHUNK_EXP_ARENA_STATS)
+            ++g_arenas_freed;
+#endif
             release(bases_[a]);
             release(shards_[a]);
             release(masks_[a]);
@@ -845,6 +933,9 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
     total_      = new_n;
     copy(d_descs_, descs_.data(), 1);
     ref_.n_arenas = 1;
+#if defined(CHUNK_EXP_ARENA_STATS)
+    ++g_range_grown;
+#endif
     return true;
 }
 
@@ -942,6 +1033,9 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     descs_[0].n = new_n;
     total_      = new_n;
     copy(d_descs_, descs_.data(), 1);
+#if defined(CHUNK_EXP_ARENA_STATS)
+    g_range_pieces_freed += static_cast<long long>(vm_.pieces() - q);
+#endif
     (void)vm_.unmap_to(vm_.piece_begin(q));
     return n - new_n;
 }

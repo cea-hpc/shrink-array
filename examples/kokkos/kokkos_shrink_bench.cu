@@ -2020,6 +2020,74 @@ double ten_checksum(const Ten& ten, Int sz)
     return s;
 }
 
+#if defined(CHUNK_EXP_ARENA_STATS)
+/// Diagnostic only: arena.h's take() counters, summed per phase of the loop.
+struct ArenaPhaseStats
+{
+    std::string        name;
+    unsigned long long c[32];
+};
+inline std::vector<ArenaPhaseStats> g_arena_phase;
+inline void arena_snap(const char* name)
+{
+    Kokkos::fence();
+    unsigned long long now[32];
+    sd::take_stats(now);
+    ArenaPhaseStats* row = nullptr;
+    for (auto& r : g_arena_phase)
+    {
+        if (r.name == name)
+        {
+            row = &r;
+        }
+    }
+    if (row == nullptr)
+    {
+        g_arena_phase.push_back(ArenaPhaseStats{name, {}});
+        row = &g_arena_phase.back();
+    }
+    for (int i = 0; i < 32; ++i)
+    {
+        row->c[i] += now[i];
+    }
+}
+inline void arena_print()
+{
+    std::printf("  arena stats: arenas grown %lld, freed %lld, most alive at once %lld (every array)\n",
+                sd::g_arenas_grown, sd::g_arenas_freed, sd::g_arenas_live_max);
+    std::printf("  arena stats: ranges grown in place %lld, pieces given back %lld (every array)\n",
+                sd::g_range_grown, sd::g_range_pieces_freed);
+    std::printf("  arena stats: phase takes | arenas visited/take | shards tried/take | pops, failed | bumps, "
+                "failed | none | empty masks | visited 1,2,3-4,5-8,9-16,17-32,33+ | present 1,2,3-4,5-8,9-16,17-32,33+\n");
+    for (const auto& r : g_arena_phase)
+    {
+        const unsigned long long* c = r.c;
+        if (c[0] == 0)
+        {
+            continue;
+        }
+        const double t = static_cast<double>(c[0]);
+        std::printf("  arena stats: %-8s %llu | %.2f | %.2f | %llu, %llu | %llu, %llu | %llu | %llu |", r.name.c_str(),
+                    c[0], static_cast<double>(c[1]) / t, static_cast<double>(c[2]) / t, c[3], c[4], c[5], c[6],
+                    c[7], c[8]);
+        for (int b = 0; b < 7; ++b)
+        {
+            std::printf(" %llu", c[16 + b]);
+        }
+        std::printf(" |");
+        for (int b = 0; b < 7; ++b)
+        {
+            std::printf(" %llu", c[24 + b]);
+        }
+        std::printf("\n");
+    }
+    g_arena_phase.clear();
+}
+    #define ARENA_SNAP(n) arena_snap(n)
+#else
+    #define ARENA_SNAP(n) ((void)0)
+#endif
+
 /// @brief Seconds of @p f, fenced on both sides.
 template <typename F>
 double timed(F&& f)
@@ -3394,6 +3462,7 @@ Result run(Int                        sz,
         }
     };
     r.t.init_compress      = timed(squeeze);
+    ARENA_SNAP("init");
     r.x.init_compress      = timed([&] { (void)xs.compress(); });
     const auto main_bytes  = [&] { return st.bytes() + (with_ten ? ten().bytes() : 0.0); };
     r.gb_after_init        = main_bytes() / 1e9;
@@ -3453,9 +3522,13 @@ Result run(Int                        sz,
             if (with_ten)
             {
                 r.t.around += timed([&] { around_all(st, ten(), sz, k, win); });
+                ARENA_SNAP("around");
                 r.t.rewrite += timed([&] { rewrite_all(st, ten(), sz, k, win); });
+                ARENA_SNAP("rewrite");
                 r.t.reads += timed([&] { reads_all(st, ten(), win, r.reads); });
+                ARENA_SNAP("reads");
                 r.t.rmw += timed([&] { val_sum += rmw_all(st, ten(), win); });
+                ARENA_SNAP("rmw");
             }
             else if constexpr (!is_split<Store>)
             {
@@ -3477,9 +3550,11 @@ Result run(Int                        sz,
                 r.x.conn += timed([&] { r.conn_sum += conn_compute(xs, xn.conn, k); });
             }
         }
+        ARENA_SNAP("other");
         if ((k + 1) % compress_every == 0)
         {
             r.t.compress += timed(squeeze);
+            ARENA_SNAP("compress");
             if (xn.point + xn.mask + xn.conn > 0)
             {
                 r.x.compress += timed([&] { (void)xs.compress(); });
@@ -3516,6 +3591,9 @@ Result run(Int                        sz,
     std::printf("  write path: %llu claim waits, %llu given up (appended), %llu appended in all, %llu lost CAS\n",
                 wc.claim_wait, wc.claim_spin, wc.n_append, wc.cas_lost);
     const sd::WriteCounters xc = xs.counters();
+#if defined(CHUNK_EXP_ARENA_STATS)
+    arena_print();
+#endif
     std::printf("  write path (struct, mask, conn): %llu claim waits, %llu given up, %llu appended in all, "
                 "%llu lost CAS\n",
                 xc.claim_wait, xc.claim_spin, xc.n_append, xc.cas_lost);
