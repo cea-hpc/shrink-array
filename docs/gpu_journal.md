@@ -1734,3 +1734,42 @@ GH200 CPU, `zero_any`, `OMP_PROC_BIND=spread`, ms (x flat), passive -> active:
 - **Checksums** equal to the flat run's in every run. The library's own scripts (thread_speedup.py,
   the pinned environments) already set `OMP_WAIT_POLICY=active` since 01cc8f355; cmp5 and cmp7's
   first campaign did not.
+
+## One arena per array, grown in place (December 2026, at fe689827d)
+
+A device array whose arena starts small (1/64 of the chunks, kokkos_shrink_bench's default) grows
+by steps of 1/8 and ended with 9 to 32 arenas: each `take()` visited 2.9 of them and tried 4 to 5
+shards, about 12 atomics instead of one. Two commits change that:
+
+- **Interleaved shards** (35b0939bf): buffer i of an arena is shard i % 128's, entry j of shard
+  s's free-stack segment is the arena's s + 128 j-th. A longer arena only lengthens every shard;
+  nothing moves.
+- **A virtual range** (fe689827d): `VmRange` (backend.h) reserves addresses once and maps pieces
+  at their end (`cuMem*`, `hipMem*`; under CUDA through `cudaGetDriverEntryPoint`, no libcuda to
+  link). A large device array's first arena is such a range: `grow()` maps the next piece, `take()`
+  sees one arena of thick shards, as in an arena made whole at once. `release_free()` unmaps the
+  newest pieces none of whose buffers is in use. Small arrays (under 64 granules of 2 MiB) keep the
+  arenas: the granule a mapping rounds up to was a quarter of kokkos_validation's 8 MiB array.
+  `CHUNK_VM_ARENA=0` keeps the arenas everywhere, `=1` takes a range for every array.
+
+kokkos_shrink_bench zero_any 2^27, 200 iterations, large windows, ms (il: interleaved arenas,
+v3: the range; GH200 3 rounds, MI300A 6):
+
+| | around | rewrite | rmw | total | free at the end |
+|---|---|---|---|---|---|
+| GH200 il 1/64 | 24.2 | 53.0 | 81.6 | 330.1 | 0.391 GB |
+| GH200 v3 1/64 | 19.7 | 29.7 | 72.3 | 290.6 (-12 %) | 0.335 GB |
+| GH200 v3 1/1 | 19.3 | 29.1 | 32.0 | 243.4 | 10.5 GB |
+| MI300A il 1/64 | 40.1 | 92.7 | 207.6 | 633.3 | 0.391 GB |
+| MI300A v3 1/64 | 34.1 | 45.8 | 200.6 | 615.0 (-3 %) | 0.335 GB |
+| MI300A v3 1/1 | 33.7 | 45.3 | 52.9 | 408.4 | 10.5 GB |
+
+- **The writes around the window and its rewrite** reach the whole arena's on both machines: the
+  fragmentation is gone.
+- **The read-modify-write passes** keep the gap: that is where the arena grows, and the memory
+  costs the same mapped or allocated (52 ms/GiB on the MI300A, 2 on the GH200; micro-bench
+  `vmbench.cu`). On the MI300A it dominates, so the total moves by 3 % only (a first -13 %
+  compared against the slow mode of the MI300A's run-to-run bimodality).
+- **Small windows**: unchanged times; 0.144 GB free at the end against 0.122 (the granule).
+- **Validations**: the 14 device ones and kokkos_validation pass on the GH200, the MI300A (13:
+  no device_core_validation under HIP) and an RTX A1000, by default and with `CHUNK_VM_ARENA=0`.
