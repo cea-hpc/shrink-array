@@ -657,7 +657,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     // CHUNK_STATS: every scan and the whole window timed (add_chunk_gate_*).
     [[maybe_unused]] const auto window_t0 =
         chunk_config::stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const auto window_end = [&window_t0]
+    const auto window_end = [&] // [&]: window_t0 is unused without CHUNK_STATS (-Wunused-lambda-capture)
     {
         if constexpr (chunk_config::stats)
         {
