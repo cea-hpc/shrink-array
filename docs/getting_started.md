@@ -257,14 +257,16 @@ end. Without it (GCC's libgomp), your program does:
 shrink_array::finalize_parallel_phase();      // once, after the region
 ```
 
-Forget them and nothing fails right away. With the same team from region to region the values
-still come out right, but the compression passes between regions do not run: memory stays
-higher than it should. When the team size changes from one region to the next, a forgotten
-`finalize_parallel_phase()` replays a deferred write that was already freed, and with both
-calls forgotten, values come out wrong, silently. The program stops, in every build, on a
-`begin_parallel_phase()` with no `finalize_parallel_phase()` since the previous region; check
-builds (Debug, `CHUNK_CHECK_OPTIM`) also stop on a deferred write by a thread that skipped
-`begin_parallel_phase()`.
+Forget them and the values never come out wrong without a message. As long as no write is
+deferred, they stay right, but the compression passes between regions do not run: memory stays
+higher than it should. The program stops, in every build, release included, at the first
+write deferred by a thread that skipped `begin_parallel_phase()` -- a bare `#pragma omp
+parallel` stops there -- and on a `begin_parallel_phase()` with no `finalize_parallel_phase()`
+since the previous region. Before these checks, a team size changing from one region to the
+next replayed a freed deferred write (finalize forgotten) or left values wrong (both
+forgotten). Deferrals are rare, so a run can pass without one and stop on a larger input or
+thread count: run the program once in a check build (Debug, `CHUNK_CHECK_OPTIM`), or use
+`parallel_phase()` below.
 Writing them behind `if constexpr (sa::build_config::needs_explicit_phases)`, as above, keeps one
 source for both runtimes.
 
