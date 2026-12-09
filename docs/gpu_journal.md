@@ -1773,3 +1773,16 @@ v3: the range; GH200 3 rounds, MI300A 6):
 - **Small windows**: unchanged times; 0.144 GB free at the end against 0.122 (the granule).
 - **Validations**: the 14 device ones and kokkos_validation pass on the GH200, the MI300A (13:
   no device_core_validation under HIP) and an RTX A1000, by default and with `CHUNK_VM_ARENA=0`.
+
+`CHUNK_EXP_ARENA_STATS` (c01745960), same bench, one run each (the counters' atomics make the
+times not comparable), GH200 and MI300A alike:
+
+| take() of the window rewrite | arenas visited | shards tried | pops failed | bumps failed |
+|---|---|---|---|---|
+| arenas, 1/64 (`CHUNK_VM_ARENA=0`) | 2.90 | 4.36 | 82 % | 89 % |
+| range, 1/64 | 1.00 | 1.00 | 3.4 % | 0.9 % |
+| range, 1/1 | 1.00 | 1.00 | 3.3 % | 0 |
+
+- 1/64 with arenas: 283 arenas grown, 264 alive at once over the 15 arrays. With the range: 238
+  growths in place, 45 pieces given back by `release_free()`, and 8 arenas for the small arrays
+  (struct, mask, conn: under 64 granules), whose phase ("other") visits 1.05 arenas per take.
