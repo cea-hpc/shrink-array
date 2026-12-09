@@ -119,7 +119,7 @@ inline void release_pinned(void* p) noexcept;
 /**
  * @brief A range of device virtual addresses reserved once and backed by physical memory piece
  *        by piece, at its end: what is mapped never moves (DeviceArena's one arena that grows in
- *        place; conception-arene-unique-vmm-2026-12-08.md).
+ *        place).
  * @details The virtual memory management API: cuMemAddressReserve, cuMemCreate, cuMemMap,
  *          cuMemSetAccess under CUDA, their hip equivalents under HIP. Under CUDA these are
  *          driver functions, reached through cudaGetDriverEntryPoint: no libcuda to link, the

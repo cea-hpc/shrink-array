@@ -1706,8 +1706,8 @@ CPUs, with libgomp's default wait policy (passive), it was absurd: the small win
 took 55 s against 2.6 s on the two-Grace node, about 1.1 ms a parallel region, the compressed
 arrays as slow as the flat ones. The threads sleep between regions, and waking 288 of them across
 four sockets costs more than the region's work. `OMP_WAIT_POLICY=active` (cmp7/gh200cpu-active.sh)
-removes it; the other three CPUs were then rerun with it too (cmp7/run.sh `<machine> active`,
-logs/<machine>_active), so that variants.md section 5 compares them under one setting.
+removes it; the other three CPUs were then rerun with it too (`cmp7/run.sh <machine> active`,
+`logs/<machine>_active`), so that variants.md section 5 compares them under one setting.
 
 GH200 CPU, `zero_any`, `OMP_PROC_BIND=spread`, ms (x flat), passive -> active:
 
