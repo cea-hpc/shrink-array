@@ -1140,8 +1140,9 @@ inline void start_parallel_phase_if_asked(oneapi::tbb::task_arena& a)
 }
 
 /**
- * @brief BENCH_TBB_PIN=1: each thread of the bench's arena pinned to one CPU,
- *        the one of its arena slot -- the TBB counterpart of OMP_PROC_BIND=close.
+ * @brief BENCH_TBB_PIN (on by default, 0 turns it off): each thread of the bench's
+ *        arena pinned to one CPU, the one of its arena slot -- the TBB counterpart
+ *        of OMP_PROC_BIND=close.
  * @details The CPUs are those the process may run on at the arena's creation
  *          (sched_getaffinity: the job's cgroup, taskset), in increasing order;
  *          slot s gets the s-th of them (modulo their count). The static
@@ -1157,11 +1158,13 @@ inline void start_parallel_phase_if_asked(oneapi::tbb::task_arena& a)
  *          arena between every two regions, then ran the serial code (the
  *          reset sweep's scans, the library teams it opens) wherever the kernel
  *          put it, often a socket away from the data first touched by the
- *          arena's -- OpenMP's master stays on its place. Only for a machine the run has to itself: a pinned thread
- * cannot flee a core another process uses, and since every thread spins at the joins, the whole team waits for it --
- * with a 3-job build beside it (nice 19), 14 threads ran 15-30x slower than unpinned; idle, as
- *          fast or a little faster. Linux only; elsewhere the variable is
- *          ignored, and said so.
+ *          arena's -- OpenMP's master stays on its place. On by default;
+ *          BENCH_TBB_PIN=0 for a machine the run shares: a pinned thread
+ *          cannot flee a core another process uses, and since every thread
+ *          spins at the joins, the whole team waits for it -- with a 3-job
+ *          build beside it (nice 19), 14 threads ran 15-30x slower than
+ *          unpinned; idle, as fast or a little faster. Linux only; elsewhere
+ *          the variable is ignored, and said so.
  *          One line on stderr says whether it is on.
  */
 class ArenaPin final : public oneapi::tbb::task_scheduler_observer
@@ -1207,12 +1210,16 @@ class ArenaPin final : public oneapi::tbb::task_scheduler_observer
     cpu_set_t        out_; ///< out of the arena: its slots' CPUs
 };
 
-/// @brief BENCH_TBB_PIN: the pinning observer on @p a, when asked (see ArenaPin).
+/// @brief BENCH_TBB_PIN: the pinning observer on @p a, unless BENCH_TBB_PIN=0 (see ArenaPin).
+/// @details On by default: unpinned, on a 288-CPU GH200 node, TBB at 256 threads
+///          took 50-70 s where pinned it took 14 s (std, 8.5 s): the workers
+///          wandered, and every region waited for the late ones.
 inline void pin_if_asked(oneapi::tbb::task_arena& a)
 {
     const char* v = std::getenv("BENCH_TBB_PIN");
-    if (v == nullptr || v[0] == '\0' || v[0] == '0')
+    if (v != nullptr && v[0] == '0')
     {
+        std::fputs("[bench] BENCH_TBB_PIN=0: arena threads not pinned\n", stderr);
         return;
     }
     #if defined(__linux__)

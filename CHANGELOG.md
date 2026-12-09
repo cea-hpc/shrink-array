@@ -65,6 +65,12 @@ the tag's checksum to the recipe.
   harnesses ran at 8 threads at most, where those give-ups hardly ever happen. A release now
   runs them on a Grace and a Turin node (docs/contributing.md, section 2).
 
+### Changed
+
+- TBB benchmark: `BENCH_TBB_PIN` is on by default (`BENCH_TBB_PIN=0` turns it off). Unpinned, on a
+  GH200 node, TBB at 256 threads took 50-70 s on `zero_int64_1024`, against 14 s pinned (std:
+  8.5 s), which made the TBB speedup curves look far worse than the library is.
+
 ### Fixed
 
 - nvc++ builds the library again (nvhpc 26.3; the nvhpc section of `compile_all.sh` is off by
