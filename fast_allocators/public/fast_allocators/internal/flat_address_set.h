@@ -35,10 +35,11 @@
  *          none). 0 marks an empty slot: the null address is never stored.
  *
  *          Each address carries a 6-bit tag in its low bits, which an address
- *          aligned on #tag_align leaves free: SlabArena keeps there the log2
- *          of the size it handed the slab out at, and frees the slab at that
- *          size whatever size the caller names. The table stays one word a
- *          slot. Lookups ignore the tag.
+ *          aligned on fast_alloc::detail::FlatAddressSet::tag_align leaves
+ *          free: SlabArena keeps there the log2 of the size it handed the
+ *          slab out at, and frees the slab at that size whatever size the
+ *          caller names. The table stays one word a slot. Lookups ignore the
+ *          tag.
  *
  * @note Not thread-safe: SlabArena calls it under its mutex.
  */
