@@ -34,11 +34,14 @@
 #include <cstddef>   // std::size_t
 #include <stdexcept> // std::runtime_error
 #include <string>    // std::string
+#include <utility>   // std::exchange
+#include <vector>    // std::vector (VmRange)
 
 #if defined(__HIP__) || defined(__HIP_PLATFORM_AMD__)
     #define CHUNK_DEVICE_HIP 1
     #include <hip/hip_runtime.h> // hipMalloc, hipMemcpy, ...
 #else
+    #include <cuda.h>         // CUresult, CUmemAllocationProp, ... (types only: VmRange)
     #include <cuda_runtime.h> // cudaMalloc, cudaMemcpy, ...
 #endif
 
@@ -112,6 +115,124 @@ template <typename T>
 
 /// @brief Frees what allocate_pinned() returned (nullptr: nothing); never throws.
 inline void release_pinned(void* p) noexcept;
+
+/**
+ * @brief A range of device virtual addresses reserved once and backed by physical memory piece
+ *        by piece, at its end: what is mapped never moves (DeviceArena's one arena that grows in
+ *        place; conception-arene-unique-vmm-2026-12-08.md).
+ * @details The virtual memory management API: cuMemAddressReserve, cuMemCreate, cuMemMap,
+ *          cuMemSetAccess under CUDA, their hip equivalents under HIP. Under CUDA these are
+ *          driver functions, reached through cudaGetDriverEntryPoint: no libcuda to link, the
+ *          consumer keeps linking the runtime alone. Each map_to() maps one piece, a multiple
+ *          of granule() bytes; unmap_to() gives the newest pieces back whole (a mapping is
+ *          unmapped as it was made). Device memory of the current device, read and written by
+ *          its kernels only; the host goes through copies, as with allocate().
+ */
+class VmRange
+{
+  public:
+    /// @brief The mapping granule of the current device (2 MiB on the GH200, the MI300A, the
+    ///        A100 and the MI250), 0 when the API is missing or the device lacks it. Never throws.
+    [[nodiscard]] static std::size_t granularity() noexcept;
+
+    /// @brief No range: base() nullptr.
+    VmRange() noexcept = default;
+
+    /// @brief Reserves @p bytes of addresses, rounded up to granule(), on the current device;
+    ///        nothing mapped. Throws std::runtime_error where granularity() is 0 or on failure.
+    explicit VmRange(std::size_t bytes);
+
+    ~VmRange()
+    {
+        reset();
+    }
+    VmRange(const VmRange&)            = delete;
+    VmRange& operator=(const VmRange&) = delete;
+    VmRange(VmRange&& o) noexcept
+        : base_(std::exchange(o.base_, nullptr))
+        , reserved_(std::exchange(o.reserved_, 0))
+        , mapped_(std::exchange(o.mapped_, 0))
+        , granule_(std::exchange(o.granule_, 0))
+        , device_(o.device_)
+        , handles_(std::move(o.handles_))
+        , begins_(std::move(o.begins_))
+    {
+        o.handles_.clear();
+        o.begins_.clear();
+    }
+    VmRange& operator=(VmRange&& o) noexcept
+    {
+        if (this != &o)
+        {
+            reset();
+            base_     = std::exchange(o.base_, nullptr);
+            reserved_ = std::exchange(o.reserved_, 0);
+            mapped_   = std::exchange(o.mapped_, 0);
+            granule_  = std::exchange(o.granule_, 0);
+            device_   = o.device_;
+            handles_  = std::move(o.handles_);
+            begins_   = std::move(o.begins_);
+            o.handles_.clear();
+            o.begins_.clear();
+        }
+        return *this;
+    }
+
+    /// @brief The first address; nullptr for no range.
+    [[nodiscard]] void* base() const noexcept
+    {
+        return base_;
+    }
+
+    /// @brief Bytes of addresses reserved (a multiple of granule()).
+    [[nodiscard]] std::size_t reserved() const noexcept
+    {
+        return reserved_;
+    }
+
+    /// @brief Bytes mapped from base(): [base(), base() + mapped()) is usable memory.
+    [[nodiscard]] std::size_t mapped() const noexcept
+    {
+        return mapped_;
+    }
+
+    /// @brief The granule this range maps by.
+    [[nodiscard]] std::size_t granule() const noexcept
+    {
+        return granule_;
+    }
+
+    /// @brief Pieces mapped so far; piece_begin(i): the byte offset where piece i starts (the
+    ///        next one's begin, or mapped(), where it ends).
+    [[nodiscard]] std::size_t pieces() const noexcept
+    {
+        return begins_.size();
+    }
+    [[nodiscard]] std::size_t piece_begin(std::size_t i) const noexcept
+    {
+        return begins_[i];
+    }
+
+    /// @brief Maps [mapped(), @p bytes rounded up to granule()) as one new piece; nothing if
+    ///        that much is mapped already. Throws std::runtime_error past reserved() or when
+    ///        the device has no memory left; nothing changes then.
+    void map_to(std::size_t bytes);
+
+    /// @brief Waits for the device, then unmaps and frees the newest pieces while they start at
+    ///        or past @p bytes. Returns mapped(). Never throws.
+    std::size_t unmap_to(std::size_t bytes) noexcept;
+
+  private:
+    void reset() noexcept; ///< every piece unmapped, the addresses freed
+
+    void*                           base_     = nullptr;
+    std::size_t                     reserved_ = 0;
+    std::size_t                     mapped_   = 0;
+    std::size_t                     granule_  = 0;
+    int                             device_   = 0;
+    std::vector<unsigned long long> handles_; ///< a physical allocation per piece, as opaque words
+    std::vector<std::size_t>        begins_;  ///< where each piece starts
+};
 
 // ---------------------------------------------------------------------------
 
@@ -271,6 +392,296 @@ inline void release_pinned(void* p) noexcept
 #else
     (void)cudaFreeHost(p);
 #endif
+}
+
+namespace vm_detail
+{
+
+#if !defined(CHUNK_DEVICE_HIP)
+/// @brief The driver's virtual memory functions, through cudaGetDriverEntryPoint (no libcuda to
+///        link); ok false when one is missing.
+struct Driver
+{
+    decltype(&::cuDeviceGet)                   device_get   = nullptr;
+    decltype(&::cuDeviceGetAttribute)          attribute    = nullptr;
+    decltype(&::cuMemGetAllocationGranularity) granularity  = nullptr;
+    decltype(&::cuMemAddressReserve)           reserve      = nullptr;
+    decltype(&::cuMemAddressFree)              address_free = nullptr;
+    decltype(&::cuMemCreate)                   create       = nullptr;
+    decltype(&::cuMemRelease)                  release      = nullptr;
+    decltype(&::cuMemMap)                      map          = nullptr;
+    decltype(&::cuMemUnmap)                    unmap        = nullptr;
+    decltype(&::cuMemSetAccess)                set_access   = nullptr;
+    bool                                       ok           = false;
+};
+
+template <typename F>
+inline bool entry_point(const char* name, F& fn) noexcept
+{
+    void* p = nullptr;
+    #if CUDART_VERSION >= 12050
+    cudaDriverEntryPointQueryResult q{};
+    const cudaError_t               e     = cudaGetDriverEntryPointByVersion(name, &p, 12000, cudaEnableDefault, &q);
+    const bool                      found = e == cudaSuccess && q == cudaDriverEntryPointSuccess;
+    #elif CUDART_VERSION >= 12000
+    cudaDriverEntryPointQueryResult q{};
+    const cudaError_t               e     = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault, &q);
+    const bool                      found = e == cudaSuccess && q == cudaDriverEntryPointSuccess;
+    #else
+    const bool found = cudaGetDriverEntryPoint(name, &p, cudaEnableDefault) == cudaSuccess;
+    #endif
+    (void)cudaGetLastError();
+    fn = found ? reinterpret_cast<F>(p) : nullptr;
+    return fn != nullptr;
+}
+
+inline const Driver& driver() noexcept
+{
+    static const Driver d = []
+    {
+        Driver r;
+        r.ok = entry_point("cuDeviceGet", r.device_get) && entry_point("cuDeviceGetAttribute", r.attribute) &&
+               entry_point("cuMemGetAllocationGranularity", r.granularity) &&
+               entry_point("cuMemAddressReserve", r.reserve) && entry_point("cuMemAddressFree", r.address_free) &&
+               entry_point("cuMemCreate", r.create) && entry_point("cuMemRelease", r.release) &&
+               entry_point("cuMemMap", r.map) && entry_point("cuMemUnmap", r.unmap) &&
+               entry_point("cuMemSetAccess", r.set_access);
+        return r;
+    }();
+    return d;
+}
+
+inline CUmemAllocationProp props(int device) noexcept
+{
+    CUmemAllocationProp prop{};
+    prop.type          = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id   = device;
+    return prop;
+}
+
+inline void cu_check(CUresult r, const char* what)
+{
+    if (r != CUDA_SUCCESS)
+    {
+        throw std::runtime_error(std::string("shrink_array::device: ") + what + " failed (CUresult " +
+                                 std::to_string(static_cast<int>(r)) + ")");
+    }
+}
+#else
+inline hipMemAllocationProp props(int device) noexcept
+{
+    hipMemAllocationProp prop{};
+    prop.type          = hipMemAllocationTypePinned;
+    prop.location.type = hipMemLocationTypeDevice;
+    prop.location.id   = device;
+    return prop;
+}
+#endif
+
+/// @brief The granule of @p device, 0 where the API is missing or the device lacks it.
+inline std::size_t granule(int device) noexcept
+{
+    std::size_t g = 0;
+#if defined(CHUNK_DEVICE_HIP)
+    int vmm = 0;
+    if (hipDeviceGetAttribute(&vmm, hipDeviceAttributeVirtualMemoryManagementSupported, device) != hipSuccess ||
+        vmm == 0)
+    {
+        (void)hipGetLastError();
+        return 0;
+    }
+    hipMemAllocationProp prop = props(device);
+    if (hipMemGetAllocationGranularity(&g, &prop, hipMemAllocationGranularityRecommended) != hipSuccess)
+    {
+        g = 0;
+    }
+    (void)hipGetLastError();
+#else
+    const Driver& d = driver();
+    CUdevice      dev{};
+    int           vmm = 0;
+    if (!d.ok || d.device_get(&dev, device) != CUDA_SUCCESS ||
+        d.attribute(&vmm, CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, dev) != CUDA_SUCCESS || vmm == 0)
+    {
+        return 0;
+    }
+    CUmemAllocationProp prop = props(device);
+    if (d.granularity(&g, &prop, CU_MEM_ALLOC_GRANULARITY_RECOMMENDED) != CUDA_SUCCESS)
+    {
+        g = 0;
+    }
+#endif
+    return g;
+}
+
+} // namespace vm_detail
+
+inline std::size_t VmRange::granularity() noexcept
+{
+    int dev = 0;
+#if defined(CHUNK_DEVICE_HIP)
+    if (hipGetDevice(&dev) != hipSuccess || hipFree(nullptr) != hipSuccess) // the runtime up
+    {
+        (void)hipGetLastError();
+        return 0;
+    }
+#else
+    if (cudaGetDevice(&dev) != cudaSuccess || cudaFree(nullptr) != cudaSuccess) // the primary context up
+    {
+        (void)cudaGetLastError();
+        return 0;
+    }
+#endif
+    return vm_detail::granule(dev);
+}
+
+inline VmRange::VmRange(std::size_t bytes)
+{
+#if defined(CHUNK_DEVICE_HIP)
+    check(hipGetDevice(&device_), "hipGetDevice");
+#else
+    check(cudaGetDevice(&device_), "cudaGetDevice");
+#endif
+    granule_ = granularity();
+    if (granule_ == 0)
+    {
+        throw std::runtime_error("shrink_array::device::VmRange: no virtual memory management on this device");
+    }
+    const std::size_t want = (bytes > 0 ? bytes : 1) + granule_ - 1;
+    reserved_              = want / granule_ * granule_;
+#if defined(CHUNK_DEVICE_HIP)
+    void* p = nullptr;
+    check(hipMemAddressReserve(&p, reserved_, granule_, nullptr, 0), "hipMemAddressReserve");
+    base_ = p;
+#else
+    CUdeviceptr p{};
+    vm_detail::cu_check(vm_detail::driver().reserve(&p, reserved_, granule_, 0, 0), "cuMemAddressReserve");
+    base_ = reinterpret_cast<void*>(p);
+#endif
+}
+
+inline void VmRange::map_to(std::size_t bytes)
+{
+    if (base_ == nullptr)
+    {
+        throw std::runtime_error("shrink_array::device::VmRange::map_to: no range");
+    }
+    const std::size_t want = (bytes + granule_ - 1) / granule_ * granule_;
+    if (want <= mapped_)
+    {
+        return;
+    }
+    if (want > reserved_)
+    {
+        throw std::runtime_error("shrink_array::device::VmRange::map_to: past the reservation");
+    }
+    const std::size_t len = want - mapped_;
+    char* const       at  = static_cast<char*>(base_) + mapped_;
+    begins_.reserve(begins_.size() + 1); // no throw after the memory is made
+    handles_.reserve(handles_.size() + 1);
+#if defined(CHUNK_DEVICE_HIP)
+    hipMemAllocationProp            prop = vm_detail::props(device_);
+    hipMemGenericAllocationHandle_t h{};
+    check(hipMemCreate(&h, len, &prop, 0), "hipMemCreate");
+    hipMemAccessDesc acc{};
+    acc.location = prop.location;
+    acc.flags    = hipMemAccessFlagsProtReadWrite;
+    hipError_t e = hipMemMap(at, len, 0, h, 0);
+    if (e == hipSuccess)
+    {
+        e = hipMemSetAccess(at, len, &acc, 1);
+        if (e != hipSuccess)
+        {
+            (void)hipMemUnmap(at, len);
+        }
+    }
+    if (e != hipSuccess)
+    {
+        (void)hipMemRelease(h);
+        check(e, "hipMemMap");
+    }
+    handles_.push_back(reinterpret_cast<unsigned long long>(h));
+#else
+    const vm_detail::Driver&     d    = vm_detail::driver();
+    CUmemAllocationProp          prop = vm_detail::props(device_);
+    CUmemGenericAllocationHandle h{};
+    vm_detail::cu_check(d.create(&h, len, &prop, 0), "cuMemCreate");
+    CUmemAccessDesc acc{};
+    acc.location   = prop.location;
+    acc.flags      = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+    const auto ptr = reinterpret_cast<CUdeviceptr>(at);
+    CUresult   r   = d.map(ptr, len, 0, h, 0);
+    if (r == CUDA_SUCCESS)
+    {
+        r = d.set_access(ptr, len, &acc, 1);
+        if (r != CUDA_SUCCESS)
+        {
+            (void)d.unmap(ptr, len);
+        }
+    }
+    if (r != CUDA_SUCCESS)
+    {
+        (void)d.release(h);
+        vm_detail::cu_check(r, "cuMemMap");
+    }
+    handles_.push_back(static_cast<unsigned long long>(h));
+#endif
+    begins_.push_back(mapped_);
+    mapped_ = want;
+}
+
+inline std::size_t VmRange::unmap_to(std::size_t bytes) noexcept
+{
+    if (begins_.empty() || begins_.back() < bytes)
+    {
+        return mapped_;
+    }
+#if defined(CHUNK_DEVICE_HIP)
+    (void)hipDeviceSynchronize(); // no kernel still on the pieces
+#else
+    (void)cudaDeviceSynchronize();
+#endif
+    while (!begins_.empty() && begins_.back() >= bytes)
+    {
+        char* const       at  = static_cast<char*>(base_) + begins_.back();
+        const std::size_t len = mapped_ - begins_.back();
+#if defined(CHUNK_DEVICE_HIP)
+        (void)hipMemUnmap(at, len);
+        (void)hipMemRelease(reinterpret_cast<hipMemGenericAllocationHandle_t>(handles_.back()));
+#else
+        const vm_detail::Driver& d = vm_detail::driver();
+        (void)d.unmap(reinterpret_cast<CUdeviceptr>(at), len);
+        (void)d.release(static_cast<CUmemGenericAllocationHandle>(handles_.back()));
+#endif
+        mapped_ = begins_.back();
+        begins_.pop_back();
+        handles_.pop_back();
+    }
+#if defined(CHUNK_DEVICE_HIP)
+    (void)hipGetLastError();
+#else
+    (void)cudaGetLastError();
+#endif
+    return mapped_;
+}
+
+inline void VmRange::reset() noexcept
+{
+    if (base_ == nullptr)
+    {
+        return;
+    }
+    (void)unmap_to(0);
+#if defined(CHUNK_DEVICE_HIP)
+    (void)hipMemAddressFree(base_, reserved_);
+    (void)hipGetLastError();
+#else
+    (void)vm_detail::driver().address_free(reinterpret_cast<CUdeviceptr>(base_), reserved_);
+#endif
+    base_     = nullptr;
+    reserved_ = 0;
+    mapped_   = 0;
 }
 
 inline void synchronize()

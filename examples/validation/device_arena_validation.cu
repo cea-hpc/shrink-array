@@ -19,18 +19,22 @@
  * @brief device::DeviceArena (chunk/device/arena.h) on the device: concurrent takes hand
  *        out each buffer once, exhaustion returns nullptr exactly past the last buffer,
  *        given-back buffers are taken again, growth adds an arena tried first, a take goes
- *        to its home shard first, and the buffers handed out do not overlap.
+ *        to its home shard first, and the buffers handed out do not overlap. Then VmRange and
+ *        the arena that grows in place in one (DeviceArena::in_place()), where the device has
+ *        the API and CHUNK_VM_ARENA is not 0.
  *
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON, as device_core_validation. Every case
  *          launches more takers than buffers, so the shards run out under contention and
  *          the failed pops push the tops below zero (normalise() must repair them).
  */
 
-#include <algorithm>     // std::sort, std::count, std::all_of, std::none_of
-#include <cstdio>        // std::printf, std::snprintf
-#include <exception>     // std::exception
-#include <set>           // std::set
-#include <vector>        // std::vector
+#include <algorithm> // std::sort, std::count, std::all_of, std::none_of
+#include <cstddef>   // std::size_t
+#include <stdexcept> // std::runtime_error
+#include <cstdio>    // std::printf, std::snprintf
+#include <exception> // std::exception
+#include <set>       // std::set
+#include <vector>    // std::vector
 
 #include "chunk/device/arena.h"   // DeviceArena, ArenaRef
 #include "chunk/device/backend.h" // allocate, copy, synchronize
@@ -104,7 +108,7 @@ void give_back(Arena& arena, const std::vector<T*>& bufs)
     sd::copy(d_bufs, bufs.data(), bufs.size());
     arena.normalise();
     give_back_kernel<<<static_cast<unsigned>((bufs.size() + 255) / 256), 256>>>(arena.ref(), d_bufs,
-                                                                               static_cast<int>(bufs.size()));
+                                                                                static_cast<int>(bufs.size()));
     sd::synchronize();
     sd::release(d_bufs);
 }
@@ -194,7 +198,8 @@ void take_give_grow()
     const std::vector<T*> grown = non_null(take(arena, 4096));
     expect(arena.arenas() == 2 && arena.buffers() == 1300, "grow(300): two arenas, 1300 buffers");
     expect(grown.size() == 300, "300 takers served after growth");
-    const bool none_old = std::none_of(grown.begin(), grown.end(), [&](const T* p) { return p >= base && p < base + 1000 * S; });
+    const bool none_old =
+        std::none_of(grown.begin(), grown.end(), [&](const T* p) { return p >= base && p < base + 1000 * S; });
     expect(in_arena(grown, lowest(grown), 300) && none_old, "all from the new arena");
     expect(arena.in_use() == 1300, "in_use() == 1300");
 
@@ -216,7 +221,7 @@ void release_free()
     arena.grow(300);
     arena.grow(2000);
     const std::vector<T*> got = non_null(take(arena, 4096)); // the three arenas exhausted
-    char line[160];
+    char                  line[160];
     expect(got.size() == 3300 && distinct(got), "3300 distinct buffers over three arenas");
     expect(arena.release_free() == 0 && arena.arenas() == 3, "every arena in use: none freed");
 
@@ -265,8 +270,8 @@ void home_shards()
     {
         // Interleaved shards (arena.h): buffer i is shard i % n_shards's, the first bump of
         // shard t is buffer t.
-        home = home && got[static_cast<std::size_t>(t)] != nullptr &&
-               (got[static_cast<std::size_t>(t)] - base) / S == t;
+        home =
+            home && got[static_cast<std::size_t>(t)] != nullptr && (got[static_cast<std::size_t>(t)] - base) / S == t;
     }
     expect(home, "each take served by its home shard (home % n_shards)");
 }
@@ -283,6 +288,187 @@ void small_arena()
     expect(non_null(take(empty, 64)).empty() && empty.in_use() == 0, "an arena of 0 buffers: nullptr only");
 }
 
+/// @brief Writes @p v to the @p n elements at @p p.
+__global__ void fill_kernel(T* p, std::size_t n, T v)
+{
+    for (std::size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
+    {
+        p[i] = v;
+    }
+}
+
+/// @brief Whether the @p n elements at @p p all hold @p v.
+bool holds(const T* p, std::size_t n, T v)
+{
+    std::vector<T> h(n);
+    sd::copy(h.data(), p, n);
+    return std::all_of(h.begin(), h.end(), [&](T x) { return x == v; });
+}
+
+void vm_range()
+{
+    const std::size_t g = sd::VmRange::granularity();
+    std::printf("[VmRange] granule %zu bytes\n", g);
+    if (g == 0)
+    {
+        std::printf("  no virtual memory management here: skipped\n");
+        return;
+    }
+    char        line[160];
+    sd::VmRange r(8 * g - 1);
+    expect(r.base() != nullptr && r.reserved() == 8 * g && r.mapped() == 0 && r.pieces() == 0,
+           "reserve 8 g - 1 bytes: 8 granules, nothing mapped");
+    r.map_to(1);
+    expect(r.mapped() == g && r.pieces() == 1, "map_to(1): one granule, one piece");
+    T* const          base = static_cast<T*>(r.base());
+    const std::size_t per  = g / sizeof(T);
+    fill_kernel<<<64, 256>>>(base, per, 1.0);
+    sd::synchronize();
+    r.map_to(3 * g + 1);
+    std::snprintf(line, sizeof line, "map_to(3 g + 1): %zu granules, %zu pieces, the base kept", r.mapped() / g,
+                  r.pieces());
+    expect(r.mapped() == 4 * g && r.pieces() == 2 && r.piece_begin(1) == g && r.base() == base, line);
+    fill_kernel<<<64, 256>>>(base + per, 3 * per, 2.0);
+    sd::synchronize();
+    expect(holds(base, per, 1.0) && holds(base + per, 3 * per, 2.0), "the first piece unmoved, the second usable");
+    r.map_to(2 * g);
+    expect(r.mapped() == 4 * g && r.pieces() == 2, "map_to() under mapped(): nothing");
+    bool threw = false;
+    try
+    {
+        r.map_to(8 * g + 1);
+    }
+    catch (const std::runtime_error&)
+    {
+        threw = true;
+    }
+    expect(threw && r.mapped() == 4 * g && r.pieces() == 2, "past the reservation: throws, nothing changed");
+    expect(r.unmap_to(2 * g) == 4 * g && r.pieces() == 2, "unmap_to(2 g): no piece starts past it, nothing");
+    expect(r.unmap_to(g) == g && r.pieces() == 1 && holds(base, per, 1.0),
+           "unmap_to(g): the piece from g goes, the first holds");
+    r.map_to(8 * g);
+    fill_kernel<<<64, 256>>>(base + per, 7 * per, 3.0);
+    sd::synchronize();
+    expect(r.mapped() == 8 * g && r.pieces() == 2 && holds(base + per, 7 * per, 3.0),
+           "mapped again to the reservation's end");
+    expect(r.unmap_to(0) == 0 && r.pieces() == 0, "unmap_to(0): nothing mapped");
+    sd::VmRange moved(std::move(r));
+    expect(r.base() == nullptr && moved.base() == base, "moved: the range follows, the source is empty");
+}
+
+/// @brief Index of buffer @p p from @p base.
+long long index_of(const T* p, const T* base)
+{
+    return static_cast<long long>((p - base) / S);
+}
+
+/// A hint of 2^15 buffers of 8 KiB (256 MiB): over vm_min_granules granules of 2 MiB.
+constexpr unsigned long long vm_hint = 1ULL << 15;
+
+void in_place()
+{
+    Arena arena(1000, sd::Memory::device, false, vm_hint);
+    std::printf("[in place] S=%u, 1000 buffers, at most 2^15: in_place() %d\n", S, arena.in_place() ? 1 : 0);
+    if (!arena.in_place())
+    {
+        std::printf("  no virtual range (no API, or CHUNK_VM_ARENA=0): skipped\n");
+        return;
+    }
+    const unsigned long long per = sd::VmRange::granularity() / (S * sizeof(T)); // buffers per granule
+    const auto               up  = [&](unsigned long long b) { return (b + per - 1) / per * per; };
+    char                     line[200];
+
+    const std::vector<T*>    first = take(arena, 4096);
+    const std::vector<T*>    got   = non_null(first);
+    const unsigned long long n0    = arena.buffers();
+    std::snprintf(line, sizeof line, "1000 asked: %llu buffers (whole granules), %zu taken", n0, got.size());
+    expect(n0 == up(1000) && got.size() == n0 && distinct(got), line);
+    const T* const base = lowest(got);
+    expect(in_arena(got, base, n0) && filled_by_owner(first), "one range, no overlap");
+
+    arena.grow(300);
+    const unsigned long long n1 = arena.buffers();
+    std::snprintf(line, sizeof line, "grow(300): %d arena(s), %llu buffers", arena.arenas(), n1);
+    expect(arena.arenas() == 1 && n1 == up(n0 + 300), line);
+    expect(filled_by_owner(first), "the old buffers unmoved, their contents kept");
+    const std::vector<T*> grown = non_null(take(arena, 4096));
+    const bool tail = std::all_of(grown.begin(), grown.end(),
+                                  [&](const T* p) { return index_of(p, base) >= static_cast<long long>(n0); });
+    expect(grown.size() == n1 - n0 && distinct(grown) && in_arena(grown, base, n1) && tail,
+           "the new buffers, past the old ones, in the same range");
+
+    // Everything back but one buffer of the new piece: it stays.
+    std::vector<T*> back = got;
+    back.insert(back.end(), grown.begin() + 1, grown.end());
+    give_back(arena, back);
+    unsigned long long used = 0;
+    expect(arena.release_free(0, &used) == 0 && used == 1 && arena.buffers() == n1,
+           "a buffer in use in the newest piece: nothing given back");
+    give_back(arena, {grown.front()});
+    const unsigned long long freed = arena.release_free(0, &used);
+    std::snprintf(line, sizeof line, "all free: %llu buffers given back, %llu left, %llu in use", freed,
+                  arena.buffers(), used);
+    expect(freed == n1 - n0 && arena.buffers() == n0 && used == 0 && arena.in_use() == 0, line);
+    const std::vector<T*> again     = take(arena, 4096);
+    const std::vector<T*> again_got = non_null(again);
+    expect(again_got.size() == n0 && distinct(again_got) && in_arena(again_got, base, n0) && filled_by_owner(again),
+           "the first piece serves its buffers again, none past it");
+    expect(arena.release_free() == 0 && arena.buffers() == n0, "the first piece is kept");
+
+    // Past the reservation (twice the hint): an arena behind the range; freed, the range grows again.
+    give_back(arena, again_got);
+    arena.grow(2 * vm_hint);
+    std::snprintf(line, sizeof line, "grow(2^16), past the reservation: %d arenas, %llu buffers", arena.arenas(),
+                  arena.buffers());
+    expect(arena.arenas() == 2 && arena.buffers() == n0 + 2 * vm_hint && arena.in_place(), line);
+    const std::vector<T*> big = non_null(take(arena, 1024));
+    expect(big.size() == 1024 && distinct(big), "the arena behind serves");
+    give_back(arena, big);
+    expect(arena.release_free() == 2 * vm_hint && arena.arenas() == 1, "the arena behind freed, the range kept");
+    arena.grow(300);
+    expect(arena.arenas() == 1 && arena.buffers() == up(n0 + 300), "the range grows in place again");
+    const std::vector<T*> last = take(arena, 4096);
+    expect(non_null(last).size() == arena.buffers() && distinct(non_null(last)) && filled_by_owner(last),
+           "every buffer of the range taken once");
+}
+
+/// @brief A zero_fill range: its new buffers read zero bytes, also where a piece given back,
+///        dirty, is mapped again.
+void in_place_zero_fill()
+{
+    Arena arena(1000, sd::Memory::device, true, vm_hint);
+    if (!arena.in_place())
+    {
+        return;
+    }
+    std::printf("[in place, zero_fill] S=%u\n", S);
+    const auto zeros = [](const T* base, unsigned long long from, unsigned long long to)
+    {
+        bool ok = true;
+        for (unsigned long long i = from; i < to; ++i)
+        {
+            ok = ok && holds(base + i * S, S, 0.0);
+        }
+        return ok;
+    };
+    const std::vector<T*>    a    = non_null(take(arena, 4096)); // every buffer, written by its taker
+    const T* const           base = lowest(a);
+    const unsigned long long n0   = arena.buffers();
+    arena.grow(300);
+    const unsigned long long n1 = arena.buffers();
+    expect(zeros(base, n0, n1), "the grown piece reads zero bytes");
+    // The new piece dirtied (never taken: its bumps untouched), the first one cleared as givers
+    // back do, everything back: the new piece goes.
+    fill_kernel<<<64, 256>>>(const_cast<T*>(base) + n0 * S, (n1 - n0) * S, 5.0);
+    fill_kernel<<<64, 256>>>(const_cast<T*>(base), n0 * S, 0.0);
+    sd::synchronize();
+    give_back(arena, a);
+    const unsigned long long freed = arena.release_free();
+    expect(freed == n1 - n0 && arena.buffers() == n0, "the dirty piece given back");
+    arena.grow(300);
+    expect(arena.buffers() == n1 && zeros(base, n0, n1), "mapped again: zero bytes");
+}
+
 } // namespace
 
 int main()
@@ -294,6 +480,9 @@ int main()
         release_free();
         home_shards();
         small_arena();
+        vm_range();
+        in_place();
+        in_place_zero_fill();
     }
     catch (const std::exception& e)
     {

@@ -870,7 +870,9 @@ Array<T, S, V>::Array(std::int64_t       n,
     , first_arena_(arena_buffers)
     , arena_(arena_buffers,
              where,
-             zero_filled_v<T, S, V> || mark_units_v<T, S> != 0) // the bits behind a buffer start clear
+             zero_filled_v<T, S, V> || mark_units_v<T, S> != 0, // the bits behind a buffer start clear
+             static_cast<unsigned long long>(n_chunks_))        // a buffer per chunk at most: a large
+                                                                // array's arena grows in place
 {
     if (V == Variant::zero && !same_value(constant, T{}))
     {

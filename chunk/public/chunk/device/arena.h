@@ -53,11 +53,23 @@
  *            zero and a bump past the shard's length).
  *          - Between phases the host grows (DeviceArena::grow): a new arena, the old buffers
  *            do not move, the descriptors that point into them stay valid.
+ *          - A large array in device memory has one arena, a virtual range that grows in place
+ *            (VmRange): a growth maps the range's next piece and lengthens every shard, so take()
+ *            sees one arena of thick shards whatever the growth, as an arena made whole at once
+ *            (kokkos_shrink_bench zero_any 2^27 from 1/64, large windows: 289 ms against 335 on
+ *            the GH200, 625 against 721 on the MI300A; the window rewrite at the level of the
+ *            whole arena). Chosen at construction (DeviceArena::DeviceArena): Memory::device,
+ *            the API there, and an array of at least vm_min_granules granules, so that the
+ *            granule a mapping rounds up to stays a small share (an array of 8 MiB would take
+ *            a quarter more). CHUNK_VM_ARENA=0 in the environment keeps the arenas, =1 takes
+ *            the range for any array the arena is told the size of. Past its reservation the
+ *            range stops growing: the next growths add arenas behind it.
  *          - Between phases the host gives back to the device the arenas none of whose buffers
  *            is in use (DeviceArena::release_free, after a compression pass), keeping a reserve
  *            of free buffers in the others: the arenas only grew, and an array whose chunks
  *            folded back held their buffers until its end (kokkos_shrink_bench, MI300A: 0.47 GB
- *            free against 1.51 GB in use, zero_any; 3.1 GB against 19.2 GB, zero).
+ *            free against 1.51 GB in use, zero_any; 3.1 GB against 19.2 GB, zero). The range
+ *            gives back its newest pieces none of whose buffers is in use, the same way.
  *
  *          A write kernel and the compression pass never run together (one role per kernel,
  *          docs/gpu_design.md, section 3): the kernel boundary orders a push before the pop
@@ -67,7 +79,7 @@
 #include <algorithm>   // std::stable_sort
 #include <atomic>      // std::atomic_ref (take_host)
 #include <cstddef>     // std::size_t
-#include <cstdlib>     // std::getenv, std::atoll (CHUNK_EXP_VM_ARENA)
+#include <cstdlib>     // std::getenv (CHUNK_VM_ARENA)
 #include <numeric>     // std::iota
 #include <stdexcept>   // std::runtime_error
 #include <type_traits> // std::is_trivially_copyable_v
@@ -75,11 +87,8 @@
 #include <vector>      // std::vector
 
 #include "chunk/device/atomics.h"       // fetch_add, fetch_and, fetch_or, load
-#include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize
+#include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize, VmRange
 #include "chunk/internal/host_device.h" // CHUNK_HD
-#if defined(CHUNK_EXP_VM_ARENA) && !defined(CHUNK_DEVICE_HIP)
-    #include <cuda.h> // cuMemAddressReserve, cuMemCreate, cuMemMap, ... (prototype: link -lcuda)
-#endif
 
 namespace shrink_array::device
 {
@@ -93,6 +102,11 @@ static_assert(2 * mask_words <= 32, "the two masks share one 32-word line");
 
 /// Most arenas a DeviceArena may have (grow() adds one).
 inline constexpr int max_arenas = 64;
+
+/// Granules (VmRange::granularity(), 2 MiB) an array's buffers reach at least, one per chunk,
+/// for its arena to be a virtual range: what a mapping rounds up to, a granule at most, stays
+/// under 1/64 of them.
+inline constexpr unsigned long long vm_min_granules = 64;
 
 /// @brief One shard's counters, alone on a 128-byte line.
 struct alignas(128) Shard
@@ -193,8 +207,14 @@ class DeviceArena
     /// @brief A first arena of @p n_buffers buffers (none if 0: take() returns nullptr), its
     ///        buffers and bookkeeping in @p where memory (shared: take_host(), give_back_host()).
     ///        @p zero_fill: every arena's buffers of zero bytes when it is added (zero_filled_v;
-    ///        the givers back keep them so).
-    explicit DeviceArena(unsigned long long n_buffers, Memory where = Memory::device, bool zero_fill = false);
+    ///        the givers back keep them so). @p max_buffers: the buffers the array may hold at
+    ///        once, one per chunk (0: unknown). Known, in device memory and of vm_min_granules
+    ///        granules at least, the arena is one virtual range of twice that, which grows in
+    ///        place (VmRange; CHUNK_VM_ARENA); its buffers() then round up to the granule.
+    explicit DeviceArena(unsigned long long n_buffers,
+                         Memory             where       = Memory::device,
+                         bool               zero_fill   = false,
+                         unsigned long long max_buffers = 0);
     ~DeviceArena();
     DeviceArena(const DeviceArena&)            = delete;
     DeviceArena& operator=(const DeviceArena&) = delete;
@@ -207,8 +227,16 @@ class DeviceArena
         return ref_;
     }
 
-    /// @brief A new arena of @p more buffers, tried first by take(). Between phases only.
+    /// @brief A new arena of @p more buffers, tried first by take(); in a virtual range, @p more
+    ///        buffers at least mapped at its end (rounded up to the granule). Between phases only.
     void grow(unsigned long long more);
+
+    /// @brief Whether the first arena is a virtual range that grows in place (see the
+    ///        constructor). Once it is full, arenas follow it: arenas() > 1.
+    [[nodiscard]] bool in_place() const noexcept
+    {
+        return vm_.base() != nullptr;
+    }
 
     /// @brief Every shard's top back to >= 0 and bump clamped to its length (a kernel):
     ///        before a kernel that gives back. Asynchronous.
@@ -243,6 +271,8 @@ class DeviceArena
     ///        others keep free buffers for an eighth of those in use (the growth step: the next
     ///        phase does not grow again at once), and @p keep at least, and one arena is left.
     ///        Between phases, after the give backs; the free stack is compacted. Waits.
+    ///        In a virtual range: its newest pieces, none of whose buffers is in use, on the
+    ///        same terms (the first piece is kept).
     ///        Returns the buffers freed; with @p in_use_after, the buffers in use, counted
     ///        (also with one arena), which spares the caller an in_use() after it.
     unsigned long long release_free(unsigned long long keep = 0, unsigned long long* in_use_after = nullptr);
@@ -267,18 +297,18 @@ class DeviceArena
     void normalise_host();
 
   private:
-#if defined(CHUNK_EXP_VM_ARENA)
-    // Prototype: Memory::device arenas as one virtual range, mapped piece by piece (one arena
-    // whatever the growth; conception-arene-unique-vmm-2026-12-08.md).
-    void               grow_vm(unsigned long long more);
-    void               vm_map(std::size_t bytes);
-    void*              vm_base_     = nullptr;
-    std::size_t        vm_reserved_ = 0;
-    std::size_t        vm_mapped_   = 0;
-    std::size_t        vm_gran_     = 0;
-    std::vector<void*>       vm_handles_; ///< the physical pieces, as opaque words
-    std::vector<std::size_t> vm_pieces_;  ///< their lengths, from vm_base_ on
-#endif
+    /// @brief The virtual range of the first arena (in_place()) longer by @p more buffers;
+    ///        false, nothing changed, when it would pass the reservation.
+    bool grow_in_place(unsigned long long more);
+
+    /// @brief release_free() of the one arena of a virtual range: its newest pieces.
+    unsigned long long release_in_place(unsigned long long keep, unsigned long long* in_use_after);
+
+    /// @brief The free stack able to hold @p entries (the old ones kept at their offsets).
+    void fit_stack(unsigned long long entries);
+
+    VmRange                      vm_;            ///< the first arena's addresses, if in_place()
+    unsigned long long           stack_cap_ = 0; ///< entries the free stack holds
     std::vector<T*>              bases_;
     std::vector<Shard*>          shards_;
     std::vector<unsigned*>       masks_;
@@ -446,8 +476,7 @@ ArenaRef<T, S>::take_from(const ArenaDesc<T, S>& ar, int s, unsigned stack_bits)
         const long long top = fetch_add(&sh.top, -1LL) - 1;
         if (top >= 0)
         {
-            return free_stack[ar.stack_slot(static_cast<unsigned long long>(s),
-                                            static_cast<unsigned long long>(top))];
+            return free_stack[ar.stack_slot(static_cast<unsigned long long>(s), static_cast<unsigned long long>(top))];
         }
         // Nothing is pushed while a phase takes: the segment stays empty until the next pass.
         (void)fetch_and(&ar.stacked()[s / 32], ~(1U << (s % 32)));
@@ -468,8 +497,8 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
         const ArenaDesc<T, S>& ar = arenas[a];
         if (ar.owns(buf))
         {
-            const unsigned long long s   = ar.shard_of(buf);
-            const long long          top = fetch_add(&ar.shards[s].top, 1LL);
+            const unsigned long long s                                         = ar.shard_of(buf);
+            const long long          top                                       = fetch_add(&ar.shards[s].top, 1LL);
             free_stack[ar.stack_slot(s, static_cast<unsigned long long>(top))] = buf;
             // The mask is 4 words: every buffer a pass gives back went through an atomic on
             // them (MI300A, a connectivity's 2^20 chunks into motifs). The pass only pushes,
@@ -493,46 +522,64 @@ __device__ void ArenaRef<T, S>::give_back(T* buf) const noexcept
 // ---------------------------------------------------------------------------
 // DeviceArena
 
+namespace detail
+{
+
+/// @brief CHUNK_VM_ARENA: 0 (the arenas), 1 (a virtual range for any array of known size), -1
+///        unset or empty (the size decides). Read once.
+[[nodiscard]] inline int vm_arena_env() noexcept
+{
+    static const int v = []
+    {
+        const char* e = std::getenv("CHUNK_VM_ARENA");
+        return e == nullptr || *e == '\0' ? -1 : (*e == '0' ? 0 : 1);
+    }();
+    return v;
+}
+
+} // namespace detail
+
+/// @details The range reserves twice @p max_buffers: an array holds more than a buffer per chunk
+///          for a while (spare slots, the lost list, a resize()), and addresses cost nothing
+///          (128 TiB). A range that cannot be had leaves the arenas, silently.
 template <typename T, unsigned int S>
-DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers, Memory where, bool zero_fill)
+DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers,
+                               Memory             where,
+                               bool               zero_fill,
+                               unsigned long long max_buffers)
     : where_(where), zero_fill_(zero_fill)
 {
-    d_descs_    = allocate<ArenaDesc<T, S>>(max_arenas, where_);
-    d_used_     = allocate<unsigned long long>(max_arenas);
-    ref_.arenas = d_descs_;
+    d_descs_      = allocate<ArenaDesc<T, S>>(max_arenas, where_);
+    d_used_       = allocate<unsigned long long>(max_arenas);
+    ref_.arenas   = d_descs_;
+    const int env = detail::vm_arena_env();
+    if (where_ == Memory::device && max_buffers > 0 && env != 0)
+    {
+        const std::size_t        gran = VmRange::granularity();
+        const std::size_t        slot = static_cast<std::size_t>(S) * sizeof(T);
+        const unsigned long long most = max_buffers > n_buffers ? max_buffers : n_buffers;
+        if (gran != 0 && (env == 1 || static_cast<std::size_t>(most) * slot >= vm_min_granules * gran))
+        {
+            try
+            {
+                vm_ = VmRange(2 * static_cast<std::size_t>(most) * slot);
+            }
+            catch (const std::runtime_error&)
+            {
+                // the arenas
+            }
+        }
+    }
     grow(n_buffers);
 }
 
 template <typename T, unsigned int S>
 DeviceArena<T, S>::~DeviceArena()
 {
-#if defined(CHUNK_EXP_VM_ARENA)
-    if (vm_base_ != nullptr)
-    {
-        synchronize();
-        std::size_t off = 0;
-        for (std::size_t k = 0; k < vm_handles_.size(); ++k)
-        {
-            char* const at = static_cast<char*>(vm_base_) + off;
-    #if defined(CHUNK_DEVICE_HIP)
-            (void)hipMemUnmap(at, vm_pieces_[k]);
-            (void)hipMemRelease(reinterpret_cast<hipMemGenericAllocationHandle_t>(vm_handles_[k]));
-    #else
-            (void)cuMemUnmap(reinterpret_cast<CUdeviceptr>(at), vm_pieces_[k]);
-            (void)cuMemRelease(reinterpret_cast<CUmemGenericAllocationHandle>(vm_handles_[k]));
-    #endif
-            off += vm_pieces_[k];
-        }
-    #if defined(CHUNK_DEVICE_HIP)
-        (void)hipMemAddressFree(vm_base_, vm_reserved_);
-    #else
-        (void)cuMemAddressFree(reinterpret_cast<CUdeviceptr>(vm_base_), vm_reserved_);
-    #endif
-    }
-#endif
+    // vm_, after this body: waits for the device, unmaps, frees the addresses.
     for (T* b : bases_)
     {
-        release(b);
+        release(b); // nullptr for the range
     }
     for (Shard* sh : shards_)
     {
@@ -556,13 +603,10 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     {
         return;
     }
-#if defined(CHUNK_EXP_VM_ARENA)
-    if (where_ == Memory::device)
+    if (in_place() && descs_.size() <= 1 && grow_in_place(more))
     {
-        grow_vm(more);
         return;
     }
-#endif
     if (descs_.size() >= static_cast<std::size_t>(max_arenas))
     {
         throw std::runtime_error("shrink_array::device::DeviceArena::grow: more than max_arenas arenas");
@@ -578,7 +622,7 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     }
     Shard* shards = allocate<Shard>(n_shards, where_);
     zero(shards, n_shards);
-    std::vector<unsigned>    mask(32, 0U); // 32 words: the two masks alone on their 128-byte line
+    std::vector<unsigned> mask(32, 0U); // 32 words: the two masks alone on their 128-byte line
     for (int s = 0; s < n_shards; ++s)
     {
         if (static_cast<unsigned long long>(s) < more)
@@ -588,20 +632,31 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     }
     unsigned* avail = allocate<unsigned>(mask.size(), where_);
     copy(avail, mask.data(), mask.size());
-    T** stack = allocate<T*>(static_cast<std::size_t>(total_ + more), where_);
-    if (ref_.free_stack != nullptr)
-    {
-        copy(stack, ref_.free_stack, static_cast<std::size_t>(total_));
-        release(ref_.free_stack);
-    }
+    fit_stack(total_ + more);
     bases_.push_back(base);
     shards_.push_back(shards);
     masks_.push_back(avail);
     descs_.push_back(ArenaDesc<T, S>{base, more, total_, shards, avail});
     total_ += more;
     copy(d_descs_, descs_.data(), descs_.size());
+    ref_.n_arenas = static_cast<int>(descs_.size());
+}
+
+template <typename T, unsigned int S>
+void DeviceArena<T, S>::fit_stack(unsigned long long entries)
+{
+    if (entries <= stack_cap_)
+    {
+        return;
+    }
+    T** stack = allocate<T*>(static_cast<std::size_t>(entries), where_);
+    if (ref_.free_stack != nullptr)
+    {
+        copy(stack, ref_.free_stack, static_cast<std::size_t>(total_));
+        release(ref_.free_stack);
+    }
     ref_.free_stack = stack;
-    ref_.n_arenas   = static_cast<int>(descs_.size());
+    stack_cap_      = entries;
 }
 
 template <typename T, unsigned int S>
@@ -651,20 +706,14 @@ template <typename T, unsigned int S>
 unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsigned long long* in_use_after)
 {
     const int n = ref_.n_arenas;
+    if (in_place() && n == 1)
+    {
+        return release_in_place(keep, in_use_after);
+    }
     if (n <= 1 && in_use_after == nullptr)
     {
         return 0;
     }
-#if defined(CHUNK_EXP_VM_ARENA)
-    if (vm_base_ != nullptr) // one arena: nothing freed (the prototype gives no page back)
-    {
-        if (in_use_after != nullptr)
-        {
-            *in_use_after = in_use();
-        }
-        return 0;
-    }
-#endif
     const std::vector<unsigned long long> used   = count_used();
     unsigned long long                    in_use = 0;
     for (const unsigned long long u : used)
@@ -691,7 +740,9 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsi
     for (const int a : order)
     {
         const unsigned long long len = descs_[static_cast<std::size_t>(a)].n;
-        if (used[static_cast<std::size_t>(a)] == 0 && kept > 1 && free_left - len >= reserve)
+        // The range stays (bases_ nullptr): the arenas behind it go first, then it grows again.
+        if (used[static_cast<std::size_t>(a)] == 0 && kept > 1 && free_left - len >= reserve &&
+            bases_[static_cast<std::size_t>(a)] != nullptr)
         {
             drop[static_cast<std::size_t>(a)] = true;
             --kept;
@@ -735,104 +786,30 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsi
     total_ -= freed;
     copy(d_descs_, descs_.data(), descs_.size());
     ref_.free_stack = stack;
+    stack_cap_      = total_;
     ref_.n_arenas   = static_cast<int>(descs_.size());
     return freed;
 }
 
-#if defined(CHUNK_EXP_VM_ARENA)
+/// @details The interleaved shards: a larger n lengthens every shard, their bumps go on, the
+///          free-stack entries keep their places. The buffers are those the mapped bytes hold
+///          whole, the granule's tail included.
 template <typename T, unsigned int S>
-void DeviceArena<T, S>::vm_map(std::size_t bytes)
-{
-    #if defined(CHUNK_DEVICE_HIP)
-    int dev = 0;
-    check(hipGetDevice(&dev), "hipGetDevice");
-    hipMemAllocationProp prop{};
-    prop.type          = hipMemAllocationTypePinned;
-    prop.location.type = hipMemLocationTypeDevice;
-    prop.location.id   = dev;
-    if (vm_gran_ == 0)
-    {
-        check(hipMemGetAllocationGranularity(&vm_gran_, &prop, hipMemAllocationGranularityRecommended),
-              "hipMemGetAllocationGranularity");
-        const char* gb = std::getenv("CHUNK_VM_RESERVE_GB");
-        vm_reserved_   = static_cast<std::size_t>(gb != nullptr ? std::atoll(gb) : 16) << 30;
-        vm_reserved_   = (vm_reserved_ + vm_gran_ - 1) / vm_gran_ * vm_gran_;
-        check(hipMemAddressReserve(&vm_base_, vm_reserved_, vm_gran_, nullptr, 0), "hipMemAddressReserve");
-    }
-    #else
-    int dev = 0;
-    check(cudaGetDevice(&dev), "cudaGetDevice");
-    CUmemAllocationProp prop{};
-    prop.type          = CU_MEM_ALLOCATION_TYPE_PINNED;
-    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-    prop.location.id   = dev;
-    const auto cu      = [](CUresult r, const char* what)
-    {
-        if (r != CUDA_SUCCESS)
-        {
-            throw std::runtime_error(std::string("shrink_array::device: ") + what + " failed");
-        }
-    };
-    if (vm_gran_ == 0)
-    {
-        cu(cuMemGetAllocationGranularity(&vm_gran_, &prop, CU_MEM_ALLOC_GRANULARITY_RECOMMENDED),
-           "cuMemGetAllocationGranularity");
-        const char* gb = std::getenv("CHUNK_VM_RESERVE_GB");
-        vm_reserved_   = static_cast<std::size_t>(gb != nullptr ? std::atoll(gb) : 16) << 30;
-        vm_reserved_   = (vm_reserved_ + vm_gran_ - 1) / vm_gran_ * vm_gran_;
-        CUdeviceptr base{};
-        cu(cuMemAddressReserve(&base, vm_reserved_, vm_gran_, 0, 0), "cuMemAddressReserve");
-        vm_base_ = reinterpret_cast<void*>(base);
-    }
-    #endif
-    const std::size_t want = (bytes + vm_gran_ - 1) / vm_gran_ * vm_gran_;
-    if (want <= vm_mapped_)
-    {
-        return;
-    }
-    if (want > vm_reserved_)
-    {
-        throw std::runtime_error(
-            "shrink_array::device::DeviceArena: past the virtual reservation (CHUNK_VM_RESERVE_GB)");
-    }
-    const std::size_t len = want - vm_mapped_;
-    char* const       at  = static_cast<char*>(vm_base_) + vm_mapped_;
-    #if defined(CHUNK_DEVICE_HIP)
-    hipMemGenericAllocationHandle_t h{};
-    check(hipMemCreate(&h, len, &prop, 0), "hipMemCreate");
-    check(hipMemMap(at, len, 0, h, 0), "hipMemMap");
-    hipMemAccessDesc acc{};
-    acc.location = prop.location;
-    acc.flags    = hipMemAccessFlagsProtReadWrite;
-    check(hipMemSetAccess(at, len, &acc, 1), "hipMemSetAccess");
-    vm_handles_.push_back(reinterpret_cast<void*>(h));
-    #else
-    CUmemGenericAllocationHandle h{};
-    cu(cuMemCreate(&h, len, &prop, 0), "cuMemCreate");
-    cu(cuMemMap(reinterpret_cast<CUdeviceptr>(at), len, 0, h, 0), "cuMemMap");
-    CUmemAccessDesc acc{};
-    acc.location = prop.location;
-    acc.flags    = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-    cu(cuMemSetAccess(reinterpret_cast<CUdeviceptr>(at), len, &acc, 1), "cuMemSetAccess");
-    vm_handles_.push_back(reinterpret_cast<void*>(h));
-    #endif
-    vm_pieces_.push_back(len);
-    vm_mapped_ = want;
-}
-
-/// @details Prototype: one arena whose tail is mapped. The shards are interleaved, so a larger
-///          n lengthens every shard: their bumps go on, the free-stack entries keep their
-///          places (the stack is reallocated larger and copied, as before). Between phases.
-template <typename T, unsigned int S>
-void DeviceArena<T, S>::grow_vm(unsigned long long more)
+bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
 {
     const std::size_t        slot  = static_cast<std::size_t>(S) * sizeof(T);
     const unsigned long long old_n = total_;
-    vm_map(static_cast<std::size_t>(old_n + more) * slot);
-    const auto new_n = static_cast<unsigned long long>(vm_mapped_ / slot); // the granule's tail too
-    T* const   base  = static_cast<T*>(vm_base_);
+    const std::size_t        need  = static_cast<std::size_t>(old_n + more) * slot;
+    if (need > vm_.reserved())
+    {
+        return false;
+    }
+    vm_.map_to(need);
+    const auto new_n = static_cast<unsigned long long>(vm_.mapped() / slot);
+    T* const   base  = static_cast<T*>(vm_.base());
     if (zero_fill_)
     {
+        // From the old end: a buffer that straddled a piece given back has its head there.
         zero(base + old_n * S, static_cast<std::size_t>(new_n - old_n) * S);
     }
     if (descs_.empty())
@@ -841,6 +818,7 @@ void DeviceArena<T, S>::grow_vm(unsigned long long more)
         zero(shards, n_shards);
         unsigned* masks = allocate<unsigned>(32, where_);
         zero(masks, 32);
+        bases_.push_back(nullptr); // not allocate()'s: vm_ frees it
         shards_.push_back(shards);
         masks_.push_back(masks);
         descs_.push_back(ArenaDesc<T, S>{base, 0, 0, shards, masks});
@@ -850,7 +828,7 @@ void DeviceArena<T, S>::grow_vm(unsigned long long more)
         normalise(); // the bumps a phase overran back to the old lengths, before n grows
         synchronize();
     }
-    // Every shard of the larger arena may hold a buffer: its avail bit set (a stale bit costs a
+    // Every shard of the longer arena may hold a buffer: its avail bit set (a stale bit costs a
     // look); the stacked bits stay.
     std::vector<unsigned> mask(32, 0U);
     copy(mask.data(), masks_[0], mask.size());
@@ -862,19 +840,111 @@ void DeviceArena<T, S>::grow_vm(unsigned long long more)
         }
     }
     copy(masks_[0], mask.data(), mask.size());
-    T** stack = allocate<T*>(static_cast<std::size_t>(new_n), where_);
-    if (ref_.free_stack != nullptr)
-    {
-        copy(stack, ref_.free_stack, static_cast<std::size_t>(old_n));
-        release(ref_.free_stack);
-    }
+    fit_stack(new_n);
     descs_[0].n = new_n;
     total_      = new_n;
     copy(d_descs_, descs_.data(), 1);
-    ref_.free_stack = stack;
-    ref_.n_arenas   = 1;
+    ref_.n_arenas = 1;
+    return true;
 }
-#endif
+
+/// @details The newest pieces past the first go while the free buffers left keep the reserve,
+///          as release_free() drops arenas; the buffers a piece holds whole or in part go with
+///          it. Then the shards and the free stack, on the host: the buffers of those pieces in
+///          use (bumped and not stacked) put the cut back past them; the cut made, each shard's
+///          segment keeps its entries before it, in order, and its bump is clamped. Nothing is
+///          read when the reserve forbids it, the common case (the bench's 2242 passes freed no
+///          arena): one count, as with arenas.
+template <typename T, unsigned int S>
+unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, unsigned long long* in_use_after)
+{
+    const unsigned long long in_use = count_used()[0];
+    if (in_use_after != nullptr)
+    {
+        *in_use_after = in_use;
+    }
+    const std::size_t        slot    = static_cast<std::size_t>(S) * sizeof(T);
+    const unsigned long long n       = total_;
+    const unsigned long long reserve = in_use / 8 > keep ? in_use / 8 : keep;
+    const auto               cut_at  = [&](std::size_t q)
+    { return q < vm_.pieces() ? static_cast<unsigned long long>(vm_.piece_begin(q) / slot) : n; };
+    unsigned long long free_left = n - in_use;
+    std::size_t        q         = vm_.pieces(); // the pieces from q on go
+    while (q > 1)
+    {
+        const unsigned long long len = cut_at(q) - cut_at(q - 1);
+        if (free_left < len || free_left - len < reserve)
+        {
+            break;
+        }
+        free_left -= len;
+        --q;
+    }
+    if (q == vm_.pieces())
+    {
+        return 0;
+    }
+    std::vector<Shard> sh(static_cast<std::size_t>(n_shards));
+    copy(sh.data(), shards_[0], sh.size()); // normalised by count_used()
+    std::vector<T*> stack(static_cast<std::size_t>(n));
+    copy(stack.data(), ref_.free_stack, stack.size());
+    const ArenaDesc<T, S>& ar = descs_[0];
+    std::vector<char>      stacked(static_cast<std::size_t>(n), 0);
+    for (int s = 0; s < n_shards; ++s)
+    {
+        for (long long j = 0; j < sh[static_cast<std::size_t>(s)].top; ++j)
+        {
+            const T* const e                                     = stack[static_cast<std::size_t>(
+                ar.stack_slot(static_cast<unsigned long long>(s), static_cast<unsigned long long>(j)))];
+            stacked[static_cast<std::size_t>((e - ar.base) / S)] = 1;
+        }
+    }
+    unsigned long long used_end = 0; // past the last buffer in use
+    for (int s = 0; s < n_shards; ++s)
+    {
+        for (unsigned long long b = 0; b < sh[static_cast<std::size_t>(s)].bump; ++b)
+        {
+            const unsigned long long i = static_cast<unsigned long long>(s) + n_shards * b;
+            used_end = stacked[static_cast<std::size_t>(i)] == 0 && i + 1 > used_end ? i + 1 : used_end;
+        }
+    }
+    while (q < vm_.pieces() && cut_at(q) < used_end)
+    {
+        ++q;
+    }
+    if (q == vm_.pieces())
+    {
+        return 0;
+    }
+    const unsigned long long new_n = cut_at(q);
+    ArenaDesc<T, S>          cut   = ar;
+    cut.n                          = new_n;
+    std::vector<T*> kept(static_cast<std::size_t>(new_n), nullptr);
+    for (int s = 0; s < n_shards; ++s)
+    {
+        Shard&             h = sh[static_cast<std::size_t>(s)];
+        unsigned long long k = 0;
+        for (long long j = 0; j < h.top; ++j)
+        {
+            T* const e = stack[static_cast<std::size_t>(
+                ar.stack_slot(static_cast<unsigned long long>(s), static_cast<unsigned long long>(j)))];
+            if (static_cast<unsigned long long>(e - ar.base) / S < new_n)
+            {
+                kept[static_cast<std::size_t>(cut.stack_slot(static_cast<unsigned long long>(s), k++))] = e;
+            }
+        }
+        const unsigned long long len = cut.shard_len(s);
+        h.top                        = static_cast<long long>(k);
+        h.bump                       = h.bump > len ? len : h.bump;
+    }
+    copy(ref_.free_stack, kept.data(), kept.size());
+    copy(shards_[0], sh.data(), sh.size());
+    descs_[0].n = new_n;
+    total_      = new_n;
+    copy(d_descs_, descs_.data(), 1);
+    (void)vm_.unmap_to(vm_.piece_begin(q));
+    return n - new_n;
+}
 
 /// @details The device's take() on the host: the newest arena first, the home shard then the
 ///          next ones; a pop of the shard's free stack (fetch_sub of its top), else a bump
@@ -942,8 +1012,8 @@ void DeviceArena<T, S>::give_back_host(T* buf)
     {
         if (ar.owns(buf))
         {
-            const unsigned long long s  = ar.shard_of(buf);
-            Shard&                   sh = ar.shards[s];
+            const unsigned long long s                                                 = ar.shard_of(buf);
+            Shard&                   sh                                                = ar.shards[s];
             ref_.free_stack[ar.stack_slot(s, static_cast<unsigned long long>(sh.top))] = buf;
             ++sh.top;
             ar.avail[s / 32] |= 1U << (s % 32);
