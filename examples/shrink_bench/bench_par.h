@@ -1550,9 +1550,30 @@ struct TeamServe
 }
 
 /**
+ * @brief BENCH_TBB_TEAM_LOOP=1: bench_team_launch() enqueues a team's tasks
+ *        one after the other, as the library did before its launch tree
+ *        (shrink_array::tbb::internal::enqueue_team_tree()): the A/B of the
+ *        tree under BENCH_RANK_TIMING. One line on stderr when it is on.
+ */
+[[nodiscard]] inline bool tbb_team_loop()
+{
+    static const bool on = []
+    {
+        const char* const v = std::getenv("BENCH_TBB_TEAM_LOOP");
+        const bool        b = v != nullptr && v[0] != '\0' && v[0] != '0';
+        if (b)
+        {
+            std::fputs("[bench] BENCH_TBB_TEAM_LOOP: a team's tasks enqueued one after the other\n", stderr);
+        }
+        return b;
+    }();
+    return on;
+}
+
+/**
  * @brief The library's team launcher (pmp::set_team_launcher) under
  *        BENCH_RANK_TIMING or BENCH_TBB_FINALIZE_INSIDE: as the TBB adaptor's
- *        -- @p count tasks enqueued in the bench's arena -- but each task timed
+ *        -- @p count tasks enqueued in the bench's arena, as a tree -- but each task timed
  *        from the launch (rank_timing::TeamStats) under BENCH_RANK_TIMING, and
  *        handed to the region's serving tasks (TeamServe) during a finalize
  *        run inside the region.
@@ -1601,10 +1622,18 @@ inline void bench_team_launch(int count, void (*task)(std::uint64_t), std::uint6
             sv.seq.store(sv.post, std::memory_order_release);
         }
     }
-    for (int k = served; k < count; ++k)
+    const auto body = [task, arg, gen, t0, budget_ns, timed] { run_team_task(task, arg, gen, t0, budget_ns, timed); };
+    if (tbb_team_loop())
     {
-        arena().enqueue([task, arg, gen, t0, budget_ns, timed]
-                        { run_team_task(task, arg, gen, t0, budget_ns, timed); });
+        for (int k = served; k < count; ++k)
+        {
+            arena().enqueue(body);
+        }
+    }
+    else
+    {
+        shrink_array::tbb::internal::enqueue_team_tree([](auto&& t) { arena().enqueue(std::forward<decltype(t)>(t)); },
+                                                       count - served, body);
     }
     if (finalize)
     {

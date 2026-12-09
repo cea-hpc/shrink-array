@@ -163,8 +163,9 @@ otherwise, and in serial builds.
 | `tbb::parallel_for(...)` | a TBB program, std or serial backend (`chunk/tbb_adaptor.h`): the arguments of `oneapi::tbb::parallel_for`, with `begin_parallel_phase()` before every piece and `finalize_parallel_phase()` after the call |
 
 A `begin_parallel_phase()` with no `finalize_parallel_phase()` since the previous region stops
-the program, in every build. Check builds (Debug, `CHUNK_CHECK_OPTIM`) also stop on a deferred write
-in a region by a thread that did not call `begin_parallel_phase()`.
+the program, in every build, and so does a deferred write in a region by a thread that did not
+call `begin_parallel_phase()` (a bare `#pragma omp parallel`): the values never come out wrong
+without a message.
 
 The application's own threads (`std::thread`, TBB) need the std backend (`CHUNK_THREADS=std`):
 every thread that writes calls `begin_parallel_phase()` before its first write, and one thread

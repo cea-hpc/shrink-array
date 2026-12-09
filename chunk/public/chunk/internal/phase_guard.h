@@ -53,12 +53,20 @@
  *
  * Only where the protocol is manual (build_config::needs_explicit_phases, OpenMP):
  * under OMPT the runtime callbacks make the calls themselves (`tracked`).
- * The finalize check runs in EVERY such build, release included: it costs
- * one level query and one comparison per thread and per region, never per
- * write, and what it stops is a freed op replayed or values silently wrong.
- * The begin check is a check-build one (`active`, build_config::any_check):
- * alone, a forgotten begin leaves the values right. shrink_array::
- * parallel_phase() (phases.h) makes both calls for the program.
+ * Both checks run in EVERY such build, release included. The finalize check
+ * costs one level query and one comparison per thread and per region, never
+ * per write. The begin check runs only where a write is deferred, a path a
+ * normal run almost never takes: there it is one in-region query and one
+ * comparison. It has to be a release check: with BOTH calls forgotten -- a
+ * bare `#pragma omp parallel`, the drop-in use -- the finalize check never
+ * runs (no begin), and the values came out wrong with no message (measured:
+ * zero_any, GCC release, team size changing, 4 elements wrong in 2^18). Since
+ * a wrong value can only come from a deferred write, stopping at the first
+ * deferral by an unarmed thread leaves no silent case: either nothing is
+ * deferred and the values are right (memory higher: no compression pass
+ * between regions), or the program stops with the message below. The cost:
+ * a program that forgets only begin, which reads back right, stops too.
+ * shrink_array::parallel_phase() (phases.h) makes both calls for the program.
  *
  * One top-level team at a time: the generation is global, so with two
  * teams started by different host threads one team's phase end makes the
@@ -103,8 +111,6 @@ inline void next_phase() noexcept
 ///        generations are kept and the finalize check runs, in every build type.
 inline constexpr bool tracked = build_config::threaded && build_config::needs_explicit_phases;
 
-/// @brief ... and it is a check build: the begin check (check_write) runs too.
-inline constexpr bool active = tracked && build_config::any_check;
 
 /// @brief begin_parallel_phase(): fail if the calling thread already began in
 ///        this phase (finalize forgotten), then stamp it.
@@ -147,7 +153,7 @@ inline void check_begin() noexcept
 template <typename ChunkT>
 void check_write(const ChunkT* chunk, long elem_offset) noexcept
 {
-    if constexpr (active)
+    if constexpr (tracked)
     {
         if (CHUNK_PMP_IN_PARALLEL_REGION && !armed()) [[unlikely]]
         {
@@ -156,7 +162,9 @@ void check_write(const ChunkT* chunk, long elem_offset) noexcept
                 "begin_parallel_phase() since the last finalize_parallel_phase(): without OMPT every thread of a "
                 "region that writes calls begin_parallel_phase() before its first write, and "
                 "finalize_parallel_phase() runs after the region, or this write replays after a later region's "
-                "writes -- or let shrink_array::parallel_phase() do both. chunk={} elem_offset={}",
+                "writes (wrong values, no message, once the team size changes) -- or let "
+                "shrink_array::parallel_phase() do both, or build with OMPT (Clang, oneAPI), where a bare "
+                "#pragma omp parallel needs neither. chunk={} elem_offset={}",
                 chunk_pmp_team_rank(), chunk, elem_offset);
         }
     }

@@ -170,9 +170,9 @@ effet sinon, et dans les builds séquentiels.
 | `tbb::parallel_for(...)` | un programme TBB, backend std ou série (`chunk/tbb_adaptor.h`) : les arguments de `oneapi::tbb::parallel_for`, avec `begin_parallel_phase()` avant chaque morceau et `finalize_parallel_phase()` après l'appel |
 
 Un `begin_parallel_phase()` sans `finalize_parallel_phase()` depuis la région précédente arrête
-le programme, dans tous les builds. Les builds de contrôle (Debug, `CHUNK_CHECK_OPTIM`) s'arrêtent
-aussi sur une écriture différée dans une région par un thread qui n'a pas appelé
-`begin_parallel_phase()`.
+le programme, dans tous les builds, de même qu'une écriture différée dans une région par un
+thread qui n'a pas appelé `begin_parallel_phase()` (un `#pragma omp parallel` nu) : les valeurs
+ne sont jamais fausses sans message.
 
 Les threads créés par l'application (`std::thread`, TBB) demandent le backend std
 (`CHUNK_THREADS=std`) : chaque thread qui écrit appelle `begin_parallel_phase()` avant sa
