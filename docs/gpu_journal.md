@@ -1786,3 +1786,53 @@ times not comparable), GH200 and MI300A alike:
 - 1/64 with arenas: 283 arenas grown, 264 alive at once over the 15 arrays. With the range: 238
   growths in place, 45 pieces given back by `release_free()`, and 8 arenas for the small arrays
   (struct, mask, conn: under 64 granules), whose phase ("other") visits 1.05 arenas per take.
+
+## A cache of buffers for the publication's `take()` (December 2026, at fee8526d0): dropped
+
+**Where the publication spends its time.** The claim's winner takes a buffer (`ArenaRef::take()`)
+and publishes it by an exchange on the descriptor; every other writer of the chunk polls the
+descriptor until then. `clock64()` around both, one chunk in 64 (counting every one, the
+counters' atomics made the rewrite 3.5x slower), `kokkos_shrink_bench` zero_any 2^27, 200 iterations,
+cycles per publication:
+
+| | `take()` | exchange | waits per publication | cycles a wait |
+|---|---|---|---|---|
+| GH200, large windows, rewrite | 3200 | 1290 | ~990 (per lane) | 3700 |
+| GH200, large windows, around | 5800 to 6100 | 780 | ~140 | 6300 to 6400 |
+| MI300A, large windows, rewrite | 8300 to 9000 | 1750 | 15 (per wavefront) | 9300 to 9800 |
+| MI300A, large windows, around | 3600 | 1100 | 1.7 | 4100 |
+| MI300A, small windows, rewrite | 3400 | 1200 | 14 | 4100 |
+
+`take()` is three dependent round trips (the masks, the shard's `fetch_add`, the free-stack
+entry) against the exchange's one, 71 to 88 % of the publication, and the waiters wait for both.
+Arenas from 1/64 and 1/1 alike. The phase of the small arrays (struct, mask, conn: classic
+arenas) took 24000 to 49000 cycles a `take()` on the MI300A, not looked into.
+
+**The cache** (local branch, not kept): `ArenaRef::take_cached()` takes the buffer of the warp's
+slot by one exchange (256 slots at most, a 64th of the chunks), `refill()` fills the slot after the
+publication, off the waiters' path: it reserves the slot before its `take()`, a buffer displaced by
+two refills on one slot goes to an overflow, and the arena exhausted, `take_cached()` looks
+through every entry (else an exact arena appended: the buffers in the cache or in flight were
+missing). `normalise()` gives the cache back, so `in_use()` and `release_free()` do not count
+it. The 14 device validations pass on the RTX A1000 (3 runs each of no cache, 1, 4, 16, 256 slots
+and the default), the GH200 and the MI300A, checksums equal to the flat run's.
+
+Same binary, `CHUNK_TAKE_CACHE=0` and the default interleaved (GH200 3 rounds, MI300A 4), medians:
+
+| | rewrite, no cache -> cache | loop total |
+|---|---|---|
+| GH200, large, 1/64 | 32.4 -> 31.4 ms (-3 %) | 298.7 -> 298.7 ms |
+| GH200, large, 1/1 | 31.6 -> 30.3 ms (-4 %) | 249.2 -> 249.5 ms |
+| GH200, small, 1/64 | 13.4 -> 14.3 ms (+7 %) | 140.0 -> 144.8 ms (+3 %) |
+| GH200, small, 1/1 | 13.4 -> 18.4 ms (14.4 to 20.9) | 139.8 -> 153.0 ms (+9 %) |
+| MI300A, large, 1/64 | 55.6 -> 49.1 ms (-12 %) | 635.1 -> 632.6 ms |
+| MI300A, large, 1/1 | 54.1 -> 46.3 ms (-14 %) | 422.2 -> 417.5 ms (-1 %) |
+| MI300A, small | +5 to +6 % | +1 to +2 % |
+
+The writes around the window moved by -3 to +7 %. With 32 slots (MI300A, 4 rounds) the large
+windows' rewrite kept -2 to -3 % only, the small windows -7 to +11 % (that node's noise: its
+read-modify-write baseline was 239 ms against 208 in the run above).
+
+Dropped: the latency it removes is not what bounds the write kernels. Only the MI300A's
+large-window rewrite gains; on small windows a kernel publishes too few buffers for a slot to
+be full when its warp comes, and the miss costs one exchange more and a refill.
