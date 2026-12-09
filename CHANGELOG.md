@@ -70,6 +70,13 @@ the tag's checksum to the recipe.
 - TBB benchmark: `BENCH_TBB_PIN` is on by default (`BENCH_TBB_PIN=0` turns it off). Unpinned, on a
   GH200 node, TBB at 256 threads took 50-70 s on `zero_int64_1024`, against 14 s pinned (std:
   8.5 s), which made the TBB speedup curves look far worse than the library is.
+- TBB (`shrink_array::tbb`, `use_tbb_for_library_teams()`): a library team's tasks are enqueued as
+  a tree (fan-out 8: each task enqueues its share of the rest before joining) instead of one after
+  the other by the thread that opens the team. On a GH200 node at 256 threads a TBB enqueue cost
+  3.9 us, so the 255 tasks of a team took 1 ms to start, for about 0.2 ms of work: the teams of
+  `finalize_parallel_phase()` went from 7.4-7.9 s to 3.9-4.0 s of a `zero_int64_1024` run
+  (`--multiply 3`), and its compute time from 15.9-16.3 s to 12.2-12.4 s (std: 8.6-8.8 s); at
+  128 threads, finalize 2.2-2.4 s to 1.5-1.6 s.
 
 ### Fixed
 
