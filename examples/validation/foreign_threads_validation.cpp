@@ -93,10 +93,10 @@ static long check(const Array<int>& arr, int pass)
 /// B, in the child: four std::threads write at once. Returns only if nothing stopped them.
 [[maybe_unused]] static int foreign(Array<int>& arr)
 {
-    constexpr int     threads = 4;
-    const long        count   = arr.size();
-    std::latch        start(threads);
-    std::latch        stop(threads);
+    constexpr int            threads = 4;
+    const long               count   = arr.size();
+    std::latch               start(threads);
+    std::latch               stop(threads);
     std::vector<std::thread> pool;
     for (int t = 0; t < threads; ++t)
     {

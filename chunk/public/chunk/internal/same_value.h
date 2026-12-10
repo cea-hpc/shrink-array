@@ -276,34 +276,34 @@ template <typename Tuple, std::size_t... I>
  */
 // The parameters cannot be parenthesized: a type name and a binding list.
 // NOLINTBEGIN(bugprone-macro-parentheses)
-#define CHUNK_VALUE_IDENTITY(Type, ...)                                                                         \
-    template <>                                                                                                 \
-    struct shrink_array::ValueIdentity<Type>                                                                    \
-    {                                                                                                           \
-        [[nodiscard]] static bool same(const Type& a, const Type& b) noexcept                                   \
-        {                                                                                                       \
-            const auto parts = [](const Type& v) noexcept                                                       \
-            {                                                                                                   \
-                const auto& [__VA_ARGS__] = v;                                                                  \
-                return std::tie(__VA_ARGS__);                                                                   \
-            };                                                                                                  \
-            const auto pa = parts(a);                                                                           \
-            const auto pb = parts(b);                                                                           \
-            return ::shrink_array::internal::same_parts(                                                        \
-                pa, pb, std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{});                           \
-        }                                                                                                       \
-        [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                                   \
-        {                                                                                                       \
-            const auto parts = [](const Type& v) noexcept                                                       \
-            {                                                                                                   \
-                const auto& [__VA_ARGS__] = v;                                                                  \
-                return std::tie(__VA_ARGS__);                                                                   \
-            };                                                                                                  \
-            const auto pa = parts(a);                                                                           \
-            const auto pb = parts(b);                                                                           \
-            return ::shrink_array::internal::less_parts(                                                        \
-                pa, pb, std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{});                           \
-        }                                                                                                       \
+#define CHUNK_VALUE_IDENTITY(Type, ...)                                                                               \
+    template <>                                                                                                       \
+    struct shrink_array::ValueIdentity<Type>                                                                          \
+    {                                                                                                                 \
+        [[nodiscard]] static bool same(const Type& a, const Type& b) noexcept                                         \
+        {                                                                                                             \
+            const auto parts = [](const Type& v) noexcept                                                             \
+            {                                                                                                         \
+                const auto& [__VA_ARGS__] = v;                                                                        \
+                return std::tie(__VA_ARGS__);                                                                         \
+            };                                                                                                        \
+            const auto pa = parts(a);                                                                                 \
+            const auto pb = parts(b);                                                                                 \
+            return ::shrink_array::internal::same_parts(pa, pb,                                                       \
+                                                        std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
+        }                                                                                                             \
+        [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                                         \
+        {                                                                                                             \
+            const auto parts = [](const Type& v) noexcept                                                             \
+            {                                                                                                         \
+                const auto& [__VA_ARGS__] = v;                                                                        \
+                return std::tie(__VA_ARGS__);                                                                         \
+            };                                                                                                        \
+            const auto pa = parts(a);                                                                                 \
+            const auto pb = parts(b);                                                                                 \
+            return ::shrink_array::internal::less_parts(pa, pb,                                                       \
+                                                        std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
+        }                                                                                                             \
     }
 // NOLINTEND(bugprone-macro-parentheses)
 
@@ -403,10 +403,9 @@ template <typename Tuple, std::size_t... I>
 [[nodiscard]] inline bool less_parts(const Tuple& a, const Tuple& b, std::index_sequence<I...> /*seq*/) noexcept
 {
     int order = 0; // -1: a first, 1: b first, 0: equivalent so far
-    (void)((order == 0 &&
-            (identity_order(std::get<I>(a), std::get<I>(b))   ? (order = -1, true)
-             : identity_order(std::get<I>(b), std::get<I>(a)) ? (order = 1, true)
-                                                              : false)) ||
+    (void)((order == 0 && (identity_order(std::get<I>(a), std::get<I>(b))   ? (order = -1, true)
+                           : identity_order(std::get<I>(b), std::get<I>(a)) ? (order = 1, true)
+                                                                            : false)) ||
            ...);
     return order < 0;
 }

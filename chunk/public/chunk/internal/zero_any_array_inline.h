@@ -116,8 +116,7 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
 template <ArrayChunkElement T>
 void print_type_name(int n_second_values)
 {
-    CHUNK_LOG(info, compress, "{:<30} → Number of compression values : {}", "Type: " + type_name<T>(),
-              n_second_values);
+    CHUNK_LOG(info, compress, "{:<30} → Number of compression values : {}", "Type: " + type_name<T>(), n_second_values);
 }
 
 template <typename Derived>
