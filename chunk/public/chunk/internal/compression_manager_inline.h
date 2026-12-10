@@ -683,7 +683,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
         }
     };
     // Give up: undo add_compression_active() (as the flush early-out does).
-    const auto give_up = [this, &window_end]
+    const auto give_up = [&window_end]
     {
         window_end();
         inc_chunk_gate_start_deferred<ChunkT>();
