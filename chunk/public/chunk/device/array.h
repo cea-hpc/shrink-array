@@ -47,6 +47,7 @@
 #include <cstddef>      // std::size_t, std::ptrdiff_t
 #include <cstdint>      // std::int64_t
 #include <algorithm>    // std::equal, std::fill_n, std::find, std::stable_sort
+#include <bit>          // std::bit_ceil (spare_slots_for)
 #include <cstring>      // std::memcpy (Bit chunks of a state)
 #include <cstdio>       // std::fprintf, std::snprintf (internal::device_warning)
 #include <cstdlib>      // std::getenv (internal::device_warnings_on)
@@ -374,12 +375,8 @@ class Array
     /// @brief Spare slots of an array of @p chunks chunks: see max_spare_slots.
     [[nodiscard]] static constexpr unsigned long long spare_slots_for(std::int64_t chunks) noexcept
     {
-        unsigned long long n = 64;
-        while (n < max_spare_slots && n < 2 * static_cast<unsigned long long>(chunks > 0 ? chunks : 0))
-        {
-            n *= 2;
-        }
-        return n;
+        const unsigned long long want = chunks > 0 ? 2 * static_cast<unsigned long long>(chunks) : 0;
+        return want <= 64 ? 64 : (want >= max_spare_slots ? max_spare_slots : std::bit_ceil(want));
     }
 
     /// @brief The append-buffer's entries by default: 1% of the first arena's elements, and at
