@@ -36,7 +36,12 @@
  *          - Array(S) grown to 200 chunks, then assign() of every element: nothing appended
  *            (Array(n)'s arena of a buffer per chunk kept by resize);
  *          - clear(): empty, no buffer in use, capacity kept; shrink_to_fit(): the uniform
- *            chunks folded, capacity() the size's chunks.
+ *            chunks folded, capacity() the size's chunks;
+ *          - an Array(n) large enough for a virtual range (64 granules of buffers), one chunk
+ *            in four written across it, then shrink_to_fit(): the buffers in use moved to the
+ *            range's start (DeviceArena::compact_in_place), the arena down to those in use and
+ *            an eighth plus a piece, every element kept; then another chunk in four written
+ *            (the free buffers stacked again, then a growth): every element.
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -47,7 +52,8 @@
 #include <stdexcept> // std::length_error
 #include <vector>    // std::vector
 
-#include "chunk/device/arena.h"               // max_arenas
+#include "chunk/device/arena.h"               // max_arenas, vm_min_granules
+#include "chunk/device/backend.h"             // VmRange
 #include "chunk/device/pattern_array.h"       // pattern::DeviceArray
 #include "chunk/device/range_ops.h"           // fill_range, copy_range
 #include "chunk/device/zero_any_array.h"      // zero_any::DeviceArray
@@ -250,6 +256,69 @@ void run(const char* name)
     }
 }
 
+/// @brief The device array holding @p mirror: copied to the device, then copy_range().
+template <typename Arr, typename T>
+void put(Arr& a, const std::vector<T>& mirror, std::int64_t first, std::int64_t last)
+{
+    T* const d = sd::allocate<T>(static_cast<std::size_t>(last - first));
+    sd::copy(d, mirror.data() + first, static_cast<std::size_t>(last - first));
+    sd::copy_range(a, first, last, d);
+    sd::release(d);
+}
+
+/// @brief shrink_to_fit() of an Array(n) whose chunks in use are spread over its range.
+template <typename Arr>
+void run_compaction(const char* name)
+{
+    using T          = typename Arr::value_type;
+    constexpr auto S = Arr::chunk_size();
+    constexpr auto s = static_cast<std::int64_t>(S);
+    std::printf("[%s compaction, %s, S=%u]\n", name, sizeof(T) == 8 ? "double" : "int", S);
+    const std::size_t gran = sd::VmRange::granularity();
+    if (gran == 0)
+    {
+        std::printf("  no virtual memory API on this device: skipped\n");
+        return;
+    }
+    char               line[200];
+    const auto         chunks = static_cast<std::int64_t>(sd::vm_min_granules * gran / Arr::slot_bytes) + 64;
+    const std::int64_t n      = chunks * s;
+    Arr                a(n);
+    std::vector<T>     mirror(static_cast<std::size_t>(n), T{});
+    const auto         fill_quarter = [&](std::int64_t which, int salt)
+    {
+        for (std::int64_t c = which; c < chunks; c += 4)
+        {
+            for (std::int64_t e = 0; e < s; ++e)
+            {
+                // No motif either (pattern): a value of no period, nor a chunk another's shifted.
+                mirror[static_cast<std::size_t>(c * s + e)] = static_cast<T>(1 + (e * e + 31 * c + salt) % 1009);
+            }
+        }
+        put(a, mirror, 0, n);
+    };
+    fill_quarter(1, 0);
+    a.compress();
+    const unsigned long long before = a.arena().buffers();
+    const bool               range  = a.arena().in_place();
+    a.shrink_to_fit();
+    const unsigned long long in_use = a.arena().in_use();
+    const unsigned long long after  = a.arena().buffers();
+    // A piece of the range: a 32nd of its reservation (twice the chunks' buffers), rounded up
+    // to the granule (DeviceArena::grow_in_place).
+    const std::size_t        reserved = (2 * static_cast<std::size_t>(chunks) * Arr::slot_bytes + gran - 1) / gran * gran;
+    const unsigned long long piece    = (reserved / 32 + gran - 1) / gran * gran / Arr::slot_bytes + 1;
+    std::snprintf(line, sizeof line, "shrink_to_fit(): arena %llu -> %llu buffers, %llu in use (range: %s)", before,
+                  after, in_use, range ? "yes" : "no");
+    expect(wrong(a, mirror) == 0 && in_use == a.materialised() && (!range || after <= in_use + in_use / 8 + piece),
+           line);
+    fill_quarter(3, 2);
+    a.compress();
+    std::snprintf(line, sizeof line, "another chunk in four written: %llu chunks hold a buffer, %llu in use",
+                  a.materialised(), a.arena().in_use());
+    expect(wrong(a, mirror) == 0 && a.arena().in_use() == a.materialised(), line);
+}
+
 template <unsigned int S>
 void run_sizes()
 {
@@ -270,6 +339,10 @@ int main()
     {
         run_sizes<256>();
         run_sizes<1024>();
+        run_compaction<sa::zero_any::DeviceArray<double, 256>>("zero_any");
+        run_compaction<sa::zero::DeviceArray<int, 1024>>("zero");
+        run_compaction<sa::zero_or_value::DeviceArray<double, 256>>("zero_or_value");
+        run_compaction<sa::pattern::DeviceArray<int, 256>>("pattern");
     }
     catch (const std::exception& e)
     {

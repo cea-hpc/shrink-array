@@ -213,10 +213,19 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
 - The device facades' `footprint()` (`KokkosArray`, `ArcaneArray`, their `DynArray`): what the
   device holds for the array, the arena's free buffers included. `bytes()` leaves them out: an
   array made by `DeviceArray(n)` starts with a first arena of a buffer per chunk, the flat
-  array's memory, kept while any chunk holds a buffer (`shrink_to_fit()` included).
+  array's memory, kept while any chunk holds a buffer.
   `kokkos_getting_started` and `arcane_getting_started` printed `bytes()` as the memory held:
   41 % of the flat array on a T1000, where the device held 104 %. They print `footprint()` now,
   `bytes()` beside it, and the figure after `shrink_to_fit()`.
+
+- The device arrays' `shrink_to_fit()` gives an `Array(n)`'s flat memory back: the arena's new
+  `compact_in_place()` moves the buffers in use to the start of its virtual range (one kernel
+  pass, the descriptors repointed) and unmaps the pieces past them but a reserve of an eighth.
+  It gave back only what lay past the last buffer in use, so a single chunk at the end kept the
+  whole first arena. `kokkos_getting_started` on a T1000: 89 % of the flat array held before,
+  49 % after (104 % before the change). A virtual range is now mapped in pieces of a 32nd of its
+  reservation, so that the compaction can cut between them; without a virtual range,
+  `shrink_to_fit()` is unchanged. `device_resize_validation` checks the four variants.
 
 - The hybrid mode of the GPU arrays (experimental, stage 6 of docs/gpu_design.md 11):
   `device::Memory` (`device`, `shared`), `Array(n, Memory::shared)` and a trailing `Memory`

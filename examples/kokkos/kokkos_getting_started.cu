@@ -116,8 +116,8 @@ int main(int argc, char** argv)
         std::printf("  %llu chunks folded by compress(); %llu of %lld chunks hold a buffer\n", folded,
                     a.materialised(), static_cast<long long>((n + a.chunk_size() - 1) / a.chunk_size()));
         // footprint(): what the device holds, the arena's free buffers included; bytes(): what
-        // the chunks use. Array(n)'s first arena is the flat array's memory, kept while a chunk
-        // holds a buffer, shrink_to_fit() included: KokkosArray(n, arena_buffers) starts smaller.
+        // the chunks use. Array(n)'s first arena is the flat array's memory, which compress()
+        // keeps; shrink_to_fit() moves the buffers in use together and gives the rest back.
         const double held_gb = static_cast<double>(a.footprint()) / 1e9;
         std::printf("  %.3f GB held against %.3f GB as a Kokkos::View (%.1f %%); the chunks use %.3f GB\n", held_gb,
                     flat_gb, 100.0 * held_gb / flat_gb, static_cast<double>(a.bytes()) / 1e9);

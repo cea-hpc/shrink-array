@@ -313,12 +313,12 @@ class ArrayCore
 
     /// @brief Bytes the device holds for the array: bytes() with the arena's free buffers.
     /// @details An Array(n) starts with a first arena of a buffer per chunk, the flat array's
-    ///          memory, and keeps it while any chunk holds a buffer: compress() and
-    ///          shrink_to_fit() give back only arenas (or pieces of the first arena's range)
-    ///          past the last buffer in use, and compress() only when it folds a chunk, past a
-    ///          reserve sized on the recent phases. Such an array's footprint() stays at the
-    ///          flat size whatever bytes() says; Array(n, arena_buffers) with a small first
-    ///          arena grows from it.
+    ///          memory: compress() gives back only pieces of the range past the last buffer
+    ///          in use, when it folds a chunk, past a reserve sized on the recent phases, so
+    ///          footprint() stays near the flat size whatever bytes() says. shrink_to_fit()
+    ///          moves the buffers in use to the range's start and gives back the rest but an
+    ///          eighth (in place; with no virtual range, only the arenas with no buffer in
+    ///          use). Array(n, arena_buffers) with a small first arena grows from it.
     [[nodiscard]] std::size_t footprint() const;
 
     /// @brief Bytes of the tables besides the descriptors and buffers (Array::table_bytes()):

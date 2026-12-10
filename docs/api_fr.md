@@ -300,7 +300,8 @@ phases d'écriture. Vers et depuis un tableau de l'hôte, sans décompresser :
 n'incluent pas ceux des tableaux de l'hôte). Le dimensionnement des tableaux de l'hôte, depuis
 l'hôte entre deux phases : `resize(n, v)` (les nouveaux éléments lisent `v`, comme `std::vector` ;
 au-delà de `n` les chunks rendent leur tampon), `reserve(n)`, `clear()`, `shrink_to_fit()`
-(`compress()`, les arènes libres rendues au device, les tables de chunks ajustées), `capacity()`,
+(`compress()`, les buffers utilisés regroupés et la mémoire libre rendue au device, les tables de
+chunks ajustées), `capacity()`,
 `empty()` ; chacun invalide les vues et writers pris avant, et un tableau construit par
 `DeviceArray(n)` garde son arène d'un tampon par chunk en grandissant. Pas sur le device :
 `push_back` (un `resize` par élément : une phase chacun), les itérateurs, l'accès à un élément
@@ -308,11 +309,12 @@ depuis l'hôte (`to_host()` copie tous les éléments). `KokkosArray` a les mêm
 membres en plus de ses phases (`write()` ... `end_write()`, `read()`, `parallel_for_chunks`,
 `compress()`), conversion et `to_host()` compris ; ceux qui tournent sur le device font d'abord
 un fence Kokkos. `bytes()` est ce qu'utilisent les chunks, `footprint()` ce que le device garde
-pour le tableau, buffers libres de l'arène compris. Un tableau créé par `DeviceArray(n)` garde la
-taille du tableau plat tant qu'un chunk a un buffer, `shrink_to_fit()` compris : sa première arène
-n'est rendue que vide, et `compress()` comme `shrink_to_fit()` ne rendent que ce qui est au-delà du
-dernier buffer utilisé. `DeviceArray(n, arena_buffers, ...)` avec une petite première arène part de
-celle-ci. Un programme Kokkos de la création aux lectures : [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
+pour le tableau, buffers libres de l'arène compris. Un tableau créé par `DeviceArray(n)` garde à peu
+près la taille du tableau plat après `compress()`, qui ne rend que ce qui est au-delà du dernier
+buffer utilisé. `shrink_to_fit()` déplace les buffers utilisés au début de la plage virtuelle de
+l'arène et rend le reste, moins un huitième d'entre eux ; sans plage virtuelle (petit tableau, ou
+device sans mémoire virtuelle), seulement les arènes sans buffer utilisé. `DeviceArray(n, arena_buffers, ...)` avec une petite
+première arène part de celle-ci. Un programme Kokkos de la création aux lectures : [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
 `ArcaneArray` est la même façade pour l'API accélérateur d'Arcane : `write(queue)` et `read(queue)`
 donnent les accès que capture un `RUNCOMMAND_LOOP1`, `end_write(queue)`, `compress(queue)`,
 `resize(queue, n, v)`, `reserve(queue, n)`, `clear(queue)`, `shrink_to_fit(queue)`,

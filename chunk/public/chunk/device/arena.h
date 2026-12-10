@@ -70,6 +70,11 @@
  *            folded back held their buffers until its end (kokkos_shrink_bench, MI300A: 0.47 GB
  *            free against 1.51 GB in use, zero_any; 3.1 GB against 19.2 GB, zero). The range
  *            gives back its newest pieces none of whose buffers is in use, the same way.
+ *          - shrink_to_fit() compacts a range first (DeviceArena::compact_in_place): the
+ *            buffers in use past a cut are copied to free ones below it, their descriptors
+ *            repointed, and the pieces past the cut unmapped, so that an Array(n)'s first
+ *            arena, the flat array's memory, goes back with a chunk in use at its end. The
+ *            range is mapped in pieces of a 32nd of its reservation for that.
  *
  *          A write kernel and the compression pass never run together (one role per kernel,
  *          docs/gpu_design.md, section 3): the kernel boundary orders a push before the pop
@@ -338,6 +343,26 @@ class DeviceArena
     ///        (also with one arena), which spares the caller an in_use() after it.
     unsigned long long release_free(unsigned long long keep = 0, unsigned long long* in_use_after = nullptr);
 
+    /**
+     * @brief release_free() of a virtual range that moves the buffers in use first: those past
+     *        the cut are copied into free buffers before it, @p descs repointed, and the range
+     *        cut at a piece's start, the first piece included, so that the free buffers past
+     *        an eighth of those in use, and @p keep at least, go back to the device.
+     * @details For an array whose first arena was a buffer per chunk (Array(n)): its buffers in
+     *          use sit anywhere in the range, and release_free() gives back only past the last
+     *          of them. Between phases, after the give backs: @p descs the only pointers into
+     *          the arena (no spare slot, no lost list). Waits. Not in_place(), or more than one
+     *          arena: release_free(@p keep, @p in_use_after).
+     * @tparam Desc a chunk descriptor with a `buf` member, a buffer of the arena or not
+     * @param descs        @p n_descs descriptors, on the device
+     * @return the buffers given back
+     */
+    template <typename Desc>
+    unsigned long long compact_in_place(Desc*               descs,
+                                        long long           n_descs,
+                                        unsigned long long  keep         = 0,
+                                        unsigned long long* in_use_after = nullptr);
+
     /// @brief Where the buffers and the bookkeeping live.
     [[nodiscard]] Memory memory() const noexcept
     {
@@ -505,6 +530,118 @@ __global__ void cut_stack(ArenaDesc<T, S> cut, T** stack)
         const unsigned long long len = cut.shard_len(static_cast<int>(s));
         sh.top                       = static_cast<long long>(k);
         sh.bump                      = sh.bump > len ? len : sh.bump;
+    }
+}
+
+/// @brief compact_in_place(), step 2: the buffers of @p ar below @p cut that are free (never
+///        bumped, or marked as stacked in @p mark) listed into @p list, their count in
+///        @p count (zeroed before). In no order. Any grid.
+template <typename T, unsigned int S>
+__global__ void list_free_below(ArenaDesc<T, S>      ar,
+                                unsigned long long   cut,
+                                const unsigned char* mark,
+                                unsigned long long*  list,
+                                unsigned long long*  count)
+{
+    const auto stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (auto i = static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x; i < cut; i += stride)
+    {
+        if (i / n_shards >= ar.shards[i % n_shards].bump || mark[i] != 0)
+        {
+            list[fetch_add(count, 1ULL)] = i;
+        }
+    }
+}
+
+/// @brief compact_in_place(), step 3: each descriptor of @p descs whose buffer is one of @p ar's
+///        at or past @p cut takes the next free buffer of @p list (its index in @p taken) and
+///        records the move (from, to) in @p moves; past @p limit entries of @p list, it keeps
+///        its buffer (@p taken still counts it). Any grid.
+template <typename Desc, typename T, unsigned int S>
+__global__ void relocate_descs(Desc*                     descs,
+                               long long                 n_descs,
+                               ArenaDesc<T, S>           ar,
+                               unsigned long long        cut,
+                               const unsigned long long* list,
+                               unsigned long long        limit,
+                               unsigned long long*       taken,
+                               unsigned long long*       moves)
+{
+    const auto stride = static_cast<long long>(gridDim.x) * blockDim.x;
+    for (auto c = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; c < n_descs; c += stride)
+    {
+        T* const buf = descs[c].buf;
+        if (buf == nullptr || !ar.owns(buf))
+        {
+            continue;
+        }
+        const auto from = static_cast<unsigned long long>(buf - ar.base) / S;
+        if (from < cut)
+        {
+            continue;
+        }
+        const unsigned long long k = fetch_add(taken, 1ULL);
+        if (k >= limit)
+        {
+            continue;
+        }
+        const unsigned long long to = list[k];
+        moves[2 * k]                = from;
+        moves[2 * k + 1]            = to;
+        descs[c].buf                = ar.base + to * S;
+    }
+}
+
+/// @brief compact_in_place(), step 4: the buffers of @p moves copied, one block per move.
+template <typename T, unsigned int S>
+__global__ void copy_moves(T* base, const unsigned long long* moves, unsigned long long n_moves)
+{
+    for (auto k = static_cast<unsigned long long>(blockIdx.x); k < n_moves; k += gridDim.x)
+    {
+        const T* const from = base + moves[2 * k] * S;
+        T* const       to   = base + moves[2 * k + 1] * S;
+        for (unsigned u = threadIdx.x; u < S; u += blockDim.x)
+        {
+            to[u] = from[u];
+        }
+    }
+}
+
+/// @brief compact_in_place(), step 5: @p ar at its new length @p ar.n, every buffer bumped, the
+///        free ones (@p list from @p first to @p last) back on their shards' free-stack
+///        segments; then step 6 (shards_stack_tops) sets the tops. @p tops: n_shards counts,
+///        zeroed before. Any grid.
+template <typename T, unsigned int S>
+__global__ void restack_free(ArenaDesc<T, S>           ar,
+                             T**                       stack,
+                             const unsigned long long* list,
+                             unsigned long long        first,
+                             unsigned long long        last,
+                             unsigned long long*       tops)
+{
+    const auto stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (auto k = first + static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x; k < last; k += stride)
+    {
+        const unsigned long long i                         = list[k];
+        const unsigned long long s                         = i % n_shards;
+        stack[ar.stack_slot(s, fetch_add(&tops[s], 1ULL))] = ar.base + i * S;
+    }
+}
+
+/// @brief compact_in_place(), step 6: each shard of @p ar every buffer bumped, @p tops entries
+///        stacked; both masks set (a stale bit costs a look). One thread per shard.
+template <typename T, unsigned int S>
+__global__ void set_shards_compacted(ArenaDesc<T, S> ar, const unsigned long long* tops)
+{
+    for (int s = static_cast<int>(threadIdx.x); s < n_shards; s += static_cast<int>(blockDim.x))
+    {
+        Shard& sh = ar.shards[s];
+        sh.top    = static_cast<long long>(tops[s]);
+        sh.bump   = ar.shard_len(s);
+    }
+    for (int w = static_cast<int>(threadIdx.x); w < 2 * mask_words; w += static_cast<int>(blockDim.x))
+    {
+        ar.avail[w] = ~0U;
     }
 }
 
@@ -1042,7 +1179,25 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
     const auto        t0     = std::chrono::steady_clock::now();
     const std::size_t before = vm_.mapped();
 #endif
-    vm_.map_to(need);
+    // In pieces of a 32nd of the reservation at most (a 16th of the array): a piece goes back
+    // to the device whole (VmRange::unmap_to), so an Array(n), whose first growth maps the flat
+    // array's memory at once, can give back most of it (compact_in_place). A failure unmaps the
+    // pieces mapped here: nothing changed.
+    const std::size_t gran    = vm_.granule();
+    const std::size_t step    = (vm_.reserved() / 32 + gran - 1) / gran * gran;
+    const std::size_t old_map = vm_.mapped();
+    try
+    {
+        while (vm_.mapped() < need)
+        {
+            vm_.map_to(need - vm_.mapped() > step ? vm_.mapped() + step : need);
+        }
+    }
+    catch (...)
+    {
+        (void)vm_.unmap_to(old_map);
+        throw;
+    }
 #if defined(CHUNK_EXP_ARENA_STATS)
     const std::size_t again = (vm_high_ > before ? (vm_.mapped() < vm_high_ ? vm_.mapped() : vm_high_) - before : 0);
     g_range_h[2] += static_cast<long long>(vm_.mapped() - before);
@@ -1193,6 +1348,126 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     range_lap(12, lap);
 #endif
     return n - new_n;
+}
+
+/// @details The cut: the first piece's start, past the first, at which an eighth of the buffers
+///          in use, and @p keep, still fit before it with every buffer in use. Then, on the
+///          device: the free buffers before the cut listed (kernels::mark_stacked,
+///          list_free_below), each descriptor whose buffer is past it given the next of them
+///          (relocate_descs) and its buffer copied (copy_moves), the arena at its new length with
+///          every buffer bumped and the free ones stacked again (restack_free,
+///          set_shards_compacted); then the pieces past the cut unmapped. One count, one wait
+///          and one copy of a count when nothing can go, as release_in_place().
+template <typename T, unsigned int S>
+template <typename Desc>
+unsigned long long DeviceArena<T, S>::compact_in_place(Desc*               descs,
+                                                       long long           n_descs,
+                                                       unsigned long long  keep,
+                                                       unsigned long long* in_use_after)
+{
+    if (!in_place() || ref_.n_arenas != 1)
+    {
+        return release_free(keep, in_use_after);
+    }
+    const unsigned long long in_use = count_used()[0];
+    if (in_use_after != nullptr)
+    {
+        *in_use_after = in_use;
+    }
+    const std::size_t        slot    = static_cast<std::size_t>(S) * sizeof(T);
+    const unsigned long long n       = total_;
+    const unsigned long long reserve = in_use / 8 > keep ? in_use / 8 : keep;
+    const unsigned long long need    = in_use + reserve;
+    const auto               cut_at  = [&](std::size_t q)
+    { return q < vm_.pieces() ? static_cast<unsigned long long>(vm_.piece_begin(q) / slot) : n; };
+    std::size_t q = vm_.pieces(); // the pieces from q on go
+    while (q > 1 && cut_at(q - 1) >= need)
+    {
+        --q;
+    }
+    if (q == vm_.pieces())
+    {
+        return 0;
+    }
+    const unsigned long long cut     = cut_at(q);
+    const ArenaDesc<T, S>&   ar      = descs_[0];
+    const auto               grid_of = [](unsigned long long items)
+    {
+        const unsigned long long b = (items + kernels::cut_block - 1) / kernels::cut_block;
+        return static_cast<unsigned>(b < 1 ? 1 : (b > 1024 ? 1024 : b));
+    };
+
+    // The free buffers before the cut.
+    if (mark_cap_ < n)
+    {
+        release(d_mark_);
+        d_mark_   = allocate<unsigned char>(static_cast<std::size_t>(n));
+        mark_cap_ = n;
+    }
+    zero(d_mark_, static_cast<std::size_t>(n));
+    auto* list  = allocate<unsigned long long>(static_cast<std::size_t>(cut));
+    auto* count = allocate<unsigned long long>(2); // the free ones listed, the ones taken
+    zero(count, 2);
+    kernels::mark_stacked<<<n_shards, kernels::cut_block>>>(ar, ref_.free_stack, d_mark_);
+    kernels::list_free_below<<<grid_of(cut), kernels::cut_block>>>(ar, cut, d_mark_, list, count);
+    synchronize();
+    unsigned long long n_free = 0;
+    copy(&n_free, count, 1);
+    const unsigned long long below  = cut - n_free; // in use before the cut
+    const unsigned long long movers = in_use > below ? in_use - below : 0;
+    unsigned long long       moved  = 0;
+    unsigned long long*      moves  = nullptr;
+    if (movers <= n_free)
+    {
+        // The buffers in use past the cut into free ones before it, their descriptors repointed.
+        // Room for n_free moves: a count that disagrees takes no more than the list holds.
+        moves = allocate<unsigned long long>(2 * static_cast<std::size_t>(n_free > 0 ? n_free : 1));
+        kernels::relocate_descs<Desc, T, S><<<grid_of(static_cast<unsigned long long>(n_descs)), kernels::cut_block>>>(
+            descs, n_descs, ar, cut, list, n_free, count + 1, moves);
+        synchronize();
+        copy(&moved, count + 1, 1);
+    }
+    if (movers > n_free || moved != movers)
+    {
+        // Counts that disagree (a buffer in use that no descriptor names, or the reverse): no
+        // cut. A descriptor repointed already keeps its copy; the arena at its length, the free
+        // buffers before the cut but those taken stacked, the rest held.
+        if (moved > 0 && moved <= n_free)
+        {
+            kernels::copy_moves<T, S><<<grid_of(moved), kernels::cut_block>>>(ar.base, moves, moved);
+        }
+        moved = moved < n_free ? moved : n_free;
+    }
+    else if (moved > 0)
+    {
+        kernels::copy_moves<T, S>
+            <<<static_cast<unsigned>(moved < 65535 ? moved : 65535), kernels::cut_block>>>(ar.base, moves, moved);
+    }
+    const bool      cutting = movers <= n_free && moved == movers;
+    ArenaDesc<T, S> shaped  = ar;
+    shaped.n                = cutting ? cut : n;
+    auto* tops              = allocate<unsigned long long>(n_shards);
+    zero(tops, n_shards);
+    if (n_free > moved)
+    {
+        kernels::restack_free<<<grid_of(n_free - moved), kernels::cut_block>>>(shaped, ref_.free_stack, list, moved,
+                                                                               n_free, tops);
+    }
+    kernels::set_shards_compacted<<<1, n_shards>>>(shaped, tops);
+    descs_[0].n = shaped.n;
+    total_      = shaped.n;
+    copy(d_descs_, descs_.data(), 1);
+    synchronize(); // the copies and the new stacks done before the pieces go
+    release(tops);
+    release(moves);
+    release(count);
+    release(list);
+    if (!cutting)
+    {
+        return 0;
+    }
+    (void)vm_.unmap_to(vm_.piece_begin(q));
+    return n - cut;
 }
 
 /// @details The device's take() on the host: the newest arena first, the home shard then the

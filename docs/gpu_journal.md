@@ -1915,6 +1915,50 @@ nothing: its copies were cheap (`release_free()` 11 ms with the counters, copies
 4.7), `compress()` 20.4-21.0 -> 19.8-21.7 ms, the loop 277-282 -> 273-288 (4 rounds, large
 windows), small windows 126-132 -> 123-128.
 
+## `shrink_to_fit()` compacts the range (December 2026, at 47318441a)
+
+An `Array(n)` starts with a first arena of a buffer per chunk, the flat array's memory, and kept
+it: `release_free()` gives back only the pieces of the range past the last buffer in use, so one
+chunk in use at the end held them all (`footprint()`, b87c14df0, made it visible:
+kokkos_getting_started held 104 % of the flat array where `bytes()` said 41 %).
+`DeviceArena::compact_in_place()` moves the buffers in use past a cut into free ones before it,
+on the device: `list_free_below` lists the free buffers before the cut (never bumped, or marked
+stacked), `relocate_descs` repoints each descriptor whose buffer lies past it (one
+`fetch_add` a move), `copy_moves` copies the buffers (a block a move), `restack_free` puts the
+free ones left back on their shards' segments, `set_shards_compacted` sets the shards. The cut
+is where the buffers in use and a reserve of an eighth of them end; the range unmaps the pieces
+past it. Counts that disagree (a buffer in use no descriptor names) cut nothing. The range is
+mapped in pieces of a 32nd of its reservation (it was one piece per growth: the first one, the
+flat array, could not go back in part). `shrink_to_fit()` calls it after `compress()`.
+
+Measured against 47318441a: kokkos_getting_started (zero_any 2^26), a timed `Array(n)` with one
+chunk in four written (`CT_TIME`, 6 runs a side), kokkos_shrink_bench 2^27 all arrays (4 runs a
+side, interleaved), `compact_20261210/` on inti:
+
+| | T1000 | GH200 | MI300A |
+|---|---|---|---|
+| kokkos_getting_started, after `shrink_to_fit()` | 104 -> 49.1 % | 104 -> 49.1 % | 104 -> 49.1 % |
+| one chunk in four, after `shrink_to_fit()` | 104 -> 34.4 % | 104 -> 34.4 % | 104 -> 34.4 % |
+| `shrink_to_fit()`, 2^30 doubles (8.6 GB) | | 0.3 -> 7.1 to 9.6 ms | 0.3 -> 12 to 13 ms |
+| `shrink_to_fit()`, 2^32 doubles (34 GB) | | 0.7 -> 25 to 27 ms | 0.9 -> 55 to 61 ms |
+| `Array(2^32)` | | 66 to 69 -> 66 to 72 ms | 1448 to 1474 -> 1362 to 1409 ms |
+| a second `Array(2^32)` while the first lives | | 66 to 68 -> 66 to 71 ms | 1165 to 1194 -> 1571 to 1639 ms |
+| kokkos_shrink_bench loop, zero_any / zero / zero_or_value | | 1793 / 1607 / 1753 -> 1796 / 1595 / 1739 ms | 3361 / 3060 / 3423 -> 3366 / 3060 / 3429 ms |
+
+- **The memory**: the arena down to the buffers in use and an eighth, on the three devices.
+- **The cost**: about 0.8 ms per GB of array on the GH200, 1.7 on the MI300A; `shrink_to_fit()` is
+  called between phases, by the program.
+- **Mapping in pieces** costs nothing at construction (the GH200 within its noise, the MI300A
+  4 % faster) nor in kokkos_shrink_bench, where only two arrays have a range.
+- **On the MI300A an array built right after a `shrink_to_fit()`** is 22 % (2^30) to 38 % (2^32)
+  slower to build: the driver hands out the physical memory just given back more slowly (not
+  measured apart yet; the GH200 shows nothing of it). A reason to keep the compaction in
+  `shrink_to_fit()` rather than in every `compress()` until it is.
+
+The 15 device validations (16 on the GH200, with device_core_validation) and kokkos_validation
+pass on the three devices; device_resize_validation checks the compaction for the four
+variants (every element, the arena's size after, a later growth).
+
 ## The write kernels profiled, and their chunks materialised ahead (December 2026, at 21539e031): not kept
 
 The writes around the window (6-10x flat) and the window's rewrite (6-9x) had three attempts

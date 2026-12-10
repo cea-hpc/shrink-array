@@ -709,8 +709,11 @@ class Array
     }
 
     /// @brief The host arrays' shrink_to_fit(): compress() (every chunk that became uniform
-    ///        folds), the arenas with no buffer in use back to the device, and the chunk tables
-    ///        fitted to size(). Invalidates the views and writers. Waits.
+    ///        folds), the buffers in use moved to the start of a virtual range and the range
+    ///        past them, but an eighth of them, back to the device (Arena::compact_in_place();
+    ///        with no virtual range, the arenas with no buffer in use), and the chunk tables
+    ///        fitted to size(). An Array(n) gives its flat memory back here. Invalidates the
+    ///        views and writers. Waits.
     void shrink_to_fit();
 
     /// @brief Where the descriptors and buffers live (Memory::shared: the hybrid mode).
@@ -2271,7 +2274,9 @@ template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::shrink_to_fit()
 {
     (void)compress();
-    (void)arena_.release_free();
+    // The buffers in use moved to the range's start first: an Array(n)'s first arena, a buffer
+    // per chunk, goes back past them (release_free() alone gives back only past the last one).
+    (void)arena_.compact_in_place(desc_, n_chunks_);
     free_known_ = false;
     if (cap_chunks_ > n_chunks_)
     {
