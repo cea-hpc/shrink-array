@@ -1686,6 +1686,83 @@ void prepare_range(const WF& w, const TA& t, Int lo, Int hi)
         });
 }
 
+/// @brief KSB_PREPARE=3: each array's chunks over the range the rewrite writes it with values
+///        other than its constants (@p lo[k], @p hi[k] for slot k as in prepare_range; an empty
+///        range for a4, whose product keeps a zero, and a5, not written).
+template <unsigned int S, typename WF, typename TA>
+void prepare_ranges(const WF& w, const TA& t, Kokkos::Array<Int, 14> lo, Kokkos::Array<Int, 14> hi)
+{
+    Int c0 = -1;
+    Int c1 = -1;
+    for (int k = 0; k < 14; ++k)
+    {
+        if (hi[k] > lo[k])
+        {
+            c0 = c0 < 0 || lo[k] / S < c0 ? lo[k] / S : c0;
+            c1 = (hi[k] - 1) / S > c1 ? (hi[k] - 1) / S : c1;
+        }
+    }
+    if (c0 < 0)
+    {
+        return;
+    }
+    const Int n = c1 - c0 + 1;
+    Kokkos::parallel_for(
+        "prepare ranges", Kokkos::RangePolicy<>(0, 14 * n), KOKKOS_LAMBDA(Int j) {
+            const Int c = c0 + j % n;
+            const int k = static_cast<int>(j / n);
+            if (hi[k] <= lo[k] || c < lo[k] / S || c > (hi[k] - 1) / S)
+            {
+                return;
+            }
+            switch (k)
+            {
+                case 0:
+                    w.a1.w.prepare(c);
+                    break;
+                case 1:
+                    w.a2.w.prepare(c);
+                    break;
+                case 2:
+                    w.a3.w.prepare(c);
+                    break;
+                case 3:
+                    w.a4.w.prepare(c);
+                    break;
+                case 4:
+                    w.a5.w.prepare(c);
+                    break;
+                case 5:
+                    t.i.w.prepare(c);
+                    break;
+                case 6:
+                    t.c.w.prepare(c);
+                    break;
+                case 7:
+                    t.f.w.prepare(c);
+                    break;
+                case 8:
+                    t.s.w.prepare(c);
+                    break;
+                case 9:
+                    t.ch.w.prepare(c);
+                    break;
+                case 10:
+                    t.l.w.prepare(c);
+                    break;
+                case 11:
+                    t.ul.w.prepare(c);
+                    break;
+                case 12:
+                    t.b.w.prepare(c);
+                    break;
+                default:
+                    t.bb.w.prepare(c);
+                    break;
+            }
+        });
+}
+
 /// @brief bench_phase_compute's two loops around the window, the fifteen arrays.
 template <typename Store, typename Ten>
 void around_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& win)
@@ -1822,6 +1899,13 @@ void rewrite_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& w
         if (g_prepare == 1 || (g_prepare == 2 && k % 4 != 0))
         {
             prepare_range<shrink_store_s<Store>>(w, t, win.start0, win.end0);
+        }
+        else if (g_prepare == 3 && k % 4 != 0)
+        {
+            const Int a = win.start0, e = win.end0, p1 = std::max(t1 + 1, a), p2 = std::max(t2 + 1, a);
+            // a1 a2 a3 a4 a5 i c f s ch l ul b bb
+            prepare_ranges<shrink_store_s<Store>>(w, t, {a, p1, p2, e, e, p2, a, a, p1, p1, p2, p2, p2, p2},
+                                                  {e, e, e, e, e, e, e, e, e, e, e, e, e, e});
         }
     }
     if (k % 4 != 0)
