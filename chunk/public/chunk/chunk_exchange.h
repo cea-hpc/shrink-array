@@ -271,6 +271,12 @@ template <ExchangeableArray Arr>
         const int  array_id = arr.array_id_;
         const auto psv      = ProxyType::BaseSpec::get_array_second_value(array_id, static_cast<int>(index));
         ConstSlot* ptc      = &ProxyType::const_slots[array_id][index];
+        if (!ProxyType::allows_second_value(array_id, state.value))
+        {
+            // Outside the array's CompressOnly list: as elements, the chunk materialised.
+            fill_range(arr, begin, end, state.value, assume_drained);
+            return true;
+        }
         if constexpr (!std::is_same_v<T, bool>)
         {
             if (chunk.find_or_register_second_value(state.value, psv) == nullptr) [[unlikely]]
@@ -360,6 +366,9 @@ template <ExchangeableArray Arr>
     {
         return false;
     }
+    // fresh becomes arr's identity at the move below: it takes arr's settings first
+    // (zero_any's CompressOnly list), so that its imports apply them and arr keeps them.
+    arr.rechunk_seed_settings(fresh);
     // Not the chunk counts: they differ between two arrays of one size (a
     // reserve(), a fresh array's spare last chunk). The elements decide.
     const std::size_t used = (state.size + state.chunk_size - 1) / state.chunk_size;

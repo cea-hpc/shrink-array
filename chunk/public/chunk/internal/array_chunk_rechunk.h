@@ -85,6 +85,8 @@ class RechunkHookDefaults
     }
     /** @brief Apply the captured state to the fresh array (default: no-op). */
     static void rechunk_seed_fresh(InT<T> /*state*/) {}
+    /** @brief Hand the array's settings to the fresh array (default: none). */
+    static void rechunk_seed_settings(Derived& /*tmp*/) {}
     /** @brief Post-swap fixup so the dying temporary does not take state with it (default: no-op). */
     static void rechunk_reown_after_swap(Derived& /*tmp*/, InT<T> /*state*/) {}
     /** @brief Swap registry identity with the temporary (default: nothing to swap, succeeds). */

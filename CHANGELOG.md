@@ -57,6 +57,16 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `zero_any::Array(n, CompressOnly{v1, v2, ...})` (`chunk/zero_any_array.h`): the values a
+  chunk may be compressed to, besides `T{}`, for an array whose constants are known. A chunk
+  uniform at another value stays materialised and registers no second value. An empty list is
+  plain `zero_any`; `CompressOnly(range)` takes a `std::vector` or a `std::span`;
+  `compress_only_values()` returns the list. The list goes with the contents (copy, move, swap,
+  re-chunk), `resize()` and `assign()` keep it, `import_array()` applies the target's. A list
+  longer than 8 is sorted and searched by halves. New harness `compress_only_validation`
+  (zero_any, static and dyn); `shrink_bench --mode check` (zero_any builds) checks it on an
+  eight-chunk array of its own, the workload unchanged. An addition: MINOR.
+
 - `a[i] = {x, y, z};` compiles, as on a `std::vector`, for a class element type (an aggregate,
   `std::array`, `std::complex`): the assignment of `ElementRef` was a template on the operand
   type alone, and a braced list has no type to deduce it from.

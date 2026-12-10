@@ -167,6 +167,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     using RechunkSupport<Derived>::rechunk_drain_reuse_list;
     using RechunkSupport<Derived>::rechunk_capture_state;
     using RechunkSupport<Derived>::rechunk_seed_fresh;
+    using RechunkSupport<Derived>::rechunk_seed_settings;
     using RechunkSupport<Derived>::rechunk_reown_after_swap;
     using RechunkSupport<Derived>::rechunk_swap_identity;
 

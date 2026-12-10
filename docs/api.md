@@ -41,7 +41,7 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 
 | operation | members | notes |
 |---|---|---|
-| construct | `(n)`, `(first, last)`, `{a, b, c}`, copy (deep), move | a new array reads `T{}` and allocates nothing |
+| construct | `(n)`, `(first, last)`, `{a, b, c}`, copy (deep), move; `(n, CompressOnly{...})` (`zero_any`) | a new array reads `T{}` and allocates nothing |
 | size | `size()`, `empty()`, `capacity()` | |
 | read | `operator[](i) const`, `at(i) const`, `front()`, `back()`, `operator()(i) const` | return a `T` |
 | write | `operator[](i)`, `at(i)` | return a write proxy (§4) |
@@ -57,6 +57,18 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones) |
 
 `zero_or_value` only: `set_second_value(v)` **(S)**, before the writes, and `second_value()`.
+
+`zero_any` only: `Array(n, CompressOnly{v1, v2, ...})` -- or `CompressOnly(values)` from a
+`std::vector`, a `std::span` -- restricts the values a chunk may be compressed to: `T{}` and those
+of the list. A chunk uniform at another value stays materialised, as when the second-value
+identifiers run out, and registers nothing. Between `zero_or_value` (one second value per array)
+and plain `zero_any` (any value), for an array whose constants are known: a few physical
+constants, a boundary value, and none of the transient uniform values a computation passes
+through. An empty list is plain `zero_any`. Values compare with `same_value()` (`-0.0` is not
+`+0.0`). The list goes with the array's contents: a copy, a copy-assignment, a move, `swap()`
+and a re-chunk take it; `resize()`, `assign()` and `clear()` keep it; `import_array()` and
+`import_chunk()` apply the target's (an unlisted constant is imported as elements).
+`compress_only_values()` returns it (empty: no restriction).
 
 **`reclaim_second_values()`: a precondition over the whole type.** The other **(S)** operations
 concern one array; this one is static and frees second values for every `zero_any::Array<T>` of the

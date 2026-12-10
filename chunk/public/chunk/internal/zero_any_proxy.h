@@ -19,7 +19,7 @@
 #include <algorithm>   // std::min, std::copy_n, std::ranges::fill (the resize copy)
 #include <cstdlib>     // std::abort (debug stubs)
 #include <iostream>    // std::cerr (debug stubs)
-#include <memory>      // std::unique_ptr, std::addressof (operator=: operator& is deleted)
+#include <memory>      // std::unique_ptr, std::shared_ptr, std::addressof (operator=: operator& is deleted)
 #include <type_traits> // std::is_same_v
 #include <utility>     // std::pair, std::swap
 #include <vector>      // std::vector
@@ -45,6 +45,7 @@
 #include "chunk/internal/stable_table.h"                // StableTable: the outer per-array tables
 #include "chunk/internal/cold_path_lock.h"              // registry_mutex (zero_any::PointerMap)
 #include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/compress_only_filter.h"        // CompressOnlyFilter: compress_only_filters
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, resize_filled, for_each_chunk
 #include "chunk/internal/same_value.h"                  // same_value
 
@@ -615,6 +616,27 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     static internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>&
         const_slots; // defined below the class (nvc++)
 
+    /// @brief A row of compress_only_filters: the array's CompressOnly list, null for none.
+    ///        Shared: a copy of the array, and the re-chunk's temporary, take the same list.
+    using CompressOnlyRow = std::shared_ptr<const internal::CompressOnlyFilter<T>>;
+
+    /**
+     * @brief Per-array row: the values the array's constructor allowed as second values
+     *        (zero_any::Array(n, CompressOnly)), null when any value is.
+     * @details Written by the array's owner at its sequential points (constructor,
+     *          copy, the re-chunk's temporary, destruction); read by the passes that
+     *          make a chunk a second-value chunk (allows_second_value()).
+     */
+    static inline constinit internal::Immortal<internal::StableTable<CompressOnlyRow>> compress_only_storage_{};
+    static internal::StableTable<CompressOnlyRow>& compress_only_filters; // defined below the class (nvc++)
+
+    /// @brief Whether array @p array_id may compress a chunk to @p value (its CompressOnly list).
+    [[nodiscard]] static bool allows_second_value(int array_id, InT<T> value) noexcept
+    {
+        const CompressOnlyRow& row = compress_only_filters[static_cast<std::size_t>(array_id)];
+        return row == nullptr || row->allows(value);
+    }
+
     /**
      * @brief Mapping from pointer to array information for chunk lookup.
      */
@@ -801,6 +823,9 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
 template <typename T, typename Derived, typename ChunkT>
 internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>& ProxyImpl<T, Derived, ChunkT>::const_slots =
     ProxyImpl<T, Derived, ChunkT>::const_slots_storage_.value;
+template <typename T, typename Derived, typename ChunkT>
+internal::StableTable<typename ProxyImpl<T, Derived, ChunkT>::CompressOnlyRow>&
+    ProxyImpl<T, Derived, ChunkT>::compress_only_filters = ProxyImpl<T, Derived, ChunkT>::compress_only_storage_.value;
 
 /**
  * @brief Proxy to one element of a zero_any::Chunk<T> chunk: ProxyImpl with

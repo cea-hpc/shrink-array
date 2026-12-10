@@ -539,8 +539,10 @@ bool RechunkSupport<Derived, true>::Refill::install_second_value([[maybe_unused]
             const auto psv   = ProxyType::BaseSpec::get_array_second_value(tmp_.array_id_, new_chunk);
             ConstSlot* ptc   = &ProxyType::const_slots[tmp_.array_id_][new_chunk];
             // The sources hold the value, so it is registered and found, never refused; were
-            // it refused (no identifier left), the span would be filled as elements.
-            if (nch.find_or_register_second_value(value, psv) == nullptr) [[unlikely]]
+            // it refused (no identifier left, or outside tmp's CompressOnly list, which is
+            // the source's), the span would be filled as elements.
+            if (!ProxyType::allows_second_value(tmp_.array_id_, value) ||
+                nch.find_or_register_second_value(value, psv) == nullptr) [[unlikely]]
             {
                 return false;
             }

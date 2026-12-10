@@ -212,7 +212,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_wit
     }
 }
 
-// Grow the three per-array tables in lockstep. They are indexed by the same
+// Grow the four per-array tables in lockstep. They are indexed by the same
 // array_id, so they must always share the same outer length.
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_count)
@@ -220,6 +220,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_coun
     BaseSpec::resize(array_count);
     const_slots.resize(array_count);
     Base::candidate_flags.resize(array_count);
+    compress_only_filters.resize(static_cast<std::size_t>(array_count));
 }
 
 // Grow one array's per-chunk tables. BaseSpec::resize() and const_slots keep

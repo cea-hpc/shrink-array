@@ -42,7 +42,7 @@ il invalide les proxys du tableau.
 
 | opération | membres | remarques |
 |---|---|---|
-| construction | `(n)`, `(first, last)`, `{a, b, c}`, copie (profonde), déplacement | un nouveau tableau lit `T{}` et n'alloue rien |
+| construction | `(n)`, `(first, last)`, `{a, b, c}`, copie (profonde), déplacement ; `(n, CompressOnly{...})` (`zero_any`) | un nouveau tableau lit `T{}` et n'alloue rien |
 | taille | `size()`, `empty()`, `capacity()` | |
 | lecture | `operator[](i) const`, `at(i) const`, `front()`, `back()`, `operator()(i) const` | renvoient un `T` |
 | écriture | `operator[](i)`, `at(i)` | renvoient un proxy d'écriture (§4) |
@@ -58,6 +58,19 @@ il invalide les proxys du tableau.
 | géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) |
 
 `zero_or_value` seulement : `set_second_value(v)` **(S)**, avant les écritures, et `second_value()`.
+
+`zero_any` seulement : `Array(n, CompressOnly{v1, v2, ...})` -- ou `CompressOnly(valeurs)` depuis
+un `std::vector`, un `std::span` -- restreint les valeurs auxquelles un chunk peut être compressé :
+`T{}` et celles de la liste. Un chunk uniforme à une autre valeur reste matérialisé, comme quand
+les identifiants de secondes valeurs sont épuisés, et n'enregistre rien. Entre `zero_or_value`
+(une seconde valeur par tableau) et `zero_any` (toute valeur), pour un tableau dont on connaît les
+constantes : quelques constantes physiques, une valeur de bord, et aucune des valeurs uniformes
+transitoires que traverse un calcul. Une liste vide, c'est `zero_any` tel quel. Les valeurs se
+comparent avec `same_value()` (`-0.0` n'est pas `+0.0`). La liste suit le contenu du tableau :
+une copie, une affectation par copie, un déplacement, `swap()` et un re-chunk la prennent ;
+`resize()`, `assign()` et `clear()` la gardent ; `import_array()` et `import_chunk()` appliquent
+celle de la cible (une constante hors liste est importée en éléments). `compress_only_values()`
+la renvoie (vide : pas de restriction).
 
 **`reclaim_second_values()` : une précondition sur tout le type.** Les autres opérations **(S)**
 concernent un tableau ; celle-ci est statique et libère les secondes valeurs de tous les

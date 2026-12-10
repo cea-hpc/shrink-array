@@ -19,6 +19,7 @@
 #include "bench_prelude.h" // Int, tc, ComplexDouble, SHRINK_ARRAY
 
 #include <algorithm> // std::min, std::max
+#include <array>     // std::array (the CompressOnly check's values)
 #include <limits>    // std::numeric_limits (array_mask's size)
 #include <cfenv>     // feenableexcept, FE_DIVBYZERO
 #include <chrono>    // std::chrono::steady_clock
@@ -187,6 +188,64 @@ static void run_prealloc_checks(Int count)
     }
     std::cout << "[prealloc] ALL PASSED\n";
 }
+
+// ── zero_any CompressOnly: the list of second values a chunk may take ────────
+//
+// zero_any builds, --mode check (the ctest shrink_bench_*_zero_any_check_*):
+// one small array, built with CompressOnly{1.0, -1.0}, chunk j written whole
+// at a cycle of values in and out of the list. A chunk at T{} or at a listed
+// value compresses, a chunk at another value stays materialised, every
+// element reads back. Eight chunks of its own: no load on the run, no
+// change to the workload or its reference files.
+
+#ifdef CHUNK_VARIANT_ZERO_ANY
+/// @brief The CompressOnly check; exits 1 on a failure.
+static void run_compress_only_check()
+{
+    using Arr                                  = shrink_array::zero_any::Array<double, Int>;
+    constexpr Int                   n_chunk  = 8;
+    constexpr std::array<double, 4> cycle    = {0.0, 1.0, 2.0, -1.0}; // T{}, listed, not listed, listed
+    const Int                       step     = static_cast<Int>(Arr(0).chunk_size());
+    const auto                      value_of = [&](Int i) { return cycle[static_cast<std::size_t>((i / step) % 4)]; };
+    Arr                             arr(n_chunk * step, shrink_array::CompressOnly{1.0, -1.0});
+
+    bench_par::region(
+        [&]([[maybe_unused]] bench_par::Team& team)
+        {
+            begin_parallel_phase_g();
+            team.for_static<Int>(
+                0, n_chunk * step, [&](const Int i) __attribute__((always_inline)) { arr[i] = value_of(i); },
+                bench_par::nowait);
+            finalize_parallel_phase_only_flush_g();
+        });
+    finalize_parallel_phase_after_flush_g();
+    if constexpr (!build_config::use_openmp)
+    {
+        Arr::make_block_compression(); // serial: no between-region pass
+    }
+
+    long fails      = 0;
+    long compressed = 0;
+    for (Int c = 0; c < n_chunk; ++c)
+    {
+        const bool want_written = cycle[static_cast<std::size_t>(c % 4)] == 2.0;
+        const bool written      = arr.written(c * step);
+        compressed += !written;
+        fails += written != want_written;
+    }
+    for (Int i = 0; i < n_chunk * step; ++i)
+    {
+        fails += arr[i] != value_of(i);
+    }
+    std::cout << "[compress_only] CompressOnly{1, -1}: " << compressed << "/" << n_chunk
+              << " chunks compressed (expect " << n_chunk * 3 / 4 << "), the value 2 left materialised\n";
+    if (fails)
+    {
+        std::cout << "[compress_only] FAILED (" << fails << ")\n";
+        std::exit(1);
+    }
+}
+#endif
 
 int main(int argc, char* argv[])
 try
@@ -624,6 +683,12 @@ try
     {
         run_prealloc_checks(sz);
     }
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    if (mode_check)
+    {
+        run_compress_only_check();
+    }
+#endif
 
     // Initial fill: bench_phase_fill.cpp (see bench_phases.h).
     bench_phase_fill(bench_arrays, start, end, elapsed_seconds);
