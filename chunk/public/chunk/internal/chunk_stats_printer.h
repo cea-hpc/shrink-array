@@ -90,6 +90,7 @@ void exit_census(Print&& print) noexcept
     }
     catch (...) // NOSONAR(cpp:S2738): a log line, given up whatever failed
     {
+        // Nothing to undo: the line is only lost.
     }
 }
 

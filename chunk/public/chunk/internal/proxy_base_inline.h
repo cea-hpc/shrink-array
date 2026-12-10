@@ -928,8 +928,9 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
             [this, &operand,
              operation](auto) // operation functor is used instead of the passed one to ensure consistency
             {
-                const InT<T>      current = load_value();
-                const ComputeType res = operation(static_cast<ComputeType>(current), static_cast<ComputeType>(operand));
+                const InT<T> current = load_value();
+                const auto   res     = static_cast<ComputeType>(
+                    operation(static_cast<ComputeType>(current), static_cast<ComputeType>(operand)));
 
                 // ─── Pre-store check: const_val should not be visible here under Dekker ───
                 if constexpr (build_config::any_check)
@@ -1008,8 +1009,8 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
 
                             const InT<T> current = proxy.read_values_async(ctx);
 
-                            const ComputeType res =
-                                op_func(static_cast<ComputeType>(current), static_cast<ComputeType>(ctx->operand));
+                            const auto res = static_cast<ComputeType>(
+                                op_func(static_cast<ComputeType>(current), static_cast<ComputeType>(ctx->operand)));
 
                             const T* values_before = ctx->chunk.values_load();
 

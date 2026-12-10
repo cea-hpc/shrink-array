@@ -961,8 +961,9 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
 
     const InT<T> v_old = read_values();
 
-    const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
-    const auto        v_new_truncated = static_cast<T>(v_new_precise);
+    const auto v_new_precise =
+        static_cast<ComputeType>(op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand)));
+    const auto v_new_truncated = static_cast<T>(v_new_precise);
 
     const bool second_value = is_second_value();
 
@@ -1057,9 +1058,10 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
             }
         }
 
-        const InT<T>      v_old           = Base::read_values_async(ctx);
-        const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
-        const auto        v_new_truncated = static_cast<T>(v_new_precise);
+        const InT<T> v_old = Base::read_values_async(ctx);
+        const auto   v_new_precise =
+            static_cast<ComputeType>(op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand)));
+        const auto v_new_truncated = static_cast<T>(v_new_precise);
 
         const bool second_value = proxy.is_second_value();
 

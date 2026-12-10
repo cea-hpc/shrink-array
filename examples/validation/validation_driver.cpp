@@ -81,7 +81,7 @@ void stress_hooks_from_env()
     namespace hooks = shrink_array::test_hooks;
     if constexpr (hooks::compiled)
     {
-        const auto rate = [](const char* name) -> unsigned
+        const auto rate = [](const char* name)
         {
             const char* value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): main(), before any thread
             return value == nullptr ? 0U : static_cast<unsigned>(std::strtoul(value, nullptr, 10));
