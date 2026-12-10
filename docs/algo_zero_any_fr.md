@@ -87,8 +87,11 @@ l'ancien stockage derrière lui : 3,5 Go sur le banc, avec 15 tableaux rechunké
   encore référencées (chunks compressés à elles, emplacements de seconde valeur par chunk)
   sur tous les tableaux du type et libère les autres, dont les identifiants sont ensuite
   réutilisés. Sans lui, un calcul qui produit un très grand nombre de valeurs distinctes
-  fait grossir le registre jusqu'à épuiser ses identifiants, ce qui arrête le run. Dans le
-  banc, `CHUNK_BENCH_ULONG_BANDS` limite le nombre de valeurs distinctes du tableau
+  fait grossir le registre jusqu'à épuiser ses identifiants ; au-delà, un chunk à une
+  nouvelle constante reste matérialisé (ses valeurs justes, son buffer gardé ;
+  `second_value_stats().exhausted` compte les refus ; un avertissement le signale quand
+  cela arrive, et leur nombre quand le dernier tableau du type disparaît).
+  Dans le banc, `CHUNK_BENCH_ULONG_BANDS` limite le nombre de valeurs distinctes du tableau
   `unsigned long`, `CHUNK_LOG=compress=info` affiche l'état du registre et
   `CHUNK_SECOND_VALUE_RECLAIM=N` libère toutes les N itérations.
 

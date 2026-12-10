@@ -196,6 +196,9 @@ static int run_rounds_child(long nch, long rounds)
     // was first used).
     expect_eq("child: capacity (CHUNK_SECOND_VALUE_ID_LIMIT)", static_cast<long>(Arr::second_value_stats().capacity),
               3 * nch);
+    // Past the limit a new value is refused and its chunk stays materialised, which the run
+    // survives: the reclaims kept every value compressible only if none was refused.
+    expect_eq("child: values refused (exhausted)", static_cast<long>(Arr::second_value_stats().exhausted), 0L);
     expect_values("child: last round", arr, nch, chunk_sz, 1.0e6 + 1000. * static_cast<double>(rounds - 1),
                   1.0e6 + 1000. * static_cast<double>(rounds - 1));
     println("[rounds] {} distinct second values, reclaimed each round: RAN TO THE END", nch * rounds);

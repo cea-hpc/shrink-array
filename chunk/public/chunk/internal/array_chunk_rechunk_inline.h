@@ -150,6 +150,8 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         // Seed variant state into tmp BEFORE refill (zero_or_value second_value,
         // so its compression decisions use the same value).
         tmp.rechunk_seed_fresh(state);
+        // ... and the array's settings (zero_any's CompressOnly list), by the same token.
+        self().rechunk_seed_settings(tmp);
 
         // 3) Refill tmp from *this (OLD -> NEW geometry): rechunk_refill()
         //    rebuilds chunk by chunk and skips the spans still at the first

@@ -47,7 +47,7 @@ il invalide les proxys du tableau.
 
 | opération | membres | remarques |
 |---|---|---|
-| construction | `(n)`, `(first, last)`, `{a, b, c}`, copie (profonde), déplacement | un nouveau tableau lit `T{}` et n'alloue rien |
+| construction | `(n)`, `(first, last)`, `{a, b, c}`, copie (profonde), déplacement ; `(n, CompressOnly{...})` (`zero_any`) | un nouveau tableau lit `T{}` et n'alloue rien |
 | taille | `size()`, `empty()`, `capacity()` | |
 | lecture | `operator[](i) const`, `at(i) const`, `front()`, `back()`, `operator()(i) const` | renvoient un `T` |
 | écriture | `operator[](i)`, `at(i)` | renvoient un proxy d'écriture (§4) |
@@ -63,6 +63,19 @@ il invalide les proxys du tableau.
 | géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) ; une taille refusée est un avertissement du journal. `try_rechunk_to(n)`, `try_set_chunk_size(n)` et la fonction libre `try_set_active_chunk_size(n)` renvoient à la place un `std::expected<void, ChunkSizeError>` : rien, ou la raison (`not_pow2_or_x64`, `exceeds_buffer`, `fixed_geometry` dans un build statique), sans message |
 
 `zero_or_value` seulement : `set_second_value(v)` **(S)**, avant les écritures, et `second_value()`.
+
+`zero_any` seulement : `Array(n, CompressOnly{v1, v2, ...})` -- ou `CompressOnly(valeurs)` depuis
+un `std::vector`, un `std::span` -- restreint les valeurs auxquelles un chunk peut être compressé :
+`T{}` et celles de la liste. Un chunk uniforme à une autre valeur reste matérialisé, comme quand
+les identifiants de secondes valeurs sont épuisés, et n'enregistre rien. Entre `zero_or_value`
+(une seconde valeur par tableau) et `zero_any` (toute valeur), pour un tableau dont on connaît les
+constantes : quelques constantes physiques, une valeur de bord, et aucune des valeurs uniformes
+transitoires que traverse un calcul. Une liste vide, c'est `zero_any` tel quel. Les valeurs se
+comparent avec `same_value()` (`-0.0` n'est pas `+0.0`). La liste suit le contenu du tableau :
+une copie, une affectation par copie, un déplacement, `swap()` et un re-chunk la prennent ;
+`resize()`, `assign()` et `clear()` la gardent ; `import_array()` et `import_chunk()` appliquent
+celle de la cible (une constante hors liste est importée en éléments). `compress_only_values()`
+la renvoie (vide : pas de restriction).
 
 **`reclaim_second_values()` : une précondition sur tout le type.** Les autres opérations **(S)**
 concernent un tableau ; celle-ci est statique et libère les secondes valeurs de tous les
@@ -85,8 +98,8 @@ les tableaux de l'appelant : dans un code où plusieurs modules ont leurs propre
   tourner l'application une fois dans un build de contrôle avec ses appels de libération ; les
   builds release ne paient rien et ne vérifient rien.
 - *Surveiller les identifiants* : `zero_any::Array<T>::second_value_stats()` (statique, à tout
-  moment, depuis tout thread) renvoie les identifiants en usage face à la capacité -- les épuiser
-  arrête le run --, les libres, les libérations faites et ce qu'elles ont libéré, les libérations
+  moment, depuis tout thread) renvoie les identifiants en usage face à la capacité -- au-delà,
+  les chunks à une nouvelle constante restent matérialisés, comptés dans `exhausted` --, les libres, les libérations faites et ce qu'elles ont libéré, les libérations
   refusées par cause (un appel refusé renvoie 0 comme un appel qui n'a rien à libérer) et si
   l'index est dégradé (toute libération est alors refusée et les identifiants ne font que
   croître). Relevé aux points de contrôle de l'application, le rapport `in_use()` / `capacity` sert
@@ -127,6 +140,17 @@ les variantes et tous les builds, différé ou non : un élément `int` `*= 1.5`
 ## 5. Opérations sur des plages
 
 `chunk/range_ops.h`. Une décision par chunk au lieu d'une par élément.
+
+Ce que coûte une écriture par `a[i] = v`, c'est son chemin, pas la mémoire : la garde de phase,
+l'état du chunk, l'emplacement, et dans `zero_any` la règle qui repère les chunks à compresser.
+Sur un cœur Turin (gcc 16.1, un thread, décembre 2026), une écriture dans un chunk matérialisé
+fait 166 instructions en `zero` (environ 9 ns), 202 en `zero_or_value` (10 ns) et 276 en
+`zero_any` (12 ns), à 5 à 6 instructions par cycle ; une lecture en fait 25 à 30 (1,1 ns).
+`copy_range` écrit à 0,26 ns par élément, `transform_ranges_mt` à 0,5 à 0,8 ns, la vitesse d'un
+`std::vector`. Une boucle qui écrit beaucoup d'éléments voisins a sa place ici : 2000 tableaux de
+65536 éléments, un tiers de chacun écrit, prenaient 0,42 à 0,60 s élément par élément et 0,018 à
+0,022 s par `copy_range` (0,03 s dans des `std::vector`). `a[i] = v` reste pour les écritures
+éparses.
 
 | appel | contexte |
 |---|---|

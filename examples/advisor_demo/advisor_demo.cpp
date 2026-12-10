@@ -62,14 +62,14 @@ static double value_at(int index)
     return 0.001 * ((index * 2654435761u) % 1000);
 }
 
-template <typename Tab>
-static void fill_and_compress(Tab& arr)
+template <typename Arr>
+static void fill_and_compress(Arr& arr)
 {
     for (int i = 0; i < n_elems; ++i)
     {
         arr[i] = value_at(i);
     }
-    Tab::make_block_compression();
+    Arr::make_block_compression();
 }
 
 struct Truth

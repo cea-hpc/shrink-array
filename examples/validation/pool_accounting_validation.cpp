@@ -45,6 +45,11 @@
 //      the new geometry.
 //   4. need_load_balance_reuse_list() is false once the pools are
 //      released (its value with blocks parked depends on the team: shown).
+//   5. The pools' other public entry points, with blocks parked: the byte
+//      count (reuse_pool_bytes) is zero exactly when no block is parked,
+//      the per-type breakdown prints, load_balance_reuse_list() moves blocks
+//      between ranks without losing or adding one, and
+//      clear_all_reuse_lists() leaves nothing parked (blocks nor bytes).
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -55,20 +60,20 @@
 
 #include <type_traits> // std::conditional_t
 
-#include "chunk/internal/chunk_traits.h"      // forward decls + default IntType = int
-#include "chunk/runtime.h"                    // Runtime::init
-#include "chunk/internal/zero_chunk.h"        // release_chunk_pools, Runtime::shutdown, need_load_balance_reuse_list
-#include "chunk/internal/chunk_size_policy.h" // const_buffer_size
-#include "chunk/config.h"                     // chunk_config::use_zero*
-#include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_MAX_THREADS, pmp::current_team
-#include "chunk/phases.h"                     // parallel_phase
-#include "chunk/internal/zero_chunk_def.h"    // ChunkDef
+#include "chunk/internal/chunk_traits.h"            // forward decls + default IntType = int
+#include "chunk/runtime.h"                          // Runtime::init
+#include "chunk/internal/zero_chunk.h"              // release_chunk_pools, Runtime::shutdown, *_reuse_list(s)
+#include "chunk/internal/chunk_size_policy.h"       // const_buffer_size
+#include "chunk/config.h"                           // chunk_config::use_zero*
+#include "chunk/internal/pmp_chunk.h"               // CHUNK_PMP_MAX_THREADS, pmp::current_team
+#include "chunk/phases.h"                           // parallel_phase
+#include "chunk/internal/zero_chunk_def.h"          // ChunkDef
 #include "chunk/internal/zero_or_value_chunk_def.h" // zero_or_value::ChunkDef
 #include "chunk/internal/zero_any_chunk_def.h"      // zero_any::ChunkDef
 #include "chunk/internal/env_parse.h"               // env_number / arg_number (checked, not atoi)
 #include "chunk/print.h"                            // shrink_array::println
 #include "chunk/internal/singleton.h"               // Singleton
-#include "chunk/internal/type_state_registry.h"     // TypeStateRegistry::ready_block_size
+#include "chunk/internal/type_state_registry.h"     // TypeStateRegistry: ready_block_size, reuse_pool_bytes
 
 // Defined by every executable of the library (the fast allocator reads it).
 #include "validation_harness.h" // run() is called by validation_driver.cpp
@@ -231,6 +236,26 @@ int run(int argc, char** argv)
     // are never uneven. The coverage report had this public call at 0 %.
     println("[{}]      need_load_balance_reuse_list() with the pools held: {}", variant_name(),
             need_load_balance_reuse_list());
+
+    // --- 5. the pools' other entry points, blocks parked ---------------------
+    // The coverage report had them at 0 %: no harness called them.
+    const auto& registry  = Singleton<TypeStateRegistry>::get_ref();
+    const auto  held      = static_cast<long>(Manager::reuse_pool_blocks());
+    const auto  held_size = registry.reuse_pool_bytes();
+    println("[{}]      parked before the teardown: {} block(s), {} byte(s)", variant_name(), held, held_size);
+    expect((held_size > 0) == (held > 0), "reuse_pool_bytes() > 0 exactly when blocks are parked",
+           static_cast<long>(held_size > 0), static_cast<long>(held > 0));
+    print_all_reuse_pool_breakdown("[pool_accounting]");
+    load_balance_reuse_list();
+    expect(static_cast<long>(Manager::reuse_pool_blocks()) == held,
+           "load_balance_reuse_list() moves blocks, never loses or adds one",
+           static_cast<long>(Manager::reuse_pool_blocks()), held);
+    clear_all_reuse_lists();
+    expect(Manager::reuse_pool_blocks() == 0, "nothing parked after clear_all_reuse_lists()",
+           static_cast<long>(Manager::reuse_pool_blocks()), 0);
+    expect(registry.reuse_pool_bytes() == 0, "no parked bytes after clear_all_reuse_lists()",
+           static_cast<long>(registry.reuse_pool_bytes()), 0);
+
     release_chunk_pools();
     expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false, pools released",
            need_load_balance_reuse_list() ? 1 : 0, 0);

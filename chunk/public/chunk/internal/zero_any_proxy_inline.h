@@ -214,7 +214,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_wit
     }
 }
 
-// Grow the three per-array tables in lockstep. They are indexed by the same
+// Grow the four per-array tables in lockstep. They are indexed by the same
 // array_id, so they must always share the same outer length.
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_count)
@@ -222,6 +222,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_coun
     BaseSpec::resize(array_count);
     const_slots.resize(array_count);
     Base::candidate_flags.resize(array_count);
+    compress_only_filters.resize(static_cast<std::size_t>(array_count));
 }
 
 // Grow one array's per-chunk tables. BaseSpec::resize() and const_slots keep
@@ -965,8 +966,9 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
 
     const InT<T> v_old = self.read_values();
 
-    const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
-    const auto        v_new_truncated = static_cast<T>(v_new_precise);
+    const auto v_new_precise =
+        static_cast<ComputeType>(op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand)));
+    const auto v_new_truncated = static_cast<T>(v_new_precise);
 
     const bool second_value = self.is_second_value();
 
@@ -1061,9 +1063,10 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
             }
         }
 
-        const InT<T>      v_old           = Base::read_values_async(ctx);
-        const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
-        const auto        v_new_truncated = static_cast<T>(v_new_precise);
+        const InT<T> v_old = Base::read_values_async(ctx);
+        const auto   v_new_precise =
+            static_cast<ComputeType>(op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand)));
+        const auto v_new_truncated = static_cast<T>(v_new_precise);
 
         const bool second_value = proxy.is_second_value();
 

@@ -28,6 +28,7 @@
 #include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_THREAD_CAPACITY
 #include "chunk/internal/ring_log_debug.h"  // ring_log, get_tid
 #include "chunk/internal/immortal.h"        // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/isolated.h"        // IsolatedAtomic: the Dekker flags and counters
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (heavy_barrier's failed membarrier)
 #include "chunk/internal/cpu_pause.h"       // CHUNK_CPU_PAUSE (heavy_barrier's wait for a combined call)
 #include "chunk/internal/env_parse.h"       // warn_invalid_env (CHUNK_DEKKER)
@@ -68,26 +69,6 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
  *          protocol is never weaker than the symmetric one, only faster when
  *          it can be.
  */
-/// @brief A std::atomic<T> alone on its 128 bytes: alignas on the TYPE makes
-///        sizeof 128, so nothing follows it on the line (as OmptSuspendCounter).
-/// @details For the globals below. alignas on a VARIABLE only aligns its start:
-///          the compiler then packs other globals after it, and which ones
-///          depends on the compiler. In the llvm build on GH200
-///          asymmetric_mode, read by every write, shared its line with
-///          num_thread_flushing (fetch_add / fetch_sub per flush) and the
-///          heavy-barrier counters: 92 % of the cycles of zero_any
-///          assign_impl<double> stalled on that line at 256 threads (41 % at
-///          128), the init loops of shrink_bench zero_any@dyn 2.3 s slower
-///          than at 128 threads, where gnu's, laid out otherwise, were not.
-///          128, not 64: adjacent-line prefetch.
-template <typename T>
-struct alignas(128) IsolatedAtomic : public std::atomic<T>
-{
-    using std::atomic<T>::atomic;
-    using std::atomic<T>::operator=;
-};
-static_assert(sizeof(IsolatedAtomic<std::uint64_t>) == 128 && sizeof(IsolatedAtomic<bool>) == 128,
-              "IsolatedAtomic must fill its alignment");
 
 namespace dekker
 {

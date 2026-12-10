@@ -86,7 +86,9 @@ the old storage behind: 3.5 GB on the benchmark, with 15 rechunked arrays.
   referenced (chunks compressed to them, per-chunk second-value slots) over every array of
   the type and frees the others, whose identifiers are then reused. Without it, a workload
   that produces a very large number of distinct values makes the registry grow until its
-  identifiers run out, which stops the run. In the benchmark, `CHUNK_BENCH_ULONG_BANDS`
+  identifiers run out; past that, a chunk at a new constant stays materialised (its values
+  right, its buffer kept; `second_value_stats().exhausted` counts the refusals; a warning
+  says it when it happens, and their count when the last array of the type goes). In the benchmark, `CHUNK_BENCH_ULONG_BANDS`
   limits the number of distinct values of the `unsigned long` array, `CHUNK_LOG=compress=info`
   prints the state of the registry and `CHUNK_SECOND_VALUE_RECLAIM=N` reclaims every N iterations.
 

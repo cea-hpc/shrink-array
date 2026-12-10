@@ -26,6 +26,10 @@
 #include <initializer_list> // the {a, b, c} constructor
 #include <iterator>         // std::forward_iterator, std::distance -- the (first, last) constructor
 #include <type_traits>      // std::is_same_v (reclaim_second_values: bool has no registry)
+#include <concepts>         // std::convertible_to (the CompressOnly constructor)
+#include <memory>           // std::make_shared (the CompressOnly list)
+#include <ranges>           // std::ranges::input_range (CompressOnly from a range)
+#include <span>             // std::span (compress_only_values)
 
 #include "chunk/internal/second_value_array_base.h"     // for SecondValueArrayBase
 #include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport -- OpenMP-only mixin
@@ -41,6 +45,7 @@
 #include "chunk/internal/zero_any_chunk.h"             // zero_any::Chunk<T>
 #include "chunk/log.h"                                 // CHUNK_LOG, CHUNK_LOG_ALWAYS (the second values)
 #include "chunk/internal/same_value.h"                 // same_value
+#include "chunk/internal/compress_only_filter.h"       // CompressOnlyFilter: the CompressOnly list
 
 namespace shrink_array
 {
@@ -70,6 +75,41 @@ enum class ReclaimRefusal : std::uint8_t
     }
     return "?";
 }
+
+/**
+ * @brief The values a zero_any array may compress a chunk to, besides T{}:
+ *        `zero_any::Array<double> a(n, CompressOnly{1.0, -1.0, 273.15});`
+ * @details A chunk uniform at a value of the list is compressed as zero_any
+ *          does it; a chunk uniform at another value stays materialised, as
+ *          one the second-value registry is full for. T{} is always
+ *          compressible. An empty list allows every value: zero_any's
+ *          behaviour. Values compare with same_value() (-0.0 is not +0.0).
+ *          From a range, with parentheses: `CompressOnly(values)` -- braces
+ *          would make the range itself the one value.
+ * @tparam T element type of the values (converted to the array's)
+ */
+template <typename T>
+struct CompressOnly
+{
+    std::vector<T> values; ///< the allowed second values
+
+    /// @brief No value: zero_any's behaviour (every value allowed).
+    CompressOnly() = default;
+
+    /// @brief The values of @p il.
+    CompressOnly(std::initializer_list<T> il) : values(il) {}
+
+    /// @brief The values of the range @p range (std::vector, std::span, ...).
+    template <std::ranges::input_range R>
+        requires(!std::is_same_v<std::remove_cvref_t<R>, CompressOnly>)
+    explicit CompressOnly(R&& range) : values(std::ranges::begin(range), std::ranges::end(range))
+    {
+    }
+};
+
+/// @brief CompressOnly(range): the range's value type.
+template <std::ranges::input_range R>
+CompressOnly(R&&) -> CompressOnly<std::ranges::range_value_t<R>>;
 
 namespace zero_any
 {
@@ -214,12 +254,46 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     operator=(const ArrayImpl&)       = delete ("the implementation base: copy or move the zero_any::Array itself");
     ArrayImpl& operator=(ArrayImpl&&) = delete ("the implementation base: copy or move the zero_any::Array itself");
 
+    /**
+     * @brief The values this array may compress a chunk to besides T{}
+     *        (its constructor's CompressOnly list, duplicates dropped);
+     *        empty when any value is.
+     */
+    [[nodiscard]] std::span<const T> compress_only_values() const noexcept;
+
   protected:
     // ── What the final class's constructors and destructor are built on ──────
 
     ArrayImpl()  = default;
     ~ArrayImpl() = default;
 
+    /**
+     * @brief Restrict the second values to @p values (CompressOnly); an empty list lifts it.
+     * @details Sequential context, by the array's owner: the constructors and assignments.
+     */
+    template <typename U>
+    void set_compress_only(const std::vector<U>& values);
+
+    /// @brief Take @p from's CompressOnly list (the same list, shared).
+    void adopt_compress_only(const ArrayImpl& from)
+    {
+        if (&from != this)
+        {
+            ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)] =
+                ProxyType::compress_only_filters[static_cast<std::size_t>(from.array_id_)];
+        }
+    }
+
+  public:
+    /// @brief Re-chunk hook: the temporary takes this array's CompressOnly list
+    ///        before its refill compresses (it becomes this array's identity at the swap).
+    ///        import_array() seeds its fresh array with it too.
+    void rechunk_seed_settings(Derived& tmp)
+    {
+        tmp.adopt_compress_only(*this);
+    }
+
+  protected:
     /**
      * @brief The constructors' body: build the storage for @p sz elements at
      *        the current active geometry, and claim the array's identity.
@@ -355,8 +429,9 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *        reuses their identifiers instead of carving new ones.
      *
      * @details The registry (GlobalVecHolder) forgets nothing on its own: drifting constants
-     *          register new values until the identifiers run out (CHUNK_SECOND_VALUE_MAX_IDS),
-     *          which stops the run. This marks what is referenced, over every live array of
+     *          register new values until the identifiers run out (CHUNK_SECOND_VALUE_MAX_IDS);
+     *          past that, a chunk at a new constant stays materialised (it costs its buffer,
+     *          not the run). This marks what is referenced, over every live array of
      *          every member of the family sharing the registry, whatever its index type
      *          (mark_second_values(), one per member, GlobalVecHolder::mark_all()), and
      *          frees the rest. O(chunks of every such array) + O(registered values).
@@ -404,9 +479,10 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @brief Where this type's second-value identifiers stand: in use against
      *        the capacity, the reclaims run and refused, the degradation.
      *
-     * @details Running out of identifiers stops the run; sampled at the
-     *          application's own checkpoints, in_use() / capacity is the
-     *          early warning, and refused() tells a reclaim that freed
+     * @details Past the capacity, a chunk at a new constant stays materialised
+     *          (exhausted counts those refusals); sampled at the application's own
+     *          checkpoints, in_use() / capacity is the early warning, and
+     *          refused() tells a reclaim that freed
      *          nothing because it could not run. Covers every zero_any::Array<T>,
      *          whatever its index type, like reclaim_second_values(). Relaxed
      *          reads, callable at any time, from any thread: exact at a
@@ -564,12 +640,28 @@ class Array : public ArrayImpl<Array<T, IntType>>
     //
     // Never an alias of the source's buffers: ArrayChunkBase::copy_from reads every element
     // through the source's gate and writes it through this array's proxy. All sequential.
-    // zero_any finds each chunk's second value by itself: nothing to carry over.
+    // zero_any finds each chunk's second value by itself: only the CompressOnly list
+    // is carried over.
 
-    /// @brief Deep copy: from.size() elements read from @p from. Sequential context.
+    /**
+     * @brief Build an array of @p sz elements whose chunks compress only to T{}
+     *        or to a value of @p only (see CompressOnly).
+     * @param sz initial element count
+     * @param only the allowed second values; empty: any value, as Array(sz)
+     */
+    template <typename U>
+        requires std::convertible_to<const U&, T>
+    Array(IntType sz, const CompressOnly<U>& only) : Array(sz)
+    {
+        this->set_compress_only(only.values);
+    }
+
+    /// @brief Deep copy: from.size() elements read from @p from, and its
+    ///        CompressOnly list. Sequential context.
     /// @param from Source array.
     Array(const Array& from) : Array(from.size())
     {
+        this->adopt_compress_only(from);
         this->copy_from(from);
     }
 
@@ -619,16 +711,10 @@ class Array : public ArrayImpl<Array<T, IntType>>
      */
     Array& operator=(Array&& other) noexcept;
 
-    /// @brief Deep copy-assignment (see the copy constructor). Self-assignment
-    ///        is a no-op; array_id is not copied, identity stays with the address.
-    Array& operator=(const Array& from)
-    {
-        if (this != &from)
-        {
-            this->copy_from(from);
-        }
-        return *this;
-    }
+    /// @brief Deep copy-assignment (see the copy constructor), the CompressOnly list
+    ///        with it. Self-assignment is a no-op; array_id is not copied, identity
+    ///        stays with the address.
+    Array& operator=(const Array& from);
 };
 
 } // namespace zero_any

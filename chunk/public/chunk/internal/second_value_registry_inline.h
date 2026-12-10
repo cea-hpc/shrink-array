@@ -118,6 +118,7 @@ template <typename T>
     stats.refused_parallel = refused_parallel.load(rx);
     stats.refused_rechunk  = refused_rechunk.load(rx);
     stats.refused_degraded = refused_degraded.load(rx);
+    stats.exhausted        = exhausted.load(rx);
     return stats;
 }
 
@@ -276,21 +277,18 @@ template <typename T>
 template <typename T>
 std::byte* GlobalVecHolder<T>::region_alloc(std::size_t bytes)
 {
-    const std::size_t off = region_used.fetch_add(bytes, std::memory_order_relaxed);
+    // Under insert_mutex: the one appender, so the test and the advance need no atomic
+    // read-modify-write. region_used does not move when it refuses.
+    const std::size_t off = region_used.load(std::memory_order_relaxed);
     // ONE capacity: what the value table holds (region_usable, lowered by
     // CHUNK_SECOND_VALUE_ID_LIMIT); alloc_chunk() writes value_by_id[id] for every slot
-    // carved here, so a slot past it would be a write past the table. Warn once at half.
+    // carved here, so a slot past it would be a write past the table. Warn once at half,
+    // once at the bound.
     const std::size_t cap_bytes = (bytes != 0 && id_limit * bytes < region_usable) ? id_limit * bytes : region_usable;
     // The counts of the two messages, in identifiers: a bytes of 0 (no caller
-    // passes one, region_stride is not) must not divide by zero on the way to
-    // the abort.
-    const std::size_t per_id = bytes != 0 ? bytes : 1;
-    const char*       limiting =
-        (max_ids * id_stride) < region_bytes ? "CHUNK_SECOND_VALUE_MAX_IDS" : "CHUNK_SECOND_VALUE_REGION_BYTES";
-    if (id_limit < max_ids)
-    {
-        limiting = "CHUNK_SECOND_VALUE_ID_LIMIT";
-    }
+    // passes one, region_stride is not) must not divide by zero.
+    const std::size_t per_id   = bytes != 0 ? bytes : 1;
+    const char*       limiting = limiting_bound();
     if (bytes != 0 && off + bytes > cap_bytes / 2) [[unlikely]]
     {
         static std::atomic warned{false};
@@ -299,18 +297,45 @@ std::byte* GlobalVecHolder<T>::region_alloc(std::size_t bytes)
         {
             CHUNK_LOG(warn, compress,
                       "second-value identifiers past half used: {} of {} (bound by {}). Raise it if the count keeps "
-                      "growing; running out aborts.",
+                      "growing; past it, chunks at a new constant stay materialised.",
                       off / per_id, cap_bytes / per_id, limiting);
         }
     }
     if (off + bytes > cap_bytes) [[unlikely]]
     {
-        CHUNK_INVARIANT_FAILED("[second_value] second-value identifiers exhausted: {} of {}, bound by {} "
-                               "(CHUNK_SECOND_VALUE_MAX_IDS={}, CHUNK_SECOND_VALUE_REGION_BYTES={} MiB). Raise it, or "
-                               "reduce the number of DISTINCT second values the workload registers.",
-                               off / per_id, cap_bytes / per_id, limiting, max_ids, region_bytes >> 20U);
+        note_exhausted();
+        return nullptr;
     }
+    region_used.store(off + bytes, std::memory_order_relaxed);
     return region_begin.load(std::memory_order_relaxed) + off;
+}
+
+template <typename T>
+const char* GlobalVecHolder<T>::limiting_bound() noexcept
+{
+    if (id_limit < max_ids)
+    {
+        return "CHUNK_SECOND_VALUE_ID_LIMIT";
+    }
+    return (max_ids * id_stride) < region_bytes ? "CHUNK_SECOND_VALUE_MAX_IDS" : "CHUNK_SECOND_VALUE_REGION_BYTES";
+}
+
+template <typename T>
+void GlobalVecHolder<T>::note_exhausted()
+{
+    exhausted.fetch_add(1, std::memory_order_relaxed);
+    static std::atomic said{false};
+    bool               expected = false;
+    if (said.compare_exchange_strong(expected, true, std::memory_order_relaxed))
+    {
+        CHUNK_LOG(
+            warn, compress,
+            "second-value identifiers exhausted: {} of {} handed out, bound by {} (CHUNK_SECOND_VALUE_MAX_IDS={}, "
+            "CHUNK_SECOND_VALUE_REGION_BYTES={} MiB). From here on, a chunk at a NEW constant stays materialised "
+            "(values right, buffer kept; second_value_stats().exhausted counts the refusals). "
+            "reclaim_second_values() frees the unused identifiers; or raise the bound.",
+            ids_handed_out(), id_capacity(), limiting_bound(), max_ids, region_bytes >> 20U);
+    }
 }
 
 template <typename T>
@@ -389,7 +414,7 @@ void GlobalVecHolder<T>::index_publish(InT<T> value, T* ptr) noexcept
     // index_lookup, so the cold path must re-enable its authoritative O(N)
     // segment scan. Sticky flag (never reset until index_clear). Said once:
     // from here on reclaim_second_values() is refused, so the identifiers
-    // only grow, and the exhaustion abort alone would not name the cause.
+    // only grow, and the exhaustion warning alone would not name the cause.
     if (!index_degraded.exchange(true, std::memory_order_relaxed))
     {
         CHUNK_LOG(warn, compress,
@@ -459,6 +484,17 @@ void GlobalVecHolder<T>::clear_if_last(int& n_second_values)
                   index_degraded.load(std::memory_order_relaxed));
     }
 
+    // The refusals of this registry's life, said again at its end: the first warning
+    // may be far up the log, and the count tells how much stayed materialised.
+    if (const std::size_t n = exhausted.load(std::memory_order_relaxed); n > exhausted_reported) [[unlikely]]
+    {
+        CHUNK_LOG(warn, compress,
+                  "second-value identifiers ran out: {} registration(s) of a new constant refused, their chunks left "
+                  "materialised (capacity {}, bound by {}).",
+                  n - exhausted_reported, id_capacity(), limiting_bound());
+        exhausted_reported = n;
+    }
+
     // Registry gone: drop the index so no stale pointer survives.
     index_clear();
     region_reset(); // the slots' pages, all at once
@@ -502,11 +538,10 @@ void GlobalVecHolder<T>::region_init()
     {
         return;
     }
-    // MM_PROTECT: PROT_NONE for good -- nothing is ever stored in the
-    // region, so any dereference of a second-value pointer faults instead
-    // of reading a plausible zero. Otherwise RW (never touched either).
-    const int prot = build_config::use_mm_protect ? PROT_NONE : (PROT_READ | PROT_WRITE);
-    void*     raw  = mmap(nullptr, region_usable, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    // PROT_NONE for good, in every build: nothing is ever stored in the
+    // region, so arr(i) on a chunk compressed to a second value faults
+    // instead of reading a plausible zero, or of losing the write.
+    void* raw = mmap(nullptr, region_usable, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (raw == MAP_FAILED) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot reserve the second-value region ({} MiB): {}",
@@ -552,15 +587,7 @@ void GlobalVecHolder<T>::region_reset() noexcept
     {
         return;
     }
-    if constexpr (build_config::use_mm_protect)
-    {
-        mprotect(base, used, PROT_READ | PROT_WRITE); // madvise needs a writable mapping to drop
-    }
-    madvise(base, used, MADV_DONTNEED);
-    if constexpr (build_config::use_mm_protect)
-    {
-        mprotect(base, used, PROT_NONE);
-    }
+    // The region itself: PROT_NONE, never backed, nothing to give back.
     // The values of the identifiers carved so far (free ones included: they
     // were carved too). The table is page-aligned and [0] shares the first
     // page, so it is constructed again: T{} need not be all-zero bytes.
@@ -630,7 +657,10 @@ template <typename T>
     // scans: a reclaim must not run in between (LookupGuard).
     const typename VecHolder::LookupGuard in_flight;
     T*                                    buf = find_or_register(second_v);
-    second_value_slot.set_from_array(buf);
+    if (buf != nullptr) [[likely]]
+    {
+        second_value_slot.set_from_array(buf);
+    }
     return buf;
 }
 
@@ -640,7 +670,10 @@ template <typename T>
 {
     const typename VecHolder::LookupGuard in_flight; // as find_or_register_second_value()
     T*                                    buf = find_or_register(second_v);
-    second_value_slot.set_from_array_release(buf);
+    if (buf != nullptr) [[likely]]
+    {
+        second_value_slot.set_from_array_release(buf);
+    }
     return buf;
 }
 
@@ -687,6 +720,23 @@ template <typename T>
 }
 
 template <typename T>
+[[nodiscard]] std::uint32_t SecondValueRegistry<T>::id_for_value(InT<T> value)
+{
+    if (same_value(value, T{}))
+    {
+        return 0;
+    }
+    const T* const slot = find_or_register(value);
+    if (slot == nullptr) [[unlikely]]
+    {
+        // Only pattern's install_motif() sets a value through the slot, and its slots
+        // hold the value, not an identifier: never reached today.
+        CHUNK_INVARIANT_FAILED("[second_value] SecondValueRef::set(): no identifier left for a new value");
+    }
+    return id_of_ptr(slot);
+}
+
+template <typename T>
 T* SecondValueRegistry<T>::alloc_chunk(T val)
 {
     // A reclaimed identifier first; the region only when none is free.
@@ -694,6 +744,10 @@ T* SecondValueRegistry<T>::alloc_chunk(T val)
     if (buf == nullptr)
     {
         buf = reinterpret_cast<T*>(VecHolder::region_alloc(VecHolder::region_stride));
+        if (buf == nullptr) [[unlikely]]
+        {
+            return nullptr; // no identifier left
+        }
     }
     // Before the slot can be published: a reader gets the identifier only from a
     // slot written after this returns. Constructed, not assigned: the table is
@@ -711,6 +765,17 @@ template <typename T>
     if (T* hit = VecHolder::index_lookup(second_v)) [[likely]]
     {
         return hit;
+    }
+
+    // Every identifier handed out and none freed: refused without the lock. A chunk whose
+    // constant was refused stays materialised and comes back at every pass. Not when the
+    // index is degraded: the value may be registered and unindexed (the chain scan below).
+    // No reclaim frees one meanwhile: it waits for the lookups in flight (LookupGuard).
+    if (VecHolder::free_id_count() == 0 && VecHolder::ids_handed_out() >= VecHolder::id_capacity() &&
+        !VecHolder::index_degraded.load(std::memory_order_relaxed)) [[unlikely]]
+    {
+        VecHolder::note_exhausted();
+        return nullptr;
     }
 
     // ── Cold path, under the insert lock ──────────────────────────────
@@ -757,13 +822,16 @@ template <typename T>
     // Not present: append. The list is append-only between clears, so the
     // first free slot is last_seg->used (or slot 0 of a fresh segment).
     // create() guarantees head is never nullptr here.
+    T* buf = alloc_chunk(second_v); // value_by_id[] BEFORE publication
+    if (buf == nullptr) [[unlikely]]
+    {
+        return nullptr; // no identifier left: nothing registered, nothing appended
+    }
     SegmentT* seg = last_seg;
     if (seg->used == SegmentT::slots_per_segment)
     {
         seg = VecHolder::append_segment(last_seg);
     }
-
-    T* buf                = alloc_chunk(second_v); // value_by_id[] BEFORE publication
     seg->slots[seg->used] = buf;
     ++seg->used;
     VecHolder::index_publish(second_v, buf); // release: readers see the value

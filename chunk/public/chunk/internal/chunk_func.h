@@ -16,10 +16,11 @@
 
 #pragma once
 
-#include <vector> // std::vector (the per-rank reuse lists)
+#include <cstddef> // std::size_t, std::ptrdiff_t
+#include <vector>  // std::vector (the per-rank reuse lists)
 
 #include "chunk/internal/pmp_chunk.h"  // CHUNK_PMP_RANK_BOUND
-#include "chunk/internal/zero_chunk.h" // self-contained: needs zero::Chunk<T>::Manager
+#include "chunk/internal/zero_chunk.h" // self-contained: TypeState, the variants' managers
 
 // Function templates over the per-thread reuse lists, instantiated only by the
 // OpenMP manager (TypeStateParallelImpl<..., true>); every list access is a
@@ -32,23 +33,36 @@
 
 namespace shrink_array
 {
-/// @brief Whether the per-rank free-block lists of Chunk<T> are unbalanced.
+/// @brief The ranks whose free-block lists the load balancing reads: those
+///        get_reuse_list(int) can address at the ambient geometry, at most
+///        CHUNK_PMP_RANK_BOUND.
+/// @tparam Pools The variant's manager (TypeState<ChunkT, T>).
+template <typename Pools>
+int balanced_ranks()
+{
+    const int bound = CHUNK_PMP_RANK_BOUND; // the ranks that may hold a free list
+    const int slots = Pools::reuse_list_ranks();
+    return slots < bound ? slots : bound;
+}
+
+/// @brief Whether the per-rank free-block lists of ChunkT<T> are unbalanced.
+/// @tparam ChunkT The variant's chunk (its TypeState holds the lists).
 /// @tparam T Element type.
 /// @return true when the lists are not all empty and some rank's list size lies outside [0.9, 1.1] times the
-///         mean size over CHUNK_PMP_RANK_BOUND ranks.
-template <typename T>
+///         mean size over the ranks balanced_ranks() counts.
+template <template <typename> class ChunkT, typename T>
 bool need_load_balance_reuse_lists()
 {
-    const int max_thr = CHUNK_PMP_RANK_BOUND; // the ranks that may hold a free list
+    using Pools       = TypeState<ChunkT, T>;
+    const int max_thr = balanced_ranks<Pools>();
 
     int lg = 0;
-
-    for (const auto& elm : zero::Chunk<T>::Manager::get_reuse_list())
+    for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        lg += elm.list.size();
+        lg += static_cast<int>(Pools::get_reuse_list(thr_rank).size());
     }
 
-    if (!lg)
+    if (lg == 0) // also max_thr == 0: no list to balance
     {
         return false;
     }
@@ -57,7 +71,7 @@ bool need_load_balance_reuse_lists()
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        const auto sz = static_cast<int>(zero::Chunk<T>::Manager::get_reuse_list_size(thr_rank));
+        const auto sz = static_cast<int>(Pools::get_reuse_list(thr_rank).size());
         if (sz < 0.9 * lg || sz > 1.1 * lg)
         {
             return true;
@@ -67,22 +81,27 @@ bool need_load_balance_reuse_lists()
     return false;
 }
 
-/// @brief Even out the per-rank free-block lists of Chunk<T>: blocks past the mean size are moved from the
+/// @brief Even out the per-rank free-block lists of ChunkT<T>: blocks past the mean size are moved from the
 ///        longer lists to the shorter ones. Does nothing when the total is below the rank count.
+/// @tparam ChunkT The variant's chunk (its TypeState holds the lists).
 /// @tparam T Element type.
-template <typename T>
+/// @details Reads and writes only the ranks balanced_ranks() counts: a variant
+///          whose lists are per size, or that never parks in the legacy store,
+///          has fewer slots there than CHUNK_PMP_RANK_BOUND, and indexing
+///          past them is out of bounds.
+template <template <typename> class ChunkT, typename T>
 void load_balance_reuse_lists()
 {
+    using Pools       = TypeState<ChunkT, T>;
+    const int max_thr = balanced_ranks<Pools>();
+
     int lg = 0;
-
-    const int max_thr = CHUNK_PMP_RANK_BOUND; // the ranks that may hold a free list
-
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        lg += zero::Chunk<T>::Manager::get_reuse_list(thr_rank).size();
+        lg += static_cast<int>(Pools::get_reuse_list(thr_rank).size());
     }
 
-    if (lg < max_thr) // also covers lg == 0: max_thr >= 1
+    if (lg < max_thr || max_thr == 0) // also covers lg == 0
     {
         return;
     }
@@ -93,64 +112,31 @@ void load_balance_reuse_lists()
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        auto& lbf = zero::Chunk<T>::Manager::get_reuse_list(thr_rank);
-
-        const auto sz = static_cast<int>(lbf.size());
-
+        auto&      lbf = Pools::get_reuse_list(thr_rank);
+        const auto sz  = static_cast<int>(lbf.size());
         if (sz > lg)
         {
-            const auto ll_sz = static_cast<int>(ll.size());
-
-            ll.resize(ll_sz + sz - lg);
-
-            T** ll_loc = ll.data() + ll_sz - lg;
-
-            for (int i = lg; i < sz; ++i)
-            {
-                ll_loc[i] = lbf[i];
-            }
-
+            ll.insert(ll.end(), lbf.begin() + lg, lbf.end());
             lbf.resize(lg);
         }
     }
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        auto& lbf = zero::Chunk<T>::Manager::get_reuse_list(thr_rank);
-
-        const auto sz = static_cast<int>(lbf.size());
-
+        auto&      lbf = Pools::get_reuse_list(thr_rank);
+        const auto sz  = static_cast<int>(lbf.size());
         if (sz < lg)
         {
-            lbf.resize(lbf.size() + lg - sz);
-
-            const int pp = static_cast<int>(ll.size()) - (lg - sz);
-
-            T* const* ll_loc = ll.data() + ll.size() - lg;
-
-            for (int i = sz; i < lg; ++i)
-            {
-                lbf[i] = ll_loc[i];
-            }
-
-            if (pp == -1)
-            {
-                ll.clear();
-            }
-            else
-            {
-                ll.resize(pp);
-            }
+            // lg is the floor of the mean: the surplus always covers the deficits.
+            const auto take = static_cast<std::size_t>(lg - sz);
+            lbf.insert(lbf.end(), ll.end() - static_cast<std::ptrdiff_t>(take), ll.end());
+            ll.resize(ll.size() - take);
         }
     }
 
-    if (!ll.empty())
-    {
-        for (unsigned int i = 0; i < ll.size(); ++i)
-        {
-            zero::Chunk<T>::Manager::get_reuse_list(0).emplace_back(ll[i]);
-        }
-    }
+    // The remainder of the division: rank 0 keeps it.
+    auto& first = Pools::get_reuse_list(0);
+    first.insert(first.end(), ll.begin(), ll.end());
 }
 
 } // namespace shrink_array
