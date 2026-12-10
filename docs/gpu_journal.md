@@ -1866,3 +1866,51 @@ read-modify-write baseline was 239 ms against 208 in the run above).
 Dropped: the latency it removes is not what bounds the write kernels. Only the MI300A's
 large-window rewrite gains; on small windows a kernel publishes too few buffers for a slot to
 be full when its warp comes, and the miss costs one exchange more and a refill.
+
+## A virtual range's give-back on the device (December 2026, at b131c7c6e)
+
+At 1/64 the read-modify-write passes are where the range grows: 0.2 s on the MI300A against
+0.05 s from 1/1. Is that a churn of pieces given back and mapped again? `CHUNK_EXP_ARENA_STATS`
+gains host counters of the range (fb5f2c4aa), per phase of kokkos_shrink_bench (zero_any 2^27,
+200 iterations, large windows, MI300A, two runs alike):
+
+| phase | growths | ms | MB mapped | of which mapped again | `release_free()` calls | ms | gave back |
+|---|---|---|---|---|---|---|---|
+| rmw | 197 | 141 to 147 | 2404 | 32 growths, 108 MB | | | |
+| compress | | | | | 252 | 86 to 102 | 36 calls, 128 MB |
+| other | 20 | 12 | 178 | 3, 26 MB | 18 | 1.3 | 4, 52 MB |
+
+- **The growths** cost what the memory costs (about 60 ms/GB, the 52 ms/GiB of `vmbench.cu`): the
+  array takes 2.4 GB as it runs, where 1/1 had it before the loop. Larger steps map the same bytes;
+  mapping ahead during `compress()` moves the cost, it does not remove it.
+- **The churn is real** (the 128 MB given back come back, 108 in rmw and 26 in other), but what it
+  costs is the give-back: 36 calls, 90 ms of `compress()`'s 104. Small windows give nothing back
+  (229 calls, 5 ms).
+
+Keeping the pieces K calls in a row before giving them back (an experiment, not kept):
+
+| K | rmw | compress() | loop | gave back | mapped again | free at the end |
+|---|---|---|---|---|---|---|
+| 1 (today) | 194 | 104 | 631 | 36 | 108 MB | 0.335 GB |
+| 4 | 191 | 100 | 623 | 12 | 30 MB | 0.344 GB |
+| 16 | 194 | 96 | 623 | 2 | 8 MB | 0.356 GB |
+| never | 190 | 25 | 548 | 0 | 0 | 0.356 GB |
+
+Two give-backs cost as much as 36: the stages timed, 96 of the 126 ms went to copying the free
+stack (one pointer per buffer, about a million) and the shards to the host, the unmapping 21.
+`release_in_place()` now does it on the device (b131c7c6e): `mark_stacked` marks the stacked
+buffers (a byte each), `used_end` finds the last one in use (`fetch_max`), `cut_stack` compacts
+each shard's segment in place (one block per shard, a block-wide scan) and clamps its bump; one
+word comes back. Same give-backs, same memory:
+
+| MI300A, 4 rounds interleaved | `release_free()` | compress() | loop |
+|---|---|---|---|
+| origin/gpu (81747aa84) | 126 ms | 76 to 111 | 595 to 728 (two slow rounds) |
+| on the device | 15 ms (copies 2, unmapping 4) | 32 | 568 to 571 |
+
+The 14 device validations (device_arena_validation included) and kokkos_validation pass on the
+MI300A, checksums equal to the flat run's for zero, zero_or_value and zero_any. Small windows:
+unchanged. The GH200 (same validations, 15 with device_core_validation) gains nothing and loses
+nothing: its copies were cheap (`release_free()` 11 ms with the counters, copies 1.3, unmapping
+4.7), `compress()` 20.4-21.0 -> 19.8-21.7 ms, the loop 277-282 -> 273-288 (4 rounds, large
+windows), small windows 126-132 -> 123-128.
