@@ -34,6 +34,7 @@
 #include "chunk/internal/deferred_lifecycle_check.h" // DEFERRED_LIFECYCLE sentinels
 #include "chunk/internal/chunk_stats.h"              // inc_chunk_gate_* (the handshake, rare side)
 #include "chunk/internal/immortal.h"                 // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/isolated.h"                 // IsolatedAtomic: hard_inflight_, stealing_inflight_
 #include "chunk/internal/same_value.h"               // same_value
 
 namespace shrink_array
@@ -707,7 +708,11 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /// @note Every access is seq_cst: required by the Dekker pairing with
     ///       WriteCompressSyncPolicy's flushing/writing flags in start() and in
     ///       the flush drains.
-    alignas(128) static inline std::atomic<std::int32_t> hard_inflight_{0};
+    ///
+    /// IsolatedAtomic, not alignas(128) on the variable: that aligned its start
+    /// only, and the linker packed other globals after it (llvm, GH200: the
+    /// second-value registry's insert_mutex).
+    static inline IsolatedAtomic<std::int32_t> hard_inflight_{0};
 
     /// Compressors PAST the writer gate: Dekker established, allowed to
     /// CAS-steal `values`. A stealer depends on no writer flag, so waiters on
@@ -726,7 +731,7 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     ///          create_value() wait for them, the drains wait on both).
     ///          Releasing hard while parked removes compressor priority:
     ///          compression starves and memory doubles.
-    alignas(128) static inline std::atomic<std::int32_t> stealing_inflight_{0};
+    static inline IsolatedAtomic<std::int32_t> stealing_inflight_{0};
 
     /// ensure_initialised() runs the sizing once.
     static inline constinit std::once_flag init_once_{};

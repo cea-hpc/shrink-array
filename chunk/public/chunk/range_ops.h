@@ -829,9 +829,11 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
             // place (zero_any::Chunk::fill_constant_st). Nothing allocated, stored or
             // scanned; nothing queued for a pass. zero_any::Array only
             // (internal::fills_constant_by_state_v): pattern::Array takes the paths below.
+            // A value outside the array's CompressOnly list is no constant it may hold:
+            // the element path below materialises the chunk, as a write would.
             if constexpr (internal::fills_constant_by_state_v<Arr>)
             {
-                if (whole)
+                if (whole && (value_is_first || Arr::ProxyType::allows_second_value(arr.array_id_, value)))
                 {
                     ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(ci), arr.array_id_, value);
                     continue;

@@ -261,7 +261,7 @@ int main()
 
         if (k % freq_check_sum == 0)
         {
-            std::println("\ntab1 check_sum = {}", calculate_checksum(arr1));
+            std::println("\narr1 check_sum = {}", calculate_checksum(arr1));
             std::println("arr2 check_sum = {}", calculate_checksum(arr2));
             std::println("arr3 check_sum = {}", calculate_checksum(arr3));
         }
@@ -269,10 +269,10 @@ int main()
         if (k % freq_compress == 0)
         {
             if_chunk(
-                [](auto&... tabs)
+                [](auto&... arrays)
                 {
                     std::println("Compression");
-                    (tabs.compress(), ...);
+                    (arrays.compress(), ...);
                 },
                 arr1, arr2, arr3);
         }
@@ -287,9 +287,9 @@ int main()
     std::println("{:g}", static_cast<double>(arr2[2]));
 
     if_chunk(
-        [](const auto&... tabs)
+        [](const auto&... arrays)
         {
-            for (const double sz0 : {tabs.stats()...})
+            for (const double sz0 : {arrays.stats()...})
             {
                 std::println("Chunk filling rate : {:.2f}%", sz0);
             }

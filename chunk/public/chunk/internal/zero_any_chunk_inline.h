@@ -166,7 +166,9 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(this Derived&         s
         {
             compressible_to_first.emplace_back(std::make_tuple(&self, chunk_index, array_id, size));
         }
-        if (scan.second)
+        // A value outside the array's CompressOnly list is not queued: the chunk stays
+        // materialised, as for a constant the registry refuses.
+        if (scan.second && ProxyType::allows_second_value(array_id, second_v))
         {
             compressible_to_second.emplace_back(std::make_tuple(&self, second_v, chunk_index, array_id, size));
         }
@@ -328,7 +330,12 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
                         chunk_ptr->Holder::find_or_register_second_value(second_v, second_value_slot);
                 }
 
-                chunk_ptr->compress_to_constant(1, const_slot, second_value_slot, thr, new_second_value_ptr);
+                // Null: a new constant and no identifier left (second_value_stats().exhausted):
+                // the chunk stays materialised, its values right.
+                if (new_second_value_ptr != nullptr) [[likely]]
+                {
+                    chunk_ptr->compress_to_constant(1, const_slot, second_value_slot, thr, new_second_value_ptr);
+                }
             }
         }
         else
@@ -433,7 +440,8 @@ void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
             const InT<T> second_v = self.read_value_scan(0);
             const auto   scan     = self.scan_constants(first_value, second_v, size.at(chunk_index).scan_count());
             compact1              = scan.first;
-            compact2              = scan.second;
+            // Outside the array's CompressOnly list: left materialised, as in classify_candidate().
+            compact2 = scan.second && ProxyType::allows_second_value(array_id, second_v);
             if (compact2)
             {
                 if constexpr (has_motif_state_v<Derived>)
@@ -445,6 +453,8 @@ void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
                 {
                     new_second_value_ptr = self.find_or_register_second_value(second_v, second_value_slot);
                 }
+                // Null: no identifier left for a new constant; the chunk stays materialised.
+                compact2 = new_second_value_ptr != nullptr;
             }
         }
         else
@@ -452,7 +462,7 @@ void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
             const auto scan =
                 self.scan_constants(static_cast<T>(false), static_cast<T>(true), size.at(chunk_index).scan_count());
             compact1 = scan.first;
-            compact2 = scan.second;
+            compact2 = scan.second && ProxyType::allows_second_value(array_id, true);
             // new_second_value_ptr stays nullptr: compress_to_constant() takes bool's one
             // shared array from Holder::find_second_value_ptr().
         }

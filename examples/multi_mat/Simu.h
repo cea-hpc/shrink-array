@@ -43,7 +43,7 @@ class MultiMatAlgo;
  *        written there and read back by a gadget computation.
  * @details Steps, in the order main() runs them: input_data() (parameters
  *          and the storage of every material), compute_interval(),
- *          create_tabs(), compute_distribution() (the intervals of every
+ *          create_arrays(), compute_distribution() (the intervals of every
  *          iteration, drawn up front), compute_loops() (the iterations, in
  *          one parallel region).
  */
@@ -61,22 +61,22 @@ struct Simu
     /// @brief Storage of every material (dis): true = chunk.
     const std::vector<bool>& get_dis() const;
 
-    /// @brief The three fields of every material (tabs).
-    std::array<MultiArray<double>, 3>& get_tabs()
+    /// @brief The three fields of every material (arrays).
+    std::array<MultiArray<double>, 3>& get_arrays()
     {
-        return tabs;
+        return arrays;
     }
 
-    /// @brief The three fields of every material (tabs), read-only.
-    const std::array<MultiArray<double>, 3>& get_tabs() const
+    /// @brief The three fields of every material (arrays), read-only.
+    const std::array<MultiArray<double>, 3>& get_arrays() const
     {
-        return tabs;
+        return arrays;
     }
 
     /// @brief Field @p idx of every material.
-    const MultiArray<double>& get_tabs(int idx) const
+    const MultiArray<double>& get_arrays(int idx) const
     {
-        return tabs[idx];
+        return arrays[idx];
     }
 
     /// @brief The presence fraction of every material.
@@ -110,7 +110,7 @@ struct Simu
     void input_data();
 
     /// @brief The three fields and the presence fraction of every material.
-    void create_tabs();
+    void create_arrays();
 
     /// @brief The largest intervals, from pc_chunk / pc_vector.
     void compute_interval();
@@ -161,7 +161,7 @@ struct Simu
     int interval_vector = 1; ///< Largest interval of a vector material, cells
 
     // 3 arrays multi - mat
-    std::array<MultiArray<double>, 3> tabs; ///< The three fields of every material
+    std::array<MultiArray<double>, 3> arrays; ///< The three fields of every material
 
     /// @brief The presence fraction of each material, in [0, 1]: 1 inside
     ///        the material's interval, a ramp of `interface_width` cells at

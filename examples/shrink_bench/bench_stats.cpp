@@ -284,11 +284,11 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
 namespace
 {
 
-template <typename... Tabs>
-void print_checksums(const char* const* names, const Tabs&... tabs)
+template <typename... Arrays>
+void print_checksums(const char* const* names, const Arrays&... arrays)
 {
     std::size_t index = 0;
-    (std::print("\n{} check_sum = {:x}", names[index++], calculate_checksum(tabs)), ...);
+    (std::print("\n{} check_sum = {:x}", names[index++], calculate_checksum(arrays)), ...);
     std::println("");
 }
 
