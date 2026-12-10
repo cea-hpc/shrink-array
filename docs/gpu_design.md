@@ -59,7 +59,9 @@ The precise reasons why the third layer does not port:
   definition;
 - the GenMC models of `formal/` check the C11 model; the scoped memory models (PTX, HSA) have
   no practical checker. A fine-grained acquire/release protocol in a kernel could not be
-  "checked, not only tested", which goes against the library's rule.
+  "checked, not only tested", which goes against the library's rule. A protocol of relaxed
+  atomics, all at device scope, can be: `formal/device_claim.c` models the write phase that
+  way (section 10).
 
 ## 3. Execution model: one role per kernel
 
@@ -657,9 +659,13 @@ arena), the loop of struct, mask, conn 694 and 672 ms against 687 and 683 under 
 - No `std::atomic`, no `thread_local`, no exception, no allocation in device code. The device
   code is header-only (`__host__ __device__` / `KOKKOS_INLINE_FUNCTION`), C++20, with no
   module.
-- No GenMC model for the device: the protocols come down to "one role per kernel" plus a
-  publication CAS, whose argument fits in one paragraph (6.2). If a finer protocol seems
-  necessary, it is the sign that the design has drifted.
+- The write phase is modelled for GenMC (`formal/device_claim.c`, formal_models.md section
+  11): the claim of `Writer::assign`, its relaxed publication, a `Writer::write` of part of
+  the same chunk, the waits given up, the arena exhausted, the append-buffer full, then
+  `finish()`. The protocol is no longer "one role per kernel plus a publication CAS": the
+  fallbacks grew around that CAS, and the model checks them under the C11 model with every
+  atomic at device scope. What it does not see -- SIMT lockstep, the HIP aggregation per
+  wavefront, scopes, the non-coherent L1 -- is listed there.
 
 ## 11. Interoperability with the CPU version
 

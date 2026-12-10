@@ -534,3 +534,71 @@ A fence on its "no" would be paid by every write of varied data; it is left as i
 
 - Dartagnan on the same three files, under the official AArch64 model: the last limit above
   falls for the machine the library targets.
+
+## 11. The device's write phase (`formal/device_claim.c`)
+
+The GPU backend (branch `gpu`, [gpu_design.md](gpu_design.md) 6.2 to 6.4,
+[gpu_assign.md](gpu_assign.md) 3.3 to 3.5) writes with relaxed atomics only, all at device
+scope. Its design note first kept the device out of `formal/`: one role per kernel plus a
+publication CAS, an argument of one paragraph. The fallbacks then grew around that CAS -- the
+claim of `Writer::assign`, its bounded wait, the append-buffer, the spare slot and the lost
+list of `Writer::write`, the failed spans written again by `finish(f)`, the `written` bitmap
+and the replay that skips what a direct write marked -- and the argument no longer fits in a
+paragraph. The model checks them under RC11: with one scope and no acquire or release, PTX's
+model and HSA's come down to C11's relaxed atomics for these accesses.
+
+**The model.** One chunk, compressed when the phase starts. NASSIGN threads (2 or 3) each call
+`assign()` on its own element; one block of `Writer::write`, reduced to its thread 0, writes
+one other element (a part of the chunk). The writers touch distinct elements: two writes of
+one element in a kernel are the caller's race. After the joins -- the kernel boundary -- the
+host runs a reduced `finish()`: the replay of the append-buffer (the last append of each
+element, skipped where the element's bit is set, the arena grown first), the settle, the
+failed spans written again with the same value, the spare slot and the lost list given back.
+The mapping to the source is the table at the head of the file. The properties:
+
+- P1, no write lost: every element reads its last write, except as many as the append-buffer
+  overflow counted (the exception `finish()` throws), which read their value from before the
+  phase;
+- P2, every buffer the arena gave is in exactly one place: the chunk, the spare slot, the lost
+  list, or given back;
+- P3, no race on a plain access; P4, with `--check-liveness`, every unbounded wait ends.
+
+| case | expected | verdict | executions |
+|---|---|---|---|
+| 2 assign; 3 assign (arena of 1, unbounded wait, liveness) | pass | pass | 16; 288 |
+| 2 assign, arena 0: every write appended | pass | pass | 48 |
+| 2 assign, a constant of zero bytes (zeroed buffer) | pass | pass | 8 |
+| 1 assign + span; 2 assign + span (arena of 1: the CAS loser parks); arena of 2 | pass | pass | 11; 296; 248 |
+| 2 assign + span, arena 0: `fail()` and appends | pass | pass | 336 |
+| 2 assign + span, zeroed | pass | pass | 208 |
+| waits given up at once (`SPIN_MAX=1`): 2 assign + span; 3 assign | pass | pass | 384; 624 |
+| append-buffer of 1 entry, arena 0: 2 assign; 2 assign + span | pass | pass | 48; 336 |
+| thread 0 writes a value, then the constant: arena 0; arena 1, wait given up; + span, arena 0; + span, zeroed, wait given up | pass | pass | 216; 34; 1,740; 1,245 |
+| `MUT_CLAIM_LOSS_AS_WIN`: a lost claim publishes all the same | fail | safety violation (a write lost) | 4 |
+| `MUT_SPAN_IGNORES_BUSY`: `Writer::write` meets a claim after its CAS and writes nowhere | fail | safety violation (a write lost) | 4 |
+| `MUT_NO_PARK`: the CAS loser of `Writer::write` drops its buffer | fail | safety violation (a buffer in no place) | 4 |
+| `MUT_NO_WRITTEN_BIT`: `assign()` into a fresh buffer sets no bit | fail | safety violation (the settle writes over it) | -- |
+| `MUT_REPLAY_IGNORES_BITS`: the replay writes over a later direct write | fail | safety violation | 7 |
+| `MUT_NO_APP_CHECK`: the constant dropped on a chunk that appended -- the wrong checksums of `kokkos_shrink_bench` on the MI300A | fail | safety violation | -- |
+| `MUT_OVERFLOW_THROWS_EARLY`: `finish()` throws at the overflow before replaying -- `replay_appends()` before the fix of December 2026 | fail | safety violation (a stored append never replayed) | -- |
+
+GenMC 0.20 built against LLVM 21.1 (through a wrapper that restores the first argument after
+`--`, which that build's parser drops); on the same day the 110 verdicts of the other models in
+`run_genmc.sh` were all as expected. No finding: within these bounds the claim, the relaxed
+publication and the fallbacks lose no write and no buffer. Two lessons of the model's own
+writing: a wait written `while (x == BUSY) x = load(...)` was explored as an unbounded loop
+(the load in the condition is the form GenMC takes for a wait), and a CAS retry loop that exits
+on a bound was reported as a liveness violation (the arena's take is a `fetch_add` in the
+model).
+
+What the model does not see, beyond the limits of section 9:
+
+- **SIMT.** A lane is a thread here. Lockstep execution -- the reason the waits are bounded: a
+  claim held by a lane of the waiter's own wavefront cannot progress while the waiter spins --
+  and the HIP aggregation per wavefront (`materialise_grouped`, `mark_written`) are not
+  modelled; the CUDA path, one lane at a time, is.
+- **Scopes and caches.** Every atomic is at device scope, as in the source. A plain load that
+  the non-coherent L1 could serve stale shows only as a race on a plain access.
+- **The arena** is a counter of numbered buffers of zero bytes, not `DeviceArena`'s take; the
+  fresh list is left out (the host settles the one chunk); `fold_whole` is left out (a block
+  that writes the whole chunk overlaps every other writer of that chunk: outside the contract).

@@ -60,7 +60,8 @@ Les raisons, précises, pour lesquelles la troisième couche ne se porte pas :
 - les modèles GenMC de `formal/` vérifient le modèle C11 ; les modèles mémoire à portées
   (PTX, HSA) n'ont pas de vérificateur pratique. Un protocole fin à acquire/release dans un
   kernel ne pourrait pas être « vérifié plutôt que testé », ce qui est contraire à la règle de
-  la bibliothèque.
+  la bibliothèque. Un protocole d'atomiques relaxed, tous à la portée device, peut l'être :
+  `formal/device_claim.c` modélise ainsi la phase d'écriture (section 10).
 
 ## 3. Modèle d'exécution : un rôle par kernel
 
@@ -690,9 +691,14 @@ fait grandir l'arène), la boucle de struct, mask, conn 694 et 672 ms contre 687
 - Pas de `std::atomic`, pas de `thread_local`, pas d'exception, pas d'allocation dans le
   code device. Le code device est en-tête seulement (`__host__ __device__` /
   `KOKKOS_INLINE_FUNCTION`), C++20, sans module.
-- Pas de modèle GenMC pour le device : les protocoles sont réduits à « un rôle par kernel »
-  plus un CAS de publication, dont l'argument tient en un paragraphe (6.2). Si un protocole
-  plus fin apparaît nécessaire, c'est le signe que la conception a dévié.
+- La phase d'écriture est modélisée pour GenMC (`formal/device_claim.c`, section 11 de
+  formal_models_fr.md) : la réservation de `Writer::assign`, sa publication relaxed, un
+  `Writer::write` d'une partie du même chunk, les attentes abandonnées, l'arène épuisée,
+  l'append-buffer plein, puis `finish()`. Le protocole n'est plus « un rôle par kernel plus
+  un CAS de publication » : les replis ont poussé autour de ce CAS, et le modèle les vérifie
+  sous le modèle C11, tous les atomiques à la portée device. Ce qu'il ne voit pas -- le
+  lockstep SIMT, l'agrégation HIP par wavefront, les portées, le L1 non cohérent -- y est
+  listé.
 
 ## 11. Interopérabilité avec la version CPU
 
