@@ -119,6 +119,16 @@ build, deferred or not: an `int` element `*= 1.5` is multiplied by 1, `/= 0.5` d
 
 `chunk/range_ops.h`. One decision per chunk instead of one per element.
 
+What a write through `a[i] = v` costs is its path, not memory: the phase guard, the chunk's
+state, the slot, and in `zero_any` the rule that finds the chunks worth compressing. On a Turin
+core (gcc 16.1, one thread, December 2026), a store into a materialised chunk is 166 instructions
+in `zero` (about 9 ns), 202 in `zero_or_value` (10 ns) and 276 in `zero_any` (12 ns), at 5 to 6
+instructions a cycle; a read is 25 to 30 (1.1 ns). `copy_range` stores at 0.26 ns an element,
+`transform_ranges_mt` at 0.5 to 0.8 ns, the speed of a `std::vector`. A loop that writes many
+neighbouring elements belongs here: 2000 arrays of 65536 elements, a third of each written,
+took 0.42 to 0.60 s element by element and 0.018 to 0.022 s through `copy_range` (0.03 s into
+`std::vector`s). `a[i] = v` stays for scattered writes.
+
 | call | context |
 |---|---|
 | `fill_range(a, first, last, v)` | sequential: `[first, last)` set to `v` |

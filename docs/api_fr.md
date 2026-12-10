@@ -123,6 +123,17 @@ les variantes et tous les builds, différé ou non : un élément `int` `*= 1.5`
 
 `chunk/range_ops.h`. Une décision par chunk au lieu d'une par élément.
 
+Ce que coûte une écriture par `a[i] = v`, c'est son chemin, pas la mémoire : la garde de phase,
+l'état du chunk, l'emplacement, et dans `zero_any` la règle qui repère les chunks à compresser.
+Sur un cœur Turin (gcc 16.1, un thread, décembre 2026), une écriture dans un chunk matérialisé
+fait 166 instructions en `zero` (environ 9 ns), 202 en `zero_or_value` (10 ns) et 276 en
+`zero_any` (12 ns), à 5 à 6 instructions par cycle ; une lecture en fait 25 à 30 (1,1 ns).
+`copy_range` écrit à 0,26 ns par élément, `transform_ranges_mt` à 0,5 à 0,8 ns, la vitesse d'un
+`std::vector`. Une boucle qui écrit beaucoup d'éléments voisins a sa place ici : 2000 tableaux de
+65536 éléments, un tiers de chacun écrit, prenaient 0,42 à 0,60 s élément par élément et 0,018 à
+0,022 s par `copy_range` (0,03 s dans des `std::vector`). `a[i] = v` reste pour les écritures
+éparses.
+
 | appel | contexte |
 |---|---|
 | `fill_range(a, first, last, v)` | séquentiel : `[first, last)` mis à `v` |
