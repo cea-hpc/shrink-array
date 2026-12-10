@@ -476,7 +476,10 @@ class Array
     ///        append-buffer (growing the arena), settles the fresh buffers, gives the spare
     ///        and lost buffers back. Waits.
     /// @throws std::runtime_error if the append-buffer overflowed (writes lost), or if a
-    ///         Writer::write span failed (it needs finish(f)).
+    ///         Writer::write span failed (it needs finish(f)). After an overflow the array
+    ///         is whole and usable: the phase is finished (the entries the buffer held
+    ///         replayed, the buffers settled), only the writes past the buffer are missing, and
+    ///         the next finish() does not report them again.
     void finish();
 
     /// @brief For finish_all(): where the counters are and where their copy goes.
@@ -815,6 +818,7 @@ class Array
     T                   second_{};                   ///< zero_or_value's second value, T{} while none
     unsigned*           appended_         = nullptr; ///< Writer::appended, a bit per chunk
     unsigned long long  appended_total_   = 0;       ///< appended()
+    unsigned long long  appends_lost_     = 0;       ///< writes past the append-buffer, reported by finish_from()
     unsigned*           born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
     unsigned long long  transient_total_  = 0;       ///< transient_chunks()
     bool                warned_transient_ = false;   ///< this array's warning written
@@ -1139,6 +1143,16 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
     // would be the whole fill.
     demand += spans_seen < first_arena_ ? spans_seen : first_arena_;
     keep_headroom(first.fresh, demand, first.n_append != 0 || first.n_failed != 0 || parked);
+    // Reported once the phase is finished, not when the replay meets them: thrown from there,
+    // the count stayed past the capacity and every later finish() threw again, nothing settled.
+    if (appends_lost_ != 0)
+    {
+        const unsigned long long lost = appends_lost_;
+        appends_lost_                 = 0;
+        throw std::runtime_error("shrink_array::device::Array::finish: " + std::to_string(lost) +
+                                 " writes lost (append-buffer full: a larger one, or a larger arena); the array "
+                                 "holds the others");
+    }
 }
 
 /**
@@ -1322,9 +1336,11 @@ unsigned long long Array<T, S, V>::replay_appends()
         }
         if (c.n_append > append_capacity_)
         {
-            throw std::runtime_error(
-                "shrink_array::device::Array::finish: " + std::to_string(c.n_append - append_capacity_) +
-                " writes lost (append-buffer full: a larger one, or a larger arena)");
+            // The entries past the capacity were never stored: counted for finish_from() to
+            // report, and the buffer's own replayed as if it had not overflowed.
+            appends_lost_ += c.n_append - append_capacity_;
+            c.n_append = append_capacity_;
+            copy(counters_, &c, 1);
         }
         const auto m = static_cast<std::size_t>(c.n_append);
         appended_total_ += c.n_append;

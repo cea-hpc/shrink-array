@@ -295,6 +295,9 @@ une arène qui suffit désormais.
 Si l'append-buffer lui-même déborde, l'écriture est perdue et le tableau le sait : c'est une
 **erreur** signalée par `finalize()`, pas un comportement silencieux. La taille de
 l'append-buffer est un réglage du tableau (défaut proposé : 1 % de la taille de l'arène).
+L'erreur arrive une fois la phase terminée : les entrées que le tampon a gardées sont rejouées
+et les tampons réglés, le tableau reste utilisable et seules manquent les écritures au-delà du
+tampon.
 
 Deux écritures du même élément par deux threads dans un kernel sont une course de données
 dans le programme utilisateur, sur GPU comme sur un `std::vector` : la bibliothèque ne les

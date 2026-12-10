@@ -29,12 +29,15 @@
  *          image of the array
  *          built again reads the same and holds the same buffers. Each step compares every
  *          element with a host mirror, and the chunks holding a buffer with the count the
- *          variant's rule gives. Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
+ *          variant's rule gives. A small arena whose append-buffer overflows: finish() throws
+ *          the count of writes lost and leaves the array usable. Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
 #include <algorithm> // std::fill
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::snprintf
+#include <cstdlib>   // std::strtoull
+#include <cstring>   // std::strstr
 #include <exception> // std::exception
 #include <vector>    // std::vector
 
@@ -164,6 +167,59 @@ void run(const char* name)
         std::snprintf(line, sizeof line, "DeviceArray(n), assign() of every element: %s, %llu appended",
                       threw ? "writes lost" : "nothing lost", c.appended());
         expect(!threw && wrong(c, all) == 0 && c.appended() == 0, line);
+    }
+
+    // A buffer's arena and an append-buffer of 64 entries: assign() of every element overflows
+    // it. finish() throws the count of writes lost and finishes the phase all the same: those
+    // elements, and those only, read the old value, the next finish() reports nothing, and the
+    // writes done again (the arena grown by each finish()) all land. The count used to stay
+    // past the capacity, and every later finish() threw again.
+    {
+        Arr                c(n, 1, T{}, 64);
+        std::vector<T>     all(static_cast<std::size_t>(n), T{3});
+        unsigned long long lost  = 0;
+        bool               threw = false;
+        write_all<WriterT, T><<<256, 256>>>(c.writer(), n, T{3});
+        try
+        {
+            c.finish();
+        }
+        catch (const std::exception& e)
+        {
+            threw               = true;
+            const char* const p = std::strstr(e.what(), "finish: ");
+            lost                = p != nullptr ? std::strtoull(p + 8, nullptr, 10) : 0;
+        }
+        std::snprintf(line, sizeof line, "append-buffer overflow: finish() throws, %llu writes lost", lost);
+        expect(threw && lost > 0, line);
+        expect(wrong(c, all) == static_cast<long>(lost), "the writes lost, and those only, read the old value");
+        bool again = false;
+        try
+        {
+            c.finish();
+        }
+        catch (const std::exception&)
+        {
+            again = true;
+        }
+        expect(!again, "the next finish() reports nothing");
+        bool lossy  = true;
+        int  rounds = 0;
+        for (; lossy && rounds < 64; ++rounds)
+        {
+            write_all<WriterT, T><<<256, 256>>>(c.writer(), n, T{3});
+            try
+            {
+                c.finish();
+                lossy = false;
+            }
+            catch (const std::exception&)
+            {
+                // Lost again: the arena grew, the next round writes more of them.
+            }
+        }
+        std::snprintf(line, sizeof line, "written again until nothing is lost (%d rounds): every element right", rounds);
+        expect(!lossy && wrong(c, all) == 0, line);
     }
 
     // compress() right after a write kernel, no finish(): the fresh buffers it published are

@@ -281,7 +281,9 @@ large enough.
 
 If the append-buffer itself overflows, the write is lost and the array knows it: it is an
 **error** reported by `finalize()`, not a silent behaviour. The size of the append-buffer is a
-setting of the array (proposed default: 1% of the arena's size).
+setting of the array (proposed default: 1% of the arena's size). The error comes once the
+phase is finished: the entries the buffer held are replayed and the buffers settled, so the
+array stays usable and only the writes past the buffer are missing.
 
 Two writes of the same element by two threads in a kernel are a data race in the user
 program, on GPU as on a `std::vector`: the library does not order them, including between a
