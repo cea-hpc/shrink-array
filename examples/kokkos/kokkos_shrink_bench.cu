@@ -2026,7 +2026,9 @@ struct ArenaPhaseStats
 {
     std::string        name;
     unsigned long long c[32];
+    long long          h[13]; ///< sd::g_range_h over the phase
 };
+inline long long g_range_h_last[13] = {};
 inline std::vector<ArenaPhaseStats> g_arena_phase;
 inline void arena_snap(const char* name)
 {
@@ -2043,12 +2045,17 @@ inline void arena_snap(const char* name)
     }
     if (row == nullptr)
     {
-        g_arena_phase.push_back(ArenaPhaseStats{name, {}});
+        g_arena_phase.push_back(ArenaPhaseStats{name, {}, {}});
         row = &g_arena_phase.back();
     }
     for (int i = 0; i < 32; ++i)
     {
         row->c[i] += now[i];
+    }
+    for (int i = 0; i < 13; ++i)
+    {
+        row->h[i] += sd::g_range_h[i] - g_range_h_last[i];
+        g_range_h_last[i] = sd::g_range_h[i];
     }
 }
 inline void arena_print()
@@ -2080,6 +2087,23 @@ inline void arena_print()
             std::printf(" %llu", c[24 + b]);
         }
         std::printf("\n");
+    }
+    std::printf("  range stats: phase | growths, ms, MB mapped | again: growths, MB | release_free calls, ms | "
+                "gave back: calls, MB | ms: to host, host loops, back, unmap\n");
+    for (const auto& r : g_arena_phase)
+    {
+        const long long* h = r.h;
+        if (h[0] == 0 && h[5] == 0)
+        {
+            continue;
+        }
+        std::printf("  range stats: %-8s %lld, %.1f, %.0f | %lld, %.0f | %lld, %.1f | %lld, %.0f | %.1f, %.1f, %.1f, %.1f\n",
+                    r.name.c_str(), h[0],
+                    static_cast<double>(h[1]) * 1e-6, static_cast<double>(h[2]) / 1048576.0, h[3],
+                    static_cast<double>(h[4]) / 1048576.0, h[5], static_cast<double>(h[6]) * 1e-6, h[7],
+                    static_cast<double>(h[8]) / 1048576.0, static_cast<double>(h[9]) * 1e-6,
+                    static_cast<double>(h[10]) * 1e-6, static_cast<double>(h[11]) * 1e-6,
+                    static_cast<double>(h[12]) * 1e-6);
     }
     g_arena_phase.clear();
 }

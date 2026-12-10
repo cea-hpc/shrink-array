@@ -76,7 +76,10 @@
  *          that reads it, and the atomics are relaxed (atomics.h).
  */
 
-#include <algorithm>   // std::stable_sort
+#include <algorithm> // std::stable_sort
+#if defined(CHUNK_EXP_ARENA_STATS)
+    #include <chrono> // std::chrono::steady_clock (the range's host counters)
+#endif
 #include <atomic>      // std::atomic_ref (take_host)
 #include <cstddef>     // std::size_t
 #include <cstdlib>     // std::getenv (CHUNK_VM_ARENA)
@@ -146,6 +149,21 @@ inline void take_stats(unsigned long long (&host)[32])
 inline long long g_arenas_grown = 0, g_arenas_freed = 0, g_arenas_live_max = 0;
 /// Host: growths of a virtual range in place (each a piece mapped), its pieces given back.
 inline long long g_range_grown = 0, g_range_pieces_freed = 0;
+/// Host: a virtual range's growths and give-backs, every array. 0 growths, 1 their ns (the
+/// mapping, the zeroing and the normalisation, synchronised), 2 bytes they mapped, 3 growths
+/// that mapped again bytes given back before (under the range's high-water mark), 4 those
+/// bytes, 5 release_free() calls on a range, 6 their ns (the count of the buffers in use
+/// included), 7 calls that gave pieces back, 8 bytes given back; inside the calls past the
+/// reserve test, ns of: 9 the copies to the host, 10 the host loops, 11 the copies back,
+/// 12 the unmapping.
+inline long long g_range_h[13] = {};
+/// Host: ns since @p t0, added to g_range_h[@p i]; @p t0 moves to now.
+inline void range_lap(int i, std::chrono::steady_clock::time_point& t0)
+{
+    const auto now = std::chrono::steady_clock::now();
+    g_range_h[i] += std::chrono::duration_cast<std::chrono::nanoseconds>(now - t0).count();
+    t0 = now;
+}
     #define CHUNK_TS(i, v) (void)fetch_add(&g_take_stats[(i)], static_cast<unsigned long long>(v))
 #else
     #define CHUNK_TS(i, v) ((void)0)
@@ -350,7 +368,10 @@ class DeviceArena
     /// @brief The free stack able to hold @p entries (the old ones kept at their offsets).
     void fit_stack(unsigned long long entries);
 
-    VmRange                      vm_;            ///< the first arena's addresses, if in_place()
+    VmRange vm_; ///< the first arena's addresses, if in_place()
+#if defined(CHUNK_EXP_ARENA_STATS)
+    std::size_t vm_high_ = 0; ///< the most vm_ has had mapped (g_range_h[3], [4])
+#endif
     unsigned long long           stack_cap_ = 0; ///< entries the free stack holds
     std::vector<T*>              bases_;
     std::vector<Shard*>          shards_;
@@ -880,7 +901,22 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsi
     const int n = ref_.n_arenas;
     if (in_place() && n == 1)
     {
+#if defined(CHUNK_EXP_ARENA_STATS)
+        const auto               t0     = std::chrono::steady_clock::now();
+        const std::size_t        before = vm_.mapped();
+        const unsigned long long r      = release_in_place(keep, in_use_after);
+        g_range_h[5] += 1;
+        g_range_h[6] +=
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        if (vm_.mapped() < before)
+        {
+            g_range_h[7] += 1;
+            g_range_h[8] += static_cast<long long>(before - vm_.mapped());
+        }
+        return r;
+#else
         return release_in_place(keep, in_use_after);
+#endif
     }
     if (n <= 1 && in_use_after == nullptr)
     {
@@ -979,7 +1015,21 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
     {
         return false;
     }
+#if defined(CHUNK_EXP_ARENA_STATS)
+    const auto        t0     = std::chrono::steady_clock::now();
+    const std::size_t before = vm_.mapped();
+#endif
     vm_.map_to(need);
+#if defined(CHUNK_EXP_ARENA_STATS)
+    const std::size_t again = (vm_high_ > before ? (vm_.mapped() < vm_high_ ? vm_.mapped() : vm_high_) - before : 0);
+    g_range_h[2] += static_cast<long long>(vm_.mapped() - before);
+    if (again > 0)
+    {
+        g_range_h[3] += 1;
+        g_range_h[4] += static_cast<long long>(again);
+    }
+    vm_high_ = vm_.mapped() > vm_high_ ? vm_.mapped() : vm_high_;
+#endif
     const auto new_n = static_cast<unsigned long long>(vm_.mapped() / slot);
     T* const   base  = static_cast<T*>(vm_.base());
     if (zero_fill_)
@@ -1022,6 +1072,9 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
     ref_.n_arenas = 1;
 #if defined(CHUNK_EXP_ARENA_STATS)
     ++g_range_grown;
+    synchronize(); // the zeroing in the time
+    g_range_h[0] += 1;
+    g_range_h[1] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
 #endif
     return true;
 }
@@ -1063,6 +1116,9 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     {
         return 0;
     }
+#if defined(CHUNK_EXP_ARENA_STATS)
+    auto lap = std::chrono::steady_clock::now();
+#endif
     // On the device: the buffers in use mark where the cut can be (the stack never comes to
     // the host: a copy of n pointers was 96 ms of a 630 ms loop on the MI300A).
     const ArenaDesc<T, S>& ar = descs_[0];
@@ -1081,6 +1137,9 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     synchronize();
     unsigned long long used_end = 0; // past the last buffer in use
     copy(&used_end, d_used_, 1);
+#if defined(CHUNK_EXP_ARENA_STATS)
+    range_lap(9, lap);
+#endif
     while (q < vm_.pieces() && cut_at(q) < used_end)
     {
         ++q;
@@ -1093,14 +1152,23 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     ArenaDesc<T, S>          cut   = ar;
     cut.n                          = new_n;
     kernels::cut_stack<<<n_shards, kernels::cut_block>>>(cut, ref_.free_stack);
+#if defined(CHUNK_EXP_ARENA_STATS)
+    range_lap(10, lap);
+#endif
     descs_[0].n = new_n;
     total_      = new_n;
     copy(d_descs_, descs_.data(), 1);
     synchronize(); // the cut done before the pieces go
 #if defined(CHUNK_EXP_ARENA_STATS)
+    synchronize();
+    range_lap(11, lap);
     g_range_pieces_freed += static_cast<long long>(vm_.pieces() - q);
 #endif
     (void)vm_.unmap_to(vm_.piece_begin(q));
+#if defined(CHUNK_EXP_ARENA_STATS)
+    synchronize();
+    range_lap(12, lap);
+#endif
     return n - new_n;
 }
 
