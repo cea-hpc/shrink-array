@@ -139,3 +139,11 @@ jobs:
           ${{ matrix.cmake_args }}
       - name: Build the device targets
         run: cmake --build build --target ${{ matrix.targets }}
+      # The stage-0 prototype (gpu/proto, docs/gpu_design.md section 13), a project of its own
+      # that the design documents cite: compiled so that it stays buildable. CUDA only; its HIP
+      # build (-DPROTO_HIP=ON) is not checked here. The library's CHUNK_* arguments go unused.
+      - name: Build the stage-0 prototype
+        if: matrix.lang == 'CUDA'
+        run: |
+          cmake -S gpu/proto -B build-proto -G Ninja ${{ matrix.cmake_args }}
+          cmake --build build-proto
