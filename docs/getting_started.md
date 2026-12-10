@@ -184,8 +184,9 @@ int main()
 5. **`shrink_to_fit()`** runs a full compression pass, at a sequential point (§5). You do not
    need to call it: chunks are compressed as the program runs. It is there for when you want
    the memory back at a specific point.
-6. **Destroying the array** gives its buffers back. The library prints one line per array at
-   that point, with its compression ratio.
+6. **Destroying the array** gives its buffers back. With `CHUNK_LOG=compress=info` the library
+   logs one line per array at that point, with its compression ratio; by default it writes
+   nothing.
 7. **The shutdown pair**, at the end of the program, after the last array. Optional too: the
    process can simply exit. With an array still alive (a global or `static` one, destroyed
    after `main` returns), the pair keeps what that array will need and only empties the free

@@ -153,9 +153,11 @@ void zero::Array<T, IntType>::clear()
 {
     this->invalidate_proxies();
     // Per-array compression stats, read BEFORE the drain below mutates state.
-    if (this->exit_census_)
+    // Only when it is read -- the line (CHUNK_LOG=compress=info) or the counters
+    // of a CHUNK_STATS build: the census scans every materialised chunk.
+    if (this->exit_census_ && (chunk_config::stats || exit_census_shown()))
     {
-        print_compression_stats();
+        exit_census([this](std::ostream& os) { print_compression_stats(os); });
     }
 
     clear_core();

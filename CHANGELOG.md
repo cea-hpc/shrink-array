@@ -67,6 +67,15 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- Nothing on stdout unless asked. The start-up banner (`Using "fast allocator" for chunks`), the
+  line each array printed when destroyed, `zero_any`'s `Type: ... Number of compression values`
+  and the registry's `[second_value] N distinct second values` are log messages now (the banner
+  on channel `alloc`, the others on `compress`, level `info`): `CHUNK_LOG=compress=info,alloc=info`
+  brings them back, on stderr, `CHUNK_LOG_FILE` or the program's sink. The end-of-life census (a
+  scan of every materialised chunk) runs only when its line is shown or in a `CHUNK_STATS` build,
+  whose `still compressed (at exit)` counter is unchanged. 2,000 work arrays of 65,536 `double`
+  wrote 2,002 lines before.
+
 - PGO: `CHUNK_PGO=GENERATE` instruments with `-fprofile-update=single` by default, GCC and Clang
   (new `CHUNK_PGO_UPDATE`: `single`, `atomic`, `prefer-atomic`; GCC used `prefer-atomic`, Clang
   `atomic`). With atomic counters every hot branch is an atomic on a line all the threads write:

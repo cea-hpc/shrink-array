@@ -190,8 +190,9 @@ int main()
 5. **`shrink_to_fit()`** lance une passe de compression complète, en un point séquentiel (§5). Il
    n'est pas nécessaire de l'appeler : les chunks sont compressés pendant l'exécution. Il sert
    à récupérer la mémoire à un moment précis.
-6. **La destruction du tableau** rend ses tampons. La bibliothèque affiche alors une ligne par
-   tableau, avec son taux de compression.
+6. **La destruction du tableau** rend ses tampons. Avec `CHUNK_LOG=compress=info`, la
+   bibliothèque journalise alors une ligne par tableau, avec son taux de compression ; par
+   défaut elle n'écrit rien.
 7. **La paire d'arrêt**, en fin de programme, après le dernier tableau. Facultative elle aussi :
    le processus peut simplement se terminer. Si un tableau vit encore (global ou `static`,
    détruit après le retour de `main`), la paire garde ce dont il aura besoin et ne fait que
