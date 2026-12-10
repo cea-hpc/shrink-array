@@ -196,6 +196,9 @@ struct Writer
     /// zero_or_value: the array's second value (T{} while none is declared), the only value
     /// other than T{} a whole-chunk write folds to (fold_whole); the other variants ignore it.
     T second{};
+    /// zero_any: the array's CompressOnly list (FoldOnly, in device memory), the values other
+    /// than T{} a whole-chunk write folds to; list nullptr: any. The other variants ignore it.
+    FoldOnly<T> only{};
 
     /**
      * @brief a(i) = v, from any thread of a write kernel (docs/gpu_assign.md): no
@@ -823,7 +826,7 @@ template <int BLOCK>
     {
         other = other || (base + t + j * BLOCK < valid_hi && !same_value(new_vals[j], value));
     }
-    if (__syncthreads_or(other ? 1 : 0) != 0 || !folds_to<V>(value, second))
+    if (__syncthreads_or(other ? 1 : 0) != 0 || !folds_to<V>(value, second, only))
     {
         return false; // value is shared: the whole block returns
     }

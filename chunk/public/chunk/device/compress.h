@@ -63,12 +63,14 @@ struct FoldCounts
 ///        folded back and, of them, those @p born marks (a bit per chunk, cleared for every
 ///        materialised chunk the pass sees; nullptr: not counted). Blocks of a multiple of
 ///        warp_size threads: every lane of a warp takes the same chunks. @p second:
-///        zero_or_value's second value (folds_to), ignored by the other variants.
+///        zero_or_value's second value (folds_to), ignored by the other variants; @p only:
+///        zero_any's CompressOnly list, ignored by the other variants.
 template <typename T, unsigned int S, Variant V>
 __global__ void compress_chunks(ChunkDesc<T, V>*                        desc,
                                 std::int64_t                            n,
                                 ArenaRef<unit_t<T>, slot_units_v<T, S>> arena,
                                 T                                       second,
+                                FoldOnly<T>                             only,
                                 FoldCounts*                             counts,
                                 unsigned*                               born,
                                 std::int64_t                            c_begin,
@@ -90,8 +92,9 @@ __global__ void compress_chunks(ChunkDesc<T, V>*                        desc,
         const std::int64_t valid = (c + 1) * S <= n ? S : n - c * S;
         // zero: the chunk folds only to T{}, so every element is compared with it.
         const T head = V == Variant::zero ? zero_value<T>() : elem_load<T>(buf, 0);
-        // zero_or_value: a head that is neither value cannot fold (every lane read it).
-        bool uniform = folds_to<V>(head, second);
+        // zero_or_value: a head that is neither value cannot fold (every lane read it);
+        // zero_any: nor one outside the CompressOnly list.
+        bool uniform = folds_to<V>(head, second, only);
         if constexpr (is_packed_bit_v<T>)
         {
             // A word per lane, the bits below n only.

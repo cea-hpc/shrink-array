@@ -105,7 +105,13 @@ inline constexpr int max_finer = 4;
 ///        level l in [0, finer] the windows of S / 2^l in it that stay materialised (count[l]).
 template <int BLOCK, typename T, unsigned int S, Variant V>
 __global__ void __launch_bounds__(BLOCK)
-    advise_chunks(View<T, S, V> v, T second, int finer, unsigned char* uni, T* val, unsigned long long* count)
+    advise_chunks(View<T, S, V>       v,
+                  T                   second,
+                  FoldOnly<T>         only,
+                  int                 finer,
+                  unsigned char*      uni,
+                  T*                  val,
+                  unsigned long long* count)
 {
     __shared__ unsigned long long s_count[max_finer + 1];
     const int                     t  = static_cast<int>(threadIdx.x);
@@ -152,7 +158,7 @@ __global__ void __launch_bounds__(BLOCK)
                 {
                     differs = differs || !same_value(elem_load<T>(buf, i), first);
                 }
-                differs        = differs || !folds_to<V>(first, second);
+                differs        = differs || !folds_to<V>(first, second, only);
                 const bool any = __syncthreads_or(differs ? 1 : 0) != 0;
                 if (t == 0)
                 {
@@ -252,7 +258,7 @@ struct ChunkSizeAdvisor
             constexpr int block  = static_cast<int>(S < 256 ? S : 256);
             const auto    blocks = static_cast<unsigned int>(nc < 65536 ? nc : 65536);
             internal::advise_chunks<block>
-                <<<blocks, block>>>(a.view(), second, levels_f, uni.get(), val.get(), cnt.get());
+                <<<blocks, block>>>(a.view(), second, a.fold_only(), levels_f, uni.get(), val.get(), cnt.get());
             for (int k = 1; k <= opt.coarser_levels; ++k)
             {
                 internal::advise_coarser<<<1024, 256>>>(uni.get(), val.get(), nc, k, cnt.get() + fine.size() + k);
@@ -352,10 +358,10 @@ void restrict_best(ChunkSizeReport& rep, Allowed&& allowed)
 }
 
 /**
- * @brief @p dst becomes @p src at @p dst's chunk size: its size, its elements, and in
- *        zero_or_value its second value; whole windows that read one foldable value hold no
- *        buffer (pattern: dst.compress() finds the motifs). @p src is unchanged. Between
- *        phases. Waits.
+ * @brief @p dst becomes @p src at @p dst's chunk size: its size, its elements, in
+ *        zero_or_value its second value, in zero_any its CompressOnly list; whole windows
+ *        that read one foldable value hold no buffer (pattern: dst.compress() finds the
+ *        motifs). @p src is unchanged. Between phases. Waits.
  */
 template <typename T, unsigned int S, Variant V, unsigned int S2>
 void rechunk_copy(const Array<T, S, V>& src, Array<T, S2, V>& dst)
@@ -363,6 +369,10 @@ void rechunk_copy(const Array<T, S, V>& src, Array<T, S2, V>& dst)
     if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>) // Bit: true in every array
     {
         dst.set_second_value(src.second_value());
+    }
+    if constexpr (V == Variant::zero_any)
+    {
+        dst.set_compress_only(src.compress_only_values()); // before the copy, which folds
     }
     dst.resize(0);
     dst.resize(src.size());

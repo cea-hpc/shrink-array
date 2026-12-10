@@ -34,6 +34,7 @@
 #include <cstdint>     // std::int64_t
 #include <memory>      // std::unique_ptr, std::make_unique
 #include <optional>    // std::optional (DynArrayCore::make)
+#include <span>        // std::span (compress_only_values)
 #include <stdexcept>   // std::invalid_argument
 #include <string>      // std::to_string
 #include <type_traits> // std::is_trivially_copyable_v, std::integral_constant
@@ -215,6 +216,15 @@ class ArrayCore
     ///        buffer per chunk, no write lost).
     explicit ArrayCore(std::int64_t n) : a_(std::make_unique<device::Array<T, S, V>>(n)) {}
 
+    /// @brief zero_any: ArrayCore(n, where) whose chunks fold only to T{} and the values of
+    ///        @p only (device::Array(n, CompressOnly{...}, where)).
+    template <typename U>
+        requires(V == Variant::zero_any)
+    ArrayCore(std::int64_t n, const CompressOnly<U>& only, Memory where = Memory::device)
+        : a_(std::make_unique<device::Array<T, S, V>>(n, only, where))
+    {
+    }
+
     /// @brief The array @p state describes: export_array() of a host array at chunk size S, or
     ///        image().state of a device one (device::Array(state)).
     /// @throws std::runtime_error if @p state is at another chunk size.
@@ -240,6 +250,22 @@ class ArrayCore
         requires(V == Variant::zero_or_value)
     {
         return a_->second_value();
+    }
+
+    /// @brief zero_any: the values other than T{} the chunks may fold to from now on (empty:
+    ///        any), between phases (device::Array::set_compress_only).
+    template <typename R>
+        requires(V == Variant::zero_any)
+    void set_compress_only(const R& values)
+    {
+        a_->set_compress_only(values);
+    }
+
+    /// @brief zero_any: the CompressOnly list (empty: no restriction).
+    [[nodiscard]] std::span<const T> compress_only_values() const noexcept
+        requires(V == Variant::zero_any)
+    {
+        return a_->compress_only_values();
     }
 
     /// @brief pattern: motifs in the table (found by compress() or come with a state).
@@ -409,6 +435,20 @@ class DynArrayCore
     {
     }
 
+    /// @brief zero_any: DynArrayCore(n, chunk_size, where) whose chunks fold only to T{} and
+    ///        the values of @p only, kept across re-chunks.
+    /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
+    template <typename U>
+        requires(V == Variant::zero_any)
+    DynArrayCore(std::int64_t            n,
+                 const CompressOnly<U>& only,
+                 unsigned int            chunk_size = default_size(),
+                 Memory                  where      = Memory::device)
+        : DynArrayCore(n, chunk_size, where)
+    {
+        set_compress_only(only.values);
+    }
+
     /// @brief Array(n, arena_buffers, constant, append_capacity, where) at @p chunk_size: a
     ///        first arena of @p arena_buffers buffers instead of one per chunk. A re-chunk sizes
     ///        the new array's arena from the chunks then materialised, its append-buffer by
@@ -535,6 +575,22 @@ class DynArrayCore
         requires(V == Variant::zero_or_value)
     {
         return visit([](const auto& x) { return x.second_value(); });
+    }
+
+    /// @brief zero_any: the CompressOnly list (device::Array::set_compress_only), kept across
+    ///        re-chunks.
+    template <typename R>
+        requires(V == Variant::zero_any)
+    void set_compress_only(const R& values)
+    {
+        visit([&values](auto& x) { x.set_compress_only(values); });
+    }
+
+    /// @brief zero_any: the CompressOnly list (empty: no restriction).
+    [[nodiscard]] std::span<const T> compress_only_values() const noexcept
+        requires(V == Variant::zero_any)
+    {
+        return visit([](const auto& x) { return x.compress_only_values(); });
     }
 
     /// @brief pattern: motifs in the table.

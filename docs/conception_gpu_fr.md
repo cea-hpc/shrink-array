@@ -486,6 +486,15 @@ prototyper en premier. Ce qui disparaît : le registre des secondes valeurs
 `const_slots` et `array_second_value`, `CHUNK_SECOND_VALUE_INDEXED`. Le coût par chunk
 redevient uniforme : le descripteur.
 
+`Array(n, CompressOnly{v1, v2, ...})`, comme le `zero_any::Array` de l'hôte : un chunk ne se
+replie que sur `T{}` et les valeurs de la liste, que `folds_to()` (`chunk_desc.h`) lit par un
+`FoldOnly` -- une copie device de la liste, parcourue une fois par chunk uniforme, jamais par
+élément -- sur les quatre chemins qui replient : la passe (`compress_chunks`), l'écriture d'un
+chunk entier (`Writer::fold_whole`), l'analyse du re-chunk (`advise_chunks`) et
+`assign(state)` (sur l'hôte, une constante hors liste reçoit un buffer). `set_compress_only()`
+entre deux phases, gardé par `resize()`, `assign()` et un re-chunk ; `image()` ne le porte pas,
+pas plus qu'`export_array()`. Validé par `device_compress_only_validation`.
+
 ### 8.4 `pattern`
 
 Un chunk motif = un motif partagé (S entiers) + un offset. Le descripteur gagne une forme :

@@ -43,6 +43,7 @@
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::int64_t
 #include <memory>      // std::unique_ptr, std::make_unique
+#include <span>        // std::span (compress_only_values)
 #include <stdexcept>   // std::invalid_argument
 #include <string>      // std::to_string
 #include <type_traits> // std::integral_constant
@@ -97,6 +98,20 @@ class DynArray
         , a_(make(chunk_size,
                   [n, where](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(n, where); }))
     {
+    }
+
+    /// @brief zero_any: DynArray(n, chunk_size, where) whose chunks fold only to T{} and the
+    ///        values of @p only, kept across re-chunks.
+    /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
+    template <typename U>
+        requires(V == Variant::zero_any)
+    DynArray(std::int64_t            n,
+             const CompressOnly<U>& only,
+             unsigned int            chunk_size = default_size(),
+             Memory                  where      = Memory::device)
+        : DynArray(n, chunk_size, where)
+    {
+        set_compress_only(only.values);
     }
 
     /// @brief The array @p state describes, at its chunk size (export_array() of a host array,
@@ -239,6 +254,22 @@ class DynArray
         requires(V == Variant::zero_or_value)
     {
         return visit([](const auto& x) { return x.second_value(); });
+    }
+
+    /// @brief zero_any: the CompressOnly list (device::Array::set_compress_only), kept across
+    ///        re-chunks.
+    template <typename R>
+        requires(V == Variant::zero_any)
+    void set_compress_only(const R& values)
+    {
+        visit([&values](auto& x) { x.set_compress_only(values); });
+    }
+
+    /// @brief zero_any: the CompressOnly list (empty: no restriction).
+    [[nodiscard]] std::span<const T> compress_only_values() const noexcept
+        requires(V == Variant::zero_any)
+    {
+        return visit([](const auto& x) { return x.compress_only_values(); });
     }
 
     /// @brief pattern: motifs in the table.

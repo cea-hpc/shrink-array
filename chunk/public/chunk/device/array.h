@@ -46,17 +46,19 @@
 
 #include <cstddef>      // std::size_t, std::ptrdiff_t
 #include <cstdint>      // std::int64_t
-#include <algorithm>    // std::equal, std::fill_n, std::find, std::stable_sort
+#include <algorithm>    // std::copy, std::equal, std::fill_n, std::find, std::stable_sort
 #include <bit>          // std::bit_ceil (spare_slots_for)
 #include <cstring>      // std::memcpy (Bit chunks of a state)
 #include <cstdio>       // std::fprintf, std::snprintf (internal::device_warning)
 #include <cstdlib>      // std::getenv (internal::device_warnings_on)
 #include <string_view>  // std::string_view (CHUNK_LOG)
 #include <atomic>       // std::atomic_ref, std::atomic_thread_fence (HostWriter)
-#include <memory>       // std::unique_ptr, std::make_unique_for_overwrite
+#include <memory>       // std::unique_ptr, std::make_unique, std::make_unique_for_overwrite
 #include <mutex>        // std::mutex, std::lock_guard (HostWriter)
 #include <shared_mutex> // std::shared_mutex, std::shared_lock (HostWriter)
 #include <numeric>      // std::iota
+#include <ranges>       // std::ranges::input_range (set_compress_only)
+#include <span>         // std::span (compress_only_values)
 #include <stdexcept>    // std::runtime_error, std::invalid_argument, std::length_error, std::logic_error
 #include <string>       // std::to_string
 #include <type_traits>  // std::is_trivially_copyable_v, std::is_same_v, std::remove_cv_t, std::remove_pointer_t
@@ -71,6 +73,8 @@
 #include "chunk/device/packed.h"        // unit_t, units_v, buffer_bytes_v, elem_load, unit_of
 #include "chunk/device/view.h"          // View
 #include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, shrink_array::internal::motif_element
+#include "chunk/internal/compress_only.h"        // CompressOnly
+#include "chunk/internal/compress_only_filter.h" // CompressOnlyFilter: the list sorted, duplicates dropped
 #include "chunk/internal/same_value.h"  // same_value
 #include "chunk/internal/wrapping.h"    // shrink_array::internal::wrapping_sub (state_motif)
 
@@ -455,6 +459,16 @@ class Array
         assign(state);
     }
 
+    /// @brief zero_any: Array(n, where) whose chunks fold only to T{} and the values of
+    ///        @p only (the host zero_any::Array(n, CompressOnly{...})); a chunk uniform at
+    ///        another value stays materialised. An empty list is plain zero_any.
+    template <typename U>
+        requires(V == Variant::zero_any)
+    Array(std::int64_t n, const CompressOnly<U>& only, Memory where = Memory::device) : Array(n, where)
+    {
+        set_compress_only(only.values);
+    }
+
     /// @brief The first arena of Array(n): one buffer per chunk (one at least), so that no
     ///        phase can exhaust it: no write goes to the append-buffer, none is lost, as with
     ///        the host arrays' Array(n). It reserves the flat array's memory from the start;
@@ -625,6 +639,37 @@ class Array
         requires(V == Variant::zero_or_value)
     {
         return second_;
+    }
+
+    /// @brief zero_any: the values other than T{} the chunks may fold to from now on, by the
+    ///        passes, the whole-chunk writes and a re-chunk (the host CompressOnly list), between
+    ///        phases; empty: any value. Duplicates (same_value()) dropped. The chunks already
+    ///        compressed to another value keep reading it. resize(), assign() and a re-chunk keep
+    ///        the list; image() does not carry it (the host import_array() applies its target's).
+    template <std::ranges::input_range R>
+        requires(V == Variant::zero_any)
+    void set_compress_only(const R& values);
+
+    /// @brief zero_any: set_compress_only(@p only.values).
+    template <typename U>
+        requires(V == Variant::zero_any)
+    void set_compress_only(const CompressOnly<U>& only)
+    {
+        set_compress_only(only.values);
+    }
+
+    /// @brief zero_any: the CompressOnly list (sorted past CompressOnlyFilter::scan_max values,
+    ///        as on the host); empty: no restriction.
+    [[nodiscard]] std::span<const T> compress_only_values() const noexcept
+        requires(V == Variant::zero_any)
+    {
+        return {only_host_.get(), only_n_};
+    }
+
+    /// @brief The list as the kernels read it (in device memory; list nullptr: none).
+    [[nodiscard]] FoldOnly<T> fold_only() const noexcept
+    {
+        return only_n_ == 0 ? FoldOnly<T>{} : FoldOnly<T>{only_dev_.get(), static_cast<unsigned>(only_n_)};
     }
 
     /// @brief Makes this array the one @p state describes (export_array() of a host array
@@ -903,6 +948,9 @@ class Array
     unsigned long long          append_capacity_;
     unsigned long long          cas_lost_seen_ = 0;        ///< cas_lost when finish() last gave the parked buffers back
     T                           second_{};                 ///< zero_or_value's second value, T{} while none
+    std::unique_ptr<T[]>        only_host_;                ///< zero_any's CompressOnly list (no std::vector: bool)
+    std::size_t                 only_n_ = 0;               ///< its length (0: none)
+    DeviceBuffer<T>             only_dev_;                 ///< its copy the kernels read (fold_only())
     DeviceBuffer<unsigned>      appended_;                 ///< Writer::appended, a bit per chunk
     unsigned long long          appended_total_ = 0;       ///< appended()
     unsigned long long          appends_lost_   = 0;       ///< writes past the append-buffer, reported by finish_from()
@@ -1079,6 +1127,7 @@ template <typename T, unsigned int S, Variant V>
     w.append_value    = append_value_;
     w.append_capacity = append_capacity_;
     w.second          = second_;
+    w.only            = fold_only();
     w.appended        = appended_.get();
     w.born            = V == Variant::pattern ? nullptr : born_.get();
     return w;
@@ -1642,7 +1691,7 @@ void Array<T, S, V>::compress_begin(std::int64_t c_begin, std::int64_t c_end)
             const std::int64_t warps_per_block = 256 / warp_size;
             const std::int64_t blocks          = (c_end - c_begin + warps_per_block - 1) / warps_per_block;
             kernels::compress_chunks<T, S, V><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
-                desc_.get(), n_, arena_.ref(), second_, folds_, born_.get(), c_begin, c_end);
+                desc_.get(), n_, arena_.ref(), second_, fold_only(), folds_, born_.get(), c_begin, c_end);
         }
     }
 }
@@ -1822,6 +1871,26 @@ int Array<T, S, V>::state_motif(const T* motif, std::vector<T>& table, std::vect
 ///          zero_or_value, neither T{} nor the second value) is materialised too, every
 ///          element that value.
 template <typename T, unsigned int S, Variant V>
+template <std::ranges::input_range R>
+    requires(V == Variant::zero_any)
+void Array<T, S, V>::set_compress_only(const R& values)
+{
+    if (std::ranges::empty(values))
+    {
+        only_host_.reset();
+        only_n_ = 0;
+        only_dev_ = DeviceBuffer<T>();
+        return;
+    }
+    const shrink_array::internal::CompressOnlyFilter<T> f(std::ranges::begin(values), std::ranges::end(values));
+    only_n_    = f.values().size();
+    only_host_ = std::make_unique<T[]>(only_n_);
+    std::copy(f.values().begin(), f.values().end(), only_host_.get());
+    only_dev_ = DeviceBuffer<T>(only_n_, where_);
+    copy(only_dev_.get(), only_host_.get(), only_n_);
+}
+
+template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::assign(const ArrayState<T>& state)
 {
     refuse_pending_spans("assign"); // spans_pending(): spans that name chunks, in a list this may reallocate
@@ -1859,10 +1928,11 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
     for (std::size_t c = 0; c < nc; ++c)
     {
         const ChunkState<T>& cs = state.chunks[c];
-        // zero, zero_or_value: a chunk compressed to a value they do not fold to is
-        // materialised, filled with it.
+        // zero, zero_or_value, zero_any with a CompressOnly list: a chunk compressed to a
+        // value they do not fold to is materialised, filled with it.
         const bool constant =
-            (cs.kind == ChunkKind::first_value || cs.kind == ChunkKind::second_value) && folds_to<V>(cs.value, second_);
+            (cs.kind == ChunkKind::first_value || cs.kind == ChunkKind::second_value) &&
+            folds_to<V>(cs.value, second_, FoldOnly<T>{only_host_.get(), static_cast<unsigned>(only_n_)});
         h[c].buf = nullptr;
         if constexpr (V != Variant::zero)
         {

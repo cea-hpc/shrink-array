@@ -1027,7 +1027,7 @@ if (CHUNK_DEVICE_CORE_CHECK)
   set(_dev_targets device_arena_validation device_write_validation device_assign_validation device_api_validation
                    device_pattern_validation device_range_validation
                    device_resize_validation device_rechunk_validation
-                   device_hybrid_validation device_bit_validation)
+                   device_hybrid_validation device_bit_validation device_compress_only_validation)
   if (_dev_lang STREQUAL "CUDA")
     # device_core_validation: the core layer (chunk/internal/host_device.h) on the
     # device against the host; CUDA runtime calls, not ported to HIP yet.
@@ -1043,6 +1043,7 @@ if (CHUNK_DEVICE_CORE_CHECK)
   # device_rechunk_validation: the dynamic chunk size (chunk/device/rechunk.h, dyn_array.h) against a host model.
   # device_hybrid_validation: one shared-memory array read and written by the GPU and host threads in turn.
   # device_bit_validation: DeviceBitArray (device::Array<Bit>, 32 elements per word) on every write path.
+  # device_compress_only_validation: zero_any::DeviceArray(n, CompressOnly{...}) on every fold path.
   foreach (_t IN LISTS _dev_targets)
     add_executable(${_t} ${_t}.cu)
     set_source_files_properties(${_t}.cu PROPERTIES LANGUAGE ${_dev_lang})

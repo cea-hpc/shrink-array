@@ -161,6 +161,55 @@ template <Variant V, typename T>
     }
 }
 
+/**
+ * @brief zero_any's CompressOnly list (chunk/internal/compress_only.h) as the folds read it:
+ *        the values other than T{} a chunk may fold to. @p list nullptr: any value (no
+ *        list, plain zero_any). In device memory for the kernels, in host memory for
+ *        Array::assign(state). Scanned: a fold tests it once per uniform chunk, not per element.
+ */
+template <typename T>
+struct FoldOnly
+{
+    const T* list = nullptr; ///< the values, duplicates dropped (nullptr: no restriction)
+    unsigned n    = 0;       ///< their count
+
+    /// @brief Whether a chunk uniform at @p value may fold to it: T{}, or a value of the list.
+    [[nodiscard]] CHUNK_HD bool allows(const T& value) const noexcept
+    {
+        if (list == nullptr || same_value(value, zero_value<T>()))
+        {
+            return true;
+        }
+        for (unsigned k = 0; k < n; ++k)
+        {
+            if (same_value(list[k], value))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+/**
+ * @brief folds_to<V>(value, second), and in zero_any the array's CompressOnly list @p only:
+ *        a value outside it does not fold, the chunk stays materialised (as on the host).
+ */
+template <Variant V, typename T>
+[[nodiscard]] CHUNK_HD inline bool folds_to(const T& value, const T& second, const FoldOnly<T>& only) noexcept
+{
+    if constexpr (V == Variant::zero_any)
+    {
+        (void)second;
+        return only.allows(value);
+    }
+    else
+    {
+        (void)only;
+        return folds_to<V>(value, second);
+    }
+}
+
 /// @brief What every element of chunk @p d reads while it holds no buffer.
 template <typename T, Variant V>
 [[nodiscard]] CHUNK_HD inline T constant_of(const ChunkDesc<T, V>& d) noexcept

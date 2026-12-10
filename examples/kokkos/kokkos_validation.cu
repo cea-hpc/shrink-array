@@ -34,7 +34,8 @@
  *          written in a Kokkos kernel, compressed to motif chunks of one motif, read back,
  *          Array(image().state) keeping them. Then the range operations (fill_range,
  *          copy_range, transform_range(s), read_range) with Kokkos::Views and two facade arrays,
- *          and the sizing (resize, reserve, shrink_to_fit, clear); KokkosDynArray (analyze,
+ *          and the sizing (resize, reserve, shrink_to_fit, clear); CompressOnly through the
+ *          zero_any facades (an unlisted constant stays materialised); KokkosDynArray (analyze,
  *          rechunk_to, adapt, a write phase through visit(), one end_write() and one
  *          compress() over three DynArrays); the hybrid mode (an Array in
  *          shared memory, host_view and host_writer); KokkosBitArray and KokkosBitDynArray (bools
@@ -606,6 +607,33 @@ void run_ranges()
 
 /// @brief The sizing of the facade: resize(n, v), reserve, shrink_to_fit, clear, capacity,
 ///        empty, against a mirror resized as a std::vector.
+/// @brief zero_any::KokkosArray(n, CompressOnly{...}) and KokkosDynArray's: the list through
+///        the facades (device::Array(n, CompressOnly), set_compress_only, compress_only_values).
+void run_compress_only()
+{
+    namespace sa         = shrink_array;
+    using A              = sa::zero_any::KokkosArray<double, 256>;
+    using D              = sa::zero_any::KokkosDynArray<double>;
+    const std::int64_t n = 40 * 256 + 7;
+    const auto chunks    = static_cast<unsigned long long>((n + 255) / 256);
+    std::printf("[CompressOnly: zero_any::KokkosArray<double, 256>, KokkosDynArray<double>] n=%lld\n",
+                static_cast<long long>(n));
+    A a(n, sa::CompressOnly{5.0, -2.0});
+    expect(a.compress_only_values().size() == 2, "KokkosArray(n, CompressOnly{5.0, -2.0}): the list");
+    sk::fill_range(a, 0, n, 7.0);
+    (void)a.compress();
+    expect(a.materialised() == chunks, "fill_range(7.0): unlisted, every chunk holds a buffer");
+    sk::fill_range(a, 0, n, 5.0);
+    (void)a.compress();
+    expect(a.materialised() == 0, "fill_range(5.0): listed, every chunk folds");
+    a.set_compress_only(std::vector<double>{});
+    expect(a.compress_only_values().empty(), "set_compress_only({}): plain zero_any");
+    D d(n, sa::CompressOnly{3.0}, 256);
+    d.rechunk_to(1024);
+    expect(d.compress_only_values().size() == 1 && d.compress_only_values()[0] == 3.0,
+           "KokkosDynArray(n, CompressOnly{3.0}, 256): the list kept by rechunk_to(1024)");
+}
+
 void run_resize()
 {
     namespace sa = shrink_array;
@@ -983,6 +1011,7 @@ int main(int argc, char** argv)
         run_pattern();
         run_ranges();
         run_resize();
+        run_compress_only();
         run_dyn();
         run_hybrid();
         run_bits();

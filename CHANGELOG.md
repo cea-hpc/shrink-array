@@ -57,6 +57,14 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- GPU: `zero_any::DeviceArray(n, CompressOnly{...})` (`chunk/device/array.h`), and the same
+  constructor in the Kokkos and Arcane facades and the `DynArray`s: the host `CompressOnly` on
+  the device. A chunk folds only to `T{}` and the values of the list, on every path that folds
+  (the pass, a whole-chunk write, a re-chunk, `assign(state)`); `set_compress_only()`,
+  `compress_only_values()`. `CompressOnly` moves to `chunk/internal/compress_only.h` (the
+  standard library only, for nvcc and hipcc), included by `chunk/zero_any_array.h` as before.
+  New harness `device_compress_only_validation`. An addition: MINOR.
+
 - `zero_any::Array(n, CompressOnly{v1, v2, ...})` (`chunk/zero_any_array.h`): the values a
   chunk may be compressed to, besides `T{}`, for an array whose constants are known. A chunk
   uniform at another value stays materialised and registers no second value. An empty list is

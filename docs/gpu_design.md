@@ -464,6 +464,15 @@ segments, its hash index, `reclaim_second_values()`, the `const_slots` and
 `array_second_value` lines, `CHUNK_SECOND_VALUE_INDEXED`. The cost per chunk becomes uniform
 again: the descriptor.
 
+`Array(n, CompressOnly{v1, v2, ...})`, as the host `zero_any::Array`: a chunk folds only to
+`T{}` and the values of the list, which `folds_to()` (`chunk_desc.h`) reads through a
+`FoldOnly` -- a device copy of the list, scanned once per uniform chunk, never per element -- on
+the four paths that fold: the pass (`compress_chunks`), a whole-chunk write
+(`Writer::fold_whole`), the re-chunk analysis (`advise_chunks`) and `assign(state)` (on the
+host, an unlisted constant gets a buffer). `set_compress_only()` between phases, kept by
+`resize()`, `assign()` and a re-chunk; `image()` does not carry it, as `export_array()` does
+not. Validated by `device_compress_only_validation`.
+
 ### 8.4 `pattern`
 
 A motif chunk = a shared motif (S integers) + an offset. The descriptor gains a shape: `buf`
