@@ -57,6 +57,14 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `a[i] = {x, y, z};` compiles, as on a `std::vector`, for a class element type (an aggregate,
+  `std::array`, `std::complex`): the assignment of `ElementRef` was a template on the operand
+  type alone, and a braced list has no type to deduce it from.
+- `CHUNK_VALUE_IDENTITY(Type, members...)` (`chunk/internal/same_value.h`): the
+  `ValueIdentity<Type>` specialisation of an aggregate in one line, its members compared with
+  `same_value()`, so that a `-0.0` member is kept. Every member, in declaration order;
+  `signed_zero_validation` uses it.
+
 - `stress` tests (`-DCHUNK_VALIDATION_STRESS=ON`, `ctest -L stress`, off by default): every
   validation harness with thread counts also at the counts of `CHUNK_VALIDATION_STRESS_THREADS`
   (`32;64`; a big node's core count), and at 8 threads with one write in 5 deferred and one
@@ -66,6 +74,15 @@ the tag's checksum to the recipe.
   runs them on a Grace and a Turin node (docs/contributing.md, section 2).
 
 ### Changed
+
+- Nothing on stdout unless asked. The start-up banner (`Using "fast allocator" for chunks`), the
+  line each array printed when destroyed, `zero_any`'s `Type: ... Number of compression values`
+  and the registry's `[second_value] N distinct second values` are log messages now (the banner
+  on channel `alloc`, the others on `compress`, level `info`): `CHUNK_LOG=compress=info,alloc=info`
+  brings them back, on stderr, `CHUNK_LOG_FILE` or the program's sink. The end-of-life census (a
+  scan of every materialised chunk) runs only when its line is shown or in a `CHUNK_STATS` build,
+  whose `still compressed (at exit)` counter is unchanged. 2,000 work arrays of 65,536 `double`
+  wrote 2,002 lines before.
 
 - PGO: `CHUNK_PGO=GENERATE` instruments with `-fprofile-update=single` by default, GCC and Clang
   (new `CHUNK_PGO_UPDATE`: `single`, `atomic`, `prefer-atomic`; GCC used `prefer-atomic`, Clang
@@ -84,6 +101,25 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- OpenMP builds: destroying an array woke the whole team to park its buffers, even a small
+  array in a serial program. 2,000 arrays of 65,536 `double` (257 chunks) took 2.5 s to destroy
+  at 320 threads on Turin (1.2 s with `OMP_WAIT_POLICY=active`), 0.01 s at 1 thread, and the
+  spinning workers slowed the next creations. The park step of `clear_core()` (`zero`,
+  `zero_or_value`, `zero_any`) now takes the team only above 500 chunks and outside a region,
+  the bound the census already used: 0.012 s at 320 threads, as at 1 thread.
+
+- LLVM OpenMP builds at 256 threads (GH200, `zero_any`): the write path's Dekker flag
+  `dekker::asymmetric_mode`, read by every write, shared its cache line with
+  `num_thread_flushing` (one `fetch_add` / `fetch_sub` per flush) and the heavy-barrier counters:
+  `alignas(128)` on a variable aligns only its start, and the compiler packed other globals after
+  it. 92 % of the cycles of `assign_impl<double>` stalled on that line; the init loops of
+  `shrink_bench zero_any@dyn` took 5.1 s instead of 2.0 s, slower at 256 threads than at 128.
+  These globals are now `IsolatedAtomic<T>` (`alignas(128)` on the type, `sizeof` 128): llvm 256
+  threads 10.5 -> 7.5 s, computation unchanged, gnu unchanged (its layout was not exposed).
+  Validated with the harnesses (`-DCHUNK_BUILD_VALIDATION=ON`, Release) on MI300A: OpenMP GCC 16.1
+  and LLVM 22.1.6 554/554, std 538/538, serial 525/525 (`5cdb0c5a8`; its message's "21/21" counts
+  the source checks only, the harnesses were not built).
+
 - Without OMPT (GCC's libgomp), a bare `#pragma omp parallel` -- `begin_parallel_phase()` and
   `finalize_parallel_phase()` both forgotten -- left values wrong with no message in a release
   build once the team size changed between regions (`zero_any`, 4 elements in 2^18). The check
@@ -92,6 +128,31 @@ the tag's checksum to the recipe.
   only, which a normal run almost never takes: no cost on the write path. A program that forgets
   only `begin_parallel_phase()`, which read back right in release, now stops too, as it already
   did in check builds. `phase_protocol_validation` gains the case.
+
+- OpenMP builds: two host threads using the arrays at once outside any parallel region (an
+  application's `std::thread`s, a thread pool) both took rank 0 -- every thread outside a region
+  is rank 0 -- and shared its unlocked structures: "double free or corruption" or a hang, with
+  no message. Level 0 is now held by one host thread at a time, from its first
+  rank there until a phase boundary (`begin_parallel_phase()`, the phase's end, a top-level
+  region under OMPT) or its exit; a second thread taking a rank there meanwhile stops the
+  program, in every build, with a message pointing to `CHUNK_THREADS=std`. Checked only when a
+  thread fills its rank cache: no cost on the write path. Not seen: the master, its cache filled
+  in a region, writing outside one while a single other thread does. New harness
+  `foreign_threads_validation`.
+
+- `arr(i)`, the raw reference, written on a chunk compressed to the first value: the write went
+  into the buffer that all such chunks of every array of `T` share, and changed that element in
+  all of them, silently. The buffer is `const` now, in read-only memory: the write faults at the
+  culprit, in every build, at no cost. Not covered: `zero_or_value`'s second-value buffers. New
+  harness `raw_ref_validation`.
+
+- `zero_or_value` with a class element type whose `ValueIdentity` keeps `-0.0` apart and which
+  has an `operator<`: its second values were keyed by `operator<`, which takes `{-0.0}` and
+  `{+0.0}` for one key, so a second array's `-0.0` chunks went unmatched (64 of 64 kept instead
+  of 0). `ValueIdentity<T>` may define `less()`, the order of its `same()`, which `ValueLess`
+  uses; `CHUNK_VALUE_IDENTITY` writes it; a hand-written specialisation without `less()` no
+  longer compiles with `zero_or_value` (a `static_assert` says why). `signed_zero_validation`
+  gains the `second-value-keys` case.
 
 - Coverity, analysis of 2026-12-08 (5 new defects): the vendored `ankerl::unordered_dense` index
   storage no longer allocates for zero groups (an `allocate(0)` block that `clear()` would never

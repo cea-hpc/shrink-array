@@ -27,7 +27,7 @@
 #include <type_traits> // std::remove_reference_t
 #include <vector>      // std::vector
 
-#include "chunk/internal/pmp_chunk.h"   // pmp::Team, pmp::nowait, get_size_max_array_omp, CHUNK_PMP_THREAD_RANK
+#include "chunk/internal/pmp_chunk.h"   // pmp::Team/Options/nowait, get_size_max_array_omp, CHUNK_PMP_*
 #include "chunk/internal/chunk_stats.h" // inc_chunk_teardown_clear, add_chunk_released
 #include "chunk/internal/pool_ledger.h" // CHUNK_LEDGER_PARK
 #include "chunk/config.h"               // chunk_config::stats
@@ -41,6 +41,22 @@ enum class ParkedBuffer
     as_is,      ///< the chunk's values, untouched
     zero_filled ///< every element T{} (zero::Array)
 };
+
+/// @brief Below this many chunks, a teardown parks on the calling thread alone.
+/// @details Waking the team costs more than parking a few hundred buffers: an
+///          array of 257 chunks, created and destroyed 2,000 times by a serial
+///          program, spent 0.28 to 0.5 s in its teardowns at 20 threads (about
+///          80 futex calls each; 0.8 s with OMP_WAIT_POLICY=active), 0.008 s at
+///          1 thread. The same bound as the census and audit loops of clear_core().
+inline constexpr int teardown_team_min_chunks = 500;
+
+/// @brief The team a teardown's park step runs on: the whole team for a large
+///        array, the calling thread alone (a region of one, which wakes no
+///        thread) for a small one or inside a caller's region.
+[[nodiscard]] inline pmp::Options teardown_team_options(int chunk_count)
+{
+    return pmp::Options{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count > teardown_team_min_chunks};
+}
 
 /**
  * @brief Run by every thread of @p team: park the buffers of the live chunks of

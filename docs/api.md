@@ -53,7 +53,7 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | iterate | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | const random-access iterators, by value |
 | compress **(S)** | `compress()` | a full compression pass now (`zero::Array`, `zero_or_value::Array`). `zero_any::Array`'s compresses nothing: it reports the chunks that are constant and still materialised (`CHUNK_LOG=compress=info`); `shrink_to_fit()` is the pass there |
 | free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` uses any more, so that their identifiers are reused; returns how many (`zero_any::Array`); a sequential point over **every** array of the type, see below |
-| statistics | `stats()`, `written_chunk_count()` | percentage and number of chunks holding a buffer (each array also prints one line when it is destroyed) |
+| statistics | `stats()`, `written_chunk_count()` | percentage and number of chunks holding a buffer (with `CHUNK_LOG=compress=info`, each array also logs one line when it is destroyed) |
 | geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones) |
 
 `zero_or_value` only: `set_second_value(v)` **(S)**, before the writes, and `second_value()`.
@@ -94,6 +94,7 @@ Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an 
 | `T v = a[i];` | reads the value |
 | `a[i] = v;` | writes it (may materialise the chunk, or be deferred while a compressor holds it) |
 | `a[i] = b[j];` | copies the value: reads `b[j]`, then writes `a[i]` as above |
+| `a[i] = {x, y, z};` | a braced list initialises the element, for a class type (an aggregate, `std::array`, `std::complex`) |
 | `a[i] += v;` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | compound operations, for the types that have them; return a proxy |
 | `++a[i]`, `--a[i]` | return a proxy; `a[i]++` returns the old value as a `T` |
 | `a[i] == v`, `a[i] != v` | compare the current value; other comparisons go through the conversion to `T` |
@@ -179,6 +180,12 @@ a TBB program that writes the arrays without the adaptor calls
 the thread that opens them, the one its TBB algorithms run in; a program whose regions run in a
 `task_arena` of its own while it calls `finalize_parallel_phase()` outside it passes that arena:
 `use_tbb_for_library_teams(arena)`. Otherwise TBB's threads change arena twice per region.
+
+In an OpenMP build, out of any parallel region, every thread is rank 0 and the library is
+serial: a single host thread may use the arrays there at a time. Another thread taking a rank
+there before a phase boundary (`begin_parallel_phase()`, `finalize_parallel_phase()`, a parallel
+region of the first one) or the first thread's exit stops the program, in every build: an
+application's `std::thread` in an OpenMP build is refused, it needs the std backend.
 
 The threads, whatever the backend (`chunk/threads.h`): size per-thread data and number the
 threads with these rather than with `omp_get_*`, so that the program builds with every backend.

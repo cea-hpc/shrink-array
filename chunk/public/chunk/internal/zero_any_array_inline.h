@@ -111,14 +111,12 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
     this->set_element_count(sz);
 }
 
-/// @brief Print the demangled name of T and @p n_second_values on std::cout.
+/// @brief Log the demangled name of T and @p n_second_values (channel compress, level info).
 /// @param n_second_values Number of compression values to report.
 template <ArrayChunkElement T>
 void print_type_name(int n_second_values)
 {
-    // std::format, not std::left/std::setw: std::cout's flags stay as they were.
-    std::cout << std::format("{:<30} → Number of compression values : {}\n", "Type: " + type_name<T>(),
-                             n_second_values);
+    CHUNK_LOG(info, compress, "{:<30} → Number of compression values : {}", "Type: " + type_name<T>(), n_second_values);
 }
 
 template <typename Derived>
@@ -289,9 +287,11 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     // Per-array compression stats: read after the flush (before it, in-flight
     // async compression moves the written() state, a thread-count-dependent
     // snapshot) and before the terminal compression/release sweep below mutates it.
-    if (this->exit_census_)
+    // Only when it is read -- the line (CHUNK_LOG=compress=info) or the counters
+    // of a CHUNK_STATS build: the census scans every materialised chunk.
+    if (this->exit_census_ && (chunk_config::stats || exit_census_shown()))
     {
-        print_compression_stats();
+        exit_census([this](std::ostream& os) { print_compression_stats(os); });
     }
 
     // Remove this array's chunks from the shared compression candidate list
@@ -473,7 +473,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         double     registry_ms   = 0.0;
         // acc[0]: the second values the registry release counted (one thread's).
         const int n_second_values = pmp::team_sum<int, 1>(
-            pmp::Options{},
+            internal::teardown_team_options(chunk_count_),
             [&](pmp::Team& team, auto& acc)
             {
                 // Neutralised to first_value: every compress path short-circuits
