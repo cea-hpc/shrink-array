@@ -186,6 +186,13 @@ algorithmes TBB ; un programme dont les régions tournent dans une `task_arena` 
 appelle `finalize_parallel_phase()` en dehors passe cette arène :
 `use_tbb_for_library_teams(arena)`. Sinon les threads de TBB changent d'arène deux fois par région.
 
+Dans un build OpenMP, hors de toute région parallèle, tous les threads sont le rang 0 et la
+bibliothèque est séquentielle : un seul thread hôte à la fois peut y utiliser les tableaux. Un
+autre thread qui y prend un rang avant une frontière de phase (`begin_parallel_phase()`,
+`finalize_parallel_phase()`, une région parallèle du premier) ou la fin du premier thread arrête
+le programme, dans tous les builds : un `std::thread` de l'application dans un build OpenMP est
+refusé, il demande le backend std.
+
 Les threads, quel que soit le backend (`chunk/threads.h`) : dimensionner les données par thread et
 numéroter les threads avec eux plutôt qu'avec `omp_get_*`, pour que le programme compile avec
 tous les backends.

@@ -179,6 +179,12 @@ the thread that opens them, the one its TBB algorithms run in; a program whose r
 `task_arena` of its own while it calls `finalize_parallel_phase()` outside it passes that arena:
 `use_tbb_for_library_teams(arena)`. Otherwise TBB's threads change arena twice per region.
 
+In an OpenMP build, out of any parallel region, every thread is rank 0 and the library is
+serial: a single host thread may use the arrays there at a time. Another thread taking a rank
+there before a phase boundary (`begin_parallel_phase()`, `finalize_parallel_phase()`, a parallel
+region of the first one) or the first thread's exit stops the program, in every build: an
+application's `std::thread` in an OpenMP build is refused, it needs the std backend.
+
 The threads, whatever the backend (`chunk/threads.h`): size per-thread data and number the
 threads with these rather than with `omp_get_*`, so that the program builds with every backend.
 

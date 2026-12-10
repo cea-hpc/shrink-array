@@ -93,6 +93,18 @@ the tag's checksum to the recipe.
   only `begin_parallel_phase()`, which read back right in release, now stops too, as it already
   did in check builds. `phase_protocol_validation` gains the case.
 
+- OpenMP builds: two host threads using the arrays at once outside any parallel region (an
+  application's `std::thread`s, a thread pool) both took rank 0 -- every thread outside a region
+  is rank 0 -- and shared its unlocked structures: "double free or corruption" or a hang, with
+  no message. Level 0 is now held by one host thread at a time, from its first
+  rank there until a phase boundary (`begin_parallel_phase()`, the phase's end, a top-level
+  region under OMPT) or its exit; a second thread taking a rank there meanwhile stops the
+  program, in every build, with a message pointing to `CHUNK_THREADS=std`. Checked only when a
+  thread fills its rank cache: no cost on the write path. Not seen: the master, its cache filled
+  in a region, writing outside one while a single other thread does. New harness
+  `foreign_threads_validation`.
+
+
 - Coverity, analysis of 2026-12-08 (5 new defects): the vendored `ankerl::unordered_dense` index
   storage no longer allocates for zero groups (an `allocate(0)` block that `clear()` would never
   give back; unreachable, as a table always has a group); `RechunkDecider` takes its policy by

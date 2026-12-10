@@ -293,6 +293,92 @@ inline void chunk_pmp_set_max_active_levels(int levels) noexcept
     ::fast_alloc::pmp::set_max_active_levels(levels);
 }
 
+// ── One host thread outside the regions (OpenMP builds) ──────────────────────
+// Outside any parallel region omp_get_thread_num() is 0 on EVERY thread: the
+// thread that drives the program, and a std::thread of the application alike.
+// Both then index rank 0's structures -- allocator pools, deferred queue,
+// candidate list -- which nothing locks, since out of a region the library
+// is serial. Four std::threads writing an array in an OpenMP build: "double
+// free or corruption" 5 runs in 8, a hang in 1, no message (the application's
+// own threads need the std backend: docs/api.md). Two host threads may use the
+// arrays one after the other (each opening its own teams:
+// concurrent_teams_validation), not at once.
+//
+// Level 0 is held by one thread at a time: the first that takes a rank there
+// (the rank cache's fill, once per thread and team, never per write), until a
+// phase boundary -- begin_parallel_phase(), the phase end, a top-level region
+// under OMPT -- or until it exits. Another thread taking a rank at level 0 in
+// the meantime stops the program, in every build. Not seen: a thread whose
+// cache was filled inside a region and which then writes at level 0 (the
+// master), while one other thread writes at level 0 -- the second thread of
+// such a pair is seen.
+namespace internal
+{
+/// The thread holding level 0 (an address of its own), or null.
+inline std::atomic<const void*> g_level0_holder{nullptr};
+
+/// An address unique to the calling thread for as long as it lives.
+[[nodiscard]] inline const void* level0_thread_id() noexcept
+{
+    thread_local const char marker = 0;
+    return &marker;
+}
+
+/// Gives level 0 back when its holder exits.
+struct Level0Release
+{
+    Level0Release()                                = default;
+    Level0Release(const Level0Release&)            = delete;
+    Level0Release& operator=(const Level0Release&) = delete;
+    Level0Release(Level0Release&&)                 = delete;
+    Level0Release& operator=(Level0Release&&)      = delete;
+    ~Level0Release()
+    {
+        const void* me = level0_thread_id();
+        (void)g_level0_holder.compare_exchange_strong(me, nullptr, std::memory_order_acq_rel);
+    }
+};
+} // namespace internal
+
+/// @brief A phase boundary: level 0 is free for any host thread.
+inline void chunk_level0_release() noexcept
+{
+    internal::g_level0_holder.store(nullptr, std::memory_order_release);
+}
+
+/// @brief The calling thread takes a rank outside any region: it takes level 0,
+///        or stops the program if another live thread holds it (OpenMP builds).
+inline void chunk_level0_claim() noexcept
+{
+    if constexpr (build_config::use_openmp)
+    {
+        if (::fast_alloc::pmp::level() != 0)
+        {
+            return;
+        }
+        thread_local internal::Level0Release release; // gives level 0 back at the thread's exit
+        (void)&release;
+        const void* const me  = internal::level0_thread_id();
+        const void*       cur = internal::g_level0_holder.load(std::memory_order_acquire);
+        if (cur == me ||
+            (cur == nullptr && internal::g_level0_holder.compare_exchange_strong(cur, me, std::memory_order_acq_rel)))
+        {
+            return;
+        }
+        if (cur != me) [[unlikely]]
+        {
+            CHUNK_INVARIANT_FAILED(
+                "[PHASE PROTOCOL] two host threads use the arrays at once outside any parallel region: this "
+                "thread is in no OpenMP region (rank 0, as every thread outside a region is) while another "
+                "thread already uses the arrays there. Out of a region the library is serial and rank 0's "
+                "structures are not locked: threads of the application's own (std::thread, a thread pool) "
+                "corrupt the heap. They need the std backend (CHUNK_THREADS=std, docs/api.md). Host threads "
+                "that use the arrays one after the other hand over at a phase boundary: "
+                "finalize_parallel_phase() or a parallel region of the previous one.");
+        }
+    }
+}
+
 /// @brief Rank of the calling thread in the active OpenMP team.
 /// @details Read from the thread-local cache (chunk_rank_cache()), filled from
 ///          the OpenMP library on first use when it holds -1 -- except in an
@@ -318,6 +404,7 @@ inline int get_thr_rank_fast() noexcept
         if (cache != rank) [[unlikely]]
         {
             cache = ::shrink_array::chunk_pmp_checked_rank(rank); // a new rank: checked against the capacity
+            chunk_level0_claim();
         }
         return rank;
     }
@@ -332,6 +419,10 @@ inline int get_thr_rank_fast() noexcept
         if (rank == -1) [[unlikely]]
         {
             rank = cache = ::shrink_array::chunk_pmp_checked_rank(::shrink_array::chunk_pmp_library_rank());
+            if constexpr (build_config::use_openmp)
+            {
+                chunk_level0_claim();
+            }
         }
         if constexpr (build_config::any_check)
         {
@@ -412,6 +503,9 @@ inline void chunk_pmp_set_schedule(ChunkPmpSchedule) noexcept {}
 inline void chunk_pmp_set_num_threads(int) noexcept {}
 /// @copydoc chunk_pmp_set_max_active_levels -- serial build: no levels.
 inline void chunk_pmp_set_max_active_levels(int) noexcept {}
+
+/// @copydoc chunk_level0_release -- serial build: no host threads to tell apart.
+inline void chunk_level0_release() noexcept {}
 
 /// @brief Serial build: the calling thread's rank, always 0.
 inline int get_thr_rank_fast() noexcept

@@ -208,6 +208,7 @@ inline std::atomic<int> outer_active{0};
 /// @brief A top-level region begins (OMPT parallel_begin): refuse a second one.
 inline void outer_team_begin() noexcept
 {
+    chunk_level0_release(); // a phase boundary: level 0 is any host thread's after it (pmp_chunk.h)
     const int before = outer_active.fetch_add(1, std::memory_order_acq_rel);
     if (before > 0 && arrays_exist.load(std::memory_order_acquire)) [[unlikely]]
     {
@@ -224,6 +225,7 @@ inline void outer_team_begin() noexcept
 /// @brief A top-level region ended (OMPT parallel_end).
 inline void outer_team_end() noexcept
 {
+    chunk_level0_release();
     outer_active.fetch_sub(1, std::memory_order_acq_rel);
 }
 
@@ -258,6 +260,7 @@ inline void manual_begin(int rank) noexcept
 /// @brief The phase ended (manual protocol): every rank is free for the next one.
 inline void manual_end() noexcept
 {
+    chunk_level0_release(); // level 0 too: the next phase may be another host thread's (pmp_chunk.h)
     // Every rank handed out so far (serial builds: 1), a seq_cst load of the registry's high-water mark.
     const int bound   = CHUNK_PMP_RANK_BOUND;
     auto*     holders = rank_holders();
