@@ -306,6 +306,17 @@ own kernels after; the queue must be a CUDA or HIP one (`-A,AcceleratorRuntime=c
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)
 (`-DCHUNK_DEVICE_ARCANE=ON -DArcane_ROOT=...`).
 
+**A fixed cost per array.** Besides its chunks, a device array holds its descriptor and bitmap
+tables, a first arena with its 128 shards and its bookkeeping, the append-buffer (1024 to 4096
+entries for a small array, 1% of the first arena's elements for a large one), the spare slots
+(twice the chunks, 64 to 16384) and a pinned host block for its counters; its construction launches two kernels
+and waits for the device, its destruction frees about fifteen allocations. On a T1000 (CUDA
+13.1), `zero_any::DeviceArray<double>`: 49 KiB of device memory and 70 to 100 µs (50 to 80 to build,
+22 to destroy) per array up to a chunk, 220 KiB and 105 µs at 16384 elements (128 KiB flat).
+Thousands of small arrays of a few KiB, made and destroyed in a loop, cost more than they save:
+the library is meant for arrays of a few hundred KiB flat and more, made once. Keep the small or
+short-lived ones flat (a `Kokkos::View`, a device buffer).
+
 The range operations of `chunk/range_ops.h` exist on the device (`chunk/device/range_ops.h`), for
 every variant, each a phase of its own that waits:
 

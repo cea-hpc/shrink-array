@@ -321,6 +321,18 @@ propres kernels ; la queue doit être CUDA ou HIP (`-A,AcceleratorRuntime=cuda`)
 [examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)
 (`-DCHUNK_DEVICE_ARCANE=ON -DArcane_ROOT=...`).
 
+**Un coût fixe par tableau.** En plus de ses chunks, un tableau device garde ses tables de
+descripteurs et de bitmaps, une première arène avec ses 128 shards et sa comptabilité,
+l'append-buffer (1024 à 4096 entrées pour un petit tableau, 1 % des éléments de la première
+arène pour un grand), les emplacements de réserve (deux fois les chunks, 64 à 16384) et un bloc
+hôte verrouillé pour ses compteurs ; sa construction lance deux kernels et attend le device, sa destruction libère
+une quinzaine d'allocations. Sur une T1000 (CUDA 13.1), `zero_any::DeviceArray<double>` : 49 Kio
+de mémoire device et 70 à 100 µs (50 à 80 pour la création, 22 pour la destruction) par tableau
+jusqu'à un chunk, 220 Kio et 105 µs à 16384 éléments (128 Kio à plat). Des milliers de petits
+tableaux de quelques Kio, créés et détruits dans une boucle, coûtent plus qu'ils n'économisent :
+la bibliothèque vise des tableaux de quelques centaines de Kio à plat et plus, créés une fois.
+Les petits ou les éphémères restent à plat (une `Kokkos::View`, un tampon device).
+
 Les opérations sur plages de `chunk/range_ops.h` existent sur le device (`chunk/device/range_ops.h`),
 pour toutes les variantes, chacune une phase à elle seule qui attend :
 

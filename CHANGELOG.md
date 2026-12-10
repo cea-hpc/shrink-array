@@ -348,6 +348,14 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
 
 ### Changed
 
+- A device array's fixed cost, for small arrays (`zero_any::DeviceArray<double>` up to a chunk,
+  T1000): 225 -> 49 KiB of device memory, 93 -> 48 µs to build, 46 -> 22 µs to destroy. The
+  spare slots follow the chunks (twice them, a power of two from 64 to 16384; 16384, 128 KiB,
+  for every array before), the append-buffer's default floor follows the size (1024 to 4096
+  entries; 4096 before); the fixed-size members (counters, scratch, spare slots, append-buffer)
+  are one allocation, the two pinned counter copies one, and `release(nullptr)` calls nothing.
+  docs/api.md 11: the fixed cost and the sizes the library is meant for.
+
 - The core layer of 0.4.1: `float_bits` uses `__builtin_bit_cast` in device code (HIP has no
   device `std::memcpy`).
 

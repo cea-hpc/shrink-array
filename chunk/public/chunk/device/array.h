@@ -365,8 +365,33 @@ class Array
     /// Threads per block of the write kernels: 256, or S below it.
     static constexpr int default_block = static_cast<int>(S < 256 ? S : 256);
 
-    /// Spare slots of the write path: more than the warps resident on an H100 or an MI300A.
-    static constexpr unsigned long long spare_slots = 1ULL << 14;
+    /// Spare slots of the write path at most: more than the warps resident on an H100 or an
+    ///        MI300A. An array has a power of two of them, twice its chunks (64 at least):
+    ///        a write path that parks a buffer per chunk, at most, in a slot per warp (any two
+    ///        warps sharing one: the evicted buffer goes to the lost list, as it did).
+    static constexpr unsigned long long max_spare_slots = 1ULL << 14;
+
+    /// @brief Spare slots of an array of @p chunks chunks: see max_spare_slots.
+    [[nodiscard]] static constexpr unsigned long long spare_slots_for(std::int64_t chunks) noexcept
+    {
+        unsigned long long n = 64;
+        while (n < max_spare_slots && n < 2 * static_cast<unsigned long long>(chunks > 0 ? chunks : 0))
+        {
+            n *= 2;
+        }
+        return n;
+    }
+
+    /// @brief The append-buffer's entries by default: 1% of the first arena's elements, and at
+    ///        least @p n clamped to [1024, 4096] (4096 before, whatever the size: 64 KiB of a
+    ///        small array of double).
+    [[nodiscard]] static constexpr unsigned long long default_append(std::int64_t       n,
+                                                                     unsigned long long arena_buffers) noexcept
+    {
+        const unsigned long long floor = n < 1024 ? 1024ULL : (n > 4096 ? 4096ULL : static_cast<unsigned long long>(n));
+        const unsigned long long pct   = arena_buffers * S / 100;
+        return pct > floor ? pct : floor;
+    }
 
     /// pattern: entries of the motif table (S elements each); a motif past them is not admitted.
     static constexpr int max_motifs = 64;
@@ -617,7 +642,7 @@ class Array
         std::size_t b   = cap * Writer<T, S, V>::table_words * sizeof(unsigned) +     // written_ (Bit)
                           static_cast<std::size_t>(failed_capacity_) * sizeof(Span) + // failed_
                           2 * ((cap + 31) / 32 + 1) * sizeof(unsigned) +              // appended_, born_
-                          static_cast<std::size_t>(spare_slots) * sizeof(P*) +        // spare_
+                          static_cast<std::size_t>(spare_slots_) * sizeof(P*) +       // spare_
                           static_cast<std::size_t>(append_capacity_) * (sizeof(std::int64_t) + sizeof(T)) +
                           sizeof(WriteCounters) + sizeof(FoldCounts) + sizeof(unsigned long long);
         if (lost_ != nullptr)
@@ -836,16 +861,22 @@ class Array
     P**                 spare_        = nullptr;
     std::int64_t*       append_index_ = nullptr;
     T*                  append_value_ = nullptr;
-    unsigned long long  append_capacity_;
-    unsigned long long  cas_lost_seen_ = 0;          ///< cas_lost when finish() last gave the parked buffers back
-    T                   second_{};                   ///< zero_or_value's second value, T{} while none
-    unsigned*           appended_         = nullptr; ///< Writer::appended, a bit per chunk
-    unsigned long long  appended_total_   = 0;       ///< appended()
-    unsigned long long  appends_lost_     = 0;       ///< writes past the append-buffer, reported by finish_from()
-    unsigned*           born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
-    unsigned long long  transient_total_  = 0;       ///< transient_chunks()
-    bool                warned_transient_ = false;   ///< this array's warning written
-    unsigned long long  peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
+    /// counters_, folds_, scratch_, spare_, append_index_ and append_value_: one allocation
+    /// (their sizes never change), one cudaMalloc / hipMalloc and one free instead of six.
+    unsigned char* fixed_ = nullptr;
+    /// seen_ and folded_seen_: one pinned allocation.
+    unsigned char*     pinned_      = nullptr;
+    unsigned long long spare_slots_ = 0; ///< spare_slots_for(the chunks at construction)
+    unsigned long long append_capacity_;
+    unsigned long long cas_lost_seen_ = 0;          ///< cas_lost when finish() last gave the parked buffers back
+    T                  second_{};                   ///< zero_or_value's second value, T{} while none
+    unsigned*          appended_         = nullptr; ///< Writer::appended, a bit per chunk
+    unsigned long long appended_total_   = 0;       ///< appended()
+    unsigned long long appends_lost_     = 0;       ///< writes past the append-buffer, reported by finish_from()
+    unsigned*          born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
+    unsigned long long transient_total_  = 0;       ///< transient_chunks()
+    bool               warned_transient_ = false;   ///< this array's warning written
+    unsigned long long peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
     /// The constructor's arena_buffers: what finish() counts of failed spans at most.
     unsigned long long              first_arena_  = 0;
     unsigned long long              cycle_demand_ = 0;       ///< buffers the phases since the last pass needed
@@ -891,9 +922,7 @@ Array<T, S, V>::Array(std::int64_t       n,
     , cap_chunks_(n_chunks_)
     , failed_capacity_(2 * static_cast<unsigned long long>(n_chunks_) + 1)
     , lost_capacity_(0)
-    , append_capacity_(append_capacity != 0                ? append_capacity
-                       : arena_buffers * S / 100 > 4096ULL ? arena_buffers * S / 100
-                                                           : 4096ULL)
+    , append_capacity_(append_capacity != 0 ? append_capacity : default_append(n, arena_buffers))
     , first_arena_(arena_buffers)
     , arena_(arena_buffers,
              where,
@@ -917,21 +946,36 @@ Array<T, S, V>::Array(std::int64_t       n,
     desc_         = allocate<ChunkDesc<T, V>>(nc, where_);
     written_      = allocate<unsigned>(nc * Writer<T, S, V>::table_words);
     failed_       = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
-    counters_     = allocate<WriteCounters>(1);
-    seen_         = allocate_pinned<WriteCounters>(1);
-    folds_        = allocate<FoldCounts>(1);
-    folded_seen_  = allocate_pinned<FoldCounts>(1);
-    scratch_      = allocate<unsigned long long>(1);
-    spare_        = allocate<P*>(spare_slots);
-    append_index_ = allocate<std::int64_t>(static_cast<std::size_t>(append_capacity_));
-    append_value_ = allocate<T>(static_cast<std::size_t>(append_capacity_));
-    appended_     = allocate<unsigned>((nc + 31) / 32 + 1);
-    born_         = allocate<unsigned>((nc + 31) / 32 + 1);
+    spare_slots_  = spare_slots_for(n_chunks_);
+    {
+        // One block: counters_, folds_, scratch_, spare_ (zeroed with one memset), then the
+        // append-buffer (reset_append below). Each part aligned to 256 bytes, as an allocation.
+        constexpr std::size_t al        = 256;
+        const auto            up        = [](std::size_t b) { return (b + al - 1) / al * al; };
+        const std::size_t     cap       = static_cast<std::size_t>(append_capacity_);
+        const std::size_t     o_folds   = up(sizeof(WriteCounters));
+        const std::size_t     o_scratch = o_folds + up(sizeof(FoldCounts));
+        const std::size_t     o_spare   = o_scratch + up(sizeof(unsigned long long));
+        const std::size_t     o_index   = o_spare + up(static_cast<std::size_t>(spare_slots_) * sizeof(P*));
+        const std::size_t     o_value   = o_index + up(cap * sizeof(std::int64_t));
+        fixed_                          = allocate<unsigned char>(o_value + up(cap * sizeof(T)));
+        counters_                       = reinterpret_cast<WriteCounters*>(fixed_);
+        folds_                          = reinterpret_cast<FoldCounts*>(fixed_ + o_folds);
+        scratch_                        = reinterpret_cast<unsigned long long*>(fixed_ + o_scratch);
+        spare_                          = reinterpret_cast<P**>(fixed_ + o_spare);
+        append_index_                   = reinterpret_cast<std::int64_t*>(fixed_ + o_index);
+        append_value_                   = reinterpret_cast<T*>(fixed_ + o_value);
+        zero(fixed_, o_index); // counters_ and spare_ (folds_ and scratch_ too: written before read)
+        const std::size_t o_folded = up(sizeof(WriteCounters));
+        pinned_                    = allocate_pinned<unsigned char>(o_folded + sizeof(FoldCounts));
+        seen_                      = reinterpret_cast<WriteCounters*>(pinned_);
+        folded_seen_               = reinterpret_cast<FoldCounts*>(pinned_ + o_folded);
+    }
+    appended_ = allocate<unsigned>((nc + 31) / 32 + 1);
+    born_     = allocate<unsigned>((nc + 31) / 32 + 1);
     zero(written_, nc * Writer<T, S, V>::table_words);
     zero(appended_, (nc + 31) / 32 + 1);
     zero(born_, (nc + 31) / 32 + 1);
-    zero(counters_, 1);
-    zero(spare_, spare_slots);
     if constexpr (V == Variant::pattern)
     {
         motifs_     = allocate<T>(static_cast<std::size_t>(max_motifs) * S, where_);
@@ -964,14 +1008,8 @@ Array<T, S, V>::~Array()
     release(failed_);
     release(lost_);
     release(fresh_list_);
-    release(counters_);
-    release_pinned(seen_);
-    release_pinned(folded_seen_);
-    release(folds_);
-    release(scratch_);
-    release(spare_);
-    release(append_index_);
-    release(append_value_);
+    release(fixed_);         // counters_, folds_, scratch_, spare_, the append-buffer
+    release_pinned(pinned_); // seen_, folded_seen_
     release(appended_);
     release(born_);
     release(motifs_);
@@ -1007,7 +1045,7 @@ template <typename T, unsigned int S, Variant V>
     w.failed_capacity = failed_capacity_;
     w.counters        = counters_;
     w.spare           = spare_;
-    w.spare_slots     = spare_slots;
+    w.spare_slots     = spare_slots_;
     w.append_index    = append_index_;
     w.append_value    = append_value_;
     w.append_capacity = append_capacity_;

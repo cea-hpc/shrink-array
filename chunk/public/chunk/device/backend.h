@@ -338,6 +338,10 @@ template <typename T>
 
 inline void release(void* p) noexcept
 {
+    if (p == nullptr)
+    {
+        return; // no call: a destructor gives back members it never allocated (pattern's, the lost list's)
+    }
 #if defined(CHUNK_DEVICE_HIP)
     (void)hipFree(p);
 #else
@@ -387,6 +391,10 @@ template <typename T>
 
 inline void release_pinned(void* p) noexcept
 {
+    if (p == nullptr)
+    {
+        return;
+    }
 #if defined(CHUNK_DEVICE_HIP)
     (void)hipHostFree(p);
 #else
