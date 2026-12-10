@@ -1330,17 +1330,19 @@ unsigned long long Array<T, S, V>::replay_appends()
     {
         WriteCounters c{};
         copy(&c, counters_, 1);
-        if (c.n_append == 0)
-        {
-            return needed_all;
-        }
         if (c.n_append > append_capacity_)
         {
             // The entries past the capacity were never stored: counted for finish_from() to
             // report, and the buffer's own replayed as if it had not overflowed.
+            // Before the test of an empty buffer: past it m > 0, and gcc 14 sees no
+            // make_unique_for_overwrite<Bit[]>(0) to warn about (stringop-overflow).
             appends_lost_ += c.n_append - append_capacity_;
             c.n_append = append_capacity_;
             copy(counters_, &c, 1);
+        }
+        if (c.n_append == 0)
+        {
+            return needed_all;
         }
         const auto m = static_cast<std::size_t>(c.n_append);
         appended_total_ += c.n_append;
