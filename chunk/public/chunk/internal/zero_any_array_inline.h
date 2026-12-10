@@ -241,8 +241,8 @@ void zero_any::ArrayImpl<Derived>::clear()
 }
 
 template <typename Derived>
-std::span<const typename zero_any::ArrayImpl<Derived>::T> zero_any::ArrayImpl<Derived>::compress_only_values()
-    const noexcept
+std::span<const typename zero_any::ArrayImpl<Derived>::T>
+zero_any::ArrayImpl<Derived>::compress_only_values() const noexcept
 {
     const auto& row = ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)];
     if (row == nullptr)

@@ -202,7 +202,7 @@ static void run_prealloc_checks(Int count)
 /// @brief The CompressOnly check; exits 1 on a failure.
 static void run_compress_only_check()
 {
-    using Arr                                  = shrink_array::zero_any::Array<double, Int>;
+    using Arr                                = shrink_array::zero_any::Array<double, Int>;
     constexpr Int                   n_chunk  = 8;
     constexpr std::array<double, 4> cycle    = {0.0, 1.0, 2.0, -1.0}; // T{}, listed, not listed, listed
     const Int                       step     = static_cast<Int>(Arr(0).chunk_size());

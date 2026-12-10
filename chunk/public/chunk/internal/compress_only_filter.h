@@ -42,9 +42,8 @@ namespace shrink_array::internal
 /// @brief Whether ValueLess<T> compiles for T: an order whose equivalence is same_value().
 template <typename T>
 inline constexpr bool has_value_less_v =
-    has_identity_less<T> ||
-    (!specialised_identity<T> && (has_identity_order<T>::value || std::totally_ordered<T> ||
-                                  std::has_unique_object_representations_v<T>));
+    has_identity_less<T> || (!specialised_identity<T> && (has_identity_order<T>::value || std::totally_ordered<T> ||
+                                                          std::has_unique_object_representations_v<T>));
 
 /**
  * @brief The second values a zero_any array allows, T{} aside.
@@ -68,8 +67,8 @@ class CompressOnlyFilter
                 values_.push_back(static_cast<T>(*first));
             }
             std::sort(values_.begin(), values_.end(), ValueLess<T>{});
-            const auto end = std::unique(values_.begin(), values_.end(),
-                                         [](const T& a, const T& b) { return same_value(a, b); });
+            const auto end =
+                std::unique(values_.begin(), values_.end(), [](const T& a, const T& b) { return same_value(a, b); });
             values_.erase(end, values_.end());
             sorted_ = values_.size() > scan_max;
         }

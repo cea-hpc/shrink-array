@@ -212,7 +212,7 @@ int run(int argc, char** argv)
 
         // C: import of an unfiltered array's state.
         println("C  import");
-        Arr imported(n, CompressOnly{1.0, -1.0});
+        Arr        imported(n, CompressOnly{1.0, -1.0});
         const bool ok = import_array(imported, export_array(plain));
         expect_eq("import_array succeeded", ok ? 1 : 0, 1);
         expect_state("imported", imported, nch, chunk_sz, true);

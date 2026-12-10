@@ -269,7 +269,6 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     }
 
   protected:
-
     /**
      * @brief The constructors' body: build the storage for @p sz elements at
      *        the current active geometry, and claim the array's identity.
