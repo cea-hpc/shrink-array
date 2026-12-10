@@ -704,7 +704,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
     }
     else
     {
-        pmp::team(pmp::Options{},
+        pmp::team(internal::teardown_team_options(chunk_count_),
                   [&](pmp::Team& team)
                   {
                       // owns_live_buffer(): index-agnostic, and the bool test too (bool has

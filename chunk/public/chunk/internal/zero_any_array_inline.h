@@ -474,7 +474,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         double     registry_ms   = 0.0;
         // acc[0]: the second values the registry release counted (one thread's).
         const int n_second_values = pmp::team_sum<int, 1>(
-            pmp::Options{},
+            internal::teardown_team_options(chunk_count_),
             [&](pmp::Team& team, auto& acc)
             {
                 // Neutralised to first_value: every compress path short-circuits

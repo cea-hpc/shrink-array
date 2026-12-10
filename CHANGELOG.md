@@ -101,6 +101,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- OpenMP builds: destroying an array woke the whole team to park its buffers, even a small
+  array in a serial program. 2,000 arrays of 65,536 `double` (257 chunks) took 2.5 s to destroy
+  at 320 threads on Turin (1.2 s with `OMP_WAIT_POLICY=active`), 0.01 s at 1 thread, and the
+  spinning workers slowed the next creations. The park step of `clear_core()` (`zero`,
+  `zero_or_value`, `zero_any`) now takes the team only above 500 chunks and outside a region,
+  the bound the census already used: 0.012 s at 320 threads, as at 1 thread.
+
 - LLVM OpenMP builds at 256 threads (GH200, `zero_any`): the write path's Dekker flag
   `dekker::asymmetric_mode`, read by every write, shared its cache line with
   `num_thread_flushing` (one `fetch_add` / `fetch_sub` per flush) and the heavy-barrier counters:

@@ -221,7 +221,7 @@ void zero::Array<T, IntType>::clear_core()
 
     if constexpr (build_config::threaded)
     {
-        pmp::team(pmp::Options{},
+        pmp::team(internal::teardown_team_options(chunk_count_),
                   [&](pmp::Team& team)
                   {
                       // init_values_const_val() frees nothing; written() then reports
