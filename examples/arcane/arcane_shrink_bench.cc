@@ -39,8 +39,8 @@
  *                                     10] [variants: zero_any, zero, zero_or_value, both
  *                                     (zero_any and zero) or all, default both] [arenas from
  *                                     1/N of the chunks, default 64] [queue: async or sync,
- *                                     default async] [reducer: sum2, sum2:T:P, generic or
- *                                     generic_reuse, default sum2]
+ *                                     default async] [reducer: sum2, sum2:T:P, sum2:T:auto:B,
+ *                                     generic or generic_reuse, default sum2]
  *          The arguments starting with '-' are Arcane's. An async queue (RunQueue::setAsync)
  *          returns from a command before the device has run it, as Kokkos does; a sync one
  *          waits at the end of every command (Arcane's default). The flat run comes first; each
@@ -50,6 +50,11 @@
  *          sum2:T:P, a ReducerSum2 whose command has T threads a block and P grid-stride
  *          parts (RunCommand::addNbThreadPerBlock, addNbStride, ARCCORE_EXPERIMENTAL_GRID_STRIDE;
  *          0 keeps Arcane's default, refused at start by an Arcane without them);
+ *          sum2:T:auto:B, the same with P chosen per reduction over n elements so that the
+ *          grid has at most B blocks: P = max(1, ceil(n / (T x B))), T = 256 when 0 (Arcane's
+ *          default). A range of at most T x B elements keeps one element a thread; a longer one
+ *          gets B blocks, each thread P elements apart by the grid's size. B about k x the
+ *          device's compute units (MI300A 228, GH200 132), k = 2 to 4;
  *          generic_reuse, one GenericReducer for every reduction (its temporary storage kept).
  */
 
@@ -63,7 +68,7 @@
 #include <cstdint>     // std::int64_t
 #include <cstdio>      // std::printf, std::setvbuf, std::sscanf
 #include <cstdlib>     // std::atoi, std::atoll
-#include <cstring>     // std::strcmp, std::strncmp
+#include <cstring>     // std::strcmp, std::strncmp, std::strstr
 #include <exception>   // std::exception
 #include <iostream>    // std::cerr
 #include <optional>    // std::optional
@@ -104,6 +109,22 @@ Arcane::Accelerator::GenericReducer<double>* g_reused = nullptr;
 int g_threads = 0;
 int g_stride  = 0;
 
+/// sum2:T:auto:B's most blocks a grid (0: P fixed by sum2:T:P, or Arcane's default).
+int g_max_blocks = 0;
+
+/// @brief The grid-stride parts of a reduction over @p n elements: g_stride, or under
+///        sum2:T:auto:B the fewest parts that keep the grid within g_max_blocks blocks.
+int stride_for(Int n)
+{
+    if (g_max_blocks <= 0)
+    {
+        return g_stride;
+    }
+    const Int threads = g_threads > 0 ? g_threads : 256; // Arcane's default a block
+    const Int per_grid = threads * g_max_blocks;
+    return static_cast<int>(std::max<Int>(1, (n + per_grid - 1) / per_grid));
+}
+
 /// Whether this Arcane's command @p C has addNbThreadPerBlock and addNbStride (sum2:T:P).
 template <typename C>
 constexpr bool has_launch_options = requires(C& c) {
@@ -111,9 +132,10 @@ constexpr bool has_launch_options = requires(C& c) {
     c.addNbStride(1);
 };
 
-/// The command's launch options of sum2:T:P, where this Arcane has them; false otherwise.
+/// The command's launch options of sum2:T:P or sum2:T:auto:B for a loop over @p n elements,
+/// where this Arcane has them; false otherwise.
 template <typename C>
-bool set_launch(C& command)
+bool set_launch(C& command, [[maybe_unused]] Int n)
 {
     if constexpr (has_launch_options<C>)
     {
@@ -121,9 +143,9 @@ bool set_launch(C& command)
         {
             command.addNbThreadPerBlock(g_threads);
         }
-        if (g_stride > 0)
+        if (const int stride = stride_for(n); stride > 1 || g_stride > 0)
         {
-            command.addNbStride(g_stride);
+            command.addNbStride(stride);
         }
         return true;
     }
@@ -181,7 +203,7 @@ double reduce(Queue& queue, Int lo, Int hi, const F& f)
     }
     auto                                       command = makeCommand(queue);
     Arcane::Accelerator::ReducerSum2<double> sum(command);
-    (void)set_launch(command);
+    (void)set_launch(command, hi - lo);
     command << RUNCOMMAND_LOOP1(iter, static_cast<Arcane::Int32>(hi - lo), sum)
     {
         auto [k] = iter();
@@ -777,7 +799,17 @@ int bench(const std::vector<const char*>& args)
     g_generic        = reuse || std::strcmp(rmode, "generic") == 0;
     if (std::strncmp(rmode, "sum2:", 5) == 0)
     {
-        if (std::sscanf(rmode + 5, "%d:%d", &g_threads, &g_stride) != 2 || g_threads < 0 || g_stride < 0)
+        const char* const auto_b = std::strstr(rmode + 5, ":auto:");
+        if (auto_b != nullptr)
+        {
+            if (std::sscanf(rmode + 5, "%d:", &g_threads) != 1 || g_threads < 0 ||
+                std::sscanf(auto_b + 6, "%d", &g_max_blocks) != 1 || g_max_blocks <= 0)
+            {
+                std::printf("arcane_shrink_bench: reducer sum2:T:auto:B with T >= 0, B > 0, not '%s'\n", rmode);
+                return 1;
+            }
+        }
+        else if (std::sscanf(rmode + 5, "%d:%d", &g_threads, &g_stride) != 2 || g_threads < 0 || g_stride < 0)
         {
             std::printf("arcane_shrink_bench: reducer sum2:T:P with T, P >= 0, not '%s'\n", rmode);
             return 1;
@@ -785,7 +817,8 @@ int bench(const std::vector<const char*>& args)
     }
     else if (std::strcmp(rmode, "sum2") != 0 && !g_generic)
     {
-        std::printf("arcane_shrink_bench: reducer sum2, sum2:T:P, generic or generic_reuse, not '%s'\n", rmode);
+        std::printf("arcane_shrink_bench: reducer sum2, sum2:T:P, sum2:T:auto:B, generic or generic_reuse, not '%s'\n",
+                    rmode);
         return 1;
     }
 
@@ -793,7 +826,7 @@ int bench(const std::vector<const char*>& args)
     IAcceleratorMng*         acc_mng = launcher.acceleratorMng();
     RunQueue&                q       = *acc_mng->defaultQueue();
     q.setAsync(std::strcmp(qmode, "async") == 0);
-    if ((g_threads > 0 || g_stride > 0) && !has_launch_options<Arcane::Accelerator::RunCommand>)
+    if ((g_threads > 0 || g_stride > 0 || g_max_blocks > 0) && !has_launch_options<Arcane::Accelerator::RunCommand>)
     {
         std::printf("arcane_shrink_bench: this Arcane has no addNbThreadPerBlock / addNbStride (sum2:T:P)\n");
         return 1;

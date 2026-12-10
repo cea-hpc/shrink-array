@@ -155,6 +155,36 @@ allocated per instance). With `GenericReducer`, the facade on large windows is 1
 loop instead of the 1.03x a slow flat reference gave; the library's own phases do not change.
 Reported to the Arcane developers.
 
+## `ReducerSum2`'s grid sized by the range (December 2026)
+
+**`ReducerSum2`'s grid sized by the range** (`arcane_shrink_bench`'s reducer
+`sum2:T:auto:B`, on 81747aa84). Arcane launches ceil(n / T) blocks of T threads (T = 256
+by default), or ceil(ceil(n / P) / T) with P grid-stride parts (`RunCommand::addNbStride`).
+A fixed P = 16 fixes the long ranges on the MI300A but leaves too few blocks on the short
+ones. `sum2:T:auto:B` picks P per reduction: P = max(1, ceil(n / (T x B))), so a range of at
+most T x B elements keeps Arcane's grid and a longer one gets B blocks. The 20 read passes of
+the zero_or_value facade, 2^30 elements, one run each, sums equal:
+
+| reducer | MI300A, small windows | MI300A, large | GH200, small | GH200, large |
+|---|---|---|---|---|
+| `sum2` (Arcane's grid) | 872 ms | 3164 ms | 504 ms | 524 ms |
+| `sum2:256:16` (P = 16) | 2244 ms | 813 ms | 1265 ms | 466 ms |
+| auto, B = 1 x CUs (228 / 264) | 819 ms | 1124 ms | 519 ms | 599 ms |
+| auto, B = 2 x CUs (456 / 528) | 866 ms | 761 ms | 502 ms | 487 ms |
+| auto, B = 4 x CUs (912 / 1056) | 867 ms | **670 ms** | 502 ms | 463 ms |
+| auto, B = 8 x CUs (1824 / 2112) | 857 ms | 795 ms | 502 ms | 452 ms |
+
+Small windows: 2000 iterations, interval 107374 (reductions over about 10^5 elements); large:
+200 iterations, interval 10^7 (about 5 x 10^6). On the MI300A, B = 4 x the 228 compute units
+takes the long reductions from 3164 to 670 ms (-79 %; the loop 4385 to 1687 ms) and leaves
+the short ones where Arcane's grid has them, against 2.6x slower with P = 16: below
+rocprim's 694 ms and Kokkos's 880 ms of the entry above. The GH200 has no such problem
+(`sum2` is already close to P = 16 on long ranges); there B = 4 to 8 x its 132 SMs gains
+12-14 % on long ranges and nothing changes on short ones. B = 4 x the compute units is the
+setting for both. The "x flat" ratios rise because the flat loop uses the same reducer: the
+library's own phases do not change. To report to the Arcane developers with the
+`ReducerSum2` entry above: a grid capped at a few blocks a compute unit.
+
 ## Stage 4: `pattern`, prototype (November 2026, at 5cc8dc3e6)
 
 **Stage 4: `pattern`, prototype (November 2026, at 5cc8dc3e6;
