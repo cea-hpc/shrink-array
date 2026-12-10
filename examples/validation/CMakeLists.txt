@@ -184,6 +184,11 @@
 #                           identifier limit reaches its end), and across a
 #                           re-chunk (dyn). zero_any only, default static
 #                           size and dyn.
+#   compress_only_validation  zero_any::Array(n, CompressOnly{...}) compresses a
+#                           chunk to a second value only if the list holds
+#                           it (T{} always): short and long lists, copy,
+#                           move, resize, import_array, a re-chunk (dyn).
+#                           zero_any only, default static size and dyn.
 #   pattern_validation      pattern::Array against std::vector (zero, uniform,
 #                           shifted-motif and random chunks; copy, move,
 #                           resize, assign), and the second-value registry it
@@ -467,6 +472,12 @@ foreach(_geom IN LISTS _rt_geometries)
     # static size and at dyn (where it reclaims across a re-chunk too).
     if (_vname STREQUAL "zero_any")
       list(APPEND _group second_value_reclaim_validation)
+    endif()
+    # compress_only_validation: zero_any::Array(n, CompressOnly{...}) compresses a
+    # chunk to a listed second value only, through copy, move, resize, import
+    # and (dyn) a re-chunk. zero_any only, at the default static size and dyn.
+    if (_vname STREQUAL "zero_any")
+      list(APPEND _group compress_only_validation)
     endif()
     # zero_or_value_registry_growth_validation: zero_or_value's second-value registry must
     # not move the constant arrays chunks point at when a new value is

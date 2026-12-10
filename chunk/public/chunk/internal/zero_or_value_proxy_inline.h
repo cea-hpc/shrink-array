@@ -929,10 +929,15 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::execute_arit
         // Built where it is used: one write of a struct for one value.
         const auto res = static_cast<T>(intermediate);
 
-        const bool will_be_not_second_value = !same_value(res, second_value_) && derived().is_second_value();
-
-        if (will_be_not_second_value)
+        if (derived().is_second_value())
         {
+            // Compressed to the second value, and still it: nothing to store (as the
+            // Enabled=true form). values_ is the value's shared block, read-only: `x %= 7`
+            // leaving it unchanged faulted there (operators_validation, serial).
+            if (same_value(res, second_value_))
+            {
+                return;
+            }
             chunk_.create_value(true, array_info_);
             if constexpr (chunk_config::use_compression_with_counter)
             {

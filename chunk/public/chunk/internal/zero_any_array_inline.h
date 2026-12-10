@@ -19,6 +19,8 @@
 #include <atomic>        // std::memory_order (the missed-compression audit)
 #include <chrono>        // std::chrono::steady_clock (rechunk=debug: the registry release time)
 #include <cstddef>       // std::size_t
+#include <memory>        // std::make_shared (set_compress_only)
+#include <span>          // std::span (compress_only_values)
 #include <array>         // std::array (the residual's sample)
 #include <format>        // std::format (print_type_name)
 #include <iostream>      // std::cout (print_type_name)
@@ -239,10 +241,40 @@ void zero_any::ArrayImpl<Derived>::clear()
 }
 
 template <typename Derived>
+std::span<const typename zero_any::ArrayImpl<Derived>::T>
+zero_any::ArrayImpl<Derived>::compress_only_values() const noexcept
+{
+    const auto& row = ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)];
+    if (row == nullptr)
+    {
+        return {};
+    }
+    return {row->values().data(), row->values().size()};
+}
+
+template <typename Derived>
+template <typename U>
+void zero_any::ArrayImpl<Derived>::set_compress_only(const std::vector<U>& values)
+{
+    auto& row = ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)];
+    if (values.empty())
+    {
+        row.reset();
+    }
+    else
+    {
+        row = std::make_shared<const internal::CompressOnlyFilter<T>>(values.begin(), values.end());
+    }
+}
+
+template <typename Derived>
 void zero_any::ArrayImpl<Derived>::destroy_storage()
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     clear();
+    // The CompressOnly list goes with the array, not with clear(): resize() and
+    // assign() keep it.
+    ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)].reset();
     ProxyType::array_registry->erase(this->registry_key());
     // rechunk=debug, tmp teardown only (armed by rechunk_to): free chunk_list_'s
     // buffer here rather than with the member, so that the split can time it.
@@ -904,6 +936,17 @@ void zero_any::ArrayImpl<Derived>::gc_collect_live(std::unordered_set<const void
 // ---------------------------------------------------------------------------
 // shrink_array::Array<T, IntType>
 // ---------------------------------------------------------------------------
+
+template <ArrayChunkElement T, typename IntType>
+zero_any::Array<T, IntType>& zero_any::Array<T, IntType>::operator=(const Array& from)
+{
+    if (this != &from)
+    {
+        this->adopt_compress_only(from);
+        this->copy_from(from);
+    }
+    return *this;
+}
 
 template <ArrayChunkElement T, typename IntType>
 zero_any::Array<T, IntType>& zero_any::Array<T, IntType>::operator=(Array&& other) noexcept

@@ -356,6 +356,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/zero_chunk_inline.h
         public/chunk/internal/compression_manager.h
         public/chunk/internal/compression_manager_inline.h
+        public/chunk/internal/compress_only_filter.h
         public/chunk/internal/concept_array_chunk_element.h
         public/chunk/internal/concept_chunk.h
         public/chunk/internal/concept_composite_arithmetic.h
@@ -393,6 +394,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/device/view.h
         public/chunk/device/warp.h
         public/chunk/internal/immortal.h
+        public/chunk/internal/isolated.h
         public/chunk/internal/in_t.h
         public/chunk/internal/invariant_check.h
         public/chunk/internal/link_check.h

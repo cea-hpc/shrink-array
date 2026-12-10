@@ -65,9 +65,9 @@ using std::vector;
 /// @brief The storage of every material, read by the containers.
 Dispatch dispatch;
 
-void Simu::create_tabs()
+void Simu::create_arrays()
 {
-    for (auto& arr : tabs)
+    for (auto& arr : arrays)
     {
         arr.create(n_materials, mesh_size);
     }
@@ -153,7 +153,7 @@ try
 
     dispatch.create(n_materials);
     dispatch.set(simu.get_dis());
-    simu.create_tabs();
+    simu.create_arrays();
 
     auto                          end             = std::chrono::steady_clock::now();
     std::chrono::duration<double> elapsed_seconds = end - start;
@@ -178,7 +178,7 @@ try
         mm_algo.loop(0, n_materials,
                      [&](int& mat, const auto& get_mat_vec, const auto&)
                      {
-                         const auto& arr0_idx = get_mat_vec(simu.get_tabs(0));
+                         const auto& arr0_idx = get_mat_vec(simu.get_arrays(0));
 
                          std::cout << "Material : " << mat << "\n";
 

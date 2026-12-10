@@ -31,6 +31,7 @@ set_second_value second_value
 [chunk/zero_any_array.h]
 zero_any::Array
 reclaim_second_values second_value_stats SecondValueStats
+CompressOnly compress_only_values
 zero_any::Chunk
 
 [chunk/pattern_array.h]

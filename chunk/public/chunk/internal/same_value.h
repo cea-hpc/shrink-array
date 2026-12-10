@@ -399,17 +399,35 @@ template <typename T>
     }
 }
 
+/// @brief identity_order() lexicographic over the parts K.. of two std::tie
+///        tuples: the first part where one comes first decides.
+template <std::size_t K, typename Tuple>
+[[nodiscard]] inline bool less_parts_from(const Tuple& a, const Tuple& b) noexcept
+{
+    if constexpr (K == std::tuple_size_v<Tuple>)
+    {
+        return false; // equivalent
+    }
+    else
+    {
+        if (identity_order(std::get<K>(a), std::get<K>(b)))
+        {
+            return true;
+        }
+        if (identity_order(std::get<K>(b), std::get<K>(a)))
+        {
+            return false;
+        }
+        return less_parts_from<K + 1>(a, b);
+    }
+}
+
 /// @brief identity_order() lexicographic over two std::tie tuples of the same
 ///        aggregate type (CHUNK_VALUE_IDENTITY's less()).
 template <typename Tuple, std::size_t... I>
 [[nodiscard]] inline bool less_parts(const Tuple& a, const Tuple& b, std::index_sequence<I...> /*seq*/) noexcept
 {
-    int order = 0; // -1: a first, 1: b first, 0: equivalent so far
-    (void)((order == 0 && (identity_order(std::get<I>(a), std::get<I>(b))   ? (order = -1, true)
-                           : identity_order(std::get<I>(b), std::get<I>(a)) ? (order = 1, true)
-                                                                            : false)) ||
-           ...);
-    return order < 0;
+    return less_parts_from<0>(a, b);
 }
 } // namespace internal
 

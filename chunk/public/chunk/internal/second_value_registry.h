@@ -59,7 +59,7 @@
  * whose constants come and go stays within the identifiers it has carved.
  */
 
-#include <sys/mman.h>  // mmap, mprotect, madvise
+#include <sys/mman.h>  // mmap, madvise
 #include <cerrno>      // errno (the region's mmap)
 #include <cstring>     // std::memcpy, std::strerror
 #include <cstddef>     // std::byte (the region)
@@ -76,9 +76,10 @@
 #include "chunk/internal/chunk_size_policy.h"    // const_buffer_size
 #include "chunk/internal/env_parse.h"            // env_number (CHUNK_SECOND_VALUE_ID_LIMIT)
 #include "chunk/internal/in_t.h"                 // InT<T>: the value parameters
-#include "chunk/config.h"                        // build_config::use_mm_protect
+#include "chunk/config.h"                        // build_config::any_check, second_value_indexed
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/isolated.h"             // IsolatedAtomic / IsolatedMutex / IsolatedValue
 #include "chunk/log.h"                           // CHUNK_LOG (the identifier and index warnings)
 #include "chunk/internal/same_value.h"           // same_value
 
@@ -205,7 +206,9 @@ struct Sentinel
  * @brief Where a type's second-value identifiers stand: what
  *        zero_any::Array<T>::second_value_stats() returns.
  *
- * @details Running out of identifiers stops the run; this tells it coming.
+ * @details Past the capacity, a new second value is refused and the chunk that
+ *          would have taken it stays materialised (@c exhausted counts them);
+ *          this tells it coming.
  *          in_use() against @c capacity, sampled over time, is the trend; a
  *          reclaim refused (@c refused_*) frees nothing although it returns 0
  *          as one with nothing to free does, and a degraded registry refuses
@@ -219,13 +222,14 @@ struct SecondValueStats
 {
     std::size_t handed_out       = 0;     ///< Identifiers carved so far (the high-water mark).
     std::size_t free             = 0;     ///< Of which freed by a reclaim, not handed out again.
-    std::size_t capacity         = 0;     ///< Identifiers the type can hand out; past it the run stops.
+    std::size_t capacity         = 0;     ///< Identifiers the type can hand out; past it new values are refused.
     bool        degraded         = false; ///< Index degraded: reclaims refused, the identifiers only grow.
     std::size_t reclaims         = 0;     ///< reclaim_second_values() calls that ran (not refused).
     std::size_t freed            = 0;     ///< Identifiers those calls freed, in total.
     std::size_t refused_parallel = 0;     ///< Calls refused: inside a parallel region.
     std::size_t refused_rechunk  = 0;     ///< Calls refused: during a re-chunk rebuild.
     std::size_t refused_degraded = 0;     ///< Calls refused: the index is degraded.
+    std::size_t exhausted        = 0;     ///< New values refused, no identifier left: their chunks stayed materialised.
 
     /// @brief Identifiers some chunk or slot may still hold.
     [[nodiscard]] std::size_t in_use() const noexcept
@@ -275,8 +279,9 @@ class GlobalVecHolder
     // Re-run rechunk_validation_*, a TSan pass and a --mode check run whenever it is touched.
     //
     // Capacity: ONE bound, region_usable = min(CHUNK_SECOND_VALUE_REGION_BYTES, max_ids x id_stride),
-    // used by the reservation, the range test (region_end) and region_alloc()'s abort. Running
-    // out aborts: a fallback array outside the region would break the range test.
+    // used by the reservation, the range test (region_end) and region_alloc()'s refusal. Running
+    // out refuses the new value (region_alloc() returns null), and the chunk stays materialised:
+    // a fallback array outside the region would break the range test.
 #ifndef CHUNK_SECOND_VALUE_REGION_BYTES
     #define CHUNK_SECOND_VALUE_REGION_BYTES (std::size_t{2} << 30U)
 #endif
@@ -372,6 +377,8 @@ class GlobalVecHolder
     static inline std::atomic<std::size_t> refused_parallel{0}; ///< Refused: in a parallel region.
     static inline std::atomic<std::size_t> refused_rechunk{0};  ///< Refused: during a re-chunk rebuild.
     static inline std::atomic<std::size_t> refused_degraded{0}; ///< Refused: index degraded.
+    static inline std::atomic<std::size_t> exhausted{0};        ///< New values refused, no identifier left.
+    static inline std::size_t exhausted_reported{0}; ///< #exhausted at the last teardown's report (clear_if_last()).
 
     /// @brief Where this type's identifiers stand. Relaxed reads, any time.
     [[nodiscard]] static SecondValueStats stats() noexcept;
@@ -556,18 +563,24 @@ class GlobalVecHolder
                bits < ::fast_alloc::address_bits(region_end);
     }
 
-    /// @brief Carve @p bytes from the region.
-    /// @pre init() ran. Called under #insert_mutex (single appender); the
-    ///      fetch_add is belt and braces.
+    /// @brief Carve @p bytes from the region; null when it is used up (note_exhausted()).
+    /// @pre init() ran. Called under #insert_mutex (single appender).
     static std::byte* region_alloc(std::size_t bytes);
+
+    /// @brief A new value refused, no identifier left: counts it in #exhausted, and the
+    ///        first one of the process says so (a warning, on by default). Every refusal
+    ///        comes here, the lock-free one of find_or_register() included.
+    static void note_exhausted();
+
+    /// @brief The setting that bounds the identifiers, for the messages.
+    [[nodiscard]] static const char* limiting_bound() noexcept;
 
     /**
      * @brief The value the slot @p ptr stands for.
      *
      * @details The one way to recover a value from a slot (probe revalidations,
-     *          rehash, degraded scans). Never `ptr[0]`: nothing is stored at a slot, so
-     *          that reads a zero page (without MM_PROTECT), no value is ever found
-     *          again and every registration takes the lock.
+     *          rehash, degraded scans). Never `ptr[0]`: nothing is stored at a slot,
+     *          and the region is PROT_NONE: that faults.
      *
      * @note Not a dereference: id_of_ptr() is arithmetic on the
      *       region base and stride, and value_by_id[] is written by
@@ -677,7 +690,9 @@ class GlobalVecHolder
     static inline std::atomic<Segment<T>*> head{nullptr};
     // Cached tail segment: O(1) cold-path append. Mutated only under insert_mutex or
     // single-threaded (init/clear); index_clear nulls it and the next append re-seeds it.
-    static inline Segment<T>* tail{nullptr};
+    // Isolated: written by every registration, next to the globals the lock-free
+    // lookups read (index_table, value_by_id, region_begin).
+    static inline IsolatedValue<Segment<T>*> tail{};
 
     /**
      * @brief Serialises the COLD path only: registering a genuinely new value.
@@ -685,9 +700,11 @@ class GlobalVecHolder
      *          under it, which is what makes the index a single-writer
      *          structure. The hot path never takes it.
      * @note A std::mutex rather than a spinlock on purpose: the critical
-     *       section may mmap/mprotect under MM_PROTECT builds.
+     *       section allocates (the index tables), and is not short.
+     *       IsolatedMutex: every registration writes its line, which must not
+     *       hold a global the lock-free lookups read.
      */
-    static inline std::mutex insert_mutex;
+    static inline IsolatedMutex insert_mutex;
 
     /**
      * @brief Set once if index_publish() ever exhausts its probe budget.
@@ -804,8 +821,8 @@ class GlobalVecHolder
     ///        reaches zero, not before. @see clear_if_last
     static inline std::atomic<int> ref_count{0};
 
-    static inline std::byte*               region_end = nullptr; ///< One past the reservation.
-    static inline std::atomic<std::size_t> region_used{0};       ///< Bump offset, in bytes.
+    static inline std::byte*                  region_end = nullptr; ///< One past the reservation.
+    static inline IsolatedAtomic<std::size_t> region_used{0}; ///< Bump offset, in bytes (one store per registration).
 
     /// @brief The identifiers region_alloc() hands out: max_ids, or fewer
     ///        under CHUNK_SECOND_VALUE_ID_LIMIT (read once in region_init(); it
@@ -821,7 +838,7 @@ class GlobalVecHolder
     static std::vector<std::uint32_t>&                                     free_ids; // defined below the class (nvc++)
     /// @brief free_ids.size(), readable without the lock (free_id_count());
     ///        written with free_ids, under #insert_mutex or at the last clear.
-    static inline std::atomic<std::size_t> free_ids_count{0};
+    static inline IsolatedAtomic<std::size_t> free_ids_count{0};
 
     /// @brief The live table. Null until the first publish; readers that see
     ///        null miss and take the cold path, which is always correct.
@@ -874,7 +891,9 @@ class SecondValueRegistry
      * @param second_v The constant to compress to.
      * @param second_value_slot Out-parameter: the caller's own copy of the value,
      *        written before anything else.
-     * @return The value's slot (an identifier, never dereferenced). Never null.
+     * @return The value's slot (an identifier, never dereferenced); null when the
+     *         value is new and no identifier is left: @p second_value_slot is then
+     *         untouched, and the caller leaves the chunk materialised.
      *
      * @note The chunk adopts the slot by storing it as its values pointer
      *       (the compressor's CAS); nothing else is recorded per chunk.
@@ -962,14 +981,7 @@ class SecondValueRegistry
 
     /// @brief The identifier for @p value, registering its slot if it is new;
     ///        0 for T{} (the "no second value" the value table wrote as 0).
-    [[nodiscard]] static std::uint32_t id_for_value(InT<T> value)
-    {
-        if (same_value(value, T{}))
-        {
-            return 0;
-        }
-        return id_of_ptr(find_or_register(value));
-    }
+    [[nodiscard]] static std::uint32_t id_for_value(InT<T> value);
 
   private:
     using SegmentT = Segment<T>;
@@ -977,7 +989,7 @@ class SecondValueRegistry
     /**
      * @brief Carve one identifier slot for @p val and record the value.
      * @return The slot pointer: never dereferenced, only range-tested and
-     *         converted to an identifier.
+     *         converted to an identifier. Null when no identifier is left.
      * @warning value_by_id[] is written BEFORE the caller publishes the
      *          pointer. That ordering is what index_publish()'s release store
      *          makes visible.
@@ -986,7 +998,8 @@ class SecondValueRegistry
 
     /**
      * @brief The slot for @p second_v, registering it if new.
-     * @return The value's slot (an identifier, never dereferenced). Never null.
+     * @return The value's slot (an identifier, never dereferenced). Null when the
+     *         value is new and no identifier is left: nothing registered.
      */
     [[nodiscard]] static T* find_or_register(InT<T> second_v);
 };

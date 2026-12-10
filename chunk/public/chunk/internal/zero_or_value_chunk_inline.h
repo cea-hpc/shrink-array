@@ -21,6 +21,13 @@
 #include <optional>    // std::nullopt (the clears)
 #include <type_traits> // std::remove_cvref_t (the re-queued candidates)
 #include <atomic>      // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_release
+#include <cerrno>      // errno (map_second_value_block)
+#include <cstring>     // std::strerror (same)
+#include <memory>      // std::uninitialized_fill_n (same)
+#include <mutex>       // std::mutex (same)
+
+#include <sys/mman.h> // mmap, mprotect (same)
+#include <unistd.h>   // sysconf(_SC_PAGESIZE) (same)
 
 #include "chunk/config.h"                       // build_config::chunk_dynamic, chunk_config::OMPTcc
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::team
@@ -1196,18 +1203,60 @@ template <typename T>
         }
     }
 
-    T* ret = nullptr;
-    if constexpr (use_mm_protect)
-    {
-        ret = (*second_value_buffers)[second_index];
-    }
-    else
-    {
-        ret = (*second_value_buffers)[second_index].data();
-    }
+    T* const ret = (*second_value_buffers)[second_index];
     CHUNK_CHECK_VALUES_PTR(ret, "second_value_ptr");
     return ret;
 }
+
+// Out of Doxygen, as is_any_second_value() below.
+/// @cond
+template <typename T>
+[[nodiscard]] T* zero_or_value::ChunkSpec<T>::map_second_value_block(InT<T> value)
+{
+    // Registrations are rare (a new second value), but two arrays of T may be built at once:
+    // the reservation's cursor is taken under this lock. Function-local and trivially
+    // destructible: safe from a global array's teardown.
+    static std::mutex      map_mutex;
+    const std::scoped_lock lk(map_mutex);
+
+    static const auto  page              = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    static const auto  stride            = (const_buffer_size * sizeof(T) + page - 1) / page * page;
+    constexpr auto     reservation_bytes = std::size_t{2} << 20U;
+    static const auto  per_reservation   = stride < reservation_bytes ? reservation_bytes / stride : std::size_t{1};
+    static std::byte*  reservation       = nullptr;
+    static std::size_t carved            = 0;
+
+    if (reservation == nullptr || carved == per_reservation)
+    {
+        // PROT_NONE and not committed: only the blocks carved below are backed. The previous
+        // reservation keeps its blocks (chunks hold their addresses): never unmapped.
+        void* raw =
+            mmap(nullptr, per_reservation * stride, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (raw == MAP_FAILED) [[unlikely]]
+        {
+            CHUNK_INVARIANT_FAILED("[second_value] cannot reserve {} bytes for the second-value blocks: {}",
+                                   per_reservation * stride, std::strerror(errno));
+        }
+        reservation = static_cast<std::byte*>(raw);
+        carved      = 0;
+    }
+    std::byte* const block = reservation + (carved * stride);
+    if (mprotect(block, stride, PROT_READ | PROT_WRITE) != 0) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("[second_value] cannot open a second-value block for its fill: {}",
+                               std::strerror(errno));
+    }
+    // Constructed in raw mapped memory (T is trivially copyable).
+    T* const values = reinterpret_cast<T*>(block);
+    std::uninitialized_fill_n(values, const_buffer_size, value);
+    if (mprotect(block, stride, PROT_READ) != 0) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("[second_value] cannot make a second-value block read-only: {}", std::strerror(errno));
+    }
+    ++carved;
+    return values;
+}
+/// @endcond
 
 // Out of Doxygen: it ties this definition to the bool ChunkSpec<T> specialisation, which has
 // no such member; the documentation is on the declaration (zero_or_value_chunk.h).
@@ -1430,7 +1479,7 @@ void zero_or_value::Chunk<T>::init_values_const_val_bool(int const_index)
 {
     if constexpr (is_bool)
     {
-        values_ = const_index == 0 ? Base::first_value_ptr() : BaseSpec::second_value_buffer_.data();
+        values_ = const_index == 0 ? Base::first_value_ptr() : BaseSpec::second_value_ptr();
     }
     else
     {

@@ -57,6 +57,16 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `zero_any::Array(n, CompressOnly{v1, v2, ...})` (`chunk/zero_any_array.h`): the values a
+  chunk may be compressed to, besides `T{}`, for an array whose constants are known. A chunk
+  uniform at another value stays materialised and registers no second value. An empty list is
+  plain `zero_any`; `CompressOnly(range)` takes a `std::vector` or a `std::span`;
+  `compress_only_values()` returns the list. The list goes with the contents (copy, move, swap,
+  re-chunk), `resize()` and `assign()` keep it, `import_array()` applies the target's. A list
+  longer than 8 is sorted and searched by halves. New harness `compress_only_validation`
+  (zero_any, static and dyn); `shrink_bench --mode check` (zero_any builds) checks it on an
+  eight-chunk array of its own, the workload unchanged. An addition: MINOR.
+
 - `a[i] = {x, y, z};` compiles, as on a `std::vector`, for a class element type (an aggregate,
   `std::array`, `std::complex`): the assignment of `ElementRef` was a template on the operand
   type alone, and a braced list has no type to deduce it from.
@@ -84,6 +94,13 @@ the tag's checksum to the recipe.
   whose `still compressed (at exit)` counter is unchanged. 2,000 work arrays of 65,536 `double`
   wrote 2,002 lines before.
 
+- `zero_any`, `pattern`: running out of second-value identifiers (4 M distinct constants per
+  element type by default, `CHUNK_SECOND_VALUE_MAX_IDS`) no longer stops the process. A chunk at a
+  new constant then stays materialised, its values right; the values already registered still
+  compress, and a `reclaim_second_values()` gives the freed identifiers to new ones. A warning (on
+  by default) says it when it first happens, and the number of refusals when the last array of the
+  type goes; `second_value_stats()` has a new field, `exhausted`, that counts them. Past
+  the limit, `import_chunk()` fills such a chunk as elements.
 - PGO: `CHUNK_PGO=GENERATE` instruments with `-fprofile-update=single` by default, GCC and Clang
   (new `CHUNK_PGO_UPDATE`: `single`, `atomic`, `prefer-atomic`; GCC used `prefer-atomic`, Clang
   `atomic`). With atomic counters every hot branch is an atomic on a line all the threads write:
@@ -101,12 +118,49 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `pattern`: a compound `*=`, `/=` or `%=` on a chunk compressed to a motif dropped the write when
+  the result equalled the motif's offset, taken for "still the second value", and the marking
+  after it tripped the invariant "a motif chunk read without its offset slot" (values wrong
+  otherwise): `operators_validation` of `pattern` at chunk size 256, ~70 % of runs at 48 to 96
+  threads. The chunk is now materialised first, as the assignment and the deferred replay already
+  did; in 0.4.1 (`21b747486`). `pattern_validation` gains the compound operators on chunks
+  sharing a motif, and `*= 0` on a motif at offset 0, which aborted at 1 thread.
+
+- `zero`: a deferred `+=` / `-=` (its replay, `execute_simple_operation_async`) stored the value
+  and marked nothing, where the direct path marks the chunk: a `-=` bringing a chunk's last
+  non-zero element back to zero left it materialised for the run, and `shrink_to_fit()` never
+  folded it. Values were right. Found by the stress tests' forced deferrals
+  (`compound_ops_validation`, zero 1024, even at 1 thread); in 0.4.1 (`c262d5e93`).
+
+- Overflow guards on sizes near the limits (`8a513a0ad`): `SlabArena::allocate_locked` compares
+  by difference and refuses a slab past `SIZE_MAX / 4`; `slab_meta_heap` sends a request past its
+  bound to the global heap before rounding (a size near `SIZE_MAX` rounded to 0);
+  `ArrayChunkBase::chunks_for()` stops the run past `INT_MAX` chunks instead of wrapping the chunk
+  index.
+
+- `load_balance_reuse_list()` crashed (SIGSEGV) in the `zero_any` and `zero_or_value` builds:
+  it read the `zero` variant's free-block lists whatever the build, and indexed them for every
+  rank up to the rank bound, past the end of a list that variant never sized.
+  `need_load_balance_reuse_list()` read the same wrong lists, so answered `false`. Both now read
+  the build's own variant, at the ambient geometry, for the ranks its lists hold.
+  `pool_accounting_validation` calls them with buffers parked.
+
 - OpenMP builds: destroying an array woke the whole team to park its buffers, even a small
   array in a serial program. 2,000 arrays of 65,536 `double` (257 chunks) took 2.5 s to destroy
   at 320 threads on Turin (1.2 s with `OMP_WAIT_POLICY=active`), 0.01 s at 1 thread, and the
   spinning workers slowed the next creations. The park step of `clear_core()` (`zero`,
   `zero_or_value`, `zero_any`) now takes the team only above 500 chunks and outside a region,
   the bound the census already used: 0.012 s at 320 threads, as at 1 thread.
+
+- `zero_any`, GCC builds: the second-value registry's lock-free lookups (`index_table`, `head`,
+  `region_begin`) shared a cache line with what every registration of a new value writes
+  (`insert_mutex`, the cached `tail`), so threads registering values slowed the others' lookups.
+  The written fields (`insert_mutex`, `tail`, `region_used`, `free_ids_count`) now each fill
+  their own 128-byte line (`chunk/internal/isolated.h`: `IsolatedAtomic`, `IsolatedMutex`,
+  `IsolatedValue`, alignas on the type, whatever the linker puts next to them). GH200,
+  `shrink_bench zero_any@dyn`: GCC 8.07 -> 7.53 s at 128 threads, 8.30 -> 7.68 s at 256 (the
+  init loops that register the second values 1.50 -> 0.76 s); LLVM, whose layout already kept
+  the lock apart, unchanged within 2 % (`2c34ddaf4`).
 
 - LLVM OpenMP builds at 256 threads (GH200, `zero_any`): the write path's Dekker flag
   `dekker::asymmetric_mode`, read by every write, shared its cache line with
@@ -119,6 +173,14 @@ the tag's checksum to the recipe.
   Validated with the harnesses (`-DCHUNK_BUILD_VALIDATION=ON`, Release) on MI300A: OpenMP GCC 16.1
   and LLVM 22.1.6 554/554, std 538/538, serial 525/525 (`5cdb0c5a8`; its message's "21/21" counts
   the source checks only, the harnesses were not built).
+
+- A Clang configure at the CEA failed (`Could NOT find Threads`): the default
+  `CHUNK_GCC_TOOLCHAIN_DIR` was `/ccc/products/gcc-15.2.0`, which holds no GCC installation (it
+  is under `system/default`), and its `--gcc-toolchain=` came after the caller's own in
+  `CMAKE_CXX_FLAGS`, so it won: clang linked nothing (`crtbeginS.o`, `-lstdc++` not found). The
+  default is now `/ccc/products/gcc-15.2.0/system/default`, a directory without `lib/gcc` is
+  ignored with a warning, and nothing is added when `CMAKE_CXX_FLAGS` already holds a
+  `--gcc-toolchain=`.
 
 - Without OMPT (GCC's libgomp), a bare `#pragma omp parallel` -- `begin_parallel_phase()` and
   `finalize_parallel_phase()` both forgotten -- left values wrong with no message in a release
@@ -143,8 +205,18 @@ the tag's checksum to the recipe.
 - `arr(i)`, the raw reference, written on a chunk compressed to the first value: the write went
   into the buffer that all such chunks of every array of `T` share, and changed that element in
   all of them, silently. The buffer is `const` now, in read-only memory: the write faults at the
-  culprit, in every build, at no cost. Not covered: `zero_or_value`'s second-value buffers. New
-  harness `raw_ref_validation`.
+  culprit, in every build, at no cost. New harness `raw_ref_validation`.
+
+- `arr(i)` written on a chunk compressed to a second value, the same misuse: `zero_or_value`'s
+  block of that value (and the `true` block of `bool` and `Bit`) was writable, so the write
+  changed the element in every chunk of every array of `T` compressed to that value, silently;
+  `zero_any`'s second-value region was readable and writable without holding anything, so the
+  write was lost and `arr(i)` read 0. Every build now faults at the culprit: the `true` block is
+  `const` (`.rodata`), each `zero_or_value` block is filled once to the widest chunk and made
+  read-only (`mprotect`), carved from 2 MiB reservations, and the `zero_any` region is
+  `PROT_NONE`. No cost on the read or write path; a block is rounded up to a page (at most 3 KiB
+  more per distinct second value, for 1- and 2-byte types). `CHUNK_MM_PROTECT` now only moves the
+  first-value buffer to a mapping of its own. `raw_ref_validation` gains the two cases.
 
 - `zero_or_value` with a class element type whose `ValueIdentity` keeps `-0.0` apart and which
   has an `operator<`: its second values were keyed by `operator<`, which takes `{-0.0}` and
@@ -1338,6 +1410,27 @@ fast_allocators is 2.5.0.
 
 ### Added
 
+- `access_cost`: a `read-bulk` case, the varied array read through `for_each_value()` (each
+  thread its slice): one read gate per chunk and one read section per block instead of both per
+  element. On a 2-core x86 VM, 1.10 times the vector against 3.2 for the element read
+  (`read-varied`); `python/access_cost.py` lists it.
+
+- `CHUNK_READ_DEP_ORDER=1` (experimental, AArch64, a macro in `CMAKE_CXX_FLAGS`): a pure read
+  (`ChunkBase::element_at`) loads the chunk's `values` relaxed, ordered with the loads through it
+  -- the element, the second value -- by their address dependency instead of an acquire. On
+  Grace every read costs 2.4 ns whatever the chunk's state (x86: 1.1 to 1.8): the hypothesis is
+  that each acquire load (LDAPR) holds the next element's loads, and the loop runs at the
+  latency of its two acquires (the read gate's and this one). Off by default, under evaluation
+  with `access_cost`.
+
+- `examples/bool_arrays`: the two boolean containers of a `zero_one_value` build side by side --
+  `zero_one_value::Array<bool>` (a byte per element) and `ArrayChunkBits` (a bit per element, the
+  layout of `std::vector<bool>`, neighbouring elements writable from different threads) -- the
+  same mask written from every thread, read back, and the data each keeps (`ctest -L examples`).
+  `docs/variants.md` gets the section they lacked ("Booleans: two containers": what a
+  materialised chunk holds, the write, the threads, when to choose which), and
+  `zero_one_value::Array`'s comment names both.
+
 - `CHUNK_X86_MARCH` (GCC and Clang on x86-64, default `native`): the `-march=` of the optimised
   builds, for a binary that must not depend on the machine (`docs/developer_settings.md`). The
   nightly's ASan job sets `x86-64-v3`: with `-march=native` on Zen 5, GCC 14 aligns slots of the
@@ -1396,6 +1489,28 @@ fast_allocators is 2.5.0.
 
 ### Changed
 
+- `zero_any`'s second-value table (`GlobalVecHolder<T>::value_by_id`, the value behind each
+  identifier) is no longer a static array of 4 Mi values per element type but a pointer to an
+  `mmap(MAP_NORESERVE)` reservation made at the type's first array, next to the identifier
+  region, sized by `CHUNK_CST_VAL2_ID_LIMIT` when set, its pages given back at the last clear.
+  The static array was 332 MiB of bss in the benchmark (32 MiB for a `double`, 96 for a 24-byte
+  type): free while untouched for a trivial type, but an element type whose default constructor
+  is not `constexpr` (which `ArrayChunkElement` allows) had it dynamically initialised at
+  startup -- 101 MB of RSS before `main` for one 24-byte type, 3 MB now -- and every type counted
+  against `RLIMIT_AS` and, under strict overcommit, the commit charge. bss of
+  `shrink_bench_omp_zero_any_256`: 348 MB -> 0.27 MB. The price: reading a second value back
+  loads the table's pointer first (one L1 hit, independent of the identifier's computation).
+  Below measurement on Grace (aarch64, 1 thread, spread 0-1%): `access_cost`'s new
+  `read-second` case 2.413 ns per element against 2.409 for `read-constant`, which does not
+  touch the table, and 2.415 for `read-varied`. On a 2-core x86 VM, within the noise as well
+  (`read-second` +1.8% at the minimum; the benchmark at 2 threads -6%, sd 8-10%, HWM
+  unchanged). `region_init()` is now serialised by a mutex and
+  publishes `region_begin` last: a thread that lost the race could find it set before
+  `region_end` and `id_limit`.
+
+- `access_cost`: a `read-second` case, an array all at 1.5 (zero_any: every chunk compressed to a
+  second value, read back through the value table); `python/access_cost.py` lists it.
+
 - The internal names that kept an old variant label (`chunk2`, `chunk2a`,
   `V1`/`V2`/`V2A`) say the variant: the candidate lists are
   `zero_candidates(_thr)`, `zero_one_value_candidates_thr`,
@@ -1432,6 +1547,14 @@ fast_allocators is 2.5.0.
 
 ### Fixed
 
+- `CHUNK_DO_CHECK=ON` builds compile again. The proxies' write paths called
+  `global_check_write_nan()`, defined nowhere; they now go through
+  `chunk_config::CheckNaN<do_check>::maybe()`, as the reads do, so `CheckNaN::update(false)`
+  turns the write check off too. And `CheckNaN<true>::maybe()` (config.h) called
+  `global_check_nan()` before any declaration of it: for a `double` argument-dependent lookup
+  finds nothing, so every TU that saw config.h before global_check.h failed (GCC 13). The
+  overloads are now declared in config.h, under `CHUNK_OPT_DO_CHECK`.
+
 - `make_block_compression()` inside a parallel region is refused: check builds stop, the others
   log an error and skip the pass. Run with no proxy, it took no writer handshake and, in `zero`
   and `zero_one_value`, no reader grace period: it compressed chunks other threads were writing
@@ -1462,24 +1585,6 @@ fast_allocators is 2.5.0.
 
 ### Added
 
-- `access_cost`: a `read-bulk` case, the varied array read through `for_each_value()` (each
-  thread its slice): one read gate per chunk and one read section per block instead of both per
-  element. On a 2-core x86 VM, 1.10 times the vector against 3.2 for the element read
-  (`read-varied`); `python/access_cost.py` lists it.
-- `CHUNK_READ_DEP_ORDER=1` (experimental, AArch64, a macro in `CMAKE_CXX_FLAGS`): a pure read
-  (`ChunkBase::element_at`) loads the chunk's `values` relaxed, ordered with the loads through it
-  -- the element, the second value -- by their address dependency instead of an acquire. On
-  Grace every read costs 2.4 ns whatever the chunk's state (x86: 1.1 to 1.8): the hypothesis is
-  that each acquire load (LDAPR) holds the next element's loads, and the loop runs at the
-  latency of its two acquires (the read gate's and this one). Off by default, under evaluation
-  with `access_cost`.
-- `examples/bool_arrays`: the two boolean containers of a `zero_one_value` build side by side --
-  `zero_one_value::Array<bool>` (a byte per element) and `ArrayChunkBits` (a bit per element, the
-  layout of `std::vector<bool>`, neighbouring elements writable from different threads) -- the
-  same mask written from every thread, read back, and the data each keeps (`ctest -L examples`).
-  `docs/variants.md` gets the section they lacked ("Booleans: two containers": what a
-  materialised chunk holds, the write, the threads, when to choose which), and
-  `zero_one_value::Array`'s comment names both.
 - `CHUNK_BREAK_ON_FAILURE`: under a debugger (gdb, cuda-gdb, gdbserver, lldb, lldb-server, read
   from `TracerPid` and the tracer's name, without allocating), an invariant failure or a
   `FAST_ALLOC_FATAL`, its report written, raises `SIGTRAP`: the debugger stops on the failing
@@ -1573,26 +1678,6 @@ fast_allocators is 2.5.0.
 
 ### Changed
 
-- `zero_any`'s second-value table (`GlobalVecHolder<T>::value_by_id`, the value behind each
-  identifier) is no longer a static array of 4 Mi values per element type but a pointer to an
-  `mmap(MAP_NORESERVE)` reservation made at the type's first array, next to the identifier
-  region, sized by `CHUNK_CST_VAL2_ID_LIMIT` when set, its pages given back at the last clear.
-  The static array was 332 MiB of bss in the benchmark (32 MiB for a `double`, 96 for a 24-byte
-  type): free while untouched for a trivial type, but an element type whose default constructor
-  is not `constexpr` (which `ArrayChunkElement` allows) had it dynamically initialised at
-  startup -- 101 MB of RSS before `main` for one 24-byte type, 3 MB now -- and every type counted
-  against `RLIMIT_AS` and, under strict overcommit, the commit charge. bss of
-  `shrink_bench_omp_zero_any_256`: 348 MB -> 0.27 MB. The price: reading a second value back
-  loads the table's pointer first (one L1 hit, independent of the identifier's computation).
-  Below measurement on Grace (aarch64, 1 thread, spread 0-1%): `access_cost`'s new
-  `read-second` case 2.413 ns per element against 2.409 for `read-constant`, which does not
-  touch the table, and 2.415 for `read-varied`. On a 2-core x86 VM, within the noise as well
-  (`read-second` +1.8% at the minimum; the benchmark at 2 threads -6%, sd 8-10%, HWM
-  unchanged). `region_init()` is now serialised by a mutex and
-  publishes `region_begin` last: a thread that lost the race could find it set before
-  `region_end` and `id_limit`.
-- `access_cost`: a `read-second` case, an array all at 1.5 (zero_any: every chunk compressed to a
-  second value, read back through the value table); `python/access_cost.py` lists it.
 - The version is 0.2.0. Before 1.0 the installed package declares `SameMinorVersion`:
   `find_package(chunk 0.1)` does not find it, ask for `find_package(chunk 0.2)` (the README,
   getting_started and examples/getting_started do).
@@ -1845,13 +1930,6 @@ fast_allocators is 2.5.0.
 
 ### Fixed
 
-- `CHUNK_DO_CHECK=ON` builds compile again. The proxies' write paths called
-  `global_check_write_nan()`, defined nowhere; they now go through
-  `chunk_config::CheckNaN<do_check>::maybe()`, as the reads do, so `CheckNaN::update(false)`
-  turns the write check off too. And `CheckNaN<true>::maybe()` (config.h) called
-  `global_check_nan()` before any declaration of it: for a `double` argument-dependent lookup
-  finds nothing, so every TU that saw config.h before global_check.h failed (GCC 13). The
-  overloads are now declared in config.h, under `CHUNK_OPT_DO_CHECK`.
 - The compression passes of `zero`, `zero_one_value` and `zero_any` (threaded builds): a write that
   made a chunk constant while its pass handed it back -- between the pass's `steal_unmark()` and
   the reset of its "queued" flag -- met the flag still up and did not queue it, and the reset

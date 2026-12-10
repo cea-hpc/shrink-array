@@ -38,7 +38,10 @@
  *               outer value still registered and still read back); the
  *               outer one's then frees everything;
  *            C  after all that, one more array: the reinstalled registry
- *               works (values compress, read back, and are freed again).
+ *               works (values compress, read back, and are freed again);
+ *            D  under a lowered identifier limit (a child process), more
+ *               distinct values than identifiers: the chunks past the limit
+ *               stay materialised, the values right, the run goes on.
  *
  *          Every value is also read back after each phase.
  *
@@ -145,8 +148,9 @@ static void expect_values(const char* where, const Arr& arr, long count, double 
 }
 
 /// @brief --id-limit (child, run under CHUNK_SECOND_VALUE_ID_LIMIT=16): 40 chunks,
-///        each at its own constant -- 40 distinct second values. Must stop
-///        at the 17th registration; returning means it ran on.
+///        each at its own constant -- 40 distinct second values. The first 16
+///        registered compress; the other 24 find no identifier and stay
+///        materialised. It must run to the end with every value right.
 static int run_id_limit_child()
 {
     const auto chunk_sz = static_cast<long>(Arr(0).chunk_size());
@@ -162,25 +166,41 @@ static int run_id_limit_child()
         }
     }
     end_phase();
-    println("[id-limit] 40 distinct second values registered under a limit of 16: RAN ON");
-    return 0;
+    long bad = 0;
+    for (int i = 0; i < ni; ++i)
+    {
+        bad += arr[i] != 100. + static_cast<double>(i / chunk_sz) ? 1 : 0;
+    }
+    const SecondValueStats st      = Arr::second_value_stats();
+    const int              written = arr.written_chunk_count();
+    // The refusals are counted per attempt: at least one per chunk left materialised.
+    const bool ok = bad == 0 && st.handed_out == 16 && written == 24 && st.exhausted >= 24;
+    println("[id-limit] 40 distinct values, limit 16: {} wrong, {} identifiers handed out, {} chunks "
+            "materialised, {} refusals{}",
+            bad, st.handed_out, written, st.exhausted, ok ? "" : "  <-- WRONG");
+    println("[id-limit] RAN TO THE END");
+    return ok ? 0 : 1;
 }
 
 /// @brief Re-run this executable with --id-limit under a lowered identifier
-///        limit: it must stop, and say why -- alloc_chunk() must not write
-///        value_by_id[] out of bounds.
+///        limit: it must run on, the chunks past the limit materialised, and
+///        say so when it happens and at the registry's end -- alloc_chunk()
+///        must not write value_by_id[] out of bounds, nor stop the run.
 static void check_id_limit(const char* self)
 {
     // The child: this harness again, no shell (validation_process.h).
     validation::ProcessOptions opt;
-    opt.env                                 = {"CHUNK_SECOND_VALUE_ID_LIMIT=16"};
-    const validation::ProcessResult child   = validation::run_self(self, {"--id-limit"}, opt);
-    const bool                      stopped = child.stopped();
-    const bool                      said    = child.output.find("identifiers exhausted") != std::string::npos;
-    println("D  identifier limit (16, 40 distinct values)       {}, {}{}", stopped ? "stopped" : "RAN ON",
-            said ? "with the message" : "no message", (stopped && said) ? "" : "  <-- WRONG");
-    if (!stopped || !said)
+    opt.env                               = {"CHUNK_SECOND_VALUE_ID_LIMIT=16"};
+    const validation::ProcessResult child = validation::run_self(self, {"--id-limit"}, opt);
+    const bool                      ok    = child.ok() && child.output.find("RAN TO THE END") != std::string::npos;
+    // Said twice: when it first happens, and the count when the registry goes (clear_if_last()).
+    const bool said = child.output.find("identifiers exhausted") != std::string::npos &&
+                      child.output.find("identifiers ran out") != std::string::npos;
+    println("D  identifier limit (16, 40 distinct values)       {}, {}{}", ok ? "ran on" : "FAILED",
+            said ? "with both warnings" : "a warning missing", (ok && said) ? "" : "  <-- WRONG");
+    if (!ok || !said)
     {
+        println("{}", child.output);
         ++fails;
     }
 }
@@ -246,7 +266,7 @@ int run(int argc, char** argv)
     }
     expect("fresh array destroyed", 0, -1);
 
-    // D: the identifier limit stops the run (a child process).
+    // D: past the identifier limit, chunks stay materialised and the run goes on (a child process).
     check_id_limit(argv[0]);
 
     println("=== {} ===", fails ? "SECOND_VALUE_REGISTRY FAILED" : "SECOND_VALUE_REGISTRY OK");

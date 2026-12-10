@@ -41,7 +41,7 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 
 | operation | members | notes |
 |---|---|---|
-| construct | `(n)`, `(first, last)`, `{a, b, c}`, copy (deep), move | a new array reads `T{}` and allocates nothing |
+| construct | `(n)`, `(first, last)`, `{a, b, c}`, copy (deep), move; `(n, CompressOnly{...})` (`zero_any`) | a new array reads `T{}` and allocates nothing |
 | size | `size()`, `empty()`, `capacity()` | |
 | read | `operator[](i) const`, `at(i) const`, `front()`, `back()`, `operator()(i) const` | return a `T` |
 | write | `operator[](i)`, `at(i)` | return a write proxy (§4) |
@@ -57,6 +57,18 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones) |
 
 `zero_or_value` only: `set_second_value(v)` **(S)**, before the writes, and `second_value()`.
+
+`zero_any` only: `Array(n, CompressOnly{v1, v2, ...})` -- or `CompressOnly(values)` from a
+`std::vector`, a `std::span` -- restricts the values a chunk may be compressed to: `T{}` and those
+of the list. A chunk uniform at another value stays materialised, as when the second-value
+identifiers run out, and registers nothing. Between `zero_or_value` (one second value per array)
+and plain `zero_any` (any value), for an array whose constants are known: a few physical
+constants, a boundary value, and none of the transient uniform values a computation passes
+through. An empty list is plain `zero_any`. Values compare with `same_value()` (`-0.0` is not
+`+0.0`). The list goes with the array's contents: a copy, a copy-assignment, a move, `swap()`
+and a re-chunk take it; `resize()`, `assign()` and `clear()` keep it; `import_array()` and
+`import_chunk()` apply the target's (an unlisted constant is imported as elements).
+`compress_only_values()` returns it (empty: no restriction).
 
 **`reclaim_second_values()`: a precondition over the whole type.** The other **(S)** operations
 concern one array; this one is static and frees second values for every `zero_any::Array<T>` of the
@@ -77,7 +89,8 @@ their own `zero_any::Array<double>`, the sequential point must hold for all of t
   registration that overlaps a reclaim. Run the application once in a check build with its
   reclaim calls in place; release builds pay nothing and check nothing.
 - *Watching the identifiers*: `zero_any::Array<T>::second_value_stats()` (static, any time, any
-  thread) returns the identifiers in use against the capacity -- running out stops the run --,
+  thread) returns the identifiers in use against the capacity -- past it, chunks at a new
+  constant stay materialised, counted in `exhausted` --,
   the free ones, the reclaims run and what they freed, the reclaims refused by cause (a refused
   call returns 0 as one with nothing to free does) and whether the index is degraded (then every
   reclaim is refused and the identifiers only grow). Sampled at the application's checkpoints,
@@ -117,6 +130,16 @@ build, deferred or not: an `int` element `*= 1.5` is multiplied by 1, `/= 0.5` d
 ## 5. Range operations
 
 `chunk/range_ops.h`. One decision per chunk instead of one per element.
+
+What a write through `a[i] = v` costs is its path, not memory: the phase guard, the chunk's
+state, the slot, and in `zero_any` the rule that finds the chunks worth compressing. On a Turin
+core (gcc 16.1, one thread, December 2026), a store into a materialised chunk is 166 instructions
+in `zero` (about 9 ns), 202 in `zero_or_value` (10 ns) and 276 in `zero_any` (12 ns), at 5 to 6
+instructions a cycle; a read is 25 to 30 (1.1 ns). `copy_range` stores at 0.26 ns an element,
+`transform_ranges_mt` at 0.5 to 0.8 ns, the speed of a `std::vector`. A loop that writes many
+neighbouring elements belongs here: 2000 arrays of 65536 elements, a third of each written,
+took 0.42 to 0.60 s element by element and 0.018 to 0.022 s through `copy_range` (0.03 s into
+`std::vector`s). `a[i] = v` stays for scattered writes.
 
 | call | context |
 |---|---|

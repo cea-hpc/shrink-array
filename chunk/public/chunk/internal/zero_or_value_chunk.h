@@ -18,12 +18,10 @@
 
 #include <algorithm>   // std::fill_n
 #include <array>       // std::array
-#include <deque>       // second_value_buffers: grows without moving its arrays
 #include <cstddef>     // std::size_t
 #include <tuple>       // the candidate-list entries
 #include <type_traits> // std::is_same_v, std::conditional_t
 #include <vector>      // std::vector
-#include <cstring>     // std::memset (the Bit second constant)
 
 #include "chunk/internal/chunk_size_config.h"                  // static_chunk_size
 #include "chunk/internal/chunk_size_policy.h"                  // ChunkElems, DynamicChunkSize
@@ -66,13 +64,22 @@ template <typename T>
 class ChunkSpec
 {
   public:
-    // The registered second-constant arrays. A chunk compressed to one stores its ADDRESS as
-    // `values`, so the container must never move them: use a std::deque grown at the end, not a
-    // std::vector (a reallocation would leave every such chunk pointing at freed memory).
-    // zero_or_value_registry_growth_validation guards it. MM_PROTECT holds pointers to its own
-    // mappings, which never move.
-    using VecArrayChunkSizeMax =
-        std::conditional_t<build_config::use_mm_protect, std::vector<T*>, std::deque<std::array<T, const_buffer_size>>>;
+    // The registered second-constant arrays: pointers to read-only blocks
+    // (map_second_value_block), which never move -- a chunk compressed to one stores its ADDRESS
+    // as `values`. zero_or_value_registry_growth_validation guards it.
+    using VecArrayChunkSizeMax = std::vector<T*>;
+
+    /*!
+     * \brief A new second-constant block: const_buffer_size copies of @p value, then read-only
+     *        for good, so that arr(i) = v on a chunk compressed to it faults instead of changing
+     *        the value of every chunk of every array that shares it.
+     * \details Carved in order from reservations of at least 2 MiB (one mprotect per block,
+     *          two mappings per reservation), each block rounded up to a page. Called with the
+     *          registration of a new second value, never on the write path.
+     * \param value The second value.
+     * \return The block, never unmapped.
+     */
+    [[nodiscard]] static T* map_second_value_block(InT<T> value);
 
     /*!
      * \brief Gets the pointer to the second constant value.
@@ -121,8 +128,6 @@ class ChunkSpec
     [[nodiscard]] static bool is_any_second_value(const T* vals) noexcept;
 
   private:
-    static constexpr bool use_mm_protect = build_config::use_mm_protect;
-
     /*!
      * \brief Checks that this chunk is NOT currently compressed to the
      *        second constant at index `second_index`.
@@ -148,7 +153,9 @@ class ChunkSpec<T>
      */
     [[nodiscard]] static T* second_value_ptr() noexcept
     {
-        return second_value_buffer_.data();
+        // const_cast: chunks hold T*, never written through on this buffer (written() is false
+        // on a chunk pointing here); a stray write faults (.rodata).
+        return const_cast<T*>(reinterpret_cast<const T*>(second_value_buffer_.data()));
     }
 
     /*!
@@ -170,14 +177,20 @@ class ChunkSpec<T>
     static void init_block_2nd_value(T* values_loc);
 
   protected:
-    // Bit: every BIT set -- the buffer is read as 64-bit words, hence the
-    // bytes 0xFF (a Bit{true} object is the byte 0x01) and the alignment.
-    alignas(bits::WordT) static inline std::array<T, const_buffer_size> second_value_buffer_ = []
+    // Bit: every BIT set -- the buffer is read as 64-bit words (a Bit{true} object is the byte
+    // 0x01, not the bits): words of ones, the same bytes. Constant-initialised and const, in
+    // .rodata like the first-value buffer: arr(i) = v on a chunk compressed to `true` faults
+    // instead of turning that element of every such chunk of every array of T.
+    using SecondValueStorage =
+        std::conditional_t<is_packed_bit_v<T>,
+                           std::array<bits::WordT, const_buffer_size * sizeof(T) / sizeof(bits::WordT)>,
+                           std::array<T, const_buffer_size>>;
+    alignas(bits::WordT) static inline constinit const SecondValueStorage second_value_buffer_ = []
     {
-        std::array<T, const_buffer_size> arr{};
+        SecondValueStorage arr{};
         if constexpr (is_packed_bit_v<T>)
         {
-            std::memset(static_cast<void*>(arr.data()), 0xFF, sizeof(arr)); // raw words, not Bit objects
+            arr.fill(~bits::WordT{0});
         }
         else
         {

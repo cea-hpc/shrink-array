@@ -157,7 +157,7 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `SHRINK_INTEL_LIBM` | `ON` | x86-64: link Intel's libm if it is found |
 | `SHRINK_ARM_LIBM` | `OFF` | aarch64: link ArmPL's `libamath` (no gain measured on Grace) |
 | `CHUNK_ICPX_O0_WORKAROUND` | `OFF` | workaround for an icpx internal error on three files |
-| `CHUNK_MM_PROTECT` | `OFF` | `zero`, `zero_or_value`: shared buffers of the constant values made read-only (`mprotect`); a stray write into a compressed chunk causes a segmentation fault instead of corrupting the value (debugging build) |
+| `CHUNK_MM_PROTECT` | `OFF` | the first-value buffer in a read-only mapping of its own (`mmap` + `mprotect`) instead of a constant array. Every build already stops with a segmentation fault on a write into a compressed chunk (`arr(i) = v`): the first-value and `bool` buffers are constant, the second-value blocks of `zero_or_value` read-only mappings, the second-value region of `zero_any` inaccessible |
 | `CHUNK_LIB_UNITY` | `ON` | each variant archive (`chunk_zero_any_256`, ...) compiled as a single unit (unity build, 4 to 6 times less compilation); a file that has its own compile options stays separate |
 | `SHRINK_BENCH_PRINT_MEM` | `ON` | `shrink_bench` prints its memory lines (after init, every freq_mem_report iterations, after a compression); `OFF` to time a run without the RSS reads behind them |
 | `SHRINK_BENCH_ZSTD` | `ON` | `shrink_bench` compresses the reference files it writes with `--compress` (the oracles of `bench_and_test.py`) with zstd when libzstd is found, `.zst`; without libzstd, or `OFF`, with bzip2, `.bz2`, about 150 times slower to write. Either build reads both |
@@ -188,7 +188,7 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `CHUNK_X86_MARCH` | `native` | GCC, Clang on x86-64: `-march=` of the optimised builds; a fixed level gives a binary independent of the machine (`x86-64-v3` in the nightly's ASan job, `native` faults there on Zen 5) |
 | `CHUNK_NATIVE_TUNING` | ON (OFF in a project that consumes the library: add_subdirectory, FetchContent) | OFF: no target flag from the project at all (`-march=`/`-mcpu=native`, `-tp=host`, `-xHost`): the target is the caller's. The Spack recipe sets it OFF, so that the spec's `target=` is the one compiled for; the project's flag came after the wrapper's and won |
 | `CHUNK_USE_LIBCXX` | `OFF` | Clang builds: `ON` for libc++ (`-stdlib=libc++`) instead of the compiler's default standard library, libstdc++ on Linux |
-| `CHUNK_GCC_TOOLCHAIN_DIR` | depends on the machine | Clang builds: the GCC installation whose libstdc++ and runtime clang uses (`--gcc-toolchain=`); empty: the driver's own choice. A path that does not exist is ignored, with a warning |
+| `CHUNK_GCC_TOOLCHAIN_DIR` | depends on the machine | Clang builds: the GCC installation whose libstdc++ and runtime clang uses (`--gcc-toolchain=`); empty: the driver's own choice. A path without `lib/gcc` (no GCC installation there) is ignored, with a warning; so is the variable when `CMAKE_CXX_FLAGS` already holds a `--gcc-toolchain=` |
 | `CHUNK_USE_CCACHE` | `AUTO` | compile through ccache (>= 4.8): `AUTO` (when it is found, on `PATH` or with `-DCCACHE_EXECUTABLE=...`), `ON` (an error otherwise), `OFF`. The cache is split by host CPU, so `-march=native` objects never cross nodes; a `CMAKE_CXX_COMPILER_LAUNCHER` already given is kept |
 | `CHUNK_PGO`, `CHUNK_PGO_DIR` | `OFF`, `<build dir>/pgo-profile` | profile-guided optimisation of the C++ code, two passes in the same build dir: `GENERATE` instruments (GCC, Clang, IntelLLVM), the executables run write their profiles into `CHUNK_PGO_DIR`, `USE` recompiles with them (Clang: merged by `llvm-profdata` at configure time). `compile_all.sh --pgo=generate|use` sets it |
 | `CHUNK_PGO_UPDATE` | `single` | with `CHUNK_PGO=GENERATE`: how the instrumented code updates its counters (`-fprofile-update=`, GCC and Clang). `single`: plain increments, a few lost when threads hit a counter at once, which does not move the branch proportions PGO reads. `atomic` / `prefer-atomic`: exact, but every hot branch is an atomic on a line all the threads write -- on Turin, a 16-thread training run took minutes to fill its arrays instead of a second or two |
@@ -228,6 +228,16 @@ the common options. `--help` gives the full list.
 | `--no-hardening` | without `CHUNK_GLIBCXX_ASSERTIONS` or `CHUNK_UBSAN` on the Debug and sanitizer builds |
 | `--llvm-cs=<n>` | add an LLVM build with `CHUNK_SIZE=n` |
 | `--pool=<id>` | share the configurations with the other runs given the same `<id>` (one batch job per node, `shrink_gui`'s "Nodes" field): each builds those it claims first; `<id>` is a name under `$CHUNK_BUILD_ROOT/.pools/` or a directory all the nodes share |
+
+What `--lto` and `--pgo` were worth, December 2026: std-llvm builds of one revision,
+shrink_bench `--mode perf` on zero_int64_1024, best compute time, std and TBB backends.
+On Turin (`--multiply 3`, 64 to 320 threads), PGO took 2 to 13 % off nearly every point
+(one std point 9 % slower) with the same peak memory; LTO left std unchanged, made TBB 32 to
+48 % slower and raised the peak memory by 2.5 %. On GH200 (64 to 288 threads, one run each,
+the PGO run on another node), LTO made std 5 to 12 % slower from 128 threads and TBB up to
+14 % faster; PGO moved the points between -12 % and +15 %, in no consistent direction. Neither
+is on by default: LTO costs memory, and what PGO gives depends on the machine and needs a
+training run.
 
 Where the compilers come from, beside the modules the script loads: `CHUNK_LLVM_ROOT=<dir>`
 for the llvm builds (`<dir>/bin/clang++`, LLVM's release tarball extracted, e.g. where the llvm
