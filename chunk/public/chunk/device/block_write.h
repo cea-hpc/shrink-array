@@ -219,6 +219,12 @@ struct Writer
     ///        looked up in the append-buffer first, from its end (slow, until finish()).
     [[nodiscard]] CHUNK_HD T load(std::int64_t i) const noexcept;
 
+    /// @brief Experiment (kokkos_shrink_bench KSB_PREPARE): chunk @p c materialised as a
+    ///        claim's winner does it -- an empty buffer published fresh -- with no element
+    ///        written; nothing if the chunk holds a buffer or is claimed. Before the kernel that
+    ///        writes the chunk, in the same phase: its writes then find the buffer.
+    CHUNK_HD void prepare(std::int64_t c) const noexcept;
+
     /**
      * @brief a(i) = f(i) for every i of [@p lo, @p hi), a part of chunk @p c; called by every
      *        thread of a block of @p BLOCK threads. f: `T operator()(std::int64_t) const`.
@@ -969,6 +975,21 @@ CHUNK_HD void Writer<T, S, V>::assign(std::int64_t i, T v) const noexcept
 #else
     (void)i;
     (void)v;
+    std::abort(); // a host thread: the write path runs in device kernels only
+#endif
+}
+
+template <typename T, unsigned int S, Variant V>
+CHUNK_HD void Writer<T, S, V>::prepare(std::int64_t c) const noexcept
+{
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+    ChunkDesc<T, V>& d = desc[c];
+    if (load_ptr(&d.buf) == nullptr && cas_ptr(&d.buf, static_cast<P*>(nullptr), busy_mark<P>()) == nullptr)
+    {
+        (void)publish(c, d);
+    }
+#else
+    (void)c;
     std::abort(); // a host thread: the write path runs in device kernels only
 #endif
 }

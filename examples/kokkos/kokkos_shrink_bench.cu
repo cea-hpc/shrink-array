@@ -1609,6 +1609,82 @@ void fill_ten(const T& t, Int sz, Int interval)
     t.bb.fill(sz, KOKKOS_LAMBDA(Int i) { return band(i) == 1 || band(i) == 2; });
 }
 
+/// @brief Experiment: KSB_PREPARE=1 materialises the chunks a write kernel of the shrink
+///        stores covers, for its fourteen arrays, in one kernel before it (Writer::prepare):
+///        one chain of claim and publication per chunk in parallel instead of one per array in
+///        each thread, and no thread waiting on another's claim.
+inline const bool g_prepare = []
+{
+    const char* e = std::getenv("KSB_PREPARE");
+    return e != nullptr && e[0] == '1';
+}();
+
+template <typename Store>
+inline constexpr unsigned int shrink_store_s = 0; // not a ShrinkStore
+template <unsigned int S, sd::Variant V>
+inline constexpr unsigned int shrink_store_s<ShrinkStore<S, V>> = S;
+
+/// @brief The chunks of [@p lo, @p hi) of the five (@p w) and the nine (@p t) prepared.
+template <unsigned int S, typename WF, typename TA>
+void prepare_range(const WF& w, const TA& t, Int lo, Int hi)
+{
+    if (hi <= lo)
+    {
+        return;
+    }
+    const Int c0 = lo / S;
+    const Int n  = (hi - 1) / S - c0 + 1;
+    Kokkos::parallel_for(
+        "prepare", Kokkos::RangePolicy<>(0, 14 * n), KOKKOS_LAMBDA(Int j) {
+            const Int c = c0 + j % n;
+            switch (j / n)
+            {
+                case 0:
+                    w.a1.w.prepare(c);
+                    break;
+                case 1:
+                    w.a2.w.prepare(c);
+                    break;
+                case 2:
+                    w.a3.w.prepare(c);
+                    break;
+                case 3:
+                    w.a4.w.prepare(c);
+                    break;
+                case 4:
+                    w.a5.w.prepare(c);
+                    break;
+                case 5:
+                    t.i.w.prepare(c);
+                    break;
+                case 6:
+                    t.c.w.prepare(c);
+                    break;
+                case 7:
+                    t.f.w.prepare(c);
+                    break;
+                case 8:
+                    t.s.w.prepare(c);
+                    break;
+                case 9:
+                    t.ch.w.prepare(c);
+                    break;
+                case 10:
+                    t.l.w.prepare(c);
+                    break;
+                case 11:
+                    t.ul.w.prepare(c);
+                    break;
+                case 12:
+                    t.b.w.prepare(c);
+                    break;
+                default:
+                    t.bb.w.prepare(c);
+                    break;
+            }
+        });
+}
+
 /// @brief bench_phase_compute's two loops around the window, the fifteen arrays.
 template <typename Store, typename Ten>
 void around_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& win)
@@ -1620,6 +1696,14 @@ void around_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& wi
     const Int  e0    = win.end0;
     const Int  after = std::min(e0 + 256, sz);
     const auto kd    = static_cast<double>(k);
+    if constexpr (shrink_store_s<Store> != 0)
+    {
+        if (g_prepare)
+        {
+            prepare_range<shrink_store_s<Store>>(w, t, begin, win.start0);
+            prepare_range<shrink_store_s<Store>>(w, t, e0, after);
+        }
+    }
     Kokkos::parallel_for(
         "before window", Kokkos::RangePolicy<>(begin, win.start0), KOKKOS_LAMBDA(Int i) {
             const Int    offset = i - begin;
@@ -1732,6 +1816,13 @@ void rewrite_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& w
     const auto w  = st.write();
     const auto t  = ten.write();
     const Int  t1 = win.t1, t2 = win.t2;
+    if constexpr (shrink_store_s<Store> != 0)
+    {
+        if (g_prepare)
+        {
+            prepare_range<shrink_store_s<Store>>(w, t, win.start0, win.end0);
+        }
+    }
     if (k % 4 != 0)
     {
         Kokkos::parallel_for(
