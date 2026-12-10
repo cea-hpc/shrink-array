@@ -86,7 +86,7 @@
 #include <utility>     // std::move
 #include <vector>      // std::vector
 
-#include "chunk/device/atomics.h"       // fetch_add, fetch_and, fetch_or, load
+#include "chunk/device/atomics.h"       // fetch_add, fetch_and, fetch_or, fetch_max, load
 #include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize, VmRange
 #include "chunk/internal/host_device.h" // CHUNK_HD
 
@@ -356,8 +356,10 @@ class DeviceArena
     std::vector<Shard*>          shards_;
     std::vector<unsigned*>       masks_;
     std::vector<ArenaDesc<T, S>> descs_;
-    ArenaDesc<T, S>*             d_descs_ = nullptr; ///< max_arenas slots on the device
-    unsigned long long*          d_used_  = nullptr; ///< max_arenas counts (count_used)
+    ArenaDesc<T, S>*             d_descs_  = nullptr; ///< max_arenas slots on the device
+    unsigned long long*          d_used_   = nullptr; ///< max_arenas counts (count_used)
+    unsigned char*               d_mark_   = nullptr; ///< release_in_place(): a byte per buffer
+    unsigned long long           mark_cap_ = 0;       ///< bytes of d_mark_
 
     /// @brief Normalises and counts the buffers in use in each arena: one kernel, one wait,
     ///        one copy of n_arenas counts.
@@ -398,6 +400,90 @@ __global__ void normalise_count(ArenaRef<T, S> r, unsigned long long* used)
         {
             (void)fetch_add(&used[a], n);
         }
+    }
+}
+
+/// @brief release_in_place(), step 1: the buffers the free stack holds marked in @p mark (one
+///        byte per buffer of @p ar, zeroed before). One block per shard.
+template <typename T, unsigned int S>
+__global__ void mark_stacked(ArenaDesc<T, S> ar, T* const* stack, unsigned char* mark)
+{
+    const auto      s   = static_cast<unsigned long long>(blockIdx.x);
+    const long long top = ar.shards[s].top; // normalised: >= 0
+    for (long long j = static_cast<long long>(threadIdx.x); j < top; j += static_cast<long long>(blockDim.x))
+    {
+        const T* const e = stack[ar.stack_slot(s, static_cast<unsigned long long>(j))];
+        mark[static_cast<unsigned long long>(e - ar.base) / S] = 1;
+    }
+}
+
+/// @brief release_in_place(), step 2: into @p end, past the last buffer of @p ar in use (bumped,
+///        not marked). Any grid.
+template <typename T, unsigned int S>
+__global__ void used_end(ArenaDesc<T, S> ar, const unsigned char* mark, unsigned long long* end)
+{
+    unsigned long long last   = 0;
+    const auto         stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (auto i = static_cast<unsigned long long>(blockIdx.x) * blockDim.x + threadIdx.x; i < ar.n; i += stride)
+    {
+        if (i / n_shards < ar.shards[i % n_shards].bump && mark[i] == 0)
+        {
+            last = i + 1; // i grows: the thread's last
+        }
+    }
+    if (last != 0)
+    {
+        (void)fetch_max(end, last);
+    }
+}
+
+/// Threads of the blocks of release_in_place()'s kernels.
+inline constexpr unsigned cut_block = 256;
+
+/// @brief release_in_place(), step 3: @p cut, the arena at its new length; each shard's segment
+///        keeps its entries below cut.n, in order, in place (an entry moves only down), and its
+///        bump is clamped. One block per shard, cut_block threads.
+template <typename T, unsigned int S>
+__global__ void cut_stack(ArenaDesc<T, S> cut, T** stack)
+{
+    __shared__ unsigned scan[cut_block];
+    const auto          s   = static_cast<unsigned long long>(blockIdx.x);
+    Shard&              sh  = cut.shards[s];
+    const long long     top = sh.top;
+    unsigned long long  k   = 0; // entries kept so far, the same in every thread
+    for (long long j0 = 0; j0 < top; j0 += cut_block)
+    {
+        const long long j    = j0 + static_cast<long long>(threadIdx.x);
+        T*              e    = nullptr;
+        unsigned        keep = 0;
+        if (j < top)
+        {
+            e    = stack[cut.stack_slot(s, static_cast<unsigned long long>(j))];
+            keep = static_cast<unsigned long long>(e - cut.base) / S < cut.n ? 1U : 0U;
+        }
+        scan[threadIdx.x] = keep;
+        __syncthreads(); // every entry of the round read before any is written
+        for (unsigned d = 1; d < cut_block; d <<= 1U)
+        {
+            const unsigned v = threadIdx.x >= d ? scan[threadIdx.x - d] : 0U;
+            __syncthreads();
+            scan[threadIdx.x] += v;
+            __syncthreads();
+        }
+        const unsigned at   = scan[threadIdx.x]; // inclusive
+        const unsigned kept = scan[cut_block - 1];
+        if (keep != 0)
+        {
+            stack[cut.stack_slot(s, k + at - 1)] = e; // k + at - 1 <= j
+        }
+        __syncthreads(); // scan reused
+        k += kept;
+    }
+    if (threadIdx.x == 0)
+    {
+        const unsigned long long len = cut.shard_len(static_cast<int>(s));
+        sh.top                       = static_cast<long long>(k);
+        sh.bump                      = sh.bump > len ? len : sh.bump;
     }
 }
 
@@ -672,6 +758,7 @@ DeviceArena<T, S>::~DeviceArena()
     }
     release(d_descs_);
     release(d_used_);
+    release(d_mark_);
     release(ref_.free_stack);
 }
 
@@ -941,9 +1028,10 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
 
 /// @details The newest pieces past the first go while the free buffers left keep the reserve,
 ///          as release_free() drops arenas; the buffers a piece holds whole or in part go with
-///          it. Then the shards and the free stack, on the host: the buffers of those pieces in
-///          use (bumped and not stacked) put the cut back past them; the cut made, each shard's
-///          segment keeps its entries before it, in order, and its bump is clamped. Nothing is
+///          it. Then, on the device (kernels::mark_stacked, used_end, cut_stack): the buffers
+///          of those pieces in use (bumped and not stacked) put the cut back past them; the cut
+///          made, each shard's segment keeps its entries before it, in order, in place, and its
+///          bump is clamped. Nothing is
 ///          read when the reserve forbids it, the common case (the bench's 2242 passes freed no
 ///          arena): one count, as with arenas.
 template <typename T, unsigned int S>
@@ -975,30 +1063,24 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     {
         return 0;
     }
-    std::vector<Shard> sh(static_cast<std::size_t>(n_shards));
-    copy(sh.data(), shards_[0], sh.size()); // normalised by count_used()
-    std::vector<T*> stack(static_cast<std::size_t>(n));
-    copy(stack.data(), ref_.free_stack, stack.size());
+    // On the device: the buffers in use mark where the cut can be (the stack never comes to
+    // the host: a copy of n pointers was 96 ms of a 630 ms loop on the MI300A).
     const ArenaDesc<T, S>& ar = descs_[0];
-    std::vector<char>      stacked(static_cast<std::size_t>(n), 0);
-    for (int s = 0; s < n_shards; ++s)
+    if (mark_cap_ < n)
     {
-        for (long long j = 0; j < sh[static_cast<std::size_t>(s)].top; ++j)
-        {
-            const T* const e                                     = stack[static_cast<std::size_t>(
-                ar.stack_slot(static_cast<unsigned long long>(s), static_cast<unsigned long long>(j)))];
-            stacked[static_cast<std::size_t>((e - ar.base) / S)] = 1;
-        }
+        release(d_mark_);
+        d_mark_   = allocate<unsigned char>(static_cast<std::size_t>(n));
+        mark_cap_ = n;
     }
+    zero(d_mark_, static_cast<std::size_t>(n));
+    zero(d_used_, 1);
+    kernels::mark_stacked<<<n_shards, kernels::cut_block>>>(ar, ref_.free_stack, d_mark_);
+    const auto     need = static_cast<unsigned>((n + kernels::cut_block - 1) / kernels::cut_block);
+    const unsigned grid = need < 1024U ? need : 1024U;
+    kernels::used_end<<<grid, kernels::cut_block>>>(ar, d_mark_, d_used_);
+    synchronize();
     unsigned long long used_end = 0; // past the last buffer in use
-    for (int s = 0; s < n_shards; ++s)
-    {
-        for (unsigned long long b = 0; b < sh[static_cast<std::size_t>(s)].bump; ++b)
-        {
-            const unsigned long long i = static_cast<unsigned long long>(s) + n_shards * b;
-            used_end = stacked[static_cast<std::size_t>(i)] == 0 && i + 1 > used_end ? i + 1 : used_end;
-        }
-    }
+    copy(&used_end, d_used_, 1);
     while (q < vm_.pieces() && cut_at(q) < used_end)
     {
         ++q;
@@ -1010,29 +1092,11 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     const unsigned long long new_n = cut_at(q);
     ArenaDesc<T, S>          cut   = ar;
     cut.n                          = new_n;
-    std::vector<T*> kept(static_cast<std::size_t>(new_n), nullptr);
-    for (int s = 0; s < n_shards; ++s)
-    {
-        Shard&             h = sh[static_cast<std::size_t>(s)];
-        unsigned long long k = 0;
-        for (long long j = 0; j < h.top; ++j)
-        {
-            T* const e = stack[static_cast<std::size_t>(
-                ar.stack_slot(static_cast<unsigned long long>(s), static_cast<unsigned long long>(j)))];
-            if (static_cast<unsigned long long>(e - ar.base) / S < new_n)
-            {
-                kept[static_cast<std::size_t>(cut.stack_slot(static_cast<unsigned long long>(s), k++))] = e;
-            }
-        }
-        const unsigned long long len = cut.shard_len(s);
-        h.top                        = static_cast<long long>(k);
-        h.bump                       = h.bump > len ? len : h.bump;
-    }
-    copy(ref_.free_stack, kept.data(), kept.size());
-    copy(shards_[0], sh.data(), sh.size());
+    kernels::cut_stack<<<n_shards, kernels::cut_block>>>(cut, ref_.free_stack);
     descs_[0].n = new_n;
     total_      = new_n;
     copy(d_descs_, descs_.data(), 1);
+    synchronize(); // the cut done before the pieces go
 #if defined(CHUNK_EXP_ARENA_STATS)
     g_range_pieces_freed += static_cast<long long>(vm_.pieces() - q);
 #endif

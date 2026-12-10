@@ -46,6 +46,16 @@ __device__ inline long long fetch_add(long long* counter, long long v) noexcept
         atomicAdd(reinterpret_cast<unsigned long long*>(counter), static_cast<unsigned long long>(v)));
 }
 
+/// @brief Raises @p *word to @p v if it is lower; returns the former value.
+__device__ inline unsigned long long fetch_max(unsigned long long* word, unsigned long long v) noexcept
+{
+#if defined(CHUNK_DEVICE_HIP)
+    return __hip_atomic_fetch_max(word, v, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+#else
+    return atomicMax(word, v);
+#endif
+}
+
 /// @brief Ands @p bits into @p *word; returns the former value.
 __device__ inline unsigned fetch_and(unsigned* word, unsigned bits) noexcept
 {
