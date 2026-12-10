@@ -800,28 +800,44 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     {
         throw std::runtime_error("shrink_array::device::DeviceArena::grow: more than max_arenas arenas");
     }
-    T* base = allocate<T>(static_cast<std::size_t>(more) * S, where_);
-    if (zero_fill_)
+    // The four lists grow together or not at all: room first, so that no push_back below throws
+    // once the memory is allocated, and what was allocated goes back if a step throws.
+    bases_.reserve(bases_.size() + 1);
+    shards_.reserve(shards_.size() + 1);
+    masks_.reserve(masks_.size() + 1);
+    descs_.reserve(descs_.size() + 1);
+    T*        base   = nullptr;
+    Shard*    shards = nullptr;
+    unsigned* avail  = nullptr;
+    try
     {
-        zero(base, static_cast<std::size_t>(more) * S); // stream-ordered before any kernel that takes
-        if (where_ == Memory::shared)
+        base = allocate<T>(static_cast<std::size_t>(more) * S, where_);
+        if (zero_fill_)
         {
-            synchronize(); // a host phase grows and fills a buffer at once (Array::host_take)
+            zero(base, static_cast<std::size_t>(more) * S); // stream-ordered before any kernel that takes
         }
+        shards = allocate<Shard>(n_shards, where_);
+        zero(shards, n_shards);
+        // 32 words: the avail mask (n_shards bits) alone on its 128-byte line
+        std::vector<unsigned> mask(32, 0U);
+        for (int s = 0; s < n_shards; ++s)
+        {
+            if (static_cast<unsigned long long>(s) < more)
+            {
+                mask[static_cast<std::size_t>(s / 32)] |= 1U << (s % 32);
+            }
+        }
+        avail = allocate<unsigned>(mask.size(), where_);
+        copy(avail, mask.data(), mask.size());
+        fit_stack(total_ + more);
     }
-    Shard* shards = allocate<Shard>(n_shards, where_);
-    zero(shards, n_shards);
-    std::vector<unsigned> mask(32, 0U); // 32 words: the two masks alone on their 128-byte line
-    for (int s = 0; s < n_shards; ++s)
+    catch (...)
     {
-        if (static_cast<unsigned long long>(s) < more)
-        {
-            mask[static_cast<std::size_t>(s / 32)] |= 1U << (s % 32);
-        }
+        release(avail);
+        release(shards);
+        release(base);
+        throw;
     }
-    unsigned* avail = allocate<unsigned>(mask.size(), where_);
-    copy(avail, mask.data(), mask.size());
-    fit_stack(total_ + more);
     bases_.push_back(base);
     shards_.push_back(shards);
     masks_.push_back(avail);
@@ -829,6 +845,13 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     total_ += more;
     copy(d_descs_, descs_.data(), descs_.size());
     ref_.n_arenas = static_cast<int>(descs_.size());
+    if (where_ == Memory::shared)
+    {
+        // A host phase grows then takes at once (Array::host_take): take_host() reads the new
+        // shards and the free stack fit_stack() copied on the host. The memsets and the
+        // device-to-device copy are asynchronous to the host: done before it reads.
+        synchronize();
+    }
 #if defined(CHUNK_EXP_ARENA_STATS)
     ++g_arenas_grown;
     g_arenas_live_max = std::max(g_arenas_live_max, g_arenas_grown - g_arenas_freed);
