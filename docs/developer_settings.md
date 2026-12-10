@@ -229,6 +229,16 @@ the common options. `--help` gives the full list.
 | `--llvm-cs=<n>` | add an LLVM build with `CHUNK_SIZE=n` |
 | `--pool=<id>` | share the configurations with the other runs given the same `<id>` (one batch job per node, `shrink_gui`'s "Nodes" field): each builds those it claims first; `<id>` is a name under `$CHUNK_BUILD_ROOT/.pools/` or a directory all the nodes share |
 
+What `--lto` and `--pgo` were worth, December 2026: std-llvm builds of one revision,
+shrink_bench `--mode perf` on zero_int64_1024, best compute time, std and TBB backends.
+On Turin (`--multiply 3`, 64 to 320 threads), PGO took 2 to 13 % off nearly every point
+(one std point 9 % slower) with the same peak memory; LTO left std unchanged, made TBB 32 to
+48 % slower and raised the peak memory by 2.5 %. On GH200 (64 to 288 threads, one run each,
+the PGO run on another node), LTO made std 5 to 12 % slower from 128 threads and TBB up to
+14 % faster; PGO moved the points between -12 % and +15 %, in no consistent direction. Neither
+is on by default: LTO costs memory, and what PGO gives depends on the machine and needs a
+training run.
+
 Where the compilers come from, beside the modules the script loads: `CHUNK_LLVM_ROOT=<dir>`
 for the llvm builds (`<dir>/bin/clang++`, LLVM's release tarball extracted, e.g. where the llvm
 module has no OpenMP runtime); on ARM, `CHUNK_ACFL_ROOT=<prefix>` for the acfl family

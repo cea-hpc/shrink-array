@@ -232,6 +232,16 @@ transmettant les options communes. `--help` donne la liste complète.
 | `--llvm-cs=<n>` | ajouter un build LLVM avec `CHUNK_SIZE=n` |
 | `--pool=<id>` | partager les configurations avec les autres runs qui ont le même `<id>` (un job batch par nœud, champ « Nœuds » de `shrink_gui`) : chacun construit celles qu'il réclame le premier ; `<id>` est un nom sous `$CHUNK_BUILD_ROOT/.pools/` ou un dossier partagé par tous les nœuds |
 
+Ce qu'ont valu `--lto` et `--pgo`, en décembre 2026 : builds std-llvm d'une même révision,
+shrink_bench `--mode perf` sur zero_int64_1024, meilleur temps de calcul, backends std et TBB.
+Sur Turin (`--multiply 3`, de 64 à 320 threads), PGO a retiré 2 à 13 % à presque tous les points
+(un point std 9 % plus lent) à mémoire de pic égale ; LTO a laissé std inchangé, rendu TBB 32 à
+48 % plus lent et augmenté la mémoire de pic de 2,5 %. Sur GH200 (de 64 à 288 threads, un run
+chacun, le run PGO sur un autre nœud), LTO a rendu std 5 à 12 % plus lent à partir de 128 threads
+et TBB jusqu'à 14 % plus rapide ; PGO a déplacé les points de -12 % à +15 %, sans direction
+constante. Aucun des deux n'est activé par défaut : LTO coûte de la mémoire, et ce que donne PGO
+dépend de la machine et demande un run d'entraînement.
+
 D'où viennent les compilateurs, en plus des modules que le script charge : `CHUNK_LLVM_ROOT=<rép>`
 pour les builds llvm (`<rép>/bin/clang++`, l'archive de LLVM décompressée, par exemple là où le
 module llvm n'a pas de runtime OpenMP) ; sur ARM, `CHUNK_ACFL_ROOT=<préfixe>` pour la famille acfl
