@@ -428,7 +428,8 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   bits pour `float`, `double`, `std::complex`, `std::array`), mais compare les membres d'un
   agrégat avec son `==`, qui confond les deux zéros -- spécialiser
   `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`) garde le signe d'un membre
-  nul. Sur un élément
+  nul, ou écrire `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le type, avec tous les membres
+  dans l'ordre. Sur un élément
   `bool`, `a[i] += 1` et les autres affectations arithmétiques (`-= *= /= %= <<= >>=`) ne
   compilent pas : écrire `=`, `&=`, `|=` ou `^=`.
 - **`zero_or_value` ne compresse qu'à sa seconde valeur déclarée.** Sans `set_second_value()`, un

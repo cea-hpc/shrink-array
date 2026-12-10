@@ -60,6 +60,11 @@ the tag's checksum to the recipe.
 - `a[i] = {x, y, z};` compiles, as on a `std::vector`, for a class element type (an aggregate,
   `std::array`, `std::complex`): the assignment of `ElementRef` was a template on the operand
   type alone, and a braced list has no type to deduce it from.
+- `CHUNK_VALUE_IDENTITY(Type, members...)` (`chunk/internal/same_value.h`): the
+  `ValueIdentity<Type>` specialisation of an aggregate in one line, its members compared with
+  `same_value()`, so that a `-0.0` member is kept. Every member, in declaration order;
+  `signed_zero_validation` uses it.
+
 - `stress` tests (`-DCHUNK_VALIDATION_STRESS=ON`, `ctest -L stress`, off by default): every
   validation harness with thread counts also at the counts of `CHUNK_VALIDATION_STRESS_THREADS`
   (`32;64`; a big node's core count), and at 8 threads with one write in 5 deferred and one
@@ -122,6 +127,13 @@ the tag's checksum to the recipe.
   culprit, in every build, at no cost. Not covered: `zero_or_value`'s second-value buffers. New
   harness `raw_ref_validation`.
 
+- `zero_or_value` with a class element type whose `ValueIdentity` keeps `-0.0` apart and which
+  has an `operator<`: its second values were keyed by `operator<`, which takes `{-0.0}` and
+  `{+0.0}` for one key, so a second array's `-0.0` chunks went unmatched (64 of 64 kept instead
+  of 0). `ValueIdentity<T>` may define `less()`, the order of its `same()`, which `ValueLess`
+  uses; `CHUNK_VALUE_IDENTITY` writes it; a hand-written specialisation without `less()` no
+  longer compiles with `zero_or_value` (a `static_assert` says why). `signed_zero_validation`
+  gains the `second-value-keys` case.
 
 - Coverity, analysis of 2026-12-08 (5 new defects): the vendored `ankerl::unordered_dense` index
   storage no longer allocates for zero groups (an `allocate(0)` block that `clear()` would never
