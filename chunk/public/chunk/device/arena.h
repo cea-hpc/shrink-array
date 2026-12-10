@@ -144,11 +144,10 @@ __global__ void read_take_stats(unsigned long long* out)
 /// Host: the 32 counters since the last call, then zeroed.
 inline void take_stats(unsigned long long (&host)[32])
 {
-    unsigned long long* d = allocate<unsigned long long>(32);
-    read_take_stats<32><<<1, 32>>>(d);
+    const DeviceBuffer<unsigned long long> d(32);
+    read_take_stats<32><<<1, 32>>>(d.get());
     synchronize();
-    copy(host, d, 32);
-    release(d);
+    copy(host, d.get(), 32);
 }
 /// Host: arenas created and freed (every DeviceArena), the most alive at once.
 inline long long g_arenas_grown = 0, g_arenas_freed = 0, g_arenas_live_max = 0;
@@ -397,15 +396,17 @@ class DeviceArena
 #if defined(CHUNK_EXP_ARENA_STATS)
     std::size_t vm_high_ = 0; ///< the most vm_ has had mapped (g_range_h[3], [4])
 #endif
-    unsigned long long           stack_cap_ = 0; ///< entries the free stack holds
-    std::vector<T*>              bases_;
-    std::vector<Shard*>          shards_;
-    std::vector<unsigned*>       masks_;
-    std::vector<ArenaDesc<T, S>> descs_;
-    ArenaDesc<T, S>*             d_descs_  = nullptr; ///< max_arenas slots on the device
-    unsigned long long*          d_used_   = nullptr; ///< max_arenas counts (count_used)
-    unsigned char*               d_mark_   = nullptr; ///< release_in_place(): a byte per buffer
-    unsigned long long           mark_cap_ = 0;       ///< bytes of d_mark_
+    unsigned long long stack_cap_ = 0; ///< entries the free stack holds
+    // Owners, declared after vm_: given back before it unmaps. ref_ and descs_ hold views.
+    std::vector<DeviceBuffer<T>>        bases_; ///< empty for the range (vm_ holds it)
+    std::vector<DeviceBuffer<Shard>>    shards_;
+    std::vector<DeviceBuffer<unsigned>> masks_;
+    std::vector<ArenaDesc<T, S>>        descs_;
+    DeviceBuffer<T*>                    free_stack_;   ///< ref_.free_stack
+    DeviceBuffer<ArenaDesc<T, S>>       d_descs_;      ///< max_arenas slots on the device
+    DeviceBuffer<unsigned long long>    d_used_;       ///< max_arenas counts (count_used)
+    DeviceBuffer<unsigned char>         d_mark_;       ///< release_in_place(): a byte per buffer
+    unsigned long long                  mark_cap_ = 0; ///< bytes of d_mark_
 
     /// @brief Normalises and counts the buffers in use in each arena: one kernel, one wait,
     ///        one copy of n_arenas counts.
@@ -874,9 +875,9 @@ DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers,
                                unsigned long long max_buffers)
     : where_(where), zero_fill_(zero_fill)
 {
-    d_descs_      = allocate<ArenaDesc<T, S>>(max_arenas, where_);
-    d_used_       = allocate<unsigned long long>(max_arenas);
-    ref_.arenas   = d_descs_;
+    d_descs_      = DeviceBuffer<ArenaDesc<T, S>>(max_arenas, where_);
+    d_used_       = DeviceBuffer<unsigned long long>(max_arenas);
+    ref_.arenas   = d_descs_.get();
     const int env = detail::vm_arena_env();
     if (where_ == Memory::device && max_buffers > 0 && env != 0)
     {
@@ -898,27 +899,10 @@ DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers,
     grow(n_buffers);
 }
 
+/// @details The owners give their blocks back, then vm_ (declared before them) waits for the
+///          device, unmaps and frees the addresses.
 template <typename T, unsigned int S>
-DeviceArena<T, S>::~DeviceArena()
-{
-    // vm_, after this body: waits for the device, unmaps, frees the addresses.
-    for (T* b : bases_)
-    {
-        release(b); // nullptr for the range
-    }
-    for (Shard* sh : shards_)
-    {
-        release(sh);
-    }
-    for (unsigned* m : masks_)
-    {
-        release(m);
-    }
-    release(d_descs_);
-    release(d_used_);
-    release(d_mark_);
-    release(ref_.free_stack);
-}
+DeviceArena<T, S>::~DeviceArena() = default;
 
 /// @details The free stack grows with the arenas: the old segments are copied at the same
 ///          offsets (they may hold buffers given back), the new arena's segment follows.
@@ -938,49 +922,36 @@ void DeviceArena<T, S>::grow(unsigned long long more)
         throw std::runtime_error("shrink_array::device::DeviceArena::grow: more than max_arenas arenas");
     }
     // The four lists grow together or not at all: room first, so that no push_back below throws
-    // once the memory is allocated, and what was allocated goes back if a step throws.
+    // once the memory is allocated; the owners give it back if a step throws.
     bases_.reserve(bases_.size() + 1);
     shards_.reserve(shards_.size() + 1);
     masks_.reserve(masks_.size() + 1);
     descs_.reserve(descs_.size() + 1);
-    T*        base   = nullptr;
-    Shard*    shards = nullptr;
-    unsigned* avail  = nullptr;
-    try
+    DeviceBuffer<T> base(static_cast<std::size_t>(more) * S, where_);
+    if (zero_fill_)
     {
-        base = allocate<T>(static_cast<std::size_t>(more) * S, where_);
-        if (zero_fill_)
-        {
-            zero(base, static_cast<std::size_t>(more) * S); // stream-ordered before any kernel that takes
-        }
-        shards = allocate<Shard>(n_shards, where_);
-        zero(shards, n_shards);
-        // 32 words: the avail mask (n_shards bits) alone on its 128-byte line
-        std::vector<unsigned> mask(32, 0U);
-        for (int s = 0; s < n_shards; ++s)
-        {
-            if (static_cast<unsigned long long>(s) < more)
-            {
-                mask[static_cast<std::size_t>(s / 32)] |= 1U << (s % 32);
-            }
-        }
-        avail = allocate<unsigned>(mask.size(), where_);
-        copy(avail, mask.data(), mask.size());
-        fit_stack(total_ + more);
+        zero(base.get(), static_cast<std::size_t>(more) * S); // stream-ordered before any kernel that takes
     }
-    catch (...)
+    DeviceBuffer<Shard> shards(n_shards, where_);
+    zero(shards.get(), n_shards);
+    // 32 words: the avail mask (n_shards bits) alone on its 128-byte line
+    std::vector<unsigned> mask(32, 0U);
+    for (int s = 0; s < n_shards; ++s)
     {
-        release(avail);
-        release(shards);
-        release(base);
-        throw;
+        if (static_cast<unsigned long long>(s) < more)
+        {
+            mask[static_cast<std::size_t>(s / 32)] |= 1U << (s % 32);
+        }
     }
-    bases_.push_back(base);
-    shards_.push_back(shards);
-    masks_.push_back(avail);
-    descs_.push_back(ArenaDesc<T, S>{base, more, total_, shards, avail});
+    DeviceBuffer<unsigned> avail(mask.size(), where_);
+    copy(avail.get(), mask.data(), mask.size());
+    fit_stack(total_ + more);
+    descs_.push_back(ArenaDesc<T, S>{base.get(), more, total_, shards.get(), avail.get()});
+    bases_.push_back(std::move(base));
+    shards_.push_back(std::move(shards));
+    masks_.push_back(std::move(avail));
     total_ += more;
-    copy(d_descs_, descs_.data(), descs_.size());
+    copy(d_descs_.get(), descs_.data(), descs_.size());
     ref_.n_arenas = static_cast<int>(descs_.size());
     if (where_ == Memory::shared)
     {
@@ -1002,13 +973,13 @@ void DeviceArena<T, S>::fit_stack(unsigned long long entries)
     {
         return;
     }
-    T** stack = allocate<T*>(static_cast<std::size_t>(entries), where_);
-    if (ref_.free_stack != nullptr)
+    DeviceBuffer<T*> stack(static_cast<std::size_t>(entries), where_);
+    if (free_stack_.get() != nullptr)
     {
-        copy(stack, ref_.free_stack, static_cast<std::size_t>(total_));
-        release(ref_.free_stack);
+        copy(stack.get(), free_stack_.get(), static_cast<std::size_t>(total_));
     }
-    ref_.free_stack = stack;
+    free_stack_     = std::move(stack);
+    ref_.free_stack = free_stack_.get();
     stack_cap_      = entries;
 }
 
@@ -1028,9 +999,9 @@ template <typename T, unsigned int S>
     std::vector<unsigned long long> used(static_cast<std::size_t>(n), 0);
     if (n > 0)
     {
-        kernels::normalise_count<<<1, n_shards>>>(ref_, d_used_);
+        kernels::normalise_count<<<1, n_shards>>>(ref_, d_used_.get());
         synchronize();
-        copy(used.data(), d_used_, used.size());
+        copy(used.data(), d_used_.get(), used.size());
     }
     return used;
 }
@@ -1110,7 +1081,7 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsi
         const unsigned long long len = descs_[static_cast<std::size_t>(a)].n;
         // The range stays (bases_ nullptr): the arenas behind it go first, then it grows again.
         if (used[static_cast<std::size_t>(a)] == 0 && kept > 1 && free_left - len >= reserve &&
-            bases_[static_cast<std::size_t>(a)] != nullptr)
+            bases_[static_cast<std::size_t>(a)].get() != nullptr)
         {
             drop[static_cast<std::size_t>(a)] = true;
             --kept;
@@ -1122,12 +1093,26 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsi
     {
         return 0;
     }
-    T**                          stack  = allocate<T*>(static_cast<std::size_t>(total_ - freed), where_);
-    unsigned long long           offset = 0;
-    std::vector<T*>              bases;
-    std::vector<Shard*>          shards;
-    std::vector<unsigned*>       masks;
-    std::vector<ArenaDesc<T, S>> descs;
+    DeviceBuffer<T*>                    stack(static_cast<std::size_t>(total_ - freed), where_);
+    unsigned long long                  offset = 0;
+    std::vector<DeviceBuffer<T>>        bases;
+    std::vector<DeviceBuffer<Shard>>    shards;
+    std::vector<DeviceBuffer<unsigned>> masks;
+    std::vector<ArenaDesc<T, S>>        descs;
+    // Room first: once an owner moves out of bases_, nothing below throws.
+    bases.reserve(static_cast<std::size_t>(kept));
+    shards.reserve(static_cast<std::size_t>(kept));
+    masks.reserve(static_cast<std::size_t>(kept));
+    descs.reserve(static_cast<std::size_t>(kept));
+    for (std::size_t a = 0; a < static_cast<std::size_t>(n); ++a) // the copies, which may throw, first
+    {
+        if (!drop[a])
+        {
+            copy(stack.get() + offset, ref_.free_stack + descs_[a].stack_offset, static_cast<std::size_t>(descs_[a].n));
+            offset += descs_[a].n;
+        }
+    }
+    offset = 0;
     for (std::size_t a = 0; a < static_cast<std::size_t>(n); ++a)
     {
         if (drop[a])
@@ -1135,30 +1120,29 @@ unsigned long long DeviceArena<T, S>::release_free(unsigned long long keep, unsi
 #if defined(CHUNK_EXP_ARENA_STATS)
             ++g_arenas_freed;
 #endif
-            release(bases_[a]);
-            release(shards_[a]);
-            release(masks_[a]);
+            bases_[a].reset();
+            shards_[a].reset();
+            masks_[a].reset();
             continue;
         }
         ArenaDesc<T, S> d = descs_[a];
-        copy(stack + offset, ref_.free_stack + d.stack_offset, static_cast<std::size_t>(d.n));
-        d.stack_offset = offset;
+        d.stack_offset    = offset;
         offset += d.n;
-        bases.push_back(bases_[a]);
-        shards.push_back(shards_[a]);
-        masks.push_back(masks_[a]);
+        bases.push_back(std::move(bases_[a]));
+        shards.push_back(std::move(shards_[a]));
+        masks.push_back(std::move(masks_[a]));
         descs.push_back(d);
     }
-    release(ref_.free_stack);
-    bases_  = std::move(bases);
-    shards_ = std::move(shards);
-    masks_  = std::move(masks);
-    descs_  = std::move(descs);
+    free_stack_     = std::move(stack);
+    ref_.free_stack = free_stack_.get(); // never the stack just given back
+    bases_          = std::move(bases);
+    shards_         = std::move(shards);
+    masks_          = std::move(masks);
+    descs_          = std::move(descs);
     total_ -= freed;
-    copy(d_descs_, descs_.data(), descs_.size());
-    ref_.free_stack = stack;
-    stack_cap_      = total_;
-    ref_.n_arenas   = static_cast<int>(descs_.size());
+    stack_cap_ = total_;
+    copy(d_descs_.get(), descs_.data(), descs_.size());
+    ref_.n_arenas = static_cast<int>(descs_.size());
     return freed;
 }
 
@@ -1217,14 +1201,18 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
     }
     if (descs_.empty())
     {
-        Shard* shards = allocate<Shard>(n_shards, where_);
-        zero(shards, n_shards);
-        unsigned* masks = allocate<unsigned>(32, where_);
-        zero(masks, 32);
-        bases_.push_back(nullptr); // not allocate()'s: vm_ frees it
-        shards_.push_back(shards);
-        masks_.push_back(masks);
-        descs_.push_back(ArenaDesc<T, S>{base, 0, 0, shards, masks});
+        DeviceBuffer<Shard> shards(n_shards, where_);
+        zero(shards.get(), n_shards);
+        DeviceBuffer<unsigned> masks(32, where_);
+        zero(masks.get(), 32);
+        bases_.reserve(1);
+        shards_.reserve(1);
+        masks_.reserve(1);
+        descs_.reserve(1);
+        descs_.push_back(ArenaDesc<T, S>{base, 0, 0, shards.get(), masks.get()});
+        bases_.emplace_back(); // empty: vm_ frees the range
+        shards_.push_back(std::move(shards));
+        masks_.push_back(std::move(masks));
     }
     else
     {
@@ -1234,7 +1222,7 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
     // Every shard of the longer arena may hold a buffer: its avail bit set (a stale bit costs a
     // look); the stacked bits stay.
     std::vector<unsigned> mask(32, 0U);
-    copy(mask.data(), masks_[0], mask.size());
+    copy(mask.data(), masks_[0].get(), mask.size());
     for (int s = 0; s < n_shards; ++s)
     {
         if (static_cast<unsigned long long>(s) < new_n)
@@ -1242,11 +1230,11 @@ bool DeviceArena<T, S>::grow_in_place(unsigned long long more)
             mask[static_cast<std::size_t>(s / 32)] |= 1U << (s % 32);
         }
     }
-    copy(masks_[0], mask.data(), mask.size());
+    copy(masks_[0].get(), mask.data(), mask.size());
     fit_stack(new_n);
     descs_[0].n = new_n;
     total_      = new_n;
-    copy(d_descs_, descs_.data(), 1);
+    copy(d_descs_.get(), descs_.data(), 1);
     ref_.n_arenas = 1;
 #if defined(CHUNK_EXP_ARENA_STATS)
     ++g_range_grown;
@@ -1302,19 +1290,18 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
     const ArenaDesc<T, S>& ar = descs_[0];
     if (mark_cap_ < n)
     {
-        release(d_mark_);
-        d_mark_   = allocate<unsigned char>(static_cast<std::size_t>(n));
+        d_mark_   = DeviceBuffer<unsigned char>(static_cast<std::size_t>(n));
         mark_cap_ = n;
     }
-    zero(d_mark_, static_cast<std::size_t>(n));
-    zero(d_used_, 1);
-    kernels::mark_stacked<<<n_shards, kernels::cut_block>>>(ar, ref_.free_stack, d_mark_);
+    zero(d_mark_.get(), static_cast<std::size_t>(n));
+    zero(d_used_.get(), 1);
+    kernels::mark_stacked<<<n_shards, kernels::cut_block>>>(ar, ref_.free_stack, d_mark_.get());
     const auto     need = static_cast<unsigned>((n + kernels::cut_block - 1) / kernels::cut_block);
     const unsigned grid = need < 1024U ? need : 1024U;
-    kernels::used_end<<<grid, kernels::cut_block>>>(ar, d_mark_, d_used_);
+    kernels::used_end<<<grid, kernels::cut_block>>>(ar, d_mark_.get(), d_used_.get());
     synchronize();
     unsigned long long used_end = 0; // past the last buffer in use
-    copy(&used_end, d_used_, 1);
+    copy(&used_end, d_used_.get(), 1);
 #if defined(CHUNK_EXP_ARENA_STATS)
     range_lap(9, lap);
 #endif
@@ -1335,7 +1322,7 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
 #endif
     descs_[0].n = new_n;
     total_      = new_n;
-    copy(d_descs_, descs_.data(), 1);
+    copy(d_descs_.get(), descs_.data(), 1);
     synchronize(); // the cut done before the pieces go
 #if defined(CHUNK_EXP_ARENA_STATS)
     synchronize();
@@ -1400,32 +1387,31 @@ unsigned long long DeviceArena<T, S>::compact_in_place(Desc*               descs
     // The free buffers before the cut.
     if (mark_cap_ < n)
     {
-        release(d_mark_);
-        d_mark_   = allocate<unsigned char>(static_cast<std::size_t>(n));
+        d_mark_   = DeviceBuffer<unsigned char>(static_cast<std::size_t>(n));
         mark_cap_ = n;
     }
-    zero(d_mark_, static_cast<std::size_t>(n));
-    auto* list  = allocate<unsigned long long>(static_cast<std::size_t>(cut));
-    auto* count = allocate<unsigned long long>(2); // the free ones listed, the ones taken
-    zero(count, 2);
-    kernels::mark_stacked<<<n_shards, kernels::cut_block>>>(ar, ref_.free_stack, d_mark_);
-    kernels::list_free_below<<<grid_of(cut), kernels::cut_block>>>(ar, cut, d_mark_, list, count);
+    zero(d_mark_.get(), static_cast<std::size_t>(n));
+    const DeviceBuffer<unsigned long long> list(static_cast<std::size_t>(cut));
+    const DeviceBuffer<unsigned long long> count(2); // the free ones listed, the ones taken
+    zero(count.get(), 2);
+    kernels::mark_stacked<<<n_shards, kernels::cut_block>>>(ar, ref_.free_stack, d_mark_.get());
+    kernels::list_free_below<<<grid_of(cut), kernels::cut_block>>>(ar, cut, d_mark_.get(), list.get(), count.get());
     synchronize();
     unsigned long long n_free = 0;
-    copy(&n_free, count, 1);
-    const unsigned long long below  = cut - n_free; // in use before the cut
-    const unsigned long long movers = in_use > below ? in_use - below : 0;
-    unsigned long long       moved  = 0;
-    unsigned long long*      moves  = nullptr;
+    copy(&n_free, count.get(), 1);
+    const unsigned long long         below  = cut - n_free; // in use before the cut
+    const unsigned long long         movers = in_use > below ? in_use - below : 0;
+    unsigned long long               moved  = 0;
+    DeviceBuffer<unsigned long long> moves;
     if (movers <= n_free)
     {
         // The buffers in use past the cut into free ones before it, their descriptors repointed.
         // Room for n_free moves: a count that disagrees takes no more than the list holds.
-        moves = allocate<unsigned long long>(2 * static_cast<std::size_t>(n_free > 0 ? n_free : 1));
+        moves = DeviceBuffer<unsigned long long>(2 * static_cast<std::size_t>(n_free > 0 ? n_free : 1));
         kernels::relocate_descs<Desc, T, S><<<grid_of(static_cast<unsigned long long>(n_descs)), kernels::cut_block>>>(
-            descs, n_descs, ar, cut, list, n_free, count + 1, moves);
+            descs, n_descs, ar, cut, list.get(), n_free, count.get() + 1, moves.get());
         synchronize();
-        copy(&moved, count + 1, 1);
+        copy(&moved, count.get() + 1, 1);
     }
     if (movers > n_free || moved != movers)
     {
@@ -1434,34 +1420,30 @@ unsigned long long DeviceArena<T, S>::compact_in_place(Desc*               descs
         // buffers before the cut but those taken stacked, the rest held.
         if (moved > 0 && moved <= n_free)
         {
-            kernels::copy_moves<T, S><<<grid_of(moved), kernels::cut_block>>>(ar.base, moves, moved);
+            kernels::copy_moves<T, S><<<grid_of(moved), kernels::cut_block>>>(ar.base, moves.get(), moved);
         }
         moved = moved < n_free ? moved : n_free;
     }
     else if (moved > 0)
     {
         kernels::copy_moves<T, S>
-            <<<static_cast<unsigned>(moved < 65535 ? moved : 65535), kernels::cut_block>>>(ar.base, moves, moved);
+            <<<static_cast<unsigned>(moved < 65535 ? moved : 65535), kernels::cut_block>>>(ar.base, moves.get(), moved);
     }
     const bool      cutting = movers <= n_free && moved == movers;
     ArenaDesc<T, S> shaped  = ar;
     shaped.n                = cutting ? cut : n;
-    auto* tops              = allocate<unsigned long long>(n_shards);
-    zero(tops, n_shards);
+    const DeviceBuffer<unsigned long long> tops(n_shards);
+    zero(tops.get(), n_shards);
     if (n_free > moved)
     {
-        kernels::restack_free<<<grid_of(n_free - moved), kernels::cut_block>>>(shaped, ref_.free_stack, list, moved,
-                                                                               n_free, tops);
+        kernels::restack_free<<<grid_of(n_free - moved), kernels::cut_block>>>(shaped, ref_.free_stack, list.get(),
+                                                                               moved, n_free, tops.get());
     }
-    kernels::set_shards_compacted<<<1, n_shards>>>(shaped, tops);
+    kernels::set_shards_compacted<<<1, n_shards>>>(shaped, tops.get());
     descs_[0].n = shaped.n;
     total_      = shaped.n;
-    copy(d_descs_, descs_.data(), 1);
+    copy(d_descs_.get(), descs_.data(), 1);
     synchronize(); // the copies and the new stacks done before the pieces go
-    release(tops);
-    release(moves);
-    release(count);
-    release(list);
     if (!cutting)
     {
         return 0;

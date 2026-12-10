@@ -245,23 +245,21 @@ struct ChunkSizeAdvisor
             {
                 second = a.second_value();
             }
-            auto* const uni = allocate<unsigned char>(static_cast<std::size_t>(nc));
-            T* const    val = allocate<T>(static_cast<std::size_t>(nc));
-            auto* const cnt = allocate<unsigned long long>(fine.size() + coarse.size());
-            zero(cnt, fine.size() + coarse.size());
+            const DeviceBuffer<unsigned char>      uni(static_cast<std::size_t>(nc));
+            const DeviceBuffer<T>                  val(static_cast<std::size_t>(nc));
+            const DeviceBuffer<unsigned long long> cnt(fine.size() + coarse.size());
+            zero(cnt.get(), fine.size() + coarse.size());
             constexpr int block  = static_cast<int>(S < 256 ? S : 256);
             const auto    blocks = static_cast<unsigned int>(nc < 65536 ? nc : 65536);
-            internal::advise_chunks<block><<<blocks, block>>>(a.view(), second, levels_f, uni, val, cnt);
+            internal::advise_chunks<block>
+                <<<blocks, block>>>(a.view(), second, levels_f, uni.get(), val.get(), cnt.get());
             for (int k = 1; k <= opt.coarser_levels; ++k)
             {
-                internal::advise_coarser<<<1024, 256>>>(uni, val, nc, k, cnt + fine.size() + k);
+                internal::advise_coarser<<<1024, 256>>>(uni.get(), val.get(), nc, k, cnt.get() + fine.size() + k);
             }
             synchronize();
-            copy(fine.data(), cnt, fine.size());
-            copy(coarse.data(), cnt + fine.size(), coarse.size());
-            release(uni);
-            release(val);
-            release(cnt);
+            copy(fine.data(), cnt.get(), fine.size());
+            copy(coarse.data(), cnt.get() + fine.size(), coarse.size());
         }
         const double desc = static_cast<double>(sizeof(ChunkDesc<T, V>));
         auto         row  = [&](unsigned int size, unsigned long long mat, double extra)

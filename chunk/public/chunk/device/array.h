@@ -490,7 +490,7 @@ class Array
     /// @brief For a read kernel, between write phases.
     [[nodiscard]] View<T, S, V> view() const noexcept
     {
-        return View<T, S, V>{desc_, n_};
+        return View<T, S, V>{desc_.get(), n_};
     }
 
     /// @brief For a write kernel of the caller's that calls Writer::write (then finish(f)) or
@@ -673,7 +673,7 @@ class Array
                           static_cast<std::size_t>(spare_slots_) * sizeof(P*) +       // spare_
                           static_cast<std::size_t>(append_capacity_) * (sizeof(std::int64_t) + sizeof(T)) +
                           sizeof(WriteCounters) + sizeof(FoldCounts) + sizeof(unsigned long long);
-        if (lost_ != nullptr)
+        if (lost_.get() != nullptr)
         {
             b += static_cast<std::size_t>(lost_capacity_) * (sizeof(P*) + sizeof(std::int64_t)); // lost_, fresh_list_
         }
@@ -872,20 +872,20 @@ class Array
         return batch_bytes / buffer_bytes > 0 ? batch_bytes / buffer_bytes : 1;
     }
 
-    Memory           where_; ///< the descriptors', buffers' and motifs' memory
-    std::int64_t     n_;
-    std::int64_t     n_chunks_;
-    std::int64_t     cap_chunks_;          ///< chunks the tables hold (capacity())
-    bool             full_arena_  = false; ///< made by Array(n): a buffer per chunk kept by resize()
-    ChunkDesc<T, V>* desc_        = nullptr;
-    unsigned*        written_     = nullptr;
-    Span*            failed_      = nullptr;
-    P**              lost_        = nullptr;
-    std::int64_t*    fresh_list_  = nullptr; ///< as many entries as the arena has buffers (fit_lost_list)
-    WriteCounters*   counters_    = nullptr;
-    WriteCounters*   seen_        = nullptr; ///< pinned host copy of the counters (finish_all)
-    FoldCounts*      folds_       = nullptr; ///< compress()'s counts (device)
-    FoldCounts*      folded_seen_ = nullptr; ///< their pinned host copy (compress_all)
+    Memory                        where_; ///< the descriptors', buffers' and motifs' memory
+    std::int64_t                  n_;
+    std::int64_t                  n_chunks_;
+    std::int64_t                  cap_chunks_;         ///< chunks the tables hold (capacity())
+    bool                          full_arena_ = false; ///< made by Array(n): a buffer per chunk kept by resize()
+    DeviceBuffer<ChunkDesc<T, V>> desc_;
+    DeviceBuffer<unsigned>        written_;
+    DeviceBuffer<Span>            failed_;
+    DeviceBuffer<P*>              lost_;
+    DeviceBuffer<std::int64_t>    fresh_list_; ///< as many entries as the arena has buffers (fit_lost_list)
+    WriteCounters*                counters_    = nullptr;
+    WriteCounters*                seen_        = nullptr; ///< pinned host copy of the counters (finish_all)
+    FoldCounts*                   folds_       = nullptr; ///< compress()'s counts (device)
+    FoldCounts*                   folded_seen_ = nullptr; ///< their pinned host copy (compress_all)
     /// One counter for compress() and materialised(), allocated once instead of a device
     /// allocation and free per call.
     unsigned long long* scratch_ = nullptr;
@@ -896,37 +896,37 @@ class Array
     T*                  append_value_ = nullptr;
     /// counters_, folds_, scratch_, spare_, append_index_ and append_value_: one allocation
     /// (their sizes never change), one cudaMalloc / hipMalloc and one free instead of six.
-    unsigned char* fixed_ = nullptr;
+    DeviceBuffer<unsigned char> fixed_;
     /// seen_ and folded_seen_: one pinned allocation.
-    unsigned char*     pinned_      = nullptr;
-    unsigned long long spare_slots_ = 0; ///< spare_slots_for(the chunks at construction)
-    unsigned long long append_capacity_;
-    unsigned long long cas_lost_seen_ = 0;          ///< cas_lost when finish() last gave the parked buffers back
-    T                  second_{};                   ///< zero_or_value's second value, T{} while none
-    unsigned*          appended_         = nullptr; ///< Writer::appended, a bit per chunk
-    unsigned long long appended_total_   = 0;       ///< appended()
-    unsigned long long appends_lost_     = 0;       ///< writes past the append-buffer, reported by finish_from()
-    unsigned long long spans_pending_    = 0;       ///< spans_pending()
-    unsigned*          born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
-    unsigned long long transient_total_  = 0;       ///< transient_chunks()
-    bool               warned_transient_ = false;   ///< this array's warning written
-    unsigned long long peak_demand_      = 0;       ///< most buffers one phase needed (keep_headroom)
+    PinnedBuffer<unsigned char> pinned_;
+    unsigned long long          spare_slots_ = 0; ///< spare_slots_for(the chunks at construction)
+    unsigned long long          append_capacity_;
+    unsigned long long          cas_lost_seen_ = 0;        ///< cas_lost when finish() last gave the parked buffers back
+    T                           second_{};                 ///< zero_or_value's second value, T{} while none
+    DeviceBuffer<unsigned>      appended_;                 ///< Writer::appended, a bit per chunk
+    unsigned long long          appended_total_ = 0;       ///< appended()
+    unsigned long long          appends_lost_   = 0;       ///< writes past the append-buffer, reported by finish_from()
+    unsigned long long          spans_pending_  = 0;       ///< spans_pending()
+    DeviceBuffer<unsigned>      born_;                     ///< Writer::born, a bit per chunk (not pattern)
+    unsigned long long          transient_total_  = 0;     ///< transient_chunks()
+    bool                        warned_transient_ = false; ///< this array's warning written
+    unsigned long long          peak_demand_      = 0;     ///< most buffers one phase needed (keep_headroom)
     /// The constructor's arena_buffers: what finish() counts of failed spans at most.
-    unsigned long long              first_arena_  = 0;
-    unsigned long long              cycle_demand_ = 0;       ///< buffers the phases since the last pass needed
-    unsigned long long              peak_cycle_   = 0;       ///< most buffers the phases between two passes needed
-    unsigned long long              free_hint_    = 0;       ///< free buffers at most, while free_known_
-    bool                            free_known_   = false;   ///< free_hint_ counted since the last in_use()
-    bool                            headroom_due_ = false;   ///< a phase ended: the next writer() checks the headroom
-    T*                              motifs_       = nullptr; ///< pattern: max_motifs entries of S elements
-    unsigned long long*             motif_hash_   = nullptr; ///< pattern: their hashes (device)
-    std::vector<unsigned long long> motif_hash_host_;        ///< pattern: the same, n_motifs_ of them
-    int                             n_motifs_   = 0;
-    unsigned long long*             seen_hash_  = nullptr; ///< pattern: the pass's set of hashes (MotifRepeats::seen)
-    unsigned long long              seen_slots_ = 0;       ///< a power of two, twice the chunks (1024 to 2^21)
-    std::int64_t*                   rep_chunk_  = nullptr; ///< pattern: the pass's repeated shapes (motif.h)
-    unsigned long long*             rep_hash_   = nullptr;
-    unsigned long long*             rep_count_  = nullptr;
+    unsigned long long               first_arena_  = 0;
+    unsigned long long               cycle_demand_ = 0;     ///< buffers the phases since the last pass needed
+    unsigned long long               peak_cycle_   = 0;     ///< most buffers the phases between two passes needed
+    unsigned long long               free_hint_    = 0;     ///< free buffers at most, while free_known_
+    bool                             free_known_   = false; ///< free_hint_ counted since the last in_use()
+    bool                             headroom_due_ = false; ///< a phase ended: the next writer() checks the headroom
+    DeviceBuffer<T>                  motifs_;               ///< pattern: max_motifs entries of S elements
+    DeviceBuffer<unsigned long long> motif_hash_;           ///< pattern: their hashes (device)
+    std::vector<unsigned long long>  motif_hash_host_;      ///< pattern: the same, n_motifs_ of them
+    int                              n_motifs_ = 0;
+    DeviceBuffer<unsigned long long> seen_hash_;      ///< pattern: the pass's set of hashes (MotifRepeats::seen)
+    unsigned long long               seen_slots_ = 0; ///< a power of two, twice the chunks (1024 to 2^21)
+    DeviceBuffer<std::int64_t>       rep_chunk_;      ///< pattern: the pass's repeated shapes (motif.h)
+    DeviceBuffer<unsigned long long> rep_hash_;
+    DeviceBuffer<unsigned long long> rep_count_;
     /// host_writer(): the takes share it, growing the arena holds it alone.
     std::shared_mutex                  host_grow_;
     std::mutex                         host_lost_mutex_; ///< host_lost_
@@ -977,9 +977,9 @@ Array<T, S, V>::Array(std::int64_t       n,
         second_ = constant; // T{}: none
     }
     const auto nc = static_cast<std::size_t>(n_chunks_);
-    desc_         = allocate<ChunkDesc<T, V>>(nc, where_);
-    written_      = allocate<unsigned>(nc * Writer<T, S, V>::table_words);
-    failed_       = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
+    desc_         = DeviceBuffer<ChunkDesc<T, V>>(nc, where_);
+    written_      = DeviceBuffer<unsigned>(nc * Writer<T, S, V>::table_words);
+    failed_       = DeviceBuffer<Span>(static_cast<std::size_t>(failed_capacity_));
     spare_slots_  = spare_slots_for(n_chunks_);
     {
         // One block: counters_, folds_, scratch_, spare_ (zeroed with one memset), then the
@@ -992,67 +992,50 @@ Array<T, S, V>::Array(std::int64_t       n,
         const std::size_t     o_spare   = o_scratch + up(sizeof(unsigned long long));
         const std::size_t     o_index   = o_spare + up(static_cast<std::size_t>(spare_slots_) * sizeof(P*));
         const std::size_t     o_value   = o_index + up(cap * sizeof(std::int64_t));
-        fixed_                          = allocate<unsigned char>(o_value + up(cap * sizeof(T)));
-        counters_                       = reinterpret_cast<WriteCounters*>(fixed_);
-        folds_                          = reinterpret_cast<FoldCounts*>(fixed_ + o_folds);
-        scratch_                        = reinterpret_cast<unsigned long long*>(fixed_ + o_scratch);
-        spare_                          = reinterpret_cast<P**>(fixed_ + o_spare);
-        append_index_                   = reinterpret_cast<std::int64_t*>(fixed_ + o_index);
-        append_value_                   = reinterpret_cast<T*>(fixed_ + o_value);
-        zero(fixed_, o_index); // counters_ and spare_ (folds_ and scratch_ too: written before read)
+        fixed_                          = DeviceBuffer<unsigned char>(o_value + up(cap * sizeof(T)));
+        counters_                       = reinterpret_cast<WriteCounters*>(fixed_.get());
+        folds_                          = reinterpret_cast<FoldCounts*>(fixed_.get() + o_folds);
+        scratch_                        = reinterpret_cast<unsigned long long*>(fixed_.get() + o_scratch);
+        spare_                          = reinterpret_cast<P**>(fixed_.get() + o_spare);
+        append_index_                   = reinterpret_cast<std::int64_t*>(fixed_.get() + o_index);
+        append_value_                   = reinterpret_cast<T*>(fixed_.get() + o_value);
+        zero(fixed_.get(), o_index); // counters_ and spare_ (folds_ and scratch_ too: written before read)
         const std::size_t o_folded = up(sizeof(WriteCounters));
-        pinned_                    = allocate_pinned<unsigned char>(o_folded + sizeof(FoldCounts));
-        seen_                      = reinterpret_cast<WriteCounters*>(pinned_);
-        folded_seen_               = reinterpret_cast<FoldCounts*>(pinned_ + o_folded);
+        pinned_                    = PinnedBuffer<unsigned char>(o_folded + sizeof(FoldCounts));
+        seen_                      = reinterpret_cast<WriteCounters*>(pinned_.get());
+        folded_seen_               = reinterpret_cast<FoldCounts*>(pinned_.get() + o_folded);
     }
-    appended_ = allocate<unsigned>((nc + 31) / 32 + 1);
-    born_     = allocate<unsigned>((nc + 31) / 32 + 1);
-    zero(written_, nc * Writer<T, S, V>::table_words);
-    zero(appended_, (nc + 31) / 32 + 1);
-    zero(born_, (nc + 31) / 32 + 1);
+    appended_ = DeviceBuffer<unsigned>((nc + 31) / 32 + 1);
+    born_     = DeviceBuffer<unsigned>((nc + 31) / 32 + 1);
+    zero(written_.get(), nc * Writer<T, S, V>::table_words);
+    zero(appended_.get(), (nc + 31) / 32 + 1);
+    zero(born_.get(), (nc + 31) / 32 + 1);
     if constexpr (V == Variant::pattern)
     {
-        motifs_     = allocate<T>(static_cast<std::size_t>(max_motifs) * S, where_);
-        motif_hash_ = allocate<unsigned long long>(static_cast<std::size_t>(max_motifs));
+        motifs_     = DeviceBuffer<T>(static_cast<std::size_t>(max_motifs) * S, where_);
+        motif_hash_ = DeviceBuffer<unsigned long long>(static_cast<std::size_t>(max_motifs));
         seen_slots_ = 1024;
         while (seen_slots_ < 2 * static_cast<unsigned long long>(nc) && seen_slots_ < (1ULL << 21))
         {
             seen_slots_ *= 2;
         }
-        seen_hash_ = allocate<unsigned long long>(static_cast<std::size_t>(seen_slots_));
-        rep_chunk_ = allocate<std::int64_t>(static_cast<std::size_t>(motif_repeats));
-        rep_hash_  = allocate<unsigned long long>(static_cast<std::size_t>(motif_repeats));
-        rep_count_ = allocate<unsigned long long>(1);
-        zero(rep_count_, 1);
+        seen_hash_ = DeviceBuffer<unsigned long long>(static_cast<std::size_t>(seen_slots_));
+        rep_chunk_ = DeviceBuffer<std::int64_t>(static_cast<std::size_t>(motif_repeats));
+        rep_hash_  = DeviceBuffer<unsigned long long>(static_cast<std::size_t>(motif_repeats));
+        rep_count_ = DeviceBuffer<unsigned long long>(1);
+        zero(rep_count_.get(), 1);
     }
     kernels::reset_append<<<256, 256>>>(append_index_, append_capacity_);
     fit_lost_list();
     if (n_chunks_ > 0)
     {
-        kernels::init_desc<<<256, 256>>>(desc_, n_chunks_, constant);
+        kernels::init_desc<<<256, 256>>>(desc_.get(), n_chunks_, constant);
     }
     synchronize();
 }
 
 template <typename T, unsigned int S, Variant V>
-Array<T, S, V>::~Array()
-{
-    release(desc_);
-    release(written_);
-    release(failed_);
-    release(lost_);
-    release(fresh_list_);
-    release(fixed_);         // counters_, folds_, scratch_, spare_, the append-buffer
-    release_pinned(pinned_); // seen_, folded_seen_
-    release(appended_);
-    release(born_);
-    release(motifs_);
-    release(motif_hash_);
-    release(seen_hash_);
-    release(rep_chunk_);
-    release(rep_hash_);
-    release(rep_count_);
-}
+Array<T, S, V>::~Array() = default; // the owners give their blocks back
 
 template <typename T, unsigned int S, Variant V>
 [[nodiscard]] Writer<T, S, V> Array<T, S, V>::writer()
@@ -1079,15 +1062,15 @@ template <typename T, unsigned int S, Variant V>
 [[nodiscard]] Writer<T, S, V> Array<T, S, V>::make_writer() const noexcept
 {
     Writer<T, S, V> w;
-    w.desc            = desc_;
+    w.desc            = desc_.get();
     w.n               = n_;
     w.arena           = arena_.ref();
-    w.written         = written_;
-    w.lost            = lost_;
+    w.written         = written_.get();
+    w.lost            = lost_.get();
     w.lost_capacity   = lost_capacity_;
-    w.fresh_list      = fresh_list_;
+    w.fresh_list      = fresh_list_.get();
     w.fresh_capacity  = lost_capacity_;
-    w.failed          = failed_;
+    w.failed          = failed_.get();
     w.failed_capacity = failed_capacity_;
     w.counters        = counters_;
     w.spare           = spare_;
@@ -1096,8 +1079,8 @@ template <typename T, unsigned int S, Variant V>
     w.append_value    = append_value_;
     w.append_capacity = append_capacity_;
     w.second          = second_;
-    w.appended        = appended_;
-    w.born            = V == Variant::pattern ? nullptr : born_;
+    w.appended        = appended_.get();
+    w.born            = V == Variant::pattern ? nullptr : born_.get();
     return w;
 }
 
@@ -1226,18 +1209,17 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
         spans_seen += n_spans;
         reclaim_lost();
         grow_arena(n_spans + n_spans / 8 + 1);
-        Span* spans = allocate<Span>(static_cast<std::size_t>(n_spans));
-        copy(spans, failed_, static_cast<std::size_t>(n_spans));
+        const DeviceBuffer<Span> spans(static_cast<std::size_t>(n_spans));
+        copy(spans.get(), failed_.get(), static_cast<std::size_t>(n_spans));
         copy(&c, counters_, 1);
         c.n_failed = 0;
         copy(counters_, &c, 1);
         const auto blocks = static_cast<unsigned int>(n_spans < 4096 ? n_spans : 4096);
         if constexpr (!std::is_same_v<F, NoFunction>)
         {
-            kernels::rewrite_spans<BLOCK><<<blocks, BLOCK>>>(make_writer(), spans, n_spans, *f);
+            kernels::rewrite_spans<BLOCK><<<blocks, BLOCK>>>(make_writer(), spans.get(), n_spans, *f);
         }
         synchronize();
-        release(spans);
         settle();
     }
     if (parked || first.n_failed != 0 || first.n_append != 0)
@@ -1407,15 +1389,16 @@ void Array<T, S, V>::grow_arena(unsigned long long more)
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::fit_lost_list()
 {
-    if (lost_capacity_ >= arena_.buffers() && lost_ != nullptr)
+    if (lost_capacity_ >= arena_.buffers() && lost_.get() != nullptr)
     {
         return;
     }
-    release(lost_);
-    release(fresh_list_);
-    lost_capacity_ = arena_.buffers() > 0 ? arena_.buffers() : 1;
-    lost_          = allocate<P*>(static_cast<std::size_t>(lost_capacity_));
-    fresh_list_    = allocate<std::int64_t>(static_cast<std::size_t>(lost_capacity_));
+    const unsigned long long   capacity = arena_.buffers() > 0 ? arena_.buffers() : 1;
+    DeviceBuffer<P*>           lost(static_cast<std::size_t>(capacity));
+    DeviceBuffer<std::int64_t> fresh(static_cast<std::size_t>(capacity)); // both, or neither
+    lost_          = std::move(lost);
+    fresh_list_    = std::move(fresh);
+    lost_capacity_ = capacity;
 }
 
 /// @brief Chunks of @p chunks whose descriptor holds no buffer (between phases).
@@ -1426,14 +1409,14 @@ template <typename T, unsigned int S, Variant V>
     {
         return 0;
     }
-    std::int64_t* const d_chunks = allocate<std::int64_t>(chunks.size());
-    copy(d_chunks, chunks.data(), chunks.size());
+    const DeviceBuffer<std::int64_t> d_chunks(chunks.size());
+    copy(d_chunks.get(), chunks.data(), chunks.size());
     zero(scratch_, 1);
-    kernels::count_compressed<<<256, 256>>>(desc_, d_chunks, static_cast<unsigned long long>(chunks.size()), scratch_);
+    kernels::count_compressed<<<256, 256>>>(desc_.get(), d_chunks.get(), static_cast<unsigned long long>(chunks.size()),
+                                            scratch_);
     synchronize();
     unsigned long long h = 0;
     copy(&h, scratch_, 1);
-    release(d_chunks);
     return h;
 }
 
@@ -1518,16 +1501,14 @@ unsigned long long Array<T, S, V>::replay_appends()
         copy(counters_, &c, 1);
         // The chunks' bits with the count: the replay's writes of a constant do not append,
         // unless the replay appends again (then the next round).
-        zero(appended_, (static_cast<std::size_t>(n_chunks_) + 31) / 32 + 1);
-        const std::size_t   u       = last_idx.size();
-        std::int64_t* const d_index = allocate<std::int64_t>(u);
-        T* const            d_value = allocate<T>(u);
-        copy(d_index, last_idx.data(), u);
-        copy(d_value, last_val.get(), u);
-        kernels::replay_appends<T, S, V><<<256, 256>>>(make_writer(), d_index, d_value, u);
+        zero(appended_.get(), (static_cast<std::size_t>(n_chunks_) + 31) / 32 + 1);
+        const std::size_t                u = last_idx.size();
+        const DeviceBuffer<std::int64_t> d_index(u);
+        const DeviceBuffer<T>            d_value(u);
+        copy(d_index.get(), last_idx.data(), u);
+        copy(d_value.get(), last_val.get(), u);
+        kernels::replay_appends<T, S, V><<<256, 256>>>(make_writer(), d_index.get(), d_value.get(), u);
         synchronize();
-        release(d_index);
-        release(d_value);
     }
 }
 
@@ -1543,21 +1524,18 @@ unsigned long long Array<T, S, V>::replay_round_on_device(unsigned long long m)
 {
     const auto nc = static_cast<std::size_t>(n_chunks_);
     {
-        unsigned* const count  = allocate<unsigned>(nc);
-        unsigned* const start  = allocate<unsigned>(nc + 1);
-        unsigned* const bucket = allocate<unsigned>(static_cast<std::size_t>(m));
-        zero(count, nc);
-        kernels::count_appends<S><<<256, 256>>>(append_index_, m, count);
-        kernels::exclusive_scan<1024><<<1, 1024>>>(count, start, n_chunks_);
-        zero(count, nc); // the cursors of the buckets
-        kernels::bucket_appends<S><<<256, 256>>>(append_index_, m, start, count, bucket);
+        const DeviceBuffer<unsigned> count(nc);
+        const DeviceBuffer<unsigned> start(nc + 1);
+        const DeviceBuffer<unsigned> bucket(static_cast<std::size_t>(m));
+        zero(count.get(), nc);
+        kernels::count_appends<S><<<256, 256>>>(append_index_, m, count.get());
+        kernels::exclusive_scan<1024><<<1, 1024>>>(count.get(), start.get(), n_chunks_);
+        zero(count.get(), nc); // the cursors of the buckets
+        kernels::bucket_appends<S><<<256, 256>>>(append_index_, m, start.get(), count.get(), bucket.get());
         zero(scratch_, 1);
         const auto blocks = static_cast<unsigned>(n_chunks_ < 4096 ? n_chunks_ : 4096);
-        kernels::dedup_appends<S><<<blocks, 256>>>(append_index_, start, bucket, n_chunks_, scratch_);
+        kernels::dedup_appends<S><<<blocks, 256>>>(append_index_, start.get(), bucket.get(), n_chunks_, scratch_);
         synchronize();
-        release(bucket);
-        release(start);
-        release(count);
     }
     unsigned long long kept = 0;
     copy(&kept, scratch_, 1);
@@ -1566,7 +1544,7 @@ unsigned long long Array<T, S, V>::replay_round_on_device(unsigned long long m)
     // Room for the chunks still compressed: an append whose wait was given up (MI300A) or
     // whose chunk was published later finds a buffer, and growing for it piled up arenas.
     zero(scratch_, 1);
-    kernels::count_appended_compressed<<<256, 256>>>(desc_, appended_, n_chunks_, scratch_);
+    kernels::count_appended_compressed<<<256, 256>>>(desc_.get(), appended_.get(), n_chunks_, scratch_);
     unsigned long long needed = 0;
     copy(&needed, scratch_, 1);
     const unsigned long long free = arena_.buffers() - arena_.in_use();
@@ -1575,11 +1553,11 @@ unsigned long long Array<T, S, V>::replay_round_on_device(unsigned long long m)
         grow_arena(needed - free + needed / 8 + 1);
     }
 
-    const auto          u       = static_cast<std::size_t>(kept);
-    std::int64_t* const d_index = allocate<std::int64_t>(u);
-    T* const            d_value = allocate<T>(u);
+    const auto                       u = static_cast<std::size_t>(kept);
+    const DeviceBuffer<std::int64_t> d_index(u);
+    const DeviceBuffer<T>            d_value(u);
     zero(scratch_, 1);
-    kernels::compact_appends<T><<<256, 256>>>(append_index_, append_value_, m, d_index, d_value, scratch_);
+    kernels::compact_appends<T><<<256, 256>>>(append_index_, append_value_, m, d_index.get(), d_value.get(), scratch_);
     kernels::reset_append<<<256, 256>>>(append_index_, m); // before the replay appends again
     WriteCounters c{};
     copy(&c, counters_, 1);
@@ -1587,11 +1565,9 @@ unsigned long long Array<T, S, V>::replay_round_on_device(unsigned long long m)
     copy(counters_, &c, 1);
     // The chunks' bits with the count: the replay's writes of a constant do not append,
     // unless the replay appends again (then the next round).
-    zero(appended_, (static_cast<std::size_t>(n_chunks_) + 31) / 32 + 1);
-    kernels::replay_appends<T, S, V><<<256, 256>>>(make_writer(), d_index, d_value, kept);
+    zero(appended_.get(), (static_cast<std::size_t>(n_chunks_) + 31) / 32 + 1);
+    kernels::replay_appends<T, S, V><<<256, 256>>>(make_writer(), d_index.get(), d_value.get(), kept);
     synchronize();
-    release(d_index);
-    release(d_value);
     return needed;
 }
 
@@ -1666,7 +1642,7 @@ void Array<T, S, V>::compress_begin(std::int64_t c_begin, std::int64_t c_end)
             const std::int64_t warps_per_block = 256 / warp_size;
             const std::int64_t blocks          = (c_end - c_begin + warps_per_block - 1) / warps_per_block;
             kernels::compress_chunks<T, S, V><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
-                desc_, n_, arena_.ref(), second_, folds_, born_, c_begin, c_end);
+                desc_.get(), n_, arena_.ref(), second_, folds_, born_.get(), c_begin, c_end);
         }
     }
 }
@@ -1679,11 +1655,12 @@ void Array<T, S, V>::compress_begin_pattern()
     const std::int64_t warps_per_block = 256 / warp_size;
     const std::int64_t blocks          = (n_chunks_ + warps_per_block - 1) / warps_per_block;
     zero(folds_, 1);
-    zero(rep_count_, 1);
-    zero(seen_hash_, static_cast<std::size_t>(seen_slots_));
+    zero(rep_count_.get(), 1);
+    zero(seen_hash_.get(), static_cast<std::size_t>(seen_slots_));
     kernels::compress_pattern<T, S><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
-        desc_, n_, arena_.ref(), MotifTable<T>{motifs_, motif_hash_, n_motifs_},
-        MotifRepeats{seen_hash_, seen_slots_ - 1, rep_chunk_, rep_hash_, rep_count_, motif_repeats},
+        desc_.get(), n_, arena_.ref(), MotifTable<T>{motifs_.get(), motif_hash_.get(), n_motifs_},
+        MotifRepeats{seen_hash_.get(), seen_slots_ - 1, rep_chunk_.get(), rep_hash_.get(), rep_count_.get(),
+                     motif_repeats},
         reinterpret_cast<unsigned long long*>(folds_)); // FoldCounts::folded, its first member
 }
 
@@ -1767,7 +1744,7 @@ unsigned long long Array<T, S, V>::admit_motifs()
 {
     synchronize();
     unsigned long long count = 0;
-    copy(&count, rep_count_, 1);
+    copy(&count, rep_count_.get(), 1);
     if (count == 0 || n_motifs_ == max_motifs)
     {
         return 0;
@@ -1775,8 +1752,8 @@ unsigned long long Array<T, S, V>::admit_motifs()
     const auto                      m = static_cast<std::size_t>(count < motif_repeats ? count : motif_repeats);
     std::vector<std::int64_t>       chunks(m);
     std::vector<unsigned long long> hashes(m);
-    copy(chunks.data(), rep_chunk_, m);
-    copy(hashes.data(), rep_hash_, m);
+    copy(chunks.data(), rep_chunk_.get(), m);
+    copy(hashes.data(), rep_hash_.get(), m);
     unsigned long long admitted = 0;
     for (std::size_t k = 0; k < m && n_motifs_ < max_motifs; ++k)
     {
@@ -1786,14 +1763,15 @@ unsigned long long Array<T, S, V>::admit_motifs()
         {
             continue;
         }
-        kernels::make_motif<T, S><<<1, 256>>>(desc_, chunks[k], motifs_ + static_cast<std::size_t>(n_motifs_) * S);
+        kernels::make_motif<T, S>
+            <<<1, 256>>>(desc_.get(), chunks[k], motifs_.get() + static_cast<std::size_t>(n_motifs_) * S);
         motif_hash_host_.push_back(hashes[k]);
         ++n_motifs_;
         ++admitted;
     }
     if (admitted > 0)
     {
-        copy(motif_hash_, motif_hash_host_.data(), motif_hash_host_.size());
+        copy(motif_hash_.get(), motif_hash_host_.data(), motif_hash_host_.size());
     }
     return admitted;
 }
@@ -1859,7 +1837,7 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
     arena_.normalise();
     if (n_chunks_ > 0)
     {
-        kernels::release_all<T, S, V><<<256, 256>>>(desc_, n_chunks_, arena_.ref());
+        kernels::release_all<T, S, V><<<256, 256>>>(desc_.get(), n_chunks_, arena_.ref());
     }
     synchronize();
     if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>)
@@ -1902,7 +1880,7 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
                 const int entry = state_motif(cs.data, motif_table, motif_sources);
                 if (entry >= 0)
                 {
-                    h[c].motif    = motifs_ + static_cast<std::size_t>(entry) * S;
+                    h[c].motif    = motifs_.get() + static_cast<std::size_t>(entry) * S;
                     h[c].constant = shrink_array::internal::motif_element(cs.data[0], cs.value);
                     continue;
                 }
@@ -1913,17 +1891,17 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
             mats.push_back(static_cast<std::int64_t>(c));
         }
     }
-    copy(desc_, h.data(), nc);
+    copy(desc_.get(), h.data(), nc);
     if constexpr (V == Variant::pattern)
     {
         if (!motif_sources.empty())
         {
             n_motifs_ = static_cast<int>(motif_sources.size());
-            copy(motifs_, motif_table.data(), motif_table.size());
+            copy(motifs_.get(), motif_table.data(), motif_table.size());
             kernels::hash_motifs<T, S>
-                <<<static_cast<unsigned int>(n_motifs_), warp_size>>>(motifs_, n_motifs_, motif_hash_);
+                <<<static_cast<unsigned int>(n_motifs_), warp_size>>>(motifs_.get(), n_motifs_, motif_hash_.get());
             motif_hash_host_.resize(motif_sources.size());
-            copy(motif_hash_host_.data(), motif_hash_, motif_hash_host_.size());
+            copy(motif_hash_host_.data(), motif_hash_.get(), motif_hash_host_.size());
         }
     }
     if (arena_.buffers() < mats.size())
@@ -1931,12 +1909,12 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         arena_.grow(mats.size() - arena_.buffers()); // every buffer is free now
         fit_lost_list();
     }
-    const std::size_t   batch   = batch_chunks();
-    const auto          staging = std::make_unique_for_overwrite<P[]>(batch * units);
-    P*                  d_stage = allocate<P>(batch * units);
-    std::int64_t*       d_idx   = allocate<std::int64_t>(batch);
-    unsigned long long* d_fail  = allocate<unsigned long long>(1);
-    zero(d_fail, 1);
+    const std::size_t                      batch   = batch_chunks();
+    const auto                             staging = std::make_unique_for_overwrite<P[]>(batch * units);
+    const DeviceBuffer<P>                  d_stage(batch * units);
+    const DeviceBuffer<std::int64_t>       d_idx(batch);
+    const DeviceBuffer<unsigned long long> d_fail(1);
+    zero(d_fail.get(), 1);
     for (std::size_t first = 0; first < mats.size(); first += batch)
     {
         const std::size_t count = mats.size() - first < batch ? mats.size() - first : batch;
@@ -1968,17 +1946,14 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
                 }
             }
         }
-        copy(d_stage, staging.get(), count * units);
-        copy(d_idx, mats.data() + first, count);
+        copy(d_stage.get(), staging.get(), count * units);
+        copy(d_idx.get(), mats.data() + first, count);
         kernels::upload_chunks<T, S, V><<<static_cast<unsigned int>(count < 65535 ? count : 65535), 256>>>(
-            desc_, arena_.ref(), d_idx, d_stage, count, d_fail);
+            desc_.get(), arena_.ref(), d_idx.get(), d_stage.get(), count, d_fail.get());
         synchronize();
     }
     unsigned long long failed = 0;
-    copy(&failed, d_fail, 1);
-    release(d_stage);
-    release(d_idx);
-    release(d_fail);
+    copy(&failed, d_fail.get(), 1);
     if (failed != 0)
     {
         throw std::runtime_error("shrink_array::device::Array::assign: the arena ran out");
@@ -1992,7 +1967,7 @@ template <typename T, unsigned int S, Variant V>
     const auto nc = static_cast<std::size_t>(n_chunks_);
     synchronize();
     std::vector<ChunkDesc<T, V>> h(nc);
-    copy(h.data(), desc_, nc);
+    copy(h.data(), desc_.get(), nc);
     ArrayImage<T> img;
     img.state.size       = static_cast<std::size_t>(n_);
     img.state.chunk_size = S;
@@ -2032,23 +2007,21 @@ template <typename T, unsigned int S, Variant V>
     }
     // pattern: the motif table after the materialised chunks' elements, for the motif chunks.
     // Bit: a chunk's elements are its S / 8 bytes, the host BitArray's 64-bit words (packed.h).
-    constexpr std::size_t chunk_elems = buffer_bytes / sizeof(T); // S, or S / 8 Bit-sized bytes
-    const std::size_t     table       = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
-    img.elements                      = std::make_unique_for_overwrite<T[]>(mats.size() * chunk_elems + table);
-    const std::size_t batch           = batch_chunks();
-    P*                d_stage         = allocate<P>(batch * units);
-    std::int64_t*     d_idx           = allocate<std::int64_t>(batch);
+    constexpr std::size_t chunk_elems      = buffer_bytes / sizeof(T); // S, or S / 8 Bit-sized bytes
+    const std::size_t     table            = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
+    img.elements                           = std::make_unique_for_overwrite<T[]>(mats.size() * chunk_elems + table);
+    const std::size_t                batch = batch_chunks();
+    const DeviceBuffer<P>            d_stage(batch * units);
+    const DeviceBuffer<std::int64_t> d_idx(batch);
     for (std::size_t first = 0; first < mats.size(); first += batch)
     {
         const std::size_t count = mats.size() - first < batch ? mats.size() - first : batch;
-        copy(d_idx, mats.data() + first, count);
-        kernels::gather_chunks<T, S, V>
-            <<<static_cast<unsigned int>(count < 65535 ? count : 65535), 256>>>(desc_, d_idx, d_stage, count);
+        copy(d_idx.get(), mats.data() + first, count);
+        kernels::gather_chunks<T, S, V><<<static_cast<unsigned int>(count < 65535 ? count : 65535), 256>>>(
+            desc_.get(), d_idx.get(), d_stage.get(), count);
         synchronize();
-        copy(reinterpret_cast<P*>(img.elements.get() + first * chunk_elems), d_stage, count * units);
+        copy(reinterpret_cast<P*>(img.elements.get() + first * chunk_elems), d_stage.get(), count * units);
     }
-    release(d_stage);
-    release(d_idx);
     for (std::size_t k = 0; k < mats.size(); ++k)
     {
         img.state.chunks[static_cast<std::size_t>(mats[k])] =
@@ -2059,11 +2032,11 @@ template <typename T, unsigned int S, Variant V>
         if (table != 0)
         {
             T* const host_table = img.elements.get() + mats.size() * chunk_elems;
-            copy(host_table, motifs_, table);
+            copy(host_table, motifs_.get(), table);
             for (const std::int64_t c : motif_chunks)
             {
                 const ChunkDesc<T, V>& d     = h[static_cast<std::size_t>(c)];
-                const std::size_t      entry = static_cast<std::size_t>(d.motif - motifs_) / S;
+                const std::size_t      entry = static_cast<std::size_t>(d.motif - motifs_.get()) / S;
                 img.state.chunks[static_cast<std::size_t>(c)] =
                     ChunkState<T>{ChunkKind::motif, d.constant, host_table + entry * S};
             }
@@ -2076,7 +2049,7 @@ template <typename T, unsigned int S, Variant V>
 [[nodiscard]] unsigned long long Array<T, S, V>::materialised() const
 {
     zero(scratch_, 1);
-    kernels::count_materialised<<<256, 256>>>(desc_, n_chunks_, scratch_);
+    kernels::count_materialised<<<256, 256>>>(desc_.get(), n_chunks_, scratch_);
     synchronize();
     unsigned long long h = 0;
     copy(&h, scratch_, 1);
@@ -2102,15 +2075,14 @@ template <typename T, unsigned int S, Variant V>
 template <typename T, unsigned int S, Variant V>
 [[nodiscard]] std::vector<T> Array<T, S, V>::to_host() const
 {
-    std::vector<T> out(static_cast<std::size_t>(n_));
-    T*             d = allocate<T>(out.size());
+    std::vector<T>        out(static_cast<std::size_t>(n_));
+    const DeviceBuffer<T> d(out.size());
     if (n_ > 0)
     {
-        kernels::expand<<<1024, 256>>>(view(), d);
+        kernels::expand<<<1024, 256>>>(view(), d.get());
     }
     synchronize();
-    copy(out.data(), d, out.size());
-    release(d);
+    copy(out.data(), d.get(), out.size());
     return out;
 }
 
@@ -2134,7 +2106,7 @@ class HostWriter
     /// @brief a(i), what this phase wrote included.
     [[nodiscard]] T load(std::int64_t i) const noexcept
     {
-        ChunkDesc<T, V>& d   = a_->desc_[i / S];
+        ChunkDesc<T, V>& d   = a_->desc_.get()[i / S];
         const auto       e   = static_cast<unsigned int>(i % S);
         P* const         buf = std::atomic_ref<P*>(d.buf).load(std::memory_order_acquire);
         return buf != nullptr ? elem_load<T>(buf, e) : unwritten_of(d, e);
@@ -2182,7 +2154,7 @@ void HostWriter<T, S, V>::assign(std::int64_t i, T v) const
 {
     const std::int64_t  c = i / S;
     const auto          e = static_cast<unsigned int>(i % S);
-    ChunkDesc<T, V>&    d = a_->desc_[c];
+    ChunkDesc<T, V>&    d = a_->desc_.get()[c];
     std::atomic_ref<P*> ref(d.buf);
     P*                  buf = ref.load(std::memory_order_acquire);
     if (buf == nullptr)
@@ -2300,42 +2272,50 @@ void Array<T, S, V>::host_give_back(P* buf)
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::set_table_capacity(std::int64_t chunks)
 {
-    const auto cap = static_cast<std::size_t>(chunks);
-    auto*      d   = allocate<ChunkDesc<T, V>>(cap, where_);
-    if (n_chunks_ > 0)
-    {
-        copy(d, desc_, static_cast<std::size_t>(n_chunks_));
-    }
-    release(desc_);
-    desc_ = d;
-    release(written_);
-    written_ = allocate<unsigned>(cap * Writer<T, S, V>::table_words);
-    release(appended_);
-    appended_ = allocate<unsigned>((cap + 31) / 32 + 1);
-    release(born_);
-    born_ = allocate<unsigned>((cap + 31) / 32 + 1); // the bits of the old size dropped: a count, not a state
-    if (cap > 0)
-    {
-        zero(written_, cap * Writer<T, S, V>::table_words);
-    }
-    zero(appended_, (cap + 31) / 32 + 1);
-    zero(born_, (cap + 31) / 32 + 1);
-    release(failed_);
-    failed_capacity_ = 2 * static_cast<unsigned long long>(cap) + 1;
-    failed_          = allocate<Span>(static_cast<std::size_t>(failed_capacity_));
+    // Every new table allocated and filled before one replaces the old: a throw leaves the
+    // array as it was.
+    const auto                       cap    = static_cast<std::size_t>(chunks);
+    const auto                       bits   = (cap + 31) / 32 + 1;
+    const auto                       failed = 2 * static_cast<unsigned long long>(cap) + 1;
+    DeviceBuffer<ChunkDesc<T, V>>    desc(cap, where_);
+    DeviceBuffer<unsigned>           written(cap * Writer<T, S, V>::table_words);
+    DeviceBuffer<unsigned>           appended(bits);
+    DeviceBuffer<unsigned>           born(bits); // the bits of the old size dropped: a count, not a state
+    DeviceBuffer<Span>               failed_spans(static_cast<std::size_t>(failed));
+    DeviceBuffer<unsigned long long> seen;
+    unsigned long long               slots = seen_slots_;
     if constexpr (V == Variant::pattern)
     {
-        unsigned long long slots = 1024;
+        slots = 1024;
         while (slots < 2 * static_cast<unsigned long long>(cap) && slots < (1ULL << 21))
         {
             slots *= 2;
         }
         if (slots != seen_slots_)
         {
-            release(seen_hash_);
-            seen_slots_ = slots;
-            seen_hash_  = allocate<unsigned long long>(static_cast<std::size_t>(seen_slots_));
+            seen = DeviceBuffer<unsigned long long>(static_cast<std::size_t>(slots));
         }
+    }
+    if (n_chunks_ > 0)
+    {
+        copy(desc.get(), desc_.get(), static_cast<std::size_t>(n_chunks_));
+    }
+    if (cap > 0)
+    {
+        zero(written.get(), cap * Writer<T, S, V>::table_words);
+    }
+    zero(appended.get(), bits);
+    zero(born.get(), bits);
+    desc_            = std::move(desc);
+    written_         = std::move(written);
+    appended_        = std::move(appended);
+    born_            = std::move(born);
+    failed_          = std::move(failed_spans);
+    failed_capacity_ = failed;
+    if (seen.get() != nullptr)
+    {
+        seen_hash_  = std::move(seen);
+        seen_slots_ = slots;
     }
     cap_chunks_ = chunks;
 }
@@ -2375,21 +2355,17 @@ void Array<T, S, V>::resize(std::int64_t n, T value)
     if (nc < old_nc)
     {
         arena_.normalise();
-        kernels::release_all<T, S, V><<<256, 256>>>(desc_ + nc, old_nc - nc, arena_.ref());
+        kernels::release_all<T, S, V><<<256, 256>>>(desc_.get() + nc, old_nc - nc, arena_.ref());
         synchronize();
         free_known_ = false;
     }
+    // What may throw for want of memory first, the tables then the arena: the size and the
+    // descriptors change only after them, so that a failed growth leaves the array as it was.
     if (nc > cap_chunks_)
     {
         const std::int64_t grown = cap_chunks_ + cap_chunks_ / 2;
         set_table_capacity(nc > grown ? nc : grown);
     }
-    if (nc > old_nc)
-    {
-        kernels::init_desc<<<256, 256>>>(desc_ + old_nc, nc - old_nc, T{});
-    }
-    n_        = n;
-    n_chunks_ = nc;
     if (full_arena_ && arena_.buffers() < static_cast<unsigned long long>(nc))
     {
         // Doubled at least: a size grown a chunk at a time takes log2 arenas, not one each
@@ -2397,6 +2373,12 @@ void Array<T, S, V>::resize(std::int64_t n, T value)
         const unsigned long long more = static_cast<unsigned long long>(nc) - arena_.buffers();
         grow_arena(more > arena_.buffers() ? more : arena_.buffers());
     }
+    if (nc > old_nc)
+    {
+        kernels::init_desc<<<256, 256>>>(desc_.get() + old_nc, nc - old_nc, T{});
+    }
+    n_        = n;
+    n_chunks_ = nc;
     // [old_n, n): value. The new chunks read T{}: nothing to write when value is T{} and the
     // old size ended on a chunk boundary.
     if (n > old_n && (!same_value(value, T{}) || old_n % S != 0))
@@ -2413,7 +2395,7 @@ void Array<T, S, V>::shrink_to_fit()
     (void)compress();
     // The buffers in use moved to the range's start first: an Array(n)'s first arena, a buffer
     // per chunk, goes back past them (release_free() alone gives back only past the last one).
-    (void)arena_.compact_in_place(desc_, n_chunks_);
+    (void)arena_.compact_in_place(desc_.get(), n_chunks_);
     free_known_ = false;
     if (cap_chunks_ > n_chunks_)
     {

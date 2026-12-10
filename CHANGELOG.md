@@ -398,6 +398,22 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   export and the device's motif chunks, instead of five copies. `device_core_validation` checks
   it on the device against the host (signed char to long, overflow both ways).
 
+### Fixed
+
+- The GPU arrays when a device allocation fails (`cudaMalloc`, `hipMalloc`, `cudaMallocHost`
+  throw `std::runtime_error` through `allocate()`): the constructor of `device::Array` left the
+  blocks allocated before the failing one, `set_table_capacity()` (`resize()`, `reserve()`,
+  `shrink_to_fit()`) gave a table back before allocating its successor, so that a failure left
+  a pointer to freed memory that the destructor freed again, and the temporary blocks of
+  `finish()`, the append replay, `assign()`, `image()`, `to_host()`, the arena's compaction
+  and the re-chunk advisor were lost on an exception. The blocks now have owners (`DeviceBuffer`, `PinnedBuffer`
+  in `chunk/device/backend.h`): the arrays, the arenas and those paths give them back whatever
+  throws, and a table is replaced only once all its successors are allocated. `resize()` grows
+  the arena before it changes the size: a growth that fails leaves the array as it was.
+  `device_resize_validation` makes each allocation of a construction, a `resize()`, a
+  `reserve()` and a `shrink_to_fit()` fail in turn (`CHUNK_DEVICE_ALLOC_HOOK`, that target
+  only) and checks that no block is left nor given back twice.
+
 ## 0.4.1 -- 2026-12-07
 
 Additions and fixes, no change to the chunk library's interface (before 1.0, a PATCH).

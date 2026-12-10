@@ -41,7 +41,12 @@
  *            in four written across it, then shrink_to_fit(): the buffers in use moved to the
  *            range's start (DeviceArena::compact_in_place), the arena down to those in use and
  *            an eighth plus a piece, every element kept; then another chunk in four written
- *            (the free buffers stacked again, then a growth): every element.
+ *            (the free buffers stacked again, then a growth): every element;
+ *          - every allocation of a construction, a resize(), a reserve() and a
+ *            shrink_to_fit() made to fail in turn (the AllocHook of backend.h, built in
+ *            this target only): the exception reaches the caller, no block is left
+ *            allocated nor given back twice, and an array whose growth failed keeps its
+ *            size and elements, and grows on the next call.
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -49,7 +54,8 @@
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::snprintf
 #include <exception> // std::exception
-#include <stdexcept> // std::length_error
+#include <stdexcept> // std::length_error, std::runtime_error
+#include <string>    // std::string
 #include <vector>    // std::vector
 
 #include "chunk/device/arena.h"               // max_arenas, vm_min_granules
@@ -319,6 +325,87 @@ void run_compaction(const char* name)
     expect(wrong(a, mirror) == 0 && a.arena().in_use() == a.materialised(), line);
 }
 
+/// @brief Runs @p f with the allocation numbered @p k from now made to fail; true if it threw
+///        that failure (any other exception goes on).
+template <typename F>
+bool fails_at(long long k, F&& f)
+{
+    sd::AllocHook& h = sd::alloc_hook();
+    h.fail_at        = h.count + k;
+    try
+    {
+        f();
+    }
+    catch (const std::runtime_error& e)
+    {
+        h.fail_at = -1;
+        if (std::string(e.what()).find("test hook") == std::string::npos)
+        {
+            throw;
+        }
+        return true;
+    }
+    h.fail_at = -1;
+    return false;
+}
+
+/// @brief Each allocation of a construction, then of a growth, made to fail in turn.
+template <typename Arr>
+void run_alloc_failures(const char* name)
+{
+    using T          = typename Arr::value_type;
+    constexpr auto S = Arr::chunk_size();
+    constexpr auto s = static_cast<std::int64_t>(S);
+    std::printf("[%s allocation failures, %s, S=%u]\n", name, sizeof(T) == 8 ? "double" : "int", S);
+    char            line[200];
+    const long long live0 = sd::alloc_hook().live;
+
+    // The construction: Array(n), every allocation of it failing in turn.
+    long long k     = 0;
+    bool      leaks = false;
+    while (fails_at(k, [&] { Arr a(40 * s); }))
+    {
+        leaks = leaks || sd::alloc_hook().live != live0;
+        ++k;
+    }
+    std::snprintf(line, sizeof line, "Array(40S): %lld allocations failed in turn, live blocks %lld (want %lld)", k,
+                  sd::alloc_hook().live, live0);
+    expect(k > 0 && !leaks && sd::alloc_hook().live == live0, line);
+
+    // A growth, then a reserve() and a shrink_to_fit(), every allocation failing in turn: the
+    // array as before the call each time, then the call done without failure.
+    {
+        Arr            a(4 * s);
+        std::vector<T> mirror(static_cast<std::size_t>(4 * s));
+        for (std::size_t i = 0; i < mirror.size(); ++i)
+        {
+            mirror[i] = static_cast<T>(1 + (i * i) % 97);
+        }
+        put(a, mirror, 0, 4 * s);
+        long long  calls = 0;
+        long long  bad   = 0;
+        const auto sweep = [&](auto&& call, std::int64_t size_after)
+        {
+            for (long long j = 0; fails_at(j, call); ++j)
+            {
+                ++calls;
+                bad += a.size() == static_cast<std::int64_t>(mirror.size()) && wrong(a, mirror) == 0 ? 0 : 1;
+            }
+            mirror.resize(static_cast<std::size_t>(size_after), T{});
+        };
+        sweep([&] { a.resize(300 * s); }, 300 * s);
+        sweep([&] { a.reserve(900 * s); }, 300 * s);
+        sweep([&] { a.resize(5 * s); }, 5 * s);
+        sweep([&] { a.shrink_to_fit(); }, 5 * s);
+        std::snprintf(line, sizeof line, "resize, reserve, shrink_to_fit: %lld failures, %lld left the array changed",
+                      calls, bad);
+        expect(calls > 0 && bad == 0 && wrong(a, mirror) == 0, line);
+    }
+    std::snprintf(line, sizeof line, "the arrays destroyed: live blocks %lld (want %lld)", sd::alloc_hook().live,
+                  live0);
+    expect(sd::alloc_hook().live == live0, line);
+}
+
 template <unsigned int S>
 void run_sizes()
 {
@@ -343,6 +430,9 @@ int main()
         run_compaction<sa::zero::DeviceArray<int, 1024>>("zero");
         run_compaction<sa::zero_or_value::DeviceArray<double, 256>>("zero_or_value");
         run_compaction<sa::pattern::DeviceArray<int, 256>>("pattern");
+        run_alloc_failures<sa::zero_any::DeviceArray<double, 256>>("zero_any");
+        run_alloc_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
+        run_alloc_failures<sa::pattern::DeviceArray<int, 256>>("pattern");
     }
     catch (const std::exception& e)
     {

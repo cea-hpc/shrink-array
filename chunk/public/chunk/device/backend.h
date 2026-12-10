@@ -34,7 +34,7 @@
 #include <cstddef>   // std::size_t
 #include <stdexcept> // std::runtime_error
 #include <string>    // std::string
-#include <utility>   // std::exchange
+#include <utility>   // std::exchange, std::move, std::swap
 #include <vector>    // std::vector (VmRange)
 
 #if defined(__HIP__) || defined(__HIP_PLATFORM_AMD__)
@@ -115,6 +115,71 @@ template <typename T>
 
 /// @brief Frees what allocate_pinned() returned (nullptr: nothing); never throws.
 inline void release_pinned(void* p) noexcept;
+
+/**
+ * @brief Owns what allocate() (@p Pinned false) or allocate_pinned() (@p Pinned true) returned,
+ *        and gives it back when destroyed: an exception thrown between an allocation and its
+ *        release, in a constructor or a growth, leaks nothing.
+ * @details Movable, not copyable. get() is the pointer kernels and views take; the owner keeps
+ *          it. A replacement is a move assignment from a new owner, allocated first: if that
+ *          allocation throws, the old block is still there, still owned. An empty owner holds
+ *          nullptr, which allocate(0) also gives.
+ */
+template <typename T, bool Pinned = false>
+class Buffer
+{
+  public:
+    Buffer() noexcept = default;
+    /// @brief @p n objects of @p T (allocate(n), or allocate_pinned(n)).
+    explicit Buffer(std::size_t n) : p_(Pinned ? allocate_pinned<T>(n) : allocate<T>(n)) {}
+    /// @brief @p n objects of @p T in @p where memory (allocate(n, where)).
+    Buffer(std::size_t n, Memory where)
+        requires(!Pinned)
+        : p_(allocate<T>(n, where))
+    {
+    }
+    Buffer(const Buffer&)            = delete;
+    Buffer& operator=(const Buffer&) = delete;
+    Buffer(Buffer&& o) noexcept : p_(std::exchange(o.p_, nullptr)) {}
+    Buffer& operator=(Buffer&& o) noexcept
+    {
+        Buffer(std::move(o)).swap(*this); // the old block released by the temporary
+        return *this;
+    }
+    ~Buffer()
+    {
+        give_back(p_);
+    }
+    [[nodiscard]] T* get() const noexcept
+    {
+        return p_;
+    }
+    /// @brief The block given back now; the owner empty.
+    void reset() noexcept
+    {
+        give_back(std::exchange(p_, nullptr));
+    }
+    void swap(Buffer& o) noexcept
+    {
+        std::swap(p_, o.p_);
+    }
+
+  private:
+    static void give_back(T* p) noexcept
+    {
+        Pinned ? release_pinned(p) : release(p);
+    }
+
+    T* p_ = nullptr;
+};
+
+/// @brief Device (or managed) memory, owned: Buffer over allocate() / release().
+template <typename T>
+using DeviceBuffer = Buffer<T, false>;
+
+/// @brief Pinned host memory, owned: Buffer over allocate_pinned() / release_pinned().
+template <typename T>
+using PinnedBuffer = Buffer<T, true>;
 
 /**
  * @brief A range of device virtual addresses reserved once and backed by physical memory piece
@@ -251,6 +316,42 @@ inline void check(Error e, const char* what)
 #endif
 }
 
+#if defined(CHUNK_DEVICE_ALLOC_HOOK)
+/**
+ * @brief Test hook (device_resize_validation, built with CHUNK_DEVICE_ALLOC_HOOK; no other
+ *        build has it): allocate() and allocate_pinned() counted, the one numbered fail_at
+ *        made to throw as a failed cudaMalloc would, and the blocks not given back counted
+ *        in live (a block given back twice brings it below its start).
+ */
+struct AllocHook
+{
+    long long count   = 0;  ///< allocations asked for (n > 0)
+    long long fail_at = -1; ///< the count that throws; -1: none
+    long long live    = 0;  ///< blocks allocated and not yet given back
+};
+
+inline AllocHook& alloc_hook() noexcept
+{
+    static AllocHook h;
+    return h;
+}
+
+/// @brief Before an allocation of n > 0: throws if it is the one to fail.
+inline void alloc_hook_take()
+{
+    AllocHook& h = alloc_hook();
+    if (h.count++ == h.fail_at)
+    {
+        throw std::runtime_error("shrink_array::device: allocation failure (test hook)");
+    }
+}
+    #define CHUNK_ALLOC_HOOK_TAKE() alloc_hook_take()
+    #define CHUNK_ALLOC_HOOK_LIVE(d) (alloc_hook().live += (d))
+#else
+    #define CHUNK_ALLOC_HOOK_TAKE() (void)0
+    #define CHUNK_ALLOC_HOOK_LIVE(d) (void)0
+#endif
+
 template <typename T>
 [[nodiscard]] T* allocate(std::size_t n)
 {
@@ -259,11 +360,13 @@ template <typename T>
     {
         return nullptr;
     }
+    CHUNK_ALLOC_HOOK_TAKE();
 #if defined(CHUNK_DEVICE_HIP)
     check(hipMalloc(&p, n * sizeof(T)), "hipMalloc");
 #else
     check(cudaMalloc(&p, n * sizeof(T)), "cudaMalloc");
 #endif
+    CHUNK_ALLOC_HOOK_LIVE(1);
     return static_cast<T*>(p);
 }
 
@@ -302,6 +405,7 @@ template <typename T>
     // the device one's without these hints). Elsewhere (PCIe) the host would read GPU memory
     // across the bus: the driver's default, migration, is kept. Hints only: no failure.
     const std::size_t bytes = n * sizeof(T);
+    CHUNK_ALLOC_HOOK_TAKE();
 #if defined(CHUNK_DEVICE_HIP)
     check(hipMallocManaged(&p, bytes), "hipMallocManaged");
     int dev = 0;
@@ -333,6 +437,7 @@ template <typename T>
     }
     (void)cudaGetLastError();
 #endif
+    CHUNK_ALLOC_HOOK_LIVE(1);
     return static_cast<T*>(p);
 }
 
@@ -342,6 +447,7 @@ inline void release(void* p) noexcept
     {
         return; // no call: a destructor gives back members it never allocated (pattern's, the lost list's)
     }
+    CHUNK_ALLOC_HOOK_LIVE(-1);
 #if defined(CHUNK_DEVICE_HIP)
     (void)hipFree(p);
 #else
@@ -381,11 +487,13 @@ template <typename T>
     {
         return nullptr;
     }
+    CHUNK_ALLOC_HOOK_TAKE();
 #if defined(CHUNK_DEVICE_HIP)
     check(hipHostMalloc(&p, n * sizeof(T), hipHostMallocDefault), "hipHostMalloc");
 #else
     check(cudaMallocHost(&p, n * sizeof(T)), "cudaMallocHost");
 #endif
+    CHUNK_ALLOC_HOOK_LIVE(1);
     return static_cast<T*>(p);
 }
 
@@ -395,6 +503,7 @@ inline void release_pinned(void* p) noexcept
     {
         return;
     }
+    CHUNK_ALLOC_HOOK_LIVE(-1);
 #if defined(CHUNK_DEVICE_HIP)
     (void)hipHostFree(p);
 #else

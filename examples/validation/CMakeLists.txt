@@ -1047,6 +1047,8 @@ if (CHUNK_DEVICE_CORE_CHECK)
     add_test(NAME ${_t} COMMAND ${_t})
     set_property(TEST ${_t} PROPERTY LABELS validation)
   endforeach()
+  # device_resize_validation: the AllocHook of chunk/device/backend.h (allocations made to fail).
+  target_compile_definitions(device_resize_validation PRIVATE CHUNK_DEVICE_ALLOC_HOOK)
 
   # device_convert_validation: a host zero_any::Array <-> device::Array, in two halves:
   # the C++ one (export_array / import_array, the library) and the device one
