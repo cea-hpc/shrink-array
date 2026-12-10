@@ -85,6 +85,15 @@ the tag's checksum to the recipe.
   `finalize_parallel_phase()` went from 7.4-7.9 s to 3.9-4.0 s of a `zero_int64_1024` run
   (`--multiply 3`), and its compute time from 15.9-16.3 s to 12.2-12.4 s (std: 8.6-8.8 s); at
   128 threads, finalize 2.2-2.4 s to 1.5-1.6 s.
+- An aggregate keeps the sign of a zero member with nothing to declare (C++26 reflection). A
+  class without base whose `operator==` is the defaulted one (declared, or implied by a
+  defaulted `operator<=>`) is compared member by member with `same_value()`, built-in arrays
+  element by element: a write of `{-0.0}` over `{+0.0}` is no longer skipped, and a run of
+  `{-0.0}` no longer compresses to `{+0.0}`. Before, it took a hand-written
+  `ValueIdentity<T>` specialisation, which still wins. `identity_less()` orders those types
+  member by member too, so `zero_or_value`, which keys its tables with `ValueLess`, keeps two
+  second values that differ by the sign of a zero as two keys: sharing one, the second array
+  no longer compressed. `signed_zero_validation`'s `Vec3` has no specialisation any more.
 
 ### Fixed
 

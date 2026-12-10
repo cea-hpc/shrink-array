@@ -25,7 +25,7 @@
 // write of a -0.0 onto a +0.0 and compressed a run of -0.0 to the constant
 // +0.0: 1/x went from -inf to +inf, std::signbit and std::atan2 changed. The
 // library decides with same_value() (internal/same_value.h): the bits for
-// float and double, part by part for std::complex, ValueIdentity<T> for an
+// float and double, part by part for std::complex, member by member for an
 // aggregate.
 //
 // THE CASES (each on double, float, std::complex<double>)
@@ -40,7 +40,7 @@
 //                     it and of +0.0 side by side, compressed
 //
 //   Plus: a run of one NaN payload compresses and reads back bit for bit, and
-//   an aggregate with a ValueIdentity specialisation keeps a -0.0 member.
+//   an aggregate keeps a -0.0 member, with nothing to declare.
 //
 //   Every case compares each element's bytes with a std::vector reference
 //   (memcmp: the property is the bits, not ==).
@@ -71,7 +71,7 @@
 namespace validation::signed_zero_validation
 {
 /// Three doubles: the aggregate case. The defaulted == says {-0.0} == {+0.0};
-/// the ValueIdentity specialisation below makes the library tell them apart.
+/// the library compares the members itself and tells them apart.
 struct Vec3
 {
     auto operator<=>(const Vec3&) const = default;
@@ -84,15 +84,7 @@ struct Vec3
 };
 } // namespace validation::signed_zero_validation
 
-template <>
-struct shrink_array::ValueIdentity<validation::signed_zero_validation::Vec3>
-{
-    static bool same(const validation::signed_zero_validation::Vec3& a,
-                     const validation::signed_zero_validation::Vec3& b) noexcept
-    {
-        return same_value(a.x, b.x) && same_value(a.y, b.y) && same_value(a.z, b.z);
-    }
-};
+// No ValueIdentity specialisation: the library compares Vec3's members itself.
 
 namespace validation::signed_zero_validation
 {

@@ -32,9 +32,10 @@ namespace shrink_array
  *    are out.
  *  - **equality comparable**: compression is "every element is the constant",
  *    decided by same_value() (same_value.h): the bits for float and double
- *    (-0.0 is not +0.0), part by part for std::complex and std::array, the
+ *    (-0.0 is not +0.0), part by part for std::complex and std::array, member
+ *    by member for an aggregate whose operator== is the defaulted one, the
  *    type's own operator== otherwise (padding is not part of the value; never a
- *    memcmp of a struct). ValueIdentity<T> specialises it for an aggregate.
+ *    memcmp of a struct). ValueIdentity<T> specialises it for the rest.
  *  - **default constructible**: T{} is the first constant, the value a fresh
  *    array reads everywhere and the one a run compresses to.
  *

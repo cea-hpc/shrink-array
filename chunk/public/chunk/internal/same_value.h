@@ -38,10 +38,14 @@
  *             sign bit. The x87 format has padding bytes, so no bit_cast; a NaN
  *             is never the same as anything (as before: never compressed).
  *           - std::complex<F>, std::array<E, N>: part by part, element by element.
- *           - anything else: operator==. An aggregate of floating-point members
- *             with a defaulted operator== compares them with ==, so it keeps
- *             losing the sign of a zero member; specialise ValueIdentity<T> for
- *             it (see below) to make it exact.
+ *           - a class without base whose operator== is the defaulted member one
+ *             (declared, or implied by a defaulted operator<=>): member by
+ *             member, each with same_value(), a built-in array element by
+ *             element (C++26 reflection). A -0.0 member is not a +0.0 one, and
+ *             the padding is not read.
+ *           - anything else: operator== (a hand-written ==, a class with a
+ *             base); specialise ValueIdentity<T> for it (see below) when its ==
+ *             merges values that must read back apart.
  *
  *          ValueIdentityLess<T> is the strict weak order that agrees with it,
  *          for the containers keyed by value (value_less.h).
@@ -53,8 +57,12 @@
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uint32_t, std::uint64_t
 #include <cstring>     // std::memcpy
+#include <concepts>    // std::totally_ordered (the order of a member-wise aggregate)
 #include <tuple>       // std::tuple_size_v
-#include <type_traits> // std::is_floating_point_v, std::conditional_t
+#include <type_traits> // std::is_floating_point_v, std::conditional_t, std::is_class_v, std::is_array_v
+#include <vector>      // std::vector (consteval only: the member lists)
+
+#include <meta> // std::meta (reflection): the members of an aggregate
 
 #include "chunk/internal/host_device.h" // CHUNK_HD: the core layer, host and device
 
@@ -146,12 +154,73 @@ template <typename T>
 }
 } // namespace internal
 
+namespace internal
+{
+/// The non-static data members of @p type, declaration order.
+consteval std::vector<std::meta::info> identity_members(std::meta::info type)
+{
+    return std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked());
+}
+
+/// True when the class @p type compares member by member: no base, and a
+/// defaulted member operator== -- declared, or implied by a defaulted
+/// operator<=> (both are looked for: the implied one need not be listed).
+consteval bool has_defaulted_equality(std::meta::info type)
+{
+    if (!std::meta::bases_of(type, std::meta::access_context::unchecked()).empty())
+    {
+        return false;
+    }
+    for (std::meta::info m : std::meta::members_of(type, std::meta::access_context::unchecked()))
+    {
+        if (std::meta::is_operator_function(m) && std::meta::is_defaulted(m) &&
+            (std::meta::operator_of(m) == std::meta::operators::op_equals_equals ||
+             std::meta::operator_of(m) == std::meta::operators::op_spaceship))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// @brief Whether same_value() compares T member by member (see the file
+///        comment). The reflection is asked of class types only.
+template <typename T, bool = std::is_class_v<T>>
+struct is_memberwise_identity : std::false_type
+{
+};
+template <typename T>
+struct is_memberwise_identity<T, true> : std::bool_constant<has_defaulted_equality(^^T)>
+{
+};
+// std::complex and std::array have their own rule (part by part).
+template <typename F>
+struct is_memberwise_identity<std::complex<F>, true> : std::false_type
+{
+};
+template <typename E, std::size_t N>
+struct is_memberwise_identity<std::array<E, N>, true> : std::false_type
+{
+};
+
+/// @brief same_value() on one member: element by element for a built-in array.
+template <typename F>
+[[nodiscard]] inline bool same_member(const F& a, const F& b) noexcept;
+
+/// @brief The order of one member that agrees with same_member(): identity_less()
+///        where same_value() differs from ==, operator< otherwise, lexicographic
+///        for a built-in array.
+template <typename F>
+[[nodiscard]] inline bool member_less(const F& a, const F& b) noexcept;
+} // namespace internal
+
 /**
  * @brief Customisation point of same_value() for an element type.
  *
- * The primary template covers the arithmetic types, bool, enums, std::complex
- * and std::array (see the file comment). For an aggregate of floating-point
- * members, specialise it to compare the members with same_value():
+ * The primary template covers the arithmetic types, bool, enums, std::complex,
+ * std::array and the aggregates whose operator== is the defaulted one, which
+ * it compares member by member (see the file comment). For a type it compares
+ * with a hand-written operator== that merges values, specialise it:
  * @code
  * template <> struct shrink_array::ValueIdentity<Point3> {
  *     static bool same(const Point3& a, const Point3& b) noexcept {
@@ -223,6 +292,16 @@ CHUNK_HD inline bool ValueIdentity<T>::same(const T& a, const T& b) noexcept
         }
         return true;
     }
+    else if constexpr (internal::is_memberwise_identity<T>::value)
+    {
+        // Every member, no early exit: a handful of compares, kept branch-free.
+        bool all_same = true;
+        template for (constexpr std::meta::info f : std::define_static_array(internal::identity_members(^^T)))
+        {
+            all_same = all_same && internal::same_member(a.[:f:], b.[:f:]);
+        }
+        return all_same;
+    }
     else
     {
         return a == b;
@@ -232,12 +311,12 @@ CHUNK_HD inline bool ValueIdentity<T>::same(const T& a, const T& b) noexcept
 /**
  * @brief A strict weak order whose equivalence is same_value(), for the types
  *        same_value() treats specially (floating point, std::complex,
- *        std::array of those).
+ *        std::array of those, the member-wise aggregates).
  *
  * float/double: the order of the bit patterns (total, NaNs included; not the
  * numeric order -- the containers keyed with it only need a valid order).
- * long double: the numeric order, -0.0 before +0.0. complex and array:
- * lexicographic.
+ * long double: the numeric order, -0.0 before +0.0. complex, array and
+ * member-wise aggregate: lexicographic.
  */
 template <typename T>
 [[nodiscard]] CHUNK_HD inline bool identity_less(const T& a, const T& b) noexcept
@@ -250,10 +329,31 @@ template <typename T>
     {
         return a < b || (a == b && std::signbit(a) && !std::signbit(b));
     }
+    else if constexpr (internal::is_memberwise_identity<T>::value)
+    {
+        // Lexicographic over the members, in declaration order: the first
+        // member that differs decides.
+        int order = 0;
+        template for (constexpr std::meta::info f : std::define_static_array(internal::identity_members(^^T)))
+        {
+            if (order == 0)
+            {
+                if (internal::member_less(a.[:f:], b.[:f:]))
+                {
+                    order = -1;
+                }
+                else if (internal::member_less(b.[:f:], a.[:f:]))
+                {
+                    order = 1;
+                }
+            }
+        }
+        return order < 0;
+    }
     else
     {
         static_assert(internal::is_std_complex<T>::value || internal::is_std_array<T>::value,
-                      "identity_less: floating point, std::complex or std::array");
+                      "identity_less: floating point, std::complex, std::array or a member-wise aggregate");
         // Lexicographic: (real, imaginary) for std::complex, element by element for std::array.
         for (std::size_t i = 0; i < internal::part_count<T>(); ++i)
         {
@@ -272,9 +372,15 @@ template <typename T>
 
 namespace internal
 {
+/// @brief A member-wise aggregate (is_memberwise_identity) every member of which
+///        member_less() can order. Defined below has_identity_order, which
+///        its members are tested with.
+template <typename T, bool = is_memberwise_identity<T>::value>
+struct has_memberwise_order;
+
 /// @brief Whether same_value() differs from == for T, so that ValueLess must order by identity_less().
 template <typename T>
-struct has_identity_order : std::is_floating_point<T>
+struct has_identity_order : std::bool_constant<std::is_floating_point_v<T> || has_memberwise_order<T>::value>
 {
 };
 template <typename F>
@@ -285,6 +391,78 @@ template <typename E, std::size_t N>
 struct has_identity_order<std::array<E, N>> : has_identity_order<E>
 {
 };
+
+/// True when every member of the member-wise aggregate T has an order that
+/// agrees with same_member(): identity_less(), or its own operator<.
+template <typename T>
+consteval bool members_orderable()
+{
+    bool ok = true;
+    template for (constexpr std::meta::info f : std::define_static_array(identity_members(^^T)))
+    {
+        using M = typename[:std::meta::type_of(f):];
+        using F = std::remove_all_extents_t<M>;
+        ok      = ok && (has_identity_order<F>::value || std::totally_ordered<F>);
+    }
+    return ok;
+}
+
+template <typename T, bool Memberwise>
+struct has_memberwise_order : std::false_type
+{
+};
+template <typename T>
+struct has_memberwise_order<T, true> : std::bool_constant<members_orderable<T>()>
+{
+};
+
+template <typename F>
+inline bool same_member(const F& a, const F& b) noexcept
+{
+    if constexpr (std::is_array_v<F>)
+    {
+        for (std::size_t i = 0; i < std::extent_v<F>; ++i)
+        {
+            if (!same_member(a[i], b[i]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+    else
+    {
+        return same_value(a, b);
+    }
+}
+
+template <typename F>
+inline bool member_less(const F& a, const F& b) noexcept
+{
+    if constexpr (std::is_array_v<F>)
+    {
+        for (std::size_t i = 0; i < std::extent_v<F>; ++i)
+        {
+            if (member_less(a[i], b[i]))
+            {
+                return true;
+            }
+            if (member_less(b[i], a[i]))
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+    else if constexpr (has_identity_order<F>::value)
+    {
+        return identity_less(a, b);
+    }
+    else
+    {
+        return a < b;
+    }
+}
 } // namespace internal
 
 /**

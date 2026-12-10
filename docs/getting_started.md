@@ -432,10 +432,10 @@ threads: for the others, use the std backend.
   type that owns a resource (`std::string`) is refused at compile time. `zero_or_value` also needs an
   order on the second value: a struct of doubles declares `auto operator<=>(const T&) const =
   default;`. An element reads back the bits written: the library tells `-0.0` from `+0.0`
-  (bit comparison for `float`, `double`, `std::complex`, `std::array`), but compares the
-  members of an aggregate with its `==`, which merges the two zeros -- specialise
-  `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`) to keep the sign of a zero
-  member. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
+  (bit comparison for `float`, `double`, `std::complex`, `std::array`), in the members of an
+  aggregate too when its `==` is the defaulted one. A type with a hand-written `==` is
+  compared with it: specialise `shrink_array::ValueIdentity<T>`
+  (`chunk/internal/same_value.h`) if that `==` merges the two zeros. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
   %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
 - **`zero_or_value` compresses only to its declared second value.** Without `set_second_value()`, a
   `zero_or_value` array compresses to zero only.
