@@ -248,17 +248,25 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     else()
         # The CEA default only where it exists: on a workstation an empty
         # GCC_TOOLCHAIN_DIR leaves clang its own libstdc++ (the system one).
-        if(EXISTS "/ccc/products/gcc-15.2.0")
-            set(_chunk_default_gcc_toolchain "/ccc/products/gcc-15.2.0")
+        # The installation is under system/default: /ccc/products/gcc-15.2.0
+        # itself holds no lib/gcc, and clang given it links nothing
+        # (crtbeginS.o and -lstdc++ not found, every try_compile fails, and
+        # FindThreads stops the configure).
+        if(EXISTS "/ccc/products/gcc-15.2.0/system/default/lib/gcc")
+            set(_chunk_default_gcc_toolchain "/ccc/products/gcc-15.2.0/system/default")
         else()
             set(_chunk_default_gcc_toolchain "")
         endif()
         set(CHUNK_GCC_TOOLCHAIN_DIR "${_chunk_default_gcc_toolchain}" CACHE PATH "Path to GCC toolchain (empty: the driver's default)")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libstdc++")
-        if(CHUNK_GCC_TOOLCHAIN_DIR AND NOT EXISTS "${CHUNK_GCC_TOOLCHAIN_DIR}")
-            # A cache made before this check (or copied from the CEA) would
-            # otherwise hide every standard header.
-            message(WARNING "CHUNK_GCC_TOOLCHAIN_DIR=${CHUNK_GCC_TOOLCHAIN_DIR} does not exist: using the driver's default")
+        if(CMAKE_CXX_FLAGS MATCHES "--gcc-toolchain=")
+            # The caller's own, in CMAKE_CXX_FLAGS: a second one after it
+            # would win.
+        elseif(CHUNK_GCC_TOOLCHAIN_DIR AND NOT EXISTS "${CHUNK_GCC_TOOLCHAIN_DIR}/lib/gcc")
+            # A cache made before this check (or copied from the CEA), or a
+            # prefix above the installation, would otherwise hide every
+            # standard header or library.
+            message(WARNING "CHUNK_GCC_TOOLCHAIN_DIR=${CHUNK_GCC_TOOLCHAIN_DIR} holds no GCC installation (no lib/gcc): using the driver's default")
         elseif(CHUNK_GCC_TOOLCHAIN_DIR)
             set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} --gcc-toolchain=${CHUNK_GCC_TOOLCHAIN_DIR}")
         endif()

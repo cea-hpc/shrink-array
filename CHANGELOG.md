@@ -127,6 +127,14 @@ the tag's checksum to the recipe.
   and LLVM 22.1.6 554/554, std 538/538, serial 525/525 (`5cdb0c5a8`; its message's "21/21" counts
   the source checks only, the harnesses were not built).
 
+- A Clang configure at the CEA failed (`Could NOT find Threads`): the default
+  `CHUNK_GCC_TOOLCHAIN_DIR` was `/ccc/products/gcc-15.2.0`, which holds no GCC installation (it
+  is under `system/default`), and its `--gcc-toolchain=` came after the caller's own in
+  `CMAKE_CXX_FLAGS`, so it won: clang linked nothing (`crtbeginS.o`, `-lstdc++` not found). The
+  default is now `/ccc/products/gcc-15.2.0/system/default`, a directory without `lib/gcc` is
+  ignored with a warning, and nothing is added when `CMAKE_CXX_FLAGS` already holds a
+  `--gcc-toolchain=`.
+
 - Without OMPT (GCC's libgomp), a bare `#pragma omp parallel` -- `begin_parallel_phase()` and
   `finalize_parallel_phase()` both forgotten -- left values wrong with no message in a release
   build once the team size changed between regions (`zero_any`, 4 elements in 2^18). The check
