@@ -379,6 +379,9 @@ class Array
     ///        an append-buffer of @p append_capacity entries (0: 1% of the arena's elements,
     ///        4096 at least), for Writer::assign when the arena runs out. zero_or_value: a
     ///        @p constant other than T{} is also the second value (set_second_value()).
+    /// @throws std::length_error if @p n is negative (Array(n), Array(n, where) and
+    ///         Array(state) too), as resize() and reserve(): before, the negative chunk count
+    ///         reached the allocations and failed there, under another name.
     /// @throws std::invalid_argument in the zero variant if @p constant is not T{}.
     ///        @p where: the descriptors, the buffers and the motif table in device memory, or in
     ///        shared memory for the host's accesses too (host_view(), host_writer()).
@@ -423,6 +426,20 @@ class Array
         const std::int64_t chunks = n > 0 ? (n + S - 1) / S : 0;
         return chunks > 0 ? static_cast<unsigned long long>(chunks) : 1ULL;
     }
+
+  private:
+    /// @brief @p n, the constructor's size, if not negative.
+    /// @throws std::length_error otherwise.
+    [[nodiscard]] static std::int64_t checked_size(std::int64_t n)
+    {
+        if (n < 0)
+        {
+            throw std::length_error("shrink_array::device::Array: a negative size");
+        }
+        return n;
+    }
+
+  public:
     ~Array();
     Array(const Array&)            = delete;
     Array& operator=(const Array&) = delete;
@@ -869,7 +886,7 @@ Array<T, S, V>::Array(std::int64_t       n,
                       unsigned long long append_capacity,
                       Memory             where)
     : where_(where)
-    , n_(n)
+    , n_(checked_size(n)) // first of the members computed from n
     , n_chunks_((n + S - 1) / S)
     , cap_chunks_(n_chunks_)
     , failed_capacity_(2 * static_cast<unsigned long long>(n_chunks_) + 1)

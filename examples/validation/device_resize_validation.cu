@@ -29,7 +29,8 @@
  *          - a shrink to inside a chunk: the buffers past it back to the arena (in use ==
  *            materialised), then a growth with T{}: the cut chunk's tail reads T{}, not what
  *            it held;
- *          - reserve(): capacity, size and elements unchanged; a negative size: length_error;
+ *          - reserve(): capacity, size and elements unchanged; a negative size: length_error,
+ *            in resize(), reserve() and the constructors;
  *          - a size grown one element at a time over three chunks (push_back's way): every
  *            element, the arenas within max_arenas;
  *          - Array(S) grown to 200 chunks, then assign() of every element: nothing appended
@@ -174,6 +175,27 @@ void run(const char* name)
             ++thrown;
         }
         expect(thrown == 2 && a.size() == 4 * s, "resize(-1), reserve(-1): length_error, nothing changed");
+        thrown = 0;
+        for (const std::int64_t n : {std::int64_t{-1}, std::int64_t{-1} << 40})
+        {
+            try
+            {
+                Arr b(n); // failed in an allocation before, under another name
+            }
+            catch (const std::length_error&)
+            {
+                ++thrown;
+            }
+            try
+            {
+                Arr b(n, 4);
+            }
+            catch (const std::length_error&)
+            {
+                ++thrown;
+            }
+        }
+        expect(thrown == 4, "Array(n), Array(n, arena) with n < 0: length_error");
     }
 
     // One element at a time over three chunks.
