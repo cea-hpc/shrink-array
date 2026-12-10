@@ -12,7 +12,10 @@
 # translation units of device_convert_validation linked against one
 # libstdc++ (--gcc-install-dir under HIP); and the Kokkos facade
 # (chunk/device/kokkos_adaptor.h) with Kokkos 5.3.0 fetched, for the GH200 and
-# the MI300A.
+# the MI300A. And clang -x cuda, which backend.h supports and the design
+# keeps as the way out of nvcc: clang 18 refused an alignas after __shared__
+# that nvcc and the newer clangs take (block_write.h), and every
+# file including array.h failed.
 #
 # Every device target is named on the command line: a target the configure
 # left out (device_convert_validation when the GCC installations differ)
@@ -55,6 +58,7 @@ jobs:
               -DCMAKE_CUDA_HOST_COMPILER=g++-14
               '-DCMAKE_CUDA_ARCHITECTURES=75;90'
               -DCHUNK_KOKKOS_ARCH=HOPPER90
+              -DCHUNK_DEVICE_KOKKOS=ON
             targets: >-
               device_core_validation device_arena_validation device_write_validation
               device_assign_validation device_convert_validation device_bench
@@ -72,11 +76,32 @@ jobs:
               -DCMAKE_PREFIX_PATH=/opt/rocm
               -DCMAKE_HIP_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/14
               -DCHUNK_KOKKOS_ARCH=AMD_GFX942_APU
+              -DCHUNK_DEVICE_KOKKOS=ON
             targets: >-
               device_arena_validation device_write_validation
               device_assign_validation device_convert_validation device_bench
               device_memory_validation_zero_any device_memory_validation_zero
               kokkos_validation kokkos_shrink_bench
+          # clang 18 as the CUDA compiler: the oldest clang the nightly keeps
+          # (oldest-compilers), on a CUDA 12 toolkit (clang 18 knows up to 12.3
+          # and takes 12.6 with a warning; CUDA 13 dropped what its CMake
+          # detection compiles for). libstdc++ 13: clang 18's device side
+          # refuses the __float128 of libstdc++ 14's <limits>. No Kokkos: its
+          # clang CUDA build is another matter. The targets that include array.h.
+          - name: CUDA 12.6 (clang 18)
+            image: nvidia/cuda:12.6.3-devel-ubuntu24.04@sha256:392c0df7b577ecae17a17f6ba7f2009c217bb4422f8431c053ae9af61a8c148a
+            lang: CUDA
+            extra_packages: clang-18
+            cmake_args: >-
+              -DCMAKE_CUDA_COMPILER=clang++-18
+              -DCUDAToolkit_ROOT=/usr/local/cuda
+              '-DCMAKE_CUDA_ARCHITECTURES=75;90'
+              '-DCMAKE_CUDA_FLAGS=-Wno-unknown-cuda-version --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13'
+              -DCHUNK_DEVICE_KOKKOS=OFF
+            targets: >-
+              device_core_validation device_arena_validation device_write_validation
+              device_assign_validation device_api_validation device_range_validation
+              device_bench
     env:
       CC: gcc-14
       CXX: g++-14
@@ -88,7 +113,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             if apt-get update -q && apt-get install -y -q --no-install-recommends \
-                 g++-14 cmake ninja-build git libbz2-dev; then
+                 g++-14 cmake ninja-build git libbz2-dev ${{ matrix.extra_packages }}; then
               break
             fi
             [ "$attempt" = 3 ] && exit 1
@@ -97,6 +122,7 @@ jobs:
           g++-14 --version
           cmake --version
           if [ "${{ matrix.lang }}" = CUDA ]; then /usr/local/cuda/bin/nvcc --version; else /opt/rocm/llvm/bin/clang++ --version; fi
+          if [ -n "${{ matrix.extra_packages }}" ]; then clang++-18 --version; fi
           # The container runs as root, the checkout belongs to the runner's
           # user: without this, git refuses the tree and the build stamp
           # (git describe) has no revision.
@@ -109,7 +135,6 @@ jobs:
           -DCHUNK_BUILD_DYN=OFF
           -DCHUNK_BUILD_VALIDATION=ON
           -DCHUNK_DEVICE_CORE_CHECK=ON
-          -DCHUNK_DEVICE_KOKKOS=ON
           -DCHUNK_DEVICE_LANGUAGE=${{ matrix.lang }}
           ${{ matrix.cmake_args }}
       - name: Build the device targets
