@@ -101,6 +101,18 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- LLVM OpenMP builds at 256 threads (GH200, `zero_any`): the write path's Dekker flag
+  `dekker::asymmetric_mode`, read by every write, shared its cache line with
+  `num_thread_flushing` (one `fetch_add` / `fetch_sub` per flush) and the heavy-barrier counters:
+  `alignas(128)` on a variable aligns only its start, and the compiler packed other globals after
+  it. 92 % of the cycles of `assign_impl<double>` stalled on that line; the init loops of
+  `shrink_bench zero_any@dyn` took 5.1 s instead of 2.0 s, slower at 256 threads than at 128.
+  These globals are now `IsolatedAtomic<T>` (`alignas(128)` on the type, `sizeof` 128): llvm 256
+  threads 10.5 -> 7.5 s, computation unchanged, gnu unchanged (its layout was not exposed).
+  Validated with the harnesses (`-DCHUNK_BUILD_VALIDATION=ON`, Release) on MI300A: OpenMP GCC 16.1
+  and LLVM 22.1.6 554/554, std 538/538, serial 525/525 (`5cdb0c5a8`; its message's "21/21" counts
+  the source checks only, the harnesses were not built).
+
 - Without OMPT (GCC's libgomp), a bare `#pragma omp parallel` -- `begin_parallel_phase()` and
   `finalize_parallel_phase()` both forgotten -- left values wrong with no message in a release
   build once the team size changed between regions (`zero_any`, 4 elements in 2^18). The check
