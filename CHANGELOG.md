@@ -122,6 +122,16 @@ the tag's checksum to the recipe.
   `zero_or_value`, `zero_any`) now takes the team only above 500 chunks and outside a region,
   the bound the census already used: 0.012 s at 320 threads, as at 1 thread.
 
+- `zero_any`, GCC builds: the second-value registry's lock-free lookups (`index_table`, `head`,
+  `region_begin`) shared a cache line with what every registration of a new value writes
+  (`insert_mutex`, the cached `tail`), so threads registering values slowed the others' lookups.
+  The written fields (`insert_mutex`, `tail`, `region_used`, `free_ids_count`) now each fill
+  their own 128-byte line (`chunk/internal/isolated.h`: `IsolatedAtomic`, `IsolatedMutex`,
+  `IsolatedValue`, alignas on the type, whatever the linker puts next to them). GH200,
+  `shrink_bench zero_any@dyn`: GCC 8.07 -> 7.53 s at 128 threads, 8.30 -> 7.68 s at 256 (the
+  init loops that register the second values 1.50 -> 0.76 s); LLVM, whose layout already kept
+  the lock apart, unchanged within 2 % (`2c34ddaf4`).
+
 - LLVM OpenMP builds at 256 threads (GH200, `zero_any`): the write path's Dekker flag
   `dekker::asymmetric_mode`, read by every write, shared its cache line with
   `num_thread_flushing` (one `fetch_add` / `fetch_sub` per flush) and the heavy-barrier counters:
