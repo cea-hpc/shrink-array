@@ -330,6 +330,12 @@ class ReusePools
      */
     static std::vector<T*>& get_reuse_list(int thr_rank) noexcept;
 
+    /// @brief How many ranks get_reuse_list(int) can address at the ambient
+    ///        geometry: its per-size lists when that size has them, the legacy
+    ///        store otherwise (which a variant that never parks there leaves
+    ///        empty). A rank at or past it must not be passed.
+    [[nodiscard]] static int reuse_list_ranks() noexcept;
+
     /**
      * @brief Reuse list for an EXPLICIT geometry, ignoring the ambient size.
      *

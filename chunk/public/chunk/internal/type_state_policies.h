@@ -39,10 +39,10 @@ namespace shrink_array
 // Forward declarations breaking the include cycle chunk_func.h -> zero_chunk.h -> zero_proxy.h ->
 // THIS file -> chunk_func.h: when chunk_func.h is the entry point, its
 // templates are not yet declared here (#pragma once skips it), and the explicit
-// load_balance_reuse_lists<T>() calls below need a declaration. Defined in chunk_func.h.
-template <typename T>
+// load_balance_reuse_lists<ChunkT, T>() calls below need a declaration. Defined in chunk_func.h.
+template <template <typename> class ChunkT, typename T>
 bool need_load_balance_reuse_lists();
-template <typename T>
+template <template <typename> class ChunkT, typename T>
 void load_balance_reuse_lists();
 
 /**
@@ -94,7 +94,7 @@ class TypeStateParallelImpl<ChunkT, T, true> : public virtual TypeStateParallelI
     ///          buffers its neighbours need. Delegates to the free function that owns the policy.
     void load_balance_reuse_list() override
     {
-        load_balance_reuse_lists<T>();
+        load_balance_reuse_lists<ChunkT, T>();
     }
     void flush_all_deferred(bool in_parallel, bool& have_flushed) override;
     void destroy_after_flush(bool in_parallel) override;
@@ -105,7 +105,7 @@ class TypeStateParallelImpl<ChunkT, T, true> : public virtual TypeStateParallelI
     /// @return True when load_balance_reuse_list() would be worth calling.
     [[nodiscard]] bool need_load_balance_reuse_list() const override
     {
-        return need_load_balance_reuse_lists<T>();
+        return need_load_balance_reuse_lists<ChunkT, T>();
     }
     std::size_t clear_reuse_list_prepare() override;
     void        clear_reuse_list_screen(int bucket) override;

@@ -108,6 +108,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `load_balance_reuse_list()` crashed (SIGSEGV) in the `zero_any` and `zero_or_value` builds:
+  it read the `zero` variant's free-block lists whatever the build, and indexed them for every
+  rank up to the rank bound, past the end of a list that variant never sized.
+  `need_load_balance_reuse_list()` read the same wrong lists, so answered `false`. Both now read
+  the build's own variant, at the ambient geometry, for the ranks its lists hold.
+  `pool_accounting_validation` calls them with buffers parked.
+
 - OpenMP builds: destroying an array woke the whole team to park its buffers, even a small
   array in a serial program. 2,000 arrays of 65,536 `double` (257 chunks) took 2.5 s to destroy
   at 320 threads on Turin (1.2 s with `OMP_WAIT_POLICY=active`), 0.01 s at 1 thread, and the
