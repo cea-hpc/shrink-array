@@ -1613,10 +1613,11 @@ void fill_ten(const T& t, Int sz, Int interval)
 ///        stores covers, for its fourteen arrays, in one kernel before it (Writer::prepare):
 ///        one chain of claim and publication per chunk in parallel instead of one per array in
 ///        each thread, and no thread waiting on another's claim.
-inline const bool g_prepare = []
+///        KSB_PREPARE=2: the rewrite's non-constant iterations only (k % 4 != 0).
+inline const int g_prepare = []
 {
     const char* e = std::getenv("KSB_PREPARE");
-    return e != nullptr && e[0] == '1';
+    return e != nullptr ? std::atoi(e) : 0;
 }();
 
 template <typename Store>
@@ -1698,7 +1699,7 @@ void around_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& wi
     const auto kd    = static_cast<double>(k);
     if constexpr (shrink_store_s<Store> != 0)
     {
-        if (g_prepare)
+        if (g_prepare == 1)
         {
             prepare_range<shrink_store_s<Store>>(w, t, begin, win.start0);
             prepare_range<shrink_store_s<Store>>(w, t, e0, after);
@@ -1818,7 +1819,7 @@ void rewrite_all(const Store& st, const Ten& ten, Int sz, Int k, const Window& w
     const Int  t1 = win.t1, t2 = win.t2;
     if constexpr (shrink_store_s<Store> != 0)
     {
-        if (g_prepare)
+        if (g_prepare == 1 || (g_prepare == 2 && k % 4 != 0))
         {
             prepare_range<shrink_store_s<Store>>(w, t, win.start0, win.end0);
         }
