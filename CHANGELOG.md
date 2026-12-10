@@ -57,6 +57,9 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `a[i] = {x, y, z};` compiles, as on a `std::vector`, for a class element type (an aggregate,
+  `std::array`, `std::complex`): the assignment of `ElementRef` was a template on the operand
+  type alone, and a braced list has no type to deduce it from.
 - `stress` tests (`-DCHUNK_VALIDATION_STRESS=ON`, `ctest -L stress`, off by default): every
   validation harness with thread counts also at the counts of `CHUNK_VALIDATION_STRESS_THREADS`
   (`32;64`; a big node's core count), and at 8 threads with one write in 5 deferred and one
