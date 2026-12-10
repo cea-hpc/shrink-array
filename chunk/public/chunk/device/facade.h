@@ -306,10 +306,20 @@ class ArrayCore
         return a_->stats();
     }
 
-    /// @brief Bytes the array holds now: the buffers of its materialised chunks, its
-    ///        descriptors, its other tables (table_bytes()), and in pattern its motifs (the
-    ///        arena's free buffers apart: see arena_bytes()).
+    /// @brief Bytes the array's chunks use now: the buffers of its materialised chunks, its
+    ///        descriptors, its other tables (table_bytes()), and in pattern its motifs. Not
+    ///        what the device holds for it: the arena's free buffers are left out (footprint()).
     [[nodiscard]] std::size_t bytes() const;
+
+    /// @brief Bytes the device holds for the array: bytes() with the arena's free buffers.
+    /// @details An Array(n) starts with a first arena of a buffer per chunk, the flat array's
+    ///          memory, and keeps it while any chunk holds a buffer: compress() and
+    ///          shrink_to_fit() give back only arenas (or pieces of the first arena's range)
+    ///          past the last buffer in use, and compress() only when it folds a chunk, past a
+    ///          reserve sized on the recent phases. Such an array's footprint() stays at the
+    ///          flat size whatever bytes() says; Array(n, arena_buffers) with a small first
+    ///          arena grows from it.
+    [[nodiscard]] std::size_t footprint() const;
 
     /// @brief Bytes of the tables besides the descriptors and buffers (Array::table_bytes()):
     ///        the `written` bitmap, the failed-span list, the arena's bookkeeping, ...
@@ -319,7 +329,7 @@ class ArrayCore
     }
 
     /// @brief Bytes of buffers the arena has reserved, in use or free.
-    [[nodiscard]] std::size_t arena_bytes() noexcept
+    [[nodiscard]] std::size_t arena_bytes() const noexcept
     {
         return static_cast<std::size_t>(a_->arena().buffers()) * device::Array<T, S, V>::slot_bytes;
     }
@@ -350,6 +360,15 @@ std::size_t ArrayCore<T, S, V>::bytes() const
     }
     return static_cast<std::size_t>(materialised()) * device::Array<T, S, V>::slot_bytes +
            static_cast<std::size_t>(a_->n_chunks()) * sizeof(ChunkDesc<T, V>) + a_->table_bytes() + motifs;
+}
+
+template <typename T, unsigned int S, Variant V>
+std::size_t ArrayCore<T, S, V>::footprint() const
+{
+    // The materialised chunks' buffers are the arena's; the larger count, should one ever not be.
+    const std::size_t held = static_cast<std::size_t>(materialised()) * device::Array<T, S, V>::slot_bytes;
+    const std::size_t free = arena_bytes() > held ? arena_bytes() - held : 0;
+    return bytes() + free;
 }
 
 /**
@@ -490,6 +509,12 @@ class DynArrayCore
     [[nodiscard]] std::size_t bytes() const
     {
         return visit([](const auto& x) { return x.bytes(); });
+    }
+
+    /// @brief Array::footprint() at the current chunk size.
+    [[nodiscard]] std::size_t footprint() const
+    {
+        return visit([](const auto& x) { return x.footprint(); });
     }
 
     /// @brief Array::table_bytes() at the current chunk size.

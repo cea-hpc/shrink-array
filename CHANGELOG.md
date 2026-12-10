@@ -73,6 +73,14 @@ the tag's checksum to the recipe.
   harnesses ran at 8 threads at most, where those give-ups hardly ever happen. A release now
   runs them on a Grace and a Turin node (docs/contributing.md, section 2).
 
+- The device facades' `footprint()` (`KokkosArray`, `ArcaneArray`, their `DynArray`): what the
+  device holds for the array, the arena's free buffers included. `bytes()` leaves them out: an
+  array made by `DeviceArray(n)` starts with a first arena of a buffer per chunk, the flat
+  array's memory, kept while any chunk holds a buffer (`shrink_to_fit()` included).
+  `kokkos_getting_started` and `arcane_getting_started` printed `bytes()` as the memory held:
+  41 % of the flat array on a T1000, where the device held 104 %. They print `footprint()` now,
+  `bytes()` beside it, and the figure after `shrink_to_fit()`.
+
 ### Changed
 
 - Nothing on stdout unless asked. The start-up banner (`Using "fast allocator" for chunks`), the

@@ -758,6 +758,12 @@ class Array
         return arena_;
     }
 
+    /// @brief The arena, read only.
+    [[nodiscard]] const DeviceArena<P, slot_units_v<T, S>>& arena() const noexcept
+    {
+        return arena_;
+    }
+
   private:
     struct NoFunction
     {

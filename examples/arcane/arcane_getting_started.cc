@@ -158,8 +158,14 @@ int run()
     std::printf("arcane_getting_started: n = %lld doubles, %ld wrong\n", static_cast<long long>(n), wrong);
     std::printf("  %llu chunks folded by compress(); %llu of %lld chunks hold a buffer\n", folded, a.materialised(),
                 static_cast<long long>((n + a.chunk_size() - 1) / a.chunk_size()));
-    std::printf("  %.3f GB held against %.3f GB flat (%.1f %%)\n", static_cast<double>(a.bytes()) / 1e9, flat_gb,
-                100.0 * static_cast<double>(a.bytes()) / 1e9 / flat_gb);
+    // footprint(): what the device holds, the arena's free buffers included; bytes(): what the
+    // chunks use (see kokkos_getting_started).
+    const double held_gb = static_cast<double>(a.footprint()) / 1e9;
+    std::printf("  %.3f GB held against %.3f GB flat (%.1f %%); the chunks use %.3f GB\n", held_gb, flat_gb,
+                100.0 * held_gb / flat_gb, static_cast<double>(a.bytes()) / 1e9);
+    a.shrink_to_fit(queue);
+    const double fit_gb = static_cast<double>(a.footprint()) / 1e9;
+    std::printf("  after shrink_to_fit(): %.3f GB held (%.1f %%)\n", fit_gb, 100.0 * fit_gb / flat_gb);
     return wrong == 0 ? 0 : 1;
 }
 

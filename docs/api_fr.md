@@ -307,7 +307,12 @@ au-delà de `n` les chunks rendent leur tampon), `reserve(n)`, `clear()`, `shrin
 depuis l'hôte (`to_host()` copie tous les éléments). `KokkosArray` a les mêmes
 membres en plus de ses phases (`write()` ... `end_write()`, `read()`, `parallel_for_chunks`,
 `compress()`), conversion et `to_host()` compris ; ceux qui tournent sur le device font d'abord
-un fence Kokkos. Un programme Kokkos de la création aux lectures : [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
+un fence Kokkos. `bytes()` est ce qu'utilisent les chunks, `footprint()` ce que le device garde
+pour le tableau, buffers libres de l'arène compris. Un tableau créé par `DeviceArray(n)` garde la
+taille du tableau plat tant qu'un chunk a un buffer, `shrink_to_fit()` compris : sa première arène
+n'est rendue que vide, et `compress()` comme `shrink_to_fit()` ne rendent que ce qui est au-delà du
+dernier buffer utilisé. `DeviceArray(n, arena_buffers, ...)` avec une petite première arène part de
+celle-ci. Un programme Kokkos de la création aux lectures : [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
 `ArcaneArray` est la même façade pour l'API accélérateur d'Arcane : `write(queue)` et `read(queue)`
 donnent les accès que capture un `RUNCOMMAND_LOOP1`, `end_write(queue)`, `compress(queue)`,
 `resize(queue, n, v)`, `reserve(queue, n)`, `clear(queue)`, `shrink_to_fit(queue)`,
