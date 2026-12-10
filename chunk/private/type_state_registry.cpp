@@ -143,6 +143,7 @@ void begin_parallel_phase()
         chunk_rank_cache() = CHUNK_PMP_THREAD_RANK;
     }
     phase_guard::check_begin(); // finalize forgotten before this region: stops, in every build
+    chunk_level0_release();     // a phase boundary: no host thread holds level 0 (pmp_chunk.h)
     // One top-level team at a time (phase_guard::teams): each thread of a
     // top-level team takes its rank for the phase; a rank already held by
     // another thread is refused.

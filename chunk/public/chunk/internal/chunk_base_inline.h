@@ -1139,7 +1139,9 @@ T* ChunkBase<T, Derived>::first_value_ptr() noexcept
     }
     else
     {
-        return first_value_buffer_.data();
+        // const_cast: chunks hold T*, never written through on this buffer
+        // (written() is false on a chunk pointing here); a stray write faults.
+        return const_cast<T*>(first_value_buffer_.data());
     }
 }
 

@@ -24,8 +24,75 @@
 #include <stdio.h>  // fileno: POSIX, not declared by <cstdio>
 #include <unistd.h> // isatty
 
+#include "chunk/log.h" // logging::enabled, CHUNK_LOG_ALWAYS (the end-of-life census)
+
 namespace shrink_array
 {
+
+/// @brief Whether an array's end-of-life census is written: CHUNK_LOG lets
+///        channel compress through at level info (`CHUNK_LOG=compress=info`).
+/// @details Off by default (docs/environment_variables.md): a program that
+///          builds work arrays in a loop got one line each on stdout, and paid
+///          the census -- a scan of every materialised chunk -- to print it.
+[[nodiscard]] inline bool exit_census_shown() noexcept
+{
+    return logging::enabled(logging::Channel::compress, logging::Level::info);
+}
+
+/**
+ * @brief Run an array's end-of-life census and, when it is shown, hand its
+ *        lines to the log (channel compress, level info).
+ * @details @p print is the array's print_compression_stats(std::ostream&): it
+ *          counts, feeds the CHUNK_STATS counters and formats. The text goes
+ *          through the log rather than to stdout, so it follows CHUNK_LOG_FILE
+ *          and the program's sink; the colour sequences, chosen for a
+ *          terminal on stdout, are dropped. The caller decides whether the
+ *          census runs at all (exit_census_shown(), or a CHUNK_STATS build).
+ *          noexcept: this runs from destructors, and a log line that cannot be
+ *          formatted (std::bad_alloc) is given up, never std::terminate().
+ * @param print called once with the stream the census is written to.
+ */
+template <typename Print>
+void exit_census(Print&& print) noexcept
+{
+    try
+    {
+        std::ostringstream text;
+        print(text);
+        if (!exit_census_shown())
+        {
+            return; // a CHUNK_STATS build: the counters were what was wanted
+        }
+        const std::string all = text.str();
+        std::string       line;
+        for (std::size_t i = 0; i <= all.size(); ++i)
+        {
+            if (i == all.size() || all[i] == '\n')
+            {
+                if (!line.empty())
+                {
+                    CHUNK_LOG_ALWAYS(compress, "{}", line);
+                }
+                line.clear();
+            }
+            else if (all[i] == '\033')
+            {
+                // An SGR sequence, ESC [ ... m: skipped up to its final byte.
+                while (i < all.size() && all[i] != 'm')
+                {
+                    ++i;
+                }
+            }
+            else
+            {
+                line += all[i];
+            }
+        }
+    }
+    catch (...) // NOSONAR(cpp:S2738): a log line, given up whatever failed
+    {
+    }
+}
 
 /// @brief Formatted per-array compression stats, shared by zero / zero_or_value /
 ///        zero_any.
