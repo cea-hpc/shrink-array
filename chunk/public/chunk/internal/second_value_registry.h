@@ -79,6 +79,7 @@
 #include "chunk/config.h"                        // build_config::any_check, second_value_indexed
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/isolated.h"             // IsolatedAtomic / IsolatedMutex / IsolatedValue
 #include "chunk/log.h"                           // CHUNK_LOG (the identifier and index warnings)
 #include "chunk/internal/same_value.h"           // same_value
 
@@ -689,7 +690,9 @@ class GlobalVecHolder
     static inline std::atomic<Segment<T>*> head{nullptr};
     // Cached tail segment: O(1) cold-path append. Mutated only under insert_mutex or
     // single-threaded (init/clear); index_clear nulls it and the next append re-seeds it.
-    static inline Segment<T>* tail{nullptr};
+    // Isolated: written by every registration, next to the globals the lock-free
+    // lookups read (index_table, value_by_id, region_begin).
+    static inline IsolatedValue<Segment<T>*> tail{};
 
     /**
      * @brief Serialises the COLD path only: registering a genuinely new value.
@@ -698,8 +701,10 @@ class GlobalVecHolder
      *          structure. The hot path never takes it.
      * @note A std::mutex rather than a spinlock on purpose: the critical
      *       section allocates (the index tables), and is not short.
+     *       IsolatedMutex: every registration writes its line, which must not
+     *       hold a global the lock-free lookups read.
      */
-    static inline std::mutex insert_mutex;
+    static inline IsolatedMutex insert_mutex;
 
     /**
      * @brief Set once if index_publish() ever exhausts its probe budget.
@@ -816,8 +821,8 @@ class GlobalVecHolder
     ///        reaches zero, not before. @see clear_if_last
     static inline std::atomic<int> ref_count{0};
 
-    static inline std::byte*               region_end = nullptr; ///< One past the reservation.
-    static inline std::atomic<std::size_t> region_used{0};       ///< Bump offset, in bytes.
+    static inline std::byte*                  region_end = nullptr; ///< One past the reservation.
+    static inline IsolatedAtomic<std::size_t> region_used{0}; ///< Bump offset, in bytes (one store per registration).
 
     /// @brief The identifiers region_alloc() hands out: max_ids, or fewer
     ///        under CHUNK_SECOND_VALUE_ID_LIMIT (read once in region_init(); it
@@ -833,7 +838,7 @@ class GlobalVecHolder
     static std::vector<std::uint32_t>&                                     free_ids; // defined below the class (nvc++)
     /// @brief free_ids.size(), readable without the lock (free_id_count());
     ///        written with free_ids, under #insert_mutex or at the last clear.
-    static inline std::atomic<std::size_t> free_ids_count{0};
+    static inline IsolatedAtomic<std::size_t> free_ids_count{0};
 
     /// @brief The live table. Null until the first publish; readers that see
     ///        null miss and take the cold path, which is always correct.
