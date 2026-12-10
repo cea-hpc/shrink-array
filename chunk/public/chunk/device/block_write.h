@@ -654,7 +654,8 @@ template <int BLOCK>
 {
     constexpr int per_thread = static_cast<int>(S) / BLOCK;
     // Raw storage: a __shared__ T may not have a constructor (std::complex); T is trivially copyable.
-    __shared__ alignas(T) unsigned char s_value[sizeof(T)];
+    // alignas first: clang 18 -x cuda refuses it after __shared__ (a GNU attribute).
+    alignas(T) __shared__ unsigned char s_value[sizeof(T)];
     __shared__ int                      s_folded;
     T&                                  value = *reinterpret_cast<T*>(s_value);
     const int                           t     = static_cast<int>(threadIdx.x);
