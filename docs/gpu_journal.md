@@ -1914,3 +1914,49 @@ unchanged. The GH200 (same validations, 15 with device_core_validation) gains no
 nothing: its copies were cheap (`release_free()` 11 ms with the counters, copies 1.3, unmapping
 4.7), `compress()` 20.4-21.0 -> 19.8-21.7 ms, the loop 277-282 -> 273-288 (4 rounds, large
 windows), small windows 126-132 -> 123-128.
+
+## The write kernels profiled, and their chunks materialised ahead (December 2026, at 21539e031): not kept
+
+The writes around the window (6-10x flat) and the window's rewrite (6-9x) had three attempts
+dropped without a profile (descriptor loads ahead, device-scope loads, the buffer cache).
+kokkos_shrink_bench zero_any 2^27, 1/64, Nsight Compute 2025.2 on an A100 (Nsight Compute has
+no SBSA build on inti: the A100 stands for the H100) and rocprofv3 on the MI300A; `wpg.sh` in
+`wprof`, results in `prof-a100` and `prof-mi300a`.
+
+| kernel (a call) | flat | shrink | what the shrink kernel does |
+|---|---|---|---|
+| rewrite, large windows, A100 | 32 us | 226 to 416 us | DRAM 1.6 %, L2 hit 94 %, 3.4x the instructions, long scoreboard 78 % |
+| rewrite, large windows, MI300A | 24 us | 126 to 340 us | waves 81 % waiting, 33x the vector loads, 17x the scalar instructions |
+| around, A100 and MI300A | 6 to 7 us | 40 to 90 us | 2 to 4 blocks (6 wavefronts), ~135 dependent loads a wavefront |
+
+- **The rewrite waits on materialisations, not on memory.** A100, by source line: about 45 % of
+  the samples in the claim (`wait_claim`'s loop, block_write.h:815-828, and the CAS, :904), 30 %
+  in the descriptor's load and the constant's test (:1060-1062); 87 x 10^6 claim waits in 40
+  iterations. The window's chunks were folded by the last `compress()`: each array's first
+  write into a chunk claims it, takes a buffer and publishes it while the chunk's other warps
+  wait, and a thread does it array after array, fourteen in program order.
+- **The writes around the window are one chain per array.** 512 elements before the window and
+  256 after, one or two chunks an array: a thread materialises them one array after the other,
+  the kernel lasts about fourteen materialisations; flat, it is a launch.
+
+**The chunks materialised ahead** (branch `exp-prepare`, 23077eb80): `Writer::prepare(c)` does
+what a claim's winner does (an empty buffer published fresh) without writing an element, and
+`KSB_PREPARE` calls it from one kernel, one thread per (array, chunk), before the write kernel.
+Same binary, 4 interleaved rounds, checksums equal everywhere:
+
+| KSB_PREPARE | rewrite, large (MI300A / A100) | the loop, large (MI300A / A100) | why |
+|---|---|---|---|
+| 0 | 46 / 72.6 ms | 558-566 / 473 ms | |
+| 1: around and rewrite, every array over the range | 29.6 / 37 ms | 591-593 / 477 ms | around +40 % (two launches for 2 to 4 chunks); chunks that only get constants materialised: rmw +10 %, compress() +35 %, 0.52 GB of free buffers at the end against 0.335 |
+| 2: rewrite's non-constant iterations, every array | 34 / 46.6 ms | 583-587 / 475 ms | the same, smaller |
+| 3: rewrite's non-constant iterations, each array over the range it writes with other values (not a4 nor a5) | 36 / 50.5 ms | 546-549 / 456 ms | memory unchanged (0.341 GB free), compress() +3 ms, claim waits / 2.8 |
+
+Small windows: A100 unchanged, MI300A's rewrite 18 -> 22 ms with 3 (a launch for a dozen
+chunks).
+
+Not kept: the gain is 2 to 4 % of the loop, on large windows only, and only when the caller
+names each array's non-constant range; a range too wide gives it back to rmw and `compress()`.
+As an API it would be a hint (`prepare_write(lo, hi)` per array, nothing under some tens of
+chunks), worth adding if a real code shows the pattern at scale. What the profile settles: the
+write path's cost is the materialisations' latency chained array after array, and its waits;
+the take()'s own latency, which the earlier attempts went after, is a part of it.
