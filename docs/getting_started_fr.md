@@ -214,8 +214,9 @@ int main()
 5. **`shrink_to_fit()`** lance une passe de compression complète, en un point séquentiel (§5). Il
    n'est pas nécessaire de l'appeler : les chunks sont compressés pendant l'exécution. Il sert
    à récupérer la mémoire à un moment précis.
-6. **La destruction du tableau** rend ses tampons. La bibliothèque affiche alors une ligne par
-   tableau, avec son taux de compression.
+6. **La destruction du tableau** rend ses tampons. Avec `CHUNK_LOG=compress=info`, la
+   bibliothèque journalise alors une ligne par tableau, avec son taux de compression ; par
+   défaut elle n'écrit rien.
 7. **La paire d'arrêt**, en fin de programme, après le dernier tableau. Facultative elle aussi :
    le processus peut simplement se terminer. Si un tableau vit encore (global ou `static`,
    détruit après le retour de `main`), la paire garde ce dont il aura besoin et ne fait que
@@ -450,8 +451,9 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   relit avec les bits écrits : la bibliothèque distingue `-0.0` de `+0.0` (comparaison des
   bits pour `float`, `double`, `std::complex`, `std::array`), y compris dans les membres d'un
   agrégat dont le `==` est celui par défaut. Un type au `==` écrit à la main est comparé avec
-  lui : spécialiser `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`) si ce
-  `==` confond les deux zéros. Sur un élément
+  lui : si ce `==` confond les deux zéros, spécialiser `shrink_array::ValueIdentity<T>`
+  (`chunk/internal/same_value.h`), ou écrire `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le
+  type, avec tous les membres dans l'ordre. Sur un élément
   `bool`, `a[i] += 1` et les autres affectations arithmétiques (`-= *= /= %= <<= >>=`) ne
   compilent pas : écrire `=`, `&=`, `|=` ou `^=`.
 - **`zero_or_value` ne compresse qu'à sa seconde valeur déclarée.** Sans `set_second_value()`, un

@@ -42,6 +42,12 @@
 //   Plus: a run of one NaN payload compresses and reads back bit for bit, and
 //   an aggregate keeps a -0.0 member, with nothing to declare.
 //
+//   second-value-keys (zero_or_value): two arrays whose second values differ
+//   only in the sign of a zero member, each filled with its own, compress
+//   entirely -- two keys of ValueLess. With operator< for the order, the
+//   aggregate's two values were one key: the first array kept 80 % of its
+//   buffers, unmatched (CHUNK_VALUE_IDENTITY now writes less()).
+//
 //   Every case compares each element's bytes with a std::vector reference
 //   (memcmp: the property is the bits, not ==).
 //
@@ -84,7 +90,8 @@ struct Vec3
 };
 } // namespace validation::signed_zero_validation
 
-// No ValueIdentity specialisation: the library compares Vec3's members itself.
+// No ValueIdentity specialisation: the library compares Vec3's members itself
+// (C++26 reflection; CHUNK_VALUE_IDENTITY is for a type with a hand-written ==).
 
 namespace validation::signed_zero_validation
 {
@@ -375,6 +382,57 @@ static int run_type(const char* type_name)
     return fails;
 }
 
+/// second-value-keys: arrays a and b, second values @p sa and @p sb that differ
+/// only in the sign of a zero, each filled with its own and compressed: every
+/// chunk of both must compress, and read back bit for bit.
+template <typename T>
+static int run_second_value_keys(const char* type_name, const T& sa, const T& sb)
+{
+    if constexpr (!requires(Array<T> a, const T& v) { a.set_second_value(v); })
+    {
+        return 0;
+    }
+    else
+    {
+        Array<T>   probe(1);
+        const auto csz = static_cast<long>(probe.chunk_size());
+        probe.clear();
+        const long n = 16 * csz;
+
+        Array<T> a(n);
+        Array<T> b(n);
+        a.set_second_value(sa);
+        b.set_second_value(sb);
+        for (long i = 0; i < n; ++i)
+        {
+            a[i] = sa;
+            b[i] = sb;
+        }
+        compress_all(a);
+        compress_all(b);
+        long kept_a = 0;
+        long kept_b = 0;
+        for (long c = 0; c < n / csz; ++c)
+        {
+            const auto index = static_cast<decltype(a.size())>(c * csz);
+            kept_a += a.written(index) ? 1 : 0;
+            kept_b += b.written(index) ? 1 : 0;
+        }
+        int fails = verify(type_name, "second-value-keys a", a, std::vector<T>(static_cast<std::size_t>(n), sa)) +
+                    verify(type_name, "second-value-keys b", b, std::vector<T>(static_cast<std::size_t>(n), sb));
+        if (kept_a != 0 || kept_b != 0)
+        {
+            println("[{}/{}] FAIL second-value-keys: {} + {} of {} chunks kept a buffer (two second values "
+                    "one key?)",
+                    variant_name(), type_name, kept_a, kept_b, n / csz);
+            ++fails;
+        }
+        a.clear();
+        b.clear();
+        return fails;
+    }
+}
+
 /// A run of one NaN payload compresses (same bits: the same value) and reads
 /// back bit for bit; another payload next to it keeps its own.
 static int run_nan()
@@ -478,6 +536,8 @@ int run(int argc, char** argv)
     fails += run_type<float>("float");
     fails += run_type<std::complex<double>>("complex<double>");
     fails += run_type<Vec3>("Vec3");
+    fails += run_second_value_keys<std::complex<double>>("complex<double>", {1.0, -0.0}, {1.0, 0.0});
+    fails += run_second_value_keys<Vec3>("Vec3", Vec3{1.0, -0.0, 2.0}, Vec3{1.0, 0.0, 2.0});
     fails += run_nan();
     fails += run_compound_on_zero();
 

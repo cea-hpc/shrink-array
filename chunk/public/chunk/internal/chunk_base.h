@@ -962,7 +962,11 @@ class ChunkBase : public DeferredReadGate<Derived>,
     // its reads load 64-bit words (element_access.h). constinit, every element
     // T{} (= first_value): a global array reaches it before any dynamic
     // initialisation. Unused under MM_PROTECT (null; see first_value_ptr()).
-    alignas(bits::WordT) static inline constinit FirstValueBuffer first_value_buffer_{};
+    // const: never written, so it lands in .rodata, mapped read-only -- in every
+    // build, at no cost. A write through arr(i) (the raw reference) into a chunk
+    // compressed to the first value faults at the culprit; writable, it changed
+    // that element in every such chunk of every array of T, silently.
+    alignas(bits::WordT) static inline constinit const FirstValueBuffer first_value_buffer_{};
 
   protected:
     /**

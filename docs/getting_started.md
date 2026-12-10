@@ -205,8 +205,9 @@ int main()
 5. **`shrink_to_fit()`** runs a full compression pass, at a sequential point (§5). You do not
    need to call it: chunks are compressed as the program runs. It is there for when you want
    the memory back at a specific point.
-6. **Destroying the array** gives its buffers back. The library prints one line per array at
-   that point, with its compression ratio.
+6. **Destroying the array** gives its buffers back. With `CHUNK_LOG=compress=info` the library
+   logs one line per array at that point, with its compression ratio; by default it writes
+   nothing.
 7. **The shutdown pair**, at the end of the program, after the last array. Optional too: the
    process can simply exit. With an array still alive (a global or `static` one, destroyed
    after `main` returns), the pair keeps what that array will need and only empties the free
@@ -434,8 +435,9 @@ threads: for the others, use the std backend.
   default;`. An element reads back the bits written: the library tells `-0.0` from `+0.0`
   (bit comparison for `float`, `double`, `std::complex`, `std::array`), in the members of an
   aggregate too when its `==` is the defaulted one. A type with a hand-written `==` is
-  compared with it: specialise `shrink_array::ValueIdentity<T>`
-  (`chunk/internal/same_value.h`) if that `==` merges the two zeros. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
+  compared with it: if that `==` merges the two zeros, specialise
+  `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`), or write
+  `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` after the type, with every member in order. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
   %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
 - **`zero_or_value` compresses only to its declared second value.** Without `set_second_value()`, a
   `zero_or_value` array compresses to zero only.

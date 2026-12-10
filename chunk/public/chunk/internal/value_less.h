@@ -33,6 +33,9 @@ namespace shrink_array
  * ordering the value type may not provide, and whose equivalence is
  * same_value() (same_value.h): two second values the library keeps apart must
  * be two keys. In order of preference:
+ *  - a ValueIdentity specialisation's less() (CHUNK_VALUE_IDENTITY writes it);
+ *    a specialisation without one is refused at compile time, since operator<
+ *    would merge values its same() keeps apart;
  *  - floating point, std::complex, std::array of those: identity_less(), the
  *    order of the bit patterns -- -0.0 and +0.0 are two keys, and so are two
  *    NaNs of different payloads (operator< would merge the zeros and is not
@@ -56,7 +59,18 @@ struct ValueLess
     /// @return true when @p lhs orders before @p rhs.
     static bool operator()(InT<T> lhs, InT<T> rhs) noexcept
     {
-        if constexpr (internal::has_identity_order<T>::value)
+        if constexpr (internal::has_identity_less<T>)
+        {
+            return ValueIdentity<T>::less(lhs, rhs); // the specialisation's order (CHUNK_VALUE_IDENTITY)
+        }
+        else if constexpr (internal::specialised_identity<T>)
+        {
+            static_assert(internal::has_identity_less<T>,
+                          "zero_or_value orders second values: this element type's ValueIdentity "
+                          "specialisation needs a less() whose equivalence is its same() -- operator< "
+                          "merges values same() keeps apart (-0.0, +0.0). CHUNK_VALUE_IDENTITY writes both");
+        }
+        else if constexpr (internal::has_identity_order<T>::value)
         {
             return identity_less(lhs, rhs);
         }

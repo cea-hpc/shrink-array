@@ -64,8 +64,8 @@ void RuntimeParallelInterface<true, Registry>::init_thread_structures()
 {
     if constexpr (build_config::use_fast_alloc)
     {
-        std::println("Using \"fast allocator\" for chunks  [build: alloc_affinity_min_bytes={}MiB]",
-                     build_config::alloc_affinity_min_bytes >> 20U);
+        CHUNK_LOG(info, alloc, "Using \"fast allocator\" for chunks  [build: alloc_affinity_min_bytes={}MiB]",
+                  build_config::alloc_affinity_min_bytes >> 20U);
     }
 }
 

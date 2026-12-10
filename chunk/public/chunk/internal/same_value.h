@@ -54,12 +54,14 @@
 #include <array>       // std::array
 #include <cmath>       // std::signbit
 #include <complex>     // std::complex
+#include <concepts>    // std::convertible_to (internal::has_identity_less)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uint32_t, std::uint64_t
 #include <cstring>     // std::memcpy
 #include <concepts>    // std::totally_ordered (the order of a member-wise aggregate)
 #include <tuple>       // std::tuple_size_v
 #include <type_traits> // std::is_floating_point_v, std::conditional_t, std::is_class_v, std::is_array_v
+#include <utility>     // std::index_sequence (CHUNK_VALUE_IDENTITY)
 #include <vector>      // std::vector (consteval only: the member lists)
 
 #include <meta> // std::meta (reflection): the members of an aggregate
@@ -232,10 +234,22 @@ template <typename F>
  * A specialisation must be an equivalence relation that implies operator==
  * (the library still uses == nowhere for its decisions, but a value it calls
  * "the same" is read back in place of the other).
+ *
+ * zero_or_value keys its second values by an order (ValueLess, value_less.h),
+ * whose equivalence must be same(): a specialisation used there also defines
+ * `static bool less(const T&, const T&) noexcept`, a strict weak order in which
+ * neither of two values orders before the other exactly when same() holds.
+ * operator< does not do: it takes {-0.0} and {+0.0} for one key, and a second
+ * array's -0.0 chunks went unmatched (80 % of its buffers kept, measured).
+ * Without less() such an array does not compile. CHUNK_VALUE_IDENTITY writes both.
  */
 template <typename T>
 struct ValueIdentity
 {
+    /// Marks the library's own definition: a specialisation does not carry it
+    /// (internal::specialised_identity, ValueLess).
+    using LibraryDefault = void;
+
     /// @brief Whether @p a and @p b are the same stored value (see same_value()).
     [[nodiscard]] CHUNK_HD static bool same(const T& a, const T& b) noexcept;
 };
@@ -307,6 +321,70 @@ CHUNK_HD inline bool ValueIdentity<T>::same(const T& a, const T& b) noexcept
         return a == b;
     }
 }
+
+namespace internal
+{
+/// @brief same_value() on every pair of members: two std::tie tuples of the
+///        same aggregate type (CHUNK_VALUE_IDENTITY).
+template <typename Tuple, std::size_t... I>
+[[nodiscard]] inline bool same_parts(const Tuple& a, const Tuple& b, std::index_sequence<I...> /*seq*/) noexcept
+{
+    return (same_value(std::get<I>(a), std::get<I>(b)) && ...);
+}
+} // namespace internal
+
+/**
+ * @brief The ValueIdentity specialisation of an aggregate, in one line: its
+ *        members compared with same_value(), so that a -0.0 member is not
+ *        taken for a +0.0 one, and less(), the order zero_or_value keys its
+ *        second values by: the members in turn, each in an order whose
+ *        equivalence is its same_value() (internal::identity_order).
+ * @details At namespace scope, outside any namespace, after the type is
+ *          complete and before the first array of it:
+ * @code
+ * struct Point3 { double x, y, z; bool operator==(const Point3&) const = default; };
+ * CHUNK_VALUE_IDENTITY(Point3, x, y, z);
+ * @endcode
+ *          The names are those of a structured binding: EVERY non-static data
+ *          member, in declaration order (a list that is too short or too long
+ *          does not compile), all public. Members of a type same_value()
+ *          knows: arithmetic, enum, std::complex, std::array, or an aggregate
+ *          with an identity of its own -- not a built-in array. Host code: a
+ *          type used in device code (CUDA, HIP) keeps a hand-written
+ *          specialisation whose same() is CHUNK_HD.
+ */
+// The parameters cannot be parenthesized: a type name and a binding list.
+// NOLINTBEGIN(bugprone-macro-parentheses)
+#define CHUNK_VALUE_IDENTITY(Type, ...)                                                                               \
+    template <>                                                                                                       \
+    struct shrink_array::ValueIdentity<Type>                                                                          \
+    {                                                                                                                 \
+        [[nodiscard]] static bool same(const Type& a, const Type& b) noexcept                                         \
+        {                                                                                                             \
+            const auto parts = [](const Type& v) noexcept                                                             \
+            {                                                                                                         \
+                const auto& [__VA_ARGS__] = v;                                                                        \
+                return std::tie(__VA_ARGS__);                                                                         \
+            };                                                                                                        \
+            const auto pa = parts(a);                                                                                 \
+            const auto pb = parts(b);                                                                                 \
+            return ::shrink_array::internal::same_parts(pa, pb,                                                       \
+                                                        std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
+        }                                                                                                             \
+        [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                                         \
+        {                                                                                                             \
+            const auto parts = [](const Type& v) noexcept                                                             \
+            {                                                                                                         \
+                const auto& [__VA_ARGS__] = v;                                                                        \
+                return std::tie(__VA_ARGS__);                                                                         \
+            };                                                                                                        \
+            const auto pa = parts(a);                                                                                 \
+            const auto pb = parts(b);                                                                                 \
+            return ::shrink_array::internal::less_parts(pa, pb,                                                       \
+                                                        std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
+        }                                                                                                             \
+    }
+// NOLINTEND(bugprone-macro-parentheses)
 
 /**
  * @brief A strict weak order whose equivalence is same_value(), for the types
@@ -392,8 +470,19 @@ struct has_identity_order<std::array<E, N>> : has_identity_order<E>
 {
 };
 
+/// @brief Whether ValueIdentity<T> is a specialisation (it lacks the primary's marker).
+template <typename T>
+concept specialised_identity = !requires { typename ValueIdentity<T>::LibraryDefault; };
+
+/// @brief Whether ValueIdentity<T> defines less(), the order of its same().
+template <typename T>
+concept has_identity_less = requires(const T& a, const T& b) {
+    { ValueIdentity<T>::less(a, b) } -> std::convertible_to<bool>;
+};
+
 /// True when every member of the member-wise aggregate T has an order that
-/// agrees with same_member(): identity_less(), or its own operator<.
+/// agrees with same_member(): a ValueIdentity less(), identity_less(), or its
+/// own operator<.
 template <typename T>
 consteval bool members_orderable()
 {
@@ -402,17 +491,23 @@ consteval bool members_orderable()
     {
         using M = typename[:std::meta::type_of(f):];
         using F = std::remove_all_extents_t<M>;
-        ok      = ok && (has_identity_order<F>::value || std::totally_ordered<F>);
+        ok      = ok && (has_identity_less<F> || has_identity_order<F>::value || std::totally_ordered<F>);
     }
     return ok;
 }
+
+/// @brief Declared here for member_less() (defined below).
+template <typename T>
+[[nodiscard]] inline bool identity_order(const T& a, const T& b) noexcept;
 
 template <typename T, bool Memberwise>
 struct has_memberwise_order : std::false_type
 {
 };
+// Not for a type with a hand-written ValueIdentity: its order is its less(),
+// or none (identity_order() refuses it), never one that may disagree with its same().
 template <typename T>
-struct has_memberwise_order<T, true> : std::bool_constant<members_orderable<T>()>
+struct has_memberwise_order<T, true> : std::bool_constant<!specialised_identity<T> && members_orderable<T>()>
 {
 };
 
@@ -454,14 +549,46 @@ inline bool member_less(const F& a, const F& b) noexcept
         }
         return false;
     }
-    else if constexpr (has_identity_order<F>::value)
+    else
+    {
+        return identity_order(a, b);
+    }
+}
+
+/// @brief A strict weak order on T whose equivalence is same_value(): the
+///        specialisation's less(), identity_less() for the types same_value()
+///        treats specially, operator< otherwise (where same_value() is ==).
+template <typename T>
+[[nodiscard]] inline bool identity_order(const T& a, const T& b) noexcept
+{
+    if constexpr (has_identity_less<T>)
+    {
+        return ValueIdentity<T>::less(a, b);
+    }
+    else if constexpr (has_identity_order<T>::value)
     {
         return identity_less(a, b);
     }
     else
     {
+        static_assert(!specialised_identity<T>,
+                      "CHUNK_VALUE_IDENTITY: a member's ValueIdentity specialisation has no less() "
+                      "(write it with CHUNK_VALUE_IDENTITY too)");
         return a < b;
     }
+}
+
+/// @brief identity_order() lexicographic over two std::tie tuples of the same
+///        aggregate type (CHUNK_VALUE_IDENTITY's less()).
+template <typename Tuple, std::size_t... I>
+[[nodiscard]] inline bool less_parts(const Tuple& a, const Tuple& b, std::index_sequence<I...> /*seq*/) noexcept
+{
+    int order = 0; // -1: a first, 1: b first, 0: equivalent so far
+    (void)((order == 0 && (identity_order(std::get<I>(a), std::get<I>(b))   ? (order = -1, true)
+                           : identity_order(std::get<I>(b), std::get<I>(a)) ? (order = 1, true)
+                                                                            : false)) ||
+           ...);
+    return order < 0;
 }
 } // namespace internal
 

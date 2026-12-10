@@ -59,7 +59,7 @@ il invalide les proxys du tableau.
 | itération | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | itérateurs const à accès aléatoire, par valeur |
 | compression **(S)** | `compress()` | une passe de compression complète, immédiate (`zero::Array`, `zero_or_value::Array`). Celui de `zero_any::Array` ne compresse rien : il signale les chunks constants encore matérialisés (`CHUNK_LOG=compress=info`) ; la passe y est `shrink_to_fit()` |
 | libérer les secondes valeurs **(S)** | `reclaim_second_values()` (statique) | libère les secondes valeurs qu'aucun chunk d'aucun `zero_any::Array<T>` n'utilise plus, pour que leurs identifiants soient réutilisés ; renvoie leur nombre, 0 en cas de refus (`zero_any::Array`) ; un point séquentiel sur **tous** les tableaux du type, voir plus bas. `try_reclaim_second_values()` renvoie un `std::expected<std::size_t, ReclaimRefusal>` : leur nombre, ou la raison du refus (`parallel_region`, `rechunk_in_progress`, `degraded_index`) |
-| statistiques | `stats()`, `written_chunk_count()` | pourcentage et nombre de chunks qui détiennent un tampon (chaque tableau imprime aussi une ligne à sa destruction) |
+| statistiques | `stats()`, `written_chunk_count()` | pourcentage et nombre de chunks qui détiennent un tampon (avec `CHUNK_LOG=compress=info`, chaque tableau journalise aussi une ligne à sa destruction) |
 | géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) ; une taille refusée est un avertissement du journal. `try_rechunk_to(n)`, `try_set_chunk_size(n)` et la fonction libre `try_set_active_chunk_size(n)` renvoient à la place un `std::expected<void, ChunkSizeError>` : rien, ou la raison (`not_pow2_or_x64`, `exceeds_buffer`, `fixed_geometry` dans un build statique), sans message |
 
 `zero_or_value` seulement : `set_second_value(v)` **(S)**, avant les écritures, et `second_value()`.
@@ -103,6 +103,7 @@ Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un t
 | `T v = a[i];` | lit la valeur |
 | `a[i] = v;` | l'écrit (peut matérialiser le chunk, ou être différée tant qu'un compresseur le détient) |
 | `a[i] = b[j];` | copie la valeur : lit `b[j]`, puis écrit `a[i]` comme ci-dessus |
+| `a[i] = {x, y, z};` | une liste entre accolades initialise l'élément, pour un type classe (un agrégat, `std::array`, `std::complex`) |
 | `a[i] += v;` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | opérations composées, pour les types qui les ont ; renvoient un proxy |
 | `++a[i]`, `--a[i]` | renvoient un proxy ; `a[i]++` renvoie l'ancienne valeur sous forme de `T` |
 | `a[i] == v`, `a[i] != v` | comparent la valeur courante ; les autres comparaisons passent par la conversion en `T` |
@@ -190,6 +191,13 @@ une fois. Ces équipes tournent dans l'arène du thread qui les ouvre, celle où
 algorithmes TBB ; un programme dont les régions tournent dans une `task_arena` à lui alors qu'il
 appelle `finalize_parallel_phase()` en dehors passe cette arène :
 `use_tbb_for_library_teams(arena)`. Sinon les threads de TBB changent d'arène deux fois par région.
+
+Dans un build OpenMP, hors de toute région parallèle, tous les threads sont le rang 0 et la
+bibliothèque est séquentielle : un seul thread hôte à la fois peut y utiliser les tableaux. Un
+autre thread qui y prend un rang avant une frontière de phase (`begin_parallel_phase()`,
+`finalize_parallel_phase()`, une région parallèle du premier) ou la fin du premier thread arrête
+le programme, dans tous les builds : un `std::thread` de l'application dans un build OpenMP est
+refusé, il demande le backend std.
 
 Les threads, quel que soit le backend (`chunk/threads.h`) : dimensionner les données par thread et
 numéroter les threads avec eux plutôt qu'avec `omp_get_*`, pour que le programme compile avec

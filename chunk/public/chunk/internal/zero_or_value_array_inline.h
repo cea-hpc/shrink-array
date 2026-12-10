@@ -593,9 +593,11 @@ void zero_or_value::Array<T, IntType>::clear_core()
     // Per-array compression stats, read here: after the flush (before it, async
     // compression work may be in flight and the snapshot depends on the thread
     // count), before the rest of the teardown -- as in zero_any::Array::clear_core().
-    if (this->exit_census_)
+    // Only when it is read -- the line (CHUNK_LOG=compress=info) or the counters
+    // of a CHUNK_STATS build: the census scans every materialised chunk.
+    if (this->exit_census_ && (chunk_config::stats || exit_census_shown()))
     {
-        print_compression_stats();
+        exit_census([this](std::ostream& os) { print_compression_stats(os); });
     }
 
     if constexpr (chunk_config::use_fast_block_compression)
@@ -702,7 +704,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
     }
     else
     {
-        pmp::team(pmp::Options{},
+        pmp::team(internal::teardown_team_options(chunk_count_),
                   [&](pmp::Team& team)
                   {
                       // owns_live_buffer(): index-agnostic, and the bool test too (bool has

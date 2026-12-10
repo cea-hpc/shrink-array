@@ -50,7 +50,7 @@
  */
 
 #include <ostream>     // std::basic_ostream (operator<<)
-#include <type_traits> // std::remove_cvref_t, std::is_same_v
+#include <type_traits> // std::remove_cvref_t, std::is_same_v, std::is_class_v
 #include <utility>     // std::move, std::forward
 
 #include "chunk/bit.h"                       // is_packed_bit_v (operator bool)
@@ -204,6 +204,18 @@ class ElementRef
     {
         static_assert(internal::misuse<P>, CHUNK_ELEMENT_REF_MISUSE);
         return *this;
+    }
+
+    /// @brief `a[i] = {x, y, z}`: a braced list has no type for the template
+    ///        below to deduce, so it initialises a T here, as on a std::vector.
+    /// @details Class types only (aggregates, std::array, std::complex). An
+    ///          operand that has a type still goes to the template, which
+    ///          matches it exactly; a const T lvalue lands here, for the same
+    ///          proxy assignment.
+    CHUNK_FORCE_INLINE decltype(auto) operator=(const T& value) &&
+        requires std::is_class_v<T> && requires(P& proxy, const T& v) { proxy = v; }
+    {
+        return wrap(p_ = value);
     }
 
     /// @brief `a[i] = x`: the proxy's assignment.

@@ -37,8 +37,10 @@ Rules, on chunk/, fast_allocators/ and examples/ (.h, .hpp, .cpp), comment and
 6. No sprintf / snprintf: std::format, or std::format_to_n into a buffer that
    must stay a fixed char array.
 7. No std::ostringstream / std::stringstream to build text: std::format.
-   Exceptions: the rule-1 files, and element_ref_validation.cpp, which checks
-   that `os << a[i]` compiles.
+   Exceptions: the rule-1 files, element_ref_validation.cpp, which checks
+   that `os << a[i]` compiles, and chunk_stats_printer.h, whose exit_census()
+   captures print_compression_stats(std::ostream&) -- a public signature -- to
+   hand the lines to the log.
 8. No find-then-compare to test membership, `std::ranges::find(r, x) != r.end()`
    (or std::find): std::ranges::contains(r, x). A find whose iterator is used
    stays.
@@ -82,6 +84,7 @@ SSTREAM = re.compile(r"\bstd::(ostringstream|stringstream)\b")
 # The two validation files test the element's operator<< (and print a
 # std::complex, which std::format does not take before C++26).
 SSTREAM_FILES = IOSTREAM_FILES | {
+    "chunk/public/chunk/internal/chunk_stats_printer.h",
     "examples/validation/element_ref_validation.cpp",
     "examples/validation/operators_validation_cases.h",
 }

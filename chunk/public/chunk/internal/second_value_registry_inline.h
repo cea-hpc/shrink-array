@@ -453,9 +453,10 @@ void GlobalVecHolder<T>::clear_if_last(int& n_second_values)
 
     if (n_segs > 1)
     {
-        std::cout << "[second_value] " << n_second_values << " distinct second values across " << n_segs
-                  << " segments (capacity " << n_segs * Segment<T>::slots_per_segment
-                  << "), index_degraded=" << index_degraded.load(std::memory_order_relaxed) << "\n";
+        CHUNK_LOG(info, compress,
+                  "[second_value] {} distinct second values across {} segments (capacity {}), index_degraded={}",
+                  n_second_values, n_segs, n_segs * Segment<T>::slots_per_segment,
+                  index_degraded.load(std::memory_order_relaxed));
     }
 
     // Registry gone: drop the index so no stale pointer survives.

@@ -68,20 +68,43 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
  *          protocol is never weaker than the symmetric one, only faster when
  *          it can be.
  */
+/// @brief A std::atomic<T> alone on its 128 bytes: alignas on the TYPE makes
+///        sizeof 128, so nothing follows it on the line (as OmptSuspendCounter).
+/// @details For the globals below. alignas on a VARIABLE only aligns its start:
+///          the compiler then packs other globals after it, and which ones
+///          depends on the compiler. In the llvm build on GH200
+///          asymmetric_mode, read by every write, shared its line with
+///          num_thread_flushing (fetch_add / fetch_sub per flush) and the
+///          heavy-barrier counters: 92 % of the cycles of zero_any
+///          assign_impl<double> stalled on that line at 256 threads (41 % at
+///          128), the init loops of shrink_bench zero_any@dyn 2.3 s slower
+///          than at 128 threads, where gnu's, laid out otherwise, were not.
+///          128, not 64: adjacent-line prefetch.
+template <typename T>
+struct alignas(128) IsolatedAtomic : public std::atomic<T>
+{
+    using std::atomic<T>::atomic;
+    using std::atomic<T>::operator=;
+};
+static_assert(sizeof(IsolatedAtomic<std::uint64_t>) == 128 && sizeof(IsolatedAtomic<bool>) == 128,
+              "IsolatedAtomic must fill its alignment");
+
 namespace dekker
 {
 /// @brief True once membarrier() is registered and heavy_barrier() may rely on it.
 /// Written once per process, before the parallel regions, by register_membarrier();
 /// atomic so the readers need no other ordering (a relaxed load is a plain
-/// load on every target).
-inline std::atomic membarrier_ready{false};
+/// load on every target). Alone on its line (IsolatedAtomic): read on the
+/// heavy side, never next to a counter.
+inline IsolatedAtomic<bool> membarrier_ready{false};
 
 /// @brief The shape of the CURRENT phase: true = asymmetric (membarrier
 ///        registered, and choose_next_phase_protocol() kept it). Read by
 ///        every announce; written only where no thread writes -- at the
 ///        registration, before the parallel writes, and between two phases --
-///        so a phase never sees it change.
-inline std::atomic asymmetric_mode{false};
+///        so a phase never sees it change. Alone on its line (IsolatedAtomic):
+///        every write reads it, so no counter written during a phase may share it.
+inline IsolatedAtomic<bool> asymmetric_mode{false};
 
 /// @brief Which shape the run may use (CHUNK_DEKKER): `auto` (the default)
 ///        chooses per phase, `asymmetric` / `symmetric` pin one.
@@ -124,8 +147,9 @@ enum class ProtocolChoice : std::uint8_t
 ///        issuer at a time: the time the phase spent in a chain of them).
 ///        choose_next_phase_protocol() takes them with exchange(0): a count
 ///        added during the choice lands in the next phase, it is not lost.
-inline std::atomic<std::uint64_t> phase_heavy_requests{0};
-inline std::atomic<std::uint64_t> phase_membarrier_ns{0};
+///        Written during a phase: each alone on its line (IsolatedAtomic).
+inline IsolatedAtomic<std::uint64_t> phase_heavy_requests{0};
+inline IsolatedAtomic<std::uint64_t> phase_membarrier_ns{0};
 /// @brief Phases run symmetric by choose_next_phase_protocol(), for
 ///        Runtime::chunk_stats().
 inline std::atomic<std::uint64_t> symmetric_phases{0};
@@ -176,12 +200,13 @@ inline bool register_membarrier() noexcept
 }
 
 /// @brief Combining of concurrent heavy barriers: tickets handed out to the
-///        membarrier() calls, in issue order (one issuer at a time).
-inline std::atomic<std::uint64_t> membarrier_started{0};
+///        membarrier() calls, in issue order (one issuer at a time). Written
+///        during a phase, as the two below: each alone on its line.
+inline IsolatedAtomic<std::uint64_t> membarrier_started{0};
 /// @brief The ticket of the last membarrier() that has returned.
-inline std::atomic<std::uint64_t> membarrier_done{0};
+inline IsolatedAtomic<std::uint64_t> membarrier_done{0};
 /// @brief Held by the one thread issuing a membarrier().
-inline std::atomic<bool> membarrier_issuing{false};
+inline IsolatedAtomic<bool> membarrier_issuing{false};
 
 /// @brief One membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED); stops the program
 ///        if it fails.
@@ -763,8 +788,10 @@ class WriteCompressSyncPolicy
     ///          makes the HOT reader any_thread_flushing() (every deferred
     ///          enqueue, start()) one O(1) load instead of an O(max_thr) scan,
     ///          which was a significant share of the enqueue cost at high
-    ///          thread counts.
-    alignas(128) static inline std::atomic<int> num_thread_flushing{0};
+    ///          thread counts. IsolatedAtomic, not alignas(128) on the
+    ///          variable: that aligned its start only, and the llvm build put
+    ///          dekker::asymmetric_mode, read by every write, on its line.
+    static inline IsolatedAtomic<int> num_thread_flushing{0};
 };
 
 // The references, out of the class for nvc++ (chunk/internal/immortal.h).
