@@ -483,7 +483,17 @@ class Array
     ///        compress() since the last phase gave back (keep_headroom). Take it again for
     ///        each phase: a Writer kept from an earlier phase sees neither that growth nor
     ///        the arena's.
+    /// @throws std::logic_error while Writer::write spans of an earlier phase wait for
+    ///         finish(f) (spans_pending()): a new phase's finish(f2) would write them with f2,
+    ///         over the newer writes.
     [[nodiscard]] Writer<T, S, V> writer();
+
+    /// @brief Writer::write spans a finish() without f left to write: finish(f), with the
+    ///        phase's own f, writes them; until then writer() and host_writer() refuse.
+    [[nodiscard]] unsigned long long spans_pending() const noexcept
+    {
+        return spans_pending_;
+    }
 
     /// @brief The next write phases may each take up to @p buffers buffers (chunks they
     ///        materialise): the next writer() keeps that many free and a quarter more, as if a
@@ -521,7 +531,9 @@ class Array
     ///         Writer::write span failed (it needs finish(f)). After an overflow the array
     ///         is whole and usable: the phase is finished (the entries the buffer held
     ///         replayed, the buffers settled), only the writes past the buffer are missing, and
-    ///         the next finish() does not report them again.
+    ///         the next finish() does not report them again. Failed spans are finished
+    ///         likewise and kept for finish(f), which writes them (spans_pending()); one
+    ///         message says both.
     void finish();
 
     /// @brief For finish_all(): where the counters are and where their copy goes.
@@ -822,6 +834,7 @@ class Array
     [[nodiscard]] static int         state_motif(const T* motif, std::vector<T>& table, std::vector<const T*>& sources);
     void                             compress_begin_pattern();
     [[nodiscard]] Writer<T, S, V>    make_writer() const noexcept;
+    void                             refuse_pending_spans(const char* who) const;
     void                             keep_headroom(unsigned long long taken, unsigned long long demand, bool exact);
     void                             ensure_headroom();
     [[nodiscard]] unsigned long long headroom() const noexcept
@@ -876,6 +889,7 @@ class Array
     unsigned*          appended_         = nullptr; ///< Writer::appended, a bit per chunk
     unsigned long long appended_total_   = 0;       ///< appended()
     unsigned long long appends_lost_     = 0;       ///< writes past the append-buffer, reported by finish_from()
+    unsigned long long spans_pending_    = 0;       ///< spans_pending()
     unsigned*          born_             = nullptr; ///< Writer::born, a bit per chunk (not pattern)
     unsigned long long transient_total_  = 0;       ///< transient_chunks()
     bool               warned_transient_ = false;   ///< this array's warning written
@@ -1026,8 +1040,20 @@ Array<T, S, V>::~Array()
 template <typename T, unsigned int S, Variant V>
 [[nodiscard]] Writer<T, S, V> Array<T, S, V>::writer()
 {
+    refuse_pending_spans("writer");
     ensure_headroom();
     return make_writer();
+}
+
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::refuse_pending_spans(const char* who) const
+{
+    if (spans_pending_ != 0)
+    {
+        throw std::logic_error(std::string("shrink_array::device::Array::") + who + ": " +
+                               std::to_string(spans_pending_) +
+                               " Writer::write spans of an earlier phase not written: finish(f) first");
+    }
 }
 
 /// @details The steps of finish() and compress() launch their kernels with it: the headroom is
@@ -1167,15 +1193,20 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
         }
         if (c.n_failed == 0)
         {
+            spans_pending_ = 0; // every span written, those of an earlier finish() included
             break;
         }
         const unsigned long long n_spans = c.n_failed;
-        spans_seen += n_spans;
         if constexpr (std::is_same_v<F, NoFunction>)
         {
-            throw std::runtime_error("shrink_array::device::Array::finish(): " + std::to_string(n_spans) +
-                                     " Writer::write spans to write again: call finish(f)");
+            // Kept in the list for finish(f); the rest of the phase is finished below, and
+            // the exception comes at the end. Thrown from here, the lost and parked buffers
+            // stayed out of the arena, and nothing stopped a new phase whose finish(f2)
+            // would write these spans with f2.
+            spans_pending_ = n_spans;
+            break;
         }
+        spans_seen += n_spans;
         reclaim_lost();
         grow_arena(n_spans + n_spans / 8 + 1);
         Span* spans = allocate<Span>(static_cast<std::size_t>(n_spans));
@@ -1209,13 +1240,22 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
     keep_headroom(first.fresh, demand, first.n_append != 0 || first.n_failed != 0 || parked);
     // Reported once the phase is finished, not when the replay meets them: thrown from there,
     // the count stayed past the capacity and every later finish() threw again, nothing settled.
+    // Both in one message: the spans' exception hid the lost writes until the next finish().
+    std::string what;
     if (appends_lost_ != 0)
     {
-        const unsigned long long lost = appends_lost_;
-        appends_lost_                 = 0;
-        throw std::runtime_error("shrink_array::device::Array::finish: " + std::to_string(lost) +
-                                 " writes lost (append-buffer full: a larger one, or a larger arena); the array "
-                                 "holds the others");
+        what = std::to_string(appends_lost_) +
+               " writes lost (append-buffer full: a larger one, or a larger arena); the array holds the others";
+        appends_lost_ = 0;
+    }
+    if (spans_pending_ != 0)
+    {
+        what += (what.empty() ? "" : "; ") + std::to_string(spans_pending_) +
+                " Writer::write spans to write again: call finish(f)";
+    }
+    if (!what.empty())
+    {
+        throw std::runtime_error("shrink_array::device::Array::finish: " + what);
     }
 }
 
@@ -1714,6 +1754,7 @@ int Array<T, S, V>::state_motif(const T* motif, std::vector<T>& table, std::vect
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::assign(const ArrayState<T>& state)
 {
+    refuse_pending_spans("assign"); // spans_pending(): spans that name chunks, in a list this may reallocate
     const auto nc = static_cast<std::size_t>(n_chunks_);
     if (state.chunk_size != S || state.size != static_cast<std::size_t>(n_) || state.chunks.size() < nc)
     {
@@ -2105,6 +2146,7 @@ template <typename T, unsigned int S, Variant V>
         throw std::logic_error("shrink_array::device::Array::host_writer: an array in device memory "
                                "(Memory::shared for the host)");
     }
+    refuse_pending_spans("host_writer");
     synchronize();
     arena_.normalise_host();
     return HostWriter<T, S, V>(this);
@@ -2209,6 +2251,7 @@ void Array<T, S, V>::set_table_capacity(std::int64_t chunks)
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::reserve(std::int64_t n)
 {
+    refuse_pending_spans("reserve"); // spans_pending(): spans that name chunks, in a list this may reallocate
     if (n < 0)
     {
         throw std::length_error("shrink_array::device::Array::reserve: a negative size");
@@ -2228,6 +2271,7 @@ void Array<T, S, V>::reserve(std::int64_t n)
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::resize(std::int64_t n, T value)
 {
+    refuse_pending_spans("resize"); // spans_pending(): spans that name chunks, in a list this may reallocate
     if (n < 0)
     {
         throw std::length_error("shrink_array::device::Array::resize: a negative size");
@@ -2273,6 +2317,7 @@ void Array<T, S, V>::resize(std::int64_t n, T value)
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::shrink_to_fit()
 {
+    refuse_pending_spans("shrink_to_fit"); // spans_pending(): spans that name chunks, in a list this may reallocate
     (void)compress();
     // The buffers in use moved to the range's start first: an Array(n)'s first arena, a buffer
     // per chunk, goes back past them (release_free() alone gives back only past the last one).

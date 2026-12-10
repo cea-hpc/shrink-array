@@ -30,7 +30,9 @@
  *          built again reads the same and holds the same buffers. Each step compares every
  *          element with a host mirror, and the chunks holding a buffer with the count the
  *          variant's rule gives. A small arena whose append-buffer overflows: finish() throws
- *          the count of writes lost and leaves the array usable. Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
+ *          the count of writes lost and leaves the array usable; Writer::write spans finish()
+ *          could not write without f wait for finish(f), and writer() and resize() refuse
+ *          meanwhile. Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
 #include <algorithm> // std::fill
@@ -39,6 +41,7 @@
 #include <cstdlib>   // std::strtoull
 #include <cstring>   // std::strstr
 #include <exception> // std::exception
+#include <stdexcept> // std::logic_error
 #include <vector>    // std::vector
 
 #include "chunk/device/backend.h"             // allocate, copy, release, synchronize
@@ -113,6 +116,18 @@ __global__ void write_all(WriterT w, std::int64_t n, T c)
     for (std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; i < n; i += stride)
     {
         w.assign(i, c);
+    }
+}
+
+/// @brief Writer::write over [0, n): one block per chunk, grid-stride (kernels::for_each_chunk).
+template <int B, unsigned int S, typename WriterT, typename F>
+__global__ void write_chunks(WriterT w, std::int64_t n, F f)
+{
+    const std::int64_t chunks = (n + S - 1) / S;
+    for (std::int64_t c = blockIdx.x; c < chunks; c += gridDim.x)
+    {
+        const std::int64_t hi = (c + 1) * S < n ? (c + 1) * S : n;
+        w.template write<B>(c, c * S, hi, f);
     }
 }
 
@@ -220,6 +235,81 @@ void run(const char* name)
         }
         std::snprintf(line, sizeof line, "written again until nothing is lost (%d rounds): every element right", rounds);
         expect(!lossy && wrong(c, all) == 0, line);
+    }
+
+    // Writer::write spans the arena could not serve, then finish() without f: the phase is
+    // finished all the same (the array reads every chunk it wrote, the others still at T{}),
+    // the spans wait for finish(f), and nothing may start a phase or change the array's
+    // layout before it: a new phase's finish(f2) would write them with f2.
+    {
+        constexpr int      B = Arr::default_block;
+        Arr                c(n, 1, T{}, 0);
+        std::vector<T>     ramp(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i)
+        {
+            ramp[static_cast<std::size_t>(i)] = Ramp<T>{}(i);
+        }
+        write_chunks<B, S><<<64, B>>>(c.writer(), n, Ramp<T>{});
+        bool spans_msg = false;
+        try
+        {
+            c.finish();
+        }
+        catch (const std::exception& e)
+        {
+            spans_msg = std::strstr(e.what(), "spans to write again") != nullptr;
+        }
+        const unsigned long long pending = c.spans_pending();
+        std::snprintf(line, sizeof line, "finish() without f: throws, %llu spans pending", pending);
+        expect(spans_msg && pending > 0, line);
+        const std::vector<T> got     = c.to_host();
+        long                 neither = 0;
+        long                 written = 0;
+        for (std::size_t i = 0; i < got.size(); ++i)
+        {
+            written += got[i] == ramp[i] ? 1 : 0;
+            neither += got[i] == ramp[i] || got[i] == T{} ? 0 : 1;
+        }
+        expect(neither == 0 && written > 0, "  the array reads its written chunks, T{} elsewhere");
+        bool refused_writer = false;
+        bool refused_resize = false;
+        try
+        {
+            (void)c.writer();
+        }
+        catch (const std::logic_error&)
+        {
+            refused_writer = true;
+        }
+        try
+        {
+            c.resize(n + 1);
+        }
+        catch (const std::logic_error&)
+        {
+            refused_resize = true;
+        }
+        expect(refused_writer && refused_resize && c.size() == n, "  writer() and resize() refused meanwhile");
+        bool threw = false;
+        try
+        {
+            c.template finish<B>(Ramp<T>{});
+        }
+        catch (const std::exception&)
+        {
+            threw = true;
+        }
+        expect(!threw && c.spans_pending() == 0 && wrong(c, ramp) == 0, "  finish(f) writes them: every element right");
+        bool writer_ok = true;
+        try
+        {
+            (void)c.writer();
+        }
+        catch (const std::exception&)
+        {
+            writer_ok = false;
+        }
+        expect(writer_ok, "  writer() again after finish(f)");
     }
 
     // compress() right after a write kernel, no finish(): the fresh buffers it published are
