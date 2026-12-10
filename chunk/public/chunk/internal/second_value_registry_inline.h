@@ -531,11 +531,10 @@ void GlobalVecHolder<T>::region_init()
     {
         return;
     }
-    // MM_PROTECT: PROT_NONE for good -- nothing is ever stored in the
-    // region, so any dereference of a second-value pointer faults instead
-    // of reading a plausible zero. Otherwise RW (never touched either).
-    const int prot = build_config::use_mm_protect ? PROT_NONE : (PROT_READ | PROT_WRITE);
-    void*     raw  = mmap(nullptr, region_usable, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    // PROT_NONE for good, in every build: nothing is ever stored in the
+    // region, so arr(i) on a chunk compressed to a second value faults
+    // instead of reading a plausible zero, or of losing the write.
+    void* raw = mmap(nullptr, region_usable, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (raw == MAP_FAILED) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot reserve the second-value region ({} MiB): {}",
@@ -581,15 +580,7 @@ void GlobalVecHolder<T>::region_reset() noexcept
     {
         return;
     }
-    if constexpr (build_config::use_mm_protect)
-    {
-        mprotect(base, used, PROT_READ | PROT_WRITE); // madvise needs a writable mapping to drop
-    }
-    madvise(base, used, MADV_DONTNEED);
-    if constexpr (build_config::use_mm_protect)
-    {
-        mprotect(base, used, PROT_NONE);
-    }
+    // The region itself: PROT_NONE, never backed, nothing to give back.
     // The values of the identifiers carved so far (free ones included: they
     // were carved too). The table is page-aligned and [0] shares the first
     // page, so it is constructed again: T{} need not be all-zero bytes.

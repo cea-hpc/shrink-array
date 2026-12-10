@@ -16,10 +16,8 @@
 
 #pragma once
 
-#include <algorithm>   // std::ranges::find (healed-chunk report), std::min, std::fill_n (second-value blocks)
+#include <algorithm>   // std::ranges::find (healed-chunk report), std::min
 #include <array>       // std::array (the residual's sample)
-#include <cerrno>      // errno (the second_value blocks' mmap)
-#include <cstring>     // std::strerror (same)
 #include <atomic>      // std::memory_order
 #include <cstddef>     // std::size_t
 #include <ostream>     // print_compression_stats(std::ostream&)
@@ -27,8 +25,6 @@
 #include <string_view> // std::string_view (the residual's kind)
 #include <vector>      // std::vector
 
-#include <sys/mman.h>  // mprotect (use_mm_protect: the read-only second_value blocks)
-#include <unistd.h>    // sysconf(_SC_PAGESIZE) (same)
 #include <type_traits> // std::remove_reference_t
 
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
@@ -211,12 +207,11 @@ void zero_or_value::Array<T, IntType>::rebuild_storage(IntType sz)
 }
 
 // Two paths, on whether the value is already registered:
-//  - NEW value: allocate its read-only second_value block (mmap+mprotect when
-//    use_mm_protect, so a stray write to a compressed chunk faults instead of
-//    corrupting every chunk sharing it), then size the per-value candidate
-//    lists to the new index.
-//  - KNOWN value: reuse the index, but re-fill the block to THIS array's
-//    geometry first (see the inline note).
+//  - NEW value: map its read-only second_value block (map_second_value_block:
+//    a stray write to a compressed chunk faults instead of corrupting every
+//    chunk sharing it), then size the per-value candidate lists to the new
+//    index.
+//  - KNOWN value: reuse the index (its block already covers every geometry).
 // bool takes the `else` branch entirely: its second value is `true`, index 0,
 // with nothing to look up.
 template <ArrayChunkElement T, typename IntType>
@@ -275,38 +270,13 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
         {
             second_index = static_cast<int>(Chunk<T>::second_value_buffers->size());
 
-            if constexpr (build_config::use_mm_protect)
-            {
-                // Mapped at const_buffer_size, the widest chunk any geometry can
-                // have (as the first-value buffer and the plain mode's arrays),
-                // filled once, then read-only for good. Never grown: a chunk
-                // compressed to this second value holds the block's ADDRESS, and
-                // a block replaced by a wider one at a rechunk (dynamic builds)
-                // left those chunks pointing at an address second_value_ptr()
-                // no longer returned -- no longer seen as compressed, written
-                // or released as a buffer of their own.
-                const std::size_t bytes    = const_buffer_size * sizeof(T);
-                const auto        pagesize = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-                const std::size_t alloc_sz = (bytes + pagesize - 1) / pagesize * pagesize;
-
-                void* ptr = mmap(nullptr, alloc_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-                if (ptr == MAP_FAILED) [[unlikely]]
-                {
-                    CHUNK_INVARIANT_FAILED("mmap of a read-only second-value buffer ({} bytes) failed: {}", alloc_sz,
-                                           std::strerror(errno));
-                }
-                auto* arr = static_cast<T*>(ptr);
-                std::fill_n(arr, const_buffer_size, sec_value);
-                mprotect(ptr, alloc_sz, PROT_READ);
-
-                Chunk<T>::second_value_buffers->push_back(arr);
-            }
-            else
-            {
-                Chunk<T>::second_value_buffers->resize(second_index + 1);
-                std::fill_n((*Chunk<T>::second_value_buffers)[second_index].begin(), this->size_policy_.size(),
-                            sec_value);
-            }
+            // Read-only for good, filled to const_buffer_size, the widest chunk any geometry can
+            // have (as the first-value buffer). Never grown: a chunk compressed to this second
+            // value holds the block's ADDRESS, and a block replaced by a wider one at a rechunk
+            // (dynamic builds) left those chunks pointing at an address second_value_ptr() no
+            // longer returned -- no longer seen as compressed, written or released as a buffer
+            // of their own.
+            Chunk<T>::second_value_buffers->push_back(Chunk<T>::map_second_value_block(sec_value));
 
             registry.replace(this->registry_key(), sec_value, second_index);
             registry.insert_second_value_idx(sec_value, second_index);
@@ -339,22 +309,8 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
         }
         else
         {
-            // second_index already registered for sec_value -- possibly by a DIFFERENT
-            // array at a smaller geometry: the block was only filled up to THAT
-            // array's size. Reused as-is, a chunk of THIS array at second_value would
-            // read zeros past the original fill (every rechunk to a larger
-            // geometry re-declares the same second value). Re-filling to the
-            // CURRENT geometry is idempotent (same value) and grow-only (never
-            // shrinks or reallocates under another array's second_value pointer), so
-            // it is always safe to redo here.
-            // MM_PROTECT: nothing to do, the read-only block was filled to
-            // const_buffer_size when first mapped (above).
-            if constexpr (!build_config::use_mm_protect)
-            {
-                std::fill_n((*Chunk<T>::second_value_buffers)[second_index].begin(), this->size_policy_.size(),
-                            sec_value);
-            }
-
+            // second_index already registered for sec_value, possibly by a different array: its
+            // block was filled to const_buffer_size when mapped, every geometry included.
             second_index_ = second_index;
 
             if constexpr (chunk_config::use_fast_block_compression)
@@ -373,11 +329,6 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
     }
     else
     {
-        if constexpr (is_not_bool)
-        {
-            Chunk<T>::second_value_buffers->resize(+1);
-            std::fill_n((*Chunk<T>::second_value_buffers)[0].begin(), this->size_policy_.size(), true);
-        }
         if constexpr (chunk_config::use_fast_block_compression)
         {
             array_info_.second_value = true;

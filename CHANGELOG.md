@@ -158,8 +158,18 @@ the tag's checksum to the recipe.
 - `arr(i)`, the raw reference, written on a chunk compressed to the first value: the write went
   into the buffer that all such chunks of every array of `T` share, and changed that element in
   all of them, silently. The buffer is `const` now, in read-only memory: the write faults at the
-  culprit, in every build, at no cost. Not covered: `zero_or_value`'s second-value buffers. New
-  harness `raw_ref_validation`.
+  culprit, in every build, at no cost. New harness `raw_ref_validation`.
+
+- `arr(i)` written on a chunk compressed to a second value, the same misuse: `zero_or_value`'s
+  block of that value (and the `true` block of `bool` and `Bit`) was writable, so the write
+  changed the element in every chunk of every array of `T` compressed to that value, silently;
+  `zero_any`'s second-value region was readable and writable without holding anything, so the
+  write was lost and `arr(i)` read 0. Every build now faults at the culprit: the `true` block is
+  `const` (`.rodata`), each `zero_or_value` block is filled once to the widest chunk and made
+  read-only (`mprotect`), carved from 2 MiB reservations, and the `zero_any` region is
+  `PROT_NONE`. No cost on the read or write path; a block is rounded up to a page (at most 3 KiB
+  more per distinct second value, for 1- and 2-byte types). `CHUNK_MM_PROTECT` now only moves the
+  first-value buffer to a mapping of its own. `raw_ref_validation` gains the two cases.
 
 - `zero_or_value` with a class element type whose `ValueIdentity` keeps `-0.0` apart and which
   has an `operator<`: its second values were keyed by `operator<`, which takes `{-0.0}` and

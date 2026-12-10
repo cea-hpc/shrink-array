@@ -77,14 +77,15 @@ option(CHUNK_SECOND_VALUE_INDEXED "zero_any: store second values as 4-byte ident
 # CHECK_OPTIM (option above) turns build_config::any_check on in a release
 # build (chunk/build_options.h).
 
-# CHUNK_MM_PROTECT: zero/zero_or_value's shared constant buffers (first_value, the second_value
-# region) are mprotect'ed read-only, so a stray write into a compressed chunk
-# faults at the culprit instead of corrupting a value shared by thousands of
-# chunks. A debugging build: one mprotect per buffer, and page-rounded slots.
-# Its code sits in `if constexpr (build_config::use_mm_protect)` branches of
-# class templates, which no other configuration instantiates -- compile_all.sh
-# builds it so they keep compiling.
-option(CHUNK_MM_PROTECT "Read-only (mprotect) constant buffers: a stray write to a compressed chunk faults" OFF)
+# CHUNK_MM_PROTECT: the first-value buffer an mmap'd page made read-only, instead
+# of a const array in .rodata. Every build already faults on a stray write into a
+# compressed chunk (the first-value and bool buffers are const, zero_or_value's
+# second-value blocks read-only mappings, zero_any's region PROT_NONE); this one
+# only isolates the first-value buffer on pages of its own. Its code sits in
+# `if constexpr (build_config::use_mm_protect)` branches of class templates,
+# which no other configuration instantiates -- compile_all.sh builds it so they
+# keep compiling.
+option(CHUNK_MM_PROTECT "First-value buffer in a read-only mapping of its own (every build faults on a stray write)" OFF)
 
 # CHUNK_STATS: compression statistics (chunk_stats.h), printed by Runtime::chunk_stats().
 option(CHUNK_STATS "Collect compression statistics (Runtime::chunk_stats())" OFF)

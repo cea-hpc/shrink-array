@@ -157,7 +157,7 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `SHRINK_INTEL_LIBM` | `ON` | x86-64: link Intel's libm if it is found |
 | `SHRINK_ARM_LIBM` | `OFF` | aarch64: link ArmPL's `libamath` (no gain measured on Grace) |
 | `CHUNK_ICPX_O0_WORKAROUND` | `OFF` | workaround for an icpx internal error on three files |
-| `CHUNK_MM_PROTECT` | `OFF` | `zero`, `zero_or_value`: shared buffers of the constant values made read-only (`mprotect`); a stray write into a compressed chunk causes a segmentation fault instead of corrupting the value (debugging build) |
+| `CHUNK_MM_PROTECT` | `OFF` | the first-value buffer in a read-only mapping of its own (`mmap` + `mprotect`) instead of a constant array. Every build already stops with a segmentation fault on a write into a compressed chunk (`arr(i) = v`): the first-value and `bool` buffers are constant, the second-value blocks of `zero_or_value` read-only mappings, the second-value region of `zero_any` inaccessible |
 | `CHUNK_LIB_UNITY` | `ON` | each variant archive (`chunk_zero_any_256`, ...) compiled as a single unit (unity build, 4 to 6 times less compilation); a file that has its own compile options stays separate |
 | `SHRINK_BENCH_PRINT_MEM` | `ON` | `shrink_bench` prints its memory lines (after init, every freq_mem_report iterations, after a compression); `OFF` to time a run without the RSS reads behind them |
 | `SHRINK_BENCH_ZSTD` | `ON` | `shrink_bench` compresses the reference files it writes with `--compress` (the oracles of `bench_and_test.py`) with zstd when libzstd is found, `.zst`; without libzstd, or `OFF`, with bzip2, `.bz2`, about 150 times slower to write. Either build reads both |

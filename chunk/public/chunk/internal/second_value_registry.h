@@ -59,7 +59,7 @@
  * whose constants come and go stays within the identifiers it has carved.
  */
 
-#include <sys/mman.h>  // mmap, mprotect, madvise
+#include <sys/mman.h>  // mmap, madvise
 #include <cerrno>      // errno (the region's mmap)
 #include <cstring>     // std::memcpy, std::strerror
 #include <cstddef>     // std::byte (the region)
@@ -76,7 +76,7 @@
 #include "chunk/internal/chunk_size_policy.h"    // const_buffer_size
 #include "chunk/internal/env_parse.h"            // env_number (CHUNK_SECOND_VALUE_ID_LIMIT)
 #include "chunk/internal/in_t.h"                 // InT<T>: the value parameters
-#include "chunk/config.h"                        // build_config::use_mm_protect
+#include "chunk/config.h"                        // build_config::any_check, second_value_indexed
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/log.h"                           // CHUNK_LOG (the identifier and index warnings)
@@ -578,9 +578,8 @@ class GlobalVecHolder
      * @brief The value the slot @p ptr stands for.
      *
      * @details The one way to recover a value from a slot (probe revalidations,
-     *          rehash, degraded scans). Never `ptr[0]`: nothing is stored at a slot, so
-     *          that reads a zero page (without MM_PROTECT), no value is ever found
-     *          again and every registration takes the lock.
+     *          rehash, degraded scans). Never `ptr[0]`: nothing is stored at a slot,
+     *          and the region is PROT_NONE: that faults.
      *
      * @note Not a dereference: id_of_ptr() is arithmetic on the
      *       region base and stride, and value_by_id[] is written by
@@ -698,7 +697,7 @@ class GlobalVecHolder
      *          under it, which is what makes the index a single-writer
      *          structure. The hot path never takes it.
      * @note A std::mutex rather than a spinlock on purpose: the critical
-     *       section may mmap/mprotect under MM_PROTECT builds.
+     *       section allocates (the index tables), and is not short.
      */
     static inline std::mutex insert_mutex;
 
