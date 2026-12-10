@@ -474,8 +474,162 @@ __global__ void reset_append(Index* index, unsigned long long n)
     }
 }
 
-/// @brief The replay of an append-buffer (docs/gpu_assign.md 3.4), deduplicated by the host
-///        (the last append of each element): an entry whose element is marked in a fresh
+// ---------------------------------------------------------------------------
+// The append-buffer deduplicated on the device (Array::replay_appends): for each element, its
+// last append (the highest entry: one thread's appends are in its program order). The entries
+// are bucketed by chunk (a count, an exclusive scan, a scatter of their positions), then one
+// block a chunk keeps, in shared memory, the highest entry of each element, and sets the index
+// of every other entry to -1. No sort, and no copy to the host.
+
+/// @brief The largest chunk deduplicated on the device: its block keeps a 32-bit entry per
+///        element in shared memory (32 KiB). Past it, the host sorts (Array::replay_appends).
+inline constexpr unsigned int dedup_max_chunk = 8192;
+
+/// @brief Entries [0, @p m) of the append-buffer counted by chunk into @p count.
+template <unsigned int S>
+__global__ void count_appends(const std::int64_t* index, unsigned long long m, unsigned* count)
+{
+    const unsigned long long stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (unsigned long long k = blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x; k < m;
+         k += stride)
+    {
+        fetch_add(&count[index[k] / S], 1U);
+    }
+}
+
+/// @brief @p start = the exclusive scan of @p count over @p n entries, and start[n] the total.
+///        One block: each thread sums a contiguous run, thread 0 scans the block's sums. For the
+///        chunk counts only (10^5 to 10^6 entries): a few hundred microseconds.
+template <int BLOCK>
+__global__ void exclusive_scan(const unsigned* count, unsigned* start, std::int64_t n)
+{
+    __shared__ unsigned sums[BLOCK];
+    const auto          t   = static_cast<std::int64_t>(threadIdx.x);
+    const std::int64_t  per = (n + BLOCK - 1) / BLOCK;
+    const std::int64_t  lo  = t * per < n ? t * per : n;
+    const std::int64_t  hi  = lo + per < n ? lo + per : n;
+    unsigned            s   = 0;
+    for (std::int64_t c = lo; c < hi; ++c)
+    {
+        s += count[c];
+    }
+    sums[t] = s;
+    __syncthreads();
+    if (t == 0)
+    {
+        unsigned run = 0;
+        for (int j = 0; j < BLOCK; ++j)
+        {
+            const unsigned v = sums[j];
+            sums[j]          = run;
+            run += v;
+        }
+        start[n] = run;
+    }
+    __syncthreads();
+    unsigned run = sums[t];
+    for (std::int64_t c = lo; c < hi; ++c)
+    {
+        const unsigned v = count[c];
+        start[c]         = run;
+        run += v;
+    }
+}
+
+/// @brief Entry k's position written into its chunk's bucket of @p bucket, [start[c],
+///        start[c + 1]); @p cursor zeroed before (the count of count_appends, cleared).
+template <unsigned int S>
+__global__ void bucket_appends(const std::int64_t* index,
+                               unsigned long long  m,
+                               const unsigned*     start,
+                               unsigned*           cursor,
+                               unsigned*           bucket)
+{
+    const unsigned long long stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (unsigned long long k = blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x; k < m;
+         k += stride)
+    {
+        const std::int64_t c                         = index[k] / S;
+        bucket[start[c] + fetch_add(&cursor[c], 1U)] = static_cast<unsigned>(k);
+    }
+}
+
+/// @brief One block a chunk with appends: the highest entry of each element kept (in shared
+///        memory, entry + 1, 0 for none), the index of every other entry of the chunk set to -1.
+///        @p kept counts the entries left: one per element appended.
+template <unsigned int S>
+__global__ void dedup_appends(std::int64_t*       index,
+                              const unsigned*     start,
+                              const unsigned*     bucket,
+                              std::int64_t        n_chunks,
+                              unsigned long long* kept)
+{
+    static_assert(S <= dedup_max_chunk, "dedup_appends: a 32-bit entry per element in shared memory");
+    __shared__ unsigned last[S];
+    unsigned long long  mine = 0;
+    for (std::int64_t c = blockIdx.x; c < n_chunks; c += gridDim.x)
+    {
+        const unsigned lo = start[c];
+        const unsigned hi = start[c + 1];
+        if (lo == hi)
+        {
+            continue; // the same for the whole block
+        }
+        for (unsigned e = threadIdx.x; e < S; e += blockDim.x)
+        {
+            last[e] = 0;
+        }
+        __syncthreads();
+        const std::int64_t base = c * S;
+        for (unsigned j = lo + threadIdx.x; j < hi; j += blockDim.x)
+        {
+            const unsigned k = bucket[j];
+            atomicMax(&last[index[k] - base], k + 1); // shared memory: the block's own
+        }
+        __syncthreads();
+        for (unsigned j = lo + threadIdx.x; j < hi; j += blockDim.x)
+        {
+            const unsigned k = bucket[j];
+            if (last[index[k] - base] == k + 1)
+            {
+                ++mine;
+            }
+            else
+            {
+                index[k] = -1; // a later append of the same element
+            }
+        }
+        __syncthreads(); // every thread has read last[] before the next chunk clears it
+    }
+    fetch_add(kept, mine);
+}
+
+/// @brief The entries left by dedup_appends (index >= 0) copied to [0, kept) of @p out_index and
+///        @p out_value, in any order (one entry per element).
+template <typename T>
+__global__ void compact_appends(const std::int64_t* index,
+                                const T*            value,
+                                unsigned long long  m,
+                                std::int64_t*       out_index,
+                                T*                  out_value,
+                                unsigned long long* cursor)
+{
+    const unsigned long long stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (unsigned long long k = blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x; k < m;
+         k += stride)
+    {
+        const std::int64_t i = index[k];
+        if (i >= 0)
+        {
+            const unsigned long long p = fetch_add(cursor, 1ULL);
+            out_index[p]               = i;
+            out_value[p]               = value[k];
+        }
+    }
+}
+
+/// @brief The replay of an append-buffer (docs/gpu_assign.md 3.4), deduplicated (the last
+///        append of each element): an entry whose element is marked in a fresh
 ///        buffer is skipped, a direct write came after it. Before settle_fresh.
 template <typename T, unsigned int S, Variant V>
 __global__ void replay_appends(Writer<T, S, V> w, const std::int64_t* index, const T* value, unsigned long long n)

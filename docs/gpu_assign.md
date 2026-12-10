@@ -201,8 +201,9 @@ elements (GH200) the append-buffer overflowed, and the rewrite took 591x flat.
 
 `finish()` without a function (the chunk-aligned path keeps `finish(f)` for its spans):
 
-1. replay the append-buffer if it is not empty: dedup on the host (it is small: the arena ran
-   out), grow the arena, a replay kernel through `assign()` that skips the elements whose bit is
+1. replay the append-buffer if it is not empty: dedup on the device (entries bucketed by chunk,
+   then a block per chunk keeps each element's highest entry in shared memory; on the host,
+   with a stable sort, past chunks of 8192 elements), grow the arena, a replay kernel through `assign()` that skips the elements whose bit is
    set; repeat if the replay appended again;
 2. `settle_fresh`: the constant where no bit is set, bitmaps cleared, tags removed;
 3. the lost list and the spare slots back to the arena.

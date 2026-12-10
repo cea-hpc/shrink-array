@@ -23,7 +23,8 @@
  *        thread writing an element
  *        twice and reading it back in between, two `assign()` on divergent paths of one warp,
  *        two kernels before one finish(), assign() after a chunk-aligned write, and small
- *        arenas, where the append-buffer and its replay carry the writes.
+ *        arenas, where the append-buffer and its replay carry the writes (five writes of
+ *        each element by one thread: the replay keeps the last).
  *
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON, for CUDA or HIP
  *          (-DCHUNK_DEVICE_LANGUAGE). Each round checks every element, the materialised
@@ -118,6 +119,21 @@ __global__ void then_constant(sd::Writer<double, S, V> w, std::int64_t n, double
     {
         w.assign(i, 3.25 + static_cast<double>(i % 7));
         w.assign(i, c);
+    }
+}
+
+/// @brief a(i) = i + r / 8 for r = 0 .. 4, by one thread: in an exhausted arena the five writes
+///        are appended, and the fifth must win (the replay keeps each element's last append).
+template <unsigned int S, sd::Variant V>
+__global__ void five_writes(sd::Writer<double, S, V> w, std::int64_t n)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; i < n; i += stride)
+    {
+        for (int r = 0; r < 5; ++r)
+        {
+            w.assign(i, static_cast<double>(i) + r / 8.0);
+        }
     }
 }
 
@@ -468,6 +484,28 @@ void run(unsigned seed, std::int64_t n, unsigned long long arena_buffers, double
 
 } // namespace
 
+/// @brief Five writes of every element by one thread into an arena of two buffers: nearly
+///        every write appended (5n entries, more than a block per chunk), the last one read.
+template <unsigned int S, sd::Variant V = sd::Variant::zero_any>
+void run_five_writes(std::int64_t n)
+{
+    std::printf("[%sfive writes an element, arena=2] S=%u n=%lld\n", V == sd::Variant::zero ? "zero, " : "", S,
+                static_cast<long long>(n));
+    sd::Array<double, S, V> a(n, 2, 0.0, 5 * static_cast<unsigned long long>(n));
+    five_writes<S, V><<<512, 256>>>(a.writer(), n);
+    a.finish();
+    const std::vector<double> got   = a.to_host();
+    long                      wrong = 0;
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        wrong += got[static_cast<std::size_t>(i)] == static_cast<double>(i) + 0.5 ? 0 : 1;
+    }
+    char line[128];
+    std::snprintf(line, sizeof line, "the fifth write of each element: %ld wrong, %llu appended", wrong,
+                  a.appended());
+    expect(wrong == 0 && a.appended() > static_cast<unsigned long long>(4 * n), line);
+}
+
 int main()
 {
     std::printf("device_assign_validation: Writer::assign / load against a host mirror\n");
@@ -484,6 +522,9 @@ int main()
         run<1024, zero>(32, (1L << 20) + 300, (1L << 10) + 1, 0.0, "roomy arena, tail chunk");
         run<256, zero>(33, 1L << 16, 8, 0.0, "small arena: appends and their replay");
         run<1024, zero>(34, (1L << 16) + 77, 2, 0.0, "small arena, tail chunk");
+        run_five_writes<256>(1L << 16);
+        run_five_writes<1024>((1L << 16) + 77);
+        run_five_writes<1024, zero>((1L << 16) + 77);
     }
     catch (const std::exception& e)
     {

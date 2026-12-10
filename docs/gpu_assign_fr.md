@@ -216,8 +216,10 @@ l'append-buffer débordait et la réécriture prenait 591x le plat.
 
 `finish()` sans fonction (le chemin aligné garde `finish(f)` pour ses plages) :
 
-1. rejouer l'append-buffer s'il n'est pas vide : dédoublonnage sur l'hôte (il est petit :
-   l'arène a manqué), agrandissement de l'arène, un noyau de rejeu par `assign()` qui omet les
+1. rejouer l'append-buffer s'il n'est pas vide : dédoublonnage sur le device (entrées rangées
+   par chunk, puis un bloc par chunk garde en mémoire partagée la plus haute entrée de chaque
+   élément ; sur l'hôte, par un tri stable, au-delà de chunks de 8192 éléments),
+   agrandissement de l'arène, un noyau de rejeu par `assign()` qui omet les
    éléments dont le bit est mis ; recommencer si le rejeu a de nouveau ajouté ;
 2. `settle_fresh` : la constante là où aucun bit n'est mis, bitmaps effacés, marques retirées ;
 3. la liste des perdus et les emplacements de réserve rendus à l'arène.

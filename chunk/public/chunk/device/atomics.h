@@ -39,6 +39,16 @@ __device__ inline unsigned long long fetch_add(unsigned long long* counter, unsi
     return atomicAdd(counter, v);
 }
 
+/// @brief Adds @p v to @p *counter (32 bits); returns the former value.
+__device__ inline unsigned fetch_add(unsigned* counter, unsigned v) noexcept
+{
+#if defined(CHUNK_DEVICE_HIP)
+    return __hip_atomic_fetch_add(counter, v, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+#else
+    return atomicAdd(counter, v);
+#endif
+}
+
 /// @brief Adds @p v (possibly negative) to @p *counter; returns the former value.
 __device__ inline long long fetch_add(long long* counter, long long v) noexcept
 {

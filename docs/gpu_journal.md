@@ -2004,3 +2004,37 @@ As an API it would be a hint (`prepare_write(lo, hi)` per array, nothing under s
 chunks), worth adding if a real code shows the pattern at scale. What the profile settles: the
 write path's cost is the materialisations' latency chained array after array, and its waits;
 the take()'s own latency, which the earlier attempts went after, is a part of it.
+
+## The append-buffer deduplicated on the device (December 2026, at d2807524a)
+
+An array's first phase past its first arena appends up to 8 x 10^6 entries (kokkos_shrink_bench,
+windows of 10^7, arenas from 1/64), and `replay_appends()` deduplicated them on the host: a copy
+of the buffer back, a `stable_sort`, the replay's entries copied out again. It now stays on the
+device: `count_appends` counts the entries per chunk, `exclusive_scan` gives each chunk its
+bucket, `bucket_appends` scatters the entries' positions, and `dedup_appends`, a block per chunk
+with appends, keeps each element's highest entry in shared memory (`atomicMax` of entry + 1) and
+sets the others' index to -1; `compact_appends` packs what is left for the replay kernel. No sort
+and no copy to the host. Chunks past 8192 elements (32 KiB of shared memory) and buffers of
+2^32 - 1 entries or more keep the host's sort.
+
+Measured against 21539e031 (base and patch alternated, kokkos_shrink_bench 2^27 200 iterations,
+zero_any, arenas 1/64; 57.9 x 10^6 entries appended a run, the same with and without),
+`wprof/dd-gh200` and `wprof/dd-mi300a` on inti:
+
+| loop: window rewritten | GH200 | MI300A |
+|---|---|---|
+| windows of 10^7 | 2267 / 2094 -> 1020 / 1140 ms | 20407 -> 13127 ms (1 run) |
+| windows of 3 x 10^6 | 332 / 317 -> 299 / 163 ms | |
+| loop: total, all arrays, windows of 10^7 | 3671 / 3502 -> 2361 / 2486 ms | 25441 -> 19101 ms |
+
+- **Windows of 10^7**: the rewrite halved on the GH200, a third less on the MI300A.
+- **Windows of 3 x 10^6**: fewer appends, the two runs disagree; no conclusion.
+- **Memory**: 4 bytes an entry and 8 a chunk while deduplicating, released before the replay;
+  then 8 + sizeof(T) a kept entry, as the host round (which also held the whole buffer on the
+  host).
+- GH200: the 16 device validations and kokkos_validation pass, kokkos_shrink_bench's checksums
+  match the flat arrays for the three variants (windows 13421, 10^6, 10^7). MI300A (short run):
+  device_assign, device_write, device_bit, device_memory (zero_any) and kokkos_validation pass,
+  checksums match for zero and zero_or_value at 10^7. T1000: the 11 device validations pass on
+  the rebased patch.
+

@@ -150,6 +150,25 @@ count_compressed(const ChunkDesc<T, V>* desc, const std::int64_t* chunks, unsign
     fetch_add(out, mine);
 }
 
+/// @brief Chunks marked in @p appended (Writer::appended) with no buffer, added to @p out.
+template <typename T, Variant V>
+__global__ void count_appended_compressed(const ChunkDesc<T, V>* desc,
+                                          const unsigned*        appended,
+                                          std::int64_t           n_chunks,
+                                          unsigned long long*    out)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    unsigned long long mine   = 0;
+    for (std::int64_t c = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; c < n_chunks; c += stride)
+    {
+        if (((appended[c >> 5] >> (c & 31)) & 1U) != 0 && desc[c].buf == nullptr)
+        {
+            ++mine;
+        }
+    }
+    fetch_add(out, mine);
+}
+
 /// @brief Every buffer back to the arena (after normalise()), every descriptor compressed.
 template <typename T, unsigned int S, Variant V>
 __global__ void release_all(ChunkDesc<T, V>* desc, std::int64_t n_chunks, ArenaRef<unit_t<T>, slot_units_v<T, S>> arena)
@@ -827,6 +846,7 @@ class Array
     template <int BLOCK, typename F>
     void                             finish_from(const WriteCounters& first, const F* f);
     [[nodiscard]] unsigned long long replay_appends();
+    [[nodiscard]] unsigned long long replay_round_on_device(unsigned long long m);
     [[nodiscard]] unsigned long long admit_motifs();
     [[nodiscard]] static int         state_motif(const T* motif, std::vector<T>& table, std::vector<const T*>& sources);
     void                             compress_begin_pattern();
@@ -1259,7 +1279,7 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
 /**
  * @details The arena grows between phases only: a phase that finds it empty appends every
  *          write left to a chunk without a buffer, each one after a claim and a scan of every
- *          shard (the claim's waiters behind it), and finish() sorts the appends on the host.
+ *          shard (the claim's waiters behind it), and finish() deduplicates and replays them.
  *          Grown by what that phase needed, the arena was empty again at the next window
  *          (kokkos_shrink_bench, GH200, windows of 10^7 elements: 1.2 x 10^8 appends, the
  *          rewrite 545x flat). Kept instead with free buffers for the largest phase seen and a
@@ -1417,11 +1437,14 @@ template <typename T, unsigned int S, Variant V>
     return h;
 }
 
-/// @details Deduplicated on the host: the append-buffer only fills when the arena runs out or a
-///          wait is given up, it is small. For each element the last append (the highest index:
-///          one thread's appends are in its program order); the arena grows only if the chunks
-///          still compressed need more buffers than it has free (one claim, one buffer per
-///          chunk). The replay may append again (to the emptied buffer): repeat.
+/// @details For each element the last append (the highest index: one thread's appends are in
+///          its program order); the arena grows only if the chunks still compressed need more
+///          buffers than it has free (one claim, one buffer per chunk). The replay may append
+///          again (to the emptied buffer): repeat. Deduplicated on the device
+///          (replay_round_on_device); on the host past kernels::dedup_max_chunk elements a chunk
+///          or 2^32 - 1 appends, with a stable sort: an array's first overrun of its arena
+///          appended up to 8 x 10^6 entries a phase (kokkos_shrink_bench, windows of 10^7), and
+///          that sort made the rewrite 40x flat.
 /// @details Returns the buffers the replays needed: the appended chunks still compressed.
 template <typename T, unsigned int S, Variant V>
 unsigned long long Array<T, S, V>::replay_appends()
@@ -1447,6 +1470,14 @@ unsigned long long Array<T, S, V>::replay_appends()
         }
         const auto m = static_cast<std::size_t>(c.n_append);
         appended_total_ += c.n_append;
+        if constexpr (S <= kernels::dedup_max_chunk)
+        {
+            if (c.n_append < 0xFFFFFFFFULL) // an entry and entry + 1 in 32 bits
+            {
+                needed_all += replay_round_on_device(c.n_append);
+                continue;
+            }
+        }
         std::vector<std::int64_t> idx(m);
         const auto                val = std::make_unique_for_overwrite<T[]>(m);
         copy(idx.data(), append_index_, m);
@@ -1498,6 +1529,70 @@ unsigned long long Array<T, S, V>::replay_appends()
         release(d_index);
         release(d_value);
     }
+}
+
+/// @details One round of replay_appends() deduplicated on the device: the entries bucketed by
+///          chunk and the last append of each element kept (kernels::dedup_appends), the chunks
+///          still compressed counted from Writer::appended, the arena grown for them, the kept
+///          entries moved out of the append-buffer (the replay may fill it again), replayed.
+///          Device memory beyond the append-buffer: 4 bytes an entry and 8 a chunk while
+///          deduplicating, then 8 + sizeof(T) a kept entry for the replay, as the host round.
+/// @return the buffers the round needed: the appended chunks still compressed.
+template <typename T, unsigned int S, Variant V>
+unsigned long long Array<T, S, V>::replay_round_on_device(unsigned long long m)
+{
+    const auto nc = static_cast<std::size_t>(n_chunks_);
+    {
+        unsigned* const count  = allocate<unsigned>(nc);
+        unsigned* const start  = allocate<unsigned>(nc + 1);
+        unsigned* const bucket = allocate<unsigned>(static_cast<std::size_t>(m));
+        zero(count, nc);
+        kernels::count_appends<S><<<256, 256>>>(append_index_, m, count);
+        kernels::exclusive_scan<1024><<<1, 1024>>>(count, start, n_chunks_);
+        zero(count, nc); // the cursors of the buckets
+        kernels::bucket_appends<S><<<256, 256>>>(append_index_, m, start, count, bucket);
+        zero(scratch_, 1);
+        const auto blocks = static_cast<unsigned>(n_chunks_ < 4096 ? n_chunks_ : 4096);
+        kernels::dedup_appends<S><<<blocks, 256>>>(append_index_, start, bucket, n_chunks_, scratch_);
+        synchronize();
+        release(bucket);
+        release(start);
+        release(count);
+    }
+    unsigned long long kept = 0;
+    copy(&kept, scratch_, 1);
+
+    reclaim_lost();
+    // Room for the chunks still compressed: an append whose wait was given up (MI300A) or
+    // whose chunk was published later finds a buffer, and growing for it piled up arenas.
+    zero(scratch_, 1);
+    kernels::count_appended_compressed<<<256, 256>>>(desc_, appended_, n_chunks_, scratch_);
+    unsigned long long needed = 0;
+    copy(&needed, scratch_, 1);
+    const unsigned long long free = arena_.buffers() - arena_.in_use();
+    if (needed > free)
+    {
+        grow_arena(needed - free + needed / 8 + 1);
+    }
+
+    const auto          u       = static_cast<std::size_t>(kept);
+    std::int64_t* const d_index = allocate<std::int64_t>(u);
+    T* const            d_value = allocate<T>(u);
+    zero(scratch_, 1);
+    kernels::compact_appends<T><<<256, 256>>>(append_index_, append_value_, m, d_index, d_value, scratch_);
+    kernels::reset_append<<<256, 256>>>(append_index_, m); // before the replay appends again
+    WriteCounters c{};
+    copy(&c, counters_, 1);
+    c.n_append = 0;
+    copy(counters_, &c, 1);
+    // The chunks' bits with the count: the replay's writes of a constant do not append,
+    // unless the replay appends again (then the next round).
+    zero(appended_, (static_cast<std::size_t>(n_chunks_) + 31) / 32 + 1);
+    kernels::replay_appends<T, S, V><<<256, 256>>>(make_writer(), d_index, d_value, kept);
+    synchronize();
+    release(d_index);
+    release(d_value);
+    return needed;
 }
 
 /// @details One warp per chunk (the prototype: 85% to 102% of the stream read at S = 1024 on
