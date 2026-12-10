@@ -113,6 +113,12 @@ the tag's checksum to the recipe.
   in a region, writing outside one while a single other thread does. New harness
   `foreign_threads_validation`.
 
+- `arr(i)`, the raw reference, written on a chunk compressed to the first value: the write went
+  into the buffer that all such chunks of every array of `T` share, and changed that element in
+  all of them, silently. The buffer is `const` now, in read-only memory: the write faults at the
+  culprit, in every build, at no cost. Not covered: `zero_or_value`'s second-value buffers. New
+  harness `raw_ref_validation`.
+
 
 - Coverity, analysis of 2026-12-08 (5 new defects): the vendored `ankerl::unordered_dense` index
   storage no longer allocates for zero groups (an `allocate(0)` block that `clear()` would never
