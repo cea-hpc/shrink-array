@@ -244,6 +244,27 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
 
     if constexpr (is_not_bool)
     {
+        // Chunks compressed to the OLD second value hold the address of its read-only block, which
+        // this array stops recognising the moment its second value changes: they would read as
+        // buffers of their own, and the first write into one faults (SIGSEGV on the read-only
+        // page), as would its release. Give each its own buffer, filled with the old value, now.
+        // They fold again, to whichever constant the array has then, once written and queued.
+        if (chunk_count_ > 0 && second_index_ != chunk_config::no_second_value_index &&
+            !same_value(sec_value, this->second_value()))
+        {
+            const ArrayInfo old_info = get_info_second_value();
+            for (int j = 0; j < chunk_count_; ++j)
+            {
+                if (chunk_list_[j].is_second_value(old_info.second_index))
+                {
+                    chunk_list_[j].alloc_chunk(old_info);
+                }
+            }
+        }
+    }
+
+    if constexpr (is_not_bool)
+    {
         // T{} after another second value: the array goes back to having none
         // (T{} is the first value; every write of it folds as the first one).
         // Not a block of its own: T{}'s index is the sentinel, which

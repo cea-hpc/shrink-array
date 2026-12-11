@@ -118,6 +118,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value::Array::set_second_value()` on an array whose chunks were already compressed to its
+  second value left them on the old value's read-only block, which the array no longer recognised
+  after the call (also when going back to `T{}`): the first write into one was a SIGSEGV, and so
+  was its release. The call now gives each such chunk its own buffer holding the old value, as
+  `alloc_chunk()` does; they fold again once written and queued. `alloc_chunk_validation` gains
+  the cases `redeclare` and `redeclare T{}`.
+
 - `Runtime::force_compression()`: its documentation promised every pending candidate and asked for
   no quiet point. It folds the calling thread's list only, and without the writer/compressor
   handshake (a null proxy), so a write from another thread onto a candidate it folds is lost.

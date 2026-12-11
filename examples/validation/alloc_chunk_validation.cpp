@@ -49,6 +49,9 @@
 //            them leave the others, compressed or not, as they were;
 //   geometry (dyn) an array at twice the size the thread used last: the
 //            preallocated chunks hold chunk_size() elements each;
+//   redeclare (zero_or_value) set_second_value() on an array whose chunks are compressed to
+//            its second value: they are materialised by the call, still read the old value,
+//            and take writes (they faulted on the old read-only block); the block stays intact
 //   mixed    a raw store of another value into a chunk preallocated from its
 //            constant, then the constant through operator[] over the rest of
 //            the chunk: the raw value survives. A serial build counts the
@@ -495,6 +498,62 @@ int case_mixed(const char* what, T constant)
     return report(type_name<T>(), what, kept && bad == 0, kept ? 1 : 0, bad, raw_index);
 }
 
+/// zero_or_value: set_second_value() on an array whose chunks are already compressed to its
+/// second value. The chunks held the address of the old value's read-only block, which the array
+/// stopped recognising: the first write into one faulted. They are materialised by the call, read
+/// what they read, and take writes. @p to is the new second value (T{}: back to having none).
+template <typename T>
+int case_redeclare(const char* what, T to)
+{
+    constexpr int n_chunks = 4;
+    constexpr int chunk    = 1;
+    Arr<T>        arr(0);
+    const auto    chunk_size = static_cast<int>(arr.chunk_size());
+    const int     count      = n_chunks * chunk_size;
+    arr.resize(count);
+    arr.set_second_value(second_value<T>());
+    std::vector<T> ref(static_cast<std::size_t>(count), T{});
+
+    proxy_fill<T>(arr, chunk, chunk + 1, T{}, true);
+    proxy_fill<T>(arr, chunk, chunk + 1, second_value<T>(), false);
+    arr.shrink_to_fit();
+    const int base = chunk * chunk_size;
+    for (int index = base; index < base + chunk_size; ++index)
+    {
+        ref[static_cast<std::size_t>(index)] = second_value<T>();
+    }
+    int inside  = 0;
+    int outside = 0;
+    count_written<T>(arr, n_chunks, chunk, chunk + 1, inside, outside);
+    if (inside != 0 || outside != 0 || mismatches<T>(arr, ref) != 0)
+    {
+        return report(type_name<T>(), what, false, inside, outside, -1); // the setup: not this case's subject
+    }
+
+    arr.set_second_value(to, false);
+    int bad = mismatches<T>(arr, ref); // still reads the old value
+    // The write that faulted: into the chunk compressed to the old second value.
+    for (int index = base; index < base + chunk_size; index += 7)
+    {
+        arr[index]                           = ramp<T>(index);
+        ref[static_cast<std::size_t>(index)] = ramp<T>(index);
+    }
+    bad += mismatches<T>(arr, ref);
+    // The old block took none of them: a fresh array at the old value reads it back.
+    Arr<T> other(0);
+    other.resize(chunk_size);
+    other.set_second_value(second_value<T>());
+    proxy_fill<T>(other, 0, 1, T{}, true);
+    proxy_fill<T>(other, 0, 1, second_value<T>(), false);
+    other.shrink_to_fit();
+    int other_bad = 0;
+    for (int index = 0; index < chunk_size; ++index)
+    {
+        other_bad += (std::as_const(other)(index) != second_value<T>()) ? 1 : 0;
+    }
+    return report(type_name<T>(), what, bad == 0 && other_bad == 0, bad, other_bad, 0);
+}
+
 template <typename T>
 int all_cases()
 {
@@ -505,6 +564,11 @@ int all_cases()
         fails += case_from_constant<T>("second", second_value<T>());
     }
     fails += case_geometry<T>();
+    if constexpr (chunk_config::use_zero_or_value && !std::is_same_v<T, bool>)
+    {
+        fails += case_redeclare<T>("redeclare", static_cast<T>(9));
+        fails += case_redeclare<T>("redeclare T{}", T{});
+    }
     fails += case_mixed<T>("mixed", T{});
     if constexpr (!chunk_config::use_zero)
     {
