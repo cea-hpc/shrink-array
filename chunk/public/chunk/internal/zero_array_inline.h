@@ -275,15 +275,6 @@ void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
     }
 
 
-    // The pass itself first (documented as a full compression pass): fold the queued candidates,
-    // so that a chunk constant only because its fold is still QUEUED is neither reported nor
-    // left materialised. drain_candidates() runs every rank's list outside a region, the calling
-    // thread's own inside one (no nesting). Counter builds queue nothing.
-    if constexpr (chunk_config::use_fast_block_compression)
-    {
-        this->drain_candidates();
-    }
-
     const int chunk_count0 = get_size_max_array_omp(chunk_count_, true);
 
     std::vector<int> ll;
@@ -315,7 +306,7 @@ void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
     const auto n = static_cast<int>(ll.size());
 
     // ── What this reports, and what it does NOT assert ───────────────────────
-    // After the drain above, compress_int() SCANS for the residual: chunks constant at zero
+    // After the drain compress() makes, compress_int() SCANS for the residual: chunks constant at zero
     // and still materialised. NOT an invariant violation: compression is
     // incremental (a write only QUEUES its chunk), so a chunk written by another thread
     // inside a region, or queued meanwhile, waits for the next pass. Its SIZE and TREND matter: a handful is normal,
@@ -500,6 +491,17 @@ template <ArrayChunkElement T, typename IntType>
 void zero::Array<T, IntType>::compress(bool verbose)
 {
     const bool in_parr = CHUNK_PMP_IN_PARALLEL_REGION;
+
+    // The pass itself first (documented as a full compression pass): fold the queued candidates,
+    // so that a chunk constant only because its fold is still QUEUED is neither reported nor
+    // left materialised. Here, by the calling thread alone, NOT inside the team compress_int()
+    // runs on: every thread of a team would drain every rank's list at once (drain_own_candidates()
+    // takes all the lists of a shared array), and corrupt them. Outside a region drain_candidates()
+    // runs every rank's list; inside one, the calling thread's own. Counter builds queue nothing.
+    if constexpr (chunk_config::use_fast_block_compression)
+    {
+        this->drain_candidates();
+    }
 
     if (in_parr)
     {
