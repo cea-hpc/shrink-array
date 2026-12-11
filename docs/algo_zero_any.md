@@ -98,7 +98,7 @@ chunk's second-value slot, and returns the shared array to install.
 ## 4. When a chunk becomes a compression candidate
 
 In addition to the criterion common to the two-constant variants (a write of one of the
-chunk's constants over something else), `zero_any` puts a chunk in the list in two cases of
+chunk's constants over something else), `zero_any` puts a chunk in the list in cases of
 its own:
 
 - **discovery**: a write of a non-zero value into a chunk that does not yet have a
@@ -106,9 +106,14 @@ its own:
 - **departure**: a write that **leaves** the chunk's second value for a value that
   is neither zero nor this second value. The chunk may be becoming uniform at
   a third value; without this case, a chunk compressed once at V that then became uniform at W
-  was never put back in the list (100 out of 100 in a probe from September 2026).
+  was never put back in the list (100 out of 100 in a probe from September 2026);
+- **elsewhere** (the types the filter below can read, the scalars): a write of a value that is
+  neither zero nor the chunk's second value, over any value. Departure alone missed a chunk
+  compressed at V, then rewritten with varied data, then uniformly at W: no write left V, and
+  the chunk stayed materialised for good (`shrink_to_fit()` only drains the lists). The pass
+  compresses it at W (it scans against the chunk's first element, not the registered value).
 
-Both cases are filtered by a **necessary condition** (`may_become_uniform`): two
+All these cases are filtered by a **necessary condition** (`may_become_uniform`): two
 other elements of the chunk (the first and the last, or their neighbours if one of them is
 the written element) already hold the written value. Without this filter, a chunk of varied data
 was put in the list, re-read, found non-uniform, removed, then put back in the list by the next

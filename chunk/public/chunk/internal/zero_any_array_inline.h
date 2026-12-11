@@ -391,13 +391,12 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         //           the write path let it become constant without queueing it.
         //           A few is benign (a straggler), a recurring/large count means
         //           the marking path has a hole.
-        //   STUCK   constant at ANOTHER value: zero_any keeps a chunk's second
-        //           value until the chunk passes through first_value (the clear
-        //           to the first value resets it), so a chunk compressed to V once and
-        //           uniformly W later is not compressible as it stands -- not by
-        //           the write path, not by compress(). This count is the
-        //           memory that design choice costs on this array -- not a
-        //           marking miss.
+        //   STUCK   constant at ANOTHER value than the chunk's registered second
+        //           one: compressed to V once, uniformly W since. The pass
+        //           compresses it at W (it scans against values[0]); the write
+        //           path queues it by its `elsewhere` clause for the scalar
+        //           types. A count here means an aggregate type (no filter, no
+        //           such clause), or a marking miss.
         //
         // Non-fatal; O(chunk_count * chunk_size) once at teardown, check builds only.
         if constexpr (build_config::any_check)

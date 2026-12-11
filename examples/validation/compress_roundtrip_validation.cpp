@@ -59,6 +59,9 @@
 //   has the same brackets (its *_g() wrappers). Under OMPT the callbacks do it
 //   and the calls are no-ops, as they are in a serial build.
 //
+//   third-value (zero_any): chunks compressed to V, rewritten with varied
+//   values, then uniformly at W: the phase end alone compresses them at W.
+//
 // WHAT IT DOES NOT COVER
 //
 //   No re-chunk (rechunk_validation) and no geometry sweep
@@ -68,6 +71,8 @@
 // Compile OMP or non-OMP, static or dyn, check. Exit 0 = every element
 // round-trips and the teardown returned.
 
+
+#include <utility> // std::as_const
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
@@ -217,6 +222,91 @@ static int round_trip(const char* label, long count, const Scenario<T>& sc, bool
     return bad ? 1 : 0;
 }
 
+/// third-value (zero_any, scalar types): every chunk written uniformly at V and
+/// compressed, then rewritten with varied values, then uniformly at W, by the
+/// calling thread, in ascending and descending order. The phase end (which only
+/// drains the candidate lists) must leave no chunk materialised: the last
+/// writes queue each chunk by the marking rule's `elsewhere` clause. Without it
+/// no write left V (the chunk was mixed), none was discovering a second value,
+/// and every chunk stayed materialised, through shrink_to_fit() too.
+static int third_value()
+{
+    if constexpr (!chunk_config::use_zero_any)
+    {
+        return 0;
+    }
+    else
+    {
+        Array<double> probe(1);
+        const long    csz = static_cast<long>(probe.chunk_size());
+        probe.clear();
+        const long    n_chunks = 8;
+        const long    count    = n_chunks * csz;
+        Array<double> arr(count);
+        int           fails = 0;
+
+        const auto kept = [&]
+        {
+            long k = 0;
+            for (long c = 0; c < n_chunks; ++c)
+            {
+                k += arr.written(static_cast<decltype(arr.size())>(c * csz)) ? 1 : 0;
+            }
+            return k;
+        };
+        const auto check = [&](const char* step, double expect_value, long expect_kept)
+        {
+            finalize_parallel_phase(); // drains the candidate lists, no full scan
+            long bad = 0;
+            for (long i = 0; i < count; ++i)
+            {
+                bad += std::as_const(arr)[static_cast<decltype(arr.size())>(i)] != expect_value ? 1 : 0;
+            }
+            const long k = kept();
+            if (bad != 0 || k != expect_kept)
+            {
+                println("[{}/third-value] FAIL after {}: {} element(s) not {}, {} of {} chunks materialised "
+                        "(expected {})",
+                        variant_name(), step, bad, expect_value, k, n_chunks, expect_kept);
+                ++fails;
+            }
+        };
+
+        for (long i = 0; i < count; ++i)
+        {
+            arr[i] = 2.0;
+        }
+        check("uniform V", 2.0, 0);
+        for (long i = 0; i < count; ++i)
+        {
+            arr[i] = 10.0 + static_cast<double>(i % 5);
+        }
+        finalize_parallel_phase();
+        for (long i = 0; i < count; ++i)
+        {
+            arr[i] = 3.0;
+        }
+        check("mixed, then uniform W ascending", 3.0, 0);
+        for (long i = 0; i < count; ++i)
+        {
+            arr[i] = 10.0 + static_cast<double>(i % 5);
+        }
+        finalize_parallel_phase();
+        for (long i = count - 1; i >= 0; --i)
+        {
+            arr[i] = 4.0;
+        }
+        check("mixed, then uniform W' descending", 4.0, 0);
+        if (fails == 0)
+        {
+            println("[{}/third-value] OK: {} chunks V -> mixed -> W, compressed at W by the phase end", variant_name(),
+                    n_chunks);
+        }
+        arr.clear();
+        return fails;
+    }
+}
+
 int run(int argc, char** argv)
 {
     const long count = argc > 1 ? shrink_array::arg_number<long>(argv[1], 1L << 20, "N") : (1L << 20);
@@ -236,6 +326,7 @@ int run(int argc, char** argv)
     fails += round_trip<double>("double/no-second-value", count, sd, /*declare_second=*/false);
     fails += round_trip<int>("int", count, si, /*declare_second=*/true);
     fails += round_trip<bool>("bool", count, sb, /*declare_second=*/true);
+    fails += third_value();
 
     // The library's own teardown: releases the reuse lists (one region, the
     // frees shared out over the team) and the allocators. A double free or a

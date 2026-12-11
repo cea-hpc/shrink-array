@@ -101,7 +101,7 @@ l'emplacement de seconde valeur du chunk, et rend le tableau partagé à install
 ## 4. Quand un chunk devient candidat à la compression
 
 En plus du critère commun aux variantes à deux constantes (une écriture de l'une des
-constantes du chunk par-dessus autre chose), `zero_any` met un chunk en liste dans deux cas qui
+constantes du chunk par-dessus autre chose), `zero_any` met un chunk en liste dans des cas qui
 lui sont propres :
 
 - **découverte** : une écriture d'une valeur non nulle dans un chunk qui n'a pas encore de
@@ -109,9 +109,15 @@ lui sont propres :
 - **départ** : une écriture qui **quitte** la seconde valeur du chunk vers une valeur qui
   n'est ni zéro ni cette seconde valeur. Le chunk est peut-être en train de devenir uniforme à
   une troisième valeur ; sans ce cas, un chunk compressé une fois à V, puis devenu uniforme à W,
-  n'était plus jamais remis en liste (100 sur 100 dans une sonde de septembre 2026).
+  n'était plus jamais remis en liste (100 sur 100 dans une sonde de septembre 2026) ;
+- **ailleurs** (les types que le filtre ci-dessous sait lire, les scalaires) : une écriture d'une
+  valeur qui n'est ni zéro ni la seconde valeur du chunk, quelle que soit l'ancienne. Le départ
+  seul manquait un chunk compressé à V, réécrit avec des valeurs variées, puis uniformément à W :
+  aucune écriture ne quittait V, et le chunk restait matérialisé pour de bon (`shrink_to_fit()`
+  ne fait que vider les listes). La passe le compresse à W (elle compare au premier élément du
+  chunk, pas à la valeur enregistrée).
 
-Ces deux cas sont filtrés par une **condition nécessaire** (`may_become_uniform`) : deux
+Tous ces cas sont filtrés par une **condition nécessaire** (`may_become_uniform`) : deux
 autres éléments du chunk (le premier et le dernier, ou leurs voisins si l'un d'eux est
 l'élément écrit) contiennent déjà la valeur écrite. Sans ce filtre, un chunk de données variées
 était mis en liste, relu, trouvé non uniforme, retiré, puis remis en liste par l'écriture

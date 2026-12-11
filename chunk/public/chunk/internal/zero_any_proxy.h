@@ -717,15 +717,17 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      * @return true if the chunk should be marked for compression
      *
      * @details Beyond the shared predicate (a write of one of the two constants
-     *          over something else), zero_any queues two writes of its own:
+     *          over something else), zero_any queues writes of its own:
      *          - discover: any non-first value on a chunk with no second value yet;
      *          - leave: old == second, new is neither constant. The chunk may be
      *            turning uniform at a third value W, which the pass compresses
-     *            (classify_candidate scans against values[0]). Without this
-     *            clause a chunk once compressed to V, later uniformly W, is never
-     *            queued again until it passes through first_value.
+     *            (classify_candidate scans against values[0]);
+     *          - elsewhere (the types with the filter below): new is neither
+     *            constant, whatever the old value. A chunk once compressed to V,
+     *            then mixed, then rewritten uniformly at W meets no other clause:
+     *            without it, it stays materialised for good.
      *
-     *          Both clauses also require may_become_uniform(new_value): otherwise
+     *          Every clause also requires may_become_uniform(new_value): otherwise
      *          a chunk of varied data is re-queued by every write and the writer
      *          drives make_block_compression on the slow path again and again
      *          (microseconds per write). Non-static: the filter reads the chunk.

@@ -130,6 +130,15 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_any`: a chunk compressed once to a value V, then rewritten with varied values, then
+  uniformly at a third value W, was never queued again and stayed materialised for good,
+  `shrink_to_fit()` included (it only drains the candidate lists). None of the marking clauses
+  saw it: no write left V (the chunk was mixed), and the chunk already had a second value. The
+  rule gains a clause, `elsewhere`, for the scalar types: a write of a value that is neither zero
+  nor the chunk's second value, behind the same two-element filter as the discovery of a second
+  value. The pass already compressed such a chunk at W. `compress_roundtrip_validation` gains the
+  case `third-value`; `docs/algo_zero_any.md` §4 lists the clause.
+
 - The first program of the README and of `docs/getting_started.md` (`parallel_phase()` around a
   `#pragma omp for`) was said to run once, serially, without OpenMP. With the std backend
   (`CHUNK_THREADS=std`) the lambda runs on every rank of the team and the pragma is gone: every
