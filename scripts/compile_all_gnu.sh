@@ -190,14 +190,14 @@ if [ "$(uname -m)" = "aarch64" ]; then
     [ -n "$newest_binutils" ] && chunk_module_load_first binutils/2.43 "$newest_binutils"
     module load gcc/16.1.0
     chunk_check_binutils gnu || exit 1
-    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-mcpu=native -DCMAKE_CXX_STANDARD=23"
+    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-mcpu=native -DCHUNK_COMPILE_PIPE=ON -DCMAKE_CXX_STANDARD=23"
 else
     # Same compiler as aarch64. The g++-16 x86_64 -O3 ICEs have their
     # workarounds in place: -fno-tree-vectorize on shrink_bench.cpp
     # (examples/shrink_bench/CMakeLists.txt) and the O2 pins of bench_utils.h.
     echo "[x86_64 detected] Loading gcc/16.1.0 with -march=native"
     module load gcc/16.1.0
-    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-march=native"
+    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-march=native -DCHUNK_COMPILE_PIPE=ON"
 fi
 
 # The standard of the tree, when one is set (CHUNK_CXX_STANDARD, functions_for_compile.sh),

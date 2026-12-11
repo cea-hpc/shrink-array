@@ -823,6 +823,21 @@ if(NOT CHUNK_USE_MOLD STREQUAL "OFF" AND NOT _chunk_lto_lld)
     endif()
 endif()
 
+# ── -pipe: the assembly goes to the assembler through a pipe, not a /tmp file ─
+# By default gcc and clang write each unit's assembly to a file in TMPDIR (/tmp)
+# and the assembler reads it back. On a cluster node /tmp is often a tmpfs, held
+# in memory and charged to the job: a unity unit's .s is ~130 MB, several builds
+# write theirs at once, and the assembler can die of a SIGBUS on its input
+# ("Assembler messages: Internal error (Bus error)", seen with gcc 16.1 on a
+# cluster node; the same command alone does not reproduce it). With -pipe there
+# is no such file. Off by default (nothing to gain on a workstation);
+# scripts/compile_all_gnu.sh turns it on.
+option(CHUNK_COMPILE_PIPE "Pass -pipe to gcc/clang (no temporary assembly file in TMPDIR)" OFF)
+if(CHUNK_COMPILE_PIPE AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+    add_compile_options(-pipe)
+    message(STATUS "Compile with -pipe (CHUNK_COMPILE_PIPE)")
+endif()
+
 # ── Compiler cache: use ccache when available ────────────────────────────────
 # A switch of branch (develop, cpp23, cpp26) or a pull that leaves the library
 # headers alone recompiles the unity units of shrink_bench and validation, one
