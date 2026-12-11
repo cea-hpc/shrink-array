@@ -409,6 +409,12 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
             return ::shrink_array::internal::hash_parts(pv,                                                           \
                                                         std::make_index_sequence<std::tuple_size_v<decltype(pv)>>{}); \
         }                                                                                                             \
+        /* The members, writable: the part-wise relaxed access of zero_any (relaxed_element.h). */                    \
+        [[nodiscard]] static auto mut_parts(Type& v) noexcept                                                         \
+        {                                                                                                             \
+            auto& [__VA_ARGS__] = v;                                                                                  \
+            return std::tie(__VA_ARGS__);                                                                             \
+        }                                                                                                             \
         [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                                         \
         {                                                                                                             \
             const auto parts = [](const Type& v) noexcept                                                             \

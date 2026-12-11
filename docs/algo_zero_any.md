@@ -107,7 +107,8 @@ its own:
   is neither zero nor this second value. The chunk may be becoming uniform at
   a third value; without this case, a chunk compressed once at V that then became uniform at W
   was never put back in the list (100 out of 100 in a probe from September 2026);
-- **elsewhere** (the types the filter below can read, the scalars): a write of a value that is
+- **elsewhere** (the types the filter below can read: the scalars, and part by part
+  `std::complex`, `std::array` and the aggregates declared with `CHUNK_VALUE_IDENTITY`): a write of a value that is
   neither zero nor the chunk's second value, over any value. Departure alone missed a chunk
   compressed at V, then rewritten with varied data, then uniformly at W: no write left V, and
   the chunk stayed materialised for good (`shrink_to_fit()` only drains the lists). The pass

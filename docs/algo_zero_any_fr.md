@@ -110,7 +110,8 @@ lui sont propres :
   n'est ni zéro ni cette seconde valeur. Le chunk est peut-être en train de devenir uniforme à
   une troisième valeur ; sans ce cas, un chunk compressé une fois à V, puis devenu uniforme à W,
   n'était plus jamais remis en liste (100 sur 100 dans une sonde de septembre 2026) ;
-- **ailleurs** (les types que le filtre ci-dessous sait lire, les scalaires) : une écriture d'une
+- **ailleurs** (les types que le filtre ci-dessous sait lire : les scalaires et, partie par partie,
+  `std::complex`, `std::array` et les agrégats déclarés avec `CHUNK_VALUE_IDENTITY`) : une écriture d'une
   valeur qui n'est ni zéro ni la seconde valeur du chunk, quelle que soit l'ancienne. Le départ
   seul manquait un chunk compressé à V, réécrit avec des valeurs variées, puis uniformément à W :
   aucune écriture ne quittait V, et le chunk restait matérialisé pour de bon (`shrink_to_fit()`

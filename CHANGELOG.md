@@ -130,6 +130,15 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_any` on `std::complex`, `std::array` and the aggregates declared with
+  `CHUNK_VALUE_IDENTITY`: the marking filter (two elements of the chunk already at the written
+  value) and the `elsewhere` clause now apply to them too. Their elements are stored and, by the
+  filter, read part by part through lock-free relaxed atomics (the scalars as before, whole); a
+  torn read only costs a hint. Before, they skipped the filter, and a chunk of theirs compressed
+  to V, mixed, then uniform at W stayed materialised. `CHUNK_VALUE_IDENTITY` also writes
+  `mut_parts()`, the members by reference. `compress_roundtrip_validation`'s `third-value` case
+  runs on `std::complex<double>` and a three-`double` aggregate too.
+
 - `zero_any`: a chunk compressed once to a value V, then rewritten with varied values, then
   uniformly at a third value W, was never queued again and stayed materialised for good,
   `shrink_to_fit()` included (it only drains the candidate lists). None of the marking clauses

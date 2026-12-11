@@ -720,7 +720,7 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     /// @brief read_value_scan() of an element another thread may be writing:
     ///        a relaxed atomic load (relaxed_element.h). The marking filter's.
-    /// @pre internal::relaxed_element_access_v<T>.
+    /// @pre internal::relaxed_parts_access_v<T> (part by part: may be torn, a hint only).
     [[nodiscard]] T read_value_scan_relaxed(int offset) const noexcept
     {
         if constexpr (chunk_config::stats)

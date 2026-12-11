@@ -291,9 +291,9 @@ template <typename T>
     {
         return true;
     }
-    const T v0 = load_element_relaxed(dst);
-    return same_value(v0, static_cast<T>(load_element_relaxed(dst + (chunk_sz / 2)))) &&
-           same_value(v0, static_cast<T>(load_element_relaxed(dst + chunk_sz - 1)));
+    const T v0 = load_parts_relaxed(dst);
+    return same_value(v0, static_cast<T>(load_parts_relaxed(dst + (chunk_sz / 2)))) &&
+           same_value(v0, static_cast<T>(load_parts_relaxed(dst + chunk_sz - 1)));
 }
 
 /**
@@ -326,7 +326,7 @@ void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::si
         {
             dst[off] = value;
         }
-        store_element_relaxed(dst + edge, value);
+        store_parts_relaxed(dst + edge, value);
         off = edge + 1;
     }
     for (; off < o_hi; ++off)
@@ -940,7 +940,7 @@ void store_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::s
         {
             dst[off] = at(off);
         }
-        store_element_relaxed(dst + edge, at(edge));
+        store_parts_relaxed(dst + edge, at(edge));
         off = edge + 1;
     }
     for (; off < o_hi; ++off)

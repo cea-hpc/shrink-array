@@ -1210,7 +1210,7 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
 
                             if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
                             {
-                                internal::store_element_relaxed(values + ctx->elem_offset, static_cast<T>(final_val));
+                                internal::store_parts_relaxed(values + ctx->elem_offset, static_cast<T>(final_val));
                             }
                             else
                             {
@@ -1471,7 +1471,7 @@ void ProxyBase<Derived, T, ChunkT>::store_value_at(T* const vals, InT<T> value) 
     // element -- relaxed atomic store, see relaxed_element.h.
     if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
     {
-        internal::store_element_relaxed(vals + elem_offset_, static_cast<T>(value));
+        internal::store_parts_relaxed(vals + elem_offset_, static_cast<T>(value));
     }
     else
     {

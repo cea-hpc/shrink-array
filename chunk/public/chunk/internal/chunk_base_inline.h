@@ -1473,7 +1473,7 @@ template <bool Relaxed>
     }
     else if constexpr (Relaxed)
     {
-        return internal::load_element_relaxed(vals + offset);
+        return internal::load_parts_relaxed(vals + offset);
     }
     else
     {

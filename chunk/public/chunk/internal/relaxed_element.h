@@ -33,15 +33,27 @@
  *          lock-free scalar is the plain instruction.
  *
  *          Eligible: types atomic_ref handles without a lock and at their own
- *          alignment -- the scalars. The aggregates (complex, Point3, Cell)
- *          are not: their readers skip the read instead (see
- *          may_become_uniform()).
+ *          alignment -- the scalars -- and, part by part, the aggregates made
+ *          of them: std::complex (its two parts, the standard's F[2] view),
+ *          std::array, and a type declared with CHUNK_VALUE_IDENTITY (its
+ *          members). A part-wise load may be torn (one part from before a
+ *          concurrent store, one from after): both readers above take a hint
+ *          only, a wrong "yes" costs the pass one scan, a wrong "no" one missed
+ *          hint, as two concurrent final writes already do. Anything that needs
+ *          the whole value at once (the motif offset slots) keeps
+ *          relaxed_element_access_v. The other aggregates (no identity, or a
+ *          hand-written one) are not eligible: their readers skip the read
+ *          instead (see may_become_uniform()).
  */
 
 #include <atomic>      // std::atomic_ref, std::memory_order_relaxed
+#include <cstddef>     // std::size_t
+#include <tuple>       // std::tuple_size_v, std::tuple_element_t, std::get
 #include <type_traits> // std::is_same_v, std::is_trivially_copyable_v
+#include <utility>     // std::declval, std::index_sequence
 
 #include "chunk/internal/chunk_traits.h" // is_zero_any_family_v
+#include "chunk/internal/same_value.h"   // ValueIdentity, is_std_complex, is_std_array
 
 namespace shrink_array::internal
 {
@@ -66,10 +78,63 @@ consteval bool relaxed_element_access()
 template <typename T>
 inline constexpr bool relaxed_element_access_v = relaxed_element_access<T>();
 
+/// @brief T has its members listed by CHUNK_VALUE_IDENTITY (ValueIdentity<T>::mut_parts()).
+template <typename T>
+concept has_identity_parts = requires(T& v) { ValueIdentity<T>::mut_parts(v); };
+
+template <typename T>
+consteval bool relaxed_parts_access();
+
+/// @brief Every member of an identity-listed aggregate is part-wise accessible.
+template <typename T, std::size_t... I>
+consteval bool relaxed_identity_parts(std::index_sequence<I...> /*seq*/)
+{
+    using Parts = decltype(ValueIdentity<T>::mut_parts(std::declval<T&>()));
+    return (relaxed_parts_access<std::remove_reference_t<std::tuple_element_t<I, Parts>>>() && ...);
+}
+
+/// @brief Whether T can be read and written part by part through lock-free relaxed
+///        atomic_refs: a scalar (whole), std::complex of one, std::array of such
+///        elements, or a CHUNK_VALUE_IDENTITY aggregate of such members.
+template <typename T>
+consteval bool relaxed_parts_access()
+{
+    if constexpr (relaxed_element_access<T>())
+    {
+        return true;
+    }
+    else if constexpr (!std::is_trivially_copyable_v<T>)
+    {
+        return false;
+    }
+    else if constexpr (is_std_complex<T>::value)
+    {
+        return relaxed_element_access<typename T::value_type>();
+    }
+    else if constexpr (is_std_array<T>::value)
+    {
+        return std::tuple_size_v<T> > 0 && relaxed_parts_access<typename T::value_type>();
+    }
+    else if constexpr (has_identity_parts<T>)
+    {
+        using Parts = decltype(ValueIdentity<T>::mut_parts(std::declval<T&>()));
+        return relaxed_identity_parts<T>(std::make_index_sequence<std::tuple_size_v<Parts>>{});
+    }
+    else
+    {
+        return false;
+    }
+}
+
+/// @brief T can be read and written part by part through lock-free relaxed atomic_refs.
+template <typename T>
+inline constexpr bool relaxed_parts_access_v = relaxed_parts_access<T>();
+
 /// @brief The element stores of this chunk type must be relaxed atomics: some
 ///        reader looks at elements it does not own (the zero_any family, see above).
+///        Part by part for the aggregates (store_parts_relaxed()).
 template <typename ChunkT, typename T>
-inline constexpr bool relaxed_element_stores_v = is_zero_any_family_v<ChunkT> && relaxed_element_access_v<T>;
+inline constexpr bool relaxed_element_stores_v = is_zero_any_family_v<ChunkT> && relaxed_parts_access_v<T>;
 
 /// @brief Load @p *ptr through a relaxed std::atomic_ref.
 /// @param ptr Element to read.
@@ -102,6 +167,81 @@ void store_element_relaxed(T* ptr, T value) noexcept
     std::atomic_ref<T>(*ptr).store(value, std::memory_order_relaxed);
 }
 
+/// @brief Load @p *ptr part by part through relaxed std::atomic_refs (whole for a
+///        scalar). May be torn across a concurrent store: for the hint readers only.
+/// @param ptr Element to read.
+template <typename T>
+[[nodiscard]] T load_parts_relaxed(const T* ptr) noexcept
+{
+    static_assert(relaxed_parts_access_v<T>);
+    if constexpr (relaxed_element_access_v<T>)
+    {
+        return load_element_relaxed(ptr);
+    }
+    else if constexpr (is_std_complex<T>::value)
+    {
+        // [complex.numbers.general]: a complex<F> is accessible as F[2], real then imaginary.
+        const auto* part = reinterpret_cast<const typename T::value_type*>(ptr); // NOSONAR(cpp:S3630)
+        return T(load_element_relaxed(part), load_element_relaxed(part + 1));
+    }
+    else if constexpr (is_std_array<T>::value)
+    {
+        T out;
+        for (std::size_t i = 0; i < out.size(); ++i)
+        {
+            out[i] = load_parts_relaxed(&(*ptr)[i]);
+        }
+        return out;
+    }
+    else
+    {
+        T          out;
+        auto       dst = ValueIdentity<T>::mut_parts(out);
+        const auto src = ValueIdentity<T>::mut_parts(*const_cast<T*>(ptr)); // NOSONAR(cpp:S859) read only
+        [&]<std::size_t... I>(std::index_sequence<I...> /*seq*/)
+        {
+            ((std::get<I>(dst) = load_parts_relaxed(&std::get<I>(src))), ...);
+        }(std::make_index_sequence<std::tuple_size_v<decltype(dst)>>{});
+        return out;
+    }
+}
+
+/// @brief Store @p value to @p *ptr part by part through relaxed std::atomic_refs
+///        (whole for a scalar).
+/// @param ptr Element to write.
+/// @param value Value to store.
+template <typename T>
+void store_parts_relaxed(T* ptr, const T& value) noexcept
+{
+    static_assert(relaxed_parts_access_v<T>);
+    if constexpr (relaxed_element_access_v<T>)
+    {
+        store_element_relaxed(ptr, value);
+    }
+    else if constexpr (is_std_complex<T>::value)
+    {
+        auto* part = reinterpret_cast<typename T::value_type*>(ptr); // NOSONAR(cpp:S3630) see load_parts_relaxed()
+        store_element_relaxed(part, value.real());
+        store_element_relaxed(part + 1, value.imag());
+    }
+    else if constexpr (is_std_array<T>::value)
+    {
+        for (std::size_t i = 0; i < value.size(); ++i)
+        {
+            store_parts_relaxed(&(*ptr)[i], value[i]);
+        }
+    }
+    else
+    {
+        auto       dst = ValueIdentity<T>::mut_parts(*ptr);
+        const auto src = ValueIdentity<T>::mut_parts(const_cast<T&>(value)); // NOSONAR(cpp:S859) read only
+        [&]<std::size_t... I>(std::index_sequence<I...> /*seq*/)
+        {
+            (store_parts_relaxed(&std::get<I>(dst), std::get<I>(src)), ...);
+        }(std::make_index_sequence<std::tuple_size_v<decltype(dst)>>{});
+    }
+}
+
 /**
  * @brief Run an in-place write body (++, --, the bitwise and compound
  *        operators) on element @p index of the buffer @p ptr.
@@ -117,7 +257,7 @@ void modify_element(T* ptr, int index, Body&& body)
     {
         T elem = ptr[index];
         body(elem);
-        store_element_relaxed(ptr + index, elem);
+        store_parts_relaxed(ptr + index, elem);
     }
     else
     {
