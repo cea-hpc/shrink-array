@@ -118,6 +118,14 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value::Array::set_second_value()`, the chunks still queued: a chunk full of the old
+  second value and not yet folded stayed in that value's candidate list, and the type-wide pass
+  (`compress_now_and_trim_pools()`, the end of a phase), which sweeps a list with the record of
+  its value, folded it onto the old read-only block after the call -- on an array that no longer
+  knew the block, so the next write was a SIGSEGV again. The call now drains the array's own
+  candidates first, as `resize()` does, before it gives the folded chunks a buffer. OpenMP builds
+  (a serial build queues none). `alloc_chunk_validation` gains the cases `queued` and `queued T{}`.
+
 - `zero`, with `-DCHUNK_STD_ALLOC=ON`: a fresh buffer was left at the zero bytes `calloc` returns,
   and `zero_fill_fresh()` filled it with `T{}` only for the pooled allocator. For a class type
   whose `T{}` is not all-zero bytes (`struct S { int v = 7; }`), the rest of a chunk that a write

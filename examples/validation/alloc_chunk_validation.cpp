@@ -52,6 +52,8 @@
 //   redeclare (zero_or_value) set_second_value() on an array whose chunks are compressed to
 //            its second value: they are materialised by the call, still read the old value,
 //            and take writes (they faulted on the old read-only block); the block stays intact
+//            ... and with the chunks still queued under the old value (OpenMP), the type-wide
+//            pass run after the call must not fold them onto the old block
 //   nonzero T{} a class type whose T{} is not all-zero bytes (int v = 7): a fresh buffer holds
 //            T{}, with the standard allocator too
 //   mixed    a raw store of another value into a chunk preallocated from its
@@ -591,6 +593,45 @@ inline int case_nonzero_default()
     return report("Seven", "nonzero T{}", bad == 0, bad, 0, 0);
 }
 
+/// The same, with the chunks still QUEUED when the value changes: full of the old value, written
+/// and not yet folded, in the list of that value -- and another array keeping the value, so that
+/// the type-wide pass sweeps the list with a record of it. The pass must not fold them onto the
+/// old block after the call (the array no longer knows it): they stay readable and writable.
+/// Only an OpenMP build queues; elsewhere this is the compressed case again.
+template <typename T>
+int case_redeclare_queued(const char* what, T to)
+{
+    constexpr int n_chunks = 2;
+    Arr<T>        other(0);
+    Arr<T>        arr(0);
+    const auto    chunk_size = static_cast<int>(arr.chunk_size());
+    const int     count      = n_chunks * chunk_size;
+    other.resize(count);
+    arr.resize(count);
+    other.set_second_value(second_value<T>());
+    arr.set_second_value(second_value<T>());
+    for (int index = 0; index < count; ++index)
+    {
+        other[index] = second_value<T>(); // each fills its chunks with the constant: queued, not folded
+        arr[index]   = second_value<T>();
+    }
+    arr.set_second_value(to, false);
+    compress_now_and_trim_pools(); // the type-wide pass, over the lists of every value
+    std::vector<T> ref(static_cast<std::size_t>(count), second_value<T>());
+    int            bad = mismatches<T>(arr, ref);
+    for (int index = 0; index < count; index += 7) // writes into the chunks: faulted on the old block
+    {
+        arr[index]                           = ramp<T>(index);
+        ref[static_cast<std::size_t>(index)] = ramp<T>(index);
+    }
+    bad += mismatches<T>(arr, ref);
+    other[3] = ramp<T>(3); // the array that kept the value still works
+    std::vector<T> other_ref(static_cast<std::size_t>(count), second_value<T>());
+    other_ref[3] = ramp<T>(3);
+    bad += mismatches<T>(other, other_ref);
+    return report(type_name<T>(), what, bad == 0, bad, 0, 0);
+}
+
 template <typename T>
 int all_cases()
 {
@@ -605,6 +646,8 @@ int all_cases()
     {
         fails += case_redeclare<T>("redeclare", static_cast<T>(9));
         fails += case_redeclare<T>("redeclare T{}", T{});
+        fails += case_redeclare_queued<T>("queued", static_cast<T>(9));
+        fails += case_redeclare_queued<T>("queued T{}", T{});
     }
     fails += case_mixed<T>("mixed", T{});
     if constexpr (!chunk_config::use_zero)
