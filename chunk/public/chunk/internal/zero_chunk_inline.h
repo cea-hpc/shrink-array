@@ -21,7 +21,7 @@
 #include <cstddef>         // std::size_t
 #include <source_location> // std::source_location
 #include <tuple>           // the candidate-list entries
-#include <type_traits>     // std::remove_cvref_t (the re-queued candidates)
+#include <type_traits>     // std::remove_cvref_t (the re-queued candidates), std::is_arithmetic_v
 
 #include "chunk/internal/zero_chunk.h" // the declarations these bodies belong to (self-contained, like the other *_inline.h)
 #include "chunk/config.h"              // build_config::chunk_dynamic, chunk_config::stats
@@ -203,14 +203,17 @@ bool zero::ChunkFastCompPolicy<T, Derived, Enabled>::has_queued(int max_thr)
  * @brief Zero-fill a freshly allocated zero::Chunk buffer before it is published (create_value's fresh-block
  *        initialiser).
  * @param vals buffer of shrink_array::alloc_chunk_count() elements
- * @details Only the pooled allocator needs the fill (svcalloc_align returns zeroed memory).
+ * @details The pooled allocator needs the fill (its blocks are not zeroed). The std path takes
+ *          svcalloc_align's zeroed memory, which is T{} for an arithmetic type and nothing more:
+ *          a class type whose T{} is not all-zero bytes (struct S { int v = 7; }) is filled too,
+ *          or the cells read before written (the rest of a chunk a write materialised) read 0.
  *          The std path must stay on a zeroing allocator: plain malloc leaves garbage in
  *          cells read before written.
  */
 template <typename T, typename Derived, bool Enabled>
 void zero::ChunkThreadPolicy<T, Derived, Enabled>::zero_fill_fresh(T* vals) noexcept
 {
-    if constexpr (build_config::use_fast_alloc)
+    if constexpr (build_config::use_fast_alloc || !std::is_arithmetic_v<T>)
     {
         std::fill_n(vals, alloc_chunk_count(), Base::zero);
     }
@@ -244,7 +247,7 @@ void zero::ChunkThreadPolicy<T, Derived, false>::create_value() noexcept
         0, [](T*) noexcept {},
         [](T* vals) noexcept
         {
-            if constexpr (build_config::use_fast_alloc)
+            if constexpr (build_config::use_fast_alloc || !std::is_arithmetic_v<T>)
             {
                 std::fill_n(vals, alloc_chunk_count(), Base::zero);
             }

@@ -118,6 +118,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero`, with `-DCHUNK_STD_ALLOC=ON`: a fresh buffer was left at the zero bytes `calloc` returns,
+  and `zero_fill_fresh()` filled it with `T{}` only for the pooled allocator. For a class type
+  whose `T{}` is not all-zero bytes (`struct S { int v = 7; }`), the rest of a chunk that a write
+  had materialised read 0 where a `std::vector` reads 7. The fill now also runs for every
+  non-arithmetic `T` on the std path (threaded and serial). `zero_or_value` and `zero_any` were
+  not concerned. `alloc_chunk_validation` gains the case `nonzero T{}`.
+
 - `zero_or_value::Array::set_second_value()` on an array whose chunks were already compressed to its
   second value left them on the old value's read-only block, which the array no longer recognised
   after the call (also when going back to `T{}`): the first write into one was a SIGSEGV, and so

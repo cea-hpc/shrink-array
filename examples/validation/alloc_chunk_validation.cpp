@@ -52,6 +52,8 @@
 //   redeclare (zero_or_value) set_second_value() on an array whose chunks are compressed to
 //            its second value: they are materialised by the call, still read the old value,
 //            and take writes (they faulted on the old read-only block); the block stays intact
+//   nonzero T{} a class type whose T{} is not all-zero bytes (int v = 7): a fresh buffer holds
+//            T{}, with the standard allocator too
 //   mixed    a raw store of another value into a chunk preallocated from its
 //            constant, then the constant through operator[] over the rest of
 //            the chunk: the raw value survives. A serial build counts the
@@ -554,6 +556,41 @@ int case_redeclare(const char* what, T to)
     return report(type_name<T>(), what, bad == 0 && other_bad == 0, bad, other_bad, 0);
 }
 
+/// A class type whose T{} is not all-zero bytes.
+struct Seven
+{
+    int  v                              = 7;
+    bool operator==(const Seven&) const = default;
+};
+
+/// A fresh buffer holds T{}, not zero bytes: with the standard allocator (CHUNK_STD_ALLOC) the
+/// memory came back zeroed, and zero::Chunk filled it only for the pooled allocator, so the rest
+/// of a chunk a write had materialised read 0 where a std::vector reads 7. Every element reads
+/// T{} before any write, and again around the writes, in every chunk a write touched.
+inline int case_nonzero_default()
+{
+    constexpr int n_chunks = 6;
+    Arr<Seven>    arr(0);
+    const auto    chunk_size = static_cast<int>(arr.chunk_size());
+    const int     count      = n_chunks * chunk_size;
+    arr.resize(count);
+    int bad = 0;
+    for (int index = 0; index < count; ++index)
+    {
+        bad += (static_cast<Seven>(std::as_const(arr)[index]).v != 7) ? 1 : 0;
+    }
+    for (int c = 0; c < n_chunks; c += 2) // chunks 0, 2, 4: one element each, the rest stays T{}
+    {
+        arr[(c * chunk_size) + 3] = Seven{9};
+    }
+    for (int index = 0; index < count; ++index)
+    {
+        const bool written = (index % chunk_size) == 3 && ((index / chunk_size) % 2) == 0;
+        bad += (static_cast<Seven>(std::as_const(arr)[index]).v != (written ? 9 : 7)) ? 1 : 0;
+    }
+    return report("Seven", "nonzero T{}", bad == 0, bad, 0, 0);
+}
+
 template <typename T>
 int all_cases()
 {
@@ -586,6 +623,7 @@ int run(int /*argc*/, char** /*argv*/)
     fails += all_cases<double>();
     fails += all_cases<int>();
     fails += all_cases<bool>();
+    fails += case_nonzero_default();
     println("{}", fails ? "alloc_chunk_validation: FAILED" : "alloc_chunk_validation: OK");
     return fails ? 1 : 0;
 }
