@@ -17,7 +17,7 @@ All names are in namespace `shrink_array`, `build_config` and `chunk_config` inc
 | `Runtime::init(true)` | `chunk/runtime.h` | optional, once, before the first array, to choose the blocks (`true`: large allocation blocks); without it the first array runs `init(true)` |
 | `release_chunk_pools()` | `chunk/runtime.h` | optional, once, at the end; while an array is alive (a global or `static` one) it only empties the free lists |
 | `Runtime::shutdown()` | `chunk/runtime.h` | optional, right after `release_chunk_pools()`; does nothing while an array is alive |
-| `Runtime::force_compression()` | `chunk/runtime.h` | to compress every pending candidate now, for a measurement or a checkpoint |
+| `Runtime::force_compression()` | `chunk/runtime.h` | to compress the calling thread's pending candidates now, for a measurement or a checkpoint; **(S)**: no other thread writes meanwhile (each thread of a quiet team calls it for its own list) |
 | `Runtime::chunk_stats()` | `chunk/runtime.h` | prints the `CHUNK_STATS` counters (no-op in other builds) |
 
 ## 2. The containers

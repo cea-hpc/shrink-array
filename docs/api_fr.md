@@ -17,7 +17,7 @@ Tous les noms sont dans l'espace de noms `shrink_array`, `build_config` et `chun
 | `Runtime::init(true)` | `chunk/runtime.h` | facultatif, une fois, avant le premier tableau, pour choisir les blocs (`true` : gros blocs d'allocation) ; sans lui, le premier tableau lance `init(true)` |
 | `release_chunk_pools()` | `chunk/runtime.h` | facultatif, une fois, à la fin ; tant qu'un tableau vit encore (global ou `static`), il ne fait que vider les listes libres |
 | `Runtime::shutdown()` | `chunk/runtime.h` | facultatif, juste après `release_chunk_pools()` ; sans effet tant qu'un tableau vit |
-| `Runtime::force_compression()` | `chunk/runtime.h` | pour compresser maintenant tous les candidats en attente, pour une mesure ou un point de reprise |
+| `Runtime::force_compression()` | `chunk/runtime.h` | pour compresser maintenant les candidats en attente du thread appelant, pour une mesure ou un point de reprise ; **(S)** : aucun autre thread n'écrit pendant ce temps (chaque thread d'une équipe au repos l'appelle pour sa propre liste) |
 | `Runtime::chunk_stats()` | `chunk/runtime.h` | affiche les compteurs `CHUNK_STATS` (sans effet dans les autres builds) |
 
 ## 2. Les conteneurs

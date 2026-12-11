@@ -53,7 +53,8 @@
 #include <concepts>    // std::convertible_to (internal::has_identity_less)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // std::uint32_t, std::uint64_t
-#include <cstring>     // std::memcpy
+#include <cstring>     // std::memcpy, std::memcmp
+#include <limits>      // std::numeric_limits (NaN payload bytes)
 #include <tuple>       // std::tuple_size_v
 #include <type_traits> // std::is_floating_point_v, std::conditional_t
 #include <utility>     // std::index_sequence (CHUNK_VALUE_IDENTITY)
@@ -86,6 +87,28 @@ template <typename F>
     std::memcpy(&u, &v, sizeof(U));
     return u;
 #endif
+}
+
+/// @brief Bytes of a non-bitwise floating point type that carry its value (x87 long double: 10 of 16,
+///        the rest is padding; binary128: all 16); 0 when unknown (compared by sign only).
+template <typename F>
+inline constexpr std::size_t value_bytes_v = std::numeric_limits<F>::digits == 64    ? 10
+                                             : std::numeric_limits<F>::digits == 113 ? 16
+                                                                                     : 0;
+
+/// @brief Three-way order of two NaNs of a non-bitwise floating point type: sign, then payload bytes.
+///        Zero exactly when same_value() holds, so that NaN is an equivalence class of its own.
+template <typename F>
+[[nodiscard]] CHUNK_HD inline int nan_order(const F& a, const F& b) noexcept
+{
+    if constexpr (value_bytes_v<F> != 0)
+    {
+        return std::memcmp(&a, &b, value_bytes_v<F>);
+    }
+    else
+    {
+        return static_cast<int>(std::signbit(b)) - static_cast<int>(std::signbit(a));
+    }
 }
 
 /// @brief Floating-point types compared through their bits: no padding, 4 or 8 bytes.
@@ -226,6 +249,10 @@ CHUNK_HD inline bool ValueIdentity<T>::same(const T& a, const T& b) noexcept
     }
     else if constexpr (std::is_floating_point_v<T>)
     {
+        if (a != a || b != b) // a NaN: the same as another NaN of the same sign and payload (a == b never holds)
+        {
+            return a != a && b != b && internal::nan_order(a, b) == 0;
+        }
         return a == b && std::signbit(a) == std::signbit(b);
     }
     else if constexpr (internal::is_std_complex<T>::value || internal::is_std_array<T>::value)
@@ -328,6 +355,12 @@ template <typename T>
     }
     else if constexpr (std::is_floating_point_v<T>)
     {
+        // NaNs last, ordered among themselves: with a < b alone a NaN is equivalent to every key,
+        // which is no strict weak order (a map keyed with it finds the wrong entry).
+        if (a != a || b != b)
+        {
+            return b != b && (a == a || internal::nan_order(a, b) < 0);
+        }
         return a < b || (a == b && std::signbit(a) && !std::signbit(b));
     }
     else

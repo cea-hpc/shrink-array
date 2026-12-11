@@ -170,7 +170,16 @@ struct Values<Vec3>
 template <typename T>
 static bool same_bits(const T& a, const T& b)
 {
-    return std::memcmp(&a, &b, sizeof(T)) == 0;
+    if constexpr (std::is_same_v<T, long double>)
+    {
+        // x87: 10 of the 16 bytes carry the value, the rest is padding a copy need not keep.
+        return std::memcmp(&a, &b, internal::value_bytes_v<long double> != 0 ? internal::value_bytes_v<long double>
+                                                                              : sizeof(T)) == 0;
+    }
+    else
+    {
+        return std::memcmp(&a, &b, sizeof(T)) == 0;
+    }
 }
 
 /// Compress from the whole team (the pass every harness uses).
@@ -538,6 +547,20 @@ int run(int argc, char** argv)
     fails += run_type<Vec3>("Vec3");
     fails += run_second_value_keys<std::complex<double>>("complex<double>", {1.0, -0.0}, {1.0, 0.0});
     fails += run_second_value_keys<Vec3>("Vec3", Vec3{1.0, -0.0, 2.0}, Vec3{1.0, 0.0, 2.0});
+    // long double: a NaN second value is a key of its own, not equivalent to every other key
+    // (a < b alone left it so): the array declared after it reads its own value back.
+    {
+        const long double lnan = std::numeric_limits<long double>::quiet_NaN();
+        if (!same_value(lnan, lnan) || same_value(lnan, 1.0L) || same_value(lnan, -lnan) ||
+            identity_less(lnan, lnan) || identity_less(lnan, 1.0L) || !identity_less(1.0L, lnan)) [[unlikely]]
+        {
+            println("[{}/same_value] FAIL: long double NaN is not an equivalence class of its own", variant_name());
+            ++fails;
+        }
+        chunk_config::CheckNaN<chunk_config::do_check>::update(false); // NaNs on purpose, as run_nan()
+        fails += run_second_value_keys<long double>("long double NaN", lnan, 1.0L);
+        fails += run_second_value_keys<long double>("long double NaN second", 1.0L, lnan);
+    }
     fails += run_nan();
     fails += run_compound_on_zero();
 

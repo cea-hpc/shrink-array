@@ -41,7 +41,13 @@
  *               works (values compress, read back, and are freed again);
  *            D  under a lowered identifier limit (a child process), more
  *               distinct values than identifiers: the chunks past the limit
- *               stay materialised, the values right, the run goes on.
+ *               stay materialised, the values right, the run goes on;
+ *            E  on zero_any::Array<std::complex<double>>, 200 constants that
+ *               share their first 8 bytes (the real part): the index tells
+ *               them apart (not degraded), and every value reads back. A hash
+ *               of the first 8 bytes only piles them on one probe sequence,
+ *               degrades the index and doubles its table at every further
+ *               publication, to bad_alloc.
  *
  *          Every value is also read back after each phase.
  *
@@ -52,8 +58,9 @@
  *          Usage: second_value_registry_validation [chunks]
  */
 
-#include <format> // std::format
-#include <string> // std::string, std::to_string, std::getline
+#include <complex> // std::complex
+#include <format>  // std::format
+#include <string>  // std::string, std::to_string, std::getline
 
 #include "chunk/internal/chunk_traits.h" // forward decls (zero_any::Chunk) + default IntType = int
 #include "chunk/zero_any_array.h"        // zero_any::Array, zero_any::Chunk complete (its registry types)
@@ -78,6 +85,7 @@ static_assert(chunk_config::use_zero_any,
 using Arr      = zero_any::Array<double>;
 using Registry = zero_any::Chunk<double>::Holder::VecHolder;
 
+template <typename A = Arr>
 static void end_phase()
 {
     if constexpr (build_config::needs_explicit_phases)
@@ -87,7 +95,7 @@ static void end_phase()
     // Serial zero_any has no between-region pass: run the writers' pass.
     if constexpr (!build_config::use_openmp)
     {
-        Arr::make_block_compression();
+        A::make_block_compression();
     }
 }
 
@@ -205,6 +213,41 @@ static void check_id_limit(const char* self)
     }
 }
 
+/// @brief E: constants that differ only past the first 8 bytes must not degrade the index.
+static void check_wide_values()
+{
+    using C    = std::complex<double>;
+    using CArr = zero_any::Array<C>;
+
+    constexpr int distinct = 200; // well past the probe budget (64)
+    const auto    chunk_sz = static_cast<int>(CArr(0).chunk_size());
+    const int     count    = distinct * chunk_sz;
+    CArr          arr(count);
+#pragma omp parallel
+    {
+        begin_phase();
+#pragma omp for schedule(static)
+        for (int i = 0; i < count; ++i)
+        {
+            arr[i] = C(1.0, static_cast<double>(i / chunk_sz + 1)); // same real part, own imaginary part
+        }
+    }
+    end_phase<CArr>();
+
+    long bad = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        bad += (C(arr[i]) != C(1.0, static_cast<double>(i / chunk_sz + 1))) ? 1 : 0;
+    }
+    const bool degraded = arr.second_value_stats().degraded;
+    println("E  {} constants sharing their first 8 bytes        {}, {} element(s) wrong{}", distinct,
+            degraded ? "index DEGRADED" : "index not degraded", bad, (!degraded && bad == 0) ? "" : "  <-- WRONG");
+    if (degraded || bad != 0)
+    {
+        ++fails;
+    }
+}
+
 int run(int argc, char** argv)
 {
     if (argc > 1 && std::string(argv[1]) == "--id-limit")
@@ -268,6 +311,9 @@ int run(int argc, char** argv)
 
     // D: past the identifier limit, chunks stay materialised and the run goes on (a child process).
     check_id_limit(argv[0]);
+
+    // E: constants that differ only past their first 8 bytes.
+    check_wide_values();
 
     println("=== {} ===", fails ? "SECOND_VALUE_REGISTRY FAILED" : "SECOND_VALUE_REGISTRY OK");
     return fails ? 1 : 0;

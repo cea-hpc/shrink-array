@@ -304,13 +304,22 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
     }
 
     /**
-     * @brief Compress every pending candidate chunk now, instead of waiting.
+     * @brief Compress the calling thread's pending candidate chunks now, instead of waiting.
      *
      * @details The fast-block-compression path does not compress on each write: it
-     *          queues candidate chunks and sweeps them in batches. This drains that
-     *          queue on demand — useful to reach a stable memory footprint at a
-     *          known point (a measurement, a checkpoint) rather than at whatever
-     *          moment the next sweep happens.
+     *          queues candidate chunks and sweeps them in batches. This drains the
+     *          calling thread's queue on demand — useful to reach a stable memory
+     *          footprint at a known point (a measurement, a checkpoint) rather than
+     *          at whatever moment the next sweep happens. Only the calling thread's
+     *          own list: to fold every rank's, each thread calls it, or
+     *          compress_now_and_trim_pools() runs the pass of the whole team.
+     *
+     * @warning A sequential point: no other thread may write any array of the
+     *          library while it runs. The sweep runs WITHOUT the writer/compressor
+     *          handshake (it has no writer to trigger it), so a write that lands on
+     *          a candidate being folded is lost, or goes into a buffer already
+     *          given back. Call it from outside a parallel region, or between two
+     *          barriers of a team that writes nothing meanwhile.
      *
      * @note Every build, so call sites need no guard: the OpenMP builds'
      *       candidates, and a serial zero_any's (it queues them too); a serial

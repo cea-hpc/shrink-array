@@ -85,6 +85,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
+  0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
+  `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new
+  ones, and lists no version before 0.3.0. A clone made before that date has to be made again.
 - Nothing on stdout unless asked. The start-up banner (`Using "fast allocator" for chunks`), the
   line each array printed when destroyed, `zero_any`'s `Type: ... Number of compression values`
   and the registry's `[second_value] N distinct second values` are log messages now (the banner
@@ -117,6 +121,62 @@ the tag's checksum to the recipe.
   128 threads, finalize 2.2-2.4 s to 1.5-1.6 s.
 
 ### Fixed
+
+- `zero`, threaded builds: a bitwise compound operation that leaves a compressed chunk's constant
+  alone (`|= 0`, `<<= 1`, `&= x` on a zero chunk) materialised the chunk for good, a 0 -> 0 write
+  being never queued. The operation is now tried on the constant first, as the serial counter build
+  already did. The same for `+= 0` and `-= 0` (`arithmetic_assign`), which now return before the
+  write when the element is zero and the operation keeps it (no deferred op queued).
+  `alloc_chunk_validation` gains the case `noop compound`.
+
+- `zero_or_value`, a NaN second value of a `long double` (and of a `std::complex` or `std::array`
+  of them): `same_value()` never held for it and the order of the second-value index took a NaN
+  for equivalent to every key, which is no strict weak order. In a serial build the arrays declared
+  after it were aliased to its block and read NaN from their compressed chunks. A NaN is now an
+  equivalence class of its own (sign and value bytes), ordered after the numbers.
+  `signed_zero_validation` gains the cases `long double NaN`.
+
+- `zero::Array::compress()` only scanned for the residual, against its documentation (a full
+  compression pass). It now drains the queued candidates first, as `zero_or_value::Array::compress()`
+  does. `alloc_chunk_validation` gains the case `compress()` (not for `zero_any`, whose `compress()`
+  reports only).
+
+- `zero_or_value::Array::set_second_value()`, the chunks still queued: a chunk full of the old
+  second value and not yet folded stayed in that value's candidate list, and the type-wide pass
+  (`compress_now_and_trim_pools()`, the end of a phase), which sweeps a list with the record of
+  its value, folded it onto the old read-only block after the call -- on an array that no longer
+  knew the block, so the next write was a SIGSEGV again. The call now drains the array's own
+  candidates first, as `resize()` does, before it gives the folded chunks a buffer. OpenMP builds
+  (a serial build queues none). `alloc_chunk_validation` gains the cases `queued` and `queued T{}`.
+
+- `zero`, with `-DCHUNK_STD_ALLOC=ON`: a fresh buffer was left at the zero bytes `calloc` returns,
+  and `zero_fill_fresh()` filled it with `T{}` only for the pooled allocator. For a class type
+  whose `T{}` is not all-zero bytes (`struct S { int v = 7; }`), the rest of a chunk that a write
+  had materialised read 0 where a `std::vector` reads 7. The fill now also runs for every
+  non-arithmetic `T` on the std path (threaded and serial). `zero_or_value` and `zero_any` were
+  not concerned. `alloc_chunk_validation` gains the case `nonzero T{}`.
+
+- `zero_or_value::Array::set_second_value()` on an array whose chunks were already compressed to its
+  second value left them on the old value's read-only block, which the array no longer recognised
+  after the call (also when going back to `T{}`): the first write into one was a SIGSEGV, and so
+  was its release. The call now gives each such chunk its own buffer holding the old value, as
+  `alloc_chunk()` does; they fold again once written and queued. `alloc_chunk_validation` gains
+  the cases `redeclare` and `redeclare T{}`.
+
+- `Runtime::force_compression()`: its documentation promised every pending candidate and asked for
+  no quiet point. It folds the calling thread's list only, and without the writer/compressor
+  handshake (a null proxy), so a write from another thread onto a candidate it folds is lost.
+  `chunk/runtime.h`, `docs/api.md` and `docs/api_fr.md` now say so: a sequential point, one call
+  per thread to fold every rank's list. No code change.
+
+- `zero_any`: the second-value index hashed only the first 8 bytes of a value, and
+  `index_publish()` doubled its table at every failed publication even once the index was
+  degraded. For a type wider than 8 bytes (`std::complex<double>`, `std::array<double, N>`,
+  `long double`), about 65 constants sharing their first 8 bytes degraded the index, and every
+  further compression of such a constant doubled the table until `bad_alloc` in a `noexcept`
+  function. The hash now covers the whole value, in agreement with `same_value()`; a degraded
+  index no longer grows. `second_value_registry_validation` gains phase E (200
+  `std::complex<double>` constants with one real part).
 
 - `pattern`: a compound `*=`, `/=` or `%=` on a chunk compressed to a motif dropped the write when
   the result equalled the motif's offset, taken for "still the second value", and the marking
