@@ -130,6 +130,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `rechunk_to()`, and so `rechunk_all_to()` and `RechunkDecider::consider()`, called inside a
+  parallel region (or, std backend, an open application phase) went ahead: it swaps the storage,
+  switches the process geometry and drains every rank's queues while the other threads still read,
+  write and allocate at the old one, corrupting the allocators silently. It is refused now, with a
+  warning in every build, like an invalid size.
+
 - The read-only first-value buffer: the result of its `mprotect(PROT_READ)` was ignored. A failure
   left the buffer every chunk compressed to the first value shares writable, without a word: a stray
   store through it would have changed them all. Fatal now, as a failed `mmap` of it already was.

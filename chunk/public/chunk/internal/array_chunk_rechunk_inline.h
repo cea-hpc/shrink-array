@@ -49,6 +49,17 @@ namespace shrink_array
 template <typename Derived>
 void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 {
+    // A sequential-point operation: it swaps the chunk storage, switches the
+    // process geometry and drains every rank's queues. Inside a parallel region
+    // the other threads still read, write and allocate at the old geometry: the
+    // allocators would be corrupted without a word. Refused, with a message in
+    // EVERY build, like a bad size below (RechunkDecider::consider() lands here too).
+    if (CHUNK_PMP_IN_PARALLEL_REGION) [[unlikely]]
+    {
+        CHUNK_LOG(warn, rechunk, "rechunk_to({}) refused: called inside a parallel region (a sequential point only)",
+                  new_size);
+        return;
+    }
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     const unsigned int           old_size = self().size_policy_.size();
     // Captured before the swap below hands `self` tmp's key: the allocator set
