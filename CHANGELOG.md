@@ -130,6 +130,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero::Array::compress()` called inside a parallel region by several threads at once, each on
+  its own array, every thread draining every rank's candidate list at the same time: corrupted
+  lists, `std::length_error` or SIGSEGV (`multi_mat` under OpenMP aborted on every run, since the
+  drain `compress()` gained earlier in this release). Inside a region `compress()` now drains the
+  calling thread's list only, this array's candidates; the chunks other threads queued wait for
+  their next pass.
+
 - `zero_any` on `std::complex`, `std::array` and the aggregates declared with
   `CHUNK_VALUE_IDENTITY`: the marking filter (two elements of the chunk already at the written
   value) and the `elsewhere` clause now apply to them too. Their elements are stored and, by the
