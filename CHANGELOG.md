@@ -66,6 +66,14 @@ the tag's checksum to the recipe.
   longer than 8 is sorted and searched by halves. New harness `compress_only_validation`
   (zero_any, static and dyn); `shrink_bench --mode check` (zero_any builds) checks it on an
   eight-chunk array of its own, the workload unchanged. An addition: MINOR.
+- shrink_bench: `array_temp`, a temperature field whose constants are known (the ambient, a
+  preheat temperature, a melt zone, 0 for no material) swept each iteration by a front at a new
+  uniform value. zero_any builds construct it with `CompressOnly{ambient, preheat, melt}` and
+  report, at the end of the run, the distinct values its chunks hold and the double second values
+  registered during the compute loop (the count is the registry's, so every `Array<double>`'s,
+  `array_quant`'s levels included: compare it with a `CHUNK_BENCH_COMPRESS_ONLY=0` run, which
+  builds `array_temp` without the list, the same data). A new reference file
+  (`data_array_temp_*`): regenerate the references (`--regen-ref`).
 
 - `a[i] = {x, y, z};` compiles, as on a `std::vector`, for a class element type (an aggregate,
   `std::array`, `std::complex`): the assignment of `ElementRef` was a template on the operand

@@ -159,6 +159,40 @@ using BenchBoolBitsArray =
 inline constexpr Int bench_double_bands = 200000;
 
 /**
+ * @brief array_temp ("temp" for temperature): a temperature field whose
+ *        constants are known -- what zero_any::Array(n, CompressOnly{...}) is
+ *        for.
+ *
+ * @details Mostly at the ambient temperature, a few bands at 0 (no material),
+ *          a few bands at the preheat temperature, a melt zone at temp_melt.
+ *          Each iteration a front sweeps the compute window at a uniform
+ *          TRANSIENT value, a new one every iteration (temp_ambient +
+ *          temp_front_step * (iter + 1)), behind it the melt zone and a
+ *          preheated zone; one iteration in four brings the window back to the
+ *          ambient. The same data in every build.
+ *
+ *          zero_any builds construct it with CompressOnly{temp_ambient,
+ *          temp_preheat, temp_melt} (bench_temp_compress_only()): a chunk at
+ *          0 or at one of the three is compressed; a chunk at a front value
+ *          stays materialised and registers nothing. Without the list (plain
+ *          zero_any, CHUNK_BENCH_COMPRESS_ONLY=0), each front value would be a
+ *          new second value: one per iteration, held by the chunks it was left
+ *          in, compressed then materialised again at the next sweep. The end of
+ *          the run reports the distinct values array_temp's compressed chunks
+ *          hold and the double second values registered during the compute
+ *          loop -- by every Array<double>, the registry being per type
+ *          (shrink_bench.cpp, print_temp_report()).
+ */
+inline constexpr double temp_ambient    = 293.15;  ///< listed: most of the field
+inline constexpr double temp_preheat    = 773.15;  ///< listed: the preheated bands and zone
+inline constexpr double temp_melt       = 1673.15; ///< listed: the melt zone
+inline constexpr double temp_front_step = 0.001;   ///< the front's value moves by this each iteration
+/// @brief Elements a sweep writes from its aligned start: the front (half),
+///        the melt zone and the preheated zone (an eighth each), a non-uniform
+///        patch. A multiple of 1024, its parts too: whole chunks in every geometry.
+inline constexpr Int temp_sweep = 8192;
+
+/**
  * @brief What array_mask is: a large bool array of random masks and scattered
  *        flags (bench_phase_mask.cpp), where bools are NOT mostly constant.
  *
@@ -300,7 +334,7 @@ enum class BenchMaskKind
 }
 
 /**
- * @brief The nineteen arrays the workload drives, by reference, plus their
+ * @brief The twenty arrays the workload drives, by reference, plus their
  *        geometry.
  *
  * @note References, not values: the arrays stay owned by main(), which builds
@@ -327,6 +361,7 @@ struct BenchArrays
     Array<long>&          array_long;
     Array<unsigned long>& array_ulong;
     Array<double>&        array_quant; ///< quantised: up to bench_double_bands distinct second values
+    Array<double>&        array_temp;  ///< a temperature field with known constants (CompressOnly in zero_any)
     Array<Point3>&        array_point; ///< an aggregate element: three doubles (bench_struct.h)
     Array<Cell>&          array_cell;  ///< an aggregate element: an Int and a float
     BenchMaskArray&

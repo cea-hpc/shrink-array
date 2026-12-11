@@ -111,6 +111,7 @@ et `CHUNK_ADVISOR_TABLE`.
 | `CHUNK_BENCH_KSUM_PERIOD` | période de la ligne de checksum, en itérations |
 | `SHRINK_BENCH_AUDIT_FREQ` | période de l'audit de compression (builds de vérification) |
 | `CHUNK_BENCH_ULONG_BANDS` | nombre de secondes valeurs distinctes du tableau `unsigned long` (4 096 ; 0 = sans limite) |
+| `CHUNK_BENCH_COMPRESS_ONLY` | builds zero_any : `0` construit `array_temp` sans sa liste `CompressOnly` (zero_any tel quel, mêmes données), pour comparer les secondes valeurs qu'il enregistre (1) |
 | `CHUNK_MALLOC_ARENAS` | nombre d'arènes `malloc` de la glibc (0 = inchangé) |
 | `SHRINK_BENCH_MALLOC_TRIM` | `1` : `malloc_trim` à chaque ligne de mémoire, et pas seulement aux points de contrôle (« after init », « end ») ; déforme la courbe et coûte dans la boucle chronométrée |
 | `SHRINK_BENCH_KEEP_POOLS` | `1` : pas de `trim_reuse_pools` aux points de contrôle (les tampons mis de côté et, avec l'allocateur rapide, les slabs vidés restent résidents) |

@@ -18,7 +18,7 @@
 // SHRINK_ARRAY macro from the build-time variant selector.
 #include "bench_prelude.h" // Int, tc, ComplexDouble, SHRINK_ARRAY
 
-#include <algorithm> // std::min, std::max
+#include <algorithm> // std::min, std::max, std::ranges::sort, std::ranges::unique (array_temp's report)
 #include <array>     // std::array (the CompressOnly check's values)
 #include <limits>    // std::numeric_limits (array_mask's size)
 #include <cfenv>     // feenableexcept, FE_DIVBYZERO
@@ -244,6 +244,55 @@ static void run_compress_only_check()
         std::cout << "[compress_only] FAILED (" << fails << ")\n";
         std::exit(1);
     }
+}
+#endif
+
+#ifdef CHUNK_VARIANT_ZERO_ANY
+/// @brief array_temp's list (bench_array.h): its three constants, or none
+///        under CHUNK_BENCH_COMPRESS_ONLY=0 -- plain zero_any, the same data,
+///        for a run to compare with.
+static shrink_array::CompressOnly<double> bench_temp_compress_only()
+{
+    if (shrink_array::env_number<long>("CHUNK_BENCH_COMPRESS_ONLY", 1) == 0)
+    {
+        return {};
+    }
+    return {temp_ambient, temp_preheat, temp_melt};
+}
+
+/// @brief What array_temp's CompressOnly list did: what its compressed chunks
+///        hold, and the double second values registered during the compute
+///        loop. The latter is the registry's count, per type: every
+///        Array<double>'s (array_quant's levels included), not array_temp's
+///        alone -- compare it between a run with the list and one without.
+static void print_temp_report(const Array<double>& arr, std::size_t handed_out_before)
+{
+    const auto          step         = static_cast<Int>(arr.chunk_size());
+    long                compressed   = 0;
+    long                materialised = 0;
+    std::vector<double> held;
+    for (Int c = 0; c * step < static_cast<Int>(arr.size()); ++c)
+    {
+        if (arr.written(c * step))
+        {
+            ++materialised;
+            continue;
+        }
+        ++compressed;
+        const double v = arr[c * step];
+        if (v != 0.0)
+        {
+            held.push_back(v);
+        }
+    }
+    std::ranges::sort(held);
+    const auto distinct = static_cast<long>(std::ranges::distance(held.begin(), std::ranges::unique(held).begin()));
+    const auto stats    = Array<double>::second_value_stats();
+    std::cout << tc.bold << "\narray_temp (" << (arr.compress_only_values().empty() ? "plain zero_any" : "CompressOnly")
+              << ")" << tc.reset << ": " << compressed << " chunks compressed, " << materialised
+              << " materialised; " << distinct << " distinct second values in its chunks; double second values "
+              << "registered during the compute loop, by every Array<double>: " << stats.handed_out - handed_out_before
+              << "\n";
 }
 #endif
 
@@ -550,6 +599,13 @@ try
     // Quantised field: no single second value to declare, it registers one per
     // level it lands on (bench_array.h::bench_double_bands).
     Array<double> array_quant(sz);
+    // A temperature field with known constants (bench_array.h::temp_ambient):
+    // in zero_any, built with its CompressOnly list (bench_temp_compress_only()).
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    Array<double> array_temp(sz, bench_temp_compress_only());
+#else
+    Array<double> array_temp(sz);
+#endif
 
     // Two aggregate element types (bench_struct.h): the library asks nothing
     // of them beyond the element contract, and their runs of null elements
@@ -641,12 +697,13 @@ try
                   << bench_conn_nx << " cells, --conn_scale " << conn_scale << ")\n";
     }
 
-    // Handle on the nineteen arrays, passed to the extracted phases. References,
+    // Handle on the twenty arrays, passed to the extracted phases. References,
     // so main() stays the owner -- it builds them and destroys them.
     BenchArrays bench_arrays{
         arr1,          arr2,        arr3,        arr4,       arr5,       array_int,   array_bool,  array_bool_bits,
-        array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant, array_point,
-        array_cell,    array_mask,  array_conn,  sz,         interval,   !no_struct,  !no_mask,    !no_array_conn};
+        array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant, array_temp,
+        array_point,   array_cell,  array_mask,  array_conn, sz,         interval,    !no_struct,  !no_mask,
+        !no_array_conn};
 
     // The end-of-life stats print these next to the table number.
     maybe_set_debug_name(arr1, "arr1");
@@ -664,6 +721,7 @@ try
     maybe_set_debug_name(array_long, "array_long");
     maybe_set_debug_name(array_ulong, "array_ulong");
     maybe_set_debug_name(array_quant, "array_quant");
+    maybe_set_debug_name(array_temp, "array_temp");
     maybe_set_debug_name(array_point, "array_point");
     maybe_set_debug_name(array_cell, "array_cell");
     maybe_set_debug_name(array_mask, "array_mask");
@@ -901,6 +959,7 @@ try
                 rechunk_decider.consider<long>(array_long, tick, iter, "array_long");
                 rechunk_decider.consider<unsigned long>(array_ulong, tick, iter, "array_ulong");
                 rechunk_decider.consider<double>(array_quant, tick, iter, "array_quant");
+                rechunk_decider.consider<double>(array_temp, tick, iter, "array_temp");
                 if (!no_struct)
                 {
                     rechunk_decider.consider<Cell>(array_cell, tick, iter, "array_cell");
@@ -1034,6 +1093,10 @@ try
 
     auto last = std::chrono::steady_clock::now();
 
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    // array_temp's report: the double second values registered from here on.
+    const std::size_t temp_handed_out_before = Array<double>::second_value_stats().handed_out;
+#endif
     for (Int k = 0; k < iter_max; ++k)
     {
         if (k > 0)
@@ -1338,6 +1401,10 @@ try
     std::cout << "\npoint_sum  = " << point_sum << "\n";
     std::cout << "mask_count = " << mask_count << "\n";
     std::cout << "conn_sum   = " << conn_sum << "\n";
+
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    print_temp_report(array_temp, temp_handed_out_before);
+#endif
 
     bench_print_checksums(bench_arrays, check_sum);
 

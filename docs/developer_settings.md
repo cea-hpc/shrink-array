@@ -108,6 +108,7 @@ to one, as the former `=name` values of `CHUNK_RECHUNK_CHURN` and `CHUNK_ADVISOR
 | `CHUNK_BENCH_KSUM_PERIOD` | period of the checksum line, in iterations |
 | `SHRINK_BENCH_AUDIT_FREQ` | period of the compression audit (verification builds) |
 | `CHUNK_BENCH_ULONG_BANDS` | number of distinct second values of the `unsigned long` array (4,096; 0 = no limit) |
+| `CHUNK_BENCH_COMPRESS_ONLY` | zero_any builds: `0` builds `array_temp` without its `CompressOnly` list (plain zero_any, the same data), to compare the second values it registers (1) |
 | `CHUNK_MALLOC_ARENAS` | number of glibc `malloc` arenas (0 = unchanged) |
 | `SHRINK_BENCH_MALLOC_TRIM` | `1`: `malloc_trim` at each memory line, and not only at the checkpoints ("after init", "end"); distorts the curve and costs time in the timed loop |
 | `SHRINK_BENCH_KEEP_POOLS` | `1`: no `trim_reuse_pools` at the checkpoints (the parked buffers, and with the fast allocator the emptied slabs, stay resident) |
