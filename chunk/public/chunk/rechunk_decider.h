@@ -41,6 +41,7 @@
 
 #include <array>         // std::array (Hist's visited ring)
 #include <cstddef>       // std::size_t
+#include <cstdint>       // std::uint64_t
 #include <cstdio>        // std::FILE, stdout
 #include <string>        // std::string
 #include <unordered_map> // std::unordered_map
@@ -166,7 +167,24 @@ class RechunkDecider
 
     /// @brief Feed one advisor observation for array @p key at logical time
     ///        @p tick. Logs the verdict; true iff it WOULD re-chunk this tick.
+    /// @note The state is kept per @p key. consider() knows when another array
+    ///       took the address; a caller of observe() that reuses a key for
+    ///       another array calls forget() in between.
     bool observe(const void* key, int tick, const ChunkSizeReport& rep, const char* name);
+
+    /// @brief Drop what the decider remembers of the array at @p key (its
+    ///        stability count, cooldown, anti-reversal sizes, coarsening ban,
+    ///        back-off, and a re-chunk still awaiting its "after" figure):
+    ///        the next observation starts afresh. The events already logged
+    ///        stay. For an array about to be destroyed, in a program that
+    ///        creates many, or one whose contents were replaced.
+    void forget(const void* key);
+
+    /// @brief Arrays the decider currently keeps a state for.
+    [[nodiscard]] std::size_t tracked() const noexcept
+    {
+        return hist_.size();
+    }
 
     /// @brief One-call convenience: analyse @p arr, apply the memory +
     ///        hysteresis policy, and re-chunk it when warranted (no-op in
@@ -182,6 +200,10 @@ class RechunkDecider
     struct Hist
     {
         static constexpr int n_visited = 8;
+
+        /// The array this state belongs to (ArrayChunkCore::instance_serial());
+        /// 0: not known (state fed through observe() alone).
+        std::uint64_t owner = 0;
 
         unsigned last_best_size   = 0;
         int      stable_count     = 0;
@@ -214,6 +236,12 @@ class RechunkDecider
         int backoff        = 1;
         int next_look_tick = -1000000000;
     };
+
+    /// @brief consider()'s entry: the state under @p key belongs to array
+    ///        @p serial. A state left by another array that lived at this
+    ///        address (destroyed since) is dropped first, with its pending
+    ///        "after" measurement: nothing of it applies to the new array.
+    void claim(const void* key, std::uint64_t serial);
 
     // `tick` increments once per advisor call (NOT the raw iteration index), so
     // cooldown_ticks compares directly against tick deltas.

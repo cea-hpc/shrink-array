@@ -137,6 +137,14 @@ the tag's checksum to the recipe.
   calling thread's list only, this array's candidates; the chunks other threads queued wait for
   their next pass.
 
+- **`RechunkDecider::consider()`: an array built at the address of a destroyed one starts
+  afresh.** The decider kept its state by address alone and never dropped it: a work array
+  recreated at each step (a local array in a time loop, a reused `std::vector<Array>` slot)
+  inherited the dead array's back-off (not analysed for up to 8 ticks), its coarsening ban, its
+  anti-reversal sizes, and a pending "after" measurement that then compared two unrelated arrays.
+  Each array object now has a number of its own (`instance_serial()`), and a state left by
+  another object is dropped. New `RechunkDecider::forget(key)`, for an array about to be
+  destroyed or a caller of `observe()` that reuses a key, and `tracked()`.
 - `zero_any` on `std::complex`, `std::array` and the aggregates declared with
   `CHUNK_VALUE_IDENTITY`: the marking filter (two elements of the chunk already at the written
   value) and the `elsewhere` clause now apply to them too. Their elements are stored and, by the
