@@ -110,8 +110,11 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     internal::RechunkPhaseTrace trace;
 
     // Drain THIS array's deferred WRITE ops at the OLD geometry, before the
-    // t_active switch.
-    self().flush_pending_deferred_ops();
+    // t_active switch. Forced, as flush_pending_deferred_ops() requires before a
+    // re-chunk: the pending counter can read 0 while an op is queued, and an op
+    // left here is missing from the refill below; the forced flush before the
+    // swap would then apply it to the old storage, which the swap discards.
+    self().flush_pending_deferred_ops(/*force=*/true);
     trace.mark(Mark::flushed);
 
     // Remove THIS array's pending compression CANDIDATES at the OLD geometry

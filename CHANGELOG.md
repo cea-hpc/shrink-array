@@ -130,6 +130,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `rechunk_to()` drained the array's deferred writes at the old geometry without `force`, against
+  the rule `flush_pending_deferred_ops()` states for a re-chunk: the pending counter can read 0
+  while an op is queued. Such an op was missing from the refill; the forced drain just before the
+  swap then applied it to the old storage, which the swap throws away: a lost write. The first
+  drain is forced too.
+
 - `rechunk_to()` on an empty array changed the geometry of the whole process: its path for an
   empty array went through `set_chunk_size()`, which makes the size the calling thread's active
   one, and every array built afterwards was born at it. The path now puts back the sizes it found,
