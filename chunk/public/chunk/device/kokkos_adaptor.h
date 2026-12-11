@@ -1,0 +1,592 @@
+/*
+ * Copyright 2026 CEA (www.cea.fr)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#pragma once
+
+/**
+ * @file kokkos_adaptor.h
+ * @brief The Kokkos facade of device::Array (docs/gpu_design.md, section 13 stage 3): what a
+ *        Kokkos code holds, writes in its own parallel_for and reads in its own
+ *        parallel_reduce, the phases marked by the facade's calls.
+ *
+ * @details Stage 3, experimental (see chunk_desc.h). A translation unit compiled for Kokkos's
+ *          device backend (CUDA or HIP as a CMake language: Kokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE),
+ *          Kokkos initialised. Usage:
+ *          @code
+ *          namespace sk = shrink_array::device::kokkos;
+ *          sk::Array<double, 1024> a(n, arena_buffers);
+ *          auto w = a.write();                         // a write phase
+ *          Kokkos::parallel_for("f", n, KOKKOS_LAMBDA(std::int64_t i) { w(i) = f(i); w(i) += 1.0; });
+ *          a.end_write();                              // fence, then device::Array::finish()
+ *          auto r = a.read();                          // a read phase: any kernel, no barrier
+ *          Kokkos::parallel_reduce("s", n, KOKKOS_LAMBDA(std::int64_t i, double& s) { s += r(i); }, sum);
+ *          a.parallel_for_chunks(0, n, KOKKOS_LAMBDA(std::int64_t i) { return g(i); }); // aligned
+ *          a.compress();
+ *          sk::end_write(a, b, c);                     // a phase over several arrays: one wait
+ *          @endcode
+ *          The writes of a phase go through Writer::assign (any index, any thread); a write
+ *          phase ends with end_write() before any read. parallel_for_chunks is the library's
+ *          chunk-aligned loop (one block per chunk, the vote before materialising): it runs
+ *          its own kernels, not a Kokkos TeamPolicy, whose CUDA teams sit on threadIdx.y where
+ *          Writer::write expects threadIdx.x. The calls that run the library's kernels or
+ *          read its counters fence Kokkos first (end_write, parallel_for_chunks, compress);
+ *          write() and read() launch nothing and do not.
+ */
+
+#include <cstdint> // std::int64_t
+#include <limits>  // std::numeric_limits (parallel_for_in_steps: no slice cap)
+#include <vector>  // std::vector (to_host)
+
+#include <Kokkos_Core.hpp> // Kokkos::fence, Kokkos::parallel_for, KOKKOS_INLINE_FUNCTION
+
+#include "chunk/device/array.h"                // device::Array, Writer, View, Variant, ArrayState, ArrayImage
+#include "chunk/device/facade.h"               // facade::Ref, WriteAccess, ArrayCore, DynArrayCore, for_each_step
+#include "chunk/device/range_ops.h"            // device::fill_range, copy_range, transform_range(s), read_range
+#include "chunk/device/rechunk.h"              // ChunkSizeAdvisor, adapt_size, rechunk_buffers (DynArray)
+#include "chunk/internal/rechunk_hysteresis.h" // rechunk_defaults (DynArray::adapt)
+
+namespace shrink_array::device::kokkos
+{
+
+/// @brief One element in a write phase (facade::Ref): `w(i) = v`, `w(i) += v`, `T x = w(i)`.
+template <typename T, unsigned int S, Variant V>
+using Ref = facade::Ref<T, S, V>;
+
+/// @brief The write access of a phase (facade::WriteAccess): captured by value by a KOKKOS_LAMBDA.
+template <typename T, unsigned int S, Variant V>
+using WriteAccess = facade::WriteAccess<T, S, V>;
+
+namespace internal
+{
+/// @brief The kernel body of Array::parallel_for_in_steps: f(w, i).
+template <typename T, unsigned int S, Variant V, typename F>
+struct Body
+{
+    WriteAccess<T, S, V> w;
+    F                    f;
+
+    KOKKOS_INLINE_FUNCTION void operator()(std::int64_t i) const
+    {
+        f(w, i);
+    }
+};
+} // namespace internal
+
+/**
+ * @brief A device array for Kokkos codes: the device::Array it owns and the phases. The calls
+ *        that order nothing come from facade::ArrayCore; the ones here fence Kokkos first.
+ * @tparam T element type, trivially copyable
+ * @tparam S chunk size, a power of two, 32 at least (1024 on GPU)
+ * @tparam V the variant (chunk_desc.h)
+ */
+template <typename T, unsigned int S, Variant V = Variant::zero_any>
+class Array : public facade::ArrayCore<T, S, V>
+{
+    using Core = facade::ArrayCore<T, S, V>;
+
+  public:
+    /// The constructors of facade::ArrayCore: (n), (n, where), (n, arena_buffers, constant,
+    /// append_capacity, where), (state, where), (unique_ptr<device::Array>).
+    using Core::Core;
+
+    /// @brief Makes this array the one @p state describes, between phases: fences Kokkos, then
+    ///        device::Array::assign(state).
+    /// @throws std::runtime_error if @p state has another size or chunk size.
+    void assign(const ArrayState<T>& state)
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::assign");
+        this->a_->assign(state);
+    }
+
+    /// @brief This array as an ArrayState owning the materialised chunks' elements, for
+    ///        import_array() on a host array, between phases: fences Kokkos, then
+    ///        device::Array::image().
+    [[nodiscard]] ArrayImage<T> image() const
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::image");
+        return this->a_->image();
+    }
+
+    /// @brief Every element, on the host, between phases (fences Kokkos).
+    [[nodiscard]] std::vector<T> to_host() const
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::to_host");
+        return this->a_->to_host();
+    }
+
+    /// @brief The access of a write phase, for the caller's Kokkos kernels; end_write() after them.
+    [[nodiscard]] WriteAccess<T, S, V> write() const
+    {
+        return WriteAccess<T, S, V>{this->a_->writer()}; // no fence: nothing runs on the device here
+    }
+
+    /// @brief The end of a write phase: fences Kokkos, replays the appends, settles the fresh
+    ///        buffers (device::Array::finish()).
+    void end_write()
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::end_write");
+        this->a_->finish();
+    }
+
+    /// @brief The access of a read phase (device::View): any kernel, until the next write phase.
+    [[nodiscard]] View<T, S, V> read() const noexcept
+    {
+        return this->a_->view();
+    }
+
+    /// @brief a(i) = f(i) for i in [@p lo, @p hi) by the chunk-aligned loop, a phase of its own.
+    ///        f: a KOKKOS_LAMBDA `T (std::int64_t)`, a function of i.
+    template <typename F>
+    void parallel_for_chunks(std::int64_t lo, std::int64_t hi, const F& f)
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::parallel_for_chunks");
+        this->a_->parallel_for_chunks(lo, hi, f);
+    }
+
+    /// @brief The compression pass, between phases; returns the chunks folded back.
+    unsigned long long compress()
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::compress");
+        return this->a_->compress();
+    }
+
+    /// @brief The compression pass over the chunks holding an element of [@p lo, @p hi) only
+    ///        (device::Array::compress_range), between phases; returns the chunks folded back.
+    unsigned long long compress_range(std::int64_t lo, std::int64_t hi)
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::compress_range");
+        return this->a_->compress_range(lo, hi);
+    }
+
+    /// @brief f(w, i) for i in [@p lo, @p hi), w this array's WriteAccess, as @p steps write
+    ///        phases over consecutive slices of whole chunks, each one a Kokkos kernel, then
+    ///        end_write() and compress_range() of its slice (facade::for_each_step). A loop that
+    ///        writes every element through the proxy materialises each chunk it reaches before
+    ///        a compression can fold it: in one kernel, all of them at once; in steps, the
+    ///        buffers of a slice come back before the next slice takes its own, so the arena
+    ///        holds about 1.25/steps of the range instead of all of it (a slice's chunks and a
+    ///        quarter more, reserved before the first step: device::Array::expect_phase_demand).
+    /// @details f: a KOKKOS_LAMBDA `void (const WriteAccess<T, S, V>& w, std::int64_t i)`. It
+    ///          may write any element (the slice's compression folds only its own chunks,
+    ///          the others fold at the next compress()); a read through w sees what earlier
+    ///          steps wrote. A step costs a launch, two waits and a pass over its slice: a
+    ///          few tens of steps, not thousands. @p steps < 1 is one step; more steps than
+    ///          chunks, a chunk per step.
+    template <typename F>
+    void parallel_for_in_steps(std::int64_t lo, std::int64_t hi, std::int64_t steps, const F& f)
+    {
+        facade::for_each_step(*this->a_, lo, hi, steps, std::numeric_limits<std::int64_t>::max(),
+                              [this, &f](std::int64_t s_lo, std::int64_t s_hi)
+                              {
+                                  Kokkos::parallel_for("shrink_array::kokkos::Array::parallel_for_in_steps",
+                                                       Kokkos::RangePolicy<>(s_lo, s_hi),
+                                                       internal::Body<T, S, V, F>{write(), f});
+                                  end_write();
+                                  (void)compress_range(s_lo, s_hi);
+                              });
+    }
+
+    /// @brief The read access of a host phase (fences Kokkos, then
+    ///        device::Array::host_view()): View::operator() on the host, no copy.
+    /// @throws std::logic_error unless memory() is Memory::shared.
+    [[nodiscard]] View<T, S, V> host_view() const
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::host_view");
+        return this->a_->host_view();
+    }
+
+    /// @brief The write access of a host phase (fences Kokkos, then
+    ///        device::Array::host_writer()); end_host_write() after it.
+    /// @throws std::logic_error unless memory() is Memory::shared.
+    [[nodiscard]] HostWriter<T, S, V> host_writer()
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::host_writer");
+        return this->a_->host_writer();
+    }
+
+    /// @brief @p n elements, the new ones reading @p value (std::vector's resize), between
+    ///        phases: fences Kokkos, then device::Array::resize. Invalidates the accesses taken
+    ///        before (write(), read()).
+    /// @throws std::length_error if @p n is negative.
+    void resize(std::int64_t n, T value = T{})
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::resize");
+        this->a_->resize(n, value);
+    }
+
+    /// @brief capacity() of @p n elements at least, between phases (fences Kokkos).
+    ///        Invalidates the accesses taken before.
+    void reserve(std::int64_t n)
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::reserve");
+        this->a_->reserve(n);
+    }
+
+    /// @brief resize(0): every buffer back to the arena, capacity() kept.
+    void clear()
+    {
+        resize(0);
+    }
+
+    /// @brief compress(), the free arenas back to the device, the chunk tables fitted to
+    ///        size(), between phases (fences Kokkos). Invalidates the accesses taken before.
+    void shrink_to_fit()
+    {
+        Kokkos::fence("shrink_array::kokkos::Array::shrink_to_fit");
+        this->a_->shrink_to_fit();
+    }
+};
+
+/// @brief end_write() of every array of @p a, Arrays or DynArrays: one Kokkos fence and one
+///        wait for all (facade::finish_all), for a write phase over several arrays.
+template <typename... A>
+void end_write(A&... a)
+{
+    Kokkos::fence("shrink_array::kokkos::end_write");
+    facade::finish_all(a...);
+}
+
+/// @brief compress() of every array of @p a, Arrays or DynArrays: one Kokkos fence and two
+///        waits for all (facade::compress_all). Returns the chunks folded back.
+template <typename... A>
+unsigned long long compress(A&... a)
+{
+    Kokkos::fence("shrink_array::kokkos::compress");
+    return facade::compress_all(a...);
+}
+
+namespace internal
+{
+/// @brief A source of transform_ranges as device::transform_ranges takes it: a facade array by
+///        its View, anything else (a Kokkos::View, a pointer, a device::View) as is.
+template <typename T, unsigned int S, Variant V>
+View<T, S, V> source(const Array<T, S, V>& a) noexcept
+{
+    return a.read();
+}
+
+template <typename Src>
+const Src& source(const Src& s) noexcept
+{
+    return s;
+}
+} // namespace internal
+
+/// @brief a(i) = @p value for i in [@p first, @p last), a phase of its own: fences Kokkos, then
+///        device::fill_range (chunk/device/range_ops.h). The chunks the range covers whole fold
+///        to @p value with no buffer where the variant can hold it.
+template <typename T, unsigned int S, Variant V>
+void fill_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const T& value)
+{
+    Kokkos::fence("shrink_array::kokkos::fill_range");
+    device::fill_range(a.native(), first, last, value);
+}
+
+/// @brief a(i) = @p src[i - first] for i in [@p first, @p last): @p src a Kokkos::View of rank
+///        1 in device-accessible memory, contiguous (its size checked), or a device pointer.
+///        Fences Kokkos, then device::copy_range.
+template <typename T, unsigned int S, Variant V, typename Src>
+void copy_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src)
+{
+    Kokkos::fence("shrink_array::kokkos::copy_range");
+    device::copy_range(a.native(), first, last, src);
+}
+
+/// @brief a(i) = @p src(src_first + i - first) for i in [@p first, @p last): from another facade
+///        array, of any variant and chunk size. Fences Kokkos, then device::copy_range.
+/// @throws std::invalid_argument if @p src is @p a at another offset.
+template <typename T, unsigned int S, Variant V, typename U, unsigned int S2, Variant V2>
+void copy_range(Array<T, S, V>&         a,
+                std::int64_t            first,
+                std::int64_t            last,
+                const Array<U, S2, V2>& src,
+                std::int64_t            src_first)
+{
+    Kokkos::fence("shrink_array::kokkos::copy_range");
+    device::copy_range(a.native(), first, last, src.read(), src_first);
+}
+
+/// @brief a(i) = @p op(@p src[i - first]) for i in [@p first, @p last): @p src as copy_range's,
+///        @p op a KOKKOS_LAMBDA or a device functor. Fences Kokkos, then device::transform_range.
+template <typename T, unsigned int S, Variant V, typename Src, typename Op>
+void transform_range(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Src& src, const Op& op)
+{
+    Kokkos::fence("shrink_array::kokkos::transform_range");
+    device::transform_range(a.native(), first, last, src, op);
+}
+
+/// @brief a(i) = @p op(srcs(i)...) for i in [@p first, @p last): each source a facade array
+///        (@p a included), a Kokkos::View of rank 1 or a device pointer, read at index i. Fences
+///        Kokkos, then device::transform_ranges.
+template <typename T, unsigned int S, Variant V, typename Op, typename... Srcs>
+void transform_ranges(Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Op& op, const Srcs&... srcs)
+{
+    Kokkos::fence("shrink_array::kokkos::transform_ranges");
+    device::transform_ranges(a.native(), first, last, op, internal::source(srcs)...);
+}
+
+/// @brief out(i - first) = a(i) for i in [@p first, @p last): @p out a Kokkos::View of rank 1
+///        in device-accessible memory, contiguous, or a device pointer. Fences Kokkos, then
+///        device::read_range (waits).
+template <typename T, unsigned int S, Variant V, typename Out>
+void read_range(const Array<T, S, V>& a, std::int64_t first, std::int64_t last, const Out& out)
+{
+    Kokkos::fence("shrink_array::kokkos::read_range");
+    (void)device::read_range(a.native(), first, last, out);
+}
+
+/**
+ * @brief The Kokkos facade of a device array whose chunk size is one of @p Sizes, chosen at
+ *        run time (device::DynArray, chunk/device/dyn_array.h): it holds the facade Array of
+ *        the moment. A caller's kernels take it through visit(), the facade's own accesses
+ *        then (write(), read(), end_write()). The kernel's lambda must not be written
+ *        inside another lambda (nvcc refuses an extended lambda there): visit() a named
+ *        functor whose templated operator() takes the Array, e.g.
+ *        `struct Step { template <typename A> void operator()(A& x) const { ... } };`.
+ *        rechunk_to(), assign() at another chunk size and set_chunk_size() invalidate the
+ *        accesses taken before. The calls that order nothing come from facade::DynArrayCore.
+ */
+template <typename T, Variant V, unsigned int... Sizes>
+class DynArray : public facade::DynArrayCore<Array, T, V, Sizes...>
+{
+    using Core = facade::DynArrayCore<Array, T, V, Sizes...>;
+
+  public:
+    /// The constructors of facade::DynArrayCore: (n, chunk_size, where), (n, chunk_size,
+    /// arena_buffers, constant, append_capacity, where), (state, where).
+    using Core::chunk_size;
+    using Core::Core;
+    using Core::visit;
+
+    /// @brief Array::resize().
+    void resize(std::int64_t n, T value = T{})
+    {
+        visit([&](auto& x) { x.resize(n, value); });
+    }
+
+    /// @brief Array::reserve().
+    void reserve(std::int64_t n)
+    {
+        visit([&](auto& x) { x.reserve(n); });
+    }
+
+    /// @brief Array::clear().
+    void clear()
+    {
+        visit([&](auto& x) { x.clear(); });
+    }
+
+    /// @brief Array::shrink_to_fit().
+    void shrink_to_fit()
+    {
+        visit([&](auto& x) { x.shrink_to_fit(); });
+    }
+
+    /// @brief Array::end_write(): the end of a write phase of the caller's kernels.
+    void end_write()
+    {
+        visit([&](auto& x) { x.end_write(); });
+    }
+
+    /// @brief Array::parallel_for_chunks().
+    template <typename F>
+    void parallel_for_chunks(std::int64_t lo, std::int64_t hi, const F& f)
+    {
+        visit([&](auto& x) { x.parallel_for_chunks(lo, hi, f); });
+    }
+
+    /// @brief Array::compress(): the chunks folded back.
+    unsigned long long compress()
+    {
+        return visit([&](auto& x) { return x.compress(); });
+    }
+
+    /// @brief Every element, on the host.
+    [[nodiscard]] std::vector<T> to_host() const
+    {
+        return visit([&](const auto& x) { return x.to_host(); });
+    }
+
+    /// @brief Array::image() at the current chunk size.
+    [[nodiscard]] ArrayImage<T> image() const
+    {
+        return visit([&](const auto& x) { return x.image(); });
+    }
+
+    /// @brief Makes this array the one @p state describes, at @p state's chunk size.
+    /// @throws std::invalid_argument if that size is not one of the sizes.
+    void assign(const ArrayState<T>& state);
+
+    /// @brief The same elements in chunks of @p s: fences Kokkos, then device::rechunk_copy into a
+    ///        new array, which replaces this one (device::DynArray::rechunk_to; @p buffers: its
+    ///        first arena, rechunk_buffers()). Waits.
+    /// @throws std::invalid_argument if @p s is not one of the sizes.
+    void rechunk_to(unsigned int s, unsigned long long buffers = 0);
+
+    /// @brief device::ChunkSizeAdvisor::analyze() of the current array (fences Kokkos first), best
+    ///        among the sizes this array can take.
+    [[nodiscard]] ChunkSizeReport analyze(const ChunkSizeAdvisor::Options& opt = {}) const
+    {
+        Kokkos::fence("shrink_array::kokkos::DynArray::analyze");
+        return this->analyze_now(opt);
+    }
+
+    /// @brief analyze(), then rechunk_to() the best size if the gain clears both deadbands
+    ///        (device::DynArray::adapt). Returns the chunk size after.
+    unsigned int
+    adapt(double min_gain_frac  = shrink_array::internal::rechunk_defaults::min_gain_frac,
+          double min_gain_bytes = static_cast<double>(shrink_array::internal::rechunk_defaults::min_gain_bytes),
+          const ChunkSizeAdvisor::Options& opt = {})
+    {
+        const ChunkSizeReport rep = analyze(opt);
+        const unsigned int    s   = adapt_size(rep, min_gain_frac, min_gain_bytes);
+        rechunk_to(s, rechunk_buffers(rep, s));
+        return chunk_size();
+    }
+};
+
+template <typename T, Variant V, unsigned int... Sizes>
+void DynArray<T, V, Sizes...>::assign(const ArrayState<T>& state)
+{
+    if (state.chunk_size == chunk_size())
+    {
+        visit([&](auto& x) { x.assign(state); });
+        return;
+    }
+    Kokkos::fence("shrink_array::kokkos::DynArray::assign");
+    this->replace_with(state);
+}
+
+template <typename T, Variant V, unsigned int... Sizes>
+void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s, unsigned long long buffers)
+{
+    Core::check_size(s);
+    if (s == chunk_size())
+    {
+        return;
+    }
+    Kokkos::fence("shrink_array::kokkos::DynArray::rechunk_to");
+    this->rechunk_now(s, buffers);
+}
+
+/// @brief fill_range() on the Array of the moment of a DynArray.
+template <typename T, Variant V, unsigned int... Sizes>
+void fill_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const T& value)
+{
+    a.visit([&](auto& x) { fill_range(x, first, last, value); });
+}
+
+/// @brief copy_range() from a pointer or a contiguous container into a DynArray.
+template <typename T, Variant V, unsigned int... Sizes, typename Src>
+void copy_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const Src& src)
+{
+    a.visit([&](auto& x) { copy_range(x, first, last, src); });
+}
+
+/// @brief copy_range() between DynArrays (another chunk size allowed).
+template <typename T, Variant V, unsigned int... Sizes, typename U, Variant V2, unsigned int... Sizes2>
+void copy_range(DynArray<T, V, Sizes...>&         a,
+                std::int64_t                      first,
+                std::int64_t                      last,
+                const DynArray<U, V2, Sizes2...>& src,
+                std::int64_t                      src_first)
+{
+    src.visit([&](const auto& s) { a.visit([&](auto& x) { copy_range(x, first, last, s, src_first); }); });
+}
+
+/// @brief transform_range() on the Array of the moment of a DynArray.
+template <typename T, Variant V, unsigned int... Sizes, typename Src, typename Op>
+void transform_range(DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const Src& src, const Op& op)
+{
+    a.visit([&](auto& x) { transform_range(x, first, last, src, op); });
+}
+
+/// @brief read_range() from the Array of the moment of a DynArray.
+template <typename T, Variant V, unsigned int... Sizes, typename Out>
+void read_range(const DynArray<T, V, Sizes...>& a, std::int64_t first, std::int64_t last, const Out& out)
+{
+    a.visit([&](const auto& x) { read_range(x, first, last, out); });
+}
+
+} // namespace shrink_array::device::kokkos
+
+// The facade per variant, as the device arrays' (chunk/device/zero_array.h, ...).
+namespace shrink_array::zero
+{
+/// @brief The Kokkos facade of a zero device array (device::kokkos::Array).
+template <typename T, unsigned int S = 1024>
+using KokkosArray = device::kokkos::Array<T, S, device::Variant::zero>;
+} // namespace shrink_array::zero
+
+namespace shrink_array::zero_any
+{
+/// @brief The Kokkos facade of a zero_any device array (device::kokkos::Array).
+template <typename T, unsigned int S = 1024>
+using KokkosArray = device::kokkos::Array<T, S, device::Variant::zero_any>;
+} // namespace shrink_array::zero_any
+
+namespace shrink_array::zero_or_value
+{
+/// @brief The Kokkos facade of a zero_or_value device array (device::kokkos::Array).
+template <typename T, unsigned int S = 1024>
+using KokkosArray = device::kokkos::Array<T, S, device::Variant::zero_or_value>;
+} // namespace shrink_array::zero_or_value
+
+namespace shrink_array::pattern
+{
+/// @brief The Kokkos facade of a pattern device array (device::kokkos::Array): integers.
+template <typename T, unsigned int S = 1024>
+using KokkosArray = device::kokkos::Array<T, S, device::Variant::pattern>;
+} // namespace shrink_array::pattern
+
+namespace shrink_array::zero
+{
+/// @brief The Kokkos facade of a zero device array whose chunk size (256 to 2048) is chosen at run time.
+template <typename T>
+using KokkosDynArray = device::kokkos::DynArray<T, device::Variant::zero, 256, 512, 1024, 2048>;
+} // namespace shrink_array::zero
+
+namespace shrink_array::zero_any
+{
+/// @brief The Kokkos facade of a zero_any device array whose chunk size (256 to 2048) is chosen at run time.
+template <typename T>
+using KokkosDynArray = device::kokkos::DynArray<T, device::Variant::zero_any, 256, 512, 1024, 2048>;
+} // namespace shrink_array::zero_any
+
+namespace shrink_array::zero_or_value
+{
+/// @brief The Kokkos facade of a zero_or_value device array whose chunk size (256 to 2048) is chosen at run time.
+template <typename T>
+using KokkosDynArray = device::kokkos::DynArray<T, device::Variant::zero_or_value, 256, 512, 1024, 2048>;
+} // namespace shrink_array::zero_or_value
+
+namespace shrink_array::pattern
+{
+/// @brief The Kokkos facade of a pattern device array whose chunk size (256 to 2048) is chosen at run time.
+template <typename T>
+using KokkosDynArray = device::kokkos::DynArray<T, device::Variant::pattern, 256, 512, 1024, 2048>;
+} // namespace shrink_array::pattern
+
+namespace shrink_array
+{
+/// @brief The Kokkos facade of a DeviceBitArray (chunk/device/bit_array.h): bools packed 32 to a
+///        word, `w(i) = true`, `w(i) ^= true`, `bool b = r(i)`.
+template <unsigned int S = 1024>
+using KokkosBitArray = device::kokkos::Array<Bit, S, device::Variant::zero_or_value>;
+
+/// @brief The Kokkos facade of a DeviceBitArray whose chunk size (256 to 2048) is chosen at run time.
+using KokkosBitDynArray = device::kokkos::DynArray<Bit, device::Variant::zero_or_value, 256, 512, 1024, 2048>;
+} // namespace shrink_array

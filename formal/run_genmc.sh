@@ -199,4 +199,35 @@ run ok    "SHAPE_FENCE + PASS_RELEASE_FENCE --imm"               --imm -- -DSHAP
 run error "  ... but reused by another thread --rc11 (its stores need a release too)" --rc11 -- -DSHAPE_FENCE -DPASS_RELEASE_FENCE -DRECYCLER_THREAD -DNELEMS=2 $M7
 EXTRA=("${SAVED_EXTRA[@]}")
 
+M8=device_claim.c
+echo "== device: the claim, its relaxed publication, Writer::write, the fallbacks ($M8) =="
+# Case 1: assign() threads on one compressed chunk.
+run ok    "2 assign, arena 1, unbounded wait"                 --check-liveness -- -DNO_SPAN $M8
+run ok    "3 assign, arena 1, unbounded wait"                 --check-liveness -- -DNO_SPAN -DNASSIGN=3 $M8
+run ok    "2 assign, arena 0 (every write appended)"          -- -DNO_SPAN -DARENA=0 $M8
+run ok    "2 assign, zeroed constant"                         --check-liveness -- -DNO_SPAN -DZEROED $M8
+# Case 2: assign() against a Writer::write of part of the same chunk.
+run ok    "1 assign + span, arena 1"                          --check-liveness -- -DNASSIGN=1 $M8
+run ok    "2 assign + span, arena 1 (the CAS loser parks)"    --check-liveness -- $M8
+run ok    "2 assign + span, arena 2"                          --check-liveness -- -DARENA=2 $M8
+run ok    "2 assign + span, arena 0 (fail() and appends)"     -- -DARENA=0 $M8
+run ok    "2 assign + span, zeroed constant"                  --check-liveness -- -DZEROED $M8
+# Case 3: the fallbacks -- a wait given up, the append-buffer full, a constant after an append.
+run ok    "2 assign + span, wait given up at once"            -- -DSPIN_MAX=1 $M8
+run ok    "3 assign, wait given up at once"                   -- -DNO_SPAN -DNASSIGN=3 -DSPIN_MAX=1 $M8
+run ok    "2 assign, arena 0, append-buffer of 1 (overflow)"  -- -DNO_SPAN -DARENA=0 -DAPPCAP=1 $M8
+run ok    "2 assign + span, arena 0, append-buffer of 1"      -- -DARENA=0 -DAPPCAP=1 $M8
+run ok    "two writes (value, constant), arena 0"             -- -DNO_SPAN -DTWO_WRITES -DARENA=0 $M8
+run ok    "two writes, arena 1, wait given up"                -- -DNO_SPAN -DTWO_WRITES -DSPIN_MAX=1 $M8
+run ok    "two writes + span, arena 0"                        -- -DTWO_WRITES -DARENA=0 $M8
+run ok    "two writes + span, zeroed, wait given up"          -- -DTWO_WRITES -DZEROED -DSPIN_MAX=1 $M8
+echo "-- mutations: each must be refused --"
+run error "MUT_CLAIM_LOSS_AS_WIN (two publications)"          -- -DNO_SPAN -DARENA=2 -DMUT_CLAIM_LOSS_AS_WIN $M8
+run error "MUT_SPAN_IGNORES_BUSY (claimed after the CAS)"     -- -DNASSIGN=1 -DMUT_SPAN_IGNORES_BUSY $M8
+run error "MUT_NO_PARK (the CAS loser's buffer dropped)"      -- -DNASSIGN=1 -DARENA=2 -DMUT_NO_PARK $M8
+run error "MUT_NO_WRITTEN_BIT (settle writes over it)"        -- -DNO_SPAN -DMUT_NO_WRITTEN_BIT $M8
+run error "MUT_REPLAY_IGNORES_BITS (append replayed last)"    -- -DNO_SPAN -DTWO_WRITES -DSPIN_MAX=1 -DMUT_REPLAY_IGNORES_BITS $M8
+run error "MUT_NO_APP_CHECK (the constant after an append)"   -- -DNO_SPAN -DTWO_WRITES -DARENA=0 -DMUT_NO_APP_CHECK $M8
+run error "MUT_OVERFLOW_THROWS_EARLY (throw before replaying)"     -- -DNO_SPAN -DARENA=0 -DAPPCAP=1 -DMUT_OVERFLOW_THROWS_EARLY $M8
+
 exit $fail

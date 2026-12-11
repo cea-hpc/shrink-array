@@ -1,0 +1,444 @@
+/*
+ * Copyright 2026 CEA (www.cea.fr)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * @file device_resize_validation.cu
+ * @brief The sizing of the GPU arrays (chunk/device/array.h): resize(n, v), reserve(n),
+ *        clear(), shrink_to_fit(), capacity(), empty(), against a host mirror resized as a
+ *        std::vector.
+ * @details For zero, zero_or_value, zero_any (int and double) and pattern (int), S = 256 and
+ *          1024:
+ *          - Array(0) grown to a size off the chunk boundary with a value: every element reads
+ *            it; the chunks hold no buffer where the variant holds the value, one each in the
+ *            others;
+ *          - a ramp written, then a growth from inside a chunk: the old elements kept, the
+ *            new ones the value (the old last chunk's tail included);
+ *          - a shrink to inside a chunk: the buffers past it back to the arena (in use ==
+ *            materialised), then a growth with T{}: the cut chunk's tail reads T{}, not what
+ *            it held;
+ *          - reserve(): capacity, size and elements unchanged; a negative size: length_error,
+ *            in resize(), reserve() and the constructors;
+ *          - a size grown one element at a time over three chunks (push_back's way): every
+ *            element, the arenas within max_arenas;
+ *          - Array(S) grown to 200 chunks, then assign() of every element: nothing appended
+ *            (Array(n)'s arena of a buffer per chunk kept by resize);
+ *          - clear(): empty, no buffer in use, capacity kept; shrink_to_fit(): the uniform
+ *            chunks folded, capacity() the size's chunks;
+ *          - an Array(n) large enough for a virtual range (64 granules of buffers), one chunk
+ *            in four written across it, then shrink_to_fit(): the buffers in use moved to the
+ *            range's start (DeviceArena::compact_in_place), the arena down to those in use and
+ *            an eighth plus a piece, every element kept; then another chunk in four written
+ *            (the free buffers stacked again, then a growth): every element;
+ *          - every allocation of a construction, a resize(), a reserve() and a
+ *            shrink_to_fit() made to fail in turn (the AllocHook of backend.h, built in
+ *            this target only): the exception reaches the caller, no block is left
+ *            allocated nor given back twice, and an array whose growth failed keeps its
+ *            size and elements, and grows on the next call.
+ *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
+ */
+
+#include <algorithm> // std::fill
+#include <cstdint>   // std::int64_t
+#include <cstdio>    // std::printf, std::snprintf
+#include <exception> // std::exception
+#include <stdexcept> // std::length_error, std::runtime_error
+#include <string>    // std::string
+#include <vector>    // std::vector
+
+#include "chunk/device/arena.h"               // max_arenas, vm_min_granules
+#include "chunk/device/backend.h"             // VmRange
+#include "chunk/device/pattern_array.h"       // pattern::DeviceArray
+#include "chunk/device/range_ops.h"           // fill_range, copy_range
+#include "chunk/device/zero_any_array.h"      // zero_any::DeviceArray
+#include "chunk/device/zero_array.h"          // zero::DeviceArray
+#include "chunk/device/zero_or_value_array.h" // zero_or_value::DeviceArray
+
+namespace sa = shrink_array;
+namespace sd = shrink_array::device;
+
+namespace
+{
+
+int g_failures = 0;
+
+void expect(bool ok, const char* what)
+{
+    std::printf("  %-78s %s\n", what, ok ? "ok" : "FAILED");
+    g_failures += ok ? 0 : 1;
+}
+
+template <typename Arr, typename T>
+long wrong(const Arr& a, const std::vector<T>& mirror)
+{
+    const std::vector<T> got = a.to_host();
+    long                 bad = got.size() == mirror.size() ? 0 : 1;
+    for (std::size_t i = 0; i < got.size() && i < mirror.size(); ++i)
+    {
+        bad += got[i] == mirror[i] ? 0 : 1;
+    }
+    return bad;
+}
+
+/// @brief w.assign(i, v(i)) for every i of [0, n).
+template <typename WriterT, typename T>
+__global__ void assign_all(WriterT w, std::int64_t n)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; i < n; i += stride)
+    {
+        w.assign(i, static_cast<T>(1 + i % 5));
+    }
+}
+
+template <typename Arr>
+void run(const char* name)
+{
+    using T          = typename Arr::value_type;
+    constexpr auto S = Arr::chunk_size();
+    constexpr auto V = Arr::variant;
+    constexpr auto s = static_cast<std::int64_t>(S);
+    std::printf("[%s, %s, S=%u]\n", name, sizeof(T) == 8 ? "double" : "int", S);
+    char line[200];
+
+    Arr            a(0);
+    std::vector<T> mirror;
+    expect(a.empty() && a.size() == 0 && a.capacity() == 0, "Array(0): empty, capacity 0");
+    if constexpr (V == sd::Variant::zero_or_value)
+    {
+        a.set_second_value(T{7});
+    }
+
+    // Grown with 7, off the chunk boundary.
+    {
+        const std::int64_t n = 5 * s + 3;
+        a.resize(n, T{7});
+        mirror.resize(static_cast<std::size_t>(n), T{7});
+        const unsigned long long want = V == sd::Variant::zero ? 6 : 0;
+        std::snprintf(line, sizeof line, "resize(5S + 3, 7): reads 7, %llu chunks hold a buffer (want %llu)",
+                      a.materialised(), want);
+        expect(wrong(a, mirror) == 0 && a.materialised() == want && a.capacity() >= n && !a.empty(), line);
+    }
+
+    // A ramp, then a growth from inside a chunk.
+    {
+        std::vector<T> ramp(static_cast<std::size_t>(a.size()));
+        for (std::size_t i = 0; i < ramp.size(); ++i)
+        {
+            ramp[i] = static_cast<T>(10 + i % 9);
+        }
+        T* const d = sd::allocate<T>(ramp.size());
+        sd::copy(d, ramp.data(), ramp.size());
+        sd::copy_range(a, 0, a.size(), d);
+        sd::release(d);
+        mirror = ramp;
+        a.resize(9 * s + 17, T{3});
+        mirror.resize(static_cast<std::size_t>(9 * s + 17), T{3});
+        expect(wrong(a, mirror) == 0, "a ramp, resize(9S + 17, 3): the ramp kept, the new elements 3");
+    }
+
+    // A shrink to inside a chunk, then a growth with T{}.
+    {
+        a.resize(2 * s + 5);
+        mirror.resize(static_cast<std::size_t>(2 * s + 5));
+        const unsigned long long mats   = a.materialised();
+        const unsigned long long in_use = a.arena().in_use();
+        std::snprintf(line, sizeof line, "resize(2S + 5): %llu chunks hold a buffer, %llu buffers in use", mats,
+                      in_use);
+        expect(wrong(a, mirror) == 0 && mats <= 3 && in_use == mats, line);
+        a.resize(4 * s);
+        mirror.resize(static_cast<std::size_t>(4 * s), T{});
+        expect(wrong(a, mirror) == 0, "resize(4S): the cut chunk's tail reads T{}, not what it held");
+    }
+
+    // reserve(), negative sizes.
+    {
+        const std::int64_t cap = a.capacity();
+        a.reserve(40 * s + 1);
+        expect(a.capacity() >= 41 * s && a.capacity() > cap && a.size() == 4 * s && wrong(a, mirror) == 0,
+               "reserve(40S + 1): capacity 41S at least, size and elements unchanged");
+        int thrown = 0;
+        try
+        {
+            a.resize(-1);
+        }
+        catch (const std::length_error&)
+        {
+            ++thrown;
+        }
+        try
+        {
+            a.reserve(-1);
+        }
+        catch (const std::length_error&)
+        {
+            ++thrown;
+        }
+        expect(thrown == 2 && a.size() == 4 * s, "resize(-1), reserve(-1): length_error, nothing changed");
+        thrown = 0;
+        for (const std::int64_t n : {std::int64_t{-1}, std::int64_t{-1} << 40})
+        {
+            try
+            {
+                Arr b(n); // failed in an allocation before, under another name
+            }
+            catch (const std::length_error&)
+            {
+                ++thrown;
+            }
+            try
+            {
+                Arr b(n, 4);
+            }
+            catch (const std::length_error&)
+            {
+                ++thrown;
+            }
+        }
+        expect(thrown == 4, "Array(n), Array(n, arena) with n < 0: length_error");
+    }
+
+    // One element at a time over three chunks.
+    {
+        Arr            b(0);
+        std::vector<T> bm;
+        for (std::int64_t i = 0; i < 3 * s; ++i)
+        {
+            b.resize(i + 1, static_cast<T>(1 + i % 4));
+            bm.push_back(static_cast<T>(1 + i % 4));
+        }
+        std::snprintf(line, sizeof line, "3S resizes by one element: every element, %d arena(s) (max %d)",
+                      b.arena().arenas(), sd::max_arenas);
+        expect(wrong(b, bm) == 0 && b.arena().arenas() <= sd::max_arenas, line);
+    }
+
+    // Array(S) grown to 200 chunks keeps a buffer per chunk: assign() of every element appends
+    // nothing.
+    {
+        Arr                c(s);
+        const std::int64_t n = 200 * s;
+        c.resize(n);
+        assign_all<decltype(c.writer()), T><<<256, 256>>>(c.writer(), n);
+        c.finish();
+        std::vector<T> cm(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i)
+        {
+            cm[static_cast<std::size_t>(i)] = static_cast<T>(1 + i % 5);
+        }
+        std::snprintf(line, sizeof line, "Array(S).resize(200S), assign() of every element: %llu appended",
+                      c.appended());
+        expect(wrong(c, cm) == 0 && c.appended() == 0, line);
+    }
+
+    // clear(), shrink_to_fit().
+    {
+        const std::int64_t cap = a.capacity();
+        a.clear();
+        mirror.clear();
+        expect(a.empty() && a.materialised() == 0 && a.arena().in_use() == 0 && a.capacity() == cap,
+               "clear(): empty, no buffer in use, capacity kept");
+        a.resize(7 * s + 1, T{2});
+        mirror.resize(static_cast<std::size_t>(7 * s + 1), T{2});
+        sd::fill_range(a, 0, 3 * s, T{});
+        std::fill(mirror.begin(), mirror.begin() + 3 * s, T{});
+        a.shrink_to_fit();
+        std::snprintf(line, sizeof line, "shrink_to_fit(): %llu chunks hold a buffer, capacity %lld (8S)",
+                      a.materialised(), static_cast<long long>(a.capacity()));
+        // zero, zero_or_value (second value 7): the five chunks at 2 keep their buffers.
+        const unsigned long long want = V == sd::Variant::zero || V == sd::Variant::zero_or_value ? 5 : 0;
+        expect(wrong(a, mirror) == 0 && a.materialised() == want && a.capacity() == 8 * s, line);
+    }
+}
+
+/// @brief The device array holding @p mirror: copied to the device, then copy_range().
+template <typename Arr, typename T>
+void put(Arr& a, const std::vector<T>& mirror, std::int64_t first, std::int64_t last)
+{
+    T* const d = sd::allocate<T>(static_cast<std::size_t>(last - first));
+    sd::copy(d, mirror.data() + first, static_cast<std::size_t>(last - first));
+    sd::copy_range(a, first, last, d);
+    sd::release(d);
+}
+
+/// @brief shrink_to_fit() of an Array(n) whose chunks in use are spread over its range.
+template <typename Arr>
+void run_compaction(const char* name)
+{
+    using T          = typename Arr::value_type;
+    constexpr auto S = Arr::chunk_size();
+    constexpr auto s = static_cast<std::int64_t>(S);
+    std::printf("[%s compaction, %s, S=%u]\n", name, sizeof(T) == 8 ? "double" : "int", S);
+    const std::size_t gran = sd::VmRange::granularity();
+    if (gran == 0)
+    {
+        std::printf("  no virtual memory API on this device: skipped\n");
+        return;
+    }
+    char               line[200];
+    const auto         chunks = static_cast<std::int64_t>(sd::vm_min_granules * gran / Arr::slot_bytes) + 64;
+    const std::int64_t n      = chunks * s;
+    Arr                a(n);
+    std::vector<T>     mirror(static_cast<std::size_t>(n), T{});
+    const auto         fill_quarter = [&](std::int64_t which, int salt)
+    {
+        for (std::int64_t c = which; c < chunks; c += 4)
+        {
+            for (std::int64_t e = 0; e < s; ++e)
+            {
+                // No motif either (pattern): a value of no period, nor a chunk another's shifted.
+                mirror[static_cast<std::size_t>(c * s + e)] = static_cast<T>(1 + (e * e + 31 * c + salt) % 1009);
+            }
+        }
+        put(a, mirror, 0, n);
+    };
+    fill_quarter(1, 0);
+    a.compress();
+    const unsigned long long before = a.arena().buffers();
+    const bool               range  = a.arena().in_place();
+    a.shrink_to_fit();
+    const unsigned long long in_use = a.arena().in_use();
+    const unsigned long long after  = a.arena().buffers();
+    // A piece of the range: a 32nd of its reservation (twice the chunks' buffers), rounded up
+    // to the granule (DeviceArena::grow_in_place).
+    const std::size_t        reserved = (2 * static_cast<std::size_t>(chunks) * Arr::slot_bytes + gran - 1) / gran * gran;
+    const unsigned long long piece    = (reserved / 32 + gran - 1) / gran * gran / Arr::slot_bytes + 1;
+    std::snprintf(line, sizeof line, "shrink_to_fit(): arena %llu -> %llu buffers, %llu in use (range: %s)", before,
+                  after, in_use, range ? "yes" : "no");
+    expect(wrong(a, mirror) == 0 && in_use == a.materialised() && (!range || after <= in_use + in_use / 8 + piece),
+           line);
+    fill_quarter(3, 2);
+    a.compress();
+    std::snprintf(line, sizeof line, "another chunk in four written: %llu chunks hold a buffer, %llu in use",
+                  a.materialised(), a.arena().in_use());
+    expect(wrong(a, mirror) == 0 && a.arena().in_use() == a.materialised(), line);
+}
+
+/// @brief Runs @p f with the allocation numbered @p k from now made to fail; true if it threw
+///        that failure (any other exception goes on).
+template <typename F>
+bool fails_at(long long k, F&& f)
+{
+    sd::AllocHook& h = sd::alloc_hook();
+    h.fail_at        = h.count + k;
+    try
+    {
+        f();
+    }
+    catch (const std::runtime_error& e)
+    {
+        h.fail_at = -1;
+        if (std::string(e.what()).find("test hook") == std::string::npos)
+        {
+            throw;
+        }
+        return true;
+    }
+    h.fail_at = -1;
+    return false;
+}
+
+/// @brief Each allocation of a construction, then of a growth, made to fail in turn.
+template <typename Arr>
+void run_alloc_failures(const char* name)
+{
+    using T          = typename Arr::value_type;
+    constexpr auto S = Arr::chunk_size();
+    constexpr auto s = static_cast<std::int64_t>(S);
+    std::printf("[%s allocation failures, %s, S=%u]\n", name, sizeof(T) == 8 ? "double" : "int", S);
+    char            line[200];
+    const long long live0 = sd::alloc_hook().live;
+
+    // The construction: Array(n), every allocation of it failing in turn.
+    long long k     = 0;
+    bool      leaks = false;
+    while (fails_at(k, [&] { Arr a(40 * s); }))
+    {
+        leaks = leaks || sd::alloc_hook().live != live0;
+        ++k;
+    }
+    std::snprintf(line, sizeof line, "Array(40S): %lld allocations failed in turn, live blocks %lld (want %lld)", k,
+                  sd::alloc_hook().live, live0);
+    expect(k > 0 && !leaks && sd::alloc_hook().live == live0, line);
+
+    // A growth, then a reserve() and a shrink_to_fit(), every allocation failing in turn: the
+    // array as before the call each time, then the call done without failure.
+    {
+        Arr            a(4 * s);
+        std::vector<T> mirror(static_cast<std::size_t>(4 * s));
+        for (std::size_t i = 0; i < mirror.size(); ++i)
+        {
+            mirror[i] = static_cast<T>(1 + (i * i) % 97);
+        }
+        put(a, mirror, 0, 4 * s);
+        long long  calls = 0;
+        long long  bad   = 0;
+        const auto sweep = [&](auto&& call, std::int64_t size_after)
+        {
+            for (long long j = 0; fails_at(j, call); ++j)
+            {
+                ++calls;
+                bad += a.size() == static_cast<std::int64_t>(mirror.size()) && wrong(a, mirror) == 0 ? 0 : 1;
+            }
+            mirror.resize(static_cast<std::size_t>(size_after), T{});
+        };
+        sweep([&] { a.resize(300 * s); }, 300 * s);
+        sweep([&] { a.reserve(900 * s); }, 300 * s);
+        sweep([&] { a.resize(5 * s); }, 5 * s);
+        sweep([&] { a.shrink_to_fit(); }, 5 * s);
+        std::snprintf(line, sizeof line, "resize, reserve, shrink_to_fit: %lld failures, %lld left the array changed",
+                      calls, bad);
+        expect(calls > 0 && bad == 0 && wrong(a, mirror) == 0, line);
+    }
+    std::snprintf(line, sizeof line, "the arrays destroyed: live blocks %lld (want %lld)", sd::alloc_hook().live,
+                  live0);
+    expect(sd::alloc_hook().live == live0, line);
+}
+
+template <unsigned int S>
+void run_sizes()
+{
+    run<sa::zero::DeviceArray<int, S>>("zero");
+    run<sa::zero::DeviceArray<double, S>>("zero");
+    run<sa::zero_or_value::DeviceArray<int, S>>("zero_or_value");
+    run<sa::zero_or_value::DeviceArray<double, S>>("zero_or_value");
+    run<sa::zero_any::DeviceArray<int, S>>("zero_any");
+    run<sa::zero_any::DeviceArray<double, S>>("zero_any");
+    run<sa::pattern::DeviceArray<int, S>>("pattern");
+}
+
+} // namespace
+
+int main()
+{
+    try
+    {
+        run_sizes<256>();
+        run_sizes<1024>();
+        run_compaction<sa::zero_any::DeviceArray<double, 256>>("zero_any");
+        run_compaction<sa::zero::DeviceArray<int, 1024>>("zero");
+        run_compaction<sa::zero_or_value::DeviceArray<double, 256>>("zero_or_value");
+        run_compaction<sa::pattern::DeviceArray<int, 256>>("pattern");
+        run_alloc_failures<sa::zero_any::DeviceArray<double, 256>>("zero_any");
+        run_alloc_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
+        run_alloc_failures<sa::pattern::DeviceArray<int, 256>>("pattern");
+    }
+    catch (const std::exception& e)
+    {
+        std::printf("exception: %s\n", e.what());
+        return 2;
+    }
+    std::printf("%s: %d failure(s)\n", g_failures == 0 ? "PASSED" : "FAILED", g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

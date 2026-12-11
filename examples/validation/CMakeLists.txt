@@ -1014,25 +1014,187 @@ if (CHUNK_OPENMP AND NOT CHUNK_STD_ALLOC)
 endif()
 
 
-# --- device_core_validation: the core layer (chunk/internal/host_device.h) compiled
-# for a CUDA device and compared with the host. Opt-in: the CPU builds need no CUDA.
-# Only the include path and the definitions of a library target, not its compile
-# options (host flags such as -march would reach the CUDA compiler).
+# --- The device validations, opt-in (the CPU builds need no GPU compiler), in
+# CHUNK_DEVICE_LANGUAGE: CUDA (nvcc or clang) or HIP (hipcc or clang). Only the
+# include path and the definitions of a library target, not its compile options
+# (host flags such as -march would reach the device compiler).
 if (CHUNK_DEVICE_CORE_CHECK)
-  enable_language(CUDA)
-  add_executable(device_core_validation device_core_validation.cu)
-  set_target_properties(device_core_validation PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-  # nvcc only warns (#20013) when a CHUNK_HD function calls a constexpr host function
-  # (std::complex::real(), std::array::size()...): an error here, or the check proves nothing.
-  target_compile_options(device_core_validation PRIVATE
-          $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
-  target_include_directories(device_core_validation PRIVATE
-          $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
-          ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-  target_compile_definitions(device_core_validation PRIVATE
-          $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_COMPILE_DEFINITIONS>)
-  add_test(NAME device_core_validation COMMAND device_core_validation)
-  set_property(TEST device_core_validation PROPERTY LABELS validation)
+  set(_dev_lang ${CHUNK_DEVICE_LANGUAGE})
+  if (NOT _dev_lang MATCHES "^(CUDA|HIP)$")
+    message(FATAL_ERROR "CHUNK_DEVICE_LANGUAGE: CUDA or HIP, not '${_dev_lang}'")
+  endif()
+  enable_language(${_dev_lang})
+  set(_dev_targets device_arena_validation device_write_validation device_assign_validation device_api_validation
+                   device_pattern_validation device_range_validation
+                   device_resize_validation device_rechunk_validation
+                   device_hybrid_validation device_bit_validation device_compress_only_validation)
+  if (_dev_lang STREQUAL "CUDA")
+    # device_core_validation: the core layer (chunk/internal/host_device.h) on the
+    # device against the host; CUDA runtime calls, not ported to HIP yet.
+    list(APPEND _dev_targets device_core_validation)
+  endif()
+  # device_arena_validation: chunk/device/arena.h under concurrent takes.
+  # device_write_validation: chunk/device/block_write.h and array.h against a host mirror.
+  # device_assign_validation: Writer::assign / load (docs/gpu_assign.md) against a host mirror.
+  # device_api_validation: the per-variant names (zero::DeviceArray, ...) and the host API they share.
+  # device_pattern_validation: the pattern variant (motif chunks, chunk/device/motif.h) on a connectivity.
+  # device_range_validation: chunk/device/range_ops.h (fill_range, copy_range, ...) against a host mirror.
+  # device_resize_validation: resize, reserve, clear, shrink_to_fit against a host mirror.
+  # device_rechunk_validation: the dynamic chunk size (chunk/device/rechunk.h, dyn_array.h) against a host model.
+  # device_hybrid_validation: one shared-memory array read and written by the GPU and host threads in turn.
+  # device_bit_validation: DeviceBitArray (device::Array<Bit>, 32 elements per word) on every write path.
+  # device_compress_only_validation: zero_any::DeviceArray(n, CompressOnly{...}) on every fold path.
+  foreach (_t IN LISTS _dev_targets)
+    add_executable(${_t} ${_t}.cu)
+    set_source_files_properties(${_t}.cu PROPERTIES LANGUAGE ${_dev_lang})
+    set_target_properties(${_t} PROPERTIES ${_dev_lang}_STANDARD 20 ${_dev_lang}_STANDARD_REQUIRED ON)
+    # nvcc only warns (#20013) when a CHUNK_HD function calls a constexpr host function
+    # (std::complex::real(), std::array::size()...): an error here, or the check proves nothing.
+    target_compile_options(${_t} PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+    target_include_directories(${_t} PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+            ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+    target_compile_definitions(${_t} PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_COMPILE_DEFINITIONS>)
+    add_test(NAME ${_t} COMMAND ${_t})
+    set_property(TEST ${_t} PROPERTY LABELS validation)
+  endforeach()
+  # device_resize_validation: the AllocHook of chunk/device/backend.h (allocations made to fail).
+  target_compile_definitions(device_resize_validation PRIVATE CHUNK_DEVICE_ALLOC_HOOK)
+
+  # device_convert_validation: a host zero_any::Array <-> device::Array, in two halves:
+  # the C++ one (export_array / import_array, the library) and the device one
+  # (device::Array::assign / image), as a program must do it -- nvcc cannot compile the
+  # host arrays' headers. Linked by the C++ linker with the GPU runtime (the library's
+  # objects are not position-independent; ROCm's linker makes a PIE).
+  # Both halves must see one libstdc++ (they pass std::vector between them): the HIP
+  # compiler (ROCm's clang) picks a GCC installation of its own, which may be older than
+  # the C++ compiler (MI300A: gcc-toolset-12 against GCC 14.1, whose libstdc++ the link
+  # then missed). Configure with -DCMAKE_HIP_FLAGS=--gcc-install-dir=<the C++ compiler's>.
+  set(_convert_ok TRUE)
+  if (_dev_lang STREQUAL "HIP" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-libgcc-file-name
+                    OUTPUT_VARIABLE _libgcc OUTPUT_STRIP_TRAILING_WHITESPACE)
+    get_filename_component(_gcc_dir "${_libgcc}" DIRECTORY)
+    get_filename_component(_gcc_dir "${_gcc_dir}" REALPATH)
+    foreach (_d IN LISTS CMAKE_HIP_IMPLICIT_LINK_DIRECTORIES)
+      get_filename_component(_rd "${_d}" REALPATH)
+      if (_rd MATCHES "/lib/gcc/" AND NOT _rd STREQUAL _gcc_dir)
+        set(_convert_ok FALSE)
+      endif()
+    endforeach()
+    if (NOT _convert_ok)
+      message(WARNING "device_convert_validation not built: the HIP compiler uses another GCC "
+                      "(${CMAKE_HIP_IMPLICIT_LINK_DIRECTORIES}) than the C++ compiler (${_gcc_dir}). "
+                      "Configure a fresh build directory with -DCMAKE_HIP_FLAGS=--gcc-install-dir=${_gcc_dir}")
+    endif()
+  endif()
+  if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE} AND _convert_ok)
+    add_library(device_convert_device OBJECT device_convert_device.cu)
+    set_source_files_properties(device_convert_device.cu PROPERTIES LANGUAGE ${_dev_lang})
+    set_target_properties(device_convert_device PROPERTIES ${_dev_lang}_STANDARD 20 ${_dev_lang}_STANDARD_REQUIRED ON
+                          POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(device_convert_device PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+    target_include_directories(device_convert_device PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+            ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+    add_executable(device_convert_validation device_convert_validation.cpp $<TARGET_OBJECTS:device_convert_device>)
+    target_link_libraries(device_convert_validation PRIVATE chunk_zero_any_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(device_convert_validation CHUNK_VARIANT_ZERO_ANY ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(device_convert_validation)
+    set_target_properties(device_convert_validation PROPERTIES LINKER_LANGUAGE CXX)
+    if (_dev_lang STREQUAL "CUDA")
+      find_package(CUDAToolkit REQUIRED)
+      target_link_libraries(device_convert_validation PRIVATE CUDA::cudart)
+    else()
+      find_package(hip REQUIRED)
+      target_link_libraries(device_convert_validation PRIVATE hip::host)
+    endif()
+    add_test(NAME device_convert_validation COMMAND device_convert_validation)
+    set_property(TEST device_convert_validation PROPERTY LABELS validation)
+  endif()
+  # device_pattern_convert_validation: a host pattern::Array<int> (on the zero_any library,
+  # as chunk_exchange_validation_pattern_<size>) <-> device::Array of the pattern variant,
+  # its motif chunks kept both ways; in two halves as device_convert_validation.
+  if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE} AND _convert_ok)
+    add_library(device_pattern_convert_device OBJECT device_pattern_convert_device.cu)
+    set_source_files_properties(device_pattern_convert_device.cu PROPERTIES LANGUAGE ${_dev_lang})
+    set_target_properties(device_pattern_convert_device PROPERTIES ${_dev_lang}_STANDARD 20
+                          ${_dev_lang}_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(device_pattern_convert_device PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+    target_include_directories(device_pattern_convert_device PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+            ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+    add_executable(device_pattern_convert_validation device_pattern_convert_validation.cpp
+                   $<TARGET_OBJECTS:device_pattern_convert_device>)
+    target_link_libraries(device_pattern_convert_validation PRIVATE chunk_zero_any_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(device_pattern_convert_validation CHUNK_VARIANT_ZERO_ANY ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(device_pattern_convert_validation)
+    set_target_properties(device_pattern_convert_validation PROPERTIES LINKER_LANGUAGE CXX)
+    if (_dev_lang STREQUAL "CUDA")
+      target_link_libraries(device_pattern_convert_validation PRIVATE CUDA::cudart)
+    else()
+      target_link_libraries(device_pattern_convert_validation PRIVATE hip::host)
+    endif()
+    add_test(NAME device_pattern_convert_validation COMMAND device_pattern_convert_validation)
+    set_property(TEST device_pattern_convert_validation PROPERTY LABELS validation)
+  endif()
+  # device_bit_convert_validation: a host BitArray (zero_or_value::Array<Bit>, on the zero_or_value
+  # library) <-> DeviceBitArray, a materialised chunk moved as its bytes; in two halves as
+  # device_convert_validation.
+  if (TARGET chunk_zero_or_value_${CHUNK_DEFAULT_SIZE} AND _convert_ok)
+    add_library(device_bit_convert_device OBJECT device_bit_convert_device.cu)
+    set_source_files_properties(device_bit_convert_device.cu PROPERTIES LANGUAGE ${_dev_lang})
+    set_target_properties(device_bit_convert_device PROPERTIES ${_dev_lang}_STANDARD 20
+                          ${_dev_lang}_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(device_bit_convert_device PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+    target_include_directories(device_bit_convert_device PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+            ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+    add_executable(device_bit_convert_validation device_bit_convert_validation.cpp
+                   $<TARGET_OBJECTS:device_bit_convert_device>)
+    target_link_libraries(device_bit_convert_validation PRIVATE chunk_zero_or_value_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(device_bit_convert_validation CHUNK_VARIANT_ZERO_OR_VALUE ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(device_bit_convert_validation)
+    set_target_properties(device_bit_convert_validation PROPERTIES LINKER_LANGUAGE CXX)
+    if (_dev_lang STREQUAL "CUDA")
+      target_link_libraries(device_bit_convert_validation PRIVATE CUDA::cudart)
+    else()
+      target_link_libraries(device_bit_convert_validation PRIVATE hip::host)
+    endif()
+    add_test(NAME device_bit_convert_validation COMMAND device_bit_convert_validation)
+    set_property(TEST device_bit_convert_validation PROPERTY LABELS validation)
+  endif()
+  # device_memory_validation_<variant>: stage 1's criterion, the same final memory as the
+  # CPU variant at equal geometry -- the same writes on a host array and a device::Array of
+  # the same variant, the layouts compared chunk by chunk after every compression. Two
+  # executables (no library holds zero and zero_any together), one device half for both.
+  if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE} AND TARGET chunk_zero_${CHUNK_DEFAULT_SIZE} AND _convert_ok)
+    add_library(device_memory_device OBJECT device_memory_device.cu)
+    set_source_files_properties(device_memory_device.cu PROPERTIES LANGUAGE ${_dev_lang})
+    set_target_properties(device_memory_device PROPERTIES ${_dev_lang}_STANDARD 20 ${_dev_lang}_STANDARD_REQUIRED ON
+                          POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(device_memory_device PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Werror=all-warnings>)
+    target_include_directories(device_memory_device PRIVATE
+            $<TARGET_PROPERTY:chunk_zero_any,INTERFACE_INCLUDE_DIRECTORIES>
+            ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+    foreach (_v IN ITEMS zero_any zero)
+      set(_t device_memory_validation_${_v})
+      string(TOUPPER "CHUNK_VARIANT_${_v}" _vmacro)
+      add_executable(${_t} device_memory_validation.cpp $<TARGET_OBJECTS:device_memory_device>)
+      target_link_libraries(${_t} PRIVATE chunk_${_v}_${CHUNK_DEFAULT_SIZE})
+      validation_variant_defs(${_t} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+      validation_setup_target(${_t})
+      set_target_properties(${_t} PROPERTIES LINKER_LANGUAGE CXX)
+      if (_dev_lang STREQUAL "CUDA")
+        target_link_libraries(${_t} PRIVATE CUDA::cudart)
+      else()
+        target_link_libraries(${_t} PRIVATE hip::host)
+      endif()
+      add_test(NAME ${_t} COMMAND ${_t})
+      set_property(TEST ${_t} PROPERTY LABELS validation)
+    endforeach()
+  endif()
 endif()
 
 # shrink-build-stamp: every executable of this directory prints the build stamp

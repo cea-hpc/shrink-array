@@ -147,8 +147,26 @@ else()
     message(STATUS "Validation harnesses: not built (Debug, CHUNK_CHECK_OPTIM or a sanitizer only; -DCHUNK_BUILD_VALIDATION=ON forces them)")
 endif()
 
+# device::Array against a flat device array (CUDA or HIP), with the device validations
+if (CHUNK_DEVICE_CORE_CHECK)
+    add_subdirectory(device_bench)
+endif()
+
+# The Kokkos facade of device::Array: Kokkos fetched, its validation and benchmark
+if (CHUNK_DEVICE_KOKKOS)
+    add_subdirectory(kokkos)
+endif()
+
+# The Arcane facade of device::Array: an installed Arcane, its example
+if (CHUNK_DEVICE_ARCANE)
+    add_subdirectory(arcane)
+endif()
+
 # zero_or_value against zero_any on one workload (per-operation cost, compression)
 add_subdirectory(variant_compare)
+
+# kokkos_shrink_bench's workload on the host arrays (the CPU against the GPU)
+add_subdirectory(host_twin_bench)
 
 # The cost of an element access against a std::vector, in the same binary
 add_subdirectory(access_cost)

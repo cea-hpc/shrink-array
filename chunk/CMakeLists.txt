@@ -347,6 +347,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/chunk_func.h
         public/chunk/internal/chunk_size_config.h
         public/chunk/internal/chunk_size_policy.h
+        public/chunk/internal/chunk_state.h
         public/chunk/internal/chunk_size_predictor.h
         public/chunk/internal/chunk_size_scan.h
         public/chunk/internal/chunk_size_scan_inline.h
@@ -375,6 +376,24 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/pow2.h
         public/chunk/internal/global_check.h
         public/chunk/internal/host_device.h
+        public/chunk/device/arcane_adaptor.h
+        public/chunk/device/arena.h
+        public/chunk/device/array.h
+        public/chunk/device/atomics.h
+        public/chunk/device/backend.h
+        public/chunk/device/block_write.h
+        public/chunk/device/chunk_desc.h
+        public/chunk/device/compress.h
+        public/chunk/device/facade.h
+        public/chunk/device/kokkos_adaptor.h
+        public/chunk/device/kokkos_mdspan.h
+        public/chunk/device/kokkos_mdspan_tile_ops.h
+        public/chunk/device/internal/kokkos_mdspan_inline.h
+        public/chunk/device/internal/kokkos_mdspan_tile_ops_inline.h
+        public/chunk/device/motif.h
+        public/chunk/device/packed.h
+        public/chunk/device/view.h
+        public/chunk/device/warp.h
         public/chunk/internal/immortal.h
         public/chunk/internal/isolated.h
         public/chunk/internal/in_t.h
@@ -392,6 +411,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/reuse_pools_inline.h
         public/chunk/internal/drain_probe.h
         public/chunk/internal/same_value.h
+        public/chunk/internal/wrapping.h
         public/chunk/internal/map_helper.h
         public/chunk/internal/phase_guard.h
         public/chunk/internal/zero_or_value_pointer_map.h
@@ -410,6 +430,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/proxy_operators.h
         public/chunk/internal/rechunk_cost_model.h
         public/chunk/internal/rechunk_decider_inline.h
+        public/chunk/internal/rechunk_hysteresis.h
         public/chunk/internal/second_value_registry.h
         public/chunk/internal/write_compress_sync_policy.h
         public/chunk/internal/pmp_chunk.h
@@ -477,6 +498,15 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/zero_array.h
         public/chunk/zero_or_value_array.h
         public/chunk/zero_any_array.h
+        public/chunk/device/zero_array.h
+        public/chunk/device/zero_or_value_array.h
+        public/chunk/device/zero_any_array.h
+        public/chunk/device/pattern_array.h
+        public/chunk/device/range_ops.h
+        public/chunk/device/rechunk.h
+        public/chunk/device/rechunk_decider.h
+        public/chunk/device/dyn_array.h
+        public/chunk/device/bit_array.h
         public/chunk/pattern_array.h
         public/chunk/bit_array.h
         public/chunk/bit.h
@@ -752,6 +782,18 @@ foreach(_vname IN LISTS _chunk_variant_names)
   endif()
   list(APPEND _chunk_install_targets ${_vname})
 endforeach()
+
+# The GPU arrays (chunk/device/): header-only, built by the consumer's CUDA or HIP
+# compiler -- zero::DeviceArray, zero_any::DeviceArray, zero_or_value::DeviceArray, their
+# Kokkos facades. The include path and C++20 only: the consumer enables its device
+# language and links its runtime (CUDA::cudart, hip::host), as this project's device
+# validations do. shrink_array::device, chunk::chunk_device.
+add_library(chunk_device INTERFACE)
+target_include_directories(chunk_device INTERFACE
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/public>
+        $<INSTALL_INTERFACE:include>)
+chunk_require_cxx20(chunk_device INTERFACE)
+list(APPEND _chunk_install_targets chunk_device)
 
 # The installed names in the build tree too: a project that takes this one
 # through add_subdirectory() or FetchContent links chunk::chunk_zero_any, as it

@@ -755,7 +755,7 @@ template <typename T, typename Derived>
 [[nodiscard]] ChunkBase<T, Derived>::ConstantWalk
 ChunkBase<T, Derived>::walk_constant(const T* vals, InT<T> value, unsigned int from, unsigned int count) noexcept
 {
-    // The core layer's walk (constant_walk.h), shared with the GPU's compress() pass.
+    // The core layer's walk (constant_walk.h), shared with the GPU's View::uniform().
     const T& v = value;
     return internal::walk_constant(vals, v, from, count);
 }

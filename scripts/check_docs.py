@@ -57,6 +57,9 @@ ENGLISH_ONLY = {
     # the threads branch's working plan, status and decisions: it goes with the
     # branch, not into a release
     "threading_backends.md",
+    # the GPU port's measurement journal: a record of runs, with their commits,
+    # kept in one language (gpu_design.md / conception_gpu_fr.md hold the design)
+    "gpu_journal.md",
 }
 
 # Design documents: they describe code that does not exist yet -- planned
@@ -66,6 +69,12 @@ DESIGN = {
     # the GPU backend, before any prototype
     "gpu_design.md",
     "conception_gpu_fr.md",
+    # assign() on the device without acquire or release, before its code
+    "gpu_assign.md",
+    "gpu_assign_fr.md",
+    # the measurements of the GPU port: the platforms' and Arcane's APIs, the
+    # prototype's kernels, the names the code had at each commit
+    "gpu_journal.md",
 }
 
 # Real names that are not defined in this tree.

@@ -45,6 +45,7 @@
 #include "chunk/internal/chunk_stats.h"           // inc_chunk_compress, add_chunk_bytes_freed (CHUNK_STATS)
 #include "chunk/internal/chunk_size_policy.h"     // set_thread_chunk_size (the pass, dynamic builds)
 #include "chunk/internal/zero_any_chunk.h"        // zero_any::ChunkImpl
+#include "chunk/internal/wrapping.h"              // internal::wrapping_add, internal::wrapping_sub
 
 namespace shrink_array::pattern
 {
@@ -76,13 +77,13 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
     /// @brief @p lhs + @p rhs, wrapping (on UnsignedT: never undefined behaviour).
     [[nodiscard]] static T wrapping_add(T lhs, T rhs) noexcept
     {
-        return static_cast<T>(static_cast<UnsignedT>(static_cast<UnsignedT>(lhs) + static_cast<UnsignedT>(rhs)));
+        return internal::wrapping_add(lhs, rhs);
     }
 
     /// @brief @p lhs - @p rhs, wrapping (on UnsignedT).
     [[nodiscard]] static T wrapping_sub(T lhs, T rhs) noexcept
     {
-        return static_cast<T>(static_cast<UnsignedT>(static_cast<UnsignedT>(lhs) - static_cast<UnsignedT>(rhs)));
+        return internal::wrapping_sub(lhs, rhs);
     }
 
     /**

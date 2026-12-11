@@ -113,7 +113,10 @@ The source checks run with the others (`ctest -R check_`):
   UPPER_CASE is for macros only: a constant or an enumerator spelled like one reads as one, and
   may collide with one. The standard library's shapes keep their spelling: the member types of its
   protocols (`value_type`, `size_type`, ...; our own member types are PascalCase, `ChunkType`),
-  the traits and tags (`is_cplx`, `rebind`). Inside a snake_case name the variant is `zero_any`, as in the file names (`zero_any_array.h`).
+  the traits and tags (`is_cplx`, `rebind`). So do the public `md::` types of
+  `chunk/device/kokkos_mdspan.h`, spelt as `std::mdspan` spells its own (`layout_tiled`,
+  `accessor`, `offset_policy`): a view written against `Kokkos::mdspan` reads the same with them
+  (`STD_STYLE_API` in `scripts/check_naming.py`); their `detail::` helpers are PascalCase. Inside a snake_case name the variant is `zero_any`, as in the file names (`zero_any_array.h`).
   Globals take a `g_` prefix; no name starts with `__` (reserved). A public name
   that changes keeps its former spelling as a `[[deprecated]]` alias for as long as the
   versioning policy of [CHANGELOG.md](../CHANGELOG.md) says.

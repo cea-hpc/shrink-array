@@ -175,7 +175,9 @@ interne.
 | `export_array(a)` | séquentiel : la taille, `chunk_size()`, la seconde valeur de zero_or_value, l'état de chaque chunk |
 | `import_array(a, state)` | séquentiel : `a` devient le tableau que décrit `state`, quoi qu'il contînt ; `false` (et `a` inchangé) à une autre taille de chunk ; les chunks au-delà de la taille de `state` (un `reserve()`) ne sont pas importés |
 
-Toutes les variantes et tous les types d'élément sauf `Bit` (BitArray). À appeler après la
+Toutes les variantes et tous les types d'élément. `Bit` (BitArray) : le `data` d'un chunk
+matérialisé est son tampon, `chunk_size() / 8` octets de mots de 64 bits (l'élément `k` au bit
+`k % 64` du mot `k / 64`), les octets que prend et rend un `DeviceBitArray`. À appeler après la
 phase, comme `fill_range`.
 
 ## 6. Phases OpenMP
@@ -291,6 +293,148 @@ fatal) vers le sink ou `CHUNK_LOG_FILE`. Le contenu des canaux :
 dans tous les builds -- ceux de la bibliothèque standard quand elle les a, les mêmes signatures
 au-dessus de `std::format` sinon. `println("{} chunks", n)` vers stdout, `println(stderr, ...)`
 vers un flux. Les exemples affichent par eux.
+
+## 11. Tableaux GPU (`chunk/device/`, expérimental)
+
+Une seule implémentation device, `device::Array<T, S, Variant>` (`chunk/device/array.h`), sous
+les noms des variantes de l'hôte. En-têtes seuls, compilés par le compilateur CUDA ou HIP du
+programme ; la cible CMake `shrink_array::device` donne le chemin d'inclusion et C++20, le
+programme active son langage device et lie son runtime (`CUDA::cudart`, `hip::host`). Conception
+et mesures : [conception_gpu_fr.md](conception_gpu_fr.md), [gpu_assign_fr.md](gpu_assign_fr.md).
+
+| en-tête | noms | replie un chunk vers |
+|---|---|---|
+| `chunk/device/zero_array.h` | `zero::DeviceArray<T, S = 1024>`, `zero::DeviceView`, `zero::DeviceWriter` | `T{}` |
+| `chunk/device/zero_any_array.h` | `zero_any::DeviceArray`, `DeviceView`, `DeviceWriter` | toute valeur |
+| `chunk/device/zero_or_value_array.h` | `zero_or_value::DeviceArray`, `DeviceView`, `DeviceWriter` | `T{}` ou `set_second_value(v)` |
+| `chunk/device/pattern_array.h` | `pattern::DeviceArray`, `DeviceView`, `DeviceWriter` (entiers) | toute valeur, ou un motif partagé plus un décalage (expérimental) |
+| `chunk/device/kokkos_adaptor.h` | `zero::KokkosArray`, `zero_any::KokkosArray`, `zero_or_value::KokkosArray`, `pattern::KokkosArray` | comme ci-dessus, pour les codes Kokkos |
+| `chunk/device/arcane_adaptor.h` | `zero::ArcaneArray`, `zero_any::ArcaneArray`, `zero_or_value::ArcaneArray`, `pattern::ArcaneArray` | comme ci-dessus, pour les codes Arcane (expérimental) |
+
+S = 1024 est la géométrie GPU (section 13 de conception_gpu_fr.md). Ce que les tableaux de l'hôte
+partagent avec ceux du device : `DeviceArray(n)` (une première arène d'un tampon par chunk : aucune
+phase ne peut l'épuiser, aucune écriture n'est perdue ; elle réserve la mémoire du tableau plat,
+`DeviceArray(n, arena_buffers, ...)` part plus petit), `size()`, `chunk_size()`, `stats()` et `written_chunk_count()` (les
+chunks qui ont un tampon), `compress()`. Les phases : un kernel d'écriture prend `writer()`
+(`w.assign(i, v)`), puis `finish()` ; `parallel_for_chunks(lo, hi, f)` est la boucle d'écriture de
+la bibliothèque, une phase à elle seule ; un kernel de lecture prend `view()` (`v(i)`), entre deux
+phases d'écriture. Vers et depuis un tableau de l'hôte, sans décompresser :
+`DeviceArray(export_array(hôte))` ou `assign(state)`, et `image()`, dont `import_array()` prend le
+`state` (`chunk/chunk_exchange.h`, dans une unité de traduction de l'hôte : les en-têtes device
+n'incluent pas ceux des tableaux de l'hôte). Le dimensionnement des tableaux de l'hôte, depuis
+l'hôte entre deux phases : `resize(n, v)` (les nouveaux éléments lisent `v`, comme `std::vector` ;
+au-delà de `n` les chunks rendent leur tampon), `reserve(n)`, `clear()`, `shrink_to_fit()`
+(`compress()`, les buffers utilisés regroupés et la mémoire libre rendue au device, les tables de
+chunks ajustées), `capacity()`,
+`empty()` ; chacun invalide les vues et writers pris avant, et un tableau construit par
+`DeviceArray(n)` garde son arène d'un tampon par chunk en grandissant. Pas sur le device :
+`push_back` (un `resize` par élément : une phase chacun), les itérateurs, l'accès à un élément
+depuis l'hôte (`to_host()` copie tous les éléments). `KokkosArray` a les mêmes
+membres en plus de ses phases (`write()` ... `end_write()`, `read()`, `parallel_for_chunks`,
+`compress()`), conversion et `to_host()` compris ; ceux qui tournent sur le device font d'abord
+un fence Kokkos. `bytes()` est ce qu'utilisent les chunks, `footprint()` ce que le device garde
+pour le tableau, buffers libres de l'arène compris. Un tableau créé par `DeviceArray(n)` garde à peu
+près la taille du tableau plat après `compress()`, qui ne rend que ce qui est au-delà du dernier
+buffer utilisé. `shrink_to_fit()` déplace les buffers utilisés au début de la plage virtuelle de
+l'arène et rend le reste, moins un huitième d'entre eux ; sans plage virtuelle (petit tableau, ou
+device sans mémoire virtuelle), seulement les arènes sans buffer utilisé. `DeviceArray(n, arena_buffers, ...)` avec une petite
+première arène part de celle-ci. Un programme Kokkos de la création aux lectures : [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
+`ArcaneArray` est la même façade pour l'API accélérateur d'Arcane : `write(queue)` et `read(queue)`
+donnent les accès que capture un `RUNCOMMAND_LOOP1`, `end_write(queue)`, `compress(queue)`,
+`resize(queue, n, v)`, `reserve(queue, n)`, `clear(queue)`, `shrink_to_fit(queue)`,
+`parallel_for_chunks(queue, ...)` et la conversion attendent d'abord la `RunQueue`, puis leurs
+propres kernels ; la queue doit être CUDA ou HIP (`-A,AcceleratorRuntime=cuda`). Exemple :
+[examples/arcane/arcane_getting_started.cc](../examples/arcane/arcane_getting_started.cc)
+(`-DCHUNK_DEVICE_ARCANE=ON -DArcane_ROOT=...`).
+
+**Un coût fixe par tableau.** En plus de ses chunks, un tableau device garde ses tables de
+descripteurs et de bitmaps, une première arène avec ses 128 shards et sa comptabilité,
+l'append-buffer (1024 à 4096 entrées pour un petit tableau, 1 % des éléments de la première
+arène pour un grand), les emplacements de réserve (deux fois les chunks, 64 à 16384) et un bloc
+hôte verrouillé pour ses compteurs ; sa construction lance deux kernels et attend le device, sa destruction libère
+une quinzaine d'allocations. Sur une T1000 (CUDA 13.1), `zero_any::DeviceArray<double>` : 49 Kio
+de mémoire device et 70 à 100 µs (50 à 80 pour la création, 22 pour la destruction) par tableau
+jusqu'à un chunk, 220 Kio et 105 µs à 16384 éléments (128 Kio à plat). Des milliers de petits
+tableaux de quelques Kio, créés et détruits dans une boucle, coûtent plus qu'ils n'économisent :
+la bibliothèque vise des tableaux de quelques centaines de Kio à plat et plus, créés une fois.
+Les petits ou les éphémères restent à plat (une `Kokkos::View`, un tampon device).
+
+Les opérations sur plages de `chunk/range_ops.h` existent sur le device (`chunk/device/range_ops.h`),
+pour toutes les variantes, chacune une phase à elle seule qui attend :
+
+| appel | ce qu'il fait |
+|---|---|
+| `fill_range(a, first, last, v)` | `[first, last)` mis à `v` ; un chunk couvert en entier se replie sur `v` sans tampon là où la variante peut porter `v` |
+| `copy_range(a, first, last, src)` | l'élément `i` reçoit `src[i - first]` : un pointeur device, ou un conteneur contigu d'éléments accessibles au device (`data()`, `size()` : une `Kokkos::View`, un `Span` Arcane, sa taille vérifiée) |
+| `copy_range(a, first, last, b.view(), b_first)` | depuis un autre tableau device, de toute variante et taille de chunk (la copie entre géométries) ; la vue de `a` elle-même seulement au même décalage |
+| `transform_range(a, first, last, src, op)` | l'élément `i` reçoit `op(src[i - first])`, `op` un foncteur device |
+| `transform_ranges(a, first, last, op, b, c, ...)` | l'élément `i` reçoit `op(b(i), c(i), ...)` : les sources des vues de tableaux device (celle de `a` permise : l'élément `i` lit l'élément `i`), des pointeurs ou des conteneurs |
+| `read_range(a, first, last, out)` | `[first, last)` copié dans `out`, accessible au device |
+
+Pas de forme `_mt` (elles sont parallèles) ni d'argument de vidage (pas de file différée sur le
+device). Les façades les ont en fonctions libres : `fill_range(a, ...)` sur un `KokkosArray` (un
+fence Kokkos d'abord), `fill_range(queue, a, ...)` sur un `ArcaneArray` (la queue attendue
+d'abord) ; un tableau de façade est une source tel quel.
+
+Une taille de chunk choisie à l'exécution (`chunk/device/dyn_array.h`, la géométrie des tableaux
+`_dyn`) : `zero::DeviceDynArray<T>` (et `zero_any::`, `zero_or_value::`, `pattern::` ;
+`KokkosDynArray`, `ArcaneDynArray` pour les façades) prend une taille de chunk parmi 256, 512,
+1024, 2048 (`device::DynArray<T, V, Sizes...>` pour d'autres ensembles). `DynArray(n, s)`,
+`DynArray(state)` (la taille de chunk de l'état), `chunk_size()`, `set_chunk_size(s)` (un tableau
+vide ; `false` s'il a des éléments), `rechunk_to(s)` (les éléments copiés en chunks de `s` : le pic
+est les deux tableaux), `analyze()` (`ChunkSizeAdvisor::analyze`, `chunk/device/rechunk.h` : les
+fenêtres matérialisées et la mémoire modèle de S/4 à 4S, exactes), `adapt(min_gain_frac,
+min_gain_bytes)` (rechunke vers la moindre mémoire au-delà des deux seuils), le
+dimensionnement, `compress()`, la conversion et les opérations sur plages. Un kernel de
+l'appelant prend le tableau du moment par `visit(f)`, `f` appelé avec l'`Array<T, S, V>&` (l'Array
+de la façade dans `KokkosDynArray`, `ArcaneDynArray`) ; un `KOKKOS_LAMBDA` ou un lambda de
+`RUNCOMMAND_LOOP` va dans l'`operator()` template d'un foncteur nommé, pas dans un lambda (nvcc
+refuse un lambda étendu dans un autre).
+
+Le mode hybride (conception_gpu_fr.md 11, étape 6) : `DeviceArray(n, Memory::shared)` (et celui des
+façades, `DynArray(n, s, Memory::shared)`) garde descripteurs et tampons en mémoire managée, que
+l'hôte lit et écrit en place entre deux phases -- sans copie, sur le GH200 et le MI300A sans
+migration : `host_view()` (une `View` lue sur l'hôte), `host_writer()` (`w.assign(i, v)` depuis
+n'importe quel thread hôte, éléments distincts ; `w.load(i)`), puis `end_host_write()` avant le
+kernel suivant. Jamais l'hôte et un kernel sur un même tableau à la fois. `memory()` dit où est le
+tableau ; un tableau en mémoire device refuse les accès hôte (`std::logic_error`).
+
+`pattern::DeviceArray` (et ses façades) trouve ses motifs dans `compress()` : une forme que deux
+chunks entiers partagent est admise (64 motifs au plus), et chaque chunk de cette forme lit alors
+`motif[j] + décalage`, sans buffer à lui ; `motif_count()` et `motif_bytes()` donnent la table.
+L'export d'un `pattern::Array` de l'hôte garde ses chunks motif dans les deux sens :
+`DeviceArray(state)` met leurs motifs dans la table, `image()` les exporte en chunks motif. Une
+écriture dans un chunk motif lui donne un buffer, rempli depuis son motif (conception_gpu_fr.md 8.4).
+
+Vues multidimensionnelles (`chunk/device/kokkos_mdspan.h`, `chunk/device/kokkos_mdspan_tile_ops.h`,
+Kokkos seulement, expérimental) : le pendant GPU des vues host de la branche cpp23 (son mdspan.h), en C++20 sur
+`Kokkos::mdspan`. `md::view(acc, nx, ny)` (par lignes) et `md::tiled_view<32, 32>(acc, nx, ny)`
+(`md::layout_tiled` : la tuile k est le chunk k quand la tuile a S cellules, 32 x 32 à 1024,
+8 x 8 x 16 en 3D) sur `a.read()` (l'élément est une valeur) ou `a.write()` (l'élément est un
+`Ref` : `f(i, j) = v`, `f(i, j) += v`), capturées par valeur dans un `KOKKOS_LAMBDA` ; `f(i, j)`,
+pas `f[i, j]` (nvcc n'a pas le C++23). `md::tiled_size<32, 32>(nx, ny)` donne la taille du
+tableau (dernières tuiles complétées). Les tuiles, une phase chacune (une barrière Kokkos
+d'abord), sur une vue par tuiles `g` de `a` dont la tuile a S cellules :
+
+| appel | ce qu'il fait |
+|---|---|
+| `md::fill_box(a, g, {lo...}, {hi...}, v)` | la boîte `[lo, hi)`, rognée, mise à `v` : une tuile qu'elle couvre devient uniforme (une constante, sans buffer, là où la variante sait tenir `v`), une tuile qu'elle traverse garde ses autres cellules, les autres ne sont pas touchées |
+| `md::update_tiles(a, g, op)` | `v = op(v, i, j, ...)` sur chaque cellule dans les extents ; une tuile devenue uniforme se replie |
+| `md::update_tiles(a, g, op, on_uniform)` | une tuile compressée d'abord : `on_uniform(v)` vrai, elle reste uniforme à la nouvelle `v`, sans appel de `op` ni buffer |
+| `md::reduce_tiles(r, on_elem, on_uniform)` | une somme, une équipe Kokkos par tuile : `on_uniform(v, cellules)` une fois pour une tuile compressée, `on_elem(v, i, j, ...)` sur les cellules d'une tuile matérialisée |
+
+Les fonctions sont des foncteurs device, types nommés ou `KOKKOS_LAMBDA` définis hors d'une
+fonction qui lance des lambdas étendues (nvcc y refuse un type de lambda local). Sous-vues :
+`md::submdspan(f, tranches...)` (`Kokkos::submdspan`) : une vue par lignes prend toutes les
+tranches, une vue par tuiles `md::full_extent` ou des paires `(début, fin)` qui commencent sur une
+tuile et finissent sur une tuile ou au bord (sinon `Kokkos::abort`), et reste tuilée dans la
+grille de son parent -- les opérations par tuile la prennent et ne touchent rien hors d'elle. La
+taille de chunk d'un `DynArray` est choisie à l'exécution, et ses noyaux prennent le tableau du
+moment dans `visit()`, où S est une constante : `md::chunk_tiled_view(acc, nx, ny)` le découpe en
+une tuile par chunk (`md::tile_shape<Rank>(S)` : 16 x 16 à 256, 16 x 32 à 512, 32 x 32 à 1024,
+32 x 64 à 2048, 8 x 8 x 16 à 1024 en 3D), `md::chunk_tiled_size(s, nx, ny)` dimensionne le
+tableau à l'exécution. Après `rechunk_to()`, les données restent disposées pour l'ancienne tuile.
+
 
 ## Noms changés en 0.3
 

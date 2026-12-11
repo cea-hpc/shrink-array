@@ -17,8 +17,10 @@
 /**
  * @file device_core_validation.cu
  * @brief The core layer (chunk/internal/host_device.h) on the device: same_value,
- *        identity_less, walk_constant, StaticChunkSize and log2int, computed by a CUDA
- *        kernel and compared with the same calls on the host.
+ *        identity_less, walk_constant, StaticChunkSize, log2int, wrapping_add/sub (the
+ *        pattern variant's motif arithmetic) and the read path of
+ *        device::View (chunk/device/view.h), computed by a CUDA kernel and compared with
+ *        the same calls on the host.
  *
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON (needs a CUDA compiler: nvcc or clang).
  *          The CPU builds never see CUDA; this program checks that the functions marked
@@ -33,14 +35,17 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 #include <cuda_runtime.h>
 
+#include "chunk/device/view.h"                // device::View, device::ChunkDesc
 #include "chunk/internal/chunk_size_policy.h" // StaticChunkSize, ChunkElems
 #include "chunk/internal/constant_walk.h"     // internal::walk_constant
 #include "chunk/internal/pow2.h"              // log2int
 #include "chunk/internal/same_value.h"        // same_value, identity_less
+#include "chunk/internal/wrapping.h"          // wrapping_add, wrapping_sub
 
 namespace sa = shrink_array;
 
@@ -104,6 +109,20 @@ __global__ void geometry_kernel(const long* index, int n, long* out)
         out[4 * i + 1] = sa::StaticChunkSize::offset_of(index[i]);
         out[4 * i + 2] = sa::ChunkElems(sa::StaticChunkSize::size()).count();
         out[4 * i + 3] = static_cast<long>(sa::log2int(static_cast<std::size_t>(index[i])));
+    }
+}
+
+/// @brief The motif arithmetic on the device: a + b and a - b, wrapping, for every pair.
+template <typename T>
+__global__ void wrapping_kernel(const T* v, int n, T* out)
+{
+    const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (i < n * n)
+    {
+        const T a      = v[i / n];
+        const T b      = v[i % n];
+        out[2 * i]     = sa::internal::wrapping_add(a, b);
+        out[2 * i + 1] = sa::internal::wrapping_sub(a, b);
     }
 }
 
@@ -250,12 +269,179 @@ void check_geometry()
     (void)cudaFree(dout);
 }
 
+/// @brief wrapping_add / wrapping_sub of every pair of @p values (the extremes, so that
+///        both overflow): the device's bits against the host's.
+template <typename T>
+void check_wrapping(const char* type_name)
+{
+    const std::vector<T> values = {T{0},
+                                   T{1},
+                                   static_cast<T>(-1),
+                                   static_cast<T>(7),
+                                   std::numeric_limits<T>::max(),
+                                   std::numeric_limits<T>::min(),
+                                   static_cast<T>(std::numeric_limits<T>::max() - 1)};
+    const int            n      = static_cast<int>(values.size());
+    T*                   din    = to_device(values);
+    T*                   dout   = nullptr;
+    DEVICE_CHECK(cudaMalloc(&dout, sizeof(T) * 2 * n * n));
+    wrapping_kernel<T><<<(n * n + 127) / 128, 128>>>(din, n, dout);
+    DEVICE_CHECK(cudaGetLastError());
+    const std::vector<T> got = to_host(dout, static_cast<std::size_t>(2 * n * n));
+    int                  bad = 0;
+    for (int i = 0; i < n * n; ++i)
+    {
+        const T a = values[i / n];
+        const T b = values[i % n];
+        bad += (got[2 * i] != sa::internal::wrapping_add(a, b) || got[2 * i + 1] != sa::internal::wrapping_sub(a, b))
+                   ? 1
+                   : 0;
+    }
+    // The host's own answers against the definition (a + b mod 2^bits, as unsigned).
+    using U = std::make_unsigned_t<T>;
+    static_assert(sa::internal::wrapping_add(std::numeric_limits<T>::max(), T{1}) ==
+                  static_cast<T>(static_cast<U>(std::numeric_limits<T>::max()) + U{1}));
+    static_assert(sa::internal::wrapping_sub(std::numeric_limits<T>::min(), T{1}) ==
+                  static_cast<T>(static_cast<U>(std::numeric_limits<T>::min()) - U{1}));
+    char what[96];
+    std::snprintf(what, sizeof what, "wrapping_add/sub, %s: %d pairs, %d differ", type_name, n * n, bad);
+    expect(bad == 0, what);
+    (void)cudaFree(din);
+    (void)cudaFree(dout);
+}
+
 double nan_with_payload(std::uint64_t payload)
 {
     std::uint64_t bits = 0x7ff8000000000000ULL | payload;
     double        d;
     std::memcpy(&d, &bits, sizeof d);
     return d;
+}
+
+/// @brief Every element of @p v read by a kernel, and each chunk's uniform() answer.
+template <typename T, unsigned S, sa::device::Variant V>
+__global__ void view_kernel(sa::device::View<T, S, V> v, T* out, int* uniform, T* uniform_value)
+{
+    const long stride = static_cast<long>(gridDim.x) * blockDim.x;
+    for (long i = static_cast<long>(blockIdx.x) * blockDim.x + threadIdx.x; i < v.size(); i += stride)
+    {
+        out[i] = v(i);
+    }
+    for (long c = static_cast<long>(blockIdx.x) * blockDim.x + threadIdx.x; c < v.n_chunks(); c += stride)
+    {
+        // Straight into the output: no T built in the kernel (std::complex's
+        // constructors are host functions to nvcc).
+        uniform[c] = v.uniform(c, uniform_value[c]) ? 1 : 0;
+    }
+}
+
+/**
+ * @brief device::View read on the device against the same View read on the host, over
+ *        descriptors built twice (host buffers, device buffers) from one layout: compressed
+ *        chunks at @p a and @p b, a ramp, a materialised chunk uniform at @p b, one uniform
+ *        but for its last element, and a partial last chunk. The zero variant (@p V): the
+ *        compressed chunks read T{}, whatever @p a and @p b.
+ */
+template <typename T, unsigned S, sa::device::Variant V = sa::device::Variant::zero_any>
+void check_view(const char* type_name, T a, T b, T (*ramp)(long))
+{
+    using Desc                         = sa::device::ChunkDesc<T, V>;
+    const int                   chunks = 6;
+    const long                  n      = static_cast<long>(chunks) * S - 37;
+    std::vector<std::vector<T>> host_bufs(chunks);
+    std::vector<Desc>           host_desc(chunks), dev_desc(chunks);
+    std::vector<T*>             dev_bufs;
+    const T                     constants[chunks] = {a, b, a, b, a, b};
+    for (int c = 0; c < chunks; ++c)
+    {
+        if constexpr (V == sa::device::Variant::zero)
+        {
+            host_desc[c] = Desc{nullptr};
+            dev_desc[c]  = Desc{nullptr};
+        }
+        else
+        {
+            host_desc[c] = Desc{nullptr, constants[c]};
+            dev_desc[c]  = Desc{nullptr, constants[c]};
+        }
+        if (c < 2)
+        {
+            continue; // compressed
+        }
+        std::vector<T>& buf = host_bufs[c];
+        buf.assign(S, b);
+        if (c == 2)
+        {
+            for (unsigned j = 0; j < S; ++j)
+            {
+                buf[j] = ramp(static_cast<long>(c) * S + j);
+            }
+        }
+        else if (c == 4)
+        {
+            buf[S - 1] = a; // uniform but for its last element
+        }
+        host_desc[c].buf = buf.data();
+        dev_desc[c].buf  = to_device(buf);
+        dev_bufs.push_back(dev_desc[c].buf);
+    }
+    Desc* d_desc = to_device(dev_desc);
+    T*    d_out  = nullptr;
+    int*  d_uni  = nullptr;
+    T*    d_uval = nullptr;
+    DEVICE_CHECK(cudaMalloc(&d_out, sizeof(T) * n));
+    DEVICE_CHECK(cudaMalloc(&d_uni, sizeof(int) * chunks));
+    DEVICE_CHECK(cudaMalloc(&d_uval, sizeof(T) * chunks));
+    view_kernel<T, S, V><<<64, 128>>>(sa::device::View<T, S, V>{d_desc, n}, d_out, d_uni, d_uval);
+    DEVICE_CHECK(cudaGetLastError());
+    const std::vector<T>         got  = to_host(d_out, static_cast<std::size_t>(n));
+    const std::vector<int>       uni  = to_host(d_uni, static_cast<std::size_t>(chunks));
+    const std::vector<T>         uval = to_host(d_uval, static_cast<std::size_t>(chunks));
+    const sa::device::View<T, S, V> host_view{host_desc.data(), n};
+    int                             bad = host_view.n_chunks() == chunks ? 0 : 1;
+    for (long i = 0; i < n; ++i)
+    {
+        bad += sa::same_value(got[i], host_view(i)) ? 0 : 1;
+        if constexpr (V == sa::device::Variant::zero)
+        {
+            bad += i >= 2L * S || sa::same_value(got[i], T{}) ? 0 : 1; // compressed: T{}
+        }
+    }
+    for (int c = 0; c < chunks; ++c)
+    {
+        T          value{};
+        const bool u = host_view.uniform(c, value);
+        bad += (uni[c] == (u ? 1 : 0) && sa::same_value(uval[c], value)) ? 0 : 1;
+    }
+    // The layout's answers: chunks 0, 1 (compressed), 3 and 5 (materialised at b) uniform.
+    const int expected[chunks] = {1, 1, 0, 1, 0, 1};
+    for (int c = 0; c < chunks; ++c)
+    {
+        bad += uni[c] == expected[c] ? 0 : 1;
+    }
+    char what[96];
+    std::snprintf(what, sizeof what, "device::View<%s, %u%s>: %ld elements, %d chunks, %d differ", type_name, S,
+                  V == sa::device::Variant::zero ? ", zero" : "", n, chunks, bad);
+    expect(bad == 0, what);
+    for (T* p : dev_bufs)
+    {
+        (void)cudaFree(p);
+    }
+    (void)cudaFree(d_desc);
+    (void)cudaFree(d_out);
+    (void)cudaFree(d_uni);
+    (void)cudaFree(d_uval);
+}
+
+template <typename T>
+T ramp_of(long i)
+{
+    return static_cast<T>(i % 97);
+}
+
+std::complex<double> complex_ramp(long i)
+{
+    return {static_cast<double>(i % 13), -static_cast<double>(i % 7)};
 }
 
 } // namespace
@@ -291,6 +477,24 @@ int main()
     check_walks<cd>("complex<double>, -0.0 imag in a run of 0", cd(0.0, 0.0), cd(0.0, -0.0));
     check_walks<a3>("array<double, 3>", a3{1.0, 2.0, 3.0}, a3{1.0, 2.0, -3.0});
     check_geometry();
+    check_wrapping<signed char>("signed char");
+    check_wrapping<short>("short");
+    check_wrapping<int>("int");
+    check_wrapping<long>("long");
+    check_wrapping<unsigned>("unsigned");
+    check_view<double, 256>("double", 0.0, -0.0, ramp_of<double>);
+    check_view<double, 1024>("double", nan_with_payload(3), 2.5, ramp_of<double>);
+    check_view<float, 1024>("float", 0.0F, 1.0F, ramp_of<float>);
+    check_view<int, 256>("int", 0, 7, ramp_of<int>);
+    check_view<std::complex<double>, 1024>("complex<double>", {0.0, 0.0}, {0.0, -0.0}, complex_ramp);
+    // The zero variant: the descriptor is its pointer (the host zero variant's chunk size).
+    constexpr auto zero = sa::device::Variant::zero;
+    static_assert(sizeof(sa::device::ChunkDesc<double, zero>) == sizeof(double*));
+    static_assert(sizeof(sa::device::ChunkDesc<std::complex<double>, zero>) == sizeof(void*));
+    check_view<double, 256, zero>("double", 0.0, -0.0, ramp_of<double>);
+    check_view<double, 1024, zero>("double", nan_with_payload(3), 2.5, ramp_of<double>);
+    check_view<int, 256, zero>("int", 0, 7, ramp_of<int>);
+    check_view<std::complex<double>, 1024, zero>("complex<double>", {0.0, 0.0}, {0.0, -0.0}, complex_ramp);
     std::printf("%s: %d failure(s)\n", g_failures == 0 ? "PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

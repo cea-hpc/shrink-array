@@ -40,9 +40,12 @@
  *          its trailing elements first.
  *
  *          Every variant -- zero, zero_or_value, zero_any, pattern -- and
- *          every element type but Bit (BitArray packs 64 elements per
- *          word: its buffer is not S elements of T). bool: its one second value
- *          is true.
+ *          every element type. bool and Bit: their one second value is true.
+ *          BitArray (Bit) packs 64 elements per word: a materialised chunk's
+ *          data is its buffer, bits::bytes_for(chunk_size()) bytes of 64-bit
+ *          words (chunk/internal/bit_words.h: element k at bit k % 64 of word
+ *          k / 64), not chunk_size() Bit objects -- the bytes a device
+ *          DeviceBitArray (chunk/device/bit_array.h) takes and gives back.
  *
  * @warning Serial contract, as fill_range() / copy_range(): call them from a
  *          quiescent point, after finalize_parallel_phase(), with no deferred
@@ -51,16 +54,16 @@
  */
 
 #include <cstddef>     // std::size_t
-#include <cstdint>     // std::uint8_t
 #include <memory>      // std::make_unique_for_overwrite (a motif chunk's elements)
-#include <type_traits> // std::is_same_v, std::is_integral_v, std::make_unsigned_t
+#include <type_traits> // std::is_same_v
 #include <utility>     // std::move (import_array)
-#include <vector>      // std::vector (ArrayState's chunks)
 
 #include "chunk/range_ops.h"                  // copy_range, fill_range, assume_drained, internal::is_v*_v
-#include "chunk/bit.h"                        // is_packed_bit_v
+#include "chunk/bit.h"                        // is_packed_bit_v, is_bool_like_v
+#include "chunk/internal/bit_words.h"         // bits::WordT, bits::word_bits (a Bit chunk's data)
 #include "chunk/internal/chunk_traits.h"      // is_zero_any_family_v, has_motif_state_v
 #include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size
+#include "chunk/internal/chunk_state.h"       // ChunkKind, ChunkState, ArrayState, internal::motif_element
 #include "chunk/internal/const_slot.h"        // ConstSlot
 #include "chunk/internal/relaxed_element.h"   // load_element_relaxed (a motif chunk's offset)
 #include "chunk/config.h"                     // build_config::chunk_dynamic
@@ -69,61 +72,10 @@
 namespace shrink_array
 {
 
-/// @brief What a chunk holds.
-enum class ChunkKind : std::uint8_t
-{
-    first_value,  ///< Compressed to the first value (ChunkState::value): no buffer.
-    second_value, ///< Compressed to ChunkState::value: no buffer.
-    motif,        ///< pattern: element k is data[k] + value (wrapping), data a shared motif.
-    materialised, ///< A buffer of its own: ChunkState::data.
-};
-
-/// @brief One chunk, as export_chunk() reads it and import_chunk() writes it.
-template <typename T>
-struct ChunkState
-{
-    ChunkKind kind  = ChunkKind::first_value; ///< What the chunk holds.
-    T         value = T{};                    ///< The constant, or a motif chunk's offset.
-    /// materialised: the chunk's elements; motif: the motif (see the file
-    /// comment). Valid until the array is written again; nullptr otherwise.
-    const T* data = nullptr;
-};
-
-/// @brief A whole array, as export_array() reads it and import_array() writes it.
-template <typename T>
-struct ArrayState
-{
-    std::size_t                size             = 0;     ///< Element count.
-    unsigned int               chunk_size       = 0;     ///< S, the elements per chunk.
-    bool                       has_second_value = false; ///< zero_or_value (not bool): a second value declared.
-    T                          second_value     = T{};   ///< That second value.
-    std::vector<ChunkState<T>> chunks;                   ///< One per chunk, in order.
-};
-
-namespace internal
-{
-
-/// @brief A motif chunk's element: @p motif + @p offset, wrapping on an
-///        integer (pattern::Chunk::wrapping_add's arithmetic).
-template <typename T>
-[[nodiscard]] T motif_element(T motif, T offset) noexcept
-{
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
-    {
-        using U = std::make_unsigned_t<T>;
-        return static_cast<T>(static_cast<U>(static_cast<U>(motif) + static_cast<U>(offset)));
-    }
-    else
-    {
-        return static_cast<T>(motif + offset);
-    }
-}
-
-} // namespace internal
-
-/// @brief The arrays these functions take: every variant, every element type but Bit.
+/// @brief The arrays these functions take: every variant, every element type (Bit: see the
+///        file comment).
 template <typename Arr>
-concept ExchangeableArray = internal::ChunkedArray<Arr> && !is_packed_bit_v<typename Arr::value_type>;
+concept ExchangeableArray = internal::ChunkedArray<Arr>;
 
 /**
  * @brief The state of chunk @p index of @p arr.
@@ -166,7 +118,7 @@ template <ExchangeableArray Arr>
             return first;
         }
         // A second load in both branches: quiescent, the same pointer.
-        if constexpr (std::is_same_v<T, bool>)
+        if constexpr (is_bool_like_v<T>)
         {
             if (chunk.is_second_value())
             {
@@ -239,7 +191,22 @@ template <ExchangeableArray Arr>
     }
     if (state.kind == ChunkKind::materialised)
     {
-        copy_range(arr, begin, end, state.data, assume_drained);
+        if constexpr (is_packed_bit_v<T>)
+        {
+            // data: the chunk's 64-bit words (see the file comment), one Bit each here.
+            const std::size_t  count = end - begin;
+            const auto         elems = std::make_unique_for_overwrite<T[]>(count);
+            const bits::WordT* words = reinterpret_cast<const bits::WordT*>(state.data);
+            for (std::size_t k = 0; k < count; ++k)
+            {
+                elems[k] = T(((words[k / bits::word_bits] >> (k % bits::word_bits)) & 1U) != 0);
+            }
+            copy_range(arr, begin, end, elems.get(), assume_drained);
+        }
+        else
+        {
+            copy_range(arr, begin, end, state.data, assume_drained);
+        }
         return true;
     }
     if (state.kind == ChunkKind::motif)
@@ -294,7 +261,7 @@ template <ExchangeableArray Arr>
     {
         // compress_to_constant()'s state (zero_or_value_chunk_inline.h): the values
         // pointer at the second constant, its counter reset; no buffer to free.
-        if constexpr (std::is_same_v<T, bool>)
+        if constexpr (is_bool_like_v<T>)
         {
             chunk.init_values_const_val_bool(1);
             chunk.reset_n_val_eq_second_value();
@@ -328,7 +295,7 @@ template <ExchangeableArray Arr>
     ArrayState<T> state;
     state.size       = static_cast<std::size_t>(arr.size());
     state.chunk_size = arr.chunk_size();
-    if constexpr (internal::is_zero_or_value_array_v<Arr> && !std::is_same_v<T, bool>)
+    if constexpr (internal::is_zero_or_value_array_v<Arr> && !is_bool_like_v<T>)
     {
         state.has_second_value = arr.get_idx_second_value() >= 0;
         state.second_value     = state.has_second_value ? static_cast<T>(arr.second_value()) : T{};
@@ -376,7 +343,7 @@ template <ExchangeableArray Arr>
     {
         return false;
     }
-    if constexpr (internal::is_zero_or_value_array_v<Arr> && !std::is_same_v<T, bool>)
+    if constexpr (internal::is_zero_or_value_array_v<Arr> && !is_bool_like_v<T>)
     {
         if (state.has_second_value)
         {
