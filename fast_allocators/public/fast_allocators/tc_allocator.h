@@ -58,6 +58,7 @@
 
 #include <vector>      // std::vector
 #include <array>       // std::array
+#include <atomic>      // std::atomic (TCTypeAllocator::remote_head_)
 #include <bit>         // std::has_single_bit, bit_width, bit_ceil, bit_floor
 #include <cerrno>      // errno, after a failed mmap
 #include <cstddef>     // std::size_t, std::byte (the slab blocks)
@@ -1117,7 +1118,64 @@ class TCTypeAllocator final : public VTCTypeAllocator, public TCSlabPool<TCTypeA
     TCTypeAllocator(TCTypeAllocator&&)                 = delete;
     TCTypeAllocator& operator=(TCTypeAllocator&&)      = delete;
 
+    /**
+     * @brief Hand @p block, which another thread's instance allocated, back to that instance.
+     * @param block An element of ANOTHER instance's slab, free to be reused (its contents are dead):
+     *        its first sizeof(void*) bytes are overwritten with a link.
+     * @return True when the slab names an owner and the block is on its remote list; false when it
+     *         does not (the caller drops the block).
+     * @details Lock-free push on the owner's #remote_head_ (the owner is whoever the slab's
+     *          TCSlab::owner names, found from THIS instance's slab geometry: same element size and
+     *          slab size, as every thread's pool of one type). The owner takes the whole list at once
+     *          with take_remote(): no pop, so no ABA.
+     * @pre Elements of at least sizeof(void*) bytes (the link lives in the freed element), and the
+     *      owner outlives this call -- as the owner() read of is_free_able_elem() already assumes.
+     */
+    [[nodiscard]] bool free_to_owner(std::byte* block) const noexcept
+    {
+        static_assert(sizeof(ElemT) == 1,
+                      "free_to_owner: a byte allocator (elements are blocks of element_size bytes)");
+        const auto* slab = this->slab_of(block);
+        if (slab == nullptr || slab->owner == nullptr)
+        {
+            return false;
+        }
+        auto* owner = static_cast<TCTypeAllocator*>(const_cast<void*>(slab->owner));
+        void* head  = owner->remote_head_.load(std::memory_order_relaxed);
+        do
+        {
+            std::memcpy(block, &head, sizeof(void*));
+        } while (!owner->remote_head_.compare_exchange_weak(head, block, std::memory_order_release,
+                                                            std::memory_order_relaxed));
+        return true;
+    }
+
+    /// @brief Whether another thread has handed blocks back (one relaxed load: the owner's hot path).
+    [[nodiscard]] bool has_remote() const noexcept
+    {
+        return remote_head_.load(std::memory_order_relaxed) != nullptr;
+    }
+
+    /// @brief Take every block other threads handed back; follow the links with next_remote().
+    /// @return The first block, or null.
+    [[nodiscard]] void* take_remote() noexcept
+    {
+        return remote_head_.exchange(nullptr, std::memory_order_acquire);
+    }
+
+    /// @brief The block after @p block in a list from take_remote(), or null.
+    [[nodiscard]] static void* next_remote(void* block) noexcept
+    {
+        void* next = nullptr;
+        std::memcpy(&next, block, sizeof(void*));
+        return next;
+    }
+
   private:
+    /// @brief Blocks of this instance's slabs that other threads freed: a push-only stack (free_to_owner()),
+    ///        emptied whole by its owner (take_remote()).
+    std::atomic<void*> remote_head_{nullptr};
+
     /**
      * @copydoc VTCTypeAllocator::add_allocated_size
      * @note @p alloc_sz counts ELEMENTS, not bytes -- it sums block_size over the

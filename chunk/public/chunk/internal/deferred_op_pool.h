@@ -326,9 +326,15 @@ class FastAllocatorConcrete : public FastAllocatorBase
      * its owner's thread_local TCTypeAllocator, which munmap()s its slabs: a later
      * allocate_raw() would hand out an unmapped pointer.
      *
-     * So only blocks of THIS thread's slab are recycled
-     * (TCTypeAllocator::is_free_able_elem); a foreign one is dropped -- a bounded
-     * leak, its owner still frees the whole slab at teardown.
+     * So only blocks of THIS thread's slab go on this thread's free list
+     * (TCTypeAllocator::is_free_able_elem); a foreign one is handed back to the
+     * thread whose slab it is (TCTypeAllocator::free_to_owner: a lock-free push on
+     * the owner's remote list, which its allocate_raw() empties into its own free
+     * list when that is empty). It was dropped before, which is no bounded leak:
+     * the owner never got the block back (its slabs are never released) and took
+     * a new slab for it, in proportion to the ops a reader replayed for another
+     * rank. The owner's slab must outlive the call: the same assumption as
+     * is_free_able_elem()'s read of the slab header.
      */
     void recycle(void* block) override;
 

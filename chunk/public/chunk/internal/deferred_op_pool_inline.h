@@ -104,7 +104,21 @@ void* FastAllocatorConcrete<T, Arena>::allocate_raw()
         // use-after-recycle that the free-list would hide (stale but mapped data).
         return ::operator new(sizeof(T));
     }
-    if (auto& fl = free_list(); !fl.empty())
+    auto& fl = free_list();
+    if constexpr (build_config::use_fast_alloc)
+    {
+        // The blocks other threads freed back to this one (recycle(), cross-rank flush): reused here.
+        if (fl.empty() && allocator().has_remote())
+        {
+            for (void* node = allocator().take_remote(); node != nullptr;)
+            {
+                void* next = ByteAlloc::next_remote(node);
+                fl.push_back(static_cast<T*>(node));
+                node = next;
+            }
+        }
+    }
+    if (!fl.empty())
     {
         T* block = fl.back();
         fl.pop_back();
@@ -144,12 +158,17 @@ void FastAllocatorConcrete<T, Arena>::recycle(void* block)
     }
     if constexpr (build_config::use_fast_alloc)
     {
-        // Foreign block (cross-thread drain): drop it (see above).
+        // Foreign block (cross-thread drain): hand it back to the thread whose slab it is.
         if (!allocator().is_free_able_elem(static_cast<std::byte*>(block)))
         {
+            if (allocator().free_to_owner(static_cast<std::byte*>(block)))
+            {
+                return;
+            }
             if constexpr (build_config::any_check)
             {
-                // Expected, not an anomaly: recycle=debug reports the
+                // Only a slab that names no owner reaches here (free_to_owner() refused it). Reported:
+                // recycle=debug reports the
                 // first, then on a doubling schedule with the running total
                 // (~log2(N) lines per thread); recycle=trace one line per
                 // block.
@@ -158,15 +177,15 @@ void FastAllocatorConcrete<T, Arena>::recycle(void* block)
                 if (std::has_single_bit(n_foreign))
                 {
                     CHUNK_LOG(debug, recycle,
-                              "dropped FOREIGN block {} (not owned by this thread's slab) -- cross-thread drain, "
-                              "would be use-after-munmap if recycled; {} on this thread so far",
+                              "dropped FOREIGN block {} (its slab names no owner) -- cross-thread drain, "
+                              "left alone; {} on this thread so far",
                               block, n_foreign);
                 }
                 else
                 {
                     CHUNK_LOG(trace, recycle,
-                              "dropped FOREIGN block {} (not owned by this thread's slab) -- cross-thread drain, "
-                              "would be use-after-munmap if recycled; {} on this thread so far",
+                              "dropped FOREIGN block {} (its slab names no owner) -- cross-thread drain, "
+                              "left alone; {} on this thread so far",
                               block, n_foreign);
                 }
             }
