@@ -173,8 +173,9 @@ static bool same_bits(const T& a, const T& b)
     if constexpr (std::is_same_v<T, long double>)
     {
         // x87: 10 of the 16 bytes carry the value, the rest is padding a copy need not keep.
-        return std::memcmp(&a, &b, internal::value_bytes_v<long double> != 0 ? internal::value_bytes_v<long double>
-                                                                              : sizeof(T)) == 0;
+        return std::memcmp(&a, &b,
+                           internal::value_bytes_v<long double> != 0 ? internal::value_bytes_v<long double>
+                                                                     : sizeof(T)) == 0;
     }
     else
     {
@@ -551,8 +552,8 @@ int run(int argc, char** argv)
     // (a < b alone left it so): the array declared after it reads its own value back.
     {
         const long double lnan = std::numeric_limits<long double>::quiet_NaN();
-        if (!same_value(lnan, lnan) || same_value(lnan, 1.0L) || same_value(lnan, -lnan) ||
-            identity_less(lnan, lnan) || identity_less(lnan, 1.0L) || !identity_less(1.0L, lnan)) [[unlikely]]
+        if (!same_value(lnan, lnan) || same_value(lnan, 1.0L) || same_value(lnan, -lnan) || identity_less(lnan, lnan) ||
+            identity_less(lnan, 1.0L) || !identity_less(1.0L, lnan)) [[unlikely]]
         {
             println("[{}/same_value] FAIL: long double NaN is not an equivalence class of its own", variant_name());
             ++fails;
