@@ -148,7 +148,9 @@ the tag's checksum to the recipe.
   such thread with transparent huge pages, without bound (a thread writing 2 MiB of new values
   cost 4 MiB). A thread that exits now leaves its chunk and its free lists to the next thread, so
   the heap maps no more chunks than there are threads alive at once
-  (`slab_meta_validation`).
+  (`slab_meta_validation`). The list of the caches left is guarded by a mutex: the spin lock of
+  its first version could hang a program with more threads than cores (one run in 120 of
+  `std_thread_validation` under ThreadSanitizer).
 - **`RechunkDecider::consider()`: an array built at the address of a destroyed one starts
   afresh.** The decider kept its state by address alone and never dropped it: a work array
   recreated at each step (a local array in a time loop, a reused `std::vector<Array>` slot)

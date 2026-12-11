@@ -21,10 +21,10 @@
  * @brief The bodies of slab_meta_heap.h.
  */
 
-#include <pthread.h>  // pthread_key_create, pthread_setspecific
+#include <pthread.h>  // pthread_key_create, pthread_setspecific, pthread_mutex_t
 #include <sys/mman.h> // mmap
 #include <array>      // std::array (the free lists)
-#include <atomic>     // std::atomic, std::atomic_flag
+#include <atomic>     // std::atomic (n_chunks_mapped)
 #include <cstddef>    // std::size_t, std::byte
 #include <cstring>    // std::memset
 #include <new>        // std::bad_alloc, std::align_val_t, placement new
@@ -58,38 +58,35 @@ struct ThreadCache
 /// @brief The caches of the threads that exited, until a new thread takes one.
 /// @details Trivially destructible, never destroyed: a thread may exit after
 ///          the static destructors. The lock is held for a few instructions,
-///          at a thread's first use and at its exit only.
+///          at a thread's first use and at its exit only. A mutex, not a spin
+///          lock: with more threads than cores (or under ThreadSanitizer) a
+///          holder that loses the processor left the others spinning on it,
+///          and a run of std_thread_validation hung that way.
 struct OrphanCaches
 {
-    std::atomic_flag lock;           ///< Guards #head.
-    ThreadCache*     head = nullptr; ///< The most recently left cache.
+    pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; ///< Guards #head.
+    ThreadCache*    head = nullptr;                   ///< The most recently left cache.
 
     /// @brief Leave @p cache for the next thread.
     void push(ThreadCache* cache) noexcept
     {
-        while (lock.test_and_set(std::memory_order_acquire))
-        {
-            // a push or a pop of another thread: a few instructions
-        }
+        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
         cache->next_orphan = head;
         head               = cache;
-        lock.clear(std::memory_order_release);
+        (void)::pthread_mutex_unlock(&lock);
     }
 
     /// @brief Take a cache a thread left; null when there is none.
     [[nodiscard]] ThreadCache* pop() noexcept
     {
-        while (lock.test_and_set(std::memory_order_acquire))
-        {
-            // a push or a pop of another thread: a few instructions
-        }
+        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
         ThreadCache* const cache = head;
         if (cache != nullptr)
         {
             head               = cache->next_orphan;
             cache->next_orphan = nullptr;
         }
-        lock.clear(std::memory_order_release);
+        (void)::pthread_mutex_unlock(&lock);
         return cache;
     }
 };

@@ -28,18 +28,21 @@
 //     distinct, zeroed, and keeps what its owner wrote;
 //   - an object freed by a thread that then exits is served again, zeroed;
 //   - a thread whose first call is a free (an object of another thread) hands
-//     its cache over too.
+//     its cache over too;
+//   - eight threads per core, born and dying together: no stall on the list
+//     of the caches left.
 // AddressSanitizer builds serve every object from the global operator new
 // (slab_meta::use_global): nothing to check there.
 //
 // Exit 0 = every check holds.
 
-#include <barrier> // std::barrier
-#include <cstddef> // std::size_t, std::byte
-#include <cstdio>  // std::printf
-#include <cstring> // std::memset
-#include <thread>  // std::thread
-#include <vector>  // std::vector
+#include <algorithm> // std::max
+#include <barrier>   // std::barrier
+#include <cstddef>   // std::size_t, std::byte
+#include <cstdio>    // std::printf
+#include <cstring>   // std::memset
+#include <thread>    // std::thread
+#include <vector>    // std::vector
 
 #include "fast_allocators/internal/slab_meta_heap.h" // allocate, deallocate, chunks_mapped
 
@@ -181,6 +184,33 @@ void check_concurrent_waves()
     expect(meta::chunks_mapped() == after_first, "concurrent waves: waves 2..50 map nothing");
 }
 
+/// Many more threads than cores, born and dying together, round after round:
+/// every one takes a cache at its first call and leaves it at its exit, so the
+/// list of the caches left is contended at both ends. It must not stall (a
+/// spin lock there once hung a run), and the chunks stay bounded by the
+/// threads alive at once.
+void check_oversubscribed_churn()
+{
+    const int         width  = 8 * static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));
+    constexpr int     rounds = 20;
+    const std::size_t start  = meta::chunks_mapped();
+    for (int r = 0; r < rounds; ++r)
+    {
+        std::vector<std::thread> ts;
+        ts.reserve(static_cast<std::size_t>(width));
+        for (int k = 0; k < width; ++k)
+        {
+            ts.emplace_back([] { meta::deallocate(meta::allocate(64), 64); });
+        }
+        for (auto& thread : ts)
+        {
+            thread.join();
+        }
+    }
+    expect(meta::chunks_mapped() - start <= static_cast<std::size_t>(width),
+           "oversubscribed churn: at most one chunk per thread alive at once");
+}
+
 /// A thread whose only call is a free of another thread's object.
 void check_free_only_threads()
 {
@@ -210,6 +240,7 @@ int main()
     check_allocate_only_churn();
     check_concurrent_waves();
     check_free_only_threads();
+    check_oversubscribed_churn();
     std::printf("slab_meta_validation: %s (%zu chunk(s) mapped)\n", g_failures == 0 ? "OK" : "FAILED",
                 meta::chunks_mapped());
     return g_failures == 0 ? 0 : 1;
