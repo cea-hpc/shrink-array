@@ -85,6 +85,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
+  0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
+  `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new
+  ones, and lists no version before 0.3.0. A clone made before that date has to be made again.
 - Nothing on stdout unless asked. The start-up banner (`Using "fast allocator" for chunks`), the
   line each array printed when destroyed, `zero_any`'s `Type: ... Number of compression values`
   and the registry's `[second_value] N distinct second values` are log messages now (the banner
