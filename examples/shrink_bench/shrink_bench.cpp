@@ -289,8 +289,8 @@ static void print_temp_report(const Array<double>& arr, std::size_t handed_out_b
     const auto distinct = static_cast<long>(std::ranges::distance(held.begin(), std::ranges::unique(held).begin()));
     const auto stats    = Array<double>::second_value_stats();
     std::cout << tc.bold << "\narray_temp (" << (arr.compress_only_values().empty() ? "plain zero_any" : "CompressOnly")
-              << ")" << tc.reset << ": " << compressed << " chunks compressed, " << materialised
-              << " materialised; " << distinct << " distinct second values in its chunks; double second values "
+              << ")" << tc.reset << ": " << compressed << " chunks compressed, " << materialised << " materialised; "
+              << distinct << " distinct second values in its chunks; double second values "
               << "registered during the compute loop, by every Array<double>: " << stats.handed_out - handed_out_before
               << "\n";
 }
