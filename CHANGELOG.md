@@ -130,6 +130,14 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_any`: materialising a chunk compressed to a second value filled the new buffer from the
+  chunk's slot, then published it against whatever constant the chunk held at that moment. Without
+  a writer flag (`alloc_chunk()`) nothing keeps a compression pass away: a chunk that another thread
+  materialised, wrote and a pass recompressed to another second value in between took a buffer of
+  the old value, and the writes were lost. The fill value is now read from the constant loaded
+  before the fill, the publication expects that very constant, and `alloc_chunk()` looks again while
+  the chunk is still constant. Found by reading; no harness reproduces the window.
+
 - `rechunk_to()` drained the array's deferred writes at the old geometry without `force`, against
   the rule `flush_pending_deferred_ops()` states for a re-chunk: the pending counter can read 0
   while an op is queued. Such an op was missing from the refill; the forced drain just before the

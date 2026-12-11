@@ -82,12 +82,14 @@ class ChunkConcurrentOps
 
   protected:
     /// @brief Publish @p values_loc as this chunk's buffer, expecting the
-    ///        chunk to still be compressed to the constant the caller saw
-    ///        (@p expected_second_value: the second value, else the first).
-    /// @return true when the swap FAILED (someone else materialised the chunk
-    ///         first; the caller recycles @p values_loc), the convention of
-    ///         ChunkBase::compare_and_swap_gen().
-    [[nodiscard]] bool compare_and_swap(T* values_loc, bool expected_second_value) noexcept;
+    ///        chunk to still hold @p expected, the constant the caller filled
+    ///        @p values_loc from (loaded BEFORE the fill).
+    /// @param expected_second_value whether @p expected is a second value (the
+    ///        check builds' invariant and the ring log only)
+    /// @return true when the swap FAILED (the chunk left @p expected: someone
+    ///         else materialised it; the caller recycles @p values_loc), the
+    ///         convention of ChunkBase::compare_and_swap_gen().
+    [[nodiscard]] bool compare_and_swap(T* values_loc, T* expected, bool expected_second_value) noexcept;
 
   private:
     static constexpr bool is_not_bool = !std::is_same_v<T, bool>;
