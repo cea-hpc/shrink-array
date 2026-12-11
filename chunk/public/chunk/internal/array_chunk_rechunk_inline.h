@@ -88,7 +88,14 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     const IndexType total = self().m_size_;
     if (total <= 0)
     {
-        self().set_chunk_size(new_size); // legal on an empty array
+        // Nothing to move: the array's own geometry only (legal on an empty array).
+        // set_chunk_size() also makes new_size the calling thread's active size;
+        // put back the geometry this call found, as the path below does on exit,
+        // or every array built afterwards would be born at new_size.
+        const unsigned int saved_g_active = active_chunk_size();
+        self().set_chunk_size(new_size);
+        set_active_chunk_size(saved_g_active);
+        set_thread_chunk_size(old_size);
         return;
     }
 

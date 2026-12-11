@@ -130,6 +130,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `rechunk_to()` on an empty array changed the geometry of the whole process: its path for an
+  empty array went through `set_chunk_size()`, which makes the size the calling thread's active
+  one, and every array built afterwards was born at it. The path now puts back the sizes it found,
+  as a re-chunk with elements does. `rechunk_validation` gains the case `empty-ambient`.
+
 - `rechunk_to()`, and so `rechunk_all_to()` and `RechunkDecider::consider()`, called inside a
   parallel region (or, std backend, an open application phase) went ahead: it swaps the storage,
   switches the process geometry and drains every rank's queues while the other threads still read,
