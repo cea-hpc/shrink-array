@@ -118,6 +118,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `Runtime::force_compression()`: its documentation promised every pending candidate and asked for
+  no quiet point. It folds the calling thread's list only, and without the writer/compressor
+  handshake (a null proxy), so a write from another thread onto a candidate it folds is lost.
+  `chunk/runtime.h`, `docs/api.md` and `docs/api_fr.md` now say so: a sequential point, one call
+  per thread to fold every rank's list. No code change.
+
 - `zero_any`: the second-value index hashed only the first 8 bytes of a value, and
   `index_publish()` doubled its table at every failed publication even once the index was
   degraded. For a type wider than 8 bytes (`std::complex<double>`, `std::array<double, N>`,
