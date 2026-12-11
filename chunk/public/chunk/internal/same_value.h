@@ -281,12 +281,91 @@ template <typename Tuple, std::size_t... I>
 }
 } // namespace internal
 
+namespace internal
+{
+/// @brief The 64 bits a hash of a value mixes: a function of the value that agrees with same_value()
+///        (two values same_value() calls the same give the same bits), over the WHOLE value.
+///        float, double: the object representation. Any other floating point (long double has
+///        padding bytes): the double it converts to, which equal values share and the sign of a
+///        zero keeps. std::complex, std::array: the parts, folded. Other arithmetic types and
+///        enums: every byte, a word at a time. A type whose ValueIdentity has a
+///        `static std::uint64_t hash(const T&)` (CHUNK_VALUE_IDENTITY writes it: its members,
+///        folded): that one. Anything else (a hand-written ValueIdentity without hash(), whose
+///        members and padding are unknown here): the first 8 bytes.
+template <typename T>
+inline std::uint64_t value_hash_bits(const T& value) noexcept;
+
+/// @brief One step of the fold value_hash_bits() applies to the parts of a value.
+[[nodiscard]] inline std::uint64_t hash_fold(std::uint64_t acc, std::uint64_t bits) noexcept
+{
+    acc = (acc ^ bits) * 0x9e3779b97f4a7c15ULL;
+    return acc ^ (acc >> 29U);
+}
+
+/// @brief value_hash_bits() of every member of a std::tie tuple, folded (CHUNK_VALUE_IDENTITY).
+template <typename Tuple, std::size_t... I>
+[[nodiscard]] inline std::uint64_t hash_parts(const Tuple& parts, std::index_sequence<I...> /*seq*/) noexcept
+{
+    std::uint64_t acc = 0;
+    ((acc = hash_fold(acc, value_hash_bits(std::get<I>(parts)))), ...);
+    return acc;
+}
+
+template <typename T>
+inline std::uint64_t value_hash_bits(const T& value) noexcept
+{
+    if constexpr (requires { ValueIdentity<T>::hash(value); })
+    {
+        return static_cast<std::uint64_t>(ValueIdentity<T>::hash(value));
+    }
+    else if constexpr (bitwise_float_v<T>)
+    {
+        return static_cast<std::uint64_t>(float_bits(value));
+    }
+    else if constexpr (std::is_floating_point_v<T>)
+    {
+        return static_cast<std::uint64_t>(float_bits(static_cast<double>(value)));
+    }
+    else if constexpr (is_std_complex<T>::value || is_std_array<T>::value)
+    {
+        std::uint64_t acc = 0;
+        for (std::size_t i = 0; i < part_count<T>(); ++i)
+        {
+            acc = hash_fold(acc, value_hash_bits(part(value, i)));
+        }
+        return acc;
+    }
+    else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
+    {
+        // No padding in an integer or an enum: every byte is part of the value.
+        std::uint64_t acc = 0;
+        for (std::size_t off = 0; off < sizeof(T); off += sizeof(std::uint64_t))
+        {
+            std::uint64_t word = 0;
+            std::memcpy(&word, reinterpret_cast<const std::byte*>(&value) + off,
+                        sizeof(T) - off < sizeof(word) ? sizeof(T) - off : sizeof(word));
+            acc = hash_fold(acc, word);
+        }
+        return acc;
+    }
+    else
+    {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(T) < sizeof(bits) ? sizeof(T) : sizeof(bits));
+        return bits;
+    }
+}
+} // namespace internal
+
 /**
  * @brief The ValueIdentity specialisation of an aggregate, in one line: its
  *        members compared with same_value(), so that a -0.0 member is not
  *        taken for a +0.0 one, and less(), the order zero_or_value keys its
  *        second values by: the members in turn, each in an order whose
- *        equivalence is its same_value() (internal::identity_order).
+ *        equivalence is its same_value() (internal::identity_order), and hash(),
+ *        the 64 bits zero_any's second-value index mixes: every member, folded
+ *        (a hand-written specialisation without hash() is hashed on its first
+ *        8 bytes, which degrades the index past 64 constants sharing them).
  * @details At namespace scope, outside any namespace, after the type is
  *          complete and before the first array of it:
  * @code
@@ -318,6 +397,17 @@ template <typename Tuple, std::size_t... I>
             const auto pb = parts(b);                                                                                 \
             return ::shrink_array::internal::same_parts(pa, pb,                                                       \
                                                         std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
+        }                                                                                                             \
+        [[nodiscard]] static std::uint64_t hash_off(const Type& v) noexcept                                               \
+        {                                                                                                             \
+            const auto parts = [](const Type& w) noexcept                                                             \
+            {                                                                                                         \
+                const auto& [__VA_ARGS__] = w;                                                                        \
+                return std::tie(__VA_ARGS__);                                                                         \
+            };                                                                                                        \
+            const auto pv = parts(v);                                                                                 \
+            return ::shrink_array::internal::hash_parts(pv,                                                           \
+                                                        std::make_index_sequence<std::tuple_size_v<decltype(pv)>>{}); \
         }                                                                                                             \
         [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                                         \
         {                                                                                                             \

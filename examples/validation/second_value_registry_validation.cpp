@@ -47,7 +47,9 @@
  *               them apart (not degraded), and every value reads back. A hash
  *               of the first 8 bytes only piles them on one probe sequence,
  *               degrades the index and doubles its table at every further
- *               publication, to bad_alloc.
+ *               publication, to bad_alloc;
+ *            F  the same on an aggregate declared with CHUNK_VALUE_IDENTITY
+ *               (two doubles, the first the same): hashed member by member.
  *
  *          Every value is also read back after each phase.
  *
@@ -73,6 +75,15 @@
 
 #include "validation_harness.h" // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, begin_phase
+
+/// Two members: constants that differ in the second only share their first 8 bytes.
+struct WidePair
+{
+    double first;
+    double second;
+    bool   operator==(const WidePair&) const = default;
+};
+CHUNK_VALUE_IDENTITY(WidePair, first, second);
 
 namespace validation::second_value_registry_validation
 {
@@ -248,6 +259,41 @@ static void check_wide_values()
     }
 }
 
+/// @brief F: the same through a CHUNK_VALUE_IDENTITY aggregate (hashed member by member).
+static void check_aggregate_values()
+{
+    using PArr = zero_any::Array<WidePair>;
+
+    constexpr int distinct = 200;
+    const auto    chunk_sz = static_cast<int>(PArr(0).chunk_size());
+    const int     count    = distinct * chunk_sz;
+    PArr          arr(count);
+#pragma omp parallel
+    {
+        begin_phase();
+#pragma omp for schedule(static)
+        for (int i = 0; i < count; ++i)
+        {
+            arr[i] = WidePair{1.0, static_cast<double>(i / chunk_sz + 1)};
+        }
+    }
+    end_phase<PArr>();
+
+    long bad = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const WidePair got = arr[i];
+        bad += (got.first != 1.0 || got.second != static_cast<double>(i / chunk_sz + 1)) ? 1 : 0;
+    }
+    const bool degraded = arr.second_value_stats().degraded;
+    println("F  {} aggregates sharing their first 8 bytes       {}, {} element(s) wrong{}", distinct,
+            degraded ? "index DEGRADED" : "index not degraded", bad, (!degraded && bad == 0) ? "" : "  <-- WRONG");
+    if (degraded || bad != 0)
+    {
+        ++fails;
+    }
+}
+
 int run(int argc, char** argv)
 {
     if (argc > 1 && std::string(argv[1]) == "--id-limit")
@@ -314,6 +360,9 @@ int run(int argc, char** argv)
 
     // E: constants that differ only past their first 8 bytes.
     check_wide_values();
+
+    // F: the same, an aggregate with an identity of its own.
+    check_aggregate_values();
 
     println("=== {} ===", fails ? "SECOND_VALUE_REGISTRY FAILED" : "SECOND_VALUE_REGISTRY OK");
     return fails ? 1 : 0;
