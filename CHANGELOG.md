@@ -118,6 +118,14 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `pattern::Array::install_motif()` (and so `import_chunk()` of a motif chunk) stored a null values
+  pointer and returned `true` when `MotifRegion<T>` refused the motif (no segment left for its size:
+  the region full, or more than 16 chunk sizes used in a dynamic build). The chunk then read as a
+  buffer of its own at address 0: a SIGSEGV at its first access. It now returns `false` and leaves
+  the chunk at the first constant, as documented in `docs/algo_pattern.md` §3; `import_chunk()`
+  writes the elements instead. `pattern_validation` gains case T (`unsigned short`, every segment
+  taken by other sizes); without the fix it ends in a SIGSEGV.
+
 - `zero`, with `-DCHUNK_STD_ALLOC=ON`: a fresh buffer was left at the zero bytes `calloc` returns,
   and `zero_fill_fresh()` filled it with `T{}` only for the pooled allocator. For a class type
   whose `T{}` is not all-zero bytes (`struct S { int v = 7; }`), the rest of a chunk that a write
