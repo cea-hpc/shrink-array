@@ -130,6 +130,10 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `check_doxygen` needs Doxygen 1.9.8 (the version the documentation is made with), not 1.9: a
+  1.9.1 reported 135 warning lines on sources it misreads, whatever the change under test; it is
+  now skipped (77) before 1.9.8, as it was before 1.9.
+
 - `CHUNK_VALUE_IDENTITY(Type, members...)` now also writes `hash()`: the 64 bits `zero_any`'s
   second-value index mixes, every member folded (`internal::value_hash_bits`, moved to
   `same_value.h`, calls it first). A `ValueIdentity` without `hash()` is still hashed on its first
