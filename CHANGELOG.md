@@ -130,6 +130,16 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- The first program of the README and of `docs/getting_started.md` (`parallel_phase()` around a
+  `#pragma omp for`) was said to run once, serially, without OpenMP. With the std backend
+  (`CHUNK_THREADS=std`) the lambda runs on every rank of the team and the pragma is gone: every
+  rank ran the whole loop and wrote every element at the same time as the others, against the
+  library's own thread rules (the values came out right only because all ranks wrote the same).
+  The text now says what each backend does and gives `pmp::current_team().for_static()`, which
+  every backend shares out; `examples/getting_started/getting_started.cpp`, a test of the std
+  builds too, uses it. `pmp::current_team()` and `for_static` are listed in the public interface
+  (`docs/api.md`, `scripts/public_api.txt`): `phases.h` already pointed to them.
+
 - `zero_any`: materialising a chunk compressed to a second value filled the new buffer from the
   chunk's slot, then published it against whatever constant the chunk held at that moment. Without
   a writer flag (`alloc_chunk()`) nothing keeps a compression pass away: a chunk that another thread

@@ -107,7 +107,19 @@ elle-même, et dans un build OMPT (`CHUNK_OPT_OMPT`) c'est le runtime OpenMP qui
 sa::finalize_parallel_phase();       // hors de la région : vider les écritures en file, compresser
 ```
 
-Sans OpenMP, la lambda est simplement exécutée une fois, en série.
+Le `#pragma omp for` ne partage la boucle que dans un build OpenMP ; dans un build séquentiel, la
+lambda s'exécute une fois. Avec le backend std (`CHUNK_THREADS=std`, sans OpenMP), la lambda
+s'exécute sur chaque rang de l'équipe de la bibliothèque et le pragma disparaît : chaque rang
+exécuterait toute la boucle et écrirait chaque élément en même temps que les autres. Partagez
+la boucle avec l'équipe elle-même, que chaque backend répartit (un `omp for` sous OpenMP) :
+
+```cpp
+sa::parallel_phase([&] {
+    sa::pmp::current_team().for_static(0, n / 2, [&](int i) {
+        a[i] = (i < n / 8) ? 1.0 + i % 7 : 3.5;
+    });
+});
+```
 
 **Boucles parallèles multi-thread avec OMPT : aucun appel de la bibliothèque autour.** Dans un build OMPT (Clang, oneAPI : la
 bibliothèque embarque un outil OMPT, `CHUNK_OPT_OMPT`), le runtime OpenMP indique à la
