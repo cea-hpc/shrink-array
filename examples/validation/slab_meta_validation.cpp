@@ -1,0 +1,216 @@
+/*
+ * Copyright 2026 CEA (www.cea.fr)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// ============================================================================
+// The slab metadata heap (fast_allocators/internal/slab_meta_heap.h) under
+// thread churn. No array, no variant, no library: the header alone, driven
+// from std::threads.
+// ============================================================================
+//
+// What is checked:
+//   - a thread that exits leaves its chunk and its free lists to the next
+//     thread: a program that keeps starting threads, each allocating or
+//     freeing here, maps no more chunks than it has threads alive at once;
+//   - threads alive together never share a cache: what they are given is
+//     distinct, zeroed, and keeps what its owner wrote;
+//   - an object freed by a thread that then exits is served again, zeroed;
+//   - a thread whose first call is a free (an object of another thread) hands
+//     its cache over too.
+// AddressSanitizer builds serve every object from the global operator new
+// (slab_meta::use_global): nothing to check there.
+//
+// Exit 0 = every check holds.
+
+#include <barrier> // std::barrier
+#include <cstddef> // std::size_t, std::byte
+#include <cstdio>  // std::printf
+#include <cstring> // std::memset
+#include <thread>  // std::thread
+#include <vector>  // std::vector
+
+#include "fast_allocators/internal/slab_meta_heap.h" // allocate, deallocate, chunks_mapped
+
+namespace meta = fast_alloc::slab_meta;
+
+namespace
+{
+int g_failures = 0;
+
+void expect(bool ok, const char* what)
+{
+    if (!ok)
+    {
+        std::printf("FAIL: %s\n", what);
+        ++g_failures;
+    }
+}
+
+/// True when the @p bytes at @p ptr all hold @p value.
+bool all_bytes(const void* ptr, std::size_t bytes, unsigned char value)
+{
+    const auto* const data = static_cast<const unsigned char*>(ptr);
+    for (std::size_t i = 0; i < bytes; ++i)
+    {
+        if (data[i] != value)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Threads one after the other, each allocating and freeing: one chunk for all.
+void check_sequential_churn()
+{
+    constexpr int     rounds = 2000;
+    const std::size_t before = meta::chunks_mapped();
+    bool              zeroed = true;
+    for (int k = 0; k < rounds; ++k)
+    {
+        std::thread(
+            [&]
+            {
+                void* const header = meta::allocate(192);
+                void* const links  = meta::allocate(4096);
+                zeroed             = zeroed && all_bytes(header, 192, 0) && all_bytes(links, 4096, 0);
+                std::memset(header, 0xAB, 192);
+                std::memset(links, 0xCD, 4096);
+                meta::deallocate(links, 4096);
+                meta::deallocate(header, 192);
+            })
+            .join();
+    }
+    expect(zeroed, "sequential churn: every object zeroed, also one a dead thread had freed");
+    expect(meta::chunks_mapped() - before <= 1, "sequential churn: 2000 threads map at most one chunk");
+}
+
+/// Threads that only allocate (the slabs stay alive): the chunk is used up by
+/// all of them in turn, not one chunk each.
+void check_allocate_only_churn()
+{
+    constexpr int         rounds = 2000;
+    constexpr std::size_t bytes  = 256;
+    const std::size_t     before = meta::chunks_mapped();
+    std::vector<void*>    kept(rounds, nullptr);
+    for (int k = 0; k < rounds; ++k)
+    {
+        std::thread(
+            [&, k]
+            {
+                kept[static_cast<std::size_t>(k)] = meta::allocate(bytes);
+                std::memset(kept[static_cast<std::size_t>(k)], k & 0xFF, bytes);
+            })
+            .join();
+    }
+    bool intact = true;
+    for (int k = 0; k < rounds; ++k)
+    {
+        intact = intact && all_bytes(kept[static_cast<std::size_t>(k)], bytes, static_cast<unsigned char>(k & 0xFF));
+    }
+    expect(intact, "allocate-only churn: 2000 live objects distinct and intact");
+    // 2000 x 256 bytes = 512 KiB: one chunk (4 MiB), or two if the current one was nearly full.
+    expect(meta::chunks_mapped() - before <= 2, "allocate-only churn: 2000 threads map at most two chunks");
+    for (void* const object : kept)
+    {
+        meta::deallocate(object, bytes); // on this thread's lists
+    }
+}
+
+/// Waves of threads alive together: as many caches as threads at once, the
+/// same ones from wave to wave; no object is given to two threads.
+void check_concurrent_waves()
+{
+    constexpr int     width       = 8;
+    constexpr int     waves       = 50;
+    const std::size_t start       = meta::chunks_mapped();
+    std::size_t       after_first = start;
+    bool              ok          = true;
+    for (int w = 0; w < waves; ++w)
+    {
+        std::barrier             all_hold(width);
+        std::vector<void*>       got(width, nullptr);
+        std::vector<char>        fine(width, 0);
+        std::vector<std::thread> ts;
+        for (int k = 0; k < width; ++k)
+        {
+            ts.emplace_back(
+                [&, k]
+                {
+                    void* const object               = meta::allocate(1024);
+                    got[static_cast<std::size_t>(k)] = object;
+                    const bool zero                  = all_bytes(object, 1024, 0);
+                    std::memset(object, k + 1, 1024);
+                    all_hold.arrive_and_wait(); // every thread of the wave holds its object here
+                    fine[static_cast<std::size_t>(k)] =
+                        static_cast<char>(zero && all_bytes(object, 1024, static_cast<unsigned char>(k + 1)));
+                    meta::deallocate(object, 1024);
+                });
+        }
+        for (auto& thread : ts)
+        {
+            thread.join();
+        }
+        for (int k = 0; k < width; ++k)
+        {
+            ok = ok && fine[static_cast<std::size_t>(k)] != 0;
+            for (int j = 0; j < k; ++j)
+            {
+                ok = ok && got[static_cast<std::size_t>(k)] != got[static_cast<std::size_t>(j)];
+            }
+        }
+        if (w == 0)
+        {
+            after_first = meta::chunks_mapped();
+        }
+    }
+    expect(ok, "concurrent waves: objects distinct, zeroed, untouched by the other threads");
+    expect(after_first - start <= static_cast<std::size_t>(width), "concurrent waves: at most one chunk per thread");
+    expect(meta::chunks_mapped() == after_first, "concurrent waves: waves 2..50 map nothing");
+}
+
+/// A thread whose only call is a free of another thread's object.
+void check_free_only_threads()
+{
+    constexpr int      rounds = 500;
+    std::vector<void*> objects(rounds, nullptr);
+    for (void*& object : objects)
+    {
+        object = meta::allocate(128);
+    }
+    const std::size_t before = meta::chunks_mapped();
+    for (int k = 0; k < rounds; ++k)
+    {
+        std::thread([&, k] { meta::deallocate(objects[static_cast<std::size_t>(k)], 128); }).join();
+    }
+    expect(meta::chunks_mapped() - before <= 1, "free-only churn: 500 threads map at most one chunk");
+}
+} // namespace
+
+int main()
+{
+    if (meta::use_global)
+    {
+        std::printf("slab_meta_validation: AddressSanitizer build, objects come from operator new: skipped\n");
+        return 0;
+    }
+    check_sequential_churn();
+    check_allocate_only_churn();
+    check_concurrent_waves();
+    check_free_only_threads();
+    std::printf("slab_meta_validation: %s (%zu chunk(s) mapped)\n", g_failures == 0 ? "OK" : "FAILED",
+                meta::chunks_mapped());
+    return g_failures == 0 ? 0 : 1;
+}

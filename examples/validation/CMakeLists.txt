@@ -874,6 +874,18 @@ chunk_require_cxx20(rank_registry_validation PRIVATE)
 add_test(NAME rank_registry_validation COMMAND rank_registry_validation)
 set_property(TEST rank_registry_validation PROPERTY LABELS validation)
 
+# --- slab_meta_validation: the slab metadata heap (fast_allocators/internal/
+# slab_meta_heap.h) alone, header only, under thread churn: a thread that
+# exits leaves its chunk and its lists to the next one, so threads started one
+# after the other, or in waves, map no more chunks than are alive at once.
+add_executable(slab_meta_validation slab_meta_validation.cpp)
+chunk_add_alloc_token_rt(slab_meta_validation)
+target_include_directories(slab_meta_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+target_link_libraries(slab_meta_validation PRIVATE Threads::Threads)
+chunk_require_cxx20(slab_meta_validation PRIVATE)
+add_test(NAME slab_meta_validation COMMAND slab_meta_validation)
+set_property(TEST slab_meta_validation PROPERTY LABELS validation)
+
 # --- log_validation: the library's log (fast_allocators/internal/log_core.h)
 # alone -- CHUNK_LOG / CHUNK_LOG_FILE, the filter, a sink, the rate-limited
 # macros, the cut of a long message, no allocation on the path of a message,

@@ -137,6 +137,13 @@ the tag's checksum to the recipe.
   calling thread's list only, this array's candidates; the chunks other threads queued wait for
   their next pass.
 
+- **Short-lived threads no longer grow the process** (threads of the application's own: the std
+  backend, the TBB adaptor). Each thread that made or freed one slab header mapped 4 MiB of
+  address space for the slab metadata heap and left it behind when it exited: 2 MiB resident per
+  such thread with transparent huge pages, without bound (a thread writing 2 MiB of new values
+  cost 4 MiB). A thread that exits now leaves its chunk and its free lists to the next thread, so
+  the heap maps no more chunks than there are threads alive at once
+  (`slab_meta_validation`).
 - **`RechunkDecider::consider()`: an array built at the address of a destroyed one starts
   afresh.** The decider kept its state by address alone and never dropped it: a work array
   recreated at each step (a local array in a time loop, a reused `std::vector<Array>` slot)

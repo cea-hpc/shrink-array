@@ -21,8 +21,10 @@
  * @brief The bodies of slab_meta_heap.h.
  */
 
+#include <pthread.h>  // pthread_key_create, pthread_setspecific
 #include <sys/mman.h> // mmap
 #include <array>      // std::array (the free lists)
+#include <atomic>     // std::atomic, std::atomic_flag
 #include <cstddef>    // std::size_t, std::byte
 #include <cstring>    // std::memset
 #include <new>        // std::bad_alloc, std::align_val_t, placement new
@@ -47,14 +49,87 @@ inline constexpr std::size_t n_sizes = max_bytes / unit;
 /// @brief A thread's state, at the start of its first chunk.
 struct ThreadCache
 {
-    std::byte*                     cur = nullptr; ///< Next free byte of the current chunk.
-    std::byte*                     end = nullptr; ///< End of the current chunk.
-    std::array<FreeNode*, n_sizes> free_lists{};  ///< Freed objects, by size.
+    std::byte*                     cur = nullptr;         ///< Next free byte of the current chunk.
+    std::byte*                     end = nullptr;         ///< End of the current chunk.
+    std::array<FreeNode*, n_sizes> free_lists{};          ///< Freed objects, by size.
+    ThreadCache*                   next_orphan = nullptr; ///< The next cache waiting for a thread.
 };
+
+/// @brief The caches of the threads that exited, until a new thread takes one.
+/// @details Trivially destructible, never destroyed: a thread may exit after
+///          the static destructors. The lock is held for a few instructions,
+///          at a thread's first use and at its exit only.
+struct OrphanCaches
+{
+    std::atomic_flag lock;           ///< Guards #head.
+    ThreadCache*     head = nullptr; ///< The most recently left cache.
+
+    /// @brief Leave @p cache for the next thread.
+    void push(ThreadCache* cache) noexcept
+    {
+        while (lock.test_and_set(std::memory_order_acquire))
+        {
+            // a push or a pop of another thread: a few instructions
+        }
+        cache->next_orphan = head;
+        head               = cache;
+        lock.clear(std::memory_order_release);
+    }
+
+    /// @brief Take a cache a thread left; null when there is none.
+    [[nodiscard]] ThreadCache* pop() noexcept
+    {
+        while (lock.test_and_set(std::memory_order_acquire))
+        {
+            // a push or a pop of another thread: a few instructions
+        }
+        ThreadCache* const cache = head;
+        if (cache != nullptr)
+        {
+            head               = cache->next_orphan;
+            cache->next_orphan = nullptr;
+        }
+        lock.clear(std::memory_order_release);
+        return cache;
+    }
+};
+
+inline constinit OrphanCaches orphan_caches{};
+
+/// @brief Chunks mapped so far, by every thread.
+inline constinit std::atomic<std::size_t> n_chunks_mapped{0};
 
 /// @brief This thread's cache; null until its first allocation or free.
 ///        Trivially destructible on purpose (see the file comment).
 inline thread_local constinit ThreadCache* tls_cache = nullptr;
+
+/// @brief A thread exits: its cache, with its lists and the rest of its chunk,
+///        waits for the next thread. The destructor of exit_key().
+extern "C" inline void fast_alloc_slab_meta_thread_exit(void* cache) noexcept
+{
+    tls_cache = nullptr; // a later destructor of this thread starts again
+    orphan_caches.push(static_cast<ThreadCache*>(cache));
+}
+
+/// @brief The key whose destructor runs at a thread's exit.
+struct ExitKey
+{
+    pthread_key_t key{};         ///< The key, when #valid.
+    bool          valid = false; ///< pthread_key_create() succeeded.
+};
+
+/// @brief The process's exit key, created at the first cache. Without one
+///        (no key left) a thread's cache is left behind when it exits.
+[[nodiscard]] inline const ExitKey& exit_key() noexcept
+{
+    static const ExitKey made = []() noexcept
+    {
+        ExitKey out;
+        out.valid = ::pthread_key_create(&out.key, &fast_alloc_slab_meta_thread_exit) == 0;
+        return out;
+    }();
+    return made;
+}
 
 /// @brief @p bytes rounded up to #unit; 0 counts as 1.
 [[nodiscard]] constexpr std::size_t rounded(std::size_t bytes) noexcept
@@ -71,24 +146,41 @@ inline thread_local constinit ThreadCache* tls_cache = nullptr;
     {
         throw std::bad_alloc();
     }
+    n_chunks_mapped.fetch_add(1, std::memory_order_relaxed);
     return static_cast<std::byte*>(base);
 }
 
-/// @brief This thread's cache, made in a first chunk on first use.
+/// @brief This thread's cache on first use: the one an exited thread left,
+///        or a new one at the start of a first chunk.
 [[nodiscard]] inline ThreadCache& thread_cache()
 {
     if (tls_cache == nullptr) [[unlikely]]
     {
-        std::byte* const chunk = map_chunk();
-        auto* const      cache = new (chunk) ThreadCache{};
-        cache->cur             = chunk + rounded(sizeof(ThreadCache));
-        cache->end             = chunk + chunk_bytes;
-        tls_cache              = cache;
+        ThreadCache* cache = orphan_caches.pop();
+        if (cache == nullptr)
+        {
+            std::byte* const chunk = map_chunk();
+            cache                  = new (chunk) ThreadCache{};
+            cache->cur             = chunk + rounded(sizeof(ThreadCache));
+            cache->end             = chunk + chunk_bytes;
+        }
+        tls_cache = cache;
+        if (const ExitKey& exit = exit_key(); exit.valid)
+        {
+            // A failure (no memory for the key's slot) only leaves this
+            // cache behind when the thread exits.
+            (void)::pthread_setspecific(exit.key, cache);
+        }
     }
     return *tls_cache;
 }
 
 } // namespace detail
+
+inline std::size_t chunks_mapped() noexcept
+{
+    return detail::n_chunks_mapped.load(std::memory_order_relaxed);
+}
 
 inline void* allocate(std::size_t bytes)
 {
