@@ -1064,8 +1064,10 @@ bool ProxyBase<Derived, T, ChunkT>::write_leaves_zero_alone([[maybe_unused]] con
     // being 0 -> 0, never queues it: it keeps its buffer for good (should_mark needs old != 0 &&
     // new == 0). As the `0 * x` shortcut of apply_compound_operation(): the value is read inside a
     // ReadSection, and not trusted while a deferred op is queued (it may change the element).
-    // zero and zero_any (zero_or_value queues the chunk, and compress() folds it back).
-    if constexpr ((chunk_config::use_zero || chunk_config::use_zero_any) && chunk_config::use_fast_block_compression)
+    // zero_any in every build (its serial build materialises the chunk too); zero with fast block
+    // compression only (its serial counter build settles the 0 -> 0 write itself). zero_or_value
+    // queues the chunk, and compress() folds it back.
+    if constexpr (chunk_config::use_zero_any || (chunk_config::use_zero && chunk_config::use_fast_block_compression))
     {
         if (!CompressionManagerType::have_deferred_queue())
         {
