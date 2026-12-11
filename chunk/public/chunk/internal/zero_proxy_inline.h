@@ -590,19 +590,19 @@ void zero::Proxy<T>::execute_inplace_operation(Lambda operation)
     const bool         is_val = is_constant();
     [[maybe_unused]] T v_old  = T{};
 
-    if constexpr (chunk_config::use_compression_with_counter)
+    // A compressed chunk the operation leaves at the first value (0 += 0, 0 &= x,
+    // 0 <<= k, 0 |= 0, ...) has nothing to write: do not materialise it. The
+    // operation (a pure function of the element) is tried on the constant. In every
+    // build: with fast block compression a materialised chunk whose element goes
+    // 0 -> 0 is never queued (should_mark needs old != 0 && new == 0), so it would
+    // hold its buffer for good.
+    if (is_val)
     {
-        // A compressed chunk the operation leaves at the first value (0 &= x,
-        // 0 <<= k, 0 |= 0, ...) has nothing to write: do not materialise it. The
-        // operation (a pure function of the element) is tried on the constant.
-        if (is_val)
+        auto probe = static_cast<T>(Chunk<T>::first_value);
+        operation(probe);
+        if (same_value(probe, static_cast<T>(Chunk<T>::first_value)))
         {
-            auto probe = static_cast<T>(Chunk<T>::first_value);
-            operation(probe);
-            if (same_value(probe, static_cast<T>(Chunk<T>::first_value)))
-            {
-                return;
-            }
+            return;
         }
     }
 
