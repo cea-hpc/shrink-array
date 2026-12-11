@@ -118,6 +118,15 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_any`: the second-value index hashed only the first 8 bytes of a value, and
+  `index_publish()` doubled its table at every failed publication even once the index was
+  degraded. For a type wider than 8 bytes (`std::complex<double>`, `std::array<double, N>`,
+  `long double`), about 65 constants sharing their first 8 bytes degraded the index, and every
+  further compression of such a constant doubled the table until `bad_alloc` in a `noexcept`
+  function. The hash now covers the whole value, in agreement with `same_value()`; a degraded
+  index no longer grows. `second_value_registry_validation` gains phase E (200
+  `std::complex<double>` constants with one real part).
+
 - `pattern`: a compound `*=`, `/=` or `%=` on a chunk compressed to a motif dropped the write when
   the result equalled the motif's offset, taken for "still the second value", and the marking
   after it tripped the invariant "a motif chunk read without its offset slot" (values wrong
