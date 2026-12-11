@@ -109,6 +109,11 @@
  *             size, and the model says the coarsening gains; four local motifs
  *             with irregular offsets lose them, and the model says it loses (the
  *             advisor once saw only the metadata gain: a x51 re-chunk).
+ *          T  install_motif() once MotifRegion<T> has no segment left (every
+ *             segment taken by another motif size; unsigned short, which no
+ *             other case uses): refused, counted in MotifStats::full, the chunk
+ *             left at the first constant, and written afterwards like any other
+ *             (it used to store a null motif pointer: a fault at the first read).
  *
  *          Usage: pattern_validation [chunks]
  */
@@ -963,6 +968,57 @@ static void advisor_motif_forecast(const char* tname, long nch)
 }
 
 /// @brief H (see the file comment): the registry shared with zero_any.
+/// @brief T (see the file comment): install_motif() on a full motif region. Takes
+///        every segment of MotifRegion<T> for good: T must be a type no other case uses.
+template <typename T>
+static void motif_region_full(const char* tname)
+{
+    using Arr    = pattern::Array<T, long>;
+    using Region = pattern::MotifRegion<T>;
+    println("--- pattern::Array<{}>  install_motif() on a full motif region", tname);
+
+    Arr            arr(2 * static_cast<long>(Arr(0).chunk_size()));
+    const auto     csz = static_cast<std::size_t>(arr.chunk_size());
+    std::vector<T> motif(4 * Region::segment_count);
+    for (std::size_t j = 0; j < motif.size(); ++j)
+    {
+        motif[j] = static_cast<T>(j); // normalised: motif[0] = 0
+    }
+    // One motif per size other than the chunk size: each size opens a segment of its own.
+    std::size_t taken = 0;
+    for (std::size_t count = 1; count < motif.size(); ++count)
+    {
+        if (count == csz)
+        {
+            continue;
+        }
+        if (Region::find_or_register(motif.data(), count) == nullptr)
+        {
+            break;
+        }
+        ++taken;
+    }
+    expect_true("every segment taken", taken >= 1 && Region::stats().full >= 1);
+
+    const auto     full_before = static_cast<long>(Region::stats().full);
+    std::vector<T> elems(csz);
+    for (std::size_t j = 0; j < csz; ++j)
+    {
+        elems[j] = static_cast<T>(7 + ((j * j) % 11));
+    }
+    expect_true("install_motif refused", !arr.install_motif(0, elems.data()));
+    expect_eq("  the refusal counted (MotifStats::full)", static_cast<long>(Region::stats().full) - full_before, 1);
+    expect_true("  chunk 0 left at the first constant", !arr.written(0) && !is_motif_chunk(arr, 0));
+    std::vector<T> ref(2 * csz, T{});
+    expect_same("  values: all T{}", arr, ref);
+
+    // Written like any other chunk; the pass's own registration is refused too.
+    std::copy(elems.begin(), elems.end(), ref.begin());
+    write_range(arr, ref, 0, static_cast<long>(csz));
+    expect_same("  values after writing chunk 0", arr, ref);
+    expect_true("  chunk 0 materialised, not a motif", arr.written(0) && !is_motif_chunk(arr, 0));
+}
+
 static void shared_registry(long nch)
 {
     using Za       = zero_any::Array<int, long>;
@@ -1050,6 +1106,7 @@ int run(int argc, char** argv)
     motif_compression<short>("short", nch);
     advisor_agrees<int>("int", nch);
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
+    motif_region_full<unsigned short>("unsigned short"); // last: leaves its region full
 
     release_chunk_pools();
     Runtime::shutdown();
