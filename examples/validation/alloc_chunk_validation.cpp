@@ -670,7 +670,10 @@ int all_cases()
         fails += case_from_constant<T>("second", second_value<T>());
     }
     fails += case_geometry<T>();
-    fails += case_compress_call<T>();
+    if constexpr (!chunk_config::use_zero_any) // zero_any's compress() only reports: shrink_to_fit() is its pass
+    {
+        fails += case_compress_call<T>();
+    }
     if constexpr (chunk_config::use_zero_or_value && !std::is_same_v<T, bool>)
     {
         fails += case_redeclare<T>("redeclare", static_cast<T>(9));

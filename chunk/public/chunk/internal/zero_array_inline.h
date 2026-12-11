@@ -275,6 +275,15 @@ void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
     }
 
 
+    // The pass itself first (documented as a full compression pass): fold the queued candidates,
+    // so that a chunk constant only because its fold is still QUEUED is neither reported nor
+    // left materialised. drain_candidates() runs every rank's list outside a region, the calling
+    // thread's own inside one (no nesting). Counter builds queue nothing.
+    if constexpr (chunk_config::use_fast_block_compression)
+    {
+        this->drain_candidates();
+    }
+
     const int chunk_count0 = get_size_max_array_omp(chunk_count_, true);
 
     std::vector<int> ll;
@@ -306,10 +315,10 @@ void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
     const auto n = static_cast<int>(ll.size());
 
     // ── What this reports, and what it does NOT assert ───────────────────────
-    // compress_int() only SCANS. It finds the residual: chunks constant at zero
+    // After the drain above, compress_int() SCANS for the residual: chunks constant at zero
     // and still materialised. NOT an invariant violation: compression is
-    // incremental (a write only QUEUES its chunk), so such a chunk normally
-    // waits for the next pass. Its SIZE and TREND matter: a handful is normal,
+    // incremental (a write only QUEUES its chunk), so a chunk written by another thread
+    // inside a region, or queued meanwhile, waits for the next pass. Its SIZE and TREND matter: a handful is normal,
     // a large or growing count means the incremental path is not keeping up.
     // Written when the caller asks (`verbose`: a report, whatever CHUNK_LOG
     // says), one line per thread (its share of the chunks).

@@ -118,6 +118,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero::Array::compress()` only scanned for the residual, against its documentation (a full
+  compression pass). It now drains the queued candidates first, as `zero_or_value::Array::compress()`
+  does. `alloc_chunk_validation` gains the case `compress()` (not for `zero_any`, whose `compress()`
+  reports only).
+
 - `zero_or_value::Array::set_second_value()`, the chunks still queued: a chunk full of the old
   second value and not yet folded stayed in that value's candidate list, and the type-wide pass
   (`compress_now_and_trim_pools()`, the end of a phase), which sweeps a list with the record of
