@@ -398,7 +398,7 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
             return ::shrink_array::internal::same_parts(pa, pb,                                                       \
                                                         std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
         }                                                                                                             \
-        [[nodiscard]] static std::uint64_t hash_off(const Type& v) noexcept                                           \
+        [[nodiscard]] static std::uint64_t hash(const Type& v) noexcept                                               \
         {                                                                                                             \
             const auto parts = [](const Type& w) noexcept                                                             \
             {                                                                                                         \

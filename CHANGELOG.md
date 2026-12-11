@@ -130,6 +130,14 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `CHUNK_VALUE_IDENTITY(Type, members...)` now also writes `hash()`: the 64 bits `zero_any`'s
+  second-value index mixes, every member folded (`internal::value_hash_bits`, moved to
+  `same_value.h`, calls it first). A `ValueIdentity` without `hash()` is still hashed on its first
+  8 bytes, so an aggregate of two doubles whose first is shared degraded the index past 64
+  constants (lookups back to the chain scan, `reclaim_second_values()` refused). A hand-written
+  specialisation can add `static std::uint64_t hash(const T&) noexcept`.
+  `second_value_registry_validation` gains phase F (200 such aggregates).
+
 - `rechunk_all_to()` walked the element type's array registry while each `rechunk_to()` it called
   registered its temporary array in that same registry and erased it again. When the insertion
   reallocated (a `std::vector` at capacity; `zero_any`'s 17th key, which moves its small table to the
