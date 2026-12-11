@@ -122,6 +122,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value`, a NaN second value of a `long double` (and of a `std::complex` or `std::array`
+  of them): `same_value()` never held for it and the order of the second-value index took a NaN
+  for equivalent to every key, which is no strict weak order. In a serial build the arrays declared
+  after it were aliased to its block and read NaN from their compressed chunks. A NaN is now an
+  equivalence class of its own (sign and value bytes), ordered after the numbers.
+  `signed_zero_validation` gains the cases `long double NaN`.
+
 - `zero::Array::compress()` only scanned for the residual, against its documentation (a full
   compression pass). It now drains the queued candidates first, as `zero_or_value::Array::compress()`
   does. `alloc_chunk_validation` gains the case `compress()` (not for `zero_any`, whose `compress()`
