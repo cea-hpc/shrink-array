@@ -118,6 +118,14 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `rechunk_all_to()` walked the element type's array registry while each `rechunk_to()` it called
+  registered its temporary array in that same registry and erased it again. When the insertion
+  reallocated (a `std::vector` at capacity; `zero_any`'s 17th key, which moves its small table to the
+  large one), the walk went on through freed storage: a heap-use-after-free under ASan, a wild call
+  through a garbage key at worst. The keys are now copied first, then re-chunked. `index64_validation`
+  gains the case `rechunk-all-16` (dynamic builds: sixteen `Array<float, int>`); under ASan, without
+  the fix, it stops on the heap-use-after-free for `zero` and `zero_any`.
+
 - OMPT builds: `compress_now_and_trim_pools()` (through `TypeStateRegistry::trim_reuse_pools()`)
   could deadlock in `SlabArena::advise_recycled()`. With `CHUNK_RECLAIM_THREADS` other than 1 the
   advice runs from a team opened under the arena's lock; the team's `parallel_end` ran the phase

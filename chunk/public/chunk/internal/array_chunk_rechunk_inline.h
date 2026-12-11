@@ -26,7 +26,7 @@
 #include <cstddef>     // std::size_t
 #include <type_traits> // std::remove_reference_t (the sweep's type)
 #include <utility>     // std::swap (the array swap)
-#include <vector>      // std::vector (the recycled slabs)
+#include <vector>      // std::vector (the recycled slabs, rechunk_all_to's keys)
 
 #include "chunk/internal/in_t.h"                       // InT<T>: the captured state
 #include "chunk/internal/array_chunk_base.h"           // ArrayChunkBase: self().set_chunk_size, invalidate_proxies
@@ -383,18 +383,26 @@ void RechunkSupport<Derived, true>::rechunk_refill(Derived& tmp, int old_size, i
 template <typename Derived>
 void RechunkSupport<Derived, true>::rechunk_all_to(unsigned int new_size)
 {
+    // The keys first, then the re-chunks: each rechunk_to() registers its tmp in this
+    // same registry and erases it again, so walking the registry while they run reads
+    // through iterators the insertion invalidated (a vector, or zero_any's move from
+    // its small table to its large one, reallocates under the loop).
+    std::vector<ArrayKey<ChunkType>> keys;
     ProxyType::array_registry->for_each_key(
-        [new_size](ArrayKey<ChunkType> key)
+        [&keys](ArrayKey<ChunkType> key)
         {
             if (key != nullptr)
             {
-                // The key is an array's core, and the arrays of this
-                // element type may differ in index type: reach each one's
-                // own rechunk_to() through the core (the registry hands out
-                // const keys; a re-chunk rebuilds the array).
-                const_cast<ArrayChunkCore<ChunkType>*>(key)->rechunk_erased(new_size); // NOSONAR(cpp:S859)
+                keys.push_back(key);
             }
         });
+    for (const ArrayKey<ChunkType> key : keys)
+    {
+        // The key is an array's core, and the arrays of this element type may
+        // differ in index type: reach each one's own rechunk_to() through the core
+        // (the registry hands out const keys; a re-chunk rebuilds the array).
+        const_cast<ArrayChunkCore<ChunkType>*>(key)->rechunk_erased(new_size); // NOSONAR(cpp:S859)
+    }
 }
 
 } // namespace shrink_array
