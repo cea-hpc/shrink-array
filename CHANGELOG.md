@@ -125,8 +125,9 @@ the tag's checksum to the recipe.
 - `zero`, threaded builds: a bitwise compound operation that leaves a compressed chunk's constant
   alone (`|= 0`, `<<= 1`, `&= x` on a zero chunk) materialised the chunk for good, a 0 -> 0 write
   being never queued. The operation is now tried on the constant first, as the serial counter build
-  already did. Still open: `+= 0` and `-= 0` (the `arithmetic_assign` path) do the same.
-  `alloc_chunk_validation` gains the case `noop bitwise`.
+  already did. The same for `+= 0` and `-= 0` (`arithmetic_assign`), which now return before the
+  write when the element is zero and the operation keeps it (no deferred op queued).
+  `alloc_chunk_validation` gains the case `noop compound`.
 
 - `zero_or_value`, a NaN second value of a `long double` (and of a `std::complex` or `std::array`
   of them): `same_value()` never held for it and the order of the second-value index took a NaN

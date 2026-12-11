@@ -660,11 +660,11 @@ int case_compress_call()
     return report(type_name<T>(), "compress()", bad == 0, bad, 0, 0);
 }
 
-/// A bitwise compound operation that leaves a compressed chunk's constant alone (|= 0, <<= 1,
+/// A compound operation (+= 0, -= 0, |= 0, <<= 1, &= x) that leaves a compressed chunk's constant alone (|= 0, <<= 1,
 /// &= x) writes nothing: the chunk stays compressed. (Threaded builds materialised it for good:
 /// a 0 -> 0 write is never queued.)
 template <typename T>
-int case_noop_bitwise()
+int case_noop_compound()
 {
     Arr<T>     arr(0);
     const auto chunk_size = static_cast<int>(arr.chunk_size());
@@ -672,10 +672,12 @@ int case_noop_bitwise()
     arr[chunk_size + 3] |= static_cast<T>(0);
     arr[2 * chunk_size] <<= 1;
     arr[5] &= static_cast<T>(7);
+    arr[chunk_size + 7] += static_cast<T>(0);
+    arr[2 * chunk_size + 1] -= static_cast<T>(0);
     int bad = arr.written_chunk_count() != 0 ? 1 : 0;
     arr[chunk_size + 3] |= static_cast<T>(5); // a real change still writes
     bad += static_cast<T>(std::as_const(arr)[chunk_size + 3]) != static_cast<T>(5) ? 1 : 0;
-    return report(type_name<T>(), "noop bitwise", bad == 0, bad, 0, 0);
+    return report(type_name<T>(), "noop compound", bad == 0, bad, 0, 0);
 }
 
 template <typename T>
@@ -690,7 +692,7 @@ int all_cases()
     fails += case_geometry<T>();
     if constexpr (chunk_config::use_zero && std::is_integral_v<T> && !std::is_same_v<T, bool>)
     {
-        fails += case_noop_bitwise<T>();
+        fails += case_noop_compound<T>();
     }
     if constexpr (!chunk_config::use_zero_any) // zero_any's compress() only reports: shrink_to_fit() is its pass
     {
