@@ -121,8 +121,11 @@ jobs:
 
   # AddressSanitizer on x86, OpenMP: the second-value table's mmap
   # reservation, the reuse pools, the slab give-back, the re-chunk buffers --
-  # out-of-bounds, use-after-free, double free and leaks at exit. The heavy
-  # unity harnesses two at a time, as std-tsan (ci.yml).
+  # out-of-bounds, use-after-free, double free and leaks at exit. The default
+  # static size AND the _dyn geometry: rechunk_to(), rechunk_all_to() and the
+  # refill exist in _dyn builds only (rechunk_all_to() once walked a registry
+  # its own re-chunks reallocated, which only ASan sees). The unity harnesses
+  # one at a time (the heavy pool), as the UBSan job.
   x86-openmp-asan:
     name: x86-64, OpenMP, AddressSanitizer (${{ matrix.ref }})
     runs-on: ubuntu-24.04
@@ -169,8 +172,10 @@ jobs:
           -DCHUNK_SANITIZER=address
           -DCHUNK_CHECK_OPTIM=ON
           -DCHUNK_STATIC_SIZES=256
-          -DCHUNK_BUILD_DYN=OFF
+          -DCHUNK_BUILD_DYN=ON
           -DCHUNK_X86_MARCH=x86-64-v3
+          -DCMAKE_JOB_POOLS=heavy=1
+          -DCHUNK_HEAVY_JOB_POOL=heavy
       - name: Build and run the validation harnesses (check target)
         run: |
           ulimit -c unlimited
@@ -188,7 +193,9 @@ jobs:
         if: failure()
         with:
           name: asan-validation-binaries-${{ strategy.job-index }}
-          path: build/examples/validation/validation_*_256
+          path: |
+            build/examples/validation/validation_*_256
+            build/examples/validation/validation_*_dyn
           retention-days: 14
       # The cores, for a closer look with the binary above.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -560,9 +567,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: AddressSanitizer
-            cmake_args: -DCHUNK_SANITIZER=address -DCHUNK_BUILD_DYN=OFF
           # instrumented, a unity harness takes more than 7 GB: one at a time
+          - name: AddressSanitizer
+            cmake_args: -DCHUNK_SANITIZER=address -DCHUNK_BUILD_DYN=ON -DCMAKE_JOB_POOLS=heavy=1 -DCHUNK_HEAVY_JOB_POOL=heavy
           - name: UndefinedBehaviorSanitizer
             cmake_args: -DCHUNK_SANITIZER=undefined -DCHUNK_BUILD_DYN=ON -DCMAKE_JOB_POOLS=heavy=1 -DCHUNK_HEAVY_JOB_POOL=heavy
     env:
