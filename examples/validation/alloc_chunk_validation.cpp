@@ -54,6 +54,7 @@
 //            and take writes (they faulted on the old read-only block); the block stays intact
 //            ... and with the chunks still queued under the old value (OpenMP), the type-wide
 //            pass run after the call must not fold them onto the old block
+//   compress() written then put back to T{}: the call folds them, no chunk stays materialised
 //   nonzero T{} a class type whose T{} is not all-zero bytes (int v = 7): a fresh buffer holds
 //            T{}, with the standard allocator too
 //   mixed    a raw store of another value into a chunk preallocated from its
@@ -632,6 +633,33 @@ int case_redeclare_queued(const char* what, T to)
     return report(type_name<T>(), what, bad == 0, bad, 0, 0);
 }
 
+/// compress() is a compression pass, not a scan: chunks written and put back to T{} are queued
+/// (OpenMP) and folded by the call; none stays materialised.
+template <typename T>
+int case_compress_call()
+{
+    Arr<T>     arr(0);
+    const auto chunk_size = static_cast<int>(arr.chunk_size());
+    const int  count      = 3 * chunk_size;
+    arr.resize(count);
+    for (int index = 0; index < count; ++index)
+    {
+        arr[index] = ramp<T>(index + 1);
+    }
+    for (int index = 0; index < count; ++index)
+    {
+        arr[index] = T{};
+    }
+    arr.compress();
+    std::vector<T> ref(static_cast<std::size_t>(count), T{});
+    int            bad = mismatches<T>(arr, ref);
+    if (arr.written_chunk_count() != 0)
+    {
+        ++bad;
+    }
+    return report(type_name<T>(), "compress()", bad == 0, bad, 0, 0);
+}
+
 template <typename T>
 int all_cases()
 {
@@ -642,6 +670,7 @@ int all_cases()
         fails += case_from_constant<T>("second", second_value<T>());
     }
     fails += case_geometry<T>();
+    fails += case_compress_call<T>();
     if constexpr (chunk_config::use_zero_or_value && !std::is_same_v<T, bool>)
     {
         fails += case_redeclare<T>("redeclare", static_cast<T>(9));
