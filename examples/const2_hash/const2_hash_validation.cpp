@@ -29,17 +29,21 @@
 //            contents. Equal by operator== (padding is not part of the value),
 //            so one identifier; a hash of the bytes splits them in two.
 //  zero_sign {double x, y, z}: y = -0.0 in one chunk, +0.0 in the other.
-//            Equal, so one identifier; a hash of the bytes splits them.
+//            Equal by operator==, but not the same stored value: same_value()
+//            compares an aggregate member by member and keeps the sign of a
+//            zero (same_value.h), so two identifiers, and every element reads
+//            back with the sign it was written with.
 //
-// The first two only need a hash over all the bytes; the last two need the
-// member-wise hash (C++26 reflection, value_hash.h).
+// The first two only need a hash over all the bytes; padded needs the
+// member-wise hash (C++26 reflection, value_hash.h). Read-back is checked with
+// same_value(), the library's own identity, not operator==.
 //
 // Exit status 0 when every check holds.
 
 #include <cstring> // std::memset
 #include <utility> // std::as_const
 
-#include "chunk/zero_any_array.h" // shrink_array::zero_any::Array, SecondValueStats
+#include "chunk/zero_any_array.h" // shrink_array::zero_any::Array, SecondValueStats, same_value
 #include "chunk/runtime.h"        // release_chunk_pools, Runtime::shutdown
 #include "chunk/phases.h"         // parallel_phase
 #include "chunk/print.h"          // shrink_array::println
@@ -112,7 +116,7 @@ static int run_case(const char* name, int n_chunks, F f, std::size_t expected, b
         const auto& ca = std::as_const(a);
         for (int i = 0; i < n; ++i)
         {
-            if (!(ca[i] == f(i / cs)))
+            if (!sa::same_value(ca[i], f(i / cs)))
             {
                 ++bad;
             }
@@ -148,9 +152,9 @@ int main()
         "padded", 2, [](int j)
         { return with_padding<Padded>(j % 2 == 0 ? 0xAA : 0x55, [](Padded& v) { v.c = 1, v.i = 7; }); }, 1, true);
 
-    // One value, the signed zero of y alternating.
+    // Two values, told apart by the signed zero of y alone.
     bad +=
-        run_case<ZeroSign>("zero_sign", 2, [](int j) { return ZeroSign{1.0, j % 2 == 0 ? -0.0 : 0.0, 3.0}; }, 1, true);
+        run_case<ZeroSign>("zero_sign", 2, [](int j) { return ZeroSign{1.0, j % 2 == 0 ? -0.0 : 0.0, 3.0}; }, 2, true);
 
     sa::release_chunk_pools();
     sa::Runtime::shutdown();
