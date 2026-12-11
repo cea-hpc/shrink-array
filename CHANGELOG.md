@@ -122,6 +122,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- OMPT builds: `compress_now_and_trim_pools()` (through `TypeStateRegistry::trim_reuse_pools()`)
+  could deadlock in `SlabArena::advise_recycled()`. With `CHUNK_RECLAIM_THREADS` other than 1 the
+  advice runs from a team opened under the arena's lock; the team's `parallel_end` ran the phase
+  end on the same thread, whose arena report (`CHUNK_LOG=info` and above) takes that lock again.
+  The OMPT callbacks are now suspended around the call, as for the compression pass.
+
 - `pattern::Array::install_motif()` (and so `import_chunk()` of a motif chunk) stored a null values
   pointer and returned `true` when `MotifRegion<T>` refused the motif (no segment left for its size:
   the region full, or more than 16 chunk sizes used in a dynamic build). The chunk then read as a
