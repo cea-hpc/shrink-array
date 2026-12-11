@@ -1188,7 +1188,14 @@ T* ChunkBase<T, Derived>::map_first_value_buffer()
         arr[i] = first_value;
     }
 
-    mprotect(ptr, allocsize, PROT_READ);
+    // Read-only from here: the buffer is shared by every chunk compressed to the first
+    // value, a stray store through it would change them all. A failure would leave it
+    // writable without a word: fatal, as the mmap above.
+    if (mprotect(ptr, allocsize, PROT_READ) != 0)
+    {
+        CHUNK_INVARIANT_FAILED("mprotect(PROT_READ) of the first-value buffer ({} bytes) failed: {}", allocsize,
+                               std::strerror(errno));
+    }
     return arr;
 }
 

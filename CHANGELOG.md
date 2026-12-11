@@ -130,6 +130,10 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- The read-only first-value buffer: the result of its `mprotect(PROT_READ)` was ignored. A failure
+  left the buffer every chunk compressed to the first value shares writable, without a word: a stray
+  store through it would have changed them all. Fatal now, as a failed `mmap` of it already was.
+
 - `check_doxygen` needs Doxygen 1.9.8 (the version the documentation is made with), not 1.9: a
   1.9.1 reported 135 warning lines on sources it misreads, whatever the change under test; it is
   now skipped (77) before 1.9.8, as it was before 1.9.
