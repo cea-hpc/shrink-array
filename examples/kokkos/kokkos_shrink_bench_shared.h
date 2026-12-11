@@ -46,6 +46,10 @@ inline bool g_rechunk_dry    = false;
 /// --expect_demand: before each window, the fifteen main arrays told the chunks its write phases
 /// may materialise (device::Array::expect_phase_demand), not left to learn it by overflowing.
 inline bool g_expect_demand = false;
+/// --compress_only: 0 = none (zero_any as is), 1 = the bench's constants, 2 = {1.0} only.
+inline int  g_compress_only = 0;
+/// --temp: 1 = array_temp's run after the variants, 2 (--temp_only) = it alone.
+inline int  g_temp = 0;
 
 /// @brief One iteration's window and thresholds, the same for every run.
 struct Window

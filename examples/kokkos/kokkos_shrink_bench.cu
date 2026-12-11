@@ -83,6 +83,16 @@
  *                                     [--advisor_period n] [--rechunk_dry_run] [--advise_main]
  *                                     [--split_kernels] [--expect_demand]
  *                                     [--mask_scale x] [--conn_scale x] (shrink_bench's)
+ *                                     [--compress_only | --compress_only_short]
+ *                                     [--temp | --temp_only]
+ *          --compress_only (zero_any): the five double arrays built with a CompressOnly list of
+ *          every constant the phases write (1, 2, 3.5, 7, 10.5, 100): the compression as zero_any's,
+ *          the list's lookup on top. --compress_only_short: the list {1.0} alone; chunks uniform at
+ *          the other constants stay materialised (the memory rises, the checksums are unchanged).
+ *          --temp: array_temp (shrink_bench's, bench_array.h) run apart after the zero_any run,
+ *          --temp_only: it alone -- the flat view, device zero_any and device zero_any with
+ *          CompressOnly{ambient, preheat, melt}, same data: sweep and compress() times, buffers
+ *          held, memory, checksums (see the section on array_temp).
  *          zero_or_value declares the CPU bench's second values (bench_array.h): 1 for arr1 to
  *          arr3, 2 for arr4, 100 for arr5.
  *          The flat run comes first; each run frees its arrays before the next.
@@ -224,6 +234,24 @@ struct ShrinkStore
             a.push_back(new sk::Array<double, S, V>(
                 n, chunks / static_cast<unsigned long long>(g_arena_div) + 64, 0.0,
                 phase_append()));
+        }
+        if constexpr (V == sd::Variant::zero_any)
+        {
+            // --compress_only: the five double arrays take CompressOnly lists (device::Array::set_compress_only).
+            // 1: every constant the phases write (zero_any's behaviour, plus the list lookup);
+            // 2: {1.0} alone (chunks at the other constants stay materialised: more memory).
+            if (g_compress_only != 0)
+            {
+                const std::vector<double> list =
+                    g_compress_only == 1
+                        ? std::vector<double>{second_value_d, second_value_d1, second_value_d0, 2 * second_value_d0,
+                                              3 * second_value_d0, second_value_d2}
+                        : std::vector<double>{second_value_d};
+                for (auto* x : a)
+                {
+                    x->set_compress_only(list);
+                }
+            }
         }
         if constexpr (V == sd::Variant::zero_or_value)
         {
@@ -3697,6 +3725,228 @@ void report(const Result& s, const Result& f)
     std::printf("  checksums %s the flat run's\n", xsame ? "equal to" : "DIFFERENT from");
 }
 
+// ─── array_temp: what CompressOnly is for ─────────────────────────────────────────────────
+//
+// shrink_bench's array_temp (bench_array.h) on its own: a temperature field of known constants,
+// mostly the ambient, a sixteenth of it preheated, a sixteenth at 0 (no material); every
+// iteration a sweep of temp_sweep elements from the window's start (aligned to 1024) writes a
+// front at a value of its own (transient), the melt zone, the preheated zone and a non-uniform
+// patch, and one iteration in four brings the sweep back to the ambient. Three runs of the
+// same data: the flat view, device zero_any (every uniform chunk folds, the front's too) and
+// device zero_any with CompressOnly{ambient, preheat, melt} (a chunk at a front value stays
+// materialised). On the host the list spares the second-value registry one entry per iteration;
+// the device has no registry (the descriptor carries the constant), so what the list changes
+// here is what it keeps from folding: the buffers a front chunk takes back at the next sweep
+// (the time of the sweep and of compress()), against the memory it holds meanwhile.
+
+constexpr double temp_ambient    = 293.15;
+constexpr double temp_preheat    = 773.15;
+constexpr double temp_melt       = 1673.15;
+constexpr double temp_front_step = 0.001;
+constexpr Int    temp_sweep      = 8192;
+
+KOKKOS_INLINE_FUNCTION double temp_fill_value(Int i)
+{
+    const Int band = (i / temp_sweep) % 16;
+    return band == 7 ? temp_preheat : (band != 15 ? temp_ambient : 0.0);
+}
+
+/// @brief One iteration's sweep through the write access @p w (a view, or an array's).
+template <typename W>
+void temp_sweep_kernel(const W& w, Int sz, Int k, const Window& win)
+{
+    const Int    beg     = (win.start0 / 1024) * 1024;
+    const Int    end     = std::min(beg + temp_sweep, sz);
+    const double front   = temp_ambient + (temp_front_step * static_cast<double>(k + 1));
+    const bool   ambient = k % 4 == 0;
+    Kokkos::parallel_for(
+        "temp sweep", Kokkos::RangePolicy<>(beg, end), KOKKOS_LAMBDA(Int i) {
+            const Int offset = i - beg;
+            if (ambient)
+            {
+                w(i) = temp_ambient;
+            }
+            else if (offset < temp_sweep / 2)
+            {
+                w(i) = front;
+            }
+            else if (offset < 5 * temp_sweep / 8)
+            {
+                w(i) = temp_melt;
+            }
+            else if (offset < 3 * temp_sweep / 4)
+            {
+                w(i) = temp_preheat;
+            }
+            else if (offset < (3 * temp_sweep / 4) + 256)
+            {
+                w(i) = temp_ambient + (0.01 * static_cast<double>(offset % 7));
+            }
+        });
+}
+
+struct TempFlat
+{
+    Kokkos::View<double*> v;
+    explicit TempFlat(Int n) : v("array_temp", n) {}
+    void fill(Int sz) const
+    {
+        const auto x = v;
+        Kokkos::parallel_for("temp fill", sz, KOKKOS_LAMBDA(Int i) { x(i) = temp_fill_value(i); });
+        Kokkos::fence();
+    }
+    [[nodiscard]] Kokkos::View<double*> write() const
+    {
+        return v;
+    }
+    [[nodiscard]] Kokkos::View<double*> read() const
+    {
+        return v;
+    }
+    void end_write() const
+    {
+        Kokkos::fence();
+    }
+    [[nodiscard]] static unsigned long long compress()
+    {
+        return 0;
+    }
+    [[nodiscard]] static unsigned long long materialised()
+    {
+        return 0;
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return static_cast<double>(v.extent(0)) * sizeof(double);
+    }
+    [[nodiscard]] static const char* name()
+    {
+        return "Kokkos::View<double*>";
+    }
+};
+
+/// @tparam List true: the array is built with CompressOnly{ambient, preheat, melt}.
+template <bool List>
+struct TempDev
+{
+    using Arr = sk::Array<double, 1024, sd::Variant::zero_any>;
+    std::unique_ptr<Arr> a;
+    explicit TempDev(Int n)
+    {
+        const auto chunks = static_cast<unsigned long long>((n + 1023) / 1024);
+        a                 = std::make_unique<Arr>(n, chunks / static_cast<unsigned long long>(g_arena_div) + 64, 0.0,
+                                  static_cast<unsigned long long>(2 * temp_sweep) + 1024);
+        if constexpr (List)
+        {
+            a->set_compress_only(std::vector<double>{temp_ambient, temp_preheat, temp_melt});
+        }
+    }
+    void fill(Int sz) const
+    {
+        a->parallel_for_chunks(0, sz, KOKKOS_LAMBDA(Int i) { return temp_fill_value(i); });
+    }
+    [[nodiscard]] auto write() const
+    {
+        return a->write();
+    }
+    [[nodiscard]] auto read() const
+    {
+        return a->read();
+    }
+    void end_write() const
+    {
+        a->end_write();
+    }
+    [[nodiscard]] unsigned long long compress() const
+    {
+        return a->compress();
+    }
+    [[nodiscard]] unsigned long long materialised() const
+    {
+        return a->materialised();
+    }
+    [[nodiscard]] double bytes() const
+    {
+        return static_cast<double>(a->bytes());
+    }
+    [[nodiscard]] static const char* name()
+    {
+        return List ? "device zero_any, CompressOnly{ambient, preheat, melt}" : "device zero_any (plain)";
+    }
+};
+
+struct TempResult
+{
+    double             fill = 0, init_compress = 0, sweep = 0, compress = 0, check = 0, gb_end = 0;
+    double             mat_mean = 0; ///< chunks holding a buffer after a compress(), averaged
+    unsigned long long mat_end = 0;
+};
+
+template <typename Store>
+TempResult run_temp(Int sz, Int iters, Int compress_every, const std::vector<Window>& windows)
+{
+    std::printf("\n== array_temp: %s ==\n", Store::name());
+    TempResult r;
+    Store      st(sz);
+    r.fill          = timed([&] { st.fill(sz); });
+    r.init_compress = timed([&] { (void)st.compress(); });
+    double mat_sum  = 0;
+    long   n_mat    = 0;
+    for (Int k = 0; k < iters; ++k)
+    {
+        const Window& win = windows[static_cast<std::size_t>(k)];
+        r.sweep += timed(
+            [&]
+            {
+                const auto w = st.write();
+                temp_sweep_kernel(w, sz, k, win);
+                st.end_write();
+            });
+        if ((k + 1) % compress_every == 0)
+        {
+            r.compress += timed([&] { (void)st.compress(); });
+            mat_sum += static_cast<double>(st.materialised());
+            ++n_mat;
+        }
+    }
+    const auto rd = st.read();
+    double sum    = 0;
+    Kokkos::parallel_reduce(
+        "temp checksum", sz, KOKKOS_LAMBDA(Int i, double& s) { s += rd(i); }, sum);
+    r.check    = sum;
+    r.mat_mean = n_mat > 0 ? mat_sum / static_cast<double>(n_mat) : 0.0;
+    r.mat_end  = st.materialised();
+    r.gb_end   = st.bytes() / 1e9;
+    std::printf("  chunks holding a buffer after a compress(): %.1f on average, %llu at the end of %llu; %.3f GB; "
+                "checksum %.12g\n",
+                r.mat_mean, r.mat_end, static_cast<unsigned long long>((sz + 1023) / 1024), r.gb_end, r.check);
+    return r;
+}
+
+void run_temp_bench(Int sz, Int iters, Int compress_every, const std::vector<Window>& windows)
+{
+    std::printf("\n== array_temp (CompressOnly's workload): sweep of %lld elements, %lld iterations ==\n",
+                static_cast<long long>(temp_sweep), static_cast<long long>(iters));
+    const TempResult f = run_temp<TempFlat>(sz, iters, compress_every, windows);
+    const TempResult p = run_temp<TempDev<false>>(sz, iters, compress_every, windows);
+    const TempResult l = run_temp<TempDev<true>>(sz, iters, compress_every, windows);
+    const auto       row = [&](const char* what, const TempResult& x)
+    {
+        std::printf("  %-28s fill %9.3f ms  sweeps %10.3f ms (%5.2fx flat)  compress() %10.3f ms  %.3f GB  buffers %.1f\n",
+                    what, x.fill * 1e3, x.sweep * 1e3, f.sweep > 0 ? x.sweep / f.sweep : 0.0, x.compress * 1e3, x.gb_end,
+                    x.mat_mean);
+    };
+    std::printf("\n-- array_temp, the three runs --\n");
+    row("flat view", f);
+    row("zero_any, plain", p);
+    row("zero_any, CompressOnly", l);
+    std::printf("  CompressOnly against plain: sweeps %.2fx, compress() %.2fx, memory %.1f%%\n",
+                p.sweep > 0 ? l.sweep / p.sweep : 0.0, p.compress > 0 ? l.compress / p.compress : 0.0,
+                p.gb_end > 0 ? 100.0 * l.gb_end / p.gb_end : 0.0);
+    const bool same = p.check == f.check && l.check == f.check;
+    std::printf("  checksums %s the flat run's\n", same ? "equal to" : "DIFFERENT from");
+}
+
 /// @brief The three stores of one chunk size and variant.
 template <unsigned int S, sd::Variant V>
 struct Stores
@@ -3773,6 +4023,14 @@ int main(int argc, char** argv)
             {
                 g_expect_demand = true;
             }
+            else if (a == "--compress_only" || a == "--compress_only_short")
+            {
+                g_compress_only = a == "--compress_only" ? 1 : 2;
+            }
+            else if (a == "--temp" || a == "--temp_only")
+            {
+                g_temp = a == "--temp" ? 1 : 2;
+            }
             else if (a == "--no_others")
             {
                 no_others = true;
@@ -3837,6 +4095,11 @@ int main(int argc, char** argv)
     try
     {
         const std::vector<Window> windows  = make_windows(sz, interval, iters);
+        if (g_temp == 2)
+        {
+            run_temp_bench(sz, iters, compress_every, windows);
+            return 0;
+        }
         const bool                with_ten = !no_others;
 #ifndef CHUNK_KSB_SPLIT
         if (g_split)
@@ -3874,11 +4137,18 @@ int main(int argc, char** argv)
         // --split_kernels: after each fused run, the same variant with one kernel per array.
         if (any)
         {
-            one(std::type_identity<Stores<1024, Variant::zero_any>>{}, "zero_any, S = 1024");
+            one(std::type_identity<Stores<1024, Variant::zero_any>>{},
+                g_compress_only == 0   ? "zero_any, S = 1024"
+                : g_compress_only == 1 ? "zero_any, CompressOnly{1, 2, 3.5, 7, 10.5, 100}, S = 1024"
+                                       : "zero_any, CompressOnly{1}, S = 1024");
             if (g_split)
             {
                 split_one(ksb::run_split_zero_any, "zero_any, split kernels");
             }
+        }
+        if (g_temp == 1)
+        {
+            run_temp_bench(sz, iters, compress_every, windows);
         }
         if (zero)
         {
