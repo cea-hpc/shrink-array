@@ -29,7 +29,8 @@
  *            A  a short list (scanned) and a long one (searched by halves),
  *               duplicates dropped; an empty list is zero_any's behaviour;
  *            B  the list follows a copy, a copy-assignment, a move, and
- *               resize() keeps it;
+ *               resize() keeps it; a move-assignment gives the target the
+ *               source's list and leaves the source none;
  *            C  import_array() of an unfiltered array's state applies the
  *               target's list: an unlisted constant is imported as elements;
  *            D  (CHUNK_DYNAMIC) the list survives a re-chunk to 2S, and the
@@ -213,6 +214,22 @@ int run(int argc, char** argv)
         expect_eq("resized: list size", static_cast<long>(moved.compress_only_values().size()), 2);
         fill(moved, nch, chunk_sz);
         expect_state("resized", moved, nch, chunk_sz, true);
+
+        // Move-assignment: the target's own list {2, 3} goes, the source's {1, -1}
+        // comes, and the source, empty and valid, is left with none.
+        Arr target(n, CompressOnly{2.0, 3.0});
+        Arr source(n, CompressOnly{1.0, -1.0});
+        fill(target, nch, chunk_sz);
+        target = std::move(source);
+        expect_eq("move-assigned: list size", static_cast<long>(target.compress_only_values().size()), 2);
+        target.resize(n);
+        fill(target, nch, chunk_sz);
+        expect_state("move-assigned", target, nch, chunk_sz, true);
+        expect_eq("moved-from: list size", static_cast<long>(source.compress_only_values().size()),
+                  0); // NOLINT(bugprone-use-after-move)
+        source.resize(n);
+        fill(source, nch, chunk_sz);
+        expect_state("moved-from", source, nch, chunk_sz, false);
 
         // C: import of an unfiltered array's state.
         println("C  import");

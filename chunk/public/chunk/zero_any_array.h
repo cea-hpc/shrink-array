@@ -224,6 +224,12 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
         }
     }
 
+    /// @brief Forget this array's CompressOnly list: any value is allowed again.
+    void drop_compress_only() noexcept
+    {
+        ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)].reset();
+    }
+
   public:
     /// @brief Re-chunk hook: the temporary takes this array's CompressOnly list
     ///        before its refill compresses (it becomes this array's identity at the swap).
@@ -632,6 +638,8 @@ class Array : public ArrayImpl<Array<T, IntType>>
      * @brief Move-assign: this array's own contents are released (clear()),
      *        then it takes @p other's -- chunks, geometry and identity, by the
      *        same exchange as swap(); @p other is left empty and valid.
+     *        This array takes @p other's CompressOnly list, and @p other keeps none
+     *        (the exchange would hand it this array's old one).
      * @details This array's old chunks are released first (candidates purged); the moved
      *          chunks keep their metadata rows (array_id). Sequential context, as clear().
      * @note noexcept, as the move constructor: a failure here terminates.

@@ -955,6 +955,9 @@ zero_any::Array<T, IntType>& zero_any::Array<T, IntType>::operator=(Array&& othe
     {
         this->clear();
         this->swap_storage_and_identity(other);
+        // The CompressOnly list goes with the identity: other now holds the one
+        // this array had. A moved-from array is empty, with no list of its own.
+        other.drop_compress_only();
     }
     return *this;
 }
