@@ -1051,7 +1051,11 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
                         }
                         span_mixed = (differ != 0);
                     }
-                    if (!span_mixed)
+                    // A value outside the array's CompressOnly list is no constant
+                    // it may hold (as fill_range): the copy below materialises the
+                    // chunk, and the pass it is queued for refuses it.
+                    if (!span_mixed && (same_value(v0, static_cast<T>(Arr::ChunkType::first_value)) ||
+                                        Arr::ProxyType::allows_second_value(arr.array_id_, v0)))
                     {
                         ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(ci), arr.array_id_, v0);
                         continue;
@@ -1359,7 +1363,12 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
             // buffer is freed by a pass, which waits out the readers).
             if constexpr (fills_constant_by_state_v<Arr> && raw_fillable_v<T>)
             {
-                if (same && lo == c_begin && hi == c_end && !materialised(arr, ch, second_index) && !ch.pending_any())
+                // Not to a value outside the array's CompressOnly list (as
+                // fill_range): the store below materialises the chunk.
+                const bool allowed = same_value(static_cast<T>(v0), static_cast<T>(ChunkType::first_value)) ||
+                                     Arr::ProxyType::allows_second_value(arr.array_id_, static_cast<T>(v0));
+                if (same && allowed && lo == c_begin && hi == c_end && !materialised(arr, ch, second_index) &&
+                    !ch.pending_any())
                 {
                     if (Mgr::must_defer_write(ch))
                     {

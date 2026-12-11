@@ -33,7 +33,10 @@
  *            C  import_array() of an unfiltered array's state applies the
  *               target's list: an unlisted constant is imported as elements;
  *            D  (CHUNK_DYNAMIC) the list survives a re-chunk to 2S, and the
- *               refill and the next pass apply it at the new geometry.
+ *               refill and the next pass apply it at the new geometry;
+ *            E  fill_range, copy_range and their _mt forms, a whole chunk at
+ *               a time over compressed chunks: a chunk takes a constant by
+ *               its state alone only if the list holds the value.
  *
  *          Usage: compress_only_validation [chunks]
  */
@@ -47,6 +50,7 @@
 #include "chunk/internal/chunk_traits.h"      // forward decls (zero_any::Chunk) + default IntType = int
 #include "chunk/zero_any_array.h"             // zero_any::Array, CompressOnly
 #include "chunk/chunk_exchange.h"             // export_array, import_array (C)
+#include "chunk/range_ops.h"                  // fill_range, copy_range, fill_range_mt, copy_range_mt (E)
 #include "chunk/runtime.h"                    // Runtime::init
 #include "chunk/config.h"                     // chunk_config::use_zero_any, build_config::needs_explicit_phases
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_MAX_THREADS
@@ -121,9 +125,9 @@ static void expect_eq(const std::string& where, long got, long want)
     }
 }
 
-/// @brief Every element reads back value_of(its chunk) and the compressed chunks are
+/// @brief Every element reads back value_of(its chunk + @p rot) and the compressed chunks are
 ///        exactly the listed ones (@p filtered) or all of them (not @p filtered).
-static void expect_state(const std::string& where, const Arr& arr, long nch, long chunk_sz, bool filtered)
+static void expect_state(const std::string& where, const Arr& arr, long nch, long chunk_sz, bool filtered, long rot = 0)
 {
     long bad_values = 0;
     long bad_state  = 0;
@@ -131,9 +135,9 @@ static void expect_state(const std::string& where, const Arr& arr, long nch, lon
     {
         for (long k = 0; k < chunk_sz; ++k)
         {
-            bad_values += arr[static_cast<int>(j * chunk_sz + k)] != value_of(j) ? 1 : 0;
+            bad_values += arr[static_cast<int>(j * chunk_sz + k)] != value_of(j + rot) ? 1 : 0;
         }
-        const bool want_written = filtered && !listed(j);
+        const bool want_written = filtered && !listed(j + rot);
         bad_state += arr.written(static_cast<int>(j * chunk_sz)) != want_written ? 1 : 0;
     }
     expect_eq(where + ": wrong values", bad_values, 0);
@@ -236,6 +240,54 @@ int run(int argc, char** argv)
             set_active_chunk_size(ambient);
             set_thread_chunk_size(ambient);
         }
+
+        // E: the range writes, chunk j whole at value_of(j + rot) over the state of
+        // fill(): a chunk compressed at 1 receives 2, one at T{} receives 1.
+        println("E  range writes");
+        const auto range_case = [&](const std::string& name, long rot, bool in_region, auto&& write_chunk)
+        {
+            Arr ranged(n, CompressOnly{1.0, -1.0});
+            fill(ranged, nch, chunk_sz);
+            if (in_region)
+            {
+                const auto nc = static_cast<int>(nch);
+#pragma omp parallel
+                {
+                    begin_phase();
+#pragma omp for schedule(static)
+                    for (int j = 0; j < nc; ++j)
+                    {
+                        write_chunk(ranged, static_cast<long>(j), value_of(j + rot));
+                    }
+                }
+            }
+            else
+            {
+                for (long j = 0; j < nch; ++j)
+                {
+                    write_chunk(ranged, j, value_of(j + rot));
+                }
+            }
+            end_phase();
+            expect_state(name, ranged, nch, chunk_sz, true, rot);
+        };
+        const auto lo_of = [chunk_sz](long j) { return static_cast<std::size_t>(j * chunk_sz); };
+        const auto hi_of = [chunk_sz](long j) { return static_cast<std::size_t>((j + 1) * chunk_sz); };
+        range_case("fill_range", 1, false, [&](Arr& a, long j, double v) { fill_range(a, lo_of(j), hi_of(j), v); });
+        range_case("copy_range", 2, false,
+                   [&](Arr& a, long j, double v)
+                   {
+                       const std::vector<double> src(static_cast<std::size_t>(chunk_sz), v);
+                       copy_range(a, lo_of(j), hi_of(j), src.begin());
+                   });
+        range_case("fill_range_mt", 1, true,
+                   [&](Arr& a, long j, double v) { fill_range_mt(a, lo_of(j), hi_of(j), v); });
+        range_case("copy_range_mt", 2, true,
+                   [&](Arr& a, long j, double v)
+                   {
+                       const std::vector<double> src(static_cast<std::size_t>(chunk_sz), v);
+                       copy_range_mt(a, lo_of(j), hi_of(j), src.begin());
+                   });
     }
 
     println("=== {} ===", fails ? "COMPRESS_ONLY FAILED" : "COMPRESS_ONLY OK");
