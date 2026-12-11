@@ -130,6 +130,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `bool_arrays` example under the std backend (`-DCHUNK_THREADS=std`): its loop was a
+  `#pragma omp for` inside `parallel_phase()`, ignored there, so every rank wrote every element
+  (a data race TSan reports). The team shares the loop itself now,
+  `pmp::current_team().for_static_chunks(0, n, 1, ...)`, on every backend (as `getting_started`).
+
 - `zero::Array::compress()` called inside a parallel region by several threads at once, each on
   its own array, every thread draining every rank's candidate list at the same time: corrupted
   lists, `std::length_error` or SIGSEGV (`multi_mat` under OpenMP aborted on every run, since the
