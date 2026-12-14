@@ -92,7 +92,9 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
-    if constexpr (!build_config::use_openmp)
+    // OMPT builds fold the queued chunks at the end of a region: the range writes of
+    // section E, made outside any, need the explicit pass as the other backends do.
+    if constexpr (!build_config::use_openmp || build_config::has_ompt)
     {
         Arr::make_block_compression();
     }

@@ -778,6 +778,19 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
             drained = true;
         }
     }
+    else if constexpr (chunk_config::use_fast_block_compression)
+    {
+        // OMPT builds: the queued candidates fold at the end of the next region, and a
+        // write made outside any region (the caller's serial code) has none to come.
+        // Drain this array's own candidates, as zero::Array::compress() does --
+        // drain_candidates() opens no region (the LLVM OpenMP runtime bug noted at
+        // compress()).
+        if (!chunk_config::aggressive_compression() && !CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            this->drain_candidates();
+            drained = true;
+        }
+    }
 
     std::vector<int> chunks_at_first;
     std::vector<int> chunks_at_second;

@@ -130,6 +130,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value::Array::compress()` in OMPT builds (clang, libomp): the chunks queued by writes
+  made outside any parallel region were not folded -- their pass comes at the end of the next
+  region -- and the audit left them materialised. `compress()` now drains this array's
+  candidates first in those builds too, as `zero::Array::compress()` does. Seen in the clang
+  nightly (`alloc_chunk_validation` zero_or_value, case `compress()`).
+
 - `bool_arrays` example under the std backend (`-DCHUNK_THREADS=std`): its loop was a
   `#pragma omp for` inside `parallel_phase()`, ignored there, so every rank wrote every element
   (a data race TSan reports). The team shares the loop itself now,
