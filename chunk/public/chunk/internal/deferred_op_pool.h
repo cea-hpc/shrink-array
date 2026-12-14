@@ -73,6 +73,27 @@ class TCTypeAllocator
     {
         return static_cast<std::byte*>(::operator new(sizeof(T)));
     }
+
+    /// @brief Always false: every element is free-able here, none goes back to an owner.
+    static bool free_to_owner(std::byte*) noexcept
+    {
+        return false;
+    }
+    /// @brief Always false: no other thread hands blocks back.
+    static bool has_remote() noexcept
+    {
+        return false;
+    }
+    /// @brief nullptr: no list of blocks handed back.
+    static void* take_remote() noexcept
+    {
+        return nullptr;
+    }
+    /// @brief nullptr: the end of the (empty) list.
+    static void* next_remote(void*) noexcept
+    {
+        return nullptr;
+    }
 };
 } // namespace fast_alloc
 #endif
