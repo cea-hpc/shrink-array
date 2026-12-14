@@ -188,7 +188,8 @@ class RechunkDecider
 
     /// @brief One-call convenience: analyse @p arr, apply the memory +
     ///        hysteresis policy, and re-chunk it when warranted (no-op in
-    ///        static builds). True iff a re-chunk was decided this tick.
+    ///        static builds). True iff a re-chunk was decided this tick and
+    ///        done: one rechunk_to() refused is neither logged nor measured.
     template <typename T, typename Arr>
     bool consider(Arr& arr, int tick, int iter, const char* name);
 

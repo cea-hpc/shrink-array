@@ -139,6 +139,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `rechunk_to()` on a `reserve()`d, empty array changes its geometry and keeps the capacity: it
+  stayed at the old size with a `set_chunk_size refused` warning. `RechunkDecider::consider()`
+  logs and measures only a re-chunk that was done: a refused one booked an event, then an
+  "after" measurement of no gain banned coarsening the array for the rest of the run (audit B9).
+  `advisor_edge_validation`: cases `reserved`, `phantom`.
+
 - Documentation against the code (audit E3, E5): the default of `CHUNK_LOG` is
   `warn,rechunk=info`, not "warnings and errors only" (README, `docs/api.md`, `log.h`);
   `CHUNK_VARIANTS` (environment_variables.md), `CHUNK_RECHUNK_SWEEP_ADVISE`,

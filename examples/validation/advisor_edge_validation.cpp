@@ -38,12 +38,20 @@
 //   forget     RechunkDecider::forget() drops an array's state; the same
 //              array otherwise keeps it; a copy has another instance number
 //              and an assignment changes none.
+//   reserved   rechunk_to() on a reserve()d, empty array changes its
+//              geometry and keeps the capacity: set_chunk_size() refused
+//              (the array has chunks) and the geometry stayed;
+//   phantom    RechunkDecider::consider() logs only a re-chunk that was done:
+//              a refused rechunk_to() (forced to a size that is not one)
+//              booked an event, and an "after" measurement of no gain then
+//              banned coarsening the array.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
 #include <array>       // std::array (the room of the reuse case)
 #include <cstddef>     // std::byte, std::size_t
 #include <cstdint>     // std::uint64_t
+#include <cstdio>      // std::tmpfile, std::fscanf
 #include <memory>      // std::construct_at, std::destroy_at
 #include <type_traits> // std::conditional_t
 
@@ -215,13 +223,84 @@ int forget_drops_the_state()
     return report("forget", fails == 0);
 }
 
+/// A reserve()d array is re-chunked: the new geometry, the capacity kept,
+/// the ambient size untouched, and the array usable at its new size.
+int reserved_array_rechunks()
+{
+    int                fails   = 0;
+    const unsigned int ambient = active_chunk_size();
+    Arr                array;
+    array.reserve(n_large);
+    const unsigned int from = array.chunk_size();
+    const unsigned int to   = from >= 1024U ? from / 2U : from * 2U;
+    array.rechunk_to(to);
+    fails += array.chunk_size() != to;
+    fails += !array.empty();
+    fails += array.capacity() < static_cast<std::size_t>(n_large);
+    fails += active_chunk_size() != ambient;
+    array.resize(n_large);
+    array[n_large - 1] = 3.;
+    fails += array.chunk_size() != to || static_cast<double>(array[n_large - 1]) != 3.;
+    return report("reserved", fails == 0);
+}
+
+/// The re-chunks print_rechunk_log() reports.
+int logged_rechunks(const RechunkDecider& decider)
+{
+    std::FILE* const out = std::tmpfile();
+    if (out == nullptr)
+    {
+        return -1;
+    }
+    decider.print_rechunk_log(out);
+    std::rewind(out);
+    int count = -1;
+    if (std::fscanf(out, "Re-chunks performed: %d", &count) != 1) // NOLINT(cert-err34-c)
+    {
+        count = -1;
+    }
+    std::fclose(out);
+    return count;
+}
+
+/// A refused rechunk_to() is not an event; a reserve()d array that the
+/// decider coarsens is re-chunked for real.
+int refused_rechunk_is_not_logged()
+{
+    int fails = 0;
+    {
+        RechunkPolicy policy = quick_dry_policy();
+        policy.dry_run       = false;
+        policy.force_size    = 100; // neither a power of two nor a multiple of 64
+        RechunkDecider decider(policy);
+        Arr            array(n_small);
+        const unsigned from = array.chunk_size();
+        fails += decides(decider, array, 0, 2);
+        fails += array.chunk_size() != from;
+        fails += logged_rechunks(decider) != 0;
+    }
+    {
+        RechunkPolicy policy = quick_dry_policy();
+        policy.dry_run       = false;
+        RechunkDecider decider(policy);
+        Arr            array;
+        array.reserve(n_large);
+        const unsigned from = array.chunk_size();
+        fails += !decides(decider, array, 0, 0); // one tick: one coarsening
+        fails += array.chunk_size() == from;
+        fails += logged_rechunks(decider) != 1;
+    }
+    return report("phantom", fails == 0);
+}
+
 } // namespace
 
 int run(int /*argc*/, char** /*argv*/)
 {
     Runtime::init(true);
     const int fails = ban_holds_without_a_cap() + analyze_without_scans() + chunk_copy_assignment() +
-                      address_reuse_starts_afresh() + forget_drops_the_state();
+                      address_reuse_starts_afresh() + forget_drops_the_state() + reserved_array_rechunks() +
+                      refused_rechunk_is_not_logged();
     println("{}", fails ? "advisor_edge_validation: FAILED" : "advisor_edge_validation: OK");
     return fails ? 1 : 0;
 }

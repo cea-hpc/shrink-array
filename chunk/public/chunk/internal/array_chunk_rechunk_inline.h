@@ -89,11 +89,25 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     if (total <= 0)
     {
         // Nothing to move: the array's own geometry only (legal on an empty array).
-        // set_chunk_size() also makes new_size the calling thread's active size;
-        // put back the geometry this call found, as the path below does on exit,
-        // or every array built afterwards would be born at new_size.
+        // A reserve()d array has chunks and no element: set_chunk_size() refuses
+        // a new size while chunks exist, so its storage is released and the
+        // capacity reserved again at new_size (no element to keep; the chunk
+        // count follows the new size). set_chunk_size() also makes new_size
+        // the calling thread's active size -- the size reserve() allocates at
+        // -- so put back the geometry this call found only afterwards, as the
+        // path below does on exit, or every array built afterwards would be
+        // born at new_size.
+        const auto         reserved       = self().capacity();
         const unsigned int saved_g_active = active_chunk_size();
+        if (reserved != 0)
+        {
+            self().clear();
+        }
         self().set_chunk_size(new_size);
+        if (reserved != 0)
+        {
+            self().reserve(static_cast<IndexType>(reserved));
+        }
         set_active_chunk_size(saved_g_active);
         set_thread_chunk_size(old_size);
         return;
