@@ -130,6 +130,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `shrink_array::tbb::parallel_for` on the serial backend: the body ran without
+  `finalize_parallel_phase()`, which a serial build needs for `zero_any` and `pattern` (it drains
+  their compression backlog): chunks made constant by the call stayed materialised (all 64 of
+  the `tbb_validation` case, before). The adaptor now ends the phase on every backend.
+  `docs/api.md` and `phases.h` no longer call the phase functions no-ops in serial builds.
+
 - `zero_or_value::Array::compress()` in OMPT builds (clang, libomp): the chunks queued by writes
   made outside any parallel region were not folded -- their pass comes at the end of the next
   region -- and the audit left them materialised. `compress()` now drains this array's

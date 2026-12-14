@@ -72,7 +72,8 @@
  *    CHUNK_THREAD_CAPACITY.
  *  - serial: the library is not thread-safe, so the body runs on the
  *    calling thread over the whole range (the index form: every index in
- *    order), without TBB.
+ *    order), without TBB, then finalize_parallel_phase() -- not a no-op
+ *    there: it drains the zero_any family's compression backlog.
  *  - openmp: refused at compile time. OpenMP numbers only its own threads:
  *    every TBB thread would be rank 0 and share one queue.
  *
@@ -328,7 +329,8 @@ template <typename Body>
  * @param body  called with each piece, `body(Range&)` as TBB calls it
  * @param extra the partitioner and / or the task_group_context of
  *              oneapi::tbb::parallel_for, passed on as they are
- * @details Serial backend: body(a copy of @p range), on the calling thread.
+ * @details Serial backend: body(a copy of @p range), on the calling thread,
+ *          then finalize_parallel_phase().
  */
 template <typename Range, typename Body, typename... Extra>
     requires(!std::integral<Range>)
@@ -337,7 +339,10 @@ void parallel_for(const Range& range, const Body& body, Extra&&... extra)
     static_assert(internal::backend_supported<Body>, SHRINK_TBB_ADAPTOR_OPENMP_REFUSED);
     if constexpr (pmp::backend == pmp::BackendKind::serial)
     {
-        Range whole = range;
+        // The phase ends here too: a serial build's finalize_parallel_phase() drains the
+        // zero_any family's backlog, which no write may reach again.
+        const internal::PhaseEnd end;
+        Range                    whole = range;
         body(whole);
         ((void)extra, ...);
     }
@@ -359,7 +364,8 @@ void parallel_for(const Range& range, const Body& body, Extra&&... extra)
  * @param extra partitioner and / or task_group_context
  * @details Run on a blocked_range of the iteration numbers (grain 1, as
  *          TBB's own index form): begin_parallel_phase() once per piece.
- *          Serial backend: every index in order, on the calling thread.
+ *          Serial backend: every index in order, on the calling thread,
+ *          then finalize_parallel_phase().
  */
 template <std::integral Index, typename Function, typename... Extra>
     requires std::invocable<const Function&, Index>
@@ -373,6 +379,11 @@ void parallel_for(Index first, Index last, Index step, const Function& f, Extra&
     const Index n = internal::iterations(first, last, step);
     if constexpr (pmp::backend == pmp::BackendKind::serial)
     {
+        if (n == 0)
+        {
+            return; // no index, no phase, as the other backends
+        }
+        const internal::PhaseEnd end; // as the range form
         for (Index k = 0; k < n; ++k)
         {
             f(static_cast<Index>(first + (k * step)));

@@ -173,8 +173,11 @@ Every variant and element type but `Bit` (BitArray). Call them after the phase, 
 
 ## 6. OpenMP phases
 
-`chunk/phases.h`. Needed only when `build_config::needs_explicit_phases` (GCC's libgomp); no-ops
-otherwise, and in serial builds.
+`chunk/phases.h`. Needed when `build_config::needs_explicit_phases` (no OMPT tool: GCC's libgomp,
+the std backend, the serial one); no-ops with the OMPT tool. In a serial build
+`begin_parallel_phase()` does nothing, but `finalize_parallel_phase()` drains the compression
+backlog of `zero_any` and `pattern`: call it after the writes, or chunks made constant stay
+materialised.
 
 | call | where |
 |---|---|

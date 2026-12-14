@@ -180,8 +180,11 @@ phase, comme `fill_range`.
 
 ## 6. Phases OpenMP
 
-`chunk/phases.h`. Nécessaires seulement quand `build_config::needs_explicit_phases` (libgomp de GCC) ; sans
-effet sinon, et dans les builds séquentiels.
+`chunk/phases.h`. Nécessaires quand `build_config::needs_explicit_phases` (pas d'outil OMPT : libgomp de
+GCC, backend std, backend séquentiel) ; sans effet avec l'outil OMPT. Dans un build séquentiel,
+`begin_parallel_phase()` ne fait rien, mais `finalize_parallel_phase()` vide la file de compression de
+`zero_any` et `pattern` : l'appeler après les écritures, sinon des chunks devenus constants restent
+matérialisés.
 
 | appel | où |
 |---|---|
