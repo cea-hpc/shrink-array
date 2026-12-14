@@ -150,10 +150,10 @@ fait 166 instructions en `zero` (environ 9 ns), 202 en `zero_or_value` (10 ns) e
 | appel | contexte |
 |---|---|
 | `fill_range(a, first, last, v)` | séquentiel : `[first, last)` mis à `v` |
-| `copy_range(a, first, last, src_first)` | séquentiel : `[first, last)` copié depuis un itérateur |
+| `copy_range(a, first, last, src_first)` | séquentiel : `[first, last)` copié depuis un itérateur, qui ne doit pas lire `a` (aucune gestion du recouvrement : un itérateur sur `a` lit des éléments déjà écrasés) |
 | `fill_range_mt(a, first, last, v)` | appelable par plusieurs threads à la fois, sur des plages disjointes (un chunk peut être partagé) |
-| `copy_range_mt(a, first, last, src_first)` | `copy_range`, appelable comme `fill_range_mt` |
-| `transform_range_mt(a, first, last, src_first, op)` | l'élément `i` reçoit `op(*(src_first + (i - first)))`, appelable comme `fill_range_mt` ; `op` ne doit pas toucher `a` |
+| `copy_range_mt(a, first, last, src_first)` | `copy_range`, appelable comme `fill_range_mt` ; la source ne doit pas lire `a` non plus |
+| `transform_range_mt(a, first, last, src_first, op)` | l'élément `i` reçoit `op(*(src_first + (i - first)))`, appelable comme `fill_range_mt` ; ni la source ni `op` ne doivent toucher `a` |
 | `transform_ranges_mt(a, first, last, op, b, c, ...)` | l'élément `i` reçoit `op(b[i], c[i], ...)`, calculé chunk par chunk : les sources (tableaux compressés ou conteneurs contigus) sont lues par blocs, `op` tourne dans une boucle que le compilateur peut vectoriser, et sur un intervalle où toutes les sources sont compressées `op` n'est appelé qu'une fois et son résultat remplit l'intervalle comme le ferait `fill_range_mt` : aucune écriture si le chunk cible tient déjà cette constante, sinon le chunk prend un tampon et la passe de compression suivante le replie ; appelable comme `fill_range_mt`. Aucune source ne doit être `a`, ni être écrite pendant l'appel |
 | `for_each_value(a, first, last, f)` | lecture : `f(v)` sur chaque élément, une section de lecture par bloc |
 | `for_each_span(a, first, last, f)` | lecture : `f(std::span<const T>)` par bloc (une boucle vectorisable) ; un chunk compressé en `f(v, count)` quand `f` l'accepte. Un `std::vector` est un seul span |
@@ -265,8 +265,9 @@ Variables d'environnement et options de build : [variables_environnement_fr.md](
 Tous les messages des deux bibliothèques passent par un seul journal (`chunk/log.h`, espace de
 noms `shrink_array::logging`) : un niveau (`error`, `warn`, `info`, `debug`, `trace`) et un canal
 (`general`, `env`, `alloc`, `arena`, `pool`, `rechunk`, `drain`, `compress`, `recycle`, `ledger`,
-`ompt`, `affinity`, `advisor`, `memory`). Par défaut, les avertissements et les erreurs sont
-écrits, une ligne chacun, sur stderr :
+`ompt`, `affinity`, `advisor`, `memory`). Par défaut (`warn,rechunk=info`), les avertissements et les
+erreurs sont écrits, une ligne chacun, sur stderr, et le canal `rechunk` ajoute une ligne par
+re-chunk que l'advisor applique :
 
 ```
 [shrink_array][rechunk][W][12345] rechunk_to(48) refused: a chunk size must be a power of two or a multiple of 64

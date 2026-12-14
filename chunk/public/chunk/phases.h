@@ -19,7 +19,8 @@
 /**
  * @file phases.h
  * @brief Parallel-phase transition hooks of the chunk library: the phase
- *        contract (docs/threading_backends.md, section 2).
+ *        contract (docs/api.md section 6; history and rationale in
+ *        docs/threading_backends.md, section 2).
  *
  * The library defers two kinds of work to well-defined points of the OpenMP
  * lifecycle rather than doing it inline at each write:

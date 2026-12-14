@@ -144,10 +144,10 @@ took 0.42 to 0.60 s element by element and 0.018 to 0.022 s through `copy_range`
 | call | context |
 |---|---|
 | `fill_range(a, first, last, v)` | sequential: `[first, last)` set to `v` |
-| `copy_range(a, first, last, src_first)` | sequential: `[first, last)` copied from an iterator |
+| `copy_range(a, first, last, src_first)` | sequential: `[first, last)` copied from an iterator, which must not read `a` (no overlap handling: an iterator into `a` reads elements already overwritten) |
 | `fill_range_mt(a, first, last, v)` | callable by several threads at once, on disjoint ranges (a chunk may be shared) |
-| `copy_range_mt(a, first, last, src_first)` | `copy_range`, callable as `fill_range_mt` is |
-| `transform_range_mt(a, first, last, src_first, op)` | element `i` gets `op(*(src_first + (i - first)))`, callable as `fill_range_mt` is; `op` must not touch `a` |
+| `copy_range_mt(a, first, last, src_first)` | `copy_range`, callable as `fill_range_mt` is; the source must not read `a` either |
+| `transform_range_mt(a, first, last, src_first, op)` | element `i` gets `op(*(src_first + (i - first)))`, callable as `fill_range_mt` is; neither the source nor `op` may touch `a` |
 | `transform_ranges_mt(a, first, last, op, b, c, ...)` | element `i` gets `op(b[i], c[i], ...)`, computed chunk by chunk: the sources (chunked arrays or contiguous containers) are read by blocks, `op` runs in a loop the compiler can vectorise, and on a span where every source is compressed `op` runs once and its result fills the span as `fill_range_mt` would: no write when the target chunk already holds that constant, else the chunk takes a buffer and is folded back by the next compression pass; callable as `fill_range_mt` is. No source may be `a`, nor be written meanwhile |
 | `for_each_value(a, first, last, f)` | read: `f(v)` on each element, one read section per block |
 | `for_each_span(a, first, last, f)` | read: `f(std::span<const T>)` per block (a vectorisable loop); a compressed chunk as `f(v, count)` when `f` accepts it. A `std::vector` is one span |
@@ -255,8 +255,9 @@ Environment variables and build options: [environment_variables.md](environment_
 Every message of both libraries goes through one log (`chunk/log.h`, namespace
 `shrink_array::logging`): a level (`error`, `warn`, `info`, `debug`, `trace`) and a channel
 (`general`, `env`, `alloc`, `arena`, `pool`, `rechunk`, `drain`, `compress`, `recycle`, `ledger`,
-`ompt`, `affinity`, `advisor`, `memory`). By default the warnings and errors are written, one line
-each, to stderr:
+`ompt`, `affinity`, `advisor`, `memory`). By default (`warn,rechunk=info`) the warnings and errors are
+written, one line each, to stderr, and the `rechunk` channel adds one line per re-chunk the
+advisor applies:
 
 ```
 [shrink_array][rechunk][W][12345] rechunk_to(48) refused: a chunk size must be a power of two or a multiple of 64

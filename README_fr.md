@@ -428,8 +428,9 @@ Les options CMake (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   itérateurs mutables, `insert` / `erase` au milieu.
 - **Écritures en masse plus rapides** : `fill_range`, `copy_range` et leurs versions `_mt`
   décident une fois par chunk au lieu d'une fois par élément.
-- **Messages** : seulement les avertissements et les erreurs, sur stderr, une ligne chacun ;
-  `CHUNK_LOG=warn,rechunk=info` en montre plus, `CHUNK_LOG_FILE` les écrit dans un fichier,
+- **Messages** : les avertissements et les erreurs, plus une ligne par re-chunk que l'advisor
+  applique, sur stderr, une ligne chacun (le défaut, `CHUNK_LOG=warn,rechunk=info`) ;
+  `CHUNK_LOG=info` en montre plus, `CHUNK_LOG_FILE` les écrit dans un fichier,
   `shrink_array::logging::set_sink()` les confie à votre logger
   ([docs/api_fr.md](docs/api_fr.md), section 9).
 

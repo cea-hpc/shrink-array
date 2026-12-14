@@ -415,8 +415,9 @@ The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   iterators, `insert` / `erase` in the middle.
 - **Faster bulk writes**: `fill_range`, `copy_range` and their `_mt` versions decide once per
   chunk instead of once per element.
-- **Messages**: warnings and errors only, on stderr, one line each; `CHUNK_LOG=warn,rechunk=info`
-  shows more, `CHUNK_LOG_FILE` writes them to a file, `shrink_array::logging::set_sink()` hands
+- **Messages**: warnings and errors, plus one line per re-chunk the advisor applies, on stderr,
+  one line each (the default, `CHUNK_LOG=warn,rechunk=info`); `CHUNK_LOG=info` shows more,
+  `CHUNK_LOG_FILE` writes them to a file, `shrink_array::logging::set_sink()` hands
   them to your own logger ([docs/api.md](docs/api.md), section 9).
 
 Every call, by task: [docs/api.md](docs/api.md).
