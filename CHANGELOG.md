@@ -57,6 +57,15 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- The versioned interface catches up with `docs/api.md` (audit E4): `alloc_chunk` and
+  `make_block_compression` (the containers), `ChunkKind` (`chunk/chunk_exchange.h`, the field
+  `ChunkState::kind`), `tbb::PhaseBody` (`chunk/tbb_adaptor.h`) are listed in
+  `scripts/public_api.txt`. New public header `chunk/value_identity.h`: `ValueIdentity<T>` and
+  `CHUNK_VALUE_IDENTITY`, which `docs/getting_started.md` taught from `chunk/internal/`. The
+  diagnostics `print_all_reuse_pool_breakdown()` and `gc_mark_report()`, `ElementRef` and
+  `CHUNK_LOOSE_ELEMENT_REF` are stated outside the versioned interface. `docs/api.md` §2 lists
+  `pattern::Array`, §8 `chunk_config::use_second_value`. Additions: MINOR.
+
 - `zero_any::Array(n, CompressOnly{v1, v2, ...})` (`chunk/zero_any_array.h`): the values a
   chunk may be compressed to, besides `T{}`, for an array whose constants are known. A chunk
   uniform at another value stays materialised and registers no second value. An empty list is

@@ -419,7 +419,7 @@ threads: for the others, use the std backend.
   default;`. An element reads back the bits written: the library tells `-0.0` from `+0.0`
   (bit comparison for `float`, `double`, `std::complex`, `std::array`), but compares the
   members of an aggregate with its `==`, which merges the two zeros -- specialise
-  `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`) to keep the sign of a zero
+  `shrink_array::ValueIdentity<T>` (`chunk/value_identity.h`) to keep the sign of a zero
   member, or write `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` after the type, with every member
   in order. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
   %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.

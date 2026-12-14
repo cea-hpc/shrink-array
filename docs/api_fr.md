@@ -27,6 +27,7 @@ Tous les noms sont dans l'espace de noms `shrink_array`, `build_config` et `chun
 | `zero::Array<T, IntType = int>` | `chunk/zero_array.h` | `T{}` |
 | `zero_or_value::Array<T, IntType = int>` | `chunk/zero_or_value_array.h` | `T{}` ou la seconde valeur du tableau |
 | `zero_any::Array<T, IntType = int>` | `chunk/zero_any_array.h` | `T{}` ou n'importe quelle valeur, chunk par chunk |
+| `pattern::Array<T, IntType = int>` | `chunk/pattern_array.h` | comme `zero_any`, et un chunk qui est un motif partagé plus un décalage (une connectivité ; builds `zero_any`, types d'au plus 4 octets avec `CHUNK_SECOND_VALUE_INDEXED`) |
 | `BitArray` | `chunk/bit_array.h` | `bool`, stocké sur un bit par élément (builds `zero_or_value`) |
 
 `IntType` est le type d'indice : `long` pour plus de 2³¹ éléments. La variante compilée est
@@ -123,7 +124,9 @@ stockage du tableau : toute opération **(S)** l'invalide. Dans tous les builds,
 dans un `ElementRef` (`internal/element_ref.h`) que seul un temporaire peut utiliser :
 `auto x = a[i];` puis tout usage de `x` ne compile pas, avec un message. Un proxy gardé
 volontairement : `std::move(x) = v;`, ou `a.element_proxy(i)`. L'enveloppe ne coûte rien à
-l'exécution (inlinée de force). `-DCHUNK_LOOSE_ELEMENT_REF` désactive la vérification.
+l'exécution (inlinée de force). `-DCHUNK_LOOSE_ELEMENT_REF` désactive la vérification. `ElementRef` et cette macro
+sont la mécanique de la bibliothèque, hors de l'interface versionnée : un programme ne nomme ni l'un ni
+l'autre.
 
 Un opérande d'un autre type que l'élément : un `T` nu calcule dans le type commun, et le proxy aussi
 pour les opérandes *propres* -- le même type, un entier dans un `T` flottant ou complexe, le
@@ -163,7 +166,7 @@ fait 166 instructions en `zero` (environ 9 ns), 202 en `zero_or_value` (10 ns) e
 
 `chunk/chunk_exchange.h`. Un tableau lu et reconstruit chunk par chunk sans le décompresser --
 la base d'un transfert (hôte vers GPU) ou d'un checkpoint compressé. Un `ChunkState<T>` dit ce
-que contient un chunk : `first_value` ou `second_value` (`value`, sans tampon), `motif`
+que contient un chunk, par son `kind` (un `ChunkKind`) : `first_value` ou `second_value` (`value`, sans tampon), `motif`
 (pattern : l'élément `k` vaut `data[k] + value`), ou `materialised` (`data`, ses
 `chunk_size()` éléments). Il ne dépend pas de la façon dont la bibliothèque code le chunk en
 interne.
@@ -193,7 +196,7 @@ matérialisés.
 | `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | la même chose, en deux : la première dans la région (elle émet une barrière), la seconde après |
 | `finalize_barrier_phase()` | dans une région, après un `omp barrier` explicite : rend les écritures d'avant visibles après |
 | `parallel_phase([n,] body)` | à la place des deux premiers : une région parallèle (`n` threads, ou ceux du runtime) qui exécute `body` sur chaque thread, avec `begin_parallel_phase()` avant et `finalize_parallel_phase()` après la région ; le partage du travail va dans `body` : `pmp::current_team().for_static(first, last, f)` avec tous les backends, ou un `omp for` dans un build OpenMP seulement (le backend std exécute `body` sur chaque rang, pragma disparu) |
-| `tbb::parallel_for(...)` | un programme TBB, backend std ou série (`chunk/tbb_adaptor.h`) : les arguments de `oneapi::tbb::parallel_for`, avec `begin_parallel_phase()` avant chaque morceau et `finalize_parallel_phase()` après l'appel |
+| `tbb::parallel_for(...)` | un programme TBB, backend std ou série (`chunk/tbb_adaptor.h`) : les arguments de `oneapi::tbb::parallel_for`, avec `begin_parallel_phase()` avant chaque morceau et `finalize_parallel_phase()` après l'appel ; `tbb::phase_body(body)` (un `tbb::PhaseBody`) est l'enveloppe des morceaux seule, pour un `oneapi::tbb::parallel_for` imbriqué dans le corps |
 
 Un `begin_parallel_phase()` sans `finalize_parallel_phase()` depuis la région précédente arrête
 le programme, dans tous les builds, de même qu'une écriture différée dans une région par un
@@ -256,6 +259,7 @@ La politique, ses valeurs par défaut et les résultats mesurés : [rechunk_adap
 | `build_config::has_ompt`, `build_config::needs_explicit_phases` | construit avec l'outil OMPT, ou non |
 | `build_config::chunk_dynamic` | géométrie dynamique (bibliothèque `_dyn`) |
 | `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | la variante |
+| `chunk_config::use_second_value` | `zero_or_value` ou `zero_any` : les tableaux ont une seconde valeur |
 | `chunk_config::stats` | build `CHUNK_STATS` |
 
 Variables d'environnement et options de build : [variables_environnement_fr.md](variables_environnement_fr.md).
@@ -280,8 +284,8 @@ re-chunk que l'advisor applique :
 | `logging::configure("warn,rechunk=debug")` | la même spécification depuis le code, par-dessus `CHUNK_LOG` ; renvoie le nombre d'éléments non reconnus |
 | `logging::set_sink(fn, user)` | confie chaque enregistrement (niveau, canal, message, emplacement dans le source) à `fn` -- le logger du programme -- au lieu de stderr ; `nullptr` revient au défaut. Un enregistrement peut arriver pendant la sortie du programme : le sink doit lui survivre, ou être retiré avant |
 
-Ce qu'un programme demande explicitement -- `print_all_reuse_pool_breakdown()`,
-`gc_mark_report()` -- est écrit quel que soit `CHUNK_LOG`, par le même sink. Les rapports de la
+Ce qu'un programme demande explicitement -- les diagnostics `print_all_reuse_pool_breakdown()` et
+`gc_mark_report()`, hors de l'interface versionnée (leur sortie et leurs noms peuvent changer) -- est écrit quel que soit `CHUNK_LOG`, par le même sink. Les rapports de la
 bibliothèque sont des niveaux de leur canal : `arena=info` (l'arène des tampons), `ledger=info` (le
 registre des blocs, à la sortie), `ompt=info` (les régions de synchronisation, à la sortie). Une violation d'invariant ou un échec fatal de l'allocateur arrête
 toujours le programme : un bloc sur stderr commençant par `[CRITICAL_FAILURE]`

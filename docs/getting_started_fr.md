@@ -433,7 +433,7 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   relit avec les bits écrits : la bibliothèque distingue `-0.0` de `+0.0` (comparaison des
   bits pour `float`, `double`, `std::complex`, `std::array`), mais compare les membres d'un
   agrégat avec son `==`, qui confond les deux zéros -- spécialiser
-  `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`) garde le signe d'un membre
+  `shrink_array::ValueIdentity<T>` (`chunk/value_identity.h`) garde le signe d'un membre
   nul, ou écrire `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le type, avec tous les membres
   dans l'ordre. Sur un élément
   `bool`, `a[i] += 1` et les autres affectations arithmétiques (`-= *= /= %= <<= >>=`) ne
