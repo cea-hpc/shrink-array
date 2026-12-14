@@ -131,12 +131,12 @@ the tag's checksum to the recipe.
 ### Fixed
 
 - Documentation against the code (audit E3, E5): the default of `CHUNK_LOG` is
-  `warn,rechunk=info`, not "warnings and errors only" (README, `api.md`, `log.h`);
+  `warn,rechunk=info`, not "warnings and errors only" (README, `docs/api.md`, `log.h`);
   `CHUNK_VARIANTS` (environment_variables.md), `CHUNK_RECHUNK_SWEEP_ADVISE`,
   `CHUNK_SECOND_VALUE_MAX_IDS` and `CHUNK_SECOND_VALUE_REGION_BYTES` (developer_settings.md)
   documented; `copy_range`, `copy_range_mt` and `transform_range_mt` state that their source must
-  not read the target; `threading_backends.md` marked as the record of the `threads` branch,
-  the phase contract being `phases.h` and `api.md` §6.
+  not read the target; `docs/threading_backends.md` marked as the record of the `threads` branch,
+  the phase contract being `phases.h` and `docs/api.md` §6.
 
 - `pattern::Array` rewritten in bulk -- `copy_range`, `copy_range_mt`, `transform_ranges_mt`,
   `transform_range_mt` -- over chunks that hold a buffer: the chunks were queued only when they
