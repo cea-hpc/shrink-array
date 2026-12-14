@@ -129,6 +129,20 @@ inline constexpr bool is_zero_or_value_array_v =
 template <typename Arr>
 inline constexpr bool is_zero_any_family_array_v = is_zero_any_family_v<typename Arr::ChunkType>;
 
+/**
+ * @brief The completion rule of pattern's element path for a bulk write of [@p lo, @p hi) in
+ *        the chunk starting at @p c_begin: the span writes the chunk's first element or its
+ *        last one below size(). A motif is not uniform, so the uniformity filters never queue
+ *        it; without this a chunk rewritten in bulk stayed materialised (audit B6). The pass
+ *        scans the chunk and drops it if it is no motif. false for the other variants.
+ */
+template <typename Arr>
+[[nodiscard]] bool completes_pattern_chunk(const Arr&   arr,
+                                           std::size_t  c_begin,
+                                           std::size_t  lo,
+                                           std::size_t  hi,
+                                           unsigned int chunk_sz) noexcept;
+
 /** @brief zero_or_value on a non-bool T: the variant with a second value (and written(second_index)). */
 template <typename Arr>
 inline constexpr bool has_second_value_v =
@@ -278,6 +292,26 @@ template <typename Arr>
 {
     const auto size = static_cast<std::size_t>(arr.size());
     return c_begin + chunk_sz <= size ? chunk_sz : static_cast<unsigned int>(size - c_begin);
+}
+
+template <typename Arr>
+bool completes_pattern_chunk(const Arr&   arr,
+                             std::size_t  c_begin,
+                             std::size_t  lo,
+                             std::size_t  hi,
+                             unsigned int chunk_sz) noexcept
+{
+    // The motif state is pattern's: its element path queues on the completion writes
+    // (pattern::Proxy::is_completion_write(), docs/algo_pattern.md section 4).
+    if constexpr (has_motif_state_v<typename Arr::ChunkType>)
+    {
+        return lo == c_begin || hi == c_begin + scan_elems_from(arr, c_begin, chunk_sz);
+    }
+    else
+    {
+        (void)arr, (void)c_begin, (void)lo, (void)hi, (void)chunk_sz;
+        return false;
+    }
 }
 
 /**
@@ -905,7 +939,8 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
 
             // The source is not known to be uniform: the pass decides -- for
             // the chunks that can be.
-            if (internal::may_be_uniform(dst, internal::scan_elems_from(arr, c_begin, chunk_sz)))
+            if (internal::may_be_uniform(dst, internal::scan_elems_from(arr, c_begin, chunk_sz)) ||
+                internal::completes_pattern_chunk(arr, c_begin, lo, hi, chunk_sz))
             {
                 internal::queue_for_compression(arr, c_begin);
             }
@@ -1269,7 +1304,8 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                 continue; // the element path queued the chunk itself
             }
 
-            if (uniform) // 7. only a chunk that can be uniform
+            // 7. only a chunk that can be uniform -- or, on pattern, a motif (the completion rule)
+            if (uniform || completes_pattern_chunk(arr, c_begin, lo, hi, chunk_sz))
             {
                 queue_for_compression(arr, c_begin);
             }
@@ -1466,8 +1502,9 @@ void transform_ranges_by_blocks(Arr&        arr,
         if (std::tuple spans{load_source_span<Slot>(srcs, lo, hi, chunk_sz)...};
             (std::get<Slot>(spans).is_constant && ...))
         {
-            // Every source compressed on this span: one value, and the target
-            // chunk is not materialised for it.
+            // Every source compressed on this span: op once, one value. The target
+            // chunk is left as it is if it holds that constant already; otherwise
+            // it is materialised, filled and queued (fill_range_mt).
             const auto value = static_cast<T>(op(std::get<Slot>(spans).constant...));
             store_range_mt<true>(arr, lo, hi, [&value](std::size_t) -> const T& { return value; });
         }
@@ -1494,8 +1531,10 @@ void transform_ranges_by_blocks(Arr&        arr,
  *          session (copy_range_mt's protocol). Where every source is
  *          compressed on the span -- a chunked source whose chunk holds one
  *          value -- @p op is called once and the span is filled with its
- *          result (fill_range_mt's protocol): the target chunk is not
- *          materialised, and nothing is left for the compression pass.
+ *          result (fill_range_mt's protocol): nothing is written when the
+ *          target chunk already holds that constant; otherwise the chunk is
+ *          materialised, filled and queued, and the next compression pass
+ *          folds it back to the constant.
  *
  *          A source is a chunked array (any variant, any chunk size, any
  *          element type @p op accepts) or a contiguous container

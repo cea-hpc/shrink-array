@@ -114,6 +114,10 @@
  *             other case uses): refused, counted in MotifStats::full, the chunk
  *             left at the first constant, and written afterwards like any other
  *             (it used to store a null motif pointer: a fault at the first read).
+ *          U  a connectivity written in bulk (copy_range, copy_range_mt from every
+ *             thread, transform_ranges_mt) over chunks holding random values:
+ *             compressed to motifs at the next pass, as written element by element
+ *             (the bulk paths used to queue only a chunk that could be uniform).
  *
  *          Usage: pattern_validation [chunks]
  */
@@ -126,7 +130,7 @@
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/zero_any_array.h"        // zero_any::Array (H)
 #include "chunk/pattern_array.h"         // pattern::Array, pattern::MotifRegion
-#include "chunk/range_ops.h"             // fill_range (M)
+#include "chunk/range_ops.h"             // fill_range (M), copy_range, copy_range_mt, transform_ranges_mt (U)
 #include "chunk/chunk_size_advisor.h"    // ChunkSizeAdvisor (R, S)
 #include "chunk/runtime.h"               // Runtime::init
 #include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
@@ -704,6 +708,67 @@ static void fill_over_motifs(const char* tname, long nch)
     expect_same("M  after a pass", arr, ref);
 }
 
+/// @brief Case U (audit B6): a connectivity written in bulk -- copy_range, copy_range_mt from
+///        every thread, transform_ranges_mt -- over chunks that hold a buffer (random values)
+///        compresses to motifs at the next pass, as when written element by element. The bulk
+///        paths queued only a chunk that could be uniform, which a motif is not.
+template <typename T>
+static void bulk_motifs(const char* tname, long nch)
+{
+    using Arr      = pattern::Array<T, long>;
+    using Ch       = pattern::Chunk<T>;
+    const auto csz = static_cast<long>(Arr(0).chunk_size());
+    const long n   = nch * csz;
+    println("--- pattern::Array<{}>  motifs written in bulk", tname);
+
+    std::vector<T> conn(static_cast<std::size_t>(n));
+    std::vector<T> noise(static_cast<std::size_t>(n));
+    std::uint64_t  seed = 77;
+    for (long i = 0; i < n; ++i)
+    {
+        conn[static_cast<std::size_t>(i)] =
+            Ch::wrapping_add(static_cast<T>(((i % csz) % 7) * 3 + (i % csz) / 8 + 1), static_cast<T>((i / csz) * 1000));
+        seed                               = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        noise[static_cast<std::size_t>(i)] = static_cast<T>(seed >> 33U);
+    }
+    const long first_sightings = 2L * CHUNK_PMP_MAX_THREADS; // as case M
+
+    const char* const names[] = {"U  copy_range", "U  copy_range_mt", "U  transform_ranges_mt"};
+    for (int k = 0; k < 3; ++k)
+    {
+        const char* how = names[k];
+        Arr         arr(n);
+        write_range(arr, noise, 0, n); // every chunk materialised, none a motif
+        if (k == 0)
+        {
+            copy_range(arr, 0, static_cast<std::size_t>(n), conn.begin());
+        }
+        else if (k == 1)
+        {
+#pragma omp parallel
+            {
+                begin_phase();
+#pragma omp for schedule(static)
+                for (long c = 0; c < nch; ++c)
+                {
+                    copy_range_mt(arr, static_cast<std::size_t>(c * csz), static_cast<std::size_t>((c + 1) * csz),
+                                  conn.begin() + (c * csz));
+                }
+            }
+            end_phase<Arr>();
+        }
+        else
+        {
+            transform_ranges_mt(arr, 0, static_cast<std::size_t>(n), [](T v) { return v; }, conn);
+        }
+        write_range(arr, conn, 0, 0); // a pass
+        expect_same(how, arr, conn);
+        const long nm = motif_chunks(arr, nch);
+        println("  {:<44} {} of {}", how, nm, nch);
+        expect_true(how, nm >= nch - first_sightings);
+    }
+}
+
 /// @brief Cases M to P on pattern::Array<T> (see the file comment): the
 ///        compression to motifs, by the write path and the pass.
 template <typename T>
@@ -1104,6 +1169,8 @@ int run(int argc, char** argv)
     motif_compression<int>("int", nch);
     motif_compression<unsigned>("unsigned", nch);
     motif_compression<short>("short", nch);
+    bulk_motifs<int>("int", nch);
+    bulk_motifs<short>("short", nch);
     advisor_agrees<int>("int", nch);
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
     motif_region_full<unsigned short>("unsigned short"); // last: leaves its region full

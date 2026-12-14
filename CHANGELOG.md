@@ -130,6 +130,17 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `pattern::Array` rewritten in bulk -- `copy_range`, `copy_range_mt`, `transform_ranges_mt`,
+  `transform_range_mt` -- over chunks that hold a buffer: the chunks were queued only when they
+  could be uniform, which a motif is not, and stayed materialised (0 motif chunks of 64 in the
+  new `pattern_validation` case U, 64 after). The bulk paths now apply the element path's
+  completion rule: a span that writes a chunk's first or last element queues it, and the pass
+  decides whether it is a motif.
+
+- `transform_ranges_mt` documentation (`docs/api.md`, `range_ops.h`): a span where every source
+  is compressed calls `op` once, but the target chunk takes a buffer unless it already holds the
+  result, and the next compression pass folds it back; the docs said it stayed without a buffer.
+
 - `fill_range`, `copy_range` and their `_mt` forms on an array whose size is not a multiple of
   the chunk size: the last, partial chunk made uniform was never queued (`zero_any`, and
   `zero_or_value` at its second value) -- the filter read offsets S/2 and S-1, past `size()`,
