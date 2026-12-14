@@ -591,6 +591,58 @@ int bulk_ranges(long count)
     return fails;
 }
 
+/// A partial last chunk set all-true by fill_range / copy_range (audit B4): the word scan and,
+/// in serial builds, the counter fold covered the whole buffer, whose tail past size() keeps the
+/// old constant -- the chunk stayed materialised, where the element loop folds it. Phase end
+/// only, no compress(): compress() would fold the miss itself.
+int partial_tail()
+{
+    int fails = 0;
+    for (const bool by_copy : {false, true})
+    {
+        BitArray<> arr(1);
+        const auto chunk_sz = static_cast<std::size_t>(arr.chunk_size());
+        const auto count    = chunk_sz + (chunk_sz / 2) + 1;
+        arr.resize(static_cast<long>(count));
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            arr[static_cast<long>(i)] = (i % 2) == 0; // both chunks materialised
+        }
+        if (by_copy)
+        {
+            const std::vector<bool> src(count, true);
+            copy_range(arr, 0, count, src.begin());
+        }
+        else
+        {
+            fill_range(arr, 0, count, true);
+        }
+#pragma omp parallel
+        {
+            begin_phase();
+        }
+        end_phase();
+        long wrong = 0;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            wrong += arr[static_cast<long>(i)] != true ? 1 : 0;
+        }
+        const int left = arr.written_chunk_count();
+        if (wrong != 0 || left != 0)
+        {
+            println("[bits] FAIL partial tail {}: {} elements, {} wrong, {} chunk(s) left materialised",
+                    by_copy ? "copy_range" : "fill_range", count, wrong, left);
+            ++fails;
+        }
+        arr.clear();
+    }
+    if (fails == 0)
+    {
+        println("[bits] OK partial last chunk set all-true by fill_range / copy_range: folded at the phase end");
+    }
+    return fails;
+}
+
 int parallel_fill(long count)
 {
     BitArray<>        arr(count);
@@ -714,6 +766,7 @@ int run(int argc, char** argv)
     fails += logical_ops(count);
     fails += advisor_and_rechunk(count);
     fails += bulk_ranges(count);
+    fails += partial_tail();
     fails += parallel_fill(count);
     fails += parallel_copy_transform(count);
 

@@ -24,8 +24,9 @@
  *          design, with nothing between them. Two readers look at elements
  *          they do not own:
  *            - zero_any::Proxy::may_become_uniform(), the marking filter: element 0 or
- *              1, and S-1 or S-2;
- *            - fill_range_mt's may_be_uniform(): 0, S/2 and S-1.
+ *              1, and n-1 or n-2;
+ *            - fill_range_mt's may_be_uniform(): 0, n/2 and n-1 (n: the chunk's
+ *              elements below size(), S but on an array's partial last chunk).
  *          Both only take a hint from the value, but plain accesses there are
  *          still a data race (undefined behaviour). Both sides therefore go
  *          through std::atomic_ref, relaxed: no ordering is wanted, only the

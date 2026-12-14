@@ -130,6 +130,15 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `fill_range`, `copy_range` and their `_mt` forms on an array whose size is not a multiple of
+  the chunk size: the last, partial chunk made uniform was never queued (`zero_any`, and
+  `zero_or_value` at its second value) -- the filter read offsets S/2 and S-1, past `size()`,
+  where the buffer keeps the old constant -- and stayed materialised, where the element loop
+  folds it. The filters, and the offsets the `_mt` forms store as relaxed atomics, now count the
+  elements below `size()`, as the element path does; this also closes a formal data race between
+  `fill_range_mt` and a concurrent element write on that chunk. Serial `BitArray`: a partial last
+  chunk set all-true by a bulk write now folds, as with the element loop.
+
 - `shrink_array::tbb::parallel_for` on the serial backend: the body ran without
   `finalize_parallel_phase()`, which a serial build needs for `zero_any` and `pattern` (it drains
   their compression backlog): chunks made constant by the call stayed materialised (all 64 of
