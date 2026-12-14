@@ -84,6 +84,9 @@ class ChunkConcurrentOps
     /// @brief Publish @p values_loc as this chunk's buffer, expecting the
     ///        chunk to still hold @p expected, the constant the caller filled
     ///        @p values_loc from (loaded BEFORE the fill).
+    /// @param values_loc the buffer to publish, already filled from @p expected
+    /// @param expected the constant the chunk must still point at: the first
+    ///        value's buffer or a second value's shared array
     /// @param expected_second_value whether @p expected is a second value (the
     ///        check builds' invariant and the ring log only)
     /// @return true when the swap FAILED (the chunk left @p expected: someone
