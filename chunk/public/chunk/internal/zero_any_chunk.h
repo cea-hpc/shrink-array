@@ -566,11 +566,12 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     static void compress_sweep_rank(int thr, bool apply);
 
     /// @brief Does that pass also sweep, serially, the ranks past the team?
-    ///        Only the OpenMP non-OMPT apply pass, which drains with
-    ///        make_block_compression().
+    ///        The passes that empty the lists: every OMPT pass
+    ///        (compress_rank_queue()), and without OMPT the apply pass, which
+    ///        drains with make_block_compression().
     [[nodiscard]] static constexpr bool compress_sweep_mops_up(bool apply) noexcept
     {
-        return build_config::threaded && chunk_config::not_use_compression_with_ompt && apply;
+        return build_config::threaded && (chunk_config::use_compression_with_ompt || apply);
     }
     static bool has_queued(int max_thr);
 

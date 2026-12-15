@@ -139,6 +139,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- A compression pass run by a smaller team than the writers' left the upper ranks' candidates in
+  their lists, so their chunks stayed materialised until a larger team passed: `zero::Array` on
+  every threaded backend (OpenMP after a region with more threads than the default team; the std
+  backend with TBB, when TBB starts some of the team's tasks late), `zero_any` in OMPT builds. The
+  pass now sweeps the ranks past its team in every variant. No value was wrong. Seen in the CI
+  (`tbb_validation`, "folded", under TSan); `thread_growth_validation`, "shrunk team".
+
 - `rechunk_to()` on a `reserve()`d, empty array changes its geometry and keeps the capacity: it
   stayed at the old size with a `set_chunk_size refused` warning. `RechunkDecider::consider()`
   logs and measures only a re-chunk that was done: a refused one booked an event, then an

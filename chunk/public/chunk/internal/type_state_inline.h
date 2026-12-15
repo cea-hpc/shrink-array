@@ -92,8 +92,9 @@ void TypeState<ChunkT, T>::sweep_rank([[maybe_unused]] int thr, [[maybe_unused]]
     }
 }
 
-/// @brief zero_or_value always swept the ranks past the team; zero_any in one pass;
-///        Chunk never.
+/// @brief Every variant sweeps the ranks past the team: the pass's team can be smaller than
+///        the writers' (omp_set_num_threads(), a num_threads() clause, TBB tasks started late),
+///        and their candidates, flagged queued, are in no other list.
 template <template <typename> typename ChunkT, typename T>
 bool TypeState<ChunkT, T>::sweep_mops_up([[maybe_unused]] bool apply) const
 {
@@ -106,6 +107,10 @@ bool TypeState<ChunkT, T>::sweep_mops_up([[maybe_unused]] bool apply) const
         else if constexpr (IsZeroAnyFamily<ChunkT, T>)
         {
             return ChunkT<T>::compress_sweep_mops_up(apply);
+        }
+        else
+        {
+            return true; // Chunk: as its compress_queued()
         }
     }
     return false;
