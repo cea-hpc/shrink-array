@@ -40,7 +40,19 @@ namespace detail
 /// @brief A freed object, while it waits on a list.
 struct FreeNode
 {
-    FreeNode* next; ///< The next freed object of the same size.
+    FreeNode* next       = nullptr; ///< The next freed object of the same batch.
+    FreeNode* next_batch = nullptr; ///< In the depot, a batch's first object: the next batch.
+};
+static_assert(sizeof(FreeNode) <= unit, "a freed object must hold its links");
+
+/// @brief A thread's freed objects of one size: the batch being filled or
+///        emptied, and a full one. Two, so that a thread freeing and allocating
+///        around a batch's end does not go to the depot each time.
+struct FreeList
+{
+    FreeNode*   head  = nullptr; ///< The current batch.
+    FreeNode*   spare = nullptr; ///< A full batch, or null.
+    std::size_t count = 0;       ///< Objects at #head, at most batch_objects().
 };
 
 /// @brief One list per size: #unit, 2 #unit, ... #max_bytes.
@@ -49,10 +61,10 @@ inline constexpr std::size_t n_sizes = max_bytes / unit;
 /// @brief A thread's state, at the start of its first chunk.
 struct ThreadCache
 {
-    std::byte*                     cur = nullptr;         ///< Next free byte of the current chunk.
-    std::byte*                     end = nullptr;         ///< End of the current chunk.
-    std::array<FreeNode*, n_sizes> free_lists{};          ///< Freed objects, by size.
-    ThreadCache*                   next_orphan = nullptr; ///< The next cache waiting for a thread.
+    std::byte*                    cur = nullptr;         ///< Next free byte of the current chunk.
+    std::byte*                    end = nullptr;         ///< End of the current chunk.
+    std::array<FreeList, n_sizes> free_lists{};          ///< Freed objects, by size.
+    ThreadCache*                  next_orphan = nullptr; ///< The next cache waiting for a thread.
 };
 
 /// @brief The caches of the threads that exited, until a new thread takes one.
@@ -92,6 +104,45 @@ struct OrphanCaches
 };
 
 inline constinit OrphanCaches orphan_caches{};
+
+/// @brief The full batches the threads had no room for, by size.
+/// @details Trivially destructible and behind a mutex, as OrphanCaches. The lock
+///          is taken once per batch, and by an allocation only when a batch is
+///          seen there.
+struct Depot
+{
+    pthread_mutex_t                             lock = PTHREAD_MUTEX_INITIALIZER; ///< Guards the lists.
+    std::array<std::atomic<FreeNode*>, n_sizes> heads{};                          ///< First batch of each size.
+
+    /// @brief Leave @p batch, full, of size index @p idx.
+    void push(std::size_t idx, FreeNode* batch) noexcept
+    {
+        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
+        batch->next_batch = heads[idx].load(std::memory_order_relaxed);
+        heads[idx].store(batch, std::memory_order_relaxed);
+        (void)::pthread_mutex_unlock(&lock);
+    }
+
+    /// @brief Take a batch of size index @p idx; null when there is none (or when
+    ///        one just left is not seen yet: new objects are cut instead).
+    [[nodiscard]] FreeNode* pop(std::size_t idx) noexcept
+    {
+        if (heads[idx].load(std::memory_order_relaxed) == nullptr)
+        {
+            return nullptr;
+        }
+        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
+        FreeNode* const batch = heads[idx].load(std::memory_order_relaxed);
+        if (batch != nullptr)
+        {
+            heads[idx].store(batch->next_batch, std::memory_order_relaxed);
+        }
+        (void)::pthread_mutex_unlock(&lock);
+        return batch;
+    }
+};
+
+inline constinit Depot depot{};
 
 /// @brief Chunks mapped so far, by every thread.
 inline constinit std::atomic<std::size_t> n_chunks_mapped{0};
@@ -190,10 +241,19 @@ inline void* allocate(std::size_t bytes)
     }
     const std::size_t    size  = detail::rounded(bytes);
     detail::ThreadCache& cache = detail::thread_cache();
-    if (detail::FreeNode*& head = cache.free_lists[(size / unit) - 1]; head != nullptr)
+    const std::size_t    idx   = (size / unit) - 1;
+    detail::FreeList&    list  = cache.free_lists[idx];
+    if (list.head == nullptr)
     {
-        detail::FreeNode* const node = head;
-        head                         = node->next;
+        // The spare batch, else one another thread had too many of.
+        list.head  = list.spare != nullptr ? list.spare : detail::depot.pop(idx);
+        list.spare = nullptr;
+        list.count = list.head != nullptr ? batch_objects(size) : 0;
+    }
+    if (detail::FreeNode* const node = list.head; node != nullptr)
+    {
+        list.head = node->next;
+        --list.count;
         std::memset(static_cast<void*>(node), 0, size); // allocate() promises zeroed memory
         return node;
     }
@@ -238,8 +298,21 @@ inline void deallocate(void* ptr, std::size_t bytes) noexcept
             return; // no chunk for this thread's lists: the object stays unused
         }
     }
-    detail::FreeNode*& head = cache->free_lists[(detail::rounded(bytes) / unit) - 1];
-    head                    = new (ptr) detail::FreeNode{head};
+    const std::size_t size = detail::rounded(bytes);
+    const std::size_t idx  = (size / unit) - 1;
+    detail::FreeList& list = cache->free_lists[idx];
+    if (list.count == batch_objects(size))
+    {
+        if (list.spare != nullptr)
+        {
+            detail::depot.push(idx, list.spare);
+        }
+        list.spare = list.head;
+        list.head  = nullptr;
+        list.count = 0;
+    }
+    list.head = new (ptr) detail::FreeNode{list.head, nullptr};
+    ++list.count;
 }
 
 } // namespace fast_alloc::slab_meta

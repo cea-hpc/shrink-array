@@ -29,6 +29,8 @@
 //   - an object freed by a thread that then exits is served again, zeroed;
 //   - a thread whose first call is a free (an object of another thread) hands
 //     its cache over too;
+//   - one thread frees what the others allocate, round after round: the others
+//     take it back (the depot), the chunks mapped stop growing;
 //   - eight threads per core, born and dying together: no stall on the list
 //     of the caches left.
 // AddressSanitizer builds serve every object from the global operator new
@@ -130,6 +132,65 @@ void check_allocate_only_churn()
     {
         meta::deallocate(object, bytes); // on this thread's lists
     }
+}
+
+/// One thread frees what long-lived workers allocate: an allocator set destroyed by the
+/// thread that re-chunks. It used to keep every object, and the workers to map chunks.
+void check_freed_by_another_thread()
+{
+    constexpr int            width  = 4;
+    constexpr int            rounds = 400;
+    constexpr std::size_t    count  = 64;
+    constexpr std::size_t    bytes  = 4096; // 1 MiB a round in all: 400 MiB if nothing came back
+    std::vector<void*>       got(width * count, nullptr);
+    std::vector<char>        fine(width, 1);
+    std::barrier             step(width + 1);
+    std::vector<std::thread> ts;
+    const std::size_t        before = meta::chunks_mapped();
+    for (int k = 0; k < width; ++k)
+    {
+        ts.emplace_back(
+            [&, k]
+            {
+                const auto rank = static_cast<std::size_t>(k);
+                for (int r = 0; r < rounds; ++r)
+                {
+                    for (std::size_t i = 0; i < count; ++i)
+                    {
+                        void* const object = meta::allocate(bytes);
+                        if (!all_bytes(object, bytes, 0))
+                        {
+                            fine[rank] = 0;
+                        }
+                        std::memset(object, k + 1, bytes);
+                        got[(rank * count) + i] = object;
+                    }
+                    step.arrive_and_wait(); // allocated
+                    step.arrive_and_wait(); // freed
+                }
+            });
+    }
+    bool intact = true;
+    for (int r = 0; r < rounds; ++r)
+    {
+        step.arrive_and_wait();
+        for (std::size_t i = 0; i < got.size(); ++i)
+        {
+            intact = intact && all_bytes(got[i], bytes, static_cast<unsigned char>((i / count) + 1));
+            meta::deallocate(got[i], bytes);
+        }
+        step.arrive_and_wait();
+    }
+    for (auto& t : ts)
+    {
+        t.join();
+    }
+    const std::size_t mapped = meta::chunks_mapped() - before;
+    std::printf("freed by another thread: %zu chunk(s) mapped in %d rounds\n", mapped, rounds);
+    expect(intact, "freed by another thread: live objects distinct and intact");
+    expect(std::all_of(fine.begin(), fine.end(), [](char ok) { return ok != 0; }),
+           "freed by another thread: every object zeroed");
+    expect(mapped <= width + 1, "freed by another thread: the chunks mapped do not grow with the rounds");
 }
 
 /// Waves of threads alive together: as many caches as threads at once, the
@@ -238,6 +299,7 @@ int main()
     }
     check_sequential_churn();
     check_allocate_only_churn();
+    check_freed_by_another_thread();
     check_concurrent_waves();
     check_free_only_threads();
     check_oversubscribed_churn();

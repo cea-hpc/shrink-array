@@ -139,6 +139,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- The slab metadata heap gives back to the other threads what one thread frees for them. A freed
+  object stayed with the freeing thread, so a thread destroying the slabs of the others (an
+  allocator set at a re-chunk) piled the objects up while the others mapped new chunks: 84 MiB in
+  1000 re-chunks of a 512 MiB array on two threads. `slab_meta_validation`, "freed by another
+  thread".
+
 - Dynamic builds, arrays with their own allocator set (chunk table of 16 MiB or more): the set
   of allocators and reuse lists, one per rank, is destroyed once the array has left it
   (re-chunk, `clear()`, destructor), its empty slabs going back to the value arena. Each re-chunk
