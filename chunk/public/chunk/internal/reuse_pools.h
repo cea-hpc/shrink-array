@@ -94,6 +94,13 @@ class ReusePools
         }
     }
 
+    /// @brief Are the reuse lists of (@p key, @p size) empty? True when there are none.
+    [[nodiscard]] static bool keyed_lists_empty(unsigned int key, unsigned int size) noexcept;
+
+    /// @brief Forget the reuse lists of (@p key, @p size), and the key's budget with its last
+    ///        size. Sequential. @pre keyed_lists_empty(@p key, @p size)
+    static void unregister_free_list_key(unsigned int key, unsigned int size);
+
     /// @brief Divisor of the proportional reuse budget: a rank parks up to
     ///        chunks / (this * threads) buffers
     ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
@@ -271,6 +278,13 @@ class ReusePools
     /// @brief Buffers parked for reuse at geometry @p size, every rank (per-size
     ///        lists only: the legacy list is not keyed by geometry).
     [[nodiscard]] static std::size_t reuse_pool_blocks_at([[maybe_unused]] unsigned int size) noexcept;
+
+    /// @brief How many (affinity key, size) sets of reuse lists exist: those of the arrays
+    ///        alive with their own allocator set, plus the sets that could not be retired yet.
+    [[nodiscard]] static std::size_t keyed_set_count() noexcept
+    {
+        return reuse_lists_keyed_->size();
+    }
     /// @brief Maximum number of buffers a thread keeps parked for reuse.
     [[nodiscard]] static int get_max_parked_buffers() noexcept
     {

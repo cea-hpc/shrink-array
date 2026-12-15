@@ -292,6 +292,8 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     {
         log_old_pool_census(old_key, old_size);
     }
+    // Last: the sweep and the census above read the old set.
+    ArrayChunkTraits<Derived>::ManagerType::retire_alloc_key(old_key, old_size);
     trace.log(old_size, new_size);
 }
 

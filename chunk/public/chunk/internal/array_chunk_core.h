@@ -375,8 +375,11 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
      *          madvises them away. At a sequential point only (destructor,
      *          rechunk_to): the drain opens its own region. Key 0 (the shared
      *          pool): nothing to give back per array.
+     * @param retire destroy the set too (TypeState::retire_alloc_key()). The key stays the
+     *          array's: a resize() after a clear() registers it again. False for the old
+     *          storage of a re-chunk, whose slabs rechunk_to() sweeps first.
      */
-    void drain_own_reuse_list() noexcept;
+    void drain_own_reuse_list(bool retire) noexcept;
 
     /**
      * @brief Chunk-size policy — the single home for chunk geometry.

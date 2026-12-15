@@ -139,6 +139,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Dynamic builds, arrays with their own allocator set (chunk table of 16 MiB or more): the set
+  of allocators and reuse lists, one per rank, is destroyed once the array has left it
+  (re-chunk, `clear()`, destructor), its empty slabs going back to the value arena. Each re-chunk
+  left one behind for the life of the process, which every later drain and trim at that size
+  walked (audit B8). A set that still holds a block is kept and tried again at the next one.
+  `pool_accounting_validation`, case 6.
+
 - A compression pass run by a smaller team than the writers' left the upper ranks' candidates in
   their lists, so their chunks stayed materialised until a larger team passed: `zero::Array` on
   every threaded backend (OpenMP after a region with more threads than the default team; the std

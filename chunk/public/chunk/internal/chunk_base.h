@@ -498,6 +498,17 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
     /// @param key Affinity key (0 = shared rank pool). See pool_key().
     static void register_chunk_size(unsigned int size, int max_thr, int block_size, unsigned int key = 0);
 
+    /// @brief Does no allocator of the set (@p key, @p size) hold a live block? True when the
+    ///        set is not registered. Sequential context only.
+    [[nodiscard]] static bool keyed_set_idle(unsigned int key, unsigned int size) noexcept;
+
+    /// @brief Destroy the allocator set (@p key, @p size), key != 0: its empty slabs go back
+    ///        to the value arena, resident.
+    /// @details Sequential context only. A slab names its allocator (TCSlab::owner), so a
+    ///          live block would be left pointing at freed memory.
+    /// @pre keyed_set_idle(@p key, @p size)
+    static void unregister_keyed_set(unsigned int key, unsigned int size);
+
     /// @brief Register (create + init) the single allocator for `size`, once.
     /// @details Mirrors the serial init_allocator() convention:
     ///          init(storage_units(size), block_size, value_slab_reserve), where size is the

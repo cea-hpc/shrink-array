@@ -17,7 +17,7 @@
 #pragma once
 
 /**
-e  * @file type_state_inline.h
+ * @file type_state_inline.h
  * @brief Out-of-line bodies of TypeState, the per-(variant, element type)
  *        state behind every array: what crosses its bases -- the single
  *        compression sweep, the budgets computed from the chunk counters, the
@@ -28,14 +28,17 @@ e  * @file type_state_inline.h
  * @see type_state_registry.h for the registry that drives every manager at once.
  */
 
-#include <algorithm>   // std::max
+#include <algorithm>   // std::find, std::max
+#include <cstdint>     // std::uint64_t
 #include <tuple>       // std::tuple
 #include <type_traits> // std::conditional_t
 #include <atomic>      // std::memory_order_relaxed
+#include <vector>      // std::erase, std::erase_if
 
 #include "chunk/internal/type_state.h"              // the declarations these bodies belong to
 #include "chunk/config.h"                           // build_config, chunk_config
 #include "chunk/log.h"                              // CHUNK_LOG
+#include "chunk/internal/cold_path_lock.h"          // ColdPathLock, cold_path_mutex
 #include "chunk/internal/pmp_chunk.h"               // CHUNK_PMP_*
 #include "chunk/internal/zero_chunk.h"              // Chunk<T>: the ChunkT<T>:: calls
 #include "chunk/internal/zero_or_value_chunk.h"     // zero_or_value::Chunk<T>: the ChunkT<T>:: calls
@@ -152,6 +155,8 @@ bool TypeState<ChunkT, T>::register_alloc_key([[maybe_unused]] unsigned int key,
         // capacity); the budget is shared by the team that runs now.
         const int capacity = CHUNK_PMP_THREAD_CAPACITY;
         const int max_thr  = CHUNK_PMP_MAX_THREADS;
+        // In use again (clear(), then resize(): the array keeps its key).
+        std::erase(*keys_to_retire_, Pools::keyed_index(key, size));
         ChunkT<T>::register_chunk_size(size, capacity, registered_block_size_, key);
         Pools::register_free_list_key(key, size, capacity);
         // The array's own share per rank, where the global budget uses the
@@ -164,6 +169,47 @@ bool TypeState<ChunkT, T>::register_alloc_key([[maybe_unused]] unsigned int key,
     else
     {
         return false;
+    }
+}
+
+template <template <typename> typename ChunkT, typename T>
+bool TypeState<ChunkT, T>::try_retire_alloc_key([[maybe_unused]] unsigned int key, [[maybe_unused]] unsigned int size)
+{
+    if constexpr (build_config::chunk_dynamic && build_config::use_fast_alloc && build_config::threaded)
+    {
+        if (!Pools::keyed_lists_empty(key, size) || !ChunkT<T>::keyed_set_idle(key, size))
+        {
+            return false;
+        }
+        Pools::unregister_free_list_key(key, size);
+        ChunkT<T>::unregister_keyed_set(key, size);
+        CHUNK_LOG(debug, affinity, "key={} size={} retired, {} set(s) left", key, size, Pools::keyed_set_count());
+    }
+    return true;
+}
+
+template <template <typename> typename ChunkT, typename T>
+void TypeState<ChunkT, T>::retire_alloc_key([[maybe_unused]] unsigned int key, [[maybe_unused]] unsigned int size)
+{
+    if constexpr (build_config::chunk_dynamic && build_config::use_fast_alloc && build_config::threaded)
+    {
+        if (key == 0)
+        {
+            return;
+        }
+        const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
+        std::erase_if(*keys_to_retire_,
+                      [](std::uint64_t kept)
+                      {
+                          return try_retire_alloc_key(static_cast<unsigned int>(kept >> 32U),
+                                                      static_cast<unsigned int>(kept & 0xffffffffU));
+                      });
+        if (const auto index = Pools::keyed_index(key, size);
+            !try_retire_alloc_key(key, size) &&
+            std::find(keys_to_retire_->begin(), keys_to_retire_->end(), index) == keys_to_retire_->end())
+        {
+            keys_to_retire_->push_back(index);
+        }
     }
 }
 

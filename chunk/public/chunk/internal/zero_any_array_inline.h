@@ -558,7 +558,9 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     chunk_count_ = 0;
     probe.mark(internal::TeardownStep::tables);
 
-    this->drain_own_reuse_list(); // an array with its own allocator set: its memory goes back now
+    // An array with its own allocator set: its memory goes back now, and the set with it
+    // (not a re-chunk's old storage, exit_census_ false: rechunk_to() retires that one).
+    this->drain_own_reuse_list(/*retire=*/this->exit_census_);
     probe.mark(internal::TeardownStep::key_drain);
 }
 

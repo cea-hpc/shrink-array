@@ -50,6 +50,10 @@
 //      the per-type breakdown prints, load_balance_reuse_list() moves blocks
 //      between ranks without losing or adding one, and
 //      clear_all_reuse_lists() leaves nothing parked (blocks nor bytes).
+//   6. Dynamic threaded builds: the allocator set and the reuse lists of an array
+//      large enough to own them (alloc_key() != 0) go with the storage: one set
+//      whatever the number of re-chunks, none after clear() or the destructor.
+//      They used to stay, one per re-chunk, for the life of the process.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -58,6 +62,7 @@
 //
 // Compile OMP or non-OMP, static or dyn, check. Exit 0 = every count matches.
 
+#include <algorithm>   // std::max
 #include <type_traits> // std::conditional_t
 
 #include "chunk/internal/chunk_traits.h"            // forward decls + default IntType = int
@@ -119,6 +124,57 @@ static void materialise_all(Array<double>& arr, long count)
 {
     parallel_phase(
         [&] { pmp::current_team().for_static(0L, count, [&](long i) { arr[i] = 1.0 + static_cast<double>(i); }); });
+}
+
+/// Case 6. 2^26 elements, nearly all constant (no buffer): at 16 and 32 elements per chunk the
+/// chunk table is past CHUNK_ALLOC_AFFINITY_MIN_BYTES (16 MiB), for a few dozen buffers.
+/// A template, so that the builds without keyed sets do not see the body.
+template <typename Arr>
+static void check_keyed_sets()
+{
+    if constexpr (build_config::chunk_dynamic && build_config::use_fast_alloc && build_config::threaded &&
+                  build_config::alloc_affinity_min_bytes != 0)
+    {
+        constexpr int count  = 1 << 26;
+        constexpr int stride = 1 << 20;
+        const auto    sets   = [] { return static_cast<long>(Manager::keyed_set_count()); };
+        const long    before = sets(); // 0, or those of the arrays alive
+        {
+            Arr arr;
+            arr.set_chunk_size(16U);
+            arr.resize(count);
+            maybe_set_second_value(arr, 3.5);
+            const auto write = [&]
+            {
+                for (int i = 0; i < count; i += stride)
+                {
+                    arr[i] = 1.0 + i;
+                }
+            };
+            write();
+            long most  = 0;
+            long wrong = 0;
+            for (int round = 0; round < 6; ++round)
+            {
+                arr.rechunk_to(round % 2 == 0 ? 32U : 16U);
+                most = std::max(most, sets() - before);
+                for (int i = 0; i < count; i += stride)
+                {
+                    wrong += arr[i] == 1.0 + i ? 0 : 1;
+                }
+            }
+            expect(arr.alloc_key() != 0, "a re-chunked large array owns its allocators", arr.alloc_key() != 0, 1);
+            expect(most == 1, "one keyed set, whatever the number of re-chunks", most, 1);
+            expect(wrong == 0, "values kept across the re-chunks", wrong, 0);
+
+            arr.clear();
+            expect(sets() == before, "the keyed set retired by clear()", sets() - before, 0);
+            arr.resize(count);
+            expect(sets() == before + 1, "... and registered again by resize()", sets() - before, 1);
+            write();
+        }
+        expect(sets() == before, "the keyed set retired by the destructor", sets() - before, 0);
+    }
 }
 
 int run(int argc, char** argv)
@@ -218,6 +274,8 @@ int run(int argc, char** argv)
     expect(Manager::get_total_chunk_create() == base,
            "total_chunk_create back to its start value once every array is gone", Manager::get_total_chunk_create(),
            base);
+
+    check_keyed_sets<Array<double>>();
 
     Manager::compute_size_max_number_of_chunk_to_check_compress();
     expect(
