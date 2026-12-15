@@ -71,7 +71,7 @@
 #include "chunk/print.h"                 // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
-#include "validation_variant.h" // Array, begin_phase / end_phase
+#include "validation_variant.h" // Array, begin_phase / end_phase, run_empty_phase
 
 namespace validation::bits_container_validation
 {
@@ -617,11 +617,7 @@ int partial_tail()
         {
             fill_range(arr, 0, count, true);
         }
-#pragma omp parallel
-        {
-            begin_phase();
-        }
-        end_phase();
+        run_empty_phase();
         long wrong = 0;
         for (std::size_t i = 0; i < count; ++i)
         {

@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include <atomic>      // std::atomic (run_empty_phase)
 #include <type_traits> // std::conditional_t
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
@@ -86,6 +87,21 @@ inline void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
+}
+
+/// @brief A phase in which no thread writes the arrays: the pass at its end folds what the
+///        caller's serial code queued.
+/// @details begin_phase() is a no-op under OMPT, and clang removes a parallel region whose body
+///          does nothing (-O2): no region, no parallel_end, no pass. The count keeps the region.
+inline void run_empty_phase()
+{
+    static std::atomic<unsigned int> ranks{0};
+#pragma omp parallel
+    {
+        begin_phase();
+        ranks.fetch_add(1U, std::memory_order_relaxed);
+    }
+    end_phase();
 }
 
 /// @brief arr.set_second_value(value) where the variant has one

@@ -511,11 +511,7 @@ int run_partial_tail_case(Tail kind)
             shrink_array::copy_range_mt(arr, 0, count, src.begin());
             break;
     }
-#pragma omp parallel
-    {
-        begin_phase();
-    }
-    end_phase();
+    run_empty_phase();
     writers_pass<Array<double>>();
 
     int bad = 0;
