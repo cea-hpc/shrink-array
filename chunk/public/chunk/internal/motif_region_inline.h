@@ -15,10 +15,14 @@
  */
 
 #pragma once
+#include <sys/mman.h>  // madvise, mmap
+#include <unistd.h>    // sysconf
+#include <algorithm>   // std::copy_if, std::find_if, std::none_of
 #include <atomic>      // std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
 #include <cstddef>     // std::byte, std::size_t
 #include <cstdint>     // std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
 #include <cstring>     // std::memcmp, std::memcpy
+#include <iterator>    // std::back_inserter
 #include <mutex>       // std::scoped_lock
 #include <type_traits> // std::make_unsigned_t
 #include <vector>      // std::vector
@@ -149,10 +153,40 @@ std::size_t pattern::MotifRegion<T>::reclaim_unmarked(const std::vector<std::uin
         if (flags[id] != 0 && (id >= referenced.size() || referenced[id] == 0))
         {
             flags[id] = 0;
-            size_class(entry_count_of(entry_by_id()[id])).free_ids.push_back(static_cast<std::uint32_t>(id));
             ++freed;
         }
     }
+    // Per segment: one without a live entry goes back to the region, the free slots of
+    // the others to their size. From nothing, as a released segment's slots must leave it.
+    for (auto& cls : size_classes())
+    {
+        cls.free_ids.clear();
+    }
+    for (std::size_t s = 0; s < segment_count; ++s)
+    {
+        const std::size_t count = segments_[s].count.load(std::memory_order_relaxed);
+        if (count == 0)
+        {
+            continue;
+        }
+        const auto& ids_of = segment_ids()[s];
+        if (std::none_of(ids_of.begin(), ids_of.end(), [&flags](std::uint32_t id) { return flags[id] != 0; }))
+        {
+            release_segment(s);
+            continue;
+        }
+        auto& free_ids = size_class(count).free_ids;
+        std::copy_if(ids_of.begin(), ids_of.end(), std::back_inserter(free_ids),
+                     [&flags](std::uint32_t id) { return flags[id] == 0; });
+    }
+    // A size without a segment is forgotten.
+    std::erase_if(size_classes(),
+                  [](const SizeClass& cls)
+                  {
+                      return std::none_of(segments_.begin(), segments_.end(), [&cls](const Segment& seg)
+                                          { return seg.count.load(std::memory_order_relaxed) == cls.count; });
+                  });
+    sizes_.store(size_classes().size(), std::memory_order_relaxed);
     index_rebuild();
     for (auto& counter : probation_)
     {
@@ -161,6 +195,38 @@ std::size_t pattern::MotifRegion<T>::reclaim_unmarked(const std::vector<std::uin
     entries_.fetch_sub(freed, std::memory_order_relaxed);
     freed_.fetch_add(freed, std::memory_order_relaxed);
     return freed;
+}
+
+template <typename T>
+void pattern::MotifRegion<T>::release_segment(std::size_t s)
+{
+    Segment& seg = segments_[s];
+    auto&    ids = segment_ids()[s];
+    retired_ids().insert(retired_ids().end(), ids.begin(), ids.end());
+    for (const std::uint32_t id : ids)
+    {
+        entry_by_id()[id] = nullptr;
+    }
+    ids.clear();
+    for (auto& cls : size_classes())
+    {
+        if (cls.open == s)
+        {
+            cls.open = segment_count;
+        }
+    }
+    // Only whole pages of the segment, and the result is not tested: pages kept cost
+    // memory, not a wrong value (an entry is written whole before it is published).
+    const long page = ::sysconf(_SC_PAGESIZE);
+    if (page > 0 && segment_bytes % static_cast<std::size_t>(page) == 0)
+    {
+        (void)::madvise(begin_.load(std::memory_order_relaxed) + s * segment_bytes, seg.carved * seg.bytes,
+                        MADV_DONTNEED);
+    }
+    seg.count.store(0, std::memory_order_relaxed);
+    seg.bytes  = 0;
+    seg.carved = 0;
+    segments_used_.fetch_sub(1, std::memory_order_relaxed);
 }
 
 template <typename T>
@@ -210,24 +276,37 @@ T* pattern::MotifRegion<T>::take_slot(std::size_t count)
     }
     if (cls.open == segment_count || (segments_[cls.open].carved + 1) * bytes > segment_bytes)
     {
-        if (segments_used_ == segment_count)
+        const auto free_segment = std::find_if(segments_.begin(), segments_.end(), [](const Segment& seg)
+                                               { return seg.count.load(std::memory_order_relaxed) == 0; });
+        if (free_segment == segments_.end())
         {
             return nullptr;
         }
-        cls.open     = segments_used_++;
+        cls.open = static_cast<std::size_t>(free_segment - segments_.begin());
+        segments_used_.fetch_add(1, std::memory_order_relaxed);
         Segment& seg = segments_[cls.open];
         seg.bytes    = bytes;
         // Before any entry of the segment is published (index_publish's release).
         seg.count.store(count, std::memory_order_relaxed);
     }
     Segment&         seg = segments_[cls.open];
-    const auto       id  = static_cast<std::uint32_t>(next_id_.load(std::memory_order_relaxed));
     std::byte* const at  = begin_.load(std::memory_order_relaxed) + cls.open * segment_bytes + seg.carved * bytes;
+    std::uint32_t    id  = 0;
+    if (!retired_ids().empty()) // a released segment's: the identifiers stay dense
+    {
+        id = retired_ids().back();
+        retired_ids().pop_back();
+        entry_by_id()[id] = reinterpret_cast<const T*>(at);
+    }
+    else
+    {
+        id = static_cast<std::uint32_t>(next_id_.load(std::memory_order_relaxed));
+        live().push_back(0);
+        entry_by_id().push_back(reinterpret_cast<const T*>(at));
+        next_id_.store(id + std::size_t{1}, std::memory_order_relaxed);
+    }
     ++seg.carved;
     segment_ids()[cls.open].push_back(id);
-    live().push_back(0);
-    entry_by_id().push_back(reinterpret_cast<const T*>(at));
-    next_id_.store(id + std::size_t{1}, std::memory_order_relaxed);
     return reinterpret_cast<T*>(at);
 }
 

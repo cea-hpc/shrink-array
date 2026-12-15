@@ -118,6 +118,9 @@
  *             thread, transform_ranges_mt) over chunks holding random values:
  *             compressed to motifs at the next pass, as written element by element
  *             (the bulk paths used to queue only a chunk that could be uniform).
+ *          V  after T, reclaim_motifs(): every segment left without a motif goes
+ *             back to the region -- other sizes fill it again, three times over, with
+ *             no new identifier -- and the motif a chunk points at stays.
  *
  *          Usage: pattern_validation [chunks]
  */
@@ -1034,7 +1037,8 @@ static void advisor_motif_forecast(const char* tname, long nch)
 
 /// @brief H (see the file comment): the registry shared with zero_any.
 /// @brief T (see the file comment): install_motif() on a full motif region. Takes
-///        every segment of MotifRegion<T> for good: T must be a type no other case uses.
+///        every segment of MotifRegion<T>: T must be a type no other case uses. Then V,
+///        the reclaim that gives them back.
 template <typename T>
 static void motif_region_full(const char* tname)
 {
@@ -1082,6 +1086,34 @@ static void motif_region_full(const char* tname)
     write_range(arr, ref, 0, static_cast<long>(csz));
     expect_same("  values after writing chunk 0", arr, ref);
     expect_true("  chunk 0 materialised, not a motif", arr.written(0) && !is_motif_chunk(arr, 0));
+
+    // V: no chunk points at any of those motifs. The reclaim gives every segment back, so a
+    // new size finds one, the identifiers are reused, and the region can be filled again:
+    // before, the sizes first seen kept their segments for the rest of the process.
+    println("--- pattern::Array<{}>  a reclaim gives the empty segments back", tname);
+    expect_eq("V  segments before the reclaim", static_cast<long>(Region::stats().segments),
+              static_cast<long>(Region::segment_count));
+    const auto carved = static_cast<long>(Region::ids_carved());
+    expect_eq("V  motifs freed", static_cast<long>(Arr::reclaim_motifs()), static_cast<long>(taken));
+    expect_eq("V  segments after it", static_cast<long>(Region::stats().segments), 0);
+    expect_eq("V  entry sizes after it", static_cast<long>(Region::stats().sizes), 0);
+    expect_true("V  install_motif accepted", arr.install_motif(1, elems.data()));
+    std::copy(elems.begin(), elems.end(), ref.begin() + static_cast<std::ptrdiff_t>(csz));
+    expect_same("V  values", arr, ref);
+    for (int round = 0; round < 3; ++round)
+    {
+        std::size_t again = 0;
+        for (std::size_t count = csz + 1; Region::find_or_register(motif.data(), count) != nullptr; ++count)
+        {
+            ++again;
+        }
+        expect_eq("V  sizes registered beside the array's", static_cast<long>(again),
+                  static_cast<long>(Region::segment_count) - 1);
+        expect_eq("V  freed again", static_cast<long>(Arr::reclaim_motifs()), static_cast<long>(again));
+        expect_eq("V  the array's segment stays", static_cast<long>(Region::stats().segments), 1);
+        expect_same("V  values after the reclaim", arr, ref);
+    }
+    expect_eq("V  identifiers carved: none more", static_cast<long>(Region::ids_carved()), carved);
 }
 
 static void shared_registry(long nch)
@@ -1173,7 +1205,7 @@ int run(int argc, char** argv)
     bulk_motifs<short>("short", nch);
     advisor_agrees<int>("int", nch);
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
-    motif_region_full<unsigned short>("unsigned short"); // last: leaves its region full
+    motif_region_full<unsigned short>("unsigned short");
 
     release_chunk_pools();
     Runtime::shutdown();
