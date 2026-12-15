@@ -93,7 +93,8 @@
 //             own. The two are exact on V, so every victim element ends at V;
 //             one lost operation leaves V / 2 or 2 V.
 //
-//   zero has no second value: the mode is skipped there (77).
+//   zero has no second value: CMake declares no such test there, and the mode
+//   run by hand is skipped (77).
 //
 // MODE `bulk` (argument): the readers read a whole victim chunk (offsets
 //   1 .. S-1) through for_each_value -- in a build with bulk_fast (no
