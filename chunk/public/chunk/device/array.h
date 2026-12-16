@@ -64,19 +64,19 @@
 #include <type_traits>  // std::is_trivially_copyable_v, std::is_same_v, std::remove_cv_t, std::remove_pointer_t
 #include <vector>       // std::vector
 
-#include "chunk/device/arena.h"         // DeviceArena
-#include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize, Memory
-#include "chunk/device/block_write.h"   // Writer, Span, WriteCounters, kernels
-#include "chunk/device/chunk_desc.h"    // ChunkDesc
-#include "chunk/device/compress.h"      // kernels::compress_chunks
-#include "chunk/device/motif.h"         // kernels::compress_pattern, make_motif, MotifTable, MotifRepeats
-#include "chunk/device/packed.h"        // unit_t, units_v, buffer_bytes_v, elem_load, unit_of
-#include "chunk/device/view.h"          // View
-#include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage, ChunkKind, shrink_array::internal::motif_element
-#include "chunk/internal/compress_only.h"        // CompressOnly
+#include "chunk/device/arena.h"           // DeviceArena
+#include "chunk/device/backend.h"         // allocate, release, zero, copy, synchronize, Memory
+#include "chunk/device/block_write.h"     // Writer, Span, WriteCounters, kernels
+#include "chunk/device/chunk_desc.h"      // ChunkDesc
+#include "chunk/device/compress.h"        // kernels::compress_chunks
+#include "chunk/device/motif.h"           // kernels::compress_pattern, make_motif, MotifTable, MotifRepeats
+#include "chunk/device/packed.h"          // unit_t, units_v, buffer_bytes_v, elem_load, unit_of
+#include "chunk/device/view.h"            // View
+#include "chunk/internal/chunk_state.h"   // ArrayState, ArrayImage, ChunkKind, shrink_array::internal::motif_element
+#include "chunk/internal/compress_only.h" // CompressOnly
 #include "chunk/internal/compress_only_filter.h" // CompressOnlyFilter: the list sorted, duplicates dropped
-#include "chunk/internal/same_value.h"  // same_value
-#include "chunk/internal/wrapping.h"    // shrink_array::internal::wrapping_sub (state_motif)
+#include "chunk/internal/same_value.h"           // same_value
+#include "chunk/internal/wrapping.h"             // shrink_array::internal::wrapping_sub (state_motif)
 
 namespace shrink_array::device
 {
@@ -1878,7 +1878,7 @@ void Array<T, S, V>::set_compress_only(const R& values)
     if (std::ranges::empty(values))
     {
         only_host_.reset();
-        only_n_ = 0;
+        only_n_   = 0;
         only_dev_ = DeviceBuffer<T>();
         return;
     }

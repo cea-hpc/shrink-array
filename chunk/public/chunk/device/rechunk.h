@@ -104,14 +104,13 @@ inline constexpr int max_finer = 4;
 /// @brief For each chunk: whether it reads one foldable value (uni), that value (val), and per
 ///        level l in [0, finer] the windows of S / 2^l in it that stay materialised (count[l]).
 template <int BLOCK, typename T, unsigned int S, Variant V>
-__global__ void __launch_bounds__(BLOCK)
-    advise_chunks(View<T, S, V>       v,
-                  T                   second,
-                  FoldOnly<T>         only,
-                  int                 finer,
-                  unsigned char*      uni,
-                  T*                  val,
-                  unsigned long long* count)
+__global__ void __launch_bounds__(BLOCK) advise_chunks(View<T, S, V>       v,
+                                                       T                   second,
+                                                       FoldOnly<T>         only,
+                                                       int                 finer,
+                                                       unsigned char*      uni,
+                                                       T*                  val,
+                                                       unsigned long long* count)
 {
     __shared__ unsigned long long s_count[max_finer + 1];
     const int                     t  = static_cast<int>(threadIdx.x);
