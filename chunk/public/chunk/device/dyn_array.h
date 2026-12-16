@@ -41,7 +41,7 @@
 
 #include <array>       // std::array
 #include <cstddef>     // std::size_t
-#include <cstdint>     // std::int64_t
+#include <cstdint>     // std::int64_t, std::uint64_t
 #include <memory>      // std::unique_ptr, std::make_unique
 #include <span>        // std::span (compress_only_values)
 #include <stdexcept>   // std::invalid_argument
@@ -55,6 +55,7 @@
 #include "chunk/device/range_ops.h"     // fill_range, copy_range, transform_range(s), read_range
 #include "chunk/device/rechunk.h"       // ChunkSizeAdvisor, ChunkSizeReport, rechunk_copy, restrict_best, adapt_size
 #include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage
+#include "chunk/internal/instance_serial.h"    // InstanceSerial
 #include "chunk/internal/rechunk_hysteresis.h" // rechunk_defaults (adapt)
 
 namespace shrink_array::device
@@ -105,10 +106,10 @@ class DynArray
     /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
     template <typename U>
         requires(V == Variant::zero_any)
-    DynArray(std::int64_t            n,
+    DynArray(std::int64_t           n,
              const CompressOnly<U>& only,
-             unsigned int            chunk_size = default_size(),
-             Memory                  where      = Memory::device)
+             unsigned int           chunk_size = default_size(),
+             Memory                 where      = Memory::device)
         : DynArray(n, chunk_size, where)
     {
         set_compress_only(only.values);
@@ -143,6 +144,13 @@ class DynArray
     decltype(auto) visit(F&& f) const
     {
         return std::visit([&f](const auto& p) -> decltype(auto) { return f(std::as_const(*p)); }, a_);
+    }
+
+    /// @brief A number unique to this array object in the process: an array built later at the
+    ///        same address has another (RechunkDecider). A re-chunk, an assignment keep it.
+    [[nodiscard]] std::uint64_t instance_serial() const noexcept
+    {
+        return instance_serial_.value();
     }
 
     /// @brief Elements per chunk now.
@@ -345,6 +353,8 @@ class DynArray
 
     Memory where_;
     Holder a_;
+    /// This object's number (instance_serial()): never exchanged, never copied.
+    shrink_array::internal::InstanceSerial instance_serial_{};
 };
 
 template <typename T, Variant V, unsigned int... Sizes>

@@ -37,7 +37,9 @@
  *          - RechunkDecider (rechunk_decider.h) on reports made up for each rule -- stability,
  *            deadbands, the coarsening's multiple and cap, cooldown, anti-reversal, back-off --
  *            then consider() on a DynArray, applied and under dry_run (a dry-run decision
- *            counts as applied: it does not come back after each cooldown).
+ *            counts as applied: it does not come back after each cooldown);
+ *          - an array built at the address of a destroyed one starts afresh in the decider,
+ *            the same array keeps its back-off until forget();
  *          - the phase demand across a re-chunk: a phase of Writer::assign over 4 x 10^5
  *            elements, the window folded back, rechunk_to(256), the same phase again (zero_any
  *            double): the new array's arena started at the one buffer the copy needed and its
@@ -49,6 +51,7 @@
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::snprintf
 #include <exception> // std::exception
+#include <optional>  // std::optional (run_decider_reuse: two arrays at one address)
 #include <stdexcept> // std::invalid_argument
 #include <string>    // std::string (run_demand)
 #include <vector>    // std::vector
@@ -472,6 +475,70 @@ void run_decider()
     }
 }
 
+/// @brief Ticks first..last of consider(): whether one of them decided a move.
+template <typename A>
+bool decides(sd::RechunkDecider& dec, A& a, int first, int last)
+{
+    bool decided = false;
+    for (int t = first; t <= last; ++t)
+    {
+        decided = dec.consider(a, t, "a") || decided;
+    }
+    return decided;
+}
+
+/// @brief The decider's state is the array object's, not its address's: a settled array (looked
+///        at again at tick 14) destroyed, then another one at the same address, which a move
+///        pays for at once; the same array, refilled, waits until forget().
+void run_decider_reuse()
+{
+    std::printf("[RechunkDecider, address reuse]\n");
+    using A              = sa::zero_any::DeviceDynArray<int>;
+    const std::int64_t n = std::int64_t{1} << 20;
+    std::vector<int>   m(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        m[static_cast<std::size_t>(i)] = static_cast<int>((i / 256) % 7); // uniform at 256, not above
+    }
+    int* d = sd::allocate<int>(static_cast<std::size_t>(n));
+    sd::copy(d, m.data(), static_cast<std::size_t>(n));
+    sd::RechunkPolicy pol;
+    pol.stability_ticks = 1;
+    pol.cooldown_ticks  = 0;
+    pol.min_gain_bytes  = 1048576.; // the zeros gain less at any size, the runs of 256 more
+    pol.dry_run         = true;
+    {
+        sd::RechunkDecider dec(pol);
+        std::optional<A>   room;
+        const A* const     first        = &room.emplace(n, 1024);
+        const bool         moved        = decides(dec, *room, 0, 6); // analysed at 0, 2, 6
+        const long         looks        = dec.analyses();
+        const auto         first_serial = room->instance_serial();
+        room.reset();
+        const A* const second = &room.emplace(n, 1024);
+        sd::copy_range(*room, 0, n, d);
+        (void)room->compress();
+        expect(first == second && room->instance_serial() != first_serial, "a second array at the same address: another number");
+        expect(!moved && looks == 3 && decides(dec, *room, 7, 9) && dec.tracked() == 1,
+               "the second array starts afresh: decided before the first one's next look");
+    }
+    {
+        sd::RechunkDecider dec(pol);
+        A                  a(n, 1024);
+        const bool         moved = decides(dec, a, 0, 6);
+        sd::copy_range(a, 0, n, d);
+        (void)a.compress();
+        const bool early = decides(dec, a, 7, 9);
+        dec.forget(&a);
+        const std::size_t left = dec.tracked();
+        expect(!moved && !early && left == 0 && decides(dec, a, 10, 12), "the same array backs off until forget()");
+        const auto serial = a.instance_serial();
+        a.rechunk_to(256);
+        expect(a.instance_serial() == serial, "a re-chunk keeps the array's number");
+    }
+    sd::release(d);
+}
+
 } // namespace
 
 int main()
@@ -489,6 +556,7 @@ int main()
             run<sa::pattern::DeviceDynArray<int>>("pattern", start);
         }
         run_decider();
+        run_decider_reuse();
         run_demand();
     }
     catch (const std::exception& e)

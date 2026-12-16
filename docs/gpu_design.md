@@ -611,6 +611,8 @@ deadbands (8 MiB and 15 % of the current model memory, three times that for a co
 ticks between two moves; no move back within 30 ticks to a size left; a coarsening capped at 4x;
 the analyses of a settled array spaced out to 2, 4, 8 ticks. `consider()` analyses one
 `DynArray`, decides and re-chunks; under `dry_run` it decides as if it had applied (0f16fc94a).
+The state is the array object's, not its address's: an array built where a destroyed one lived
+starts afresh (`instance_serial()`), and `forget()` drops an array's state.
 Not taken from the host: its cost model (it counts CPU threads), the trust ratio, the forced
 re-chunks. `kokkos_shrink_bench` calls it every `max(10, iters/20)` iterations, as shrink_bench's
 `advisor_tick` (`--advisor_period`, `--rechunk_dry_run`), on struct (`array_point`,

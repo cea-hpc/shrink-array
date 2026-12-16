@@ -147,6 +147,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- GPU: `device::RechunkDecider` (`chunk/device/rechunk_decider.h`) kept its state by array address
+  and never dropped it, as the host decider did: an array built where a destroyed one lived
+  inherited its back-off, cooldown and anti-reversal sizes. `consider()` now starts such an array
+  afresh (`instance_serial()` of the `DynArray`s); new `forget(key)` and `tracked()`.
+  `device_rechunk_validation`, "address reuse".
+
 - The slab metadata heap gives back to the other threads what one thread frees for them. A freed
   object stayed with the freeing thread, so a thread destroying the slabs of the others (an
   allocator set at a re-chunk) piled the objects up while the others mapped new chunks: 84 MiB in

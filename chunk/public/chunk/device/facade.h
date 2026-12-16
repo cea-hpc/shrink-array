@@ -31,7 +31,7 @@
 
 #include <array>       // std::array (DynArrayCore::sizes)
 #include <cstddef>     // std::size_t
-#include <cstdint>     // std::int64_t
+#include <cstdint>     // std::int64_t, std::uint64_t
 #include <memory>      // std::unique_ptr, std::make_unique
 #include <optional>    // std::optional (DynArrayCore::make)
 #include <span>        // std::span (compress_only_values)
@@ -41,11 +41,12 @@
 #include <utility>     // std::as_const, std::move
 #include <variant>     // std::variant, std::visit
 
-#include "chunk/bit.h"                  // Bit, is_packed_bit_v (the BitArray facades)
-#include "chunk/device/array.h"         // device::Array, Writer, View, Variant, ArrayState, ArrayImage
-#include "chunk/device/chunk_desc.h"    // ChunkDesc (descriptor bytes)
-#include "chunk/device/rechunk.h"       // ChunkSizeAdvisor, rechunk_copy, restrict_best (DynArrayCore)
-#include "chunk/internal/host_device.h" // CHUNK_HD
+#include "chunk/bit.h"                      // Bit, is_packed_bit_v (the BitArray facades)
+#include "chunk/device/array.h"             // device::Array, Writer, View, Variant, ArrayState, ArrayImage
+#include "chunk/device/chunk_desc.h"        // ChunkDesc (descriptor bytes)
+#include "chunk/device/rechunk.h"           // ChunkSizeAdvisor, rechunk_copy, restrict_best (DynArrayCore)
+#include "chunk/internal/host_device.h"     // CHUNK_HD
+#include "chunk/internal/instance_serial.h" // InstanceSerial
 
 namespace shrink_array::device::facade
 {
@@ -440,10 +441,10 @@ class DynArrayCore
     /// @throws std::invalid_argument if @p chunk_size is not one of the sizes.
     template <typename U>
         requires(V == Variant::zero_any)
-    DynArrayCore(std::int64_t            n,
+    DynArrayCore(std::int64_t           n,
                  const CompressOnly<U>& only,
-                 unsigned int            chunk_size = default_size(),
-                 Memory                  where      = Memory::device)
+                 unsigned int           chunk_size = default_size(),
+                 Memory                 where      = Memory::device)
         : DynArrayCore(n, chunk_size, where)
     {
         set_compress_only(only.values);
@@ -495,6 +496,13 @@ class DynArrayCore
     decltype(auto) visit(F&& f) const
     {
         return std::visit([&f](const auto& x) -> decltype(auto) { return f(x); }, a_);
+    }
+
+    /// @brief A number unique to this array object in the process: an array built later at the
+    ///        same address has another (RechunkDecider). A re-chunk, an assignment keep it.
+    [[nodiscard]] std::uint64_t instance_serial() const noexcept
+    {
+        return instance_serial_.value();
     }
 
     /// @brief Elements per chunk now.
@@ -653,6 +661,8 @@ class DynArrayCore
 
     Memory where_;
     Holder a_;
+    /// This object's number (instance_serial()): never exchanged, never copied.
+    shrink_array::internal::InstanceSerial instance_serial_{};
 };
 
 template <template <typename, unsigned int, Variant> class A, typename T, Variant V, unsigned int... Sizes>

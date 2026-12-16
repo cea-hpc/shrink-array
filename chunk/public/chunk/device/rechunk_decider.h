@@ -40,6 +40,9 @@
  *          array's next analysis out, 2, 4, ... ticks up to max_backoff_ticks: the analysis
  *          reads every materialised chunk, a cost for nothing once the geometry has settled.
  *
+ *          The state is the array object's: consider() drops what another array, destroyed
+ *          since, left at the same address (instance_serial()), as the host decider does.
+ *
  *          Not taken from the host: the metadata/data split of a coarsening's gain and the
  *          rebuild-cost rate (the host's cost model counts CPU threads), the trust ratio that
  *          bars coarsening after one that under-delivered, forced re-chunks and the logging.
@@ -49,6 +52,7 @@
 #include <algorithm>     // std::min, std::max
 #include <chrono>        // std::chrono::steady_clock (analysis and re-chunk times)
 #include <cstddef>       // std::size_t
+#include <cstdint>       // std::uint64_t
 #include <cstdio>        // std::FILE, std::fprintf
 #include <string>        // std::string
 #include <unordered_map> // std::unordered_map
@@ -122,7 +126,25 @@ class RechunkDecider
 
     /// @brief Feeds the report @p rep of array @p key at @p tick (ticks: one per call of the
     ///        caller's advisor, not iterations). Returns the verdict and updates the history.
+    /// @note The state is kept per @p key. consider() knows when another array took the
+    ///       address; a caller of observe() that reuses a key for another array calls forget()
+    ///       in between.
     Verdict observe(const void* key, int tick, const ChunkSizeReport& rep);
+
+    /// @brief Drops what the decider remembers of the array at @p key (its stability count,
+    ///        cooldown, anti-reversal sizes, back-off): the next report starts afresh. The
+    ///        events stay. For an array about to be destroyed, in a program that creates many,
+    ///        or one whose contents were replaced.
+    void forget(const void* key)
+    {
+        hist_.erase(key);
+    }
+
+    /// @brief Arrays the decider currently keeps a state for.
+    [[nodiscard]] std::size_t tracked() const noexcept
+    {
+        return hist_.size();
+    }
 
     /// @brief If @p a is due: its analyze(), observe(), and its rechunk_to() when the verdict
     ///        says so (not under dry_run). @p a: a device::DynArray or a facade's DynArray.
@@ -158,8 +180,13 @@ class RechunkDecider
   private:
     struct Hist : internal::RechunkHysteresis
     {
-        unsigned assumed = 0; ///< under dry_run: the size last decided (0: none)
+        unsigned      assumed = 0; ///< under dry_run: the size last decided (0: none)
+        std::uint64_t owner   = 0; ///< the array's instance_serial() (0: fed through observe() alone)
     };
+
+    /// @brief consider()'s entry: the state under @p key belongs to array @p serial; one left
+    ///        by another array that lived at this address is dropped first.
+    void claim(const void* key, std::uint64_t serial);
 
     RechunkPolicy                         pol_;
     std::unordered_map<const void*, Hist> hist_;
@@ -168,6 +195,19 @@ class RechunkDecider
     double                                rechunk_s_  = 0;
     long                                  analyses_   = 0;
 };
+
+inline void RechunkDecider::claim(const void* key, std::uint64_t serial)
+{
+    Hist& h = hist_[key];
+    if (h.owner != serial)
+    {
+        if (h.owner != 0)
+        {
+            h = Hist{}; // another array's: nothing of it applies to this one
+        }
+        h.owner = serial;
+    }
+}
 
 inline bool RechunkDecider::due(const void* key, int tick) const
 {
@@ -235,6 +275,7 @@ template <typename A>
 bool RechunkDecider::consider(A& a, int tick, const char* name)
 {
     const void* key = &a;
+    claim(key, a.instance_serial());
     if (!due(key, tick))
     {
         return false;

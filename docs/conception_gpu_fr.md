@@ -641,7 +641,9 @@ rapports ; les seuils (8 Mio et 15 % de la mémoire modèle courante, le triple 
 ticks entre deux changements ; pas de retour dans les 30 ticks vers une taille quittée ; un
 grossissement plafonné à 4x ; les analyses d'un tableau stabilisé espacées à 2, 4, 8 ticks.
 `consider()` analyse un `DynArray`, décide et rechunke ; en `dry_run`, il décide comme s'il avait
-appliqué (0f16fc94a). Non repris de l'hôte : son modèle de coût (il compte des threads CPU), le
+appliqué (0f16fc94a). L'état est celui de l'objet tableau, pas de son adresse : un tableau construit
+là où un autre a été détruit repart de zéro (`instance_serial()`), et `forget()` efface l'état d'un
+tableau. Non repris de l'hôte : son modèle de coût (il compte des threads CPU), le
 ratio de confiance, les rechunks forcés. `kokkos_shrink_bench` l'appelle toutes les
 `max(10, iters/20)` itérations, comme l'`advisor_tick` de shrink_bench (`--advisor_period`,
 `--rechunk_dry_run`), sur struct (`array_point`, `array_cell`), mask et conn, qui ont leurs propres
