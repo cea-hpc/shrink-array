@@ -139,6 +139,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- The slab metadata heap says why the process stops when it cannot map a chunk. It threw
+  `std::bad_alloc`, which its `noexcept` callers turned into a bare `std::terminate()`; it now ends
+  in the library's fatal report (size, cause, backtrace), as the arenas do. Seen first with
+  `vm.overcommit_memory=2`, where each 4 MiB chunk is charged whole when it is mapped (audit B8).
+  `slab_meta_validation`, "out of memory".
+
 - The slab metadata heap gives back to the other threads what one thread frees for them. A freed
   object stayed with the freeing thread, so a thread destroying the slabs of the others (an
   allocator set at a re-chunk) piled the objects up while the others mapped new chunks: 84 MiB in
