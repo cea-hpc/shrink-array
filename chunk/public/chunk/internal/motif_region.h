@@ -52,6 +52,7 @@ struct MotifStats
     std::size_t freed      = 0; ///< Motifs those calls freed.
     std::size_t full       = 0; ///< Registrations refused: no segment left for the entry's size.
     std::size_t sizes      = 0; ///< Entry sizes (chunk sizes) the region holds segments for.
+    std::size_t segments   = 0; ///< Segments handed out now.
 };
 
 /**
@@ -85,7 +86,10 @@ struct MotifStats
  *          identifiers its chunks still point at (pattern::Array's
  *          reclaim_second_values() walks its arrays); reclaim_unmarked() frees
  *          the others, which later registrations reuse, rebuilds the index from
- *          the survivors and resets the probation table.
+ *          the survivors and resets the probation table. A segment left without
+ *          a motif goes back to the region: its pages to the system, the segment
+ *          to the next size that needs one, its identifiers to later entries.
+ *          One surviving motif keeps its whole segment.
  *
  *          The range is reserved at the first registration (MAP_NORESERVE):
  *          only the pages of the entries written are touched. A motif has its
@@ -209,8 +213,9 @@ class MotifRegion
     }
 
     /**
-     * @brief Free the entries whose identifier is not set in @p referenced, rebuild
-     *        the index from the others, reset the probation table.
+     * @brief Free the entries whose identifier is not set in @p referenced, give the
+     *        segments left empty back to the region (release_segment()), rebuild the
+     *        index from the others, reset the probation table.
      * @param referenced One flag per identifier (index 0 unused), set by the caller
      *        for every entry a chunk still points at.
      * @return How many entries were freed.
@@ -231,7 +236,7 @@ class MotifRegion
     {
         constexpr auto rx = std::memory_order_relaxed;
         return MotifStats{entries_.load(rx), registered_.load(rx), first_seen_.load(rx), reclaims_.load(rx),
-                          freed_.load(rx),   full_.load(rx),       sizes_.load(rx)};
+                          freed_.load(rx),   full_.load(rx),       sizes_.load(rx),      segments_used_.load(rx)};
     }
 
   private:
@@ -282,6 +287,11 @@ class MotifRegion
     ///        left. Under #mutex_.
     static T* take_slot(std::size_t count);
 
+    /// @brief Segment @p s, which holds no live entry, back to the region: its pages
+    ///        to the system, its identifiers to retired_ids(). Under #mutex_, at a
+    ///        sequential point.
+    static void release_segment(std::size_t s);
+
     /// @brief The size class of @p count elements, created if new. Under #mutex_.
     static SizeClass& size_class(std::size_t count);
 
@@ -312,15 +322,19 @@ class MotifRegion
     {
         return segment_ids_storage_.value;
     }
+    static std::vector<std::uint32_t>& retired_ids() noexcept
+    {
+        return retired_ids_storage_.value;
+    }
     static std::vector<std::unique_ptr<IndexTable>>& generations() noexcept
     {
         return generations_storage_.value;
     }
 
-    static inline std::mutex               mutex_;             ///< Serialises registrations and reclaims.
-    static inline std::atomic<std::byte*>  begin_{nullptr};    ///< Start of the reservation; null before the first.
-    static inline std::atomic<std::size_t> next_id_{1};        ///< The next identifier carved.
-    static inline std::size_t              segments_used_ = 0; ///< Segments handed out. Under #mutex_.
+    static inline std::mutex               mutex_;            ///< Serialises registrations and reclaims.
+    static inline std::atomic<std::byte*>  begin_{nullptr};   ///< Start of the reservation; null before the first.
+    static inline std::atomic<std::size_t> next_id_{1};       ///< The next identifier carved.
+    static inline std::atomic<std::size_t> segments_used_{0}; ///< Segments handed out. Written under #mutex_.
     static inline constinit std::array<Segment, segment_count> segments_{};     ///< The segments.
     static inline std::atomic<IndexTable*>                     index_{nullptr}; ///< The current index generation.
     static inline std::atomic<std::size_t>                     entries_{0};     ///< Live entries.
@@ -339,6 +353,8 @@ class MotifRegion
     static inline constinit internal::Immortal<std::vector<SizeClass>> size_classes_storage_{}; ///< One per entry size.
     static inline constinit internal::Immortal<std::vector<std::vector<std::uint32_t>>>
         segment_ids_storage_{}; ///< Per segment, the identifier of each slot carved.
+    static inline constinit internal::Immortal<std::vector<std::uint32_t>>
+        retired_ids_storage_{}; ///< Identifiers of released segments: no entry, the next carved take them.
     static inline constinit internal::Immortal<std::vector<std::unique_ptr<IndexTable>>>
         generations_storage_{}; ///< Every index generation since the last rebuild.
 };

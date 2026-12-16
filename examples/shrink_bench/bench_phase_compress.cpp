@@ -65,6 +65,7 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
         auto& array_long      = bench_arr.array_long;
         auto& array_ulong     = bench_arr.array_ulong;
         auto& array_quant     = bench_arr.array_quant;
+        auto& array_temp      = bench_arr.array_temp;
         auto& array_point     = bench_arr.array_point;
         auto& array_cell      = bench_arr.array_cell;
         auto& array_mask      = bench_arr.array_mask;
@@ -124,6 +125,8 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
             compress_one(array_ulong);
             say(" array_quant");
             compress_one(array_quant);
+            say(" array_temp");
+            compress_one(array_temp);
             if (bench_arr.with_struct) // --no_struct
             {
                 say(" array_point");

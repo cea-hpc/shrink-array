@@ -87,7 +87,9 @@ path of every element.
   sighting in a few hundred.
 - **Reclaim.** `pattern::Array<T>::reclaim_second_values()`, at a sequential point: the
   constants as `zero_any` does, then the motifs no chunk points at; their identifiers are reused, the
-  index is rebuilt and the probation table cleared.
+  index is rebuilt and the probation table cleared. A segment left without a motif goes back to
+  the region: its pages to the system, the segment to the next size that needs one. One
+  surviving motif keeps its whole segment, and nothing is given back without a call.
 
 ## 4. When a chunk becomes a compression candidate
 

@@ -93,6 +93,17 @@ class FastBlockSupport<Derived, true>
      */
     void drain_own_candidates();
 
+    /**
+     * @brief compress()'s drain inside a region: this array's candidates in the
+     *        calling thread's list only, never another rank's, shared array or not.
+     * @details compress() may run inside a region on several threads at once,
+     *          each on its own array (multi_mat: one material each), arrays every
+     *          rank has queued chunks of: drain_own_candidates() would make each
+     *          thread drain every rank's list at the same time as their owners.
+     *          The chunks other ranks queued wait for their next pass.
+     */
+    void drain_calling_rank_candidates();
+
     /** @brief CRTP down-cast: the concrete array this mixin is a base of. */
     [[nodiscard]] Derived& self() noexcept
     {

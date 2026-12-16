@@ -78,6 +78,7 @@
 #include "chunk/zero_any_array.h"             // zero_any::Array
 #include "chunk/runtime.h"                    // Runtime::init
 #include "chunk/phases.h"                     // parallel_phase
+#include "chunk/range_ops.h"                  // fill_range, copy_range
 #include "chunk/config.h"                     // chunk_config::use_zero*, build_config
 #include "chunk/internal/chunk_size_policy.h" // const_buffer_size
 #include "chunk/internal/pmp_chunk.h"         // pmp::current_team, get_thr_rank_fast
@@ -680,6 +681,92 @@ int case_noop_compound()
     return report(type_name<T>(), "noop compound", bad == 0, bad, 0, 0);
 }
 
+/// A write that changes nothing (T{} over T{}) must leave a compressed chunk compressed: a
+/// materialised chunk whose element goes T{} -> T{} is never queued, so it would keep its buffer
+/// for good. One fresh array per operation; the ones that materialised are named.
+template <typename T>
+int case_noop_writes()
+{
+    int        bad   = 0;
+    const auto check = [&bad](const char* name, auto&& op, bool queued = false)
+    {
+        Arr<T>     arr(0);
+        const auto chunk_size = static_cast<int>(arr.chunk_size());
+        arr.resize(3 * chunk_size);
+        Arr<T> other(0);
+        other.resize(3 * chunk_size);
+        std::vector<T> zeros(static_cast<std::size_t>(chunk_size), T{});
+        op(arr, other, zeros, chunk_size);
+        if (const auto written = arr.written_chunk_count(); written != 0)
+        {
+            // Queued: the pass folds it back. Not queued: it keeps its buffer for good. zero_any's
+            // compress() only reports: shrink_to_fit() is its pass.
+            if constexpr (chunk_config::use_zero_any)
+            {
+                arr.shrink_to_fit();
+            }
+            else
+            {
+                arr.compress();
+            }
+            const auto kept = arr.written_chunk_count();
+            println("[{}/alloc-chunk/{}]   noop write {:<14} materialised {} chunk(s), {} after the pass",
+                    variant_name(), type_name<T>(), name, written, kept);
+            // zero: nothing may be materialised. The others queue the chunk (a second value may
+            // follow), and compress() must fold it.
+            if ((chunk_config::use_zero && !queued) || kept != 0)
+            {
+                ++bad;
+            }
+        }
+    };
+    check(
+        "1 then T{}",
+        [](auto& a, auto&, auto&, int c)
+        {
+            a[c + 3] = ramp<T>(1);
+            a[c + 3] = T{};
+        },
+        true); // control: queued
+    check("= T{}", [](auto& a, auto&, auto&, int c) { a[c + 3] = T{}; });
+    check("= other[j]", [](auto& a, auto& o, auto&, int c) { a[c + 3] = o[2 * c + 1]; });
+    check("= other[j] (+)", [](auto& a, auto& o, auto&, int c) { a[c + 3] = static_cast<T>(o[2 * c + 1]); });
+    if constexpr (!std::is_same_v<T, bool>)
+    {
+        check("+= 0", [](auto& a, auto&, auto&, int c) { a[c + 3] += T{}; });
+    }
+    if constexpr (!std::is_same_v<T, bool>)
+    {
+        check("-= 0", [](auto& a, auto&, auto&, int c) { a[c + 3] -= T{}; });
+    }
+    if constexpr (!std::is_same_v<T, bool>)
+    {
+        check("+= other[j]", [](auto& a, auto& o, auto&, int c) { a[c + 3] += o[2 * c + 1]; });
+    }
+    if constexpr (!std::is_same_v<T, bool>)
+    {
+        check("-= other[j]", [](auto& a, auto& o, auto&, int c) { a[c + 3] -= o[2 * c + 1]; });
+    }
+    if constexpr (!std::is_same_v<T, bool>)
+    {
+        check("*= 3", [](auto& a, auto&, auto&, int c) { a[c + 3] *= static_cast<T>(1); });
+    }
+    check("fill_range 0", [](auto& a, auto&, auto&, int c) { fill_range(a, c, 2 * c, T{}); });
+    check("copy_range 0", [](auto& a, auto&, auto& z, int c) { copy_range(a, c, 2 * c, z.begin()); });
+    check("fill part", [](auto& a, auto&, auto&, int c) { fill_range(a, c + 2, c + 9, T{}); });
+    if constexpr (!std::is_same_v<T, bool>)
+    {
+        check("/= 3", [](auto& a, auto&, auto&, int c) { a[c + 3] /= static_cast<T>(3); });
+    }
+    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
+    {
+        check("%= 3", [](auto& a, auto&, auto&, int c) { a[c + 3] %= static_cast<T>(3); });
+        check("^= 0", [](auto& a, auto&, auto&, int c) { a[c + 3] ^= static_cast<T>(0); });
+        check(">>= 1", [](auto& a, auto&, auto&, int c) { a[c + 3] >>= 1; });
+    }
+    return report(type_name<T>(), "noop writes", bad == 0, bad, 0, 0);
+}
+
 template <typename T>
 int all_cases()
 {
@@ -690,6 +777,7 @@ int all_cases()
         fails += case_from_constant<T>("second", second_value<T>());
     }
     fails += case_geometry<T>();
+    fails += case_noop_writes<T>();
     if constexpr (chunk_config::use_zero && std::is_integral_v<T> && !std::is_same_v<T, bool>)
     {
         fails += case_noop_compound<T>();

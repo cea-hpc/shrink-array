@@ -48,6 +48,7 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
     auto& array_point     = bench_arr.array_point;
     auto& array_cell      = bench_arr.array_cell;
     auto& array_mask      = bench_arr.array_mask;
@@ -77,6 +78,7 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
     array_long.clear();
     array_ulong.clear();
     array_quant.clear();
+    array_temp.clear();
     array_point.clear();
     array_cell.clear();
     array_mask.clear();

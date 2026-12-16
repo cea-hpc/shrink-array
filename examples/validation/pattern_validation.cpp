@@ -109,6 +109,18 @@
  *             size, and the model says the coarsening gains; four local motifs
  *             with irregular offsets lose them, and the model says it loses (the
  *             advisor once saw only the metadata gain: a x51 re-chunk).
+ *          T  install_motif() once MotifRegion<T> has no segment left (every
+ *             segment taken by another motif size; unsigned short, which no
+ *             other case uses): refused, counted in MotifStats::full, the chunk
+ *             left at the first constant, and written afterwards like any other
+ *             (it used to store a null motif pointer: a fault at the first read).
+ *          U  a connectivity written in bulk (copy_range, copy_range_mt from every
+ *             thread, transform_ranges_mt) over chunks holding random values:
+ *             compressed to motifs at the next pass, as written element by element
+ *             (the bulk paths used to queue only a chunk that could be uniform).
+ *          V  after T, reclaim_motifs(): every segment left without a motif goes
+ *             back to the region -- other sizes fill it again, three times over, with
+ *             no new identifier -- and the motif a chunk points at stays.
  *
  *          Usage: pattern_validation [chunks]
  */
@@ -121,7 +133,7 @@
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/zero_any_array.h"        // zero_any::Array (H)
 #include "chunk/pattern_array.h"         // pattern::Array, pattern::MotifRegion
-#include "chunk/range_ops.h"             // fill_range (M)
+#include "chunk/range_ops.h"             // fill_range (M), copy_range, copy_range_mt, transform_ranges_mt (U)
 #include "chunk/chunk_size_advisor.h"    // ChunkSizeAdvisor (R, S)
 #include "chunk/runtime.h"               // Runtime::init
 #include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
@@ -699,6 +711,67 @@ static void fill_over_motifs(const char* tname, long nch)
     expect_same("M  after a pass", arr, ref);
 }
 
+/// @brief Case U (audit B6): a connectivity written in bulk -- copy_range, copy_range_mt from
+///        every thread, transform_ranges_mt -- over chunks that hold a buffer (random values)
+///        compresses to motifs at the next pass, as when written element by element. The bulk
+///        paths queued only a chunk that could be uniform, which a motif is not.
+template <typename T>
+static void bulk_motifs(const char* tname, long nch)
+{
+    using Arr      = pattern::Array<T, long>;
+    using Ch       = pattern::Chunk<T>;
+    const auto csz = static_cast<long>(Arr(0).chunk_size());
+    const long n   = nch * csz;
+    println("--- pattern::Array<{}>  motifs written in bulk", tname);
+
+    std::vector<T> conn(static_cast<std::size_t>(n));
+    std::vector<T> noise(static_cast<std::size_t>(n));
+    std::uint64_t  seed = 77;
+    for (long i = 0; i < n; ++i)
+    {
+        conn[static_cast<std::size_t>(i)] =
+            Ch::wrapping_add(static_cast<T>(((i % csz) % 7) * 3 + (i % csz) / 8 + 1), static_cast<T>((i / csz) * 1000));
+        seed                               = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        noise[static_cast<std::size_t>(i)] = static_cast<T>(seed >> 33U);
+    }
+    const long first_sightings = 2L * CHUNK_PMP_MAX_THREADS; // as case M
+
+    const char* const names[] = {"U  copy_range", "U  copy_range_mt", "U  transform_ranges_mt"};
+    for (int k = 0; k < 3; ++k)
+    {
+        const char* how = names[k];
+        Arr         arr(n);
+        write_range(arr, noise, 0, n); // every chunk materialised, none a motif
+        if (k == 0)
+        {
+            copy_range(arr, 0, static_cast<std::size_t>(n), conn.begin());
+        }
+        else if (k == 1)
+        {
+#pragma omp parallel
+            {
+                begin_phase();
+#pragma omp for schedule(static)
+                for (long c = 0; c < nch; ++c)
+                {
+                    copy_range_mt(arr, static_cast<std::size_t>(c * csz), static_cast<std::size_t>((c + 1) * csz),
+                                  conn.begin() + (c * csz));
+                }
+            }
+            end_phase<Arr>();
+        }
+        else
+        {
+            transform_ranges_mt(arr, 0, static_cast<std::size_t>(n), [](T v) { return v; }, conn);
+        }
+        write_range(arr, conn, 0, 0); // a pass
+        expect_same(how, arr, conn);
+        const long nm = motif_chunks(arr, nch);
+        println("  {:<44} {} of {}", how, nm, nch);
+        expect_true(how, nm >= nch - first_sightings);
+    }
+}
+
 /// @brief Cases M to P on pattern::Array<T> (see the file comment): the
 ///        compression to motifs, by the write path and the pass.
 template <typename T>
@@ -963,6 +1036,94 @@ static void advisor_motif_forecast(const char* tname, long nch)
 }
 
 /// @brief H (see the file comment): the registry shared with zero_any.
+/// @brief T (see the file comment): install_motif() on a full motif region. Takes
+///        every segment of MotifRegion<T>: T must be a type no other case uses. Then V,
+///        the reclaim that gives them back.
+template <typename T>
+static void motif_region_full(const char* tname)
+{
+    using Arr    = pattern::Array<T, long>;
+    using Region = pattern::MotifRegion<T>;
+    println("--- pattern::Array<{}>  install_motif() on a full motif region", tname);
+
+    Arr            arr(2 * static_cast<long>(Arr(0).chunk_size()));
+    const auto     csz = static_cast<std::size_t>(arr.chunk_size());
+    std::vector<T> motif(4 * Region::segment_count);
+    for (std::size_t j = 0; j < motif.size(); ++j)
+    {
+        motif[j] = static_cast<T>(j); // normalised: motif[0] = 0
+    }
+    // One motif per size other than the chunk size: each size opens a segment of its own.
+    std::size_t taken = 0;
+    for (std::size_t count = 1; count < motif.size(); ++count)
+    {
+        if (count == csz)
+        {
+            continue;
+        }
+        if (Region::find_or_register(motif.data(), count) == nullptr)
+        {
+            break;
+        }
+        ++taken;
+    }
+    expect_true("every segment taken", taken >= 1 && Region::stats().full >= 1);
+
+    const auto     full_before = static_cast<long>(Region::stats().full);
+    std::vector<T> elems(csz);
+    for (std::size_t j = 0; j < csz; ++j)
+    {
+        elems[j] = static_cast<T>(7 + ((j * j) % 11));
+    }
+    expect_true("install_motif refused", !arr.install_motif(0, elems.data()));
+    expect_eq("  the refusal counted (MotifStats::full)", static_cast<long>(Region::stats().full) - full_before, 1);
+    expect_true("  chunk 0 left at the first constant", !arr.written(0) && !is_motif_chunk(arr, 0));
+    std::vector<T> ref(2 * csz, T{});
+    expect_same("  values: all T{}", arr, ref);
+
+    // Written like any other chunk; the pass's own registration is refused too.
+    std::copy(elems.begin(), elems.end(), ref.begin());
+    write_range(arr, ref, 0, static_cast<long>(csz));
+    expect_same("  values after writing chunk 0", arr, ref);
+    expect_true("  chunk 0 materialised, not a motif", arr.written(0) && !is_motif_chunk(arr, 0));
+
+    // V: no chunk points at any of those motifs. The reclaim gives every segment back, so a
+    // new size finds one, the identifiers are reused, and the region can be filled again:
+    // before, the sizes first seen kept their segments for the rest of the process.
+    println("--- pattern::Array<{}>  a reclaim gives the empty segments back", tname);
+    expect_eq("V  segments before the reclaim", static_cast<long>(Region::stats().segments),
+              static_cast<long>(Region::segment_count));
+    const auto carved = static_cast<long>(Region::ids_carved());
+    expect_eq("V  motifs freed", static_cast<long>(Arr::reclaim_motifs()), static_cast<long>(taken));
+    expect_eq("V  segments after it", static_cast<long>(Region::stats().segments), 0);
+    expect_eq("V  entry sizes after it", static_cast<long>(Region::stats().sizes), 0);
+    expect_true("V  install_motif accepted", arr.install_motif(1, elems.data()));
+    std::copy(elems.begin(), elems.end(), ref.begin() + static_cast<std::ptrdiff_t>(csz));
+    expect_same("V  values", arr, ref);
+    // Sizes above the array's, one per segment left and one refused: the longest has
+    // csz + segment_count elements.
+    std::vector<T> longer(csz + Region::segment_count);
+    for (std::size_t j = 0; j < longer.size(); ++j)
+    {
+        longer[j] = static_cast<T>(j);
+    }
+    for (int round = 0; round < 3; ++round)
+    {
+        std::size_t again = 0;
+        for (std::size_t count = csz + 1;
+             count <= longer.size() && Region::find_or_register(longer.data(), count) != nullptr; ++count)
+        {
+            ++again;
+        }
+        expect_eq("V  sizes registered beside the array's", static_cast<long>(again),
+                  static_cast<long>(Region::segment_count) - 1);
+        expect_eq("V  freed again", static_cast<long>(Arr::reclaim_motifs()), static_cast<long>(again));
+        expect_eq("V  the array's segment stays", static_cast<long>(Region::stats().segments), 1);
+        expect_same("V  values after the reclaim", arr, ref);
+    }
+    expect_eq("V  identifiers carved: none more", static_cast<long>(Region::ids_carved()), carved);
+}
+
 static void shared_registry(long nch)
 {
     using Za       = zero_any::Array<int, long>;
@@ -1048,8 +1209,11 @@ int run(int argc, char** argv)
     motif_compression<int>("int", nch);
     motif_compression<unsigned>("unsigned", nch);
     motif_compression<short>("short", nch);
+    bulk_motifs<int>("int", nch);
+    bulk_motifs<short>("short", nch);
     advisor_agrees<int>("int", nch);
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
+    motif_region_full<unsigned short>("unsigned short");
 
     release_chunk_pools();
     Runtime::shutdown();

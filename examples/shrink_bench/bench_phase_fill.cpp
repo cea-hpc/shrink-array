@@ -46,6 +46,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
 
     const Int sz       = bench_arr.sz;
     const Int interval = bench_arr.interval;
@@ -276,6 +277,25 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                 {
                     array_char[i]  = 0;
                     array_float[i] = 0;
+                },
+                bench_par::nowait);
+
+            // array_temp (bench_array.h): the ambient, but one temp_sweep band in
+            // sixteen preheated and one left at 0 (no material). Whole bands:
+            // whole chunks.
+            team.for_static<Int>(
+                0, sz,
+                [&](const Int i) __attribute__((always_inline))
+                {
+                    const Int band = (i / temp_sweep) % 16;
+                    if (band == 7)
+                    {
+                        array_temp[i] = temp_preheat;
+                    }
+                    else if (band != 15)
+                    {
+                        array_temp[i] = temp_ambient;
+                    }
                 },
                 bench_par::nowait);
 

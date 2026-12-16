@@ -87,6 +87,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
     auto& array_char      = bench_arr.array_char;
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
+    auto& array_temp      = bench_arr.array_temp;
 
     const Int sz = bench_arr.sz;
 
@@ -412,6 +413,47 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                     },
                     bench_par::nowait);
                 bench_par::lap(team, "main write"); // BENCH_RANK_TIMING: per-loop split
+            }
+
+            // array_temp (bench_array.h): a sweep of temp_sweep elements from the
+            // window's start, aligned to 1024 so that its parts are whole chunks
+            // in every geometry. One iteration in four: back to the ambient.
+            // Otherwise a front at a value of this iteration's own (transient:
+            // outside the CompressOnly list), the melt zone and the preheated
+            // zone (listed), and a non-uniform patch. Nothing in this region
+            // reads array_temp: nowait.
+            {
+                const Int    sweep_beg = (start0 / 1024) * 1024;
+                const Int    sweep_end = std::min<Int>(sweep_beg + temp_sweep, sz);
+                const double front     = temp_ambient + (temp_front_step * static_cast<double>(iter + 1));
+                team.for_static<Int>(
+                    sweep_beg, sweep_end,
+                    [&](const Int i) __attribute__((always_inline))
+                    {
+                        const Int offset = i - sweep_beg;
+                        if (iter % 4 == 0)
+                        {
+                            array_temp[i] = temp_ambient;
+                        }
+                        else if (offset < temp_sweep / 2)
+                        {
+                            array_temp[i] = front;
+                        }
+                        else if (offset < 5 * temp_sweep / 8)
+                        {
+                            array_temp[i] = temp_melt;
+                        }
+                        else if (offset < 3 * temp_sweep / 4)
+                        {
+                            array_temp[i] = temp_preheat;
+                        }
+                        else if (offset < (3 * temp_sweep / 4) + 256)
+                        {
+                            array_temp[i] = temp_ambient + (0.01 * static_cast<double>(offset % 7));
+                        }
+                    },
+                    bench_par::nowait);
+                bench_par::lap(team, "temp sweep"); // BENCH_RANK_TIMING: per-loop split
             }
 
             const Int interval_loc = end0 - start0;

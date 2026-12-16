@@ -597,59 +597,6 @@ void GlobalVecHolder<T>::region_reset() noexcept
     std::construct_at(table, T{});
 }
 
-namespace internal
-{
-/// @brief The 64 bits index_hash() mixes: a function of the value that agrees with same_value()
-///        (two values the same_value() calls the same give the same bits), over the WHOLE value.
-///        float, double: the object representation. Any other floating point (long double has
-///        padding bytes): the double it converts to, which equal values share and the sign of a
-///        zero keeps. std::complex, std::array: the parts, folded. Other arithmetic types and
-///        enums: every byte, a word at a time. Anything else (an aggregate with its own
-///        ValueIdentity, whose members and padding are unknown here): the first 8 bytes.
-template <typename T>
-inline std::uint64_t value_hash_bits(const T& value) noexcept
-{
-    if constexpr (bitwise_float_v<T>)
-    {
-        return static_cast<std::uint64_t>(float_bits(value));
-    }
-    else if constexpr (std::is_floating_point_v<T>)
-    {
-        return static_cast<std::uint64_t>(float_bits(static_cast<double>(value)));
-    }
-    else if constexpr (is_std_complex<T>::value || is_std_array<T>::value)
-    {
-        std::uint64_t acc = 0;
-        for (std::size_t i = 0; i < part_count<T>(); ++i)
-        {
-            acc = (acc ^ value_hash_bits(part(value, i))) * 0x9e3779b97f4a7c15ULL;
-            acc ^= acc >> 29U;
-        }
-        return acc;
-    }
-    else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
-    {
-        // No padding in an integer or an enum: every byte is part of the value.
-        std::uint64_t acc = 0;
-        for (std::size_t off = 0; off < sizeof(T); off += sizeof(std::uint64_t))
-        {
-            std::uint64_t word = 0;
-            std::memcpy(&word, reinterpret_cast<const std::byte*>(&value) + off,
-                        sizeof(T) - off < sizeof(word) ? sizeof(T) - off : sizeof(word));
-            acc = (acc ^ word) * 0x9e3779b97f4a7c15ULL;
-            acc ^= acc >> 29U;
-        }
-        return acc;
-    }
-    else
-    {
-        std::uint64_t bits = 0;
-        std::memcpy(&bits, &value, sizeof(T) < sizeof(bits) ? sizeof(T) : sizeof(bits));
-        return bits;
-    }
-}
-} // namespace internal
-
 template <typename T>
 size_t GlobalVecHolder<T>::index_hash(InT<T> value) noexcept
 {

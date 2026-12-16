@@ -177,8 +177,13 @@ int main()
 2. **A new array** reads `T{}` everywhere and allocates no buffer.
 3. **`parallel_phase()`** opens a parallel region and runs the lambda on every thread. Without
    OMPT (§5) it also marks the phase for the library: `begin_parallel_phase()` on every thread
-   before the lambda, `finalize_parallel_phase()` after the region. With OMPT, and in a serial
-   build, those two calls compile to nothing.
+   before the lambda, `finalize_parallel_phase()` after the region. With OMPT those two calls
+   compile to nothing. The `#pragma omp for` shares the loop in an OpenMP build only: a serial
+   build runs the lambda once, and the std backend (`CHUNK_THREADS=std`) runs it on every rank
+   of its team with the pragma gone, so that every rank would write every element. For a loop
+   that every backend shares out (an `omp for` under OpenMP), write it with the team:
+   `sa::pmp::current_team().for_static(0, n / 2, [&](int i) { a[i] = ...; });`, as
+   [examples/getting_started/getting_started.cpp](../examples/getting_started/getting_started.cpp) does.
 4. **Reading**: through a `const` array, `operator[]` returns a `T`. On a non-const array it
    returns a *proxy* (§6).
 5. **`shrink_to_fit()`** runs a full compression pass, at a sequential point (§5). You do not
@@ -414,7 +419,7 @@ threads: for the others, use the std backend.
   default;`. An element reads back the bits written: the library tells `-0.0` from `+0.0`
   (bit comparison for `float`, `double`, `std::complex`, `std::array`), but compares the
   members of an aggregate with its `==`, which merges the two zeros -- specialise
-  `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`) to keep the sign of a zero
+  `shrink_array::ValueIdentity<T>` (`chunk/value_identity.h`) to keep the sign of a zero
   member, or write `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` after the type, with every member
   in order. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
   %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.

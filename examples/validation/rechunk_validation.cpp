@@ -604,6 +604,75 @@ int check_non_pow2_refused(const char* label)
     return bad ? 1 : 0;
 }
 
+/// @brief rechunk_to() on an EMPTY array changes that array's geometry and no
+///        other: the active size is the one it found, an array built
+///        afterwards is born at it, and the empty
+///        one, resized and filled, keeps the size it was given and reads back.
+///        The empty path went through set_chunk_size() alone, which makes its
+///        size the thread's: every later array was born at it.
+int check_empty_rechunk_ambient(const char* label)
+{
+    const std::string lab_s = pass_label(label);
+    label                   = lab_s.c_str();
+
+    const unsigned ambient = active_chunk_size();
+    const unsigned target  = ambient * 2u;
+    int            bad     = 0;
+
+    Array<double> empty(0);
+    empty.rechunk_to(target);
+    if (empty.chunk_size() != target)
+    {
+        println("[{}/{}] FAIL: empty array: rechunk_to({}) not applied (geometry {})", variant_name(), label, target,
+                empty.chunk_size());
+        ++bad;
+    }
+    if (active_chunk_size() != ambient)
+    {
+        println("[{}/{}] FAIL: active size {} -> {}", variant_name(), label, ambient, active_chunk_size());
+        ++bad;
+    }
+    {
+        Array<double> later(1000);
+        if (later.chunk_size() != ambient)
+        {
+            println("[{}/{}] FAIL: an array built afterwards is born at {} (ambient {})", variant_name(), label,
+                    later.chunk_size(), ambient);
+            ++bad;
+        }
+    }
+
+    const long count = 50000;
+    if constexpr (requires { empty.resize(count); })
+    {
+        empty.resize(count);
+    }
+    else
+    {
+        empty.resize(count, 0.0);
+    }
+    maybe_set_second_value(empty, 1.0);
+    for_each_index(count, [&](long i) { empty[i] = double((i / 300) % 4); });
+    const long mism = count_if_index(count, [&](long i) { return empty[i] != double((i / 300) % 4); });
+    if (empty.chunk_size() != target || mism)
+    {
+        println("[{}/{}] FAIL: the empty array resized and filled: geometry {} (expect {}), {} mismatch(es)",
+                variant_name(), label, empty.chunk_size(), target, mism);
+        ++bad;
+    }
+    // Back to the case's start geometry for the next pass (the writes above made
+    // `target` this thread's size, as any write does for its array).
+    set_active_chunk_size(ambient);
+    set_thread_chunk_size(ambient);
+    if (!bad)
+    {
+        println("[{}/{}] OK: empty array re-chunked {} -> {}, ambient kept, a later array born at {}, the empty one "
+                "filled at {}",
+                variant_name(), label, ambient, target, ambient, target);
+    }
+    return bad ? 1 : 0;
+}
+
 /// @brief set_active_chunk_size() refuses, in every build, a size that is not
 ///        a chunk geometry (0: the next DynamicChunkSize divided by 0; 100)
 ///        or wider than const_buffer_size: the active size is kept, and an
@@ -920,6 +989,7 @@ static int run_body(int argc, char** argv)
          }},
         // A size that is neither a power of two nor a multiple of 64: refused, nothing changed.
         {"invalid-size-refused", 512, [] { return check_non_pow2_refused("invalid-size-refused"); }},
+        {"empty-ambient", 64, [] { return check_empty_rechunk_ambient("empty-ambient"); }},
         // set_active_chunk_size: 0, 100 and a size over const_buffer_size refused in every build.
         {"active-size-refused", 512, [] { return check_active_size_refused("active-size-refused"); }},
         {"multiple-of-64-chain", 256, [] { return check_multiple_of_64_chain("multiple-of-64-chain"); }},

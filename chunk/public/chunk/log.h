@@ -23,8 +23,9 @@
  *        shrink_array::logging::configure() sets the levels from the code
  *        (CHUNK_LOG's syntax: "warn,rechunk=debug").
  *
- * The messages are filtered by the environment variable CHUNK_LOG (warn by
- * default) and go to stderr, or to CHUNK_LOG_FILE. The log itself is
+ * The messages are filtered by the environment variable CHUNK_LOG (by
+ * default warn, and info for the rechunk channel: warn,rechunk=info) and go
+ * to stderr, or to CHUNK_LOG_FILE. The log itself is
  * fast_allocators/internal/log_core.h, shared by both libraries.
  */
 

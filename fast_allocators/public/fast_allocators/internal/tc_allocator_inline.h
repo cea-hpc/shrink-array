@@ -973,4 +973,27 @@ template <FreeLinks Links>
     return std::max<uintptr_t>(next_power_of_2(block_bytes), SlabArena::min_slab_bytes);
 }
 
+// ---------------------------------------------------------------------------
+// fast_alloc::TCTypeAllocator<ElemT>
+// ---------------------------------------------------------------------------
+
+template <typename ElemT>
+[[nodiscard]] bool TCTypeAllocator<ElemT>::free_to_owner(std::byte* block) const noexcept
+{
+    static_assert(sizeof(ElemT) == 1, "free_to_owner: a byte allocator (elements are blocks of element_size bytes)");
+    const auto* slab = this->slab_of(block);
+    if (slab == nullptr || slab->owner == nullptr)
+    {
+        return false;
+    }
+    auto* owner = static_cast<TCTypeAllocator*>(const_cast<void*>(slab->owner));
+    void* head  = owner->remote_head_.load(std::memory_order_relaxed);
+    do
+    {
+        std::memcpy(block, &head, sizeof(void*));
+    } while (
+        !owner->remote_head_.compare_exchange_weak(head, block, std::memory_order_release, std::memory_order_relaxed));
+    return true;
+}
+
 } // namespace fast_alloc

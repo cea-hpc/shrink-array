@@ -51,6 +51,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
     auto& array_point     = bench_arr.array_point;
     auto& array_cell      = bench_arr.array_cell;
     auto& array_mask      = bench_arr.array_mask;
@@ -228,6 +229,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
             lbd_fill_values("array_long", array_long, second_value_l);
             lbd_fill_values("array_ulong", array_ulong, second_value_ul);
             lbd_fill_quant("array_quant", array_quant);
+            lbd_fill_values("array_temp", array_temp, temp_ambient);
             if (bench_arr.with_mask) // --no_mask
             {
                 lbd_fill_values("array_mask", array_mask, second_value_b);
@@ -264,6 +266,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
                 lbd_fill_chunk("array_long", array_long);
                 lbd_fill_chunk("array_ulong", array_ulong);
                 lbd_fill_chunk("array_quant", array_quant);
+                lbd_fill_chunk("array_temp", array_temp);
                 if (bench_arr.with_mask)
                 {
                     lbd_fill_chunk("array_mask", array_mask);
@@ -317,6 +320,7 @@ void bench_print_checksums(BenchArrays& bench_arr, bool check_sum)
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
     auto& array_point     = bench_arr.array_point;
     auto& array_cell      = bench_arr.array_cell;
     auto& array_conn      = bench_arr.array_conn;
@@ -328,15 +332,16 @@ void bench_print_checksums(BenchArrays& bench_arr, bool check_sum)
             static constexpr std::array names{"arr1",          "arr2",        "arr3",        "arr4",
                                               "arr5",          "array_int",   "array_bool",  "array_bool_bits",
                                               "array_complex", "array_float", "array_short", "array_char",
-                                              "array_long",    "array_ulong", "array_quant", "array_point",
-                                              "array_cell"};
+                                              "array_long",    "array_ulong", "array_quant", "array_temp",
+                                              "array_point",   "array_cell"};
             // array_bool_bits' checksum equals array_bool's: a Bit is one byte
             // holding 0 or 1, as a bool.
             print_checksums(names.data(), arr1, arr2, arr3, arr4, arr5, array_int, array_bool, array_bool_bits,
-                            array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant);
+                            array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant,
+                            array_temp);
             if (bench_arr.with_struct) // --no_struct
             {
-                print_checksums(names.data() + 15, array_point, array_cell);
+                print_checksums(names.data() + 16, array_point, array_cell);
             }
             if (bench_arr.with_conn) // --no_conn
             {

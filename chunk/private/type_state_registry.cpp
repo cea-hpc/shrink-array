@@ -532,7 +532,14 @@ std::size_t TypeStateRegistry::trim_reuse_pools(std::size_t keep_per_thread) con
     // that memory back: advise every one nobody took, one madvise per run of
     // adjacent slabs. They stay on the arena's lists, without pages. Counted in
     // slabs, not bytes, so not added to the return value.
+    // The OMPT callbacks suspended, as for run_compress_pass(): the advice may run
+    // from a team of CHUNK_RECLAIM_THREADS, opened under the arena's lock (which
+    // keeps allocate() off the slabs being advised). Its parallel_end would run
+    // the phase end on this thread, whose arena report (report_all_arenas) takes
+    // the same lock: a self-deadlock (OMPT builds, CHUNK_LOG at info).
+    chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
     (void)fast_alloc::value_arena().advise_recycled(0);
+    chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
 #endif
 
 #ifdef __GLIBC__

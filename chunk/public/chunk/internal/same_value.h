@@ -283,12 +283,102 @@ template <typename Tuple, std::size_t... I>
 }
 } // namespace internal
 
+namespace internal
+{
+/// @brief The 64 bits a hash of a value mixes: a function of the value that agrees with same_value()
+///        (two values same_value() calls the same give the same bits), over the WHOLE value.
+///        float, double: the object representation. long double: the bytes that carry its value
+///        (value_bytes_v, the padding left out), or the double it converts to where they are not
+///        known. std::complex, std::array: the parts, folded. A type whose ValueIdentity has a
+///        `static std::uint64_t hash(const T&)` (CHUNK_VALUE_IDENTITY writes it: its members,
+///        folded): that one. A type without padding nor floating-point member (integers, enums,
+///        aggregates of them): every byte. Anything else (an aggregate with one, or with padding,
+///        and no hash()): the first 8 bytes.
+template <typename T>
+inline std::uint64_t value_hash_bits(const T& value) noexcept;
+
+/// @brief One step of the fold value_hash_bits() applies to the parts of a value.
+[[nodiscard]] inline std::uint64_t hash_fold(std::uint64_t acc, std::uint64_t bits) noexcept
+{
+    acc = (acc ^ bits) * 0x9e3779b97f4a7c15ULL;
+    return acc ^ (acc >> 29U);
+}
+
+/// @brief value_hash_bits() of every member of a std::tie tuple, folded (CHUNK_VALUE_IDENTITY).
+template <typename Tuple, std::size_t... I>
+[[nodiscard]] inline std::uint64_t hash_parts(const Tuple& parts, std::index_sequence<I...> /*seq*/) noexcept
+{
+    std::uint64_t acc = 0;
+    ((acc = hash_fold(acc, value_hash_bits(std::get<I>(parts)))), ...);
+    return acc;
+}
+
+/// @brief The first @p Bytes bytes of @p value, folded a word at a time.
+template <std::size_t Bytes, typename T>
+[[nodiscard]] inline std::uint64_t hash_bytes(const T& value) noexcept
+{
+    static_assert(Bytes <= sizeof(T));
+    std::uint64_t acc = 0;
+    for (std::size_t off = 0; off < Bytes; off += sizeof(std::uint64_t))
+    {
+        std::uint64_t word = 0;
+        std::memcpy(&word, reinterpret_cast<const std::byte*>(&value) + off,
+                    Bytes - off < sizeof(word) ? Bytes - off : sizeof(word));
+        acc = hash_fold(acc, word);
+    }
+    return acc;
+}
+
+template <typename T>
+inline std::uint64_t value_hash_bits(const T& value) noexcept
+{
+    if constexpr (requires { ValueIdentity<T>::hash(value); })
+    {
+        return static_cast<std::uint64_t>(ValueIdentity<T>::hash(value));
+    }
+    else if constexpr (bitwise_float_v<T>)
+    {
+        return static_cast<std::uint64_t>(float_bits(value));
+    }
+    else if constexpr (std::is_floating_point_v<T> && value_bytes_v<T> != 0)
+    {
+        return hash_bytes<value_bytes_v<T>>(value);
+    }
+    else if constexpr (std::is_floating_point_v<T>)
+    {
+        return static_cast<std::uint64_t>(float_bits(static_cast<double>(value)));
+    }
+    else if constexpr (is_std_complex<T>::value || is_std_array<T>::value)
+    {
+        std::uint64_t acc = 0;
+        for (std::size_t i = 0; i < part_count<T>(); ++i)
+        {
+            acc = hash_fold(acc, value_hash_bits(part(value, i)));
+        }
+        return acc;
+    }
+    else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T> || std::has_unique_object_representations_v<T>)
+    {
+        return hash_bytes<sizeof(T)>(value); // no padding: every byte is part of the value
+    }
+    else
+    {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(T) < sizeof(bits) ? sizeof(T) : sizeof(bits));
+        return bits;
+    }
+}
+} // namespace internal
+
 /**
  * @brief The ValueIdentity specialisation of an aggregate, in one line: its
  *        members compared with same_value(), so that a -0.0 member is not
  *        taken for a +0.0 one, and less(), the order zero_or_value keys its
  *        second values by: the members in turn, each in an order whose
- *        equivalence is its same_value() (internal::identity_order).
+ *        equivalence is its same_value() (internal::identity_order), and hash(),
+ *        the 64 bits zero_any's second-value index mixes: every member, folded
+ *        (without hash(), a type with padding or a floating-point member is hashed
+ *        on its first 8 bytes, which degrades the index past 64 constants sharing them).
  * @details At namespace scope, outside any namespace, after the type is
  *          complete and before the first array of it:
  * @code
@@ -320,6 +410,23 @@ template <typename Tuple, std::size_t... I>
             const auto pb = parts(b);                                                                                 \
             return ::shrink_array::internal::same_parts(pa, pb,                                                       \
                                                         std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
+        }                                                                                                             \
+        [[nodiscard]] static std::uint64_t hash(const Type& v) noexcept                                               \
+        {                                                                                                             \
+            const auto parts = [](const Type& w) noexcept                                                             \
+            {                                                                                                         \
+                const auto& [__VA_ARGS__] = w;                                                                        \
+                return std::tie(__VA_ARGS__);                                                                         \
+            };                                                                                                        \
+            const auto pv = parts(v);                                                                                 \
+            return ::shrink_array::internal::hash_parts(pv,                                                           \
+                                                        std::make_index_sequence<std::tuple_size_v<decltype(pv)>>{}); \
+        }                                                                                                             \
+        /* The members, writable: the part-wise relaxed access of zero_any (relaxed_element.h). */                    \
+        [[nodiscard]] static auto mut_parts(Type& v) noexcept                                                         \
+        {                                                                                                             \
+            auto& [__VA_ARGS__] = v;                                                                                  \
+            return std::tie(__VA_ARGS__);                                                                             \
         }                                                                                                             \
         [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                                         \
         {                                                                                                             \

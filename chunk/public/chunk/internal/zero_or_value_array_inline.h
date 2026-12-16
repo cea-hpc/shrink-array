@@ -725,7 +725,9 @@ void zero_or_value::Array<T, IntType>::clear_core()
     chunk_count_ = 0;
     probe.mark(internal::TeardownStep::tables);
 
-    this->drain_own_reuse_list(); // an array with its own allocator set: its memory goes back now
+    // An array with its own allocator set: its memory goes back now, and the set with it
+    // (not a re-chunk's old storage, exit_census_ false: rechunk_to() retires that one).
+    this->drain_own_reuse_list(/*retire=*/this->exit_census_);
     probe.mark(internal::TeardownStep::key_drain);
 
     // The candidate flags (one byte per chunk): released HERE, after the
@@ -775,6 +777,19 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
             {
                 type_registry.run_compress_pass(true);
             }
+            drained = true;
+        }
+    }
+    else if constexpr (chunk_config::use_fast_block_compression)
+    {
+        // OMPT builds: the queued candidates fold at the end of the next region, and a
+        // write made outside any region (the caller's serial code) has none to come.
+        // Drain this array's own candidates, as zero::Array::compress() does --
+        // drain_candidates() opens no region (the LLVM OpenMP runtime bug noted at
+        // compress()).
+        if (!chunk_config::aggressive_compression() && !CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            this->drain_candidates();
             drained = true;
         }
     }

@@ -597,7 +597,7 @@ foreach(_geom IN LISTS _rt_geometries)
         # --case fails the test, so a drift shows up at once.
         foreach(_case coexistence range-ops scale-64-to-tgt mostly-constant sin-quantized
                       shrink-to-smaller all-same all-different second-value-grow second-value-shrink
-                      invalid-size-refused active-size-refused multiple-of-64-chain index-split
+                      invalid-size-refused empty-ambient active-size-refused multiple-of-64-chain index-split
                       bool-grow bool-shrink bool-uneven bool-sliced sliced-grow sliced-shrink
                       sliced-second-value-grow sliced-second-value-uneven)
           validation_add_test(${_base}_${_case} ${_exe} ${_h} "" --case ${_case})
@@ -653,9 +653,14 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "read_reclaim_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         validation_add_test(${_base}_bulk ${_exe} ${_h} "8" bulk)
-        validation_add_test(${_base}_compound ${_exe} ${_h} "8" compound)
         validation_add_test(${_base}_remark ${_exe} ${_h} "8" remark)
-        foreach(_t ${_base}_8thr ${_base}_bulk_8thr ${_base}_compound_8thr ${_base}_remark_8thr)
+        set(_reclaim_tests ${_base}_8thr ${_base}_bulk_8thr ${_base}_remark_8thr)
+        # compound: op= on a chunk compressed to a second value, which zero has not.
+        if (NOT _vname STREQUAL "zero")
+          validation_add_test(${_base}_compound ${_exe} ${_h} "8" compound)
+          list(APPEND _reclaim_tests ${_base}_compound_8thr)
+        endif()
+        foreach(_t IN LISTS _reclaim_tests)
           set_property(TEST ${_t} PROPERTY SKIP_RETURN_CODE 77)
           set_property(TEST ${_t} PROPERTY TIMEOUT 120)
         endforeach()
@@ -873,6 +878,18 @@ endif ()
 chunk_require_cxx20(rank_registry_validation PRIVATE)
 add_test(NAME rank_registry_validation COMMAND rank_registry_validation)
 set_property(TEST rank_registry_validation PROPERTY LABELS validation)
+
+# --- slab_meta_validation: the slab metadata heap (fast_allocators/internal/
+# slab_meta_heap.h) alone, header only, under thread churn: a thread that
+# exits leaves its chunk and its lists to the next one, so threads started one
+# after the other, or in waves, map no more chunks than are alive at once.
+add_executable(slab_meta_validation slab_meta_validation.cpp)
+chunk_add_alloc_token_rt(slab_meta_validation)
+target_include_directories(slab_meta_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+target_link_libraries(slab_meta_validation PRIVATE Threads::Threads)
+chunk_require_cxx20(slab_meta_validation PRIVATE)
+add_test(NAME slab_meta_validation COMMAND slab_meta_validation)
+set_property(TEST slab_meta_validation PROPERTY LABELS validation)
 
 # --- log_validation: the library's log (fast_allocators/internal/log_core.h)
 # alone -- CHUNK_LOG / CHUNK_LOG_FILE, the filter, a sink, the rate-limited

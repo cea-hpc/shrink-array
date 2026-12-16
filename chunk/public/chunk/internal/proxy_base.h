@@ -641,6 +641,13 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///          operation. The section makes that pass wait for this read
     ///          before it releases anything, as for element_at.
     [[nodiscard]] T read_values_outside_session() const noexcept;
+
+    /// @brief Whether the compound operation @p operation(zero, operand) leaves a zero element at
+    ///        zero, so that the write can be skipped (it would materialise a compressed chunk that
+    ///        a 0 -> 0 write never queues). Reads the element outside the write session; false
+    ///        while a deferred op is queued. Only where such a chunk is never queued (zero, zero_any).
+    template <typename ComputeType, typename U, typename Op>
+    [[nodiscard]] bool write_leaves_zero_alone(const U& operand, Op operation) const noexcept;
     /// @brief Read through the chunk WITHOUT synchronising first, inside the
     ///        write session (no ReadSection: ChunkBase::read_value_in_session()).
     /// @details Every caller runs in the session: the read-modify-write and

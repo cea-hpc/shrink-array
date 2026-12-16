@@ -717,15 +717,18 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      * @return true if the chunk should be marked for compression
      *
      * @details Beyond the shared predicate (a write of one of the two constants
-     *          over something else), zero_any queues two writes of its own:
+     *          over something else), zero_any queues writes of its own:
      *          - discover: any non-first value on a chunk with no second value yet;
      *          - leave: old == second, new is neither constant. The chunk may be
      *            turning uniform at a third value W, which the pass compresses
-     *            (classify_candidate scans against values[0]). Without this
-     *            clause a chunk once compressed to V, later uniformly W, is never
-     *            queued again until it passes through first_value.
+     *            (classify_candidate scans against values[0]);
+     *          - elsewhere (the types with the filter below: the scalars, and part
+     *            by part std::complex, std::array, CHUNK_VALUE_IDENTITY aggregates): new is neither
+     *            constant, whatever the old value. A chunk once compressed to V,
+     *            then mixed, then rewritten uniformly at W meets no other clause:
+     *            without it, it stays materialised for good.
      *
-     *          Both clauses also require may_become_uniform(new_value): otherwise
+     *          Every clause also requires may_become_uniform(new_value): otherwise
      *          a chunk of varied data is re-queued by every write and the writer
      *          drives make_block_compression on the slow path again and again
      *          (microseconds per write). Non-static: the filter reads the chunk.
@@ -746,8 +749,10 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     ///
     ///          Tolerating a stale value does not make the read race-free: the two
     ///          elements belong to other writers, so both sides are relaxed atomics
-    ///          (relaxed_element.h; the stores in store_value()). A type that cannot
-    ///          take them (the aggregates) skips the filter and always queues.
+    ///          (relaxed_element.h; the stores in store_value()), part by part for
+    ///          std::complex, std::array and the CHUNK_VALUE_IDENTITY aggregates. A type
+    ///          that cannot take them (an aggregate without that identity) skips the
+    ///          filter and always queues.
     [[nodiscard]] bool may_become_uniform(InT<T> value) const noexcept;
 
     /**

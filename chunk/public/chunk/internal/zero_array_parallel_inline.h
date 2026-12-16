@@ -102,4 +102,28 @@ void zero::FastBlockSupport<Derived, true>::drain_own_candidates()
     }
 }
 
+template <typename Derived>
+void zero::FastBlockSupport<Derived, true>::drain_calling_rank_candidates()
+{
+    using ProxyT   = Traits::ProxyType;
+    using ManagerT = Traits::ManagerType;
+
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(self().chunk_size()); // as drain_candidates()
+    }
+    const int own      = CHUNK_PMP_THREAD_RANK;
+    const int array_id = ProxyT::array_registry->get_array_id(self().registry_key());
+    if (own < 0 || own >= static_cast<int>(ManagerT::zero_candidates_thr.size()))
+    {
+        return;
+    }
+    internal::with_own_candidates_only(ManagerT::zero_candidates_thr[static_cast<std::size_t>(own)], array_id,
+                                       [own]
+                                       {
+                                           const read_reclaim::PassScope pass_scope;
+                                           ChunkType::make_block_compression(own, nullptr);
+                                       });
+}
+
 } // namespace shrink_array

@@ -1053,6 +1053,33 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
     }
 }
 
+// write_leaves_zero_alone (declared in proxy_base.h).
+template <typename Derived, typename T, typename ChunkT>
+template <typename ComputeType, typename U, typename Op>
+bool ProxyBase<Derived, T, ChunkT>::write_leaves_zero_alone([[maybe_unused]] const U& operand,
+                                                            [[maybe_unused]] Op       operation) const noexcept
+{
+    // An operation that leaves a zero element at zero (0 += 0, 0 -= 0, 0 ^= 0, 0 >>= 1, ...) has
+    // nothing to write. Without this the write materialises a compressed chunk and, the transition
+    // being 0 -> 0, never queues it: it keeps its buffer for good (should_mark needs old != 0 &&
+    // new == 0). As the `0 * x` shortcut of apply_compound_operation(): the value is read inside a
+    // ReadSection, and not trusted while a deferred op is queued (it may change the element).
+    // zero_any in every build (its serial build materialises the chunk too); zero with fast block
+    // compression only (its serial counter build settles the 0 -> 0 write itself). zero_or_value
+    // queues the chunk, and compress() folds it back.
+    if constexpr (chunk_config::use_zero_any || (chunk_config::use_zero && chunk_config::use_fast_block_compression))
+    {
+        if (!CompressionManagerType::have_deferred_queue())
+        {
+            const T v_old = read_values_outside_session();
+            return same_value(v_old, T{}) && same_value(static_cast<T>(operation(static_cast<ComputeType>(v_old),
+                                                                                 static_cast<ComputeType>(operand))),
+                                                        v_old);
+        }
+    }
+    return false;
+}
+
 // arithmetic_assign (declared in proxy_base.h): sync body + deferred replay body,
 // as in apply_atomic_op. Returns nothing: the operators return the proxy, and on
 // the deferred path the result does not exist yet anyway. The reader_sync below
@@ -1076,24 +1103,9 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
 
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
-    // An operation that leaves a zero element at zero (0 += 0, 0 -= 0, ...) has nothing to write.
-    // Without this the write materialises a compressed chunk and, the transition being 0 -> 0, never
-    // queues it: it keeps its buffer for good (should_mark needs old != 0 && new == 0). As the
-    // compound operations' `0 * x` shortcut (apply_compound_operation): the value is read inside a
-    // ReadSection, and not trusted while a deferred op is queued (it may change the element).
-    // zero only: the other variants' constants are not all T{}.
-    if constexpr (chunk_config::use_zero && chunk_config::use_fast_block_compression)
+    if (write_leaves_zero_alone<ComputeType>(operand, operation))
     {
-        if (!CompressionManagerType::have_deferred_queue())
-        {
-            const T v_old = read_values_outside_session();
-            if (same_value(v_old, T{}) &&
-                same_value(static_cast<T>(operation(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand))),
-                           v_old))
-            {
-                return;
-            }
-        }
+        return;
     }
 
     const auto op_lambda = [this, &operand, operation] // operand: the call's parameter, alive for the call
@@ -1198,7 +1210,7 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
 
                             if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
                             {
-                                internal::store_element_relaxed(values + ctx->elem_offset, static_cast<T>(final_val));
+                                internal::store_parts_relaxed(values + ctx->elem_offset, static_cast<T>(final_val));
                             }
                             else
                             {
@@ -1237,6 +1249,11 @@ void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation)
     chunk_.reader_sync(elem_offset_);
 
     using ComputeType = std::common_type_t<T, U>;
+
+    if (write_leaves_zero_alone<ComputeType>(operand, operation))
+    {
+        return;
+    }
 
     const auto op_lambda = [this, &operand, operation] // operand: the call's parameter, alive for the call
     {
@@ -1454,7 +1471,7 @@ void ProxyBase<Derived, T, ChunkT>::store_value_at(T* const vals, InT<T> value) 
     // element -- relaxed atomic store, see relaxed_element.h.
     if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
     {
-        internal::store_element_relaxed(vals + elem_offset_, static_cast<T>(value));
+        internal::store_parts_relaxed(vals + elem_offset_, static_cast<T>(value));
     }
     else
     {

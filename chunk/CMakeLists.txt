@@ -521,6 +521,7 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/config.h
         public/chunk/log.h
         public/chunk/print.h
+        public/chunk/value_identity.h
         public/chunk/threads.h
 )
 

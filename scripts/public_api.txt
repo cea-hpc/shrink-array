@@ -23,6 +23,7 @@ zero::Array
 size empty capacity at front back resize reserve clear shrink_to_fit
 push_back emplace_back pop_back assign swap begin end cbegin rbegin rend
 compress stats written_chunk_count chunk_size rechunk_to element_proxy set_chunk_size
+alloc_chunk make_block_compression
 
 [chunk/zero_or_value_array.h]
 zero_or_value::Array
@@ -99,7 +100,7 @@ DynArray visit set_chunk_size rechunk_to analyze adapt
 memory host_view host_writer end_host_write
 
 [chunk/chunk_exchange.h]
-ChunkState ArrayState export_chunk import_chunk export_array import_array
+ChunkState ChunkKind ArrayState export_chunk import_chunk export_array import_array
 
 [chunk/runtime.h]
 Runtime Runtime::init Runtime::force_compression Runtime::chunk_stats
@@ -108,9 +109,10 @@ release_chunk_pools Runtime::shutdown
 [chunk/phases.h]
 begin_parallel_phase finalize_parallel_phase finalize_parallel_phase_only_flush
 finalize_parallel_phase_after_flush finalize_barrier_phase parallel_phase
+pmp::current_team for_static for_static_chunks
 
 [chunk/tbb_adaptor.h]
-tbb::parallel_for tbb::phase_body tbb::use_tbb_for_library_teams
+tbb::parallel_for tbb::phase_body tbb::PhaseBody tbb::use_tbb_for_library_teams
 
 [chunk/chunk_size_advisor.h]
 ChunkSizeAdvisor ChunkSizeAdvisor::analyze ChunkSizeEstimate ChunkSizeReport
@@ -131,6 +133,9 @@ chunk_config::stats
 
 [chunk/log.h]
 logging::configure logging::set_sink
+
+[chunk/value_identity.h]
+ValueIdentity CHUNK_VALUE_IDENTITY
 
 [chunk/print.h]
 print println

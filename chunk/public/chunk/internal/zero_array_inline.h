@@ -255,7 +255,9 @@ void zero::Array<T, IntType>::clear_core()
     chunk_count_ = 0;
     probe.mark(internal::TeardownStep::tables);
 
-    this->drain_own_reuse_list(); // an array with its own allocator set: its memory goes back now
+    // An array with its own allocator set: its memory goes back now, and the set with it
+    // (not a re-chunk's old storage, exit_census_ false: rechunk_to() retires that one).
+    this->drain_own_reuse_list(/*retire=*/this->exit_census_);
     probe.mark(internal::TeardownStep::key_drain);
 
     // The candidate flags (one byte per chunk): released now that the purge
@@ -495,12 +497,22 @@ void zero::Array<T, IntType>::compress(bool verbose)
     // The pass itself first (documented as a full compression pass): fold the queued candidates,
     // so that a chunk constant only because its fold is still QUEUED is neither reported nor
     // left materialised. Here, by the calling thread alone, NOT inside the team compress_int()
-    // runs on: every thread of a team would drain every rank's list at once (drain_own_candidates()
-    // takes all the lists of a shared array), and corrupt them. Outside a region drain_candidates()
-    // runs every rank's list; inside one, the calling thread's own. Counter builds queue nothing.
+    // runs on: every thread of a team would drain every rank's list at once, and corrupt them.
+    // Outside a region drain_candidates() runs every rank's list. Inside one, the calling
+    // thread's list only, this array's candidates (drain_calling_rank_candidates()): several
+    // threads may call compress() at once, each on its own shared array (multi_mat), and
+    // drain_own_candidates() would have each of them drain every rank's list
+    // (std::length_error, SIGSEGV). Counter builds queue nothing.
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        this->drain_candidates();
+        if (in_parr)
+        {
+            this->drain_calling_rank_candidates();
+        }
+        else
+        {
+            this->drain_candidates();
+        }
     }
 
     if (in_parr)

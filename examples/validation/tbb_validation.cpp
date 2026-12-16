@@ -515,6 +515,30 @@ int nested(const char* label, long N, int phases, const Scenario<T>& sc)
 }
 
 /// A body that throws: the exception reaches the caller, the phase is closed.
+/// @brief A call leaves nothing for a later pass: chunks written varied, then put back to T{}
+///        by a second call, are folded when it returns -- on the serial backend too, where
+///        finalize_parallel_phase() drains the zero_any family's backlog (audit B7).
+template <typename T>
+int folded_by_the_call(const char* label, const Scenario<T>& sc)
+{
+    const long n = 4 * run_len;
+    Array<T>   arr(n);
+    maybe_set_second_value(arr, sc.second);
+    shrink_array::tbb::parallel_for(0L, n, [&](long i) { arr[i] = sc.varied(i, 0); });
+    shrink_array::tbb::parallel_for(blocked_range<long>(0, n),
+                                    [&](const blocked_range<long>& r)
+                                    {
+                                        for (long i = r.begin(); i != r.end(); ++i)
+                                        {
+                                            arr[i] = T(0);
+                                        }
+                                    });
+    const int left = arr.written_chunk_count();
+    println("[{}/folded {}] {}: {} chunk(s) left materialised after the call", variant_name(), label,
+            left == 0 ? "OK" : "FAIL", left);
+    return left == 0 ? 0 : 1;
+}
+
 template <typename T>
 int throwing_body(const char* label, long N, const Scenario<T>& sc)
 {
@@ -775,6 +799,9 @@ int run(int argc, char** argv)
             fails += nested<double>("double", N, phases, sd);
             fails += nested<int>("int", N, phases, si);
             fails += throwing_body<double>("double", N, sd);
+            fails += folded_by_the_call<double>("double", sd);
+            fails += folded_by_the_call<int>("int", si);
+            fails += folded_by_the_call<bool>("bool", sb);
             fails += library_teams(nt, 2000);
             if constexpr (chunk_config::tsan_build)
             {

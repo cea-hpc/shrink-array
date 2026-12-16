@@ -67,7 +67,8 @@
 #include "chunk/range_ops.h"             // fill_range, fill_range_mt
 #include "chunk/runtime.h"               // Runtime::init
 #include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
-#include "chunk/internal/same_value.h"   // ValueIdentity, same_value
+#include "chunk/value_identity.h"        // ValueIdentity, CHUNK_VALUE_IDENTITY (the public header)
+#include "chunk/internal/same_value.h"   // same_value
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/print.h"                 // shrink_array::println
 
@@ -90,7 +91,7 @@ struct Vec3
 };
 } // namespace validation::signed_zero_validation
 
-// The one-line form of the ValueIdentity specialisation (same_value.h).
+// The one-line form of the ValueIdentity specialisation (chunk/value_identity.h).
 CHUNK_VALUE_IDENTITY(validation::signed_zero_validation::Vec3, x, y, z);
 
 namespace validation::signed_zero_validation
@@ -173,8 +174,9 @@ static bool same_bits(const T& a, const T& b)
     if constexpr (std::is_same_v<T, long double>)
     {
         // x87: 10 of the 16 bytes carry the value, the rest is padding a copy need not keep.
-        return std::memcmp(&a, &b, internal::value_bytes_v<long double> != 0 ? internal::value_bytes_v<long double>
-                                                                              : sizeof(T)) == 0;
+        return std::memcmp(&a, &b,
+                           internal::value_bytes_v<long double> != 0 ? internal::value_bytes_v<long double>
+                                                                     : sizeof(T)) == 0;
     }
     else
     {
@@ -551,8 +553,8 @@ int run(int argc, char** argv)
     // (a < b alone left it so): the array declared after it reads its own value back.
     {
         const long double lnan = std::numeric_limits<long double>::quiet_NaN();
-        if (!same_value(lnan, lnan) || same_value(lnan, 1.0L) || same_value(lnan, -lnan) ||
-            identity_less(lnan, lnan) || identity_less(lnan, 1.0L) || !identity_less(1.0L, lnan)) [[unlikely]]
+        if (!same_value(lnan, lnan) || same_value(lnan, 1.0L) || same_value(lnan, -lnan) || identity_less(lnan, lnan) ||
+            identity_less(lnan, 1.0L) || !identity_less(1.0L, lnan)) [[unlikely]]
         {
             println("[{}/same_value] FAIL: long double NaN is not an equivalence class of its own", variant_name());
             ++fails;

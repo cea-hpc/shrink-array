@@ -762,7 +762,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
                     // read this element meanwhile -- as the compound ops' replay does.
                     if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
                     {
-                        internal::store_element_relaxed(values_before + elem_offset, static_cast<T>(ctx->operand));
+                        internal::store_parts_relaxed(values_before + elem_offset, static_cast<T>(ctx->operand));
                     }
                     else
                     {
@@ -1694,7 +1694,18 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::should_mark_for_compression(InT<T> old_
     const bool discover = (same_value(second_value, first_value) && !same_value(new_value, first_value));
     const bool leave    = (!same_value(second_value, first_value) && same_value(old_value, second_value) &&
                            !same_value(new_value, second_value));
-    if (!discover && !leave) // NOSONAR(cpp:S6004): leave reads as the pair of discover
+    // elsewhere: the chunk has a second value V, and this write is of a third value W
+    // over anything but V. A chunk compressed to V once, then mixed, then rewritten at
+    // W was queued by none of the clauses above, and stayed materialised (shrink_to_fit()
+    // only drains the lists). Only for the types with the filter: without it every write
+    // of varied data into such a chunk would queue it.
+    bool elsewhere = false;
+    if constexpr (internal::relaxed_parts_access_v<T>)
+    {
+        elsewhere = !same_value(second_value, first_value) && !same_value(new_value, first_value) &&
+                    !same_value(new_value, second_value);
+    }
+    if (!discover && !leave && !elsewhere) // NOSONAR(cpp:S6004): leave reads as the pair of discover
     {
         return false;
     }
@@ -1715,7 +1726,7 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::should_mark_for_compression(InT<T> old_
 template <typename T, typename Derived, typename ChunkT>
 [[nodiscard]] bool zero_any::ProxyImpl<T, Derived, ChunkT>::may_become_uniform(InT<T> value) const noexcept
 {
-    if constexpr (!internal::relaxed_element_access_v<T>)
+    if constexpr (!internal::relaxed_parts_access_v<T>)
     {
         return true;
     }

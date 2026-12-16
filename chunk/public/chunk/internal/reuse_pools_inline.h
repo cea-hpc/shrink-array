@@ -23,7 +23,7 @@
  *        TypeState is complete.
  */
 
-#include <algorithm>   // std::find, std::max, std::sort, std::unique
+#include <algorithm>   // std::all_of, std::find, std::max, std::sort, std::unique
 #include <atomic>      // std::atomic, std::memory_order
 #include <chrono>      // std::chrono::steady_clock (the team drain's probe)
 #include <cstddef>     // std::size_t
@@ -72,6 +72,27 @@ void ReusePools<ChunkT, T>::register_free_list_key(unsigned int key, unsigned in
     if (it == reuse_lists_keyed_->end())
     {
         (*reuse_lists_keyed_)[keyed_index(key, size)].resize(max_thr);
+    }
+}
+
+template <template <typename> class ChunkT, typename T>
+bool ReusePools<ChunkT, T>::keyed_lists_empty(unsigned int key, unsigned int size) noexcept
+{
+    const auto it = reuse_lists_keyed_->find(keyed_index(key, size));
+    return it == reuse_lists_keyed_->end() ||
+           std::all_of(it->second.begin(), it->second.end(), [](const auto& ptf) { return ptf.list.empty(); });
+}
+
+template <template <typename> class ChunkT, typename T>
+void ReusePools<ChunkT, T>::unregister_free_list_key(unsigned int key, unsigned int size)
+{
+    reuse_lists_keyed_->erase(keyed_index(key, size));
+    // The budget is the key's, whatever the size: kept while another size of it is there
+    // (sorted map: the key's sets are contiguous).
+    const auto next = reuse_lists_keyed_->lower_bound(keyed_index(key, 0));
+    if (next == reuse_lists_keyed_->end() || static_cast<unsigned int>(next->first >> 32U) != key)
+    {
+        max_parked_buffers_by_key_->erase(key);
     }
 }
 

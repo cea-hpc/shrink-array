@@ -143,7 +143,9 @@ class Array : public zero_any::ArrayImpl<Array<T, IntType>>
      *      the array was built): no buffer is released, no candidate list holds it.
      * @param chunk_index Chunk index.
      * @param elems     The chunk's elements, chunk_size() of them.
-     * @return false, and nothing done, when the chunk is not at the first constant.
+     * @return false, and nothing done, when the chunk is not at the first constant, or
+     *         when the motif region refuses the motif (no segment left for its size:
+     *         MotifStats::full). import_chunk() then writes the elements instead.
      */
     bool install_motif(int chunk_index, const T* elems);
 

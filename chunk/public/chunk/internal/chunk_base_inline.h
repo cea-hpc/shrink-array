@@ -538,6 +538,47 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size(unsigned int
 }
 
 template <typename T, typename Derived>
+bool ChunkDynamicAllocPolicy<T, Derived, true>::keyed_set_idle(unsigned int key, unsigned int size) noexcept
+{
+    const auto it = allocator_pool_->find(pool_key(key, size));
+    if (it == allocator_pool_->end())
+    {
+        return true;
+    }
+    for (const auto& allocator : it->second)
+    {
+        for (const auto* node : {allocator.block, allocator.block_full})
+        {
+            for (; node != nullptr; node = node->next)
+            {
+                if (node->n_live != 0)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+template <typename T, typename Derived>
+void ChunkDynamicAllocPolicy<T, Derived, true>::unregister_keyed_set(unsigned int key, unsigned int size)
+{
+    const auto it = allocator_pool_->find(pool_key(key, size));
+    if (key == 0 || it == allocator_pool_->end())
+    {
+        return;
+    }
+    // One batch per rank to the arena, where the destructor would take its lock per slab.
+    std::vector<void*> scratch;
+    for (auto& allocator : it->second)
+    {
+        (void)allocator.recycle_empty_slabs(scratch);
+    }
+    allocator_pool_->erase(it);
+}
+
+template <typename T, typename Derived>
 void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size_serial(unsigned int size, int block_size)
 {
     if (allocator_pool_serial_->contains(size))
@@ -1188,7 +1229,14 @@ T* ChunkBase<T, Derived>::map_first_value_buffer()
         arr[i] = first_value;
     }
 
-    mprotect(ptr, allocsize, PROT_READ);
+    // Read-only from here: the buffer is shared by every chunk compressed to the first
+    // value, a stray store through it would change them all. A failure would leave it
+    // writable without a word: fatal, as the mmap above.
+    if (mprotect(ptr, allocsize, PROT_READ) != 0)
+    {
+        CHUNK_INVARIANT_FAILED("mprotect(PROT_READ) of the first-value buffer ({} bytes) failed: {}", allocsize,
+                               std::strerror(errno));
+    }
     return arr;
 }
 
@@ -1466,7 +1514,7 @@ template <bool Relaxed>
     }
     else if constexpr (Relaxed)
     {
-        return internal::load_element_relaxed(vals + offset);
+        return internal::load_parts_relaxed(vals + offset);
     }
     else
     {

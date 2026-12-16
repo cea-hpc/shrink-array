@@ -57,6 +57,28 @@ inline int RechunkDecider::capped_best_index(const ChunkSizeReport& rep, bool ba
                                        [](const auto& e) { return e.mem_bytes; });
 }
 
+inline void RechunkDecider::forget(const void* key)
+{
+    hist_.erase(key);
+    pending_after_.erase(key);
+}
+
+inline void RechunkDecider::claim(const void* key, std::uint64_t serial)
+{
+    Hist& hist = hist_[key];
+    if (hist.owner != serial)
+    {
+        if (hist.owner != 0)
+        {
+            // Another array lived here: its ban, its visited sizes, its
+            // back-off and its pending measurement say nothing of this one.
+            hist = Hist{};
+            pending_after_.erase(key);
+        }
+        hist.owner = serial;
+    }
+}
+
 // Feed one advisor observation for array `key` at logical time `tick`.
 // Logs the verdict; returns true iff the policy decides to re-chunk this tick
 // (consider() then applies it, unless dry-run).
@@ -226,6 +248,12 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
                 const auto t0 = std::chrono::steady_clock::now();
                 arr.rechunk_to(tgt);
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (arr.chunk_size() != tgt) [[unlikely]]
+                {
+                    // rechunk_to() refused (it said why): no event to log.
+                    CHUNK_LOG(info, rechunk, "force {}: {} -> {} not done, geometry kept", name, cur_sz, tgt);
+                    return false;
+                }
                 CHUNK_LOG(info, rechunk, "done {}: {} -> {} in {:.0f} ms", name, cur_sz, tgt, 1e3 * secs);
                 // Logged for print_rechunk_log(); mem figures 0 (not measured).
                 log_.emplace_back(RechunkEvent{iter, std::string(name), cur_sz, tgt, 0.0, 0.0, 0.0});
@@ -267,6 +295,8 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
                 }
             }
         }
+
+        claim(&arr, arr.instance_serial());
 
         // Back-off (RechunkPolicy::max_backoff_ticks): an array whose last
         // verdict was a settled "no move" is not analysed again before its
@@ -406,6 +436,13 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             const auto t0 = std::chrono::steady_clock::now();
             arr.rechunk_to(new_sz);
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (arr.chunk_size() != new_sz) [[unlikely]]
+            {
+                // rechunk_to() refused (it said why): no event, no "after"
+                // measurement -- one would read no gain and ban coarsening.
+                CHUNK_LOG(info, rechunk, "not done {}: S={} -> S'={}, geometry kept", name, old_sz, new_sz);
+                return false;
+            }
             // rechunk=info: the measured time, next to decide()'s estimate.
             CHUNK_LOG(info, rechunk, "done {}: S={} -> S'={} in {:.0f} ms", name, old_sz, new_sz, 1e3 * secs);
 
