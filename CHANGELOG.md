@@ -144,6 +144,10 @@ the tag's checksum to the recipe.
   reach the chunk size; the values stayed right. The counters are 32-bit in those builds only
   (audit B10). `rechunk_validation`, case `max-size`.
 
+- `CHUNK_STATS` "reuse pool bytes" and the per-size breakdown count the buffers parked on an
+  array's own lists too (a re-chunked array with a chunk table of 16 MiB or more), as documented;
+  the breakdown gives the affinity key of each line (audit B11). `pool_accounting_validation`.
+
 - The slab metadata heap says why the process stops when it cannot map a chunk. It threw
   `std::bad_alloc`, which its `noexcept` callers turned into a bare `std::terminate()`; it now ends
   in the library's fatal report (size, cause, backtrace), as the arenas do. Seen first with

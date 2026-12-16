@@ -94,6 +94,9 @@ class ReusePools
         }
     }
 
+    /// @brief Buffers parked in one set of reuse lists, every rank.
+    [[nodiscard]] static std::size_t parked_in(const std::vector<PerThreadFreeList>& per_thr) noexcept;
+
     /// @brief Are the reuse lists of (@p key, @p size) empty? True when there are none.
     [[nodiscard]] static bool keyed_lists_empty(unsigned int key, unsigned int size) noexcept;
 
@@ -137,7 +140,8 @@ class ReusePools
     static void register_free_list_key(unsigned int key, unsigned int size, int max_thr);
 
     /**
-     * @brief Print what the reuse pools hold, broken down by geometry.
+     * @brief Print what the reuse pools hold, broken down by geometry and
+     *        affinity key (0: the shared lists).
      *
      * @details Where the bytes sit tells how a re-chunk left buffers behind:
      *          - under the LEGACY store: parked by a path that does not key on
@@ -272,11 +276,11 @@ class ReusePools
     static std::vector<std::vector<internal::TeardownRepeat<T>>>& teardown_repeats_; // defined below the class (nvc++)
 
   public:
-    /// @brief Buffers parked for reuse, every rank, every geometry.
+    /// @brief Buffers parked for reuse, every rank, geometry and key.
     [[nodiscard]] static std::size_t reuse_pool_blocks() noexcept;
 
-    /// @brief Buffers parked for reuse at geometry @p size, every rank (per-size
-    ///        lists only: the legacy list is not keyed by geometry).
+    /// @brief Dynamic builds: buffers parked for reuse at geometry @p size, every rank and
+    ///        key (not the legacy list, which is not keyed by geometry). 0 in a static build.
     [[nodiscard]] static std::size_t reuse_pool_blocks_at([[maybe_unused]] unsigned int size) noexcept;
 
     /// @brief How many (affinity key, size) sets of reuse lists exist: those of the arrays

@@ -23,7 +23,7 @@
  *        TypeState is complete.
  */
 
-#include <algorithm>   // std::all_of, std::find, std::max, std::sort, std::unique
+#include <algorithm>   // std::all_of, std::count_if, std::find, std::max, std::sort, std::unique
 #include <atomic>      // std::atomic, std::memory_order
 #include <chrono>      // std::chrono::steady_clock (the team drain's probe)
 #include <cstddef>     // std::size_t
@@ -97,15 +97,20 @@ void ReusePools<ChunkT, T>::unregister_free_list_key(unsigned int key, unsigned 
 }
 
 template <template <typename> class ChunkT, typename T>
+[[nodiscard]] std::size_t ReusePools<ChunkT, T>::parked_in(const std::vector<PerThreadFreeList>& per_thr) noexcept
+{
+    std::size_t blocks = 0;
+    for (const auto& ptf : per_thr)
+    {
+        blocks += ptf.list.size();
+    }
+    return blocks;
+}
+
+template <template <typename> class ChunkT, typename T>
 void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexcept
 {
-    std::size_t legacy_blocks = 0;
-    for (const auto& ptf : reuse_list)
-    {
-        legacy_blocks += ptf.list.size();
-    }
-
-    if (legacy_blocks != 0)
+    if (const std::size_t legacy_blocks = parked_in(reuse_list); legacy_blocks != 0)
     {
         CHUNK_LOG_ALWAYS(pool, "{} {:<22} legacy store        : {:9} block(s), {:8.1f} MB (sized by the ambient {})",
                          label, type_name<T>(), legacy_blocks,
@@ -113,56 +118,43 @@ void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexce
                          thread_chunk_size());
     }
 
-    if constexpr (chunk_config::chunk_dynamic)
+    // key 0: the shared lists of a size; another key: an array's own.
+    const auto print_set = [label](unsigned int key, unsigned int size, const std::vector<PerThreadFreeList>& per_thr)
     {
-        for (const auto& kv : *reuse_lists_by_size_)
+        const std::size_t blocks = parked_in(per_thr);
+        if (blocks == 0)
         {
-            std::size_t blocks          = 0;
-            std::size_t non_empty_ranks = 0;
-            for (const auto& ptf : kv.second)
-            {
-                blocks += ptf.list.size();
-                if (!ptf.list.empty())
-                {
-                    ++non_empty_ranks;
-                }
-            }
-            if (blocks == 0)
-            {
-                continue;
-            }
-            CHUNK_LOG_ALWAYS(pool, "{} {:<22} size {:<6}        : {:9} block(s), {:8.1f} MB across {}/{} rank(s)",
-                             label, type_name<T>(), kv.first, blocks,
-                             (double)(blocks * sizeof(T) * ChunkT<T>::storage_units(kv.first)) / 1e6, non_empty_ranks,
-                             kv.second.size());
+            return;
         }
+        const auto non_empty_ranks =
+            std::count_if(per_thr.begin(), per_thr.end(), [](const auto& ptf) { return !ptf.list.empty(); });
+        CHUNK_LOG_ALWAYS(pool, "{} {:<22} size {:<6} key {:<4}: {:9} block(s), {:8.1f} MB across {}/{} rank(s)", label,
+                         type_name<T>(), size, key, blocks,
+                         (double)(blocks * sizeof(T) * ChunkT<T>::storage_units(size)) / 1e6, non_empty_ranks,
+                         per_thr.size());
+    };
+    for (const auto& kv : *reuse_lists_by_size_) // empty in a static build
+    {
+        print_set(0U, kv.first, kv.second);
+    }
+    for (const auto& kv : *reuse_lists_keyed_)
+    {
+        print_set(static_cast<unsigned int>(kv.first >> 32U), static_cast<unsigned int>(kv.first & 0xffffffffULL),
+                  kv.second);
     }
 }
 
 template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_bytes() noexcept
 {
-    std::size_t total         = 0;
-    std::size_t legacy_blocks = 0;
-
-    for (const auto& ptf : reuse_list)
-    {
-        legacy_blocks += ptf.list.size();
-    }
-    total += legacy_blocks * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
-
+    std::size_t total = 0;
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& kv : *reuse_lists_by_size_)
-        {
-            std::size_t blocks = 0;
-            for (const auto& ptf : kv.second)
-            {
-                blocks += ptf.list.size();
-            }
-            total += blocks * sizeof(T) * ChunkT<T>::storage_units(kv.first);
-        }
+        // Not in for_each_sized_reuse_set(): its blocks do not say their size.
+        total += parked_in(reuse_list) * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
     }
+    for_each_sized_reuse_set([&total](unsigned int size, const std::vector<PerThreadFreeList>& per_thr)
+                             { total += parked_in(per_thr) * sizeof(T) * ChunkT<T>::storage_units(size); });
     return total;
 }
 
@@ -355,20 +347,12 @@ template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_blocks() noexcept
 {
     std::size_t blocks = 0;
-    for (const auto& ptf : reuse_list)
-    {
-        blocks += ptf.list.size();
-    }
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& kv : *reuse_lists_by_size_)
-        {
-            for (const auto& ptf : kv.second)
-            {
-                blocks += ptf.list.size();
-            }
-        }
+        blocks += parked_in(reuse_list); // skipped by for_each_sized_reuse_set()
     }
+    for_each_sized_reuse_set([&blocks](unsigned int, const std::vector<PerThreadFreeList>& per_thr)
+                             { blocks += parked_in(per_thr); });
     return blocks;
 }
 
@@ -378,14 +362,14 @@ template <template <typename> class ChunkT, typename T>
     std::size_t blocks = 0;
     if constexpr (chunk_config::chunk_dynamic)
     {
-        const auto it = reuse_lists_by_size_->find(size);
-        if (it != reuse_lists_by_size_->end())
-        {
-            for (const auto& ptf : it->second)
+        for_each_sized_reuse_set(
+            [&blocks, size](unsigned int set_size, const std::vector<PerThreadFreeList>& per_thr)
             {
-                blocks += ptf.list.size();
-            }
-        }
+                if (set_size == size)
+                {
+                    blocks += parked_in(per_thr);
+                }
+            });
     }
     return blocks;
 }

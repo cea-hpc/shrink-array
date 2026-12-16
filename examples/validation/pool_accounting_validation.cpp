@@ -54,6 +54,8 @@
 //      large enough to own them (alloc_key() != 0) go with the storage: one set
 //      whatever the number of re-chunks, none after clear() or the destructor.
 //      They used to stay, one per re-chunk, for the life of the process.
+//      The buffers such an array parks are counted like the others (blocks, blocks at
+//      a size, bytes): the keyed lists were left out of the three.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -166,6 +168,40 @@ static void check_keyed_sets()
             expect(arr.alloc_key() != 0, "a re-chunked large array owns its allocators", arr.alloc_key() != 0, 1);
             expect(most == 1, "one keyed set, whatever the number of re-chunks", most, 1);
             expect(wrong == 0, "values kept across the re-chunks", wrong, 0);
+
+            // Written back to zero, its chunks compress and their buffers are parked: on the array's own
+            // lists for zero_any, on the shared ones of the size for zero and zero_or_value.
+            const unsigned size    = arr.chunk_size();
+            const auto     at_size = [size] { return static_cast<long>(Manager::reuse_pool_blocks_at(size)); };
+            const auto     bytes   = []
+            { return static_cast<long>(Singleton<TypeStateRegistry>::get_ref().reuse_pool_bytes()); };
+            const auto blocks   = [] { return static_cast<long>(Manager::reuse_pool_blocks()); };
+            const long blocks0  = blocks();
+            const long at_size0 = at_size();
+            const long bytes0   = bytes();
+            const long written  = arr.written_chunk_count();
+            for (int i = 0; i < count; i += stride)
+            {
+                arr[i] = 0.0;
+            }
+            if constexpr (build_config::needs_explicit_phases)
+            {
+                shrink_array::finalize_parallel_phase();
+            }
+            else
+            {
+                parallel_phase([] {});
+            }
+            const long parked = written - arr.written_chunk_count();
+            expect(parked > 0, "the zeroed chunks of the large array compressed", parked, written);
+            expect(blocks() - blocks0 == parked, "reuse_pool_blocks() counts what it parked", blocks() - blocks0,
+                   parked);
+            expect(at_size() - at_size0 == parked, "reuse_pool_blocks_at() counts what it parked", at_size() - at_size0,
+                   parked);
+            const long want_bytes = parked * static_cast<long>(size * sizeof(double));
+            expect(bytes() - bytes0 == want_bytes, "reuse_pool_bytes() counts what it parked", bytes() - bytes0,
+                   want_bytes);
+            print_all_reuse_pool_breakdown("[keyed]");
 
             arr.clear();
             expect(sets() == before, "the keyed set retired by clear()", sets() - before, 0);
