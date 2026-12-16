@@ -673,6 +673,73 @@ int check_empty_rechunk_ambient(const char* label)
     return bad ? 1 : 0;
 }
 
+/// @brief At the largest chunk of the build (const_buffer_size), chunks written with
+///        varied values then zeroed, or set to the second value, compress again.
+///        Built with CHUNK_DYN_MAX_SIZE at 65536 or more, the per-chunk counters of
+///        the serial builds were 16 bits wide and no chunk ever did.
+int check_max_size(const char* label)
+{
+    const std::string lab_s = pass_label(label);
+    label                   = lab_s.c_str();
+
+    constexpr long chunks = 4;
+    const long     count  = chunks * static_cast<long>(const_buffer_size);
+    Array<double>  arr(count);
+    maybe_set_second_value(arr, 2.0);
+    arr.rechunk_to(const_buffer_size);
+    int bad = 0;
+    if (arr.chunk_size() != const_buffer_size)
+    {
+        println("[{}/{}] FAIL: geometry {} (expect {})", variant_name(), label, arr.chunk_size(), const_buffer_size);
+        return 1;
+    }
+    // One thread per chunk at most: a chunk shared by two writers may wait for a later pass.
+    const auto write = [&](auto&& value)
+    {
+        for_each_index(chunks,
+                       [&](long c)
+                       {
+                           const long first = c * static_cast<long>(const_buffer_size);
+                           for (long i = first; i < first + static_cast<long>(const_buffer_size); ++i)
+                           {
+                               arr[i] = value(i);
+                           }
+                       });
+        drain_compression_backlog();
+        if constexpr (!build_config::threaded)
+        {
+            shrink_array::finalize_parallel_phase(); // serial zero_any: its queue
+        }
+    };
+    const auto check = [&](const char* what, long want, auto&& value)
+    {
+        const long written = arr.written_chunk_count();
+        const long mism    = count_if_index(count, [&](long i) { return arr[i] != value(i); });
+        if (written != want || mism != 0)
+        {
+            println("[{}/{}] FAIL: {}: {} chunk(s) materialised (expect {}), {} mismatch(es)", variant_name(), label,
+                    what, written, want, mism);
+            ++bad;
+        }
+    };
+    const auto varied = [](long i) { return 3.0 + static_cast<double>(i % 7); };
+    const auto zero   = [](long) { return 0.0; };
+    const auto second = [](long) { return 2.0; };
+    write(varied);
+    check("varied", chunks, varied);
+    write(zero);
+    check("zeroed", 0, zero);
+    write(varied);
+    write(second);
+    check("second value", chunk_config::use_zero ? chunks : 0, second);
+    if (bad == 0)
+    {
+        println("[{}/{}] OK: {} chunks of {} elements compressed again", variant_name(), label, chunks,
+                const_buffer_size);
+    }
+    return bad != 0 ? 1 : 0;
+}
+
 /// @brief set_active_chunk_size() refuses, in every build, a size that is not
 ///        a chunk geometry (0: the next DynamicChunkSize divided by 0; 100)
 ///        or wider than const_buffer_size: the active size is kept, and an
@@ -992,6 +1059,7 @@ static int run_body(int argc, char** argv)
         {"empty-ambient", 64, [] { return check_empty_rechunk_ambient("empty-ambient"); }},
         // set_active_chunk_size: 0, 100 and a size over const_buffer_size refused in every build.
         {"active-size-refused", 512, [] { return check_active_size_refused("active-size-refused"); }},
+        {"max-size", 64, [] { return check_max_size("max-size"); }},
         {"multiple-of-64-chain", 256, [] { return check_multiple_of_64_chain("multiple-of-64-chain"); }},
         {"index-split", 256, [] { return check_index_split("index-split"); }},
         // Shrink with a second value (queue never read past S', must pass).
