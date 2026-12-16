@@ -285,13 +285,13 @@ namespace internal
 {
 /// @brief The 64 bits a hash of a value mixes: a function of the value that agrees with same_value()
 ///        (two values same_value() calls the same give the same bits), over the WHOLE value.
-///        float, double: the object representation. Any other floating point (long double has
-///        padding bytes): the double it converts to, which equal values share and the sign of a
-///        zero keeps. std::complex, std::array: the parts, folded. Other arithmetic types and
-///        enums: every byte, a word at a time. A type whose ValueIdentity has a
+///        float, double: the object representation. long double: the bytes that carry its value
+///        (value_bytes_v, the padding left out), or the double it converts to where they are not
+///        known. std::complex, std::array: the parts, folded. A type whose ValueIdentity has a
 ///        `static std::uint64_t hash(const T&)` (CHUNK_VALUE_IDENTITY writes it: its members,
-///        folded): that one. Anything else (a hand-written ValueIdentity without hash(), whose
-///        members and padding are unknown here): the first 8 bytes.
+///        folded): that one. A type without padding nor floating-point member (integers, enums,
+///        aggregates of them): every byte. Anything else (an aggregate with one, or with padding,
+///        and no hash()): the first 8 bytes.
 template <typename T>
 inline std::uint64_t value_hash_bits(const T& value) noexcept;
 
@@ -311,6 +311,22 @@ template <typename Tuple, std::size_t... I>
     return acc;
 }
 
+/// @brief The first @p Bytes bytes of @p value, folded a word at a time.
+template <std::size_t Bytes, typename T>
+[[nodiscard]] inline std::uint64_t hash_bytes(const T& value) noexcept
+{
+    static_assert(Bytes <= sizeof(T));
+    std::uint64_t acc = 0;
+    for (std::size_t off = 0; off < Bytes; off += sizeof(std::uint64_t))
+    {
+        std::uint64_t word = 0;
+        std::memcpy(&word, reinterpret_cast<const std::byte*>(&value) + off,
+                    Bytes - off < sizeof(word) ? Bytes - off : sizeof(word));
+        acc = hash_fold(acc, word);
+    }
+    return acc;
+}
+
 template <typename T>
 inline std::uint64_t value_hash_bits(const T& value) noexcept
 {
@@ -321,6 +337,10 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
     else if constexpr (bitwise_float_v<T>)
     {
         return static_cast<std::uint64_t>(float_bits(value));
+    }
+    else if constexpr (std::is_floating_point_v<T> && value_bytes_v<T> != 0)
+    {
+        return hash_bytes<value_bytes_v<T>>(value);
     }
     else if constexpr (std::is_floating_point_v<T>)
     {
@@ -335,18 +355,9 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
         }
         return acc;
     }
-    else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T>)
+    else if constexpr (std::is_arithmetic_v<T> || std::is_enum_v<T> || std::has_unique_object_representations_v<T>)
     {
-        // No padding in an integer or an enum: every byte is part of the value.
-        std::uint64_t acc = 0;
-        for (std::size_t off = 0; off < sizeof(T); off += sizeof(std::uint64_t))
-        {
-            std::uint64_t word = 0;
-            std::memcpy(&word, reinterpret_cast<const std::byte*>(&value) + off,
-                        sizeof(T) - off < sizeof(word) ? sizeof(T) - off : sizeof(word));
-            acc = hash_fold(acc, word);
-        }
-        return acc;
+        return hash_bytes<sizeof(T)>(value); // no padding: every byte is part of the value
     }
     else
     {
@@ -364,8 +375,8 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
  *        second values by: the members in turn, each in an order whose
  *        equivalence is its same_value() (internal::identity_order), and hash(),
  *        the 64 bits zero_any's second-value index mixes: every member, folded
- *        (a hand-written specialisation without hash() is hashed on its first
- *        8 bytes, which degrades the index past 64 constants sharing them).
+ *        (without hash(), a type with padding or a floating-point member is hashed
+ *        on its first 8 bytes, which degrades the index past 64 constants sharing them).
  * @details At namespace scope, outside any namespace, after the type is
  *          complete and before the first array of it:
  * @code

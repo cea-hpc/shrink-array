@@ -49,7 +49,11 @@
  *               degrades the index and doubles its table at every further
  *               publication, to bad_alloc;
  *            F  the same on an aggregate declared with CHUNK_VALUE_IDENTITY
- *               (two doubles, the first the same): hashed member by member.
+ *               (two doubles, the first the same): hashed member by member;
+ *            G  the same on long double, constants one epsilon apart: the same
+ *               double, so a hash through double piles them up;
+ *            H  the same on an aggregate of two integers that declares no
+ *               identity: no padding, hashed byte by byte.
  *
  *          Every value is also read back after each phase.
  *
@@ -61,7 +65,9 @@
  */
 
 #include <complex> // std::complex
+#include <cstdint> // std::int64_t
 #include <format>  // std::format
+#include <limits>  // std::numeric_limits
 #include <string>  // std::string, std::to_string, std::getline
 
 #include "chunk/internal/chunk_traits.h" // forward decls (zero_any::Chunk) + default IntType = int
@@ -85,6 +91,14 @@ struct WidePair
 };
 CHUNK_VALUE_IDENTITY(WidePair, first, second);
 
+/// Two integers and no CHUNK_VALUE_IDENTITY: no padding, so its bytes are its value.
+struct PlainPair
+{
+    std::int64_t first;
+    std::int64_t second;
+    bool         operator==(const PlainPair&) const = default;
+};
+
 namespace validation::second_value_registry_validation
 {
 
@@ -92,6 +106,9 @@ using namespace shrink_array;
 
 static_assert(chunk_config::use_zero_any,
               "second_value_registry_validation is zero_any's registry: link chunk_zero_any_<size>");
+
+/// The step between long doubles at 1: where the type is wider than double, lost in a double.
+constexpr long double ld_epsilon = std::numeric_limits<long double>::epsilon();
 
 using Arr      = zero_any::Array<double>;
 using Registry = zero_any::Chunk<double>::Holder::VecHolder;
@@ -224,71 +241,39 @@ static void check_id_limit(const char* self)
     }
 }
 
-/// @brief E: constants that differ only past the first 8 bytes must not degrade the index.
-static void check_wide_values()
+/// @brief E to H: 200 constants make(1), make(2), ... that a hash of part of the value
+///        piles on one probe sequence must not degrade the index, and read back.
+template <typename T, typename Make>
+static void check_distinct(const char* phase, const char* what, Make make)
 {
-    using C    = std::complex<double>;
-    using CArr = zero_any::Array<C>;
+    using VArr = zero_any::Array<T>;
 
     constexpr int distinct = 200; // well past the probe budget (64)
-    const auto    chunk_sz = static_cast<int>(CArr(0).chunk_size());
+    const auto    chunk_sz = static_cast<int>(VArr(0).chunk_size());
     const int     count    = distinct * chunk_sz;
-    CArr          arr(count);
+    VArr          arr(count);
 #pragma omp parallel
     {
         begin_phase();
 #pragma omp for schedule(static)
         for (int i = 0; i < count; ++i)
         {
-            arr[i] = C(1.0, static_cast<double>(i / chunk_sz + 1)); // same real part, own imaginary part
+            arr[i] = make(i / chunk_sz + 1);
         }
     }
-    end_phase<CArr>();
+    end_phase<VArr>();
 
     long bad = 0;
     for (int i = 0; i < count; ++i)
     {
-        bad += (C(arr[i]) != C(1.0, static_cast<double>(i / chunk_sz + 1))) ? 1 : 0;
+        const T got = arr[i];
+        bad += (got == make(i / chunk_sz + 1)) ? 0 : 1;
     }
-    const bool degraded = arr.second_value_stats().degraded;
-    println("E  {} constants sharing their first 8 bytes        {}, {} element(s) wrong{}", distinct,
-            degraded ? "index DEGRADED" : "index not degraded", bad, (!degraded && bad == 0) ? "" : "  <-- WRONG");
-    if (degraded || bad != 0)
-    {
-        ++fails;
-    }
-}
-
-/// @brief F: the same through a CHUNK_VALUE_IDENTITY aggregate (hashed member by member).
-static void check_aggregate_values()
-{
-    using PArr = zero_any::Array<WidePair>;
-
-    constexpr int distinct = 200;
-    const auto    chunk_sz = static_cast<int>(PArr(0).chunk_size());
-    const int     count    = distinct * chunk_sz;
-    PArr          arr(count);
-#pragma omp parallel
-    {
-        begin_phase();
-#pragma omp for schedule(static)
-        for (int i = 0; i < count; ++i)
-        {
-            arr[i] = WidePair{1.0, static_cast<double>(i / chunk_sz + 1)};
-        }
-    }
-    end_phase<PArr>();
-
-    long bad = 0;
-    for (int i = 0; i < count; ++i)
-    {
-        const WidePair got = arr[i];
-        bad += (got.first != 1.0 || got.second != static_cast<double>(i / chunk_sz + 1)) ? 1 : 0;
-    }
-    const bool degraded = arr.second_value_stats().degraded;
-    println("F  {} aggregates sharing their first 8 bytes       {}, {} element(s) wrong{}", distinct,
-            degraded ? "index DEGRADED" : "index not degraded", bad, (!degraded && bad == 0) ? "" : "  <-- WRONG");
-    if (degraded || bad != 0)
+    const SecondValueStats stats = arr.second_value_stats();
+    const bool             ok    = !stats.degraded && bad == 0;
+    println("{}  {} {:<43} {}, {} element(s) wrong{}", phase, distinct, what,
+            stats.degraded ? "index DEGRADED" : "index not degraded", bad, ok ? "" : "  <-- WRONG");
+    if (!ok)
     {
         ++fails;
     }
@@ -358,11 +343,14 @@ int run(int argc, char** argv)
     // D: past the identifier limit, chunks stay materialised and the run goes on (a child process).
     check_id_limit(argv[0]);
 
-    // E: constants that differ only past their first 8 bytes.
-    check_wide_values();
-
-    // F: the same, an aggregate with an identity of its own.
-    check_aggregate_values();
+    // E to H: constants that only a hash of the whole value tells apart.
+    check_distinct<std::complex<double>>("E", "complex constants, same real part",
+                                         [](int k) { return std::complex<double>(1.0, k); });
+    check_distinct<WidePair>("F", "aggregates, same first member",
+                             [](int k) { return WidePair{1.0, static_cast<double>(k)}; });
+    check_distinct<long double>("G", "long doubles, the same once a double",
+                                [](int k) { return 1.0L + static_cast<long double>(k) * ld_epsilon; });
+    check_distinct<PlainPair>("H", "aggregates without a declared identity", [](int k) { return PlainPair{1, k}; });
 
     println("=== {} ===", fails ? "SECOND_VALUE_REGISTRY FAILED" : "SECOND_VALUE_REGISTRY OK");
     return fails ? 1 : 0;

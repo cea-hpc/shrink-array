@@ -386,6 +386,14 @@ the tag's checksum to the recipe.
   index no longer grows. `second_value_registry_validation` gains phase E (200
   `std::complex<double>` constants with one real part).
 
+- `zero_any`: two kinds of value were still hashed in part only by the second-value index:
+  `long double`, through the `double` it converts to, and an aggregate of integers without
+  `CHUNK_VALUE_IDENTITY`, on its first 8 bytes. Past 64 constants alike in that part the index was
+  degraded: lookups back to the chain scan under a lock, `reclaim_second_values()` refused; the
+  values stayed right. Both are now hashed whole. An aggregate with padding or a floating-point
+  member still needs `CHUNK_VALUE_IDENTITY` (or a `hash()`). `second_value_registry_validation`
+  gains phases G and H.
+
 - `pattern`: a compound `*=`, `/=` or `%=` on a chunk compressed to a motif dropped the write when
   the result equalled the motif's offset, taken for "still the second value", and the marking
   after it tripped the invariant "a motif chunk read without its offset slot" (values wrong
