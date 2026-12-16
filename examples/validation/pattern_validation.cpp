@@ -1100,10 +1100,18 @@ static void motif_region_full(const char* tname)
     expect_true("V  install_motif accepted", arr.install_motif(1, elems.data()));
     std::copy(elems.begin(), elems.end(), ref.begin() + static_cast<std::ptrdiff_t>(csz));
     expect_same("V  values", arr, ref);
+    // Sizes above the array's, one per segment left and one refused: the longest has
+    // csz + segment_count elements.
+    std::vector<T> longer(csz + Region::segment_count);
+    for (std::size_t j = 0; j < longer.size(); ++j)
+    {
+        longer[j] = static_cast<T>(j);
+    }
     for (int round = 0; round < 3; ++round)
     {
         std::size_t again = 0;
-        for (std::size_t count = csz + 1; Region::find_or_register(motif.data(), count) != nullptr; ++count)
+        for (std::size_t count = csz + 1;
+             count <= longer.size() && Region::find_or_register(longer.data(), count) != nullptr; ++count)
         {
             ++again;
         }
