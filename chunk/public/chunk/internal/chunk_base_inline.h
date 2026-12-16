@@ -351,8 +351,8 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
                                                                InitReused init_reused,
                                                                InitFresh  init_fresh)
 {
-    const auto& self       = static_cast<const Derived&>(*this);
-    T*          values_loc = nullptr;
+    const auto& self = static_cast<const Derived&>(*this);
+    T*          values_loc;
 
     // The per-thread reuse list is not always sized here (fast-alloc builds
     // never park in the legacy store; a geometry born from a re-chunk has no
@@ -434,8 +434,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
                                                                 [[maybe_unused]] InitReused init_reused,
                                                                 InitFresh                   init_fresh)
 {
-    const auto& self       = static_cast<const Derived&>(*this);
-    T*          values_loc = nullptr;
+    const auto& self = static_cast<const Derived&>(*this);
 
     if constexpr (chunk_config::stats)
     {
@@ -446,22 +445,23 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
 
     if constexpr (build_config::use_fast_alloc)
     {
-        values_loc = self.get_chunk_allocator(0).alloc();
+        T* values_loc = self.get_chunk_allocator(0).alloc();
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.fast_serial");
         // Ledger: FREE -> LIVE, as in the OpenMP variant.
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.fast_serial");
         init_fresh(values_loc);
+
+        return values_loc;
     }
     else
     {
-        values_loc = fast_alloc::svcalloc_align<T>(Derived::storage_units(alloc_chunk_count()));
+        T* values_loc = fast_alloc::svcalloc_align<T>(Derived::storage_units(alloc_chunk_count()));
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.svcalloc_serial");
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.svcalloc_serial");
         init_fresh(values_loc);
+
+        return values_loc;
     }
-
-
-    return values_loc;
 }
 
 // ---------------------------------------------------------------------------
