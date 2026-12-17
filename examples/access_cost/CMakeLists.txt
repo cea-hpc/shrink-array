@@ -37,8 +37,10 @@ foreach(_vi RANGE ${_ac_nvar_last})
   endif ()
   chunk_require_cxx20(${_tgt} PRIVATE)
 
+  # --min_time 0: the smoke test checks the values, one pass per sample does; the
+  # default repeats each sample for 0.05 s, for a time worth reading.
   foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
-    add_test(NAME ${_tgt}_smoke_${_nthr}thr COMMAND ${_tgt} --n 262144 --reps 2 --verify)
+    add_test(NAME ${_tgt}_smoke_${_nthr}thr COMMAND ${_tgt} --n 262144 --reps 2 --min_time 0 --verify)
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY LABELS validation)
   endforeach()
