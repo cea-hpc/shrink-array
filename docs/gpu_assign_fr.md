@@ -212,6 +212,16 @@ abandonnée n'importe où transformait chaque écriture d'une constante en ajout
 lecture en parcours de tout le buffer : sur des fenêtres de 10^7 éléments (GH200),
 l'append-buffer débordait et la réécriture prenait 591x le plat.
 
+Une écriture alignée sur un chunk (`Writer::write`) dans un noyau suivant de la même phase obéit à
+la même règle : dans un chunk dont le bit `appended` est mis, elle ne vote pas et ne replie pas le
+chunk en constante, et elle publie un buffer frais même quand elle couvre tout le chunk : chaque
+élément écrit a son bit, et le rejeu l'omet. Si l'arène est toujours épuisée, sa plage échoue, et
+`finish(f)` l'écrit après le rejeu. Jusqu'en décembre 2026 elle ne faisait rien de cela : 16128
+éléments sur 16384 reprenaient leur ancienne valeur, sans erreur (`device_assign_validation`,
+"then chunk-aligned writes"). L'ordre inverse n'est pas traité : une plage qui a échoué, puis un
+`assign()` de ses éléments dans un noyau suivant de la même phase, et `finish(f)` écrit la plage en
+dernier. Appeler `finish(f)` entre les deux.
+
 ### 3.5 La fin de la phase
 
 `finish()` sans fonction (le chemin aligné garde `finish(f)` pour ses plages) :

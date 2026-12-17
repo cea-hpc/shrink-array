@@ -33,7 +33,8 @@
  *          box crossing tiles, update_tiles (v = 0.5 v + 1) with and without its uniform
  *          shortcut, reduce_tiles (cells, sum, and the indices its element function gets);
  *          zero_any's materialised tiles counted against the tiles the box crosses without
- *          covering them. Then sub-views (md::submdspan): row-major and tiled, read in a kernel
+ *          covering them. Then, pattern, tiles that share a motif (no buffer, yet not one value):
+ *          reduce_tiles and update_tiles must take them cell by cell. Then sub-views (md::submdspan): row-major and tiled, read in a kernel
  *          against their parent, written through a tiled write sub-view, and the tile
  *          operations on a tiled sub-view (fill_box, reduce_tiles: nothing outside it changes).
  *          Then a DynArray at each chunk size (256 to 2048), in visit(): the field through
@@ -396,6 +397,67 @@ void tile_ops(const char* variant)
     expect(cells == static_cast<double>(nx * ny) && std::abs(sum - want) <= 1e-9 * want && wrong == 0.0, line);
 }
 
+/// @brief The field of pattern_tiles(): tiles of one motif, then (i >= 512) of 5.0.
+KOKKOS_INLINE_FUNCTION std::int64_t motif_field(std::int64_t i, std::int64_t j)
+{
+    return i < 512 ? 1 + j % 8 : 5;
+}
+
+/// @brief update_tiles: v + 100; its uniform shortcut gives -1 instead, to tell the two apart.
+struct Plus100
+{
+    KOKKOS_INLINE_FUNCTION std::int64_t operator()(std::int64_t v, std::int64_t, std::int64_t) const
+    {
+        return v + 100;
+    }
+};
+struct MinusOne
+{
+    KOKKOS_INLINE_FUNCTION bool operator()(std::int64_t& v) const
+    {
+        v = -1;
+        return true;
+    }
+};
+
+/// @brief The tile operations on motif chunks (pattern): they hold no buffer, as the uniform
+///        ones, but only the uniform ones may go through on_uniform.
+void pattern_tiles()
+{
+    std::printf("tile operations, pattern: motif tiles\n");
+    constexpr std::int64_t            side = 1024;
+    sa::pattern::KokkosArray<std::int64_t> a(md::tiled_size<32, 32>(side, side));
+    {
+        const auto f = md::tiled_view<32, 32>(a.write(), side, side);
+        Kokkos::parallel_for(
+            "motif write", Policy2({0, 0}, {side, side}),
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) { f(i, j) = motif_field(i, j); });
+        a.end_write();
+        a.compress();
+    }
+    char       line[256];
+    const auto r = md::tiled_view<32, 32>(a.read(), side, side);
+    expect(a.materialised() == 0 && a.motif_count() > 0, "every tile compressed, half of them motif chunks");
+    const double half = static_cast<double>(side * side / 2);
+    const double sum  = md::reduce_tiles(r, SumElem{}, SumUniform{});
+    std::snprintf(line, sizeof line, "reduce_tiles: sum %.1f (%.1f)", sum, (4.5 + 5.0) * half);
+    expect(sum == (4.5 + 5.0) * half, line);
+    md::update_tiles(a, r, Plus100{}, MinusOne{});
+    const std::vector<std::int64_t> h    = a.to_host();
+    const auto                m    = r.mapping();
+    std::int64_t              miss = 0;
+    for (std::int64_t i = 0; i < side; ++i)
+    {
+        for (std::int64_t j = 0; j < side; ++j)
+        {
+            miss += h[static_cast<std::size_t>(m(i, j))] == (i < 512 ? motif_field(i, j) + 100 : -1) ? 0 : 1;
+        }
+    }
+    std::snprintf(line, sizeof line, "update_tiles: on_uniform on the uniform tiles only, %lld mismatches",
+                  static_cast<long long>(miss));
+    expect(miss == 0, line);
+}
+
 /// @brief Sub-view reads against the parent's: mismatches.
 template <typename Sub, typename Full>
 std::int64_t sub_mismatches(const Sub& sub, const Full& full, std::int64_t o0, std::int64_t o1)
@@ -611,6 +673,7 @@ int main(int argc, char* argv[])
     tile_ops<sa::zero::KokkosArray<double>>("zero");
     tile_ops<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
     tile_ops<sa::zero_any::KokkosArray<double>>("zero_any");
+    pattern_tiles();
     sub_views();
     dyn_arrays();
     std::printf("%s: %d failure(s)\n", g_failures == 0 ? "PASSED" : "FAILED", g_failures);

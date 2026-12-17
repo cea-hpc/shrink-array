@@ -199,7 +199,7 @@ struct FillBox
     }
 };
 
-/// @brief update_tiles's function of the cell: a compressed tile whose constant @p on_uniform
+/// @brief update_tiles's function of the cell: a tile of one constant (no motif) that @p on_uniform
 ///        keeps uniform takes the value it gives; else op(old, i, j, ...) inside the extents,
 ///        the old value in the padding.
 template <typename T, unsigned int S, Variant V, std::size_t R, typename Op, typename OnUniform>
@@ -260,8 +260,8 @@ void check_tiles(const View_& f, std::int64_t size, const char* who)
     }
 }
 
-/// @brief reduce_tiles's team functor: a compressed tile, on_uniform(constant, cells) once; a
-///        materialised one, on_elem(v, i, j, ...) over its cells inside the extents.
+/// @brief reduce_tiles's team functor: a tile of one constant, on_uniform(constant, cells)
+///        once; a materialised or motif one, on_elem(v, i, j, ...) over its cells inside the extents.
 template <typename T, unsigned int S, Variant V, std::size_t R, typename Result, typename OnElem, typename OnUniform>
 struct ReduceTiles
 {

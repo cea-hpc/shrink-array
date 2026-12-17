@@ -157,6 +157,18 @@ the tag's checksum to the recipe.
   promise and the append-buffer's size (`full_arena()`, `keep_full_arena()`, `append_capacity()`,
   `device::rechunked()`). `device_resize_validation`, "full arena"; `device_rechunk_validation`, "across a re-chunk".
 
+- GPU: `Writer::assign` then `Writer::write` (or `parallel_for_chunks`, `fill_range`) on the same
+  elements in one phase: if the arena had run out, `finish()` replayed the older `assign()` values
+  over the later ones, with no error. `device_assign_validation`, "then chunk-aligned writes".
+
+- GPU: `md::reduce_tiles` and `md::update_tiles` on a `pattern` array took a motif chunk for a
+  uniform tile: wrong results, with no error. New `View::one_constant(c)`: no buffer and no motif.
+  `kokkos_mdspan_validation`, "motif tiles".
+
+- GPU: an arena made with no buffer whose first growth passed its virtual range could later grow an
+  ordinary arena as if it were the range, its length past its allocation: buffers out of bounds.
+  `device_arena_validation`, "outgrown at once".
+
 - GPU: `device::RechunkDecider` (`chunk/device/rechunk_decider.h`) kept its state by array address
   and never dropped it, as the host decider did: an array built where a destroyed one lived
   inherited its back-off, cooldown and anti-reversal sizes. `consider()` now starts such an array

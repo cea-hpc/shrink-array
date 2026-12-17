@@ -665,6 +665,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
     static_assert(S % BLOCK == 0 && BLOCK % warp_size == 0, "Writer::write: BLOCK divides S, a multiple of the warp");
     constexpr int      per_thread = static_cast<int>(S) / BLOCK; // elements per thread
     __shared__ P*      s_buf;
+    __shared__ bool    s_app; // the chunk appended in this phase, one answer for the block
     ChunkDesc<T, V>&   d    = desc[c];
     const std::int64_t base = c * S;
     const int          t    = static_cast<int>(threadIdx.x);
@@ -672,6 +673,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
     __syncthreads(); // every thread has read s_buf of the previous call
     if (t == 0)
     {
+        s_app = chunk_appended(c); // with the descriptor's load, as in assign_device
         // An assign() claim of the same kernel: wait for its publication, as assign() does.
         P* seen = load_ptr(&d.buf);
         for (unsigned int spins = 0; seen == busy_mark<P>() && spins < claim_spin_max; ++spins)
@@ -709,8 +711,12 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
         }
         return;
     }
-    // Compressed: the vote first (the constant onto its own chunk costs nothing).
-    bool differs = false;
+    // Compressed, and an element of it appended by an earlier kernel of the phase: the replay
+    // would put that older value over this write, unless it finds the element's bit. So neither
+    // a vote nor a fold (no bit to set), and a fresh buffer even for the whole chunk: every
+    // element written is marked below, or the span fails, written by finish(f) after the replay.
+    const bool app     = s_app;
+    bool       differs = app;
     for (int j = 0; j < per_thread; ++j)
     {
         differs = differs || !same_value(new_vals[j], unwritten_of(d, static_cast<unsigned int>(t + j * BLOCK)));
@@ -720,7 +726,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
         return;
     }
     const std::int64_t valid_hi = base + S < n ? base + S : n;
-    const bool         whole    = lo <= base && hi >= valid_hi;
+    const bool         whole    = !app && lo <= base && hi >= valid_hi;
     if constexpr (V != Variant::zero)
     {
         if (whole && fold_whole<BLOCK>(d, base, valid_hi, new_vals))

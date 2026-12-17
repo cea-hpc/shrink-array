@@ -102,7 +102,7 @@ CHUNK_HD T detail::UpdateTiles<T, S, V, R, Op, OnUniform>::operator()(std::int64
     const T v = old(i);
     if constexpr (!std::is_same_v<OnUniform, std::nullptr_t>)
     {
-        if (!old.materialised(i / static_cast<std::int64_t>(S)))
+        if (old.one_constant(i / static_cast<std::int64_t>(S)))
         {
             T u = v;
             if (on_uniform(u))
@@ -128,7 +128,7 @@ KOKKOS_INLINE_FUNCTION void detail::ReduceTiles<T, S, V, R, Result, OnElem, OnUn
                                                                                                    Result& acc) const
 {
     const index_type c = box.chunk(static_cast<index_type>(team.league_rank()));
-    if (!view.materialised(c))
+    if (view.one_constant(c))
     {
         Kokkos::single(
             Kokkos::PerTeam(team), [&]()

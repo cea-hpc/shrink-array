@@ -24,7 +24,9 @@
  *        twice and reading it back in between, two `assign()` on divergent paths of one warp,
  *        two kernels before one finish(), assign() after a chunk-aligned write, and small
  *        arenas, where the append-buffer and its replay carry the writes (five writes of
- *        each element by one thread: the replay keeps the last).
+ *        each element by one thread: the replay keeps the last); assign() of every element,
+ *        then chunk-aligned writes of a part or of whole chunks in the same phase, constants
+ *        and others: the later write wins over the replay.
  *
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON, for CUDA or HIP
  *          (-DCHUNK_DEVICE_LANGUAGE). Each round checks every element, the materialised
@@ -506,6 +508,64 @@ void run_five_writes(std::int64_t n)
     expect(wrong == 0 && a.appended() > static_cast<unsigned long long>(4 * n), line);
 }
 
+/// @brief What the chunk-aligned writes of run_then_write() give element i.
+struct Later
+{
+    bool constant;
+
+    __host__ __device__ double operator()(std::int64_t i) const noexcept
+    {
+        return constant ? 0.0 : -1.0 - static_cast<double>(i);
+    }
+};
+
+/// @brief assign() of every element into an arena of one buffer, nearly all appended, then in the
+///        same phase [@p lo, @p hi) written a chunk per block (Writer::write): finish(f) must not
+///        replay the older values over them. The constant written is the array's own (the vote
+///        before materialising), then not (zero_any, zero_or_value: the fold).
+template <unsigned int S, sd::Variant V>
+void run_then_write(std::int64_t n, std::int64_t lo, std::int64_t hi, const char* name)
+{
+    for (const double background : {0.0, 2.5})
+    {
+        if (V == sd::Variant::zero && background != 0.0)
+        {
+            continue; // that variant has no other constant
+        }
+        for (const bool constant : {true, false})
+        {
+            const Later             f{constant};
+            sd::Array<double, S, V> a(n, 1, background, 2 * static_cast<unsigned long long>(n));
+            const auto                w = a.writer();
+            std::vector<std::int64_t> index(static_cast<std::size_t>(n));
+            std::iota(index.begin(), index.end(), std::int64_t{0});
+            std::vector<double> value(index.size());
+            for (std::size_t i = 0; i < value.size(); ++i)
+            {
+                value[i] = static_cast<double>(i) + 1.0;
+            }
+            const sd::DeviceBuffer<std::int64_t> d_index(index.size());
+            const sd::DeviceBuffer<double>       d_value(value.size());
+            sd::copy(d_index.get(), index.data(), index.size());
+            sd::copy(d_value.get(), value.data(), value.size());
+            scatter<S, V><<<64, 256>>>(w, d_index.get(), d_value.get(), n);
+            sd::kernels::for_each_chunk<256><<<64, 256>>>(w, lo, hi, f);
+            a.finish(f);
+            const std::vector<double> got   = a.to_host();
+            long                      wrong = 0;
+            for (std::int64_t i = 0; i < n; ++i)
+            {
+                const auto k = static_cast<std::size_t>(i);
+                wrong += got[k] == (i >= lo && i < hi ? f(i) : value[k]) ? 0 : 1;
+            }
+            char line[160];
+            std::snprintf(line, sizeof line, "%s S=%u, %s over %.1f: %ld wrong, %llu appended", name, S,
+                          constant ? "0.0" : "-1 - i", background, wrong, a.appended());
+            expect(wrong == 0 && a.appended() > 0 && a.arena().in_use() == a.materialised(), line);
+        }
+    }
+}
+
 int main()
 {
     std::printf("device_assign_validation: Writer::assign / load against a host mirror\n");
@@ -525,6 +585,14 @@ int main()
         run_five_writes<256>(1L << 16);
         run_five_writes<1024>((1L << 16) + 77);
         run_five_writes<1024, zero>((1L << 16) + 77);
+        std::printf("[assign(), then chunk-aligned writes in the same phase, arena=1]\n");
+        constexpr auto         any = sd::Variant::zero_any;
+        constexpr auto         two = sd::Variant::zero_or_value;
+        constexpr std::int64_t m   = (1L << 16) + 77;
+        run_then_write<256, any>(m, 0, m, "zero_any, all,");
+        run_then_write<1024, any>(m, 100, m - 200, "zero_any, a part,");
+        run_then_write<256, two>(m, 0, m, "zero_or_value, all,");
+        run_then_write<1024, zero>(m, 0, m, "zero, all,");
     }
     catch (const std::exception& e)
     {
