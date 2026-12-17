@@ -46,8 +46,27 @@ def read(p, default=None):
         return default
 
 def write(p, text):
-    with open(p, "wb") as f:
-        f.write(text.encode("utf-8"))
+    """Whole or not at all: another window can be listing the runs."""
+    tmp = "%s.%d.tmp" % (p, os.getpid())
+    try:
+        with open(tmp, "wb") as f:
+            f.write(text.encode("utf-8"))
+        os.rename(tmp, p)
+    except (IOError, OSError):
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+def meta_of(d):
+    """The meta.json of run dir @p d; {} when there is none, or it cannot be
+    read (cut short by a full quota)."""
+    try:
+        m = json.loads(read(os.path.join(d, "meta.json"), "") or "{}")
+    except ValueError:
+        return {}
+    return m if isinstance(m, dict) else {}
 
 def text_open(p):
     """open() for reading text, UTF-8 whatever the locale (see read)."""
@@ -103,10 +122,13 @@ def run_activity(d, cache):
         return "maybe"
     return "active" if run_alive(d, int(pid)) else None
 
+CMD_TIMEOUT = float(os.environ.get("SHRINK_GUI_CMD_TIMEOUT", 60))    # s, a scheduler command
+
 def cmd_out(argv):
+    """The output of @p argv, or None: missing, failed, or no answer in CMD_TIMEOUT."""
     try:
-        return subprocess.check_output(argv, stderr=subprocess.STDOUT, universal_newlines=True)
-    except (OSError, subprocess.CalledProcessError):
+        return subprocess.check_output(argv, stderr=subprocess.STDOUT, universal_newlines=True, timeout=CMD_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
         return None
 
 def last_line(path):
@@ -147,7 +169,7 @@ def after_runs(after):
 def pending_detail(d, st):
     """A waiting run whose start condition can no longer be met: a run it
     waits for failed (Slurm keeps such a job pending, DependencyNeverSatisfied)."""
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+    meta = meta_of(d)
     after = meta.get("after")
     if after and after.get("cond", "ok") == "ok":
         for rid in after_runs(after):
@@ -184,7 +206,7 @@ def status(d, q):
     host = (read(os.path.join(d, "host")) or "").strip()
     if host != socket.gethostname():
         return "en cours ? (lancé depuis %s)" % host, None
-    if run_alive(d, int(pid)):
+    if pid.strip().isdigit() and run_alive(d, int(pid)):
         if os.path.exists(os.path.join(d, "waiting")):
             return pending_detail(d, "en attente"), None
         return "en cours", None
@@ -893,6 +915,32 @@ def time_now():
     import time as _time
     return _time.time()
 
+def list_entry(rid, d, q):
+    """What act_list says of run dir @p d."""
+    meta = json.loads(read(os.path.join(d, "meta.json"), ""))
+    if not isinstance(meta, dict):
+        raise ValueError("meta.json")
+    st, code = status(d, q)
+    ev = read_events(d)
+    return {"id": rid, "meta": meta, "status": st, "code": code,
+            "errors": errors_of(d, meta, st, ev),
+            "jobid": (read(os.path.join(d, "jobid")) or "").strip(),
+            "progress": run_progress(d, meta, ev),
+            "current": current_run_of(ev) if st in ("en cours", "démarrage") else None,
+            "git_start": (read(os.path.join(d, "git_start")) or "").strip(),
+            "times": run_times(d, st in ("fini", "arrêté", "interrompu")
+                               or st.startswith("terminé")),
+            "last": last_line(os.path.join(d, "out.log"))}
+
+def unreadable_entry(rid, d, err):
+    """A run whose files cannot be read (a meta.json cut short by a full
+    quota): listed as such, to be looked at or deleted, rather than no list at
+    all."""
+    return {"id": rid, "meta": {}, "status": "illisible (meta.json ou fichiers du run)", "code": None,
+            "errors": None, "jobid": (read(os.path.join(d, "jobid")) or "").strip(), "progress": None,
+            "current": None, "git_start": "", "times": [None, None],
+            "last": "%s : %s" % (type(err).__name__, err)}
+
 def act_list(a):
     base = rdir(a[0])
     runs = []
@@ -900,21 +948,12 @@ def act_list(a):
     if os.path.isdir(base):
         for rid in sorted(os.listdir(base), reverse=True)[:200]:
             d = os.path.join(base, rid)
-            meta = read(os.path.join(d, "meta.json"))
-            if meta is None:
+            if not os.path.isfile(os.path.join(d, "meta.json")):
                 continue
-            st, code = status(d, q)
-            meta = json.loads(meta)
-            ev = read_events(d)
-            runs.append({"id": rid, "meta": meta, "status": st, "code": code,
-                         "errors": errors_of(d, meta, st, ev),
-                         "jobid": (read(os.path.join(d, "jobid")) or "").strip(),
-                         "progress": run_progress(d, meta, ev),
-                         "current": current_run_of(ev) if st in ("en cours", "démarrage") else None,
-                         "git_start": (read(os.path.join(d, "git_start")) or "").strip(),
-                         "times": run_times(d, st in ("fini", "arrêté", "interrompu")
-                                            or st.startswith("terminé")),
-                         "last": last_line(os.path.join(d, "out.log"))})
+            try:
+                runs.append(list_entry(rid, d, q))
+            except Exception as e:      # one run's files: the others are still listed
+                runs.append(unreadable_entry(rid, d, e))
     # "now" by the cluster's clock: the window counts a running run's time
     # from it, whatever the offset of the laptop's clock.
     print(json.dumps({"host": socket.gethostname(), "now": int(time_now()), "runs": runs}))
@@ -989,7 +1028,7 @@ def act_stop(a):
 
 def act_pack(a):
     d = rdir(a[0], a[1])
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}"))
+    meta = meta_of(d)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as t:
         for name in sorted(os.listdir(d)):
@@ -1083,7 +1122,7 @@ def act_summary(a):
     build, or the last rows of another program's summary CSV as they are."""
     import csv, statistics
     d = rdir(a[0], a[1])
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}"))
+    meta = meta_of(d)
     kind, name = meta.get("summary"), meta.get("summary_file")
     phases = (pooled_phases_section(d, meta) if is_bench_chart(meta) and len(pool_members(d, meta)) > 1
               else phases_section(read_events(d)))
@@ -1366,7 +1405,7 @@ def act_points(a):
     seconds, returncode]}; bench_and_test.py: bench_points."""
     import csv
     d = rdir(a[0], a[1])
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}"))
+    meta = meta_of(d)
     if is_speedup_chart(meta):
         print(json.dumps(speedup_points(d, meta)))
         return
@@ -1593,7 +1632,7 @@ def delete_run(base, rid, opts, keep_others=False, cache=None):
     kept = None
     members = [(d, meta)]
     if opts.get("own"):
-        meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+        meta = meta_of(d)
         # A job of N nodes: each node's output directory (bench_and_test.py
         # and thread_speedup.py write one per node), checked one by one.
         members = pool_members(d, meta) if is_job_layout(meta) else [(d, meta)]
@@ -1643,7 +1682,7 @@ def act_errors(a):
     shared and bench_errors.log rewritten by each run): the files may be its."""
     base, rid = rdir(a[0]), a[1]
     d = os.path.join(base, rid)
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+    meta = meta_of(d)
     opts = json.loads(base64.b64decode(a[2]).decode()) if len(a) > 2 and a[2] else {}
     pats = [p for p in opts.get("files") or [] if p and os.sep not in p and p not in (".", "..")]
     if opts.get("fail_re"):
@@ -1911,7 +1950,7 @@ def act_errfile(a):
     output of a failure. Nothing outside the directory is read."""
     base, rid = rdir(a[0]), a[1]
     d = os.path.join(base, rid)
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+    meta = meta_of(d)
     opts = json.loads(base64.b64decode(a[2]).decode()) if len(a) > 2 and a[2] else {}
     pb = pooled_bench(d, meta)
     od = pb[0] if pb else out_dir(d, meta)       # a pool: the paths are relative to the jobs' parent

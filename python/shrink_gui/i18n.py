@@ -160,6 +160,8 @@ EN = {
     "en cours": "running", "en attente": "pending", "démarrage": "starting", "suspendu": "suspended",
     "fini": "done", "arrêté": "stopped", "interrompu": "interrupted", "inconnu": "unknown",
     "inconnu (pas de squeue)": "unknown (no squeue)",
+    "illisible (meta.json ou fichiers du run)": "unreadable (meta.json or the run's files)",
+    "Soumission incomplète": "Incomplete submission",
     "terminé sans code (limite de temps ? voir le log)": "ended without a code (time limit? see the log)",
     # summary columns
     "échecs": "failures", "moyenne s": "mean s", "médiane s": "median s",
@@ -546,6 +548,14 @@ EN_RE = [(re.compile(a), b) for a, b in (
      r'\1 is added by the "Nodes" field: remove it from the command'),
     (r"^en attente sans fin \((\S+) a échoué : à arrêter\)$", r"pending for ever (\1 failed: stop it)"),
     (r"^soumission refusée : ", "submission refused: "),
+    (r"^(\d+) job\(s\) soumis sur (\d+), le suivant est refusé\. Ceux-là feraient toute la campagne dans la durée "
+     r"prévue pour leur part\.\n\nLes arrêter \?$",
+     r"\1 job(s) submitted out of \2, the next one is refused. Those would do the whole campaign in the time meant "
+     r"for their share.\n\nStop them?"),
+    (r"^soumission incomplète, à arrêter à la main : ", "incomplete submission, to be stopped by hand: "),
+    (r"^soumission incomplète, (\d+) job\(s\) arrêté\(s\) : ", r"incomplete submission, \1 job(s) stopped: "),
+    (r"^(\S+(?: \S+)?) : pas de réponse après (\d+) s$", r"\1: no answer after \2 s"),
+    (r"^(\d+) run\(s\) récupéré\(s\), en échec : ", r"\1 run(s) fetched, failed: "),
     (r"^le run (\S+) a échoué \(code (\S+)\) : rien soumis$", r"run \1 failed (code \2): nothing submitted"),
     (r"^le run (\S+) n'existe pas$", r"run \1 does not exist"),
     (r"^le run (\S+) n'a pas de job batch à attendre$", r"run \1 has no batch job to wait for"),

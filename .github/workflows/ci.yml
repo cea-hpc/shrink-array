@@ -15,9 +15,9 @@
 # ThreadSanitizer. The OpenMP build runs on AArch64 as well (ubuntu-24.04-arm,
 # Neoverse): the lock-free handshakes were written for that weak memory model,
 # and x86 cannot see them fail. The long builds -- the other sanitizers, the
-# OpenMP _dyn build, clang, the oldest compilers, the Spack recipe, GenMC
-# itself, the AArch64 ThreadSanitizer and _dyn builds -- belong to nightly.yml,
-# not here.
+# OpenMP _dyn build, clang, the oldest compilers, the Spack recipe, the
+# AArch64 ThreadSanitizer and _dyn builds -- belong to nightly.yml, not here.
+# GenMC itself is in neither: formal/run_genmc.sh, by hand.
 
 name: CI
 

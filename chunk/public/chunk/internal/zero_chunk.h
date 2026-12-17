@@ -19,9 +19,8 @@
 /*---------------------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/
 
-#include <cstddef> // std::size_t
-#include <tuple>   // the candidate-list entries
-#include <vector>  // std::vector
+#include <tuple>  // the candidate-list entries
+#include <vector> // std::vector
 
 #include "chunk/internal/chunk_base.h"          // ChunkBase
 #include "chunk/config.h"                       // build_config::threaded, chunk_config
@@ -32,7 +31,6 @@
 #include "chunk/internal/zero_proxy.h"          // Proxy<T>
 #include "chunk/internal/immortal.h"            // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/pool_release.h"        // release_chunk_pools, shutdown_runtime
-#include "chunk/internal/chunk_array_new.h"     // chunk_array_new::init_chunks (init_chunks_const_val)
 
 namespace shrink_array
 {
@@ -214,15 +212,6 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
     using Base::self;
     using Base::values_;
 
-    /// @brief Array-new for chunks: allocates and points every chunk at the
-    ///        first constant (init_chunks_const_val).
-    /// @warning `new Chunk<T>[n]` runs the DEFAULT CONSTRUCTORS after this,
-    ///          overwriting that initialisation; it pays off only for a
-    ///          placement-new array. The library never array-news a chunk.
-    void* operator new[](std::size_t sz);
-    /// @brief Matching array-delete.
-    void operator delete[](void* ptr);
-
     /**
      * @brief Materialise this chunk's storage from @p thr_rank's free-list.
      * @param thr_rank calling thread's rank, selecting its allocator pool
@@ -277,16 +266,6 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
      *       concurrent writers -- see CompressionManager's hard_inflight_.
      */
     T* try_mark_const_and_get_old();
-
-    /// @brief Point @p count freshly allocated chunks at the first constant.
-    /// @details Parallel past 500 chunks, and only from OUTSIDE a parallel
-    ///          region (inside one, an orphaned `omp for` would hang waiting for
-    ///          the other threads). An application that placement-news an array
-    ///          of chunks initialises it here.
-    static void init_chunks_const_val(Chunk<T>* chunks, std::size_t count) noexcept
-    {
-        chunk_array_new::init_chunks(chunks, count, [](Chunk<T>& chunk) { chunk.init_values_const_val(); });
-    }
 
     /**
      * @brief Zero-fill a buffer that allocate_chunk_internal has just created.

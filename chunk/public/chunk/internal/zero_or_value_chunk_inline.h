@@ -87,27 +87,6 @@
 namespace shrink_array
 {
 
-// ── Array-new (placement-new arrays; see chunk_array_new.h) ────────────────
-// Out of line on purpose, as operator delete[] below: see there.
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void* zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::operator new[](std::size_t sz)
-{
-    auto* chunks = static_cast<zero_or_value::Chunk<T>*>(::operator new(sz));
-    init_chunks_const_val(chunks, sz / sizeof(zero_or_value::Chunk<T>));
-    return static_cast<void*>(chunks);
-}
-
-// Out of line on purpose, as operator new[] above: inlined, either one shows
-// gcc's -Wmismatched-new-delete a ::operator new/delete paired with the class's
-// other operator, a false positive. Kept as calls, it sees the class's own
-// new[] / delete[] pair.
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::operator delete[](void* ptr)
-{
-    ::operator delete(ptr);
-}
-
-
 // ---------------------------------------------------------------------------
 // zero_or_value::ChunkFastCompPolicy<T, Derived, true>: the queue-driven compression.
 // ---------------------------------------------------------------------------

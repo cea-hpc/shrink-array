@@ -58,7 +58,6 @@ set(SHRINK_BENCH_HEADERS
         bench_io.h
         bench_args.h
         bench_array.h
-        baseline_vector.h
         bench_phases.h
         bench_stl_checks.h
 )

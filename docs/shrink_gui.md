@@ -178,7 +178,7 @@ directory of the last image saved, and the status bar gives the path written. On
 output directories (each prints `<outdir>/summary.csv ...` at its end) into one, as one run
 over all the executables would have written it: `summary.csv`, `results.csv`, `meta.json`
 (the directories merged, with their host, CPU and command), and `plot.gp` and `speedup.png`
-drawn by the functions a run uses, the title naming the hosts (`inti5012+inti5013+inti5014`,
+drawn by the functions a run uses, the title naming the hosts (`node12+node13+node14`,
 "`<n>` nodes" past four). The speedups are copied, not recomputed (each is against its own
 run's first thread count); an executable found in several directories is taken from the first
 one given, as the Chart does, with a warning, and so is any difference of CPU model, target,

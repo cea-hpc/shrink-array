@@ -110,6 +110,20 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- Removed: the array-new and array-delete operators of the chunk classes, with their header and
+  harness, left from the raw chunk arrays of 2025. Nothing called them: the arrays build their
+  chunk list from a team (`parallel_storage_init.h`).
+
+- A growing `resize()` copies the descriptors of the kept chunks from a team when they take 2 MiB
+  or more, outside a region: `std::vector` copied them on the calling thread, and so placed their
+  pages on one NUMA node. Growing a `zero_any` array of 4.2 million chunks by 1/8, laptop:
+  33-41 ms to 21-25 ms at 8 threads, 35 ms to 28 ms at 20. `bulk_write_team_validation`.
+
+- `simple_array_vector`, `access_cost_pattern` and the vector materials of `multi_mat` use
+  `shrink_bench`'s `BaselineVector`, moved to `examples/common/`: a `std::vector` zeroed in
+  parallel. Their plain `std::vector` was zeroed by one thread, all its pages on that thread's
+  NUMA node. Their vector times do not compare with earlier runs.
+
 - The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
   0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
   `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new
@@ -152,6 +166,19 @@ the tag's checksum to the recipe.
   inherited its back-off, cooldown and anti-reversal sizes. `consider()` now starts such an array
   afresh (`instance_serial()` of the `DynArray`s); new `forget(key)` and `tracked()`.
   `device_rechunk_validation`, "address reuse".
+
+- `shrink_gui` (audit F). A run waiting for another one no longer gives up when `squeue` fails to
+  answer. A run whose `meta.json` cannot be read is listed as such, instead of no list at all. A call
+  without an answer is given up (3 minutes, 30 for those that change or move something), where the
+  table stayed frozen. A submission of N jobs refused on the way offers to stop those already
+  accepted. The site file's templates are checked as they will be used (lone brace, `{x!r}`). A
+  failed fetch no longer stops those after it.
+
+- `bench_and_test.py` keeps its timings when it is stopped from outside (`scancel`, `ccc_mdel`, the
+  job's time limit, shrink_gui's stop): they were only written at the end of the campaign.
+  `bench_summary.csv` is rewritten after each measured point, so a `SIGKILL` loses the current one
+  only; `SIGTERM` now ends the run as Ctrl+C does (partial summary, "end" event, `--pool` stopped,
+  the ctest tree killed), with exit code 143.
 
 - `zero_any::Array<long double>` built with Clang: a write into a uniform chunk could crash
   (SIGSEGV). The marking filter read the read-only first-value buffer through a 16-byte atomic

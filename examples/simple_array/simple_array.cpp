@@ -27,7 +27,6 @@
 
 #include <iomanip>        // std::setprecision, std::fixed
 #include <type_traits>    // std::conditional_t (Array)
-#include <vector>         // std::vector
 #include <sys/resource.h> // getrusage
 
 // Both executables have the chunk headers: simple_array_vector links
@@ -37,7 +36,8 @@
 #include "chunk/threads.h"    // shrink_array::max_threads
 #include "chunk/config.h"     // chunk_config::use_zero*, stats
 
-#include "example_utils.h" // initialize_rng, report_memory_mib
+#include "baseline_vector.h" // BaselineVector
+#include "example_utils.h"   // initialize_rng, report_memory_mib
 
 /// @brief splitmix64's finaliser: a bijection on 64 bits that spreads every
 ///        input bit over the whole output.
@@ -85,9 +85,10 @@ uint64_t calculate_checksum(const V& vec)
 using namespace shrink_array;
 
 /// simple_array_chunk (CHUNK_VARIANT_ZERO, or _ZERO_OR_VALUE) runs on zero::Array, simple_array_vector
-/// on std::vector.
+/// on BaselineVector, a std::vector zeroed in parallel: std::vector's own constructor writes the
+/// 2.4 GB from one thread, all on its NUMA node.
 constexpr bool use_chunk_array = chunk_config::use_zero || chunk_config::use_zero_or_value;
-using Array                    = std::conditional_t<use_chunk_array, zero::Array<double>, std::vector<double>>;
+using Array                    = std::conditional_t<use_chunk_array, zero::Array<double>, BaselineVector<double>>;
 
 /// @brief Calls @p func on @p arrays in simple_array_chunk only. @p func is a generic
 ///        lambda using zero::Array's members (compress, stats): its body is then

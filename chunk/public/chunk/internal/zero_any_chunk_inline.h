@@ -17,6 +17,7 @@
 #pragma once
 
 #include <algorithm>       // std::fill_n (the create_value fills)
+#include <cstddef>         // std::size_t
 #include <cstdlib>         // std::abort
 #include <optional>        // std::nullopt (the clears)
 #include <thread>          // std::this_thread::yield (wait_before_materialise)
@@ -81,25 +82,6 @@
 
 namespace shrink_array
 {
-
-// ── Array-new (placement-new arrays; see chunk_array_new.h) ────────────────
-// Out of line on purpose, as operator delete[] below: see there.
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void* zero_any::ChunkThreadPolicy<T, Derived, Enabled>::operator new[](std::size_t sz)
-{
-    auto* chunks = static_cast<Derived*>(::operator new(sz));
-    init_chunks_const_val(chunks, sz / sizeof(Derived));
-    return static_cast<void*>(chunks);
-}
-
-// Out of line on purpose, as operator new[] above: inlined, either one shows gcc's
-// -Wmismatched-new-delete a ::operator new/delete paired with the class's other operator
-// (a false positive). As calls, the pair it sees is the class's own new[] / delete[].
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::operator delete[](void* ptr)
-{
-    ::operator delete(ptr);
-}
 
 /**
  * @brief Scans this chunk and sorts it into one of the two compression lists.

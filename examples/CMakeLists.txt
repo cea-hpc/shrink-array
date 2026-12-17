@@ -118,7 +118,8 @@ else()
 endif()
 
 # What the example programs and shrink_bench share, none of it about the
-# library (common/example_utils.h: the memory figure, the replayable seed).
+# library (common/example_utils.h: the memory figure, the replayable seed;
+# common/baseline_vector.h: the std::vector they compare the arrays with).
 add_library(shrink_examples_common INTERFACE)
 target_include_directories(shrink_examples_common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/common)
 

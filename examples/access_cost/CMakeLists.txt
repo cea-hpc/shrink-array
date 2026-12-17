@@ -57,7 +57,7 @@ endforeach()
 if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE} AND NOT CHUNK_SECOND_VALUE_INDEXED)
   set(_tgt access_cost_pattern_${CHUNK_DEFAULT_SIZE})
   add_executable(${_tgt} access_cost_pattern.cpp)
-  target_link_libraries(${_tgt} PRIVATE chunk_zero_any_${CHUNK_DEFAULT_SIZE})
+  target_link_libraries(${_tgt} PRIVATE chunk_zero_any_${CHUNK_DEFAULT_SIZE} shrink_examples_common) # common/baseline_vector.h
   if (CHUNK_OPENMP)
     target_link_libraries(${_tgt} PUBLIC OpenMP::OpenMP_CXX)
   endif ()

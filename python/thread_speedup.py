@@ -87,7 +87,7 @@ it exists and is not empty (default: speedup_<target>_merged_<date> next to the
 first DIR). Each DIR must hold a summary.csv. OUTDIR gets the rows of every
 summary.csv (sorted as a run sorts them: executable, then threads), the runs of
 every results.csv, and plot.gp and speedup.png written by the functions a run
-uses, the title naming the hosts merged (inti5012+inti5013+inti5014; "<n>
+uses, the title naming the hosts merged (node12+node13+node14; "<n>
 nodes" past four) instead of this machine; its meta.json lists the directories
 merged with their host, CPU and command. The speedups are copied, not
 recomputed: each is against its executable at its own run's first thread
@@ -825,7 +825,7 @@ def summary_rows(rows):
 
 
 def host_label(hosts):
-    """The hosts of a merge as the plot title names them: inti5012+inti5013
+    """The hosts of a merge as the plot title names them: node12+node13
     up to four, else "<n> nodes"."""
     short = list(dict.fromkeys(h.split(".")[0] for h in hosts if h))
     if not short:

@@ -18,7 +18,6 @@
 
 #include <algorithm>   // std::fill_n
 #include <array>       // std::array
-#include <cstddef>     // std::size_t
 #include <tuple>       // the candidate-list entries
 #include <type_traits> // std::is_same_v, std::conditional_t
 #include <vector>      // std::vector
@@ -40,7 +39,6 @@
 #include "chunk/internal/chunk_tuples.h"                       // CandidateList (the candidate lists)
 #include "chunk/internal/immortal.h"          // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/second_value_info.h" // SecondValueInfo (ArrayInfo)
-#include "chunk/internal/chunk_array_new.h"   // chunk_array_new::init_chunks (init_chunks_const_val)
 
 namespace shrink_array
 {
@@ -351,16 +349,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
     using Base::is_not_bool;
     using Base::values_;
 
-    /// @brief Array-new for chunks: allocates and points every chunk at the
-    ///        first constant (init_chunks_const_val).
-    /// @warning `new zero_or_value::Chunk<T>[n]` runs the default constructors after this, which
-    ///          overwrite that initialisation; it only matters for placement-new
-    ///          arrays. The library never array-news a chunk (zero::Array* use a
-    ///          std::vector<ChunkType>).
-    void* operator new[](std::size_t sz);
-    /// @brief Matching array-delete.
-    void operator delete[](void* ptr);
-
     /*!
      * \brief Materialise this chunk's buffer (allocate + init), for a
      *        specific thread. Non-bool only.
@@ -444,16 +432,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
     void release_buffer(int second_index, int thr_rank);
 
   private:
-    /// @brief Point @p count freshly allocated chunks at the first constant.
-    /// @details Parallel past 500 chunks, and only from OUTSIDE a parallel region. Inside
-    ///          one it stays on the calling thread: only that thread allocates, and an
-    ///          orphaned `omp for` would hang waiting for the others. Shared by the
-    ///          variants (chunk_array_new::init_chunks).
-    static void init_chunks_const_val(Chunk<T>* chunks, std::size_t count) noexcept
-    {
-        chunk_array_new::init_chunks(chunks, count, [](Chunk<T>& chunk) { chunk.init_after_constructor(); });
-    }
-
     /**
      * \brief Shared body of create_value() and create_value_bool().
      * \tparam IsBoolCas true to publish with compare_and_swap_bool, false with

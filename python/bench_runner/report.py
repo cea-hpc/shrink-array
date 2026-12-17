@@ -80,6 +80,50 @@ def _memory_guard_errors(norm, baseline_variant,
     return errs
 
 
+def _normalise(results):
+    """@p results ((cfg, var, tc) -> (avg, mem), or avg alone) with every value a pair."""
+    return {k: (v if isinstance(v, tuple) else (v, None)) for k, v in results.items()}
+
+
+def write_summary_csv(results, summary_csv, baseline_variant=DEFAULT_BASELINE):
+    """Write the CSV of @p results, whole or not at all: to a file beside it,
+    then renamed (the job can be killed at any moment, see save_partial)."""
+    norm = _normalise(results)
+    base = {(cfg, tc): v for (cfg, var, tc), v in norm.items() if var == baseline_variant}
+    tmp = summary_csv + ".tmp"
+    with open(tmp, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["Config", "Variant", "Threads", "AvgTime_s", "PeakMem_Mo",
+                    "Speedup_vs_baseline", "MemRatio_vs_baseline",
+                    "MemSaved_Mo_vs_baseline"])
+        for (cfg, var, tc), (avg, mem) in sorted(norm.items()):
+            mem_str = f"{mem:.1f}" if mem is not None else ""
+            speedup_str = mem_ratio_str = mem_saved_str = ""
+            if var != baseline_variant and (cfg, tc) in base:
+                base_time, base_mem = base[(cfg, tc)]
+                # Time speedup (>1 = faster than baseline).
+                if avg > 0:
+                    speedup_str = f"{base_time / avg:.3f}"
+                # Memory ratio (>1 = uses less memory than baseline) + absolute saving.
+                if mem is not None and base_mem is not None and mem > 0:
+                    mem_ratio_str = f"{base_mem / mem:.3f}"
+                    mem_saved_str = f"{base_mem - mem:.1f}"
+            w.writerow([short_config_label(cfg), var, tc, f"{avg:.6f}", mem_str,
+                        speedup_str, mem_ratio_str, mem_saved_str])
+    os.replace(tmp, summary_csv)
+
+
+def save_partial(results, summary_csv, errors_log, baseline_variant=DEFAULT_BASELINE):
+    """The results so far on disk, after each measured point: a SIGKILL (a job
+    past its grace period, the OOM killer) leaves no time for flush_summary.
+    Best effort: never stops the campaign."""
+    try:
+        write_summary_csv(results, summary_csv, baseline_variant)
+    except OSError:
+        return
+    keep_run_outputs(summary_csv, errors_log)
+
+
 def flush_summary(results, errors, summary_csv, errors_log, elapsed_min,
                   interrupted, baseline_variant=DEFAULT_BASELINE,
                   mem_zero_any_vs_zero_or_value_max=None, mem_vs_baseline_max=None):
@@ -96,21 +140,9 @@ def flush_summary(results, errors, summary_csv, errors_log, elapsed_min,
     done_dot = blue("🔵") if not interrupted else yellow("🟡")
     print(bold(f"\n{done_dot} Test {label} in {elapsed_min:.2f} minutes."))
 
-    # Normalise every entry to (avg, mem) and index baselines by (cfg, tc).
-    norm = {}
-    base_time = {}   # (cfg, tc) -> avg
-    base_mem  = {}   # (cfg, tc) -> mem
-    for (cfg, var, tc), val in results.items():
-        avg, mem = val if isinstance(val, tuple) else (val, None)
-        norm[(cfg, var, tc)] = (avg, mem)
-        if var == baseline_variant:
-            base_time[(cfg, tc)] = avg
-            if mem is not None:
-                base_mem[(cfg, tc)] = mem
-
     # Memory verdicts: computed from the same figures the CSV reports, but a
     # bad ratio is a FAIL, not a column in a spreadsheet.
-    mem_errs = _memory_guard_errors(norm, baseline_variant,
+    mem_errs = _memory_guard_errors(_normalise(results), baseline_variant,
                                     mem_zero_any_vs_zero_or_value_max, mem_vs_baseline_max)
     if mem_errs:
         for e in mem_errs:
@@ -124,27 +156,7 @@ def flush_summary(results, errors, summary_csv, errors_log, elapsed_min,
     else:
         print(green("✅ No crash or error detected."))
 
-    with open(summary_csv, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["Config", "Variant", "Threads", "AvgTime_s", "PeakMem_Mo",
-                    "Speedup_vs_baseline", "MemRatio_vs_baseline",
-                    "MemSaved_Mo_vs_baseline"])
-        for (cfg, var, tc), (avg, mem) in sorted(norm.items()):
-            mem_str = f"{mem:.1f}" if mem is not None else ""
-            # Time speedup (>1 = faster than baseline).
-            speedup_str = ""
-            if var != baseline_variant and (cfg, tc) in base_time and avg > 0:
-                speedup_str = f"{base_time[(cfg, tc)] / avg:.3f}"
-            # Memory ratio (>1 = uses less memory than baseline) + absolute saving.
-            mem_ratio_str = ""
-            mem_saved_str = ""
-            if var != baseline_variant and mem is not None \
-                    and (cfg, tc) in base_mem and mem > 0:
-                bm = base_mem[(cfg, tc)]
-                mem_ratio_str = f"{bm / mem:.3f}"
-                mem_saved_str = f"{bm - mem:.1f}"
-            w.writerow([short_config_label(cfg), var, tc, f"{avg:.6f}", mem_str,
-                        speedup_str, mem_ratio_str, mem_saved_str])
+    write_summary_csv(results, summary_csv, baseline_variant)
     print(f"📄 Summary written to {summary_csv}")
     keep_run_outputs(summary_csv, errors_log)
 

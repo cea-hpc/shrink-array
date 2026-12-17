@@ -8,16 +8,16 @@ import pytest
 from shrink_gui import qos
 from shrink_gui.widgets import parse_duration
 
-# inti's real ccc_mqinfo output (the "*" rows, MaxSub 0 closing a QoS); the
+# A made-up table in ccc_mqinfo's layout (the "*" rows, MaxSub 0 closing a QoS); the
 # site file's [qos] fallback is only a short stand-in for it.
-ROWS = qos.parse_mqinfo((pathlib.Path(__file__).parent / "data" / "ccc_mqinfo_inti.txt").read_text())
+ROWS = qos.parse_mqinfo((pathlib.Path(__file__).parent / "data" / "ccc_mqinfo_sample.txt").read_text())
 H, D = 3600, 86400
 
 
 def test_parse():
-    assert len(ROWS) == 32
+    assert len(ROWS) == 10
     test_gh = qos.limits(ROWS, "test", "gh200-bxi")
-    assert (test_gh["priority"], test_gh["max_cpus"], test_gh["max_sub"], test_gh["max_time"]) == (40, 5184, 2, 2 * H)
+    assert (test_gh["priority"], test_gh["max_cpus"], test_gh["max_sub"], test_gh["max_time"]) == (40, 3000, 3, 2 * H)
     normal = qos.limits(ROWS, "normal", "gh200-bxi")            # the "*" row, no CPU limit
     assert normal["partition"] == "*" and normal["max_cpus"] is None and normal["max_time"] == D
     assert qos.limits(ROWS, "long", "milan-bxi") is None        # "*" row with MaxCPUs 0
@@ -28,7 +28,7 @@ def test_parse():
     ("gh200-bxi", 288, 1.5 * H, "test"),       # compile_all.sh
     ("gh200-bxi", 288, 6 * H, "normal"),       # bench_and_test.py
     ("gh200-bxi", 288, 2 * D, "long"),         # multi_launch_stress.py
-    ("milan-bxi", 64, 1.5 * H, "normal"),      # test is 30 min there
+    ("milan-bxi", 64, 1.5 * H, "normal"),      # test is 20 min there
     ("milan-bxi", 64, 2 * D, "xlong"),         # no long on milan-bxi
     ("gh200-bxi", 288, 4 * D, None),
 ])

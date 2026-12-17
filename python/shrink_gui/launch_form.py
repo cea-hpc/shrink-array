@@ -506,6 +506,7 @@ class LaunchForm:
             if r is None:          # refused: the status bar says why
                 if len(submitted) > 1:
                     self.refresh(select=submitted[0])
+                    self.stop_partial(submitted[:-1], nodes)
                 return
             if r:
                 answers.append(r)
@@ -535,6 +536,30 @@ class LaunchForm:
             self.refresh(select=submitted[0])
 
         next_job()
+
+    def stop_partial(self, rids, nodes):
+        """Only @p rids of the @p nodes jobs were accepted: they would do the
+        whole campaign in the time of their share. Offer to stop them."""
+        why = self.last_error
+        if ask(self, "Soumission incomplète",
+               f"{len(rids)} job(s) soumis sur {nodes}, le suivant est refusé. Ceux-là feraient toute la campagne "
+               "dans la durée prévue pour leur part.\n\nLes arrêter ?") != QMessageBox.Yes:
+            return
+        todo, failed = list(rids), []
+
+        def stop_next(_r=None):
+            if todo:
+                rid = todo.pop(0)
+                self.remote.helper("stop", [self.runs_dir.text().strip(), rid, self.batch_arg()],
+                                   lambda r: (failed.append(rid) if r is None else None, stop_next()))
+                return
+            if failed:
+                self.error(f"soumission incomplète, à arrêter à la main : {', '.join(failed)}")
+            else:
+                self.error(f"soumission incomplète, {len(rids)} job(s) arrêté(s) : {why}")
+            QTimer.singleShot(2000, self.refresh)
+
+        stop_next()
 
     def job_spec(self, prog, pkey, mode, qname, cmd, extra, rerun_of, after, delay_s, check, job_meta):
         """What remote_helper's launch needs for one job; @p job_meta: what the
