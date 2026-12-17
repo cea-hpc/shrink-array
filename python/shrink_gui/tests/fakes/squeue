@@ -2,6 +2,7 @@
 # Fake squeue -h -u USER -o "%i %T" (or -j ID): the fake jobs still alive,
 # PENDING while they wait for a dependency / a begin time (fake ccc_msub),
 # RUNNING otherwise.
+[ -e "$FAKE_Q/squeue_down" ] && { echo "slurm_load_jobs error: Socket timed out" >&2; exit 1; }
 want=""
 while [ $# -gt 0 ]; do [ "$1" = -j ] && { want=$2; shift; }; shift; done
 for f in "$FAKE_Q"/*; do

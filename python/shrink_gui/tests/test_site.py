@@ -57,6 +57,9 @@ def test_site_path(tmp_path, monkeypatch):
     (('time = "--time={minutes}"', 'time = "--time={hours}"'), "batch.time"),  # unknown field
     (("jobid_re = 'Submitted batch job (\\d+)'", "jobid_re = 'job \\d+'"), "batch.jobid_re"),  # no group
     (('partition = "cpu"', 'partition = "gpu"'), "site.partition"),         # not a partition
+    (('time = "--time={minutes}"', 'time = "--time={minutes"'), "batch.time"),     # lone brace
+    (('time = "--time={minutes}"', 'time = "--time={minutes!r}"'), "batch.time"),  # conversion
+    (('time = "--time={minutes}"', 'time = "--time={minutes.x}"'), "batch.time"),  # attribute
     (('arch = "x86"\n', ""), "partitions.cpu.arch"),
     (('cancel = "scancel"', "cancel = []"), "batch.cancel"),
     (('slurm = "{option}"', "slurm = '{option} {options}'"), "batch.slurm"),

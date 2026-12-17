@@ -18,6 +18,7 @@ import os
 import pathlib
 import re
 import shlex
+import string
 
 SITES = pathlib.Path(__file__).resolve().with_name("sites")
 BUNDLED = SITES / "cea_inti.toml"
@@ -407,7 +408,13 @@ class _Checker:
 
     def template(self, t, where, key, default, fields):
         v = self.text(t, where, key, default)
-        for f in re.findall(r"\{(\w*)\}", v):
+        try:
+            parts = [p for p in string.Formatter().parse(v) if p[1] is not None]
+        except ValueError as e:          # a lone brace: format() would raise at the submission
+            self.fail("%s.%s" % (where, key), "accolade isolée, à doubler ({{ ou }}) : %s" % e)
+        for _text, f, spec, conv in parts:
+            if conv or spec:
+                self.fail("%s.%s" % (where, key), "champ {%s} : un nom seul, sans ! ni :" % f)
             if f not in fields:
                 self.fail("%s.%s" % (where, key), "champ {%s} inconnu (permis : %s)"
                           % (f, ", ".join("{%s}" % x for x in fields)))
