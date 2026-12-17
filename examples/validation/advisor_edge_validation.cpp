@@ -30,9 +30,29 @@
 //   chunk =    zero::Chunk's copy-assignment compiles and copies the state
 //              (it named a member that does not exist; nothing instantiated
 //              it). zero builds only.
+//   reuse      RechunkDecider::consider(): an array built at the address of a
+//              destroyed one starts afresh. The decider's state was kept by
+//              address alone, so the new array inherited the dead one's
+//              back-off (not analysed for up to 8 ticks), and its coarsening
+//              ban, visited sizes and pending measurement the same way;
+//   forget     RechunkDecider::forget() drops an array's state; the same
+//              array otherwise keeps it; a copy has another instance number
+//              and an assignment changes none.
+//   reserved   rechunk_to() on a reserve()d, empty array changes its
+//              geometry and keeps the capacity: set_chunk_size() refused
+//              (the array has chunks) and the geometry stayed;
+//   phantom    RechunkDecider::consider() logs only a re-chunk that was done:
+//              a refused rechunk_to() (forced to a size that is not one)
+//              booked an event, and an "after" measurement of no gain then
+//              banned coarsening the array.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
+#include <array>       // std::array (the room of the reuse case)
+#include <cstddef>     // std::byte, std::size_t
+#include <cstdint>     // std::uint64_t
+#include <cstdio>      // std::tmpfile, std::fscanf
+#include <memory>      // std::construct_at, std::destroy_at
 #include <type_traits> // std::conditional_t
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
@@ -128,12 +148,159 @@ int chunk_copy_assignment()
     }
 }
 
+/// The policy of the two cases below: a coarsening is decided at the first
+/// tick whose metadata gain reaches 64 KiB; nothing is re-chunked (dry run).
+/// An all-zero array of n_small elements gains less at any size (a settled
+/// "gain below deadband": the decider backs off), one of n_large gains more.
+RechunkPolicy quick_dry_policy()
+{
+    RechunkPolicy policy;
+    policy.stability_ticks             = 1;
+    policy.cooldown_ticks              = 0;
+    policy.coarsen_min_meta_gain_bytes = std::size_t{64} << 10U;
+    policy.coarsen_min_meta_rate       = 0.;
+    policy.dry_run                     = true;
+    return policy;
+}
+
+constexpr int n_small = 1 << 12;
+constexpr int n_large = 1 << 22;
+
+/// Ticks first..last: true as soon as consider() decides a move.
+bool decides(RechunkDecider& decider, Arr& array, int first, int last)
+{
+    bool decided = false;
+    for (int tick = first; tick <= last; ++tick)
+    {
+        decided = decider.consider<double>(array, tick, tick, "array") || decided;
+    }
+    return decided;
+}
+
+/// An array built where another one lived starts afresh: the dead array's
+/// back-off (settled "no move", next look 8 ticks later) is not its own.
+int address_reuse_starts_afresh()
+{
+    RechunkDecider                                  decider(quick_dry_policy());
+    alignas(Arr) std::array<std::byte, sizeof(Arr)> room{};
+    auto* const                                     slot  = reinterpret_cast<Arr*>(room.data()); // NOLINT
+    int                                             fails = 0;
+
+    Arr* const first = std::construct_at(slot, n_small);
+    fails += decides(decider, *first, 0, 6); // analysed at 0, 2, 6: next look at 14
+    const std::uint64_t first_serial = first->instance_serial();
+    std::destroy_at(first);
+
+    Arr* const second = std::construct_at(slot, n_large); // the same address
+    fails += second->instance_serial() == first_serial;
+    fails += !decides(decider, *second, 7, 9); // before 14: only a fresh state looks at it
+    fails += decider.tracked() != 1;
+    std::destroy_at(second);
+    return report("reuse", fails == 0);
+}
+
+/// The same array keeps its state (the back-off holds while it grows), until
+/// forget() drops it. A moved-to or copied array is another
+/// object: another number.
+int forget_drops_the_state()
+{
+    RechunkDecider decider(quick_dry_policy());
+    Arr            array(n_small);
+    int            fails = 0;
+    fails += decides(decider, array, 0, 6); // settled: next look at 14
+    array.resize(n_large);
+    fails += decides(decider, array, 7, 9); // the same array: still backing off
+    decider.forget(&array);
+    fails += decider.tracked() != 0;
+    fails += !decides(decider, array, 10, 12);
+
+    const std::uint64_t serial = array.instance_serial();
+    Arr                 copy(array);
+    Arr                 other(1 << 10);
+    fails += copy.instance_serial() == serial;
+    other = array; // an assignment changes neither number
+    fails += array.instance_serial() != serial || other.instance_serial() == serial;
+    return report("forget", fails == 0);
+}
+
+/// A reserve()d array is re-chunked: the new geometry, the capacity kept,
+/// the ambient size untouched, and the array usable at its new size.
+int reserved_array_rechunks()
+{
+    int                fails   = 0;
+    const unsigned int ambient = active_chunk_size();
+    Arr                array;
+    array.reserve(n_large);
+    const unsigned int from = array.chunk_size();
+    const unsigned int to   = from >= 1024U ? from / 2U : from * 2U;
+    array.rechunk_to(to);
+    fails += array.chunk_size() != to;
+    fails += !array.empty();
+    fails += array.capacity() < static_cast<std::size_t>(n_large);
+    fails += active_chunk_size() != ambient;
+    array.resize(n_large);
+    array[n_large - 1] = 3.;
+    fails += array.chunk_size() != to || static_cast<double>(array[n_large - 1]) != 3.;
+    return report("reserved", fails == 0);
+}
+
+/// The re-chunks print_rechunk_log() reports.
+int logged_rechunks(const RechunkDecider& decider)
+{
+    std::FILE* const out = std::tmpfile();
+    if (out == nullptr)
+    {
+        return -1;
+    }
+    decider.print_rechunk_log(out);
+    std::rewind(out);
+    int count = -1;
+    if (std::fscanf(out, "Re-chunks performed: %d", &count) != 1) // NOLINT(cert-err34-c)
+    {
+        count = -1;
+    }
+    std::fclose(out);
+    return count;
+}
+
+/// A refused rechunk_to() is not an event; a reserve()d array that the
+/// decider coarsens is re-chunked for real.
+int refused_rechunk_is_not_logged()
+{
+    int fails = 0;
+    {
+        RechunkPolicy policy = quick_dry_policy();
+        policy.dry_run       = false;
+        policy.force_size    = 100; // neither a power of two nor a multiple of 64
+        RechunkDecider decider(policy);
+        Arr            array(n_small);
+        const unsigned from = array.chunk_size();
+        fails += decides(decider, array, 0, 2);
+        fails += array.chunk_size() != from;
+        fails += logged_rechunks(decider) != 0;
+    }
+    {
+        RechunkPolicy policy = quick_dry_policy();
+        policy.dry_run       = false;
+        RechunkDecider decider(policy);
+        Arr            array;
+        array.reserve(n_large);
+        const unsigned from = array.chunk_size();
+        fails += !decides(decider, array, 0, 0); // one tick: one coarsening
+        fails += array.chunk_size() == from;
+        fails += logged_rechunks(decider) != 1;
+    }
+    return report("phantom", fails == 0);
+}
+
 } // namespace
 
 int run(int /*argc*/, char** /*argv*/)
 {
     Runtime::init(true);
-    const int fails = ban_holds_without_a_cap() + analyze_without_scans() + chunk_copy_assignment();
+    const int fails = ban_holds_without_a_cap() + analyze_without_scans() + chunk_copy_assignment() +
+                      address_reuse_starts_afresh() + forget_drops_the_state() + reserved_array_rechunks() +
+                      refused_rechunk_is_not_logged();
     println("{}", fails ? "advisor_edge_validation: FAILED" : "advisor_edge_validation: OK");
     return fails ? 1 : 0;
 }

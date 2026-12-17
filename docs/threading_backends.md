@@ -1,5 +1,12 @@
 # Threading backends — plan of the `threads` branch
 
+> **Status: a record, not the reference.** This is the working plan of the `threads` branch, kept
+> as the history of the threading backends once merged. The phase contract in force is the one of
+> [chunk/phases.h](../chunk/public/chunk/phases.h) and [api.md](api.md) §6; the user settings are in
+> [environment_variables.md](environment_variables.md). Some proposals below were not implemented
+> (`shrink_array::end_phase()` in section 2), and some names and `file:line` inventories are those
+> of an older tree (pmp::parallel_reduce, internal::diag_print_mutex(): gone).
+
 Goal: OpenMP becomes **one** of the library's threading backends, no longer a
 requirement. The library must work, and stay fast, whatever threads the
 *application* uses (OpenMP, TBB, `std::thread`), and run its *own* parallel

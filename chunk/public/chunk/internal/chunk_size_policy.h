@@ -131,6 +131,8 @@ enum class ChunkSizeError : std::uint8_t
     exceeds_buffer,  ///< wider than const_buffer_size, the shared constant buffers: raise CHUNK_DYN_MAX_SIZE
     fixed_geometry,  ///< a static-size build: no geometry but the compiled one (try_rechunk_to, try_set_chunk_size)
     has_chunks,      ///< another size on an array that has chunks: rechunk_to() moves the elements (try_set_chunk_size)
+    in_parallel_region, ///< called inside a parallel region: a re-chunk is a sequential-point operation
+                        ///< (try_rechunk_to)
 };
 
 /// @brief The reason @p err, in words.
@@ -146,6 +148,8 @@ enum class ChunkSizeError : std::uint8_t
             return "the chunk size of a static build is fixed (link a _dyn library)";
         case ChunkSizeError::has_chunks:
             return "the array has chunks at another size (rechunk_to() moves the elements)";
+        case ChunkSizeError::in_parallel_region:
+            return "called inside a parallel region (a sequential point only)";
     }
     return "?";
 }

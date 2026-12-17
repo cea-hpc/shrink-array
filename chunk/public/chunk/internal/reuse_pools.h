@@ -29,11 +29,9 @@
 #include <atomic>        // TeamDrainScratch's rank flags
 #include <cstddef>       // std::size_t
 #include <cstdint>       // pool keys (drain_reuse_list_for_size, keyed lists)
-#include <functional>    // std::plus (parked_blocks)
 #include <map>           // std::map
 #include <memory>        // std::unique_ptr (the same flags)
 #include <mutex>         // std::mutex (the serial drain's scratch)
-#include <ranges>        // fold_left, views::transform / values (parked_blocks)
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
@@ -96,6 +94,16 @@ class ReusePools
         }
     }
 
+    /// @brief Buffers parked in one set of reuse lists, every rank.
+    [[nodiscard]] static std::size_t parked_in(const std::vector<PerThreadFreeList>& per_thr) noexcept;
+
+    /// @brief Are the reuse lists of (@p key, @p size) empty? True when there are none.
+    [[nodiscard]] static bool keyed_lists_empty(unsigned int key, unsigned int size) noexcept;
+
+    /// @brief Forget the reuse lists of (@p key, @p size), and the key's budget with its last
+    ///        size. Sequential. @pre keyed_lists_empty(@p key, @p size)
+    static void unregister_free_list_key(unsigned int key, unsigned int size);
+
     /// @brief Divisor of the proportional reuse budget: a rank parks up to
     ///        chunks / (this * threads) buffers
     ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
@@ -132,7 +140,8 @@ class ReusePools
     static void register_free_list_key(unsigned int key, unsigned int size, int max_thr);
 
     /**
-     * @brief Print what the reuse pools hold, broken down by geometry.
+     * @brief Print what the reuse pools hold, broken down by geometry and
+     *        affinity key (0: the shared lists).
      *
      * @details Where the bytes sit tells how a re-chunk left buffers behind:
      *          - under the LEGACY store: parked by a path that does not key on
@@ -267,19 +276,19 @@ class ReusePools
     static std::vector<std::vector<internal::TeardownRepeat<T>>>& teardown_repeats_; // defined below the class (nvc++)
 
   public:
-    /// @brief Buffers parked in @p ranks, one reuse list per rank.
-    [[nodiscard]] static std::size_t parked_blocks(const std::vector<PerThreadFreeList>& ranks) noexcept
-    {
-        return std::ranges::fold_left(ranks | std::views::transform([](const auto& ptf) { return ptf.list.size(); }),
-                                      0uz, std::plus{});
-    }
-
-    /// @brief Buffers parked for reuse, every rank, every geometry.
+    /// @brief Buffers parked for reuse, every rank, geometry and key.
     [[nodiscard]] static std::size_t reuse_pool_blocks() noexcept;
 
-    /// @brief Buffers parked for reuse at geometry @p size, every rank (per-size
-    ///        lists only: the legacy list is not keyed by geometry).
+    /// @brief Dynamic builds: buffers parked for reuse at geometry @p size, every rank and
+    ///        key (not the legacy list, which is not keyed by geometry). 0 in a static build.
     [[nodiscard]] static std::size_t reuse_pool_blocks_at([[maybe_unused]] unsigned int size) noexcept;
+
+    /// @brief How many (affinity key, size) sets of reuse lists exist: those of the arrays
+    ///        alive with their own allocator set, plus the sets that could not be retired yet.
+    [[nodiscard]] static std::size_t keyed_set_count() noexcept
+    {
+        return reuse_lists_keyed_->size();
+    }
     /// @brief Maximum number of buffers a thread keeps parked for reuse.
     [[nodiscard]] static int get_max_parked_buffers() noexcept
     {

@@ -17,10 +17,12 @@
 #pragma once
 
 #include <cstddef> // std::size_t
+#include <cstdint> // std::uint64_t
 #include <vector>  // std::vector
 
 #include "chunk/bit.h"                           // is_bool_like_v: bool and Bit share the bool path
 #include "chunk/config.h"                        // build_config::threaded, chunk_config::chunk_dynamic
+#include "chunk/internal/immortal.h"             // internal::LazyImmortal
 #include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_THREAD_CAPACITY (max_thr)
 #include "chunk/internal/second_value_info.h"    // SecondValueInfo (ArrayInfo)
 #include "chunk/internal/type_state_interface.h" // TypeStateInterface
@@ -198,6 +200,22 @@ class TypeState final : public virtual TypeStateInterface,
     ///         (no slab budget yet, or no dynamic registry) -- the caller must
     ///         then stay on key 0.
     [[nodiscard]] static bool register_alloc_key(unsigned int key, unsigned int size, int chunk_count);
+
+    /// @brief The reverse of register_alloc_key(), once the array has left (key, size) --
+    ///        re-chunked, cleared or destroyed -- and the drain has run.
+    /// @details Without it each re-chunk of a large array leaves a set of allocators and
+    ///          lists per rank for the life of the process, which every later drain and trim
+    ///          walks (audit B8). A set that still holds a block (parked with no slab to claim
+    ///          it, or its release deferred for a reader) is kept, and tried again at the next
+    ///          call. Sequential, as register_alloc_key(); takes the cold-path lock.
+    static void retire_alloc_key(unsigned int key, unsigned int size);
+
+  private:
+    /// @brief Destroys the set if nothing is left in it. @return false if it is kept.
+    [[nodiscard]] static bool try_retire_alloc_key(unsigned int key, unsigned int size);
+
+    /// @brief The sets (keyed_index()) retire_alloc_key() had to keep.
+    static inline constinit internal::LazyImmortal<std::vector<std::uint64_t>> keys_to_retire_;
 };
 
 } // namespace shrink_array

@@ -207,8 +207,14 @@ int main()
 2. **Un tableau neuf** lit `T{}` partout et n'alloue aucun tampon.
 3. **`parallel_phase()`** ouvre une région parallèle et exécute la lambda sur chaque thread.
    Sans OMPT (§5), il marque aussi la phase pour la bibliothèque : `begin_parallel_phase()` sur
-   chaque thread avant la lambda, `finalize_parallel_phase()` après la région. Avec OMPT, et
-   dans un build séquentiel, ces deux appels ne génèrent aucun code.
+   chaque thread avant la lambda, `finalize_parallel_phase()` après la région. Avec OMPT, ces
+   deux appels ne génèrent aucun code. Le `#pragma omp for` ne partage la boucle que dans un
+   build OpenMP : un build séquentiel exécute la lambda une fois, et le backend std
+   (`CHUNK_THREADS=std`) l'exécute sur chaque rang de son équipe, pragma disparu, si bien que
+   chaque rang écrirait chaque élément. Pour une boucle que tous les backends répartissent (un
+   `omp for` sous OpenMP), écrivez-la avec l'équipe :
+   `sa::pmp::current_team().for_static(0, n / 2, [&](int i) { a[i] = ...; });`, comme le fait
+   [examples/getting_started/getting_started.cpp](../examples/getting_started/getting_started.cpp).
 4. **La lecture** : sur un tableau `const`, `operator[]` rend un `T`. Sur un tableau non
    constant, il rend un *proxy* (§6).
 5. **`shrink_to_fit()`** lance une passe de compression complète, en un point séquentiel (§5). Il
@@ -452,7 +458,7 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   bits pour `float`, `double`, `std::complex`, `std::array`), y compris dans les membres d'un
   agrégat dont le `==` est celui par défaut. Un type au `==` écrit à la main est comparé avec
   lui : si ce `==` confond les deux zéros, spécialiser `shrink_array::ValueIdentity<T>`
-  (`chunk/internal/same_value.h`), ou écrire `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le
+  (`chunk/value_identity.h`), ou écrire `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le
   type, avec tous les membres dans l'ordre. Sur un élément
   `bool`, `a[i] += 1` et les autres affectations arithmétiques (`-= *= /= %= <<= >>=`) ne
   compilent pas : écrire `=`, `&=`, `|=` ou `^=`.

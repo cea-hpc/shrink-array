@@ -225,6 +225,10 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      *          identical value's index. A reused block is re-filled to THIS
      *          array's geometry first: a larger array would otherwise read stale
      *          zeros past the registering array's size.
+     * @details On an array that already has a second value, the chunks compressed to the old one
+     *          are materialised first (each gets its own buffer, holding the old value): they
+     *          read back what they did and may be written. They fold again once written and
+     *          queued, to the constants the array has then. A sequential point.
      * @param sec_value value chunks may now compress to
      * @param message   print the "useless for bool" warning (bool only)
      * @warning second_value blocks never move and are never released: a live chunk

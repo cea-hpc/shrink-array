@@ -19,7 +19,8 @@
 /**
  * @file phase_hooks.h
  * @brief Parallel-phase transition hooks of the chunk library: the phase
- *        contract (docs/threading_backends.md, section 2).
+ *        contract (docs/api.md section 6; history and rationale in
+ *        docs/threading_backends.md, section 2).
  *
  * The library defers two kinds of work to well-defined points of the OpenMP
  * lifecycle rather than doing it inline at each write:
@@ -55,10 +56,13 @@
  *    `build_config::needs_explicit_phases` so exactly one of the two paths is active),
  *    or lets parallel_phase() do it.
  *
- * All of them are no-ops unless `build_config::threaded &&
+ * All of them can be called unconditionally from serial or vector-mode builds.
+ * They are no-ops unless `build_config::threaded &&
  * chunk_config::is_shrink_enabled` (`build_config::use_openmp` for the split
- * end and the barrier transition), so they can be called unconditionally from
- * serial or vector-mode builds.
+ * end and the barrier transition), with one exception: in a serial build,
+ * finalize_parallel_phase() drains the zero_any family's compression backlog
+ * (zero_any, pattern), which nothing else drains below the in-loop trigger --
+ * a serial zero_any program calls it after the writes, as the others do.
  *
  * parallel_phase() (chunk/phases.h, over phase_detail::parallel_phase_impl()
  * at the end) places begin_parallel_phase() and finalize_parallel_phase()

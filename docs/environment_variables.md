@@ -35,6 +35,7 @@
 | `CHUNK_MODULES` | `OFF` | experimental: also build the `shrink_array` C++ module (`import shrink_array;`), installed as `shrink_array::<variant>_module`; needs CMake 4.2, the Ninja generator and GCC 16 (`import std`). docs/developer_settings.md, section 6 |
 | `CHUNK_STATIC_SIZES` | `auto` | static chunk sizes built (targets `_<size>`); `auto`: `256;1024`, `256` alone in a Debug or sanitizer build |
 | `CHUNK_BUILD_DYN` | `ON` | also build a dynamic-geometry library (`_dyn`) per variant |
+| `CHUNK_VARIANTS` | `zero;zero_or_value;zero_any` | the variants built, a semicolon list; one variant builds its libraries and its examples only (the former names `chunk`, `chunk2`, `chunk2a`, `zero_one_value` are refused, with the new name in the message) |
 | `SHRINK_ARRAY_BUILD_EXAMPLES` | `ON` at top level | build the examples, the benchmark and the validation harnesses; `OFF` by default when the project is included in another one (`add_subdirectory`, `FetchContent`) |
 | `SHRINK_ARRAY_BUILD_TESTS` | `ON` at top level | register the tests with CTest; `OFF` by default when the project is included in another one, whose `ctest` then does not run them |
 | `CHUNK_STD_ALLOC` | `OFF` | standard allocator for the chunk buffers instead of `fast_allocators` (useful under ASan: each buffer is a real `malloc`) |

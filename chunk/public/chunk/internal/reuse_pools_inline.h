@@ -23,7 +23,7 @@
  *        TypeState is complete.
  */
 
-#include <algorithm>   // std::max, std::sort, std::unique, std::ranges::contains, std::ranges::count_if
+#include <algorithm>   // std::all_of, std::count_if, std::max, std::ranges::contains, std::sort, std::unique
 #include <atomic>      // std::atomic, std::memory_order
 #include <chrono>      // std::chrono::steady_clock (the team drain's probe)
 #include <cstddef>     // std::size_t
@@ -76,11 +76,41 @@ void ReusePools<ChunkT, T>::register_free_list_key(unsigned int key, unsigned in
 }
 
 template <template <typename> class ChunkT, typename T>
+bool ReusePools<ChunkT, T>::keyed_lists_empty(unsigned int key, unsigned int size) noexcept
+{
+    const auto it = reuse_lists_keyed_->find(keyed_index(key, size));
+    return it == reuse_lists_keyed_->end() ||
+           std::all_of(it->second.begin(), it->second.end(), [](const auto& ptf) { return ptf.list.empty(); });
+}
+
+template <template <typename> class ChunkT, typename T>
+void ReusePools<ChunkT, T>::unregister_free_list_key(unsigned int key, unsigned int size)
+{
+    reuse_lists_keyed_->erase(keyed_index(key, size));
+    // The budget is the key's, whatever the size: kept while another size of it is there
+    // (sorted map: the key's sets are contiguous).
+    const auto next = reuse_lists_keyed_->lower_bound(keyed_index(key, 0));
+    if (next == reuse_lists_keyed_->end() || static_cast<unsigned int>(next->first >> 32U) != key)
+    {
+        max_parked_buffers_by_key_->erase(key);
+    }
+}
+
+template <template <typename> class ChunkT, typename T>
+[[nodiscard]] std::size_t ReusePools<ChunkT, T>::parked_in(const std::vector<PerThreadFreeList>& per_thr) noexcept
+{
+    std::size_t blocks = 0;
+    for (const auto& ptf : per_thr)
+    {
+        blocks += ptf.list.size();
+    }
+    return blocks;
+}
+
+template <template <typename> class ChunkT, typename T>
 void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexcept
 {
-    const std::size_t legacy_blocks = parked_blocks(reuse_list);
-
-    if (legacy_blocks != 0)
+    if (const std::size_t legacy_blocks = parked_in(reuse_list); legacy_blocks != 0)
     {
         CHUNK_LOG_ALWAYS(pool, "{} {:<22} legacy store        : {:9} block(s), {:8.1f} MB (sized by the ambient {})",
                          label, type_name<T>(), legacy_blocks,
@@ -88,37 +118,43 @@ void ReusePools<ChunkT, T>::print_reuse_pool_breakdown(const char* label) noexce
                          thread_chunk_size());
     }
 
-    if constexpr (chunk_config::chunk_dynamic)
+    // key 0: the shared lists of a size; another key: an array's own.
+    const auto print_set = [label](unsigned int key, unsigned int size, const std::vector<PerThreadFreeList>& per_thr)
     {
-        for (const auto& kv : *reuse_lists_by_size_)
+        const std::size_t blocks = parked_in(per_thr);
+        if (blocks == 0)
         {
-            const std::size_t blocks          = parked_blocks(kv.second);
-            const auto        non_empty_ranks = static_cast<std::size_t>(
-                std::ranges::count_if(kv.second, [](const auto& ptf) { return !ptf.list.empty(); }));
-            if (blocks == 0)
-            {
-                continue;
-            }
-            CHUNK_LOG_ALWAYS(pool, "{} {:<22} size {:<6}        : {:9} block(s), {:8.1f} MB across {}/{} rank(s)",
-                             label, type_name<T>(), kv.first, blocks,
-                             (double)(blocks * sizeof(T) * ChunkT<T>::storage_units(kv.first)) / 1e6, non_empty_ranks,
-                             kv.second.size());
+            return;
         }
+        const auto non_empty_ranks =
+            std::count_if(per_thr.begin(), per_thr.end(), [](const auto& ptf) { return !ptf.list.empty(); });
+        CHUNK_LOG_ALWAYS(pool, "{} {:<22} size {:<6} key {:<4}: {:9} block(s), {:8.1f} MB across {}/{} rank(s)", label,
+                         type_name<T>(), size, key, blocks,
+                         (double)(blocks * sizeof(T) * ChunkT<T>::storage_units(size)) / 1e6, non_empty_ranks,
+                         per_thr.size());
+    };
+    for (const auto& kv : *reuse_lists_by_size_) // empty in a static build
+    {
+        print_set(0U, kv.first, kv.second);
+    }
+    for (const auto& kv : *reuse_lists_keyed_)
+    {
+        print_set(static_cast<unsigned int>(kv.first >> 32U), static_cast<unsigned int>(kv.first & 0xffffffffULL),
+                  kv.second);
     }
 }
 
 template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_bytes() noexcept
 {
-    std::size_t total = parked_blocks(reuse_list) * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
-
+    std::size_t total = 0;
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& [size, ranks] : *reuse_lists_by_size_)
-        {
-            total += parked_blocks(ranks) * sizeof(T) * ChunkT<T>::storage_units(size);
-        }
+        // Not in for_each_sized_reuse_set(): its blocks do not say their size.
+        total += parked_in(reuse_list) * sizeof(T) * ChunkT<T>::storage_units(thread_chunk_size());
     }
+    for_each_sized_reuse_set([&total](unsigned int size, const std::vector<PerThreadFreeList>& per_thr)
+                             { total += parked_in(per_thr) * sizeof(T) * ChunkT<T>::storage_units(size); });
     return total;
 }
 
@@ -310,14 +346,13 @@ std::size_t ReusePools<ChunkT, T>::sweep_empty_slabs() noexcept
 template <template <typename> class ChunkT, typename T>
 [[nodiscard]] std::size_t ReusePools<ChunkT, T>::reuse_pool_blocks() noexcept
 {
-    std::size_t blocks = parked_blocks(reuse_list);
+    std::size_t blocks = 0;
     if constexpr (chunk_config::chunk_dynamic)
     {
-        for (const auto& ranks : *reuse_lists_by_size_ | std::views::values)
-        {
-            blocks += parked_blocks(ranks);
-        }
+        blocks += parked_in(reuse_list); // skipped by for_each_sized_reuse_set()
     }
+    for_each_sized_reuse_set([&blocks](unsigned int, const std::vector<PerThreadFreeList>& per_thr)
+                             { blocks += parked_in(per_thr); });
     return blocks;
 }
 
@@ -327,11 +362,14 @@ template <template <typename> class ChunkT, typename T>
     std::size_t blocks = 0;
     if constexpr (chunk_config::chunk_dynamic)
     {
-        const auto it = reuse_lists_by_size_->find(size);
-        if (it != reuse_lists_by_size_->end())
-        {
-            blocks = parked_blocks(it->second);
-        }
+        for_each_sized_reuse_set(
+            [&blocks, size](unsigned int set_size, const std::vector<PerThreadFreeList>& per_thr)
+            {
+                if (set_size == size)
+                {
+                    blocks += parked_in(per_thr);
+                }
+            });
     }
     return blocks;
 }

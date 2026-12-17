@@ -76,13 +76,12 @@
 #include "chunk/internal/chunk_size_policy.h"    // const_buffer_size
 #include "chunk/internal/env_parse.h"            // env_number (CHUNK_SECOND_VALUE_ID_LIMIT)
 #include "chunk/internal/in_t.h"                 // InT<T>: the value parameters
-#include "chunk/internal/value_hash.h"           // value_hash (index_hash)
 #include "chunk/config.h"                        // build_config::any_check, second_value_indexed
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/isolated.h"             // IsolatedAtomic / IsolatedMutex / IsolatedValue
 #include "chunk/log.h"                           // CHUNK_LOG (the identifier and index warnings)
-#include "chunk/internal/same_value.h"           // same_value
+#include "chunk/internal/same_value.h"           // same_value, internal::value_hash_bits (index_hash)
 
 namespace shrink_array
 {
@@ -799,14 +798,13 @@ class GlobalVecHolder
     /// @brief Give the carved pages back and start over. Last clear only.
     static void region_reset() noexcept;
 
-    /// @brief Value hash: value_hash() (internal/value_hash.h), over the whole
-    ///        value and consistent with operator==.
-    /// @details A scalar of at most 8 bytes keeps the former formula (a 64-bit
-    ///          finaliser over its bits, a floating zero normalised). A wider
-    ///          type was hashed on its first 8 bytes only: values that differ
-    ///          past them -- a Point {x, y, z} with one x, a {int mat; double
-    ///          rho} -- all landed on one slot and degraded the index. Member
-    ///          by member with C++26 reflection, so padding is not read.
+    /// @brief Value hash: a 64-bit finaliser over internal::value_hash_bits()
+    ///        (same_value.h), over the whole value and consistent with same_value().
+    /// @details A wider type was hashed on its first 8 bytes only: values that
+    ///          differ past them -- a Point {x, y, z} with one x, a {int mat;
+    ///          double rho} -- all landed on one slot and degraded the index.
+    ///          A member-wise aggregate member by member with C++26
+    ///          reflection, so padding is not read.
     static size_t index_hash(InT<T> value) noexcept;
 
     /**

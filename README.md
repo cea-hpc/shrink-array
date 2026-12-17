@@ -105,7 +105,19 @@ without OMPT, it is:
 sa::finalize_parallel_phase();       // outside the region: flush the queued writes, compress
 ```
 
-Without OpenMP the lambda simply runs once, serially.
+The `#pragma omp for` shares the loop in an OpenMP build only; in a serial build the lambda runs
+once. With the std backend (`CHUNK_THREADS=std`, no OpenMP) the lambda runs on every rank of
+the library's team and the pragma is gone: every rank would run the whole loop and write every
+element at the same time as the others. Share the loop with the team itself, which every
+backend splits (an `omp for` under OpenMP):
+
+```cpp
+sa::parallel_phase([&] {
+    sa::pmp::current_team().for_static(0, n / 2, [&](int i) {
+        a[i] = (i < n / 8) ? 1.0 + i % 7 : 3.5;
+    });
+});
+```
 
 **Parallel multi-threaded loops with OMPT: no library calls around them.** In an OMPT build (Clang, oneAPI: the
 library carries an OMPT tool, `CHUNK_OPT_OMPT`), the OpenMP runtime tells the library where
@@ -408,8 +420,9 @@ The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   iterators, `insert` / `erase` in the middle.
 - **Faster bulk writes**: `fill_range`, `copy_range` and their `_mt` versions decide once per
   chunk instead of once per element.
-- **Messages**: warnings and errors only, on stderr, one line each; `CHUNK_LOG=warn,rechunk=info`
-  shows more, `CHUNK_LOG_FILE` writes them to a file, `shrink_array::logging::set_sink()` hands
+- **Messages**: warnings and errors, plus one line per re-chunk the advisor applies, on stderr,
+  one line each (the default, `CHUNK_LOG=warn,rechunk=info`); `CHUNK_LOG=info` shows more,
+  `CHUNK_LOG_FILE` writes them to a file, `shrink_array::logging::set_sink()` hands
   them to your own logger ([docs/api.md](docs/api.md), section 9).
 
 Every call, by task: [docs/api.md](docs/api.md).

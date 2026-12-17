@@ -172,7 +172,7 @@ endif()
 # (chunk_zero_any_256: left out with zero_any, mdspan_tiles/CMakeLists.txt).
 add_subdirectory(mdspan_tiles)
 
-# The second-value registry on struct element types (chunk/internal/value_hash.h).
+# The second-value registry on struct element types (internal::value_hash_bits, chunk/internal/same_value.h).
 if ("zero_any" IN_LIST CHUNK_VARIANTS)
     add_subdirectory(const2_hash)
 endif()

@@ -603,6 +603,11 @@ class SlabArena
      *          (TCSlab::alloc_block writes the back-pointer).
      * @pre Meant for a quiescent point (the re-chunk calls it between slices,
      *      for the previous boundary's surplus, and after the last one).
+     * @warning With CHUNK_RECLAIM_THREADS > 1 the advice runs from a team opened
+     *          under the arena's lock: a caller with an OMPT tool registered
+     *          suspends its callbacks around the call, or the team's
+     *          parallel_end may come back into this arena (report()) on the same
+     *          thread and deadlock (TypeStateRegistry::trim_reuse_pools).
      */
     std::size_t advise_recycled(std::size_t keep_bytes = 0) noexcept;
 

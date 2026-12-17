@@ -61,6 +61,15 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- The versioned interface catches up with `docs/api.md` (audit E4): `alloc_chunk` and
+  `make_block_compression` (the containers), `ChunkKind` (`chunk/chunk_exchange.h`, the field
+  `ChunkState::kind`), `tbb::PhaseBody` (`chunk/tbb_adaptor.h`) are listed in
+  `scripts/public_api.txt`. New public header `chunk/value_identity.h`: `ValueIdentity<T>` and
+  `CHUNK_VALUE_IDENTITY`, which `docs/getting_started.md` taught from `chunk/internal/`. The
+  diagnostics `print_all_reuse_pool_breakdown()` and `gc_mark_report()`, `ElementRef` and
+  `CHUNK_LOOSE_ELEMENT_REF` are stated outside the versioned interface. `docs/api.md` §2 lists
+  `pattern::Array`, §8 `chunk_config::use_second_value`. Additions: MINOR.
+
 - `zero_any::Array(n, CompressOnly{v1, v2, ...})` (`chunk/zero_any_array.h`): the values a
   chunk may be compressed to, besides `T{}`, for an array whose constants are known. A chunk
   uniform at another value stays materialised and registers no second value. An empty list is
@@ -70,6 +79,14 @@ the tag's checksum to the recipe.
   longer than 8 is sorted and searched by halves. New harness `compress_only_validation`
   (zero_any, static and dyn); `shrink_bench --mode check` (zero_any builds) checks it on an
   eight-chunk array of its own, the workload unchanged. An addition: MINOR.
+- shrink_bench: `array_temp`, a temperature field whose constants are known (the ambient, a
+  preheat temperature, a melt zone, 0 for no material) swept each iteration by a front at a new
+  uniform value. zero_any builds construct it with `CompressOnly{ambient, preheat, melt}` and
+  report, at the end of the run, the distinct values its chunks hold and the double second values
+  registered during the compute loop (the count is the registry's, so every `Array<double>`'s,
+  `array_quant`'s levels included: compare it with a `CHUNK_BENCH_COMPRESS_ONLY=0` run, which
+  builds `array_temp` without the list, the same data). A new reference file
+  (`data_array_temp_*`): regenerate the references (`--regen-ref`).
 
 - `a[i] = {x, y, z};` compiles, as on a `std::vector`, for a class element type (an aggregate,
   `std::array`, `std::complex`): the assignment of `ElementRef` was a template on the operand
@@ -89,6 +106,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
+  0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
+  `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new
+  ones, and lists no version before 0.3.0. A clone made before that date has to be made again.
 - Nothing on stdout unless asked. The start-up banner (`Using "fast allocator" for chunks`), the
   line each array printed when destroyed, `zero_any`'s `Type: ... Number of compression values`
   and the registry's `[second_value] N distinct second values` are log messages now (the banner
@@ -130,6 +151,281 @@ the tag's checksum to the recipe.
   no longer compressed. `signed_zero_validation`'s `Vec3` has no specialisation any more.
 
 ### Fixed
+
+- Serial dynamic builds with `CHUNK_DYN_MAX_SIZE` at 65536 or more: a chunk of 65536 elements or
+  more never compressed again once written (`zero`, `zero_or_value`), its 16-bit counters unable to
+  reach the chunk size; the values stayed right. The counters are 32-bit in those builds only
+  (audit B10). `rechunk_validation`, case `max-size`.
+
+- `CHUNK_STATS` "reuse pool bytes" and the per-size breakdown count the buffers parked on an
+  array's own lists too (a re-chunked array with a chunk table of 16 MiB or more), as documented;
+  the breakdown gives the affinity key of each line (audit B11). `pool_accounting_validation`.
+
+- The slab metadata heap says why the process stops when it cannot map a chunk. It threw
+  `std::bad_alloc`, which its `noexcept` callers turned into a bare `std::terminate()`; it now ends
+  in the library's fatal report (size, cause, backtrace), as the arenas do. Seen first with
+  `vm.overcommit_memory=2`, where each 4 MiB chunk is charged whole when it is mapped (audit B8).
+  `slab_meta_validation`, "out of memory".
+
+- The slab metadata heap gives back to the other threads what one thread frees for them. A freed
+  object stayed with the freeing thread, so a thread destroying the slabs of the others (an
+  allocator set at a re-chunk) piled the objects up while the others mapped new chunks: 84 MiB in
+  1000 re-chunks of a 512 MiB array on two threads. `slab_meta_validation`, "freed by another
+  thread".
+
+- Dynamic builds, arrays with their own allocator set (chunk table of 16 MiB or more): the set
+  of allocators and reuse lists, one per rank, is destroyed once the array has left it
+  (re-chunk, `clear()`, destructor), its empty slabs going back to the value arena. Each re-chunk
+  left one behind for the life of the process, which every later drain and trim at that size
+  walked (audit B8). A set that still holds a block is kept and tried again at the next one.
+  `pool_accounting_validation`, case 6.
+
+- `pattern::Array`: a motif reclaim gives the region's empty segments back. A segment belonged for
+  good to the first chunk size that took it, so after 16 sizes of one element type (dynamic
+  builds) no other size was compressed to motifs, even with every array destroyed, and the pages
+  of the freed motifs stayed resident. `pattern_validation`, case V.
+
+- A compression pass run by a smaller team than the writers' left the upper ranks' candidates in
+  their lists, so their chunks stayed materialised until a larger team passed: `zero::Array` on
+  every threaded backend (OpenMP after a region with more threads than the default team; the std
+  backend with TBB, when TBB starts some of the team's tasks late), `zero_any` in OMPT builds. The
+  pass now sweeps the ranks past its team in every variant. No value was wrong. Seen in the CI
+  (`tbb_validation`, "folded", under TSan); `thread_growth_validation`, "shrunk team".
+
+- `rechunk_to()` on a `reserve()`d, empty array changes its geometry and keeps the capacity: it
+  stayed at the old size with a `set_chunk_size refused` warning. `RechunkDecider::consider()`
+  logs and measures only a re-chunk that was done: a refused one booked an event, then an
+  "after" measurement of no gain banned coarsening the array for the rest of the run (audit B9).
+  `advisor_edge_validation`: cases `reserved`, `phantom`.
+
+- Documentation against the code (audit E3, E5): the default of `CHUNK_LOG` is
+  `warn,rechunk=info`, not "warnings and errors only" (README, `docs/api.md`, `log.h`);
+  `CHUNK_VARIANTS` (environment_variables.md), `CHUNK_RECHUNK_SWEEP_ADVISE`,
+  `CHUNK_SECOND_VALUE_MAX_IDS` and `CHUNK_SECOND_VALUE_REGION_BYTES` (developer_settings.md)
+  documented; `copy_range`, `copy_range_mt` and `transform_range_mt` state that their source must
+  not read the target; `docs/threading_backends.md` marked as the record of the `threads` branch,
+  the phase contract being `phases.h` and `docs/api.md` §6.
+
+- `pattern::Array` rewritten in bulk -- `copy_range`, `copy_range_mt`, `transform_ranges_mt`,
+  `transform_range_mt` -- over chunks that hold a buffer: the chunks were queued only when they
+  could be uniform, which a motif is not, and stayed materialised (0 motif chunks of 64 in the
+  new `pattern_validation` case U, 64 after). The bulk paths now apply the element path's
+  completion rule: a span that writes a chunk's first or last element queues it, and the pass
+  decides whether it is a motif.
+
+- `transform_ranges_mt` documentation (`docs/api.md`, `range_ops.h`): a span where every source
+  is compressed calls `op` once, but the target chunk takes a buffer unless it already holds the
+  result, and the next compression pass folds it back; the docs said it stayed without a buffer.
+
+- `fill_range`, `copy_range` and their `_mt` forms on an array whose size is not a multiple of
+  the chunk size: the last, partial chunk made uniform was never queued (`zero_any`, and
+  `zero_or_value` at its second value) -- the filter read offsets S/2 and S-1, past `size()`,
+  where the buffer keeps the old constant -- and stayed materialised, where the element loop
+  folds it. The filters, and the offsets the `_mt` forms store as relaxed atomics, now count the
+  elements below `size()`, as the element path does; this also closes a formal data race between
+  `fill_range_mt` and a concurrent element write on that chunk. Serial `BitArray`: a partial last
+  chunk set all-true by a bulk write now folds, as with the element loop.
+
+- `shrink_array::tbb::parallel_for` on the serial backend: the body ran without
+  `finalize_parallel_phase()`, which a serial build needs for `zero_any` and `pattern` (it drains
+  their compression backlog): chunks made constant by the call stayed materialised (all 64 of
+  the `tbb_validation` case, before). The adaptor now ends the phase on every backend.
+  `docs/api.md` and `phases.h` no longer call the phase functions no-ops in serial builds.
+
+- `zero_or_value::Array::compress()` in OMPT builds (clang, libomp): the chunks queued by writes
+  made outside any parallel region were not folded -- their pass comes at the end of the next
+  region -- and the audit left them materialised. `compress()` now drains this array's
+  candidates first in those builds too, as `zero::Array::compress()` does. Seen in the clang
+  nightly (`alloc_chunk_validation` zero_or_value, case `compress()`).
+
+- `bool_arrays` example under the std backend (`-DCHUNK_THREADS=std`): its loop was a
+  `#pragma omp for` inside `parallel_phase()`, ignored there, so every rank wrote every element
+  (a data race TSan reports). The team shares the loop itself now,
+  `pmp::current_team().for_static_chunks(0, n, 1, ...)`, on every backend (as `getting_started`).
+
+- `zero::Array::compress()` called inside a parallel region by several threads at once, each on
+  its own array, every thread draining every rank's candidate list at the same time: corrupted
+  lists, `std::length_error` or SIGSEGV (`multi_mat` under OpenMP aborted on every run, since the
+  drain `compress()` gained earlier in this release). Inside a region `compress()` now drains the
+  calling thread's list only, this array's candidates; the chunks other threads queued wait for
+  their next pass.
+
+- **Short-lived threads no longer grow the process** (threads of the application's own: the std
+  backend, the TBB adaptor). Each thread that made or freed one slab header mapped 4 MiB of
+  address space for the slab metadata heap and left it behind when it exited: 2 MiB resident per
+  such thread with transparent huge pages, without bound (a thread writing 2 MiB of new values
+  cost 4 MiB). A thread that exits now leaves its chunk and its free lists to the next thread, so
+  the heap maps no more chunks than there are threads alive at once
+  (`slab_meta_validation`). The list of the caches left is guarded by a mutex: the spin lock of
+  its first version could hang a program with more threads than cores (one run in 120 of
+  `std_thread_validation` under ThreadSanitizer).
+- **`RechunkDecider::consider()`: an array built at the address of a destroyed one starts
+  afresh.** The decider kept its state by address alone and never dropped it: a work array
+  recreated at each step (a local array in a time loop, a reused `std::vector<Array>` slot)
+  inherited the dead array's back-off (not analysed for up to 8 ticks), its coarsening ban, its
+  anti-reversal sizes, and a pending "after" measurement that then compared two unrelated arrays.
+  Each array object now has a number of its own (`instance_serial()`), and a state left by
+  another object is dropped. New `RechunkDecider::forget(key)`, for an array about to be
+  destroyed or a caller of `observe()` that reuses a key, and `tracked()`.
+- `zero_any` on `std::complex`, `std::array` and the aggregates declared with
+  `CHUNK_VALUE_IDENTITY`: the marking filter (two elements of the chunk already at the written
+  value) and the `elsewhere` clause now apply to them too. Their elements are stored and, by the
+  filter, read part by part through lock-free relaxed atomics (the scalars as before, whole); a
+  torn read only costs a hint. Before, they skipped the filter, and a chunk of theirs compressed
+  to V, mixed, then uniform at W stayed materialised. `CHUNK_VALUE_IDENTITY` also writes
+  `mut_parts()`, the members by reference. `compress_roundtrip_validation`'s `third-value` case
+  runs on `std::complex<double>` and a three-`double` aggregate too.
+
+- `zero_any`: a chunk compressed once to a value V, then rewritten with varied values, then
+  uniformly at a third value W, was never queued again and stayed materialised for good,
+  `shrink_to_fit()` included (it only drains the candidate lists). None of the marking clauses
+  saw it: no write left V (the chunk was mixed), and the chunk already had a second value. The
+  rule gains a clause, `elsewhere`, for the scalar types: a write of a value that is neither zero
+  nor the chunk's second value, behind the same two-element filter as the discovery of a second
+  value. The pass already compressed such a chunk at W. `compress_roundtrip_validation` gains the
+  case `third-value`; `docs/algo_zero_any.md` §4 lists the clause.
+
+- The first program of the README and of `docs/getting_started.md` (`parallel_phase()` around a
+  `#pragma omp for`) was said to run once, serially, without OpenMP. With the std backend
+  (`CHUNK_THREADS=std`) the lambda runs on every rank of the team and the pragma is gone: every
+  rank ran the whole loop and wrote every element at the same time as the others, against the
+  library's own thread rules (the values came out right only because all ranks wrote the same).
+  The text now says what each backend does and gives `pmp::current_team().for_static()`, which
+  every backend shares out; `examples/getting_started/getting_started.cpp`, a test of the std
+  builds too, uses it. `pmp::current_team()` and `for_static` are listed in the public interface
+  (`docs/api.md`, `scripts/public_api.txt`): `phases.h` already pointed to them.
+
+- `zero_any`: materialising a chunk compressed to a second value filled the new buffer from the
+  chunk's slot, then published it against whatever constant the chunk held at that moment. Without
+  a writer flag (`alloc_chunk()`) nothing keeps a compression pass away: a chunk that another thread
+  materialised, wrote and a pass recompressed to another second value in between took a buffer of
+  the old value, and the writes were lost. The fill value is now read from the constant loaded
+  before the fill, the publication expects that very constant, and `alloc_chunk()` looks again while
+  the chunk is still constant. Found by reading; no harness reproduces the window.
+
+- `rechunk_to()` drained the array's deferred writes at the old geometry without `force`, against
+  the rule `flush_pending_deferred_ops()` states for a re-chunk: the pending counter can read 0
+  while an op is queued. Such an op was missing from the refill; the forced drain just before the
+  swap then applied it to the old storage, which the swap throws away: a lost write. The first
+  drain is forced too.
+
+- `rechunk_to()` on an empty array changed the geometry of the whole process: its path for an
+  empty array went through `set_chunk_size()`, which makes the size the calling thread's active
+  one, and every array built afterwards was born at it. The path now puts back the sizes it found,
+  as a re-chunk with elements does. `rechunk_validation` gains the case `empty-ambient`.
+
+- `rechunk_to()`, and so `rechunk_all_to()` and `RechunkDecider::consider()`, called inside a
+  parallel region (or, std backend, an open application phase) went ahead: it swaps the storage,
+  switches the process geometry and drains every rank's queues while the other threads still read,
+  write and allocate at the old one, corrupting the allocators silently. It is refused now, with a
+  warning in every build, like an invalid size; `try_rechunk_to()` returns the new
+  `ChunkSizeError::in_parallel_region`, with no message.
+
+- The read-only first-value buffer: the result of its `mprotect(PROT_READ)` was ignored. A failure
+  left the buffer every chunk compressed to the first value shares writable, without a word: a stray
+  store through it would have changed them all. Fatal now, as a failed `mmap` of it already was.
+
+- `check_doxygen` needs Doxygen 1.9.8 (the version the documentation is made with), not 1.9: a
+  1.9.1 reported 135 warning lines on sources it misreads, whatever the change under test; it is
+  now skipped (77) before 1.9.8, as it was before 1.9.
+
+- `CHUNK_VALUE_IDENTITY(Type, members...)` now also writes `hash()`: the 64 bits `zero_any`'s
+  second-value index mixes, every member folded (`internal::value_hash_bits`, moved to
+  `same_value.h`, calls it first). A `ValueIdentity` without `hash()` is still hashed on its first
+  8 bytes, so an aggregate of two doubles whose first is shared degraded the index past 64
+  constants (lookups back to the chain scan, `reclaim_second_values()` refused). A hand-written
+  specialisation can add `static std::uint64_t hash(const T&) noexcept`.
+  `second_value_registry_validation` gains phase F (200 such aggregates).
+
+- `rechunk_all_to()` walked the element type's array registry while each `rechunk_to()` it called
+  registered its temporary array in that same registry and erased it again. When the insertion
+  reallocated (a `std::vector` at capacity; `zero_any`'s 17th key, which moves its small table to the
+  large one), the walk went on through freed storage: a heap-use-after-free under ASan, a wild call
+  through a garbage key at worst. The keys are now copied first, then re-chunked. `index64_validation`
+  gains the case `rechunk-all-16` (dynamic builds: sixteen `Array<float, int>`); under ASan, without
+  the fix, it stops on the heap-use-after-free for `zero` and `zero_any`.
+
+- OMPT builds: `compress_now_and_trim_pools()` (through `TypeStateRegistry::trim_reuse_pools()`)
+  could deadlock in `SlabArena::advise_recycled()`. With `CHUNK_RECLAIM_THREADS` other than 1 the
+  advice runs from a team opened under the arena's lock; the team's `parallel_end` ran the phase
+  end on the same thread, whose arena report (`CHUNK_LOG=info` and above) takes that lock again.
+  The OMPT callbacks are now suspended around the call, as for the compression pass.
+
+- `pattern::Array::install_motif()` (and so `import_chunk()` of a motif chunk) stored a null values
+  pointer and returned `true` when `MotifRegion<T>` refused the motif (no segment left for its size:
+  the region full, or more than 16 chunk sizes used in a dynamic build). The chunk then read as a
+  buffer of its own at address 0: a SIGSEGV at its first access. It now returns `false` and leaves
+  the chunk at the first constant, as documented in `docs/algo_pattern.md` §3; `import_chunk()`
+  writes the elements instead. `pattern_validation` gains case T (`unsigned short`, every segment
+  taken by other sizes); without the fix it ends in a SIGSEGV.
+
+- `zero`, threaded builds: a bitwise compound operation that leaves a compressed chunk's constant
+  alone (`|= 0`, `<<= 1`, `&= x` on a zero chunk) materialised the chunk for good, a 0 -> 0 write
+  being never queued. The operation is now tried on the constant first, as the serial counter build
+  already did. The same for `+= 0` and `-= 0` (`arithmetic_assign`), which now return before the
+  write when the element is zero and the operation keeps it (no deferred op queued).
+  `alloc_chunk_validation` gains the case `noop compound`.
+
+- `zero_or_value`, a NaN second value of a `long double` (and of a `std::complex` or `std::array`
+  of them): `same_value()` never held for it and the order of the second-value index took a NaN
+  for equivalent to every key, which is no strict weak order. In a serial build the arrays declared
+  after it were aliased to its block and read NaN from their compressed chunks. A NaN is now an
+  equivalence class of its own (sign and value bytes), ordered after the numbers.
+  `signed_zero_validation` gains the cases `long double NaN`.
+
+- `zero::Array::compress()` only scanned for the residual, against its documentation (a full
+  compression pass). It now drains the queued candidates first, as `zero_or_value::Array::compress()`
+  does. `alloc_chunk_validation` gains the case `compress()` (not for `zero_any`, whose `compress()`
+  reports only).
+
+- `zero_or_value::Array::set_second_value()`, the chunks still queued: a chunk full of the old
+  second value and not yet folded stayed in that value's candidate list, and the type-wide pass
+  (`compress_now_and_trim_pools()`, the end of a phase), which sweeps a list with the record of
+  its value, folded it onto the old read-only block after the call -- on an array that no longer
+  knew the block, so the next write was a SIGSEGV again. The call now drains the array's own
+  candidates first, as `resize()` does, before it gives the folded chunks a buffer. OpenMP builds
+  (a serial build queues none). `alloc_chunk_validation` gains the cases `queued` and `queued T{}`.
+
+- `zero`, with `-DCHUNK_STD_ALLOC=ON`: a fresh buffer was left at the zero bytes `calloc` returns,
+  and `zero_fill_fresh()` filled it with `T{}` only for the pooled allocator. For a class type
+  whose `T{}` is not all-zero bytes (`struct S { int v = 7; }`), the rest of a chunk that a write
+  had materialised read 0 where a `std::vector` reads 7. The fill now also runs for every
+  non-arithmetic `T` on the std path (threaded and serial). `zero_or_value` and `zero_any` were
+  not concerned. `alloc_chunk_validation` gains the case `nonzero T{}`.
+
+- `zero_or_value::Array::set_second_value()` on an array whose chunks were already compressed to its
+  second value left them on the old value's read-only block, which the array no longer recognised
+  after the call (also when going back to `T{}`): the first write into one was a SIGSEGV, and so
+  was its release. The call now gives each such chunk its own buffer holding the old value, as
+  `alloc_chunk()` does; they fold again once written and queued. `alloc_chunk_validation` gains
+  the cases `redeclare` and `redeclare T{}`.
+
+- `Runtime::force_compression()`: its documentation promised every pending candidate and asked for
+  no quiet point. It folds the calling thread's list only, and without the writer/compressor
+  handshake (a null proxy), so a write from another thread onto a candidate it folds is lost.
+  `chunk/runtime.h`, `docs/api.md` and `docs/api_fr.md` now say so: a sequential point, one call
+  per thread to fold every rank's list. No code change.
+
+- `zero_any`: the second-value index hashed only the first 8 bytes of a value, and
+  `index_publish()` doubled its table at every failed publication even once the index was
+  degraded. For a type wider than 8 bytes (`std::complex<double>`, `std::array<double, N>`,
+  `long double`), about 65 constants sharing their first 8 bytes degraded the index, and every
+  further compression of such a constant doubled the table until `bad_alloc` in a `noexcept`
+  function. The hash now covers the whole value, in agreement with `same_value()`; a degraded
+  index no longer grows. `second_value_registry_validation` gains phase E (200
+  `std::complex<double>` constants with one real part).
+
+- `zero_any`: two kinds of value were still hashed in part only by the second-value index:
+  `long double`, through the `double` it converts to, and an aggregate of integers without
+  `CHUNK_VALUE_IDENTITY`, on its first 8 bytes. Past 64 constants alike in that part the index was
+  degraded: lookups back to the chain scan under a lock, `reclaim_second_values()` refused; the
+  values stayed right. Both are now hashed whole. An aggregate with padding or a floating-point
+  member is hashed member by member by C++26 reflection when its `operator==` is the defaulted
+  one, as `same_value()` compares it; with a hand-written one it still needs
+  `CHUNK_VALUE_IDENTITY` (or a `hash()`). `second_value_registry_validation` gains phases G and H.
+  The C++26 reflective hash of the index, value_hash.h, is folded into `internal::value_hash_bits`:
+  one hash for every build, so the padding of a `long double`, or of a type declared with
+  `CHUNK_VALUE_IDENTITY`, no longer splits one value over two hashes.
 
 - `pattern`: a compound `*=`, `/=` or `%=` on a chunk compressed to a motif dropped the write when
   the result equalled the motif's offset, taken for "still the second value", and the marking
@@ -1349,7 +1645,7 @@ fast_allocators is 2.5.0.
 - C++26 static reflection is required: the `CHUNK_REFLECTION` option,
   `CHUNK_OPT_REFLECTION`, `build_config::has_reflection` and the
   `SHRINK_ARRAY_HAS_*` macros of `enum_name.h`, `reflect_fields.h`,
-  `soa_array.h` and `value_hash.h` are gone, with what the builds without
+  `soa_array.h` and value_hash.h are gone, with what the builds without
   reflection used: the hand-written name tables (`event_name_table`, the
   switch of `bstate_name`), the two lists of `ChunkStatsThr` counters, and the
   checks that kept them in step (`table_matches`, `field_count`).
@@ -1389,8 +1685,8 @@ fast_allocators is 2.5.0.
 - The index hashed only the first 8 bytes of a value: for a wider type -- a
   `Point {x, y, z}` with one `x`, a `{int mat; double rho}` whose first 8
   bytes are `mat` and padding -- every value landed on one slot and the index
-  degraded (O(N) lookups, reclaims refused). `value_hash()`
-  (`chunk/internal/value_hash.h`) now hashes the whole value; a scalar of at
+  degraded (O(N) lookups, reclaims refused). value_hash()
+  (chunk/internal/value_hash.h, since folded into `internal::value_hash_bits`) now hashes the whole value; a scalar of at
   most 8 bytes keeps the former formula, a floating zero normalised. With C++26
   reflection, a class whose `operator==` is the defaulted member one is hashed
   member by member, so equal values with different padding, or `-0.0` against

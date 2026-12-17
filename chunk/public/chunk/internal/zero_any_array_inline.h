@@ -389,13 +389,12 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         //           the write path let it become constant without queueing it.
         //           A few is benign (a straggler), a recurring/large count means
         //           the marking path has a hole.
-        //   STUCK   constant at ANOTHER value: zero_any keeps a chunk's second
-        //           value until the chunk passes through first_value (the clear
-        //           to the first value resets it), so a chunk compressed to V once and
-        //           uniformly W later is not compressible as it stands -- not by
-        //           the write path, not by compress(). This count is the
-        //           memory that design choice costs on this array -- not a
-        //           marking miss.
+        //   STUCK   constant at ANOTHER value than the chunk's registered second
+        //           one: compressed to V once, uniformly W since. The pass
+        //           compresses it at W (it scans against values[0]); the write
+        //           path queues it by its `elsewhere` clause for the scalar
+        //           types. A count here means an aggregate type (no filter, no
+        //           such clause), or a marking miss.
         //
         // Non-fatal; O(chunk_count * chunk_size) once at teardown, check builds only.
         if constexpr (build_config::any_check)
@@ -550,7 +549,9 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     chunk_count_ = 0;
     probe.mark(internal::TeardownStep::tables);
 
-    this->drain_own_reuse_list(); // an array with its own allocator set: its memory goes back now
+    // An array with its own allocator set: its memory goes back now, and the set with it
+    // (not a re-chunk's old storage, exit_census_ false: rechunk_to() retires that one).
+    this->drain_own_reuse_list(/*retire=*/this->exit_census_);
     probe.mark(internal::TeardownStep::key_drain);
 }
 
@@ -961,6 +962,9 @@ zero_any::Array<T, IntType>& zero_any::Array<T, IntType>::operator=(Array&& othe
     {
         this->clear();
         this->swap_storage_and_identity(other);
+        // The CompressOnly list goes with the identity: other now holds the one
+        // this array had. A moved-from array is empty, with no list of its own.
+        other.drop_compress_only();
     }
     return *this;
 }

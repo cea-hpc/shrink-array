@@ -53,6 +53,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
     auto& array_point     = bench_arr.array_point;
     auto& array_cell      = bench_arr.array_cell;
     auto& array_mask      = bench_arr.array_mask;
@@ -228,6 +229,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
             lbd_fill_values("array_long", array_long, second_value_l);
             lbd_fill_values("array_ulong", array_ulong, second_value_ul);
             lbd_fill_quant("array_quant", array_quant);
+            lbd_fill_values("array_temp", array_temp, temp_ambient);
             if (bench_arr.with_mask) // --no_mask
             {
                 lbd_fill_values("array_mask", array_mask, second_value_b);
@@ -264,6 +266,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
                 lbd_fill_chunk("array_long", array_long);
                 lbd_fill_chunk("array_ulong", array_ulong);
                 lbd_fill_chunk("array_quant", array_quant);
+                lbd_fill_chunk("array_temp", array_temp);
                 if (bench_arr.with_mask)
                 {
                     lbd_fill_chunk("array_mask", array_mask);

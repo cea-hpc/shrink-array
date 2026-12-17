@@ -21,7 +21,8 @@
  * @brief parallel_phase(): a parallel region with the phase protocol in place,
  *        and, through chunk/internal/phase_hooks.h, the phase hooks it calls
  *        (begin_parallel_phase(), finalize_parallel_phase(), ...) and their
- *        contract (docs/threading_backends.md, section 2).
+ *        contract (docs/api.md section 6; history and rationale in
+ *        docs/threading_backends.md, section 2).
  *
  * No header of the library includes this one (they include phase_hooks.h):
  * the module reads it in its purview and exports parallel_phase() by its own

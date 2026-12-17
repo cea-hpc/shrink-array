@@ -26,7 +26,7 @@
 #include <cstddef>     // std::size_t
 #include <type_traits> // std::remove_reference_t (the sweep's type)
 #include <utility>     // std::swap (the array swap)
-#include <vector>      // std::vector (the recycled slabs)
+#include <vector>      // std::vector (the recycled slabs, rechunk_all_to's keys)
 
 #include "chunk/internal/in_t.h"                       // InT<T>: the captured state
 #include "chunk/internal/array_chunk_base.h"           // ArrayChunkBase: self.set_chunk_size, invalidate_proxies
@@ -60,6 +60,15 @@ template <typename Derived>
 std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_to(this Derived& self,
                                                                                   unsigned int  new_size)
 {
+    // A sequential-point operation: it swaps the chunk storage, switches the
+    // process geometry and drains every rank's queues. Inside a parallel region
+    // the other threads still read, write and allocate at the old geometry: the
+    // allocators would be corrupted without a word. Refused like a bad size
+    // below: rechunk_to() and RechunkDecider::consider() say it in EVERY build.
+    if (CHUNK_PMP_IN_PARALLEL_REGION) [[unlikely]]
+    {
+        return std::unexpected(ChunkSizeError::in_parallel_region);
+    }
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     const unsigned int           old_size = self.size_policy_.size();
     // Captured before the swap below hands `self` tmp's key: the allocator set
@@ -88,7 +97,28 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
     const IndexType total = self.m_size_;
     if (total <= 0)
     {
-        self.set_chunk_size(new_size); // legal on an empty array (the size is checked above)
+        // Nothing to move: the array's own geometry only (legal on an empty array).
+        // A reserve()d array has chunks and no element: set_chunk_size() refuses
+        // a new size while chunks exist, so its storage is released and the
+        // capacity reserved again at new_size (no element to keep; the chunk
+        // count follows the new size). set_chunk_size() also makes new_size
+        // the calling thread's active size -- the size reserve() allocates at
+        // -- so put back the geometry this call found only afterwards, as the
+        // path below does on exit, or every array built afterwards would be
+        // born at new_size.
+        const auto         reserved       = self.capacity();
+        const unsigned int saved_g_active = active_chunk_size();
+        if (reserved != 0)
+        {
+            self.clear();
+        }
+        self.set_chunk_size(new_size);
+        if (reserved != 0)
+        {
+            self.reserve(static_cast<IndexType>(reserved));
+        }
+        set_active_chunk_size(saved_g_active);
+        set_thread_chunk_size(old_size);
         return {};
     }
 
@@ -103,8 +133,11 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
     internal::RechunkPhaseTrace trace;
 
     // Drain THIS array's deferred WRITE ops at the OLD geometry, before the
-    // t_active switch.
-    self.flush_pending_deferred_ops();
+    // t_active switch. Forced, as flush_pending_deferred_ops() requires before a
+    // re-chunk: the pending counter can read 0 while an op is queued, and an op
+    // left here is missing from the refill below; the forced flush before the
+    // swap would then apply it to the old storage, which the swap discards.
+    self.flush_pending_deferred_ops(/*force=*/true);
     trace.mark(Mark::flushed);
 
     // Remove THIS array's pending compression CANDIDATES at the OLD geometry
@@ -268,6 +301,8 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
     {
         log_old_pool_census(old_key, old_size);
     }
+    // Last: the sweep and the census above read the old set.
+    ArrayChunkTraits<Derived>::ManagerType::retire_alloc_key(old_key, old_size);
     trace.log(old_size, new_size);
     return {};
 }
@@ -399,18 +434,26 @@ void RechunkSupport<Derived, true>::rechunk_refill(this Derived& self,
 template <typename Derived>
 void RechunkSupport<Derived, true>::rechunk_all_to(unsigned int new_size)
 {
+    // The keys first, then the re-chunks: each rechunk_to() registers its tmp in this
+    // same registry and erases it again, so walking the registry while they run reads
+    // through iterators the insertion invalidated (a vector, or zero_any's move from
+    // its small table to its large one, reallocates under the loop).
+    std::vector<ArrayKey<ChunkType>> keys;
     ProxyType::array_registry->for_each_key(
-        [new_size](ArrayKey<ChunkType> key)
+        [&keys](ArrayKey<ChunkType> key)
         {
             if (key != nullptr)
             {
-                // The key is an array's core, and the arrays of this
-                // element type may differ in index type: reach each one's
-                // own rechunk_to() through the core (the registry hands out
-                // const keys; a re-chunk rebuilds the array).
-                const_cast<ArrayChunkCore<ChunkType>*>(key)->rechunk_erased(new_size); // NOSONAR(cpp:S859)
+                keys.push_back(key);
             }
         });
+    for (const ArrayKey<ChunkType> key : keys)
+    {
+        // The key is an array's core, and the arrays of this element type may
+        // differ in index type: reach each one's own rechunk_to() through the core
+        // (the registry hands out const keys; a re-chunk rebuilds the array).
+        const_cast<ArrayChunkCore<ChunkType>*>(key)->rechunk_erased(new_size); // NOSONAR(cpp:S859)
+    }
 }
 
 } // namespace shrink_array

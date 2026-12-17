@@ -35,7 +35,7 @@
 //            back with the sign it was written with.
 //
 // The first two only need a hash over all the bytes; padded needs the
-// member-wise hash (C++26 reflection, value_hash.h). Read-back is checked with
+// member-wise hash (C++26 reflection, value_hash_bits in same_value.h). Read-back is checked with
 // same_value(), the library's own identity, not operator==.
 //
 // Exit status 0 when every check holds.

@@ -138,6 +138,20 @@ template <typename Arr>
 inline constexpr bool fills_constant_by_state_v =
     is_zero_any_family_array_v<Arr> && !has_motif_state_v<typename Arr::ChunkType>;
 
+/**
+ * @brief The completion rule of pattern's element path for a bulk write of [@p lo, @p hi) in
+ *        the chunk starting at @p c_begin: the span writes the chunk's first element or its
+ *        last one below size(). A motif is not uniform, so the uniformity filters never queue
+ *        it; without this a chunk rewritten in bulk stayed materialised (audit B6). The pass
+ *        scans the chunk and drops it if it is no motif. false for the other variants.
+ */
+template <typename Arr>
+[[nodiscard]] bool completes_pattern_chunk(const Arr&   arr,
+                                           std::size_t  c_begin,
+                                           std::size_t  lo,
+                                           std::size_t  hi,
+                                           unsigned int chunk_sz) noexcept;
+
 /** @brief zero_or_value on a non-bool T: the variant with a second value (and written(second_index)). */
 template <typename Arr>
 inline constexpr bool has_second_value_v =
@@ -275,7 +289,43 @@ template <typename Arr, typename ChunkClass>
 }
 
 /**
- * @brief Can the chunk whose buffer is @p dst (@p chunk_sz elements) be uniform?
+ * @brief The elements of the chunk starting at @p c_begin that lie below size():
+ *        @p chunk_sz, less the tail past size() of an array's partial last chunk.
+ * @details The count the element path's filter compares (ChunkElems::scan_count(),
+ *          zero_any::Proxy::may_become_uniform) and the pass scans: the tail keeps the
+ *          old constant, and a filter reading it would refuse every such chunk.
+ *          The range ops clamp to size(), so a chunk they touch has c_begin < size().
+ */
+template <typename Arr>
+[[nodiscard]] unsigned int scan_elems_from(const Arr& arr, std::size_t c_begin, unsigned int chunk_sz) noexcept
+{
+    const auto size = static_cast<std::size_t>(arr.size());
+    return c_begin + chunk_sz <= size ? chunk_sz : static_cast<unsigned int>(size - c_begin);
+}
+
+template <typename Arr>
+bool completes_pattern_chunk(const Arr&   arr,
+                             std::size_t  c_begin,
+                             std::size_t  lo,
+                             std::size_t  hi,
+                             unsigned int chunk_sz) noexcept
+{
+    // The motif state is pattern's: its element path queues on the completion writes
+    // (pattern::Proxy::is_completion_write(), docs/algo_pattern.md section 4).
+    if constexpr (has_motif_state_v<typename Arr::ChunkType>)
+    {
+        return lo == c_begin || hi == c_begin + scan_elems_from(arr, c_begin, chunk_sz);
+    }
+    else
+    {
+        (void)arr, (void)c_begin, (void)lo, (void)hi, (void)chunk_sz;
+        return false;
+    }
+}
+
+/**
+ * @brief Can the chunk whose buffer is @p dst (@p chunk_sz elements below size(),
+ *        scan_elems_from()) be uniform?
  * @details NECESSARY condition only -- first, middle and last element equal.
  *          A uniform chunk always passes; a chunk that fails cannot be
  *          compressed, so queueing it would only cost the next pass a full
@@ -290,8 +340,8 @@ template <typename T>
 
 /**
  * @brief may_be_uniform() on a buffer other threads are writing (fill_range_mt).
- * @details Same three elements, read as relaxed atomics: other writers of the
- *          chunk store them concurrently (relaxed_element.h).
+ * @details Same three elements (of the @p chunk_sz below size()), read as relaxed
+ *          atomics: other writers of the chunk store them concurrently (relaxed_element.h).
  */
 template <typename T>
 [[nodiscard]] bool may_be_uniform_relaxed(const T* dst, unsigned int chunk_sz) noexcept
@@ -300,19 +350,21 @@ template <typename T>
     {
         return true;
     }
-    const T v0 = load_element_relaxed(dst);
-    return same_value(v0, static_cast<T>(load_element_relaxed(dst + (chunk_sz / 2)))) &&
-           same_value(v0, static_cast<T>(load_element_relaxed(dst + chunk_sz - 1)));
+    const T v0 = load_parts_relaxed(dst);
+    return same_value(v0, static_cast<T>(load_parts_relaxed(dst + (chunk_sz / 2)))) &&
+           same_value(v0, static_cast<T>(load_parts_relaxed(dst + chunk_sz - 1)));
 }
 
 /**
  * @brief Store @p value into offsets [@p o_lo, @p o_hi) of a chunk buffer other
  *        threads are writing and reading (fill_range_mt, zero_any).
- * @details Only five offsets are ever read by a thread that does not own them:
- *          0, 1, S-2, S-1 (the marking filter, zero_any::Proxy::may_become_uniform)
- *          and 0, S/2, S-1 (may_be_uniform_relaxed). Those are stored as
+ * @details Only five offsets are ever read by a thread that does not own them,
+ *          with n the chunk's elements below size() (@p chunk_sz, scan_elems_from()):
+ *          0, 1, n-2, n-1 (the marking filter, zero_any::Proxy::may_become_uniform)
+ *          and 0, n/2, n-1 (may_be_uniform_relaxed). Those are stored as
  *          relaxed atomics; the runs between them stay plain stores, so the
- *          bulk of the fill still vectorises.
+ *          bulk of the fill still vectorises. On a partial last chunk n is not
+ *          the chunk size: the full-chunk offsets would leave the ones read plain.
  */
 template <typename T>
 void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::size_t chunk_sz, T value) noexcept
@@ -335,7 +387,7 @@ void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::si
         {
             dst[off] = value;
         }
-        store_element_relaxed(dst + edge, value);
+        store_parts_relaxed(dst + edge, value);
         off = edge + 1;
     }
     for (; off < o_hi; ++off)
@@ -614,19 +666,23 @@ void packed_chunk_store(Arr&         arr,
         // Counter mode (serial builds): the element write that brings a count
         // to S compresses the chunk on the spot (manage_full_*), and there is
         // no pass to queue for -- so do what that last write would have done.
-        const auto ones = static_cast<CounterValueT>(bits::count_ones(words, chunk_sz));
-        ch.set_n_val_eq_first_value(static_cast<CounterValueT>(chunk_sz) - ones);
+        // The counters count the whole buffer; the fold test is the element path's,
+        // counter_says_full(), which folds a partial last chunk on its bits below size().
+        const auto ones   = static_cast<CounterValueT>(bits::count_ones(words, chunk_sz));
+        const auto zeroes = static_cast<CounterValueT>(static_cast<CounterValueT>(chunk_sz) - ones);
+        ch.set_n_val_eq_first_value(zeroes);
         ch.set_n_val_eq_second_value(ones);
-        if (ones == static_cast<CounterValueT>(chunk_sz))
+        auto proxy = arr.element_proxy(static_cast<IndexType>(c_begin));
+        if (proxy.counter_says_full(ones))
         {
-            arr.element_proxy(static_cast<IndexType>(c_begin)).manage_full_second_value();
+            proxy.manage_full_second_value();
         }
-        else if (ones == 0)
+        else if (proxy.counter_says_full(zeroes))
         {
-            arr.element_proxy(static_cast<IndexType>(c_begin)).manage_full_first_value();
+            proxy.manage_full_first_value();
         }
     }
-    else if (bits::scan_words(words, chunk_sz) != bits::Uniform::mixed)
+    else if (bits::scan_words(words, scan_elems_from(arr, c_begin, chunk_sz)) != bits::Uniform::mixed)
     {
         queue_for_compression(arr, c_begin);
     }
@@ -940,7 +996,7 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
                 compressible_value =
                     compressible_value || same_value(static_cast<T>(value), static_cast<T>(arr.second_value()));
             }
-            if (compressible_value && internal::may_be_uniform(dst, chunk_sz))
+            if (compressible_value && internal::may_be_uniform(dst, internal::scan_elems_from(arr, c_begin, chunk_sz)))
             {
                 internal::queue_for_compression(arr, c_begin); // a chunk covered in part
             }
@@ -1114,8 +1170,10 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
 
             // The source is not known to be uniform: the pass decides -- for
             // the chunks that can be. Not a zero_any::Chunk chunk covered whole: its
-            // span was read above and is mixed.
-            if (!span_mixed && internal::may_be_uniform(dst, chunk_sz))
+            // span was read above and is mixed. A pattern chunk whose first or last
+            // element the span writes: the completion rule (no motif is uniform).
+            if ((!span_mixed && internal::may_be_uniform(dst, internal::scan_elems_from(arr, c_begin, chunk_sz))) ||
+                internal::completes_pattern_chunk(arr, c_begin, lo, hi, chunk_sz))
             {
                 internal::queue_for_compression(arr, c_begin);
             }
@@ -1172,7 +1230,7 @@ void store_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::s
         {
             dst[off] = at(off);
         }
-        store_element_relaxed(dst + edge, at(edge));
+        store_parts_relaxed(dst + edge, at(edge));
         off = edge + 1;
     }
     for (; off < o_hi; ++off)
@@ -1440,13 +1498,16 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     {
                         // Other writers of this chunk read some of these
                         // elements, and write the ones this span reads.
+                        // The offsets shared with the other writers' filters: those of the
+                        // chunk's elements below size() (a partial last chunk has fewer).
+                        const unsigned int scan_n = scan_elems_from(arr, c_begin, chunk_sz);
                         if constexpr (Constant)
                         {
-                            fill_span_relaxed_edges(dst, i - c_begin, hi - c_begin, chunk_sz, static_cast<T>(v0));
+                            fill_span_relaxed_edges(dst, i - c_begin, hi - c_begin, scan_n, static_cast<T>(v0));
                         }
                         else
                         {
-                            store_span_relaxed_edges(dst, i - c_begin, hi - c_begin, chunk_sz, at);
+                            store_span_relaxed_edges(dst, i - c_begin, hi - c_begin, scan_n, at);
                         }
                         // Buffer pinned by the session. Two threads filling the two
                         // ends of one chunk each store, then load the other's edge:
@@ -1456,11 +1517,11 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                         // with the fence on both sides, one of them sees the other's
                         // stores (formal/range_edges.c). Paid only when the first
                         // look says "no".
-                        uniform = may_be_uniform_relaxed(dst, chunk_sz);
+                        uniform = may_be_uniform_relaxed(dst, scan_n);
                         if (!uniform)
                         {
                             std::atomic_thread_fence(std::memory_order_seq_cst);
-                            uniform = may_be_uniform_relaxed(dst, chunk_sz);
+                            uniform = may_be_uniform_relaxed(dst, scan_n);
                         }
                     }
                     else
@@ -1515,7 +1576,8 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                 continue; // the element path queued the chunk itself
             }
 
-            if (uniform) // 7. only a chunk that can be uniform
+            // 7. only a chunk that can be uniform -- or, on pattern, a motif (the completion rule)
+            if (uniform || completes_pattern_chunk(arr, c_begin, lo, hi, chunk_sz))
             {
                 queue_for_compression(arr, c_begin);
             }
@@ -1713,8 +1775,9 @@ void transform_ranges_by_blocks(Arr&        arr,
         if (std::tuple spans{load_source_span<Slot>(srcs, lo, hi, chunk_sz)...};
             (std::get<Slot>(spans).is_constant && ...))
         {
-            // Every source compressed on this span: one value, and the target
-            // chunk is not materialised for it.
+            // Every source compressed on this span: op once, one value. The target
+            // chunk is left as it is if it holds that constant already; otherwise
+            // it is materialised, filled and queued (fill_range_mt).
             const auto value = static_cast<T>(op(std::get<Slot>(spans).constant...));
             store_range_mt<true>(arr, lo, hi, [&value](std::size_t) -> const T& { return value; });
         }
@@ -1741,8 +1804,10 @@ void transform_ranges_by_blocks(Arr&        arr,
  *          session (copy_range_mt's protocol). Where every source is
  *          compressed on the span -- a chunked source whose chunk holds one
  *          value -- @p op is called once and the span is filled with its
- *          result (fill_range_mt's protocol): the target chunk is not
- *          materialised, and nothing is left for the compression pass.
+ *          result (fill_range_mt's protocol): nothing is written when the
+ *          target chunk already holds that constant; otherwise the chunk is
+ *          materialised, filled and queued, and the next compression pass
+ *          folds it back to the constant.
  *
  *          A source is a chunked array (any variant, any chunk size, any
  *          element type @p op accepts) or a contiguous container
