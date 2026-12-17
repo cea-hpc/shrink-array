@@ -48,6 +48,7 @@
  *          release of a shrinking resize).
  */
 
+#include <algorithm>   // std::max
 #include <cstddef>     // std::size_t
 #include <memory>      // std::allocator, std::construct_at
 #include <new>         // std::bad_alloc
@@ -322,18 +323,48 @@ template <typename T, typename... Args>
 }
 
 /**
+ * @brief Resize @p vec to @p count; the elements it gains are left unconstructed
+ *        (NoInitAllocator), for the caller's init loop.
+ * @details As vec.resize(count), except that a reallocation copies the kept
+ *          elements from a team when there are many (construct_range's threshold,
+ *          outside a region). std::vector copies them on the calling thread, and
+ *          so puts all their new pages on its NUMA node. Same growth of the
+ *          capacity as std::vector's.
+ */
+template <typename T>
+void resize_unfilled(NoInitVector<T>& vec, std::size_t count)
+{
+    static_assert(std::is_trivially_destructible_v<T>, "an unconstructed element must be safe to destroy");
+    if constexpr (build_config::threaded)
+    {
+        const std::size_t held = vec.size();
+        if (count > vec.capacity() && held * sizeof(T) >= first_touch_min_bytes && can_open_team())
+        {
+            NoInitVector<T> grown;
+            grown.reserve(std::max(count, 2 * held));
+            grown.resize(count); // allocated only
+            const T* const from = vec.data();
+            T* const       to   = grown.data();
+            construct_range(to, 0, held, [from, to](T* ptr) { std::construct_at(ptr, from[ptr - to]); });
+            vec.swap(grown);
+            return;
+        }
+    }
+    vec.resize(count);
+}
+
+/**
  * @brief Resize @p vec to @p count; the elements it gains are copies of @p value,
  *        constructed by a team when there are many (construct_range).
- * @details Keeps [0, min(old size, count)), as std::vector::resize(count, value). A
- *          reallocation copies the kept elements on the calling thread; a row
- *          filled from empty (every storage build) has none.
+ * @details Keeps [0, min(old size, count)), as std::vector::resize(count, value);
+ *          a reallocation copies them as resize_unfilled() does.
  */
 template <typename T>
 void resize_filled(NoInitVector<T>& vec, std::size_t count, const T& value)
 {
     static_assert(std::is_trivially_destructible_v<T>, "an unconstructed element must be safe to destroy");
     const std::size_t held = vec.size();
-    vec.resize(count); // the new tail is allocated, not constructed (NoInitAllocator)
+    resize_unfilled(vec, count); // the new tail is allocated, not constructed
     if (count > held)
     {
         construct_range(vec.data(), held, count, [&](T* ptr) { std::construct_at(ptr, value); });

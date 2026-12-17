@@ -106,6 +106,11 @@ the tag's checksum to the recipe.
   harness, left from the raw chunk arrays of 2025. Nothing called them: the arrays build their
   chunk list from a team (`parallel_storage_init.h`).
 
+- A growing `resize()` copies the descriptors of the kept chunks from a team when they take 2 MiB
+  or more, outside a region: `std::vector` copied them on the calling thread, and so placed their
+  pages on one NUMA node. Growing a `zero_any` array of 4.2 million chunks by 1/8, laptop:
+  33-41 ms to 21-25 ms at 8 threads, 35 ms to 28 ms at 20. `bulk_write_team_validation`.
+
 - The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
   0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
   `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new

@@ -35,7 +35,7 @@
 #include "chunk/log.h"                                  // CHUNK_LOG_ALWAYS
 #include "chunk/internal/chunk_size_policy.h"           // set_thread_chunk_size
 #include "chunk/internal/concept_array_chunk_element.h" // ArrayChunkElement
-#include "chunk/internal/parallel_storage_init.h"       // for_each_chunk
+#include "chunk/internal/parallel_storage_init.h"       // for_each_chunk, resize_unfilled
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
 #include "chunk/internal/in_t.h"                        // InT<T>
 #include "chunk/internal/teardown_probe.h"              // teardown_probe (rechunk=debug: the tmp teardown split)
@@ -427,7 +427,7 @@ void zero::Array<T, IntType>::resize(IntType newsz)
     }
 
     this->await_chunk_readers();
-    chunk_list_.resize(chunk_count_);
+    parallel_storage_init::resize_unfilled(chunk_list_, static_cast<std::size_t>(chunk_count_));
     Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
 
     if constexpr (chunk_config::use_fast_block_compression)

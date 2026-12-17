@@ -103,7 +103,8 @@
 #   bulk_write_team_validation the whole-array writes that take a team of
 #                           their own outside a region (copy construction and
 #                           assignment, assign, resize(n, val), a shrinking
-#                           resize's release) and zero_any's operator== equal a
+#                           resize's release, a growing resize's copy of a long
+#                           chunk list) and zero_any's operator== equal a
 #                           std::vector's, with the phase bracketed; inside a
 #                           region they stay on the calling thread.
 #   differential_validation random sequences of container operations on an
