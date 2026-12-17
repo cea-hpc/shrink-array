@@ -328,6 +328,68 @@ def test_an_interrupted_job_stops_the_pool(tmp_path):
     assert "🛑 [pool] P4: stopped by " in outs[1] and "this job (n2) claims nothing more" in outs[1]
 
 
+@pytest.mark.parametrize("signame, code", [("SIGTERM", 143), ("SIGKILL", -9)])
+def test_a_killed_job_keeps_its_timings(tmp_path, signame, code):
+    """scancel / ccc_mdel / the time limit (SIGTERM, then SIGKILL): the points
+    already timed are in bench_summary.csv and its kept copy. SIGTERM also
+    leaves the time to stop the pool and to close the events."""
+    import signal
+    _fake_tree(tmp_path / "root", tmp_path / "calls")
+    kept = tmp_path / "gui" / "P5-n1" / "bench_summary.csv"
+
+    def kill_in_perf(procs):
+        t0 = time.time()
+        while not kept.exists() and time.time() - t0 < 60:     # the first point is timed
+            time.sleep(0.02)
+        procs[0].send_signal(getattr(signal, signame))
+        if signame == "SIGTERM":
+            procs[0].send_signal(signal.SIGTERM)               # as timeout(1), twice
+
+    codes, outs = _run_pool(tmp_path, "P5", jobs=1, extra=["--skip-check"], on_start=kill_in_perf,
+                            env_extra={"FAKE_BENCH_SLEEP": "0.4"})
+    assert codes == [code], outs
+    arch = tmp_path / "out" / results_dir_name()
+    for p in (kept, arch / "pool_P5" / "n1" / "bench_summary.csv"):
+        with open(p) as f:
+            rows = list(csv.DictReader(f))
+        assert 1 <= len(rows) < 10 and rows[0]["Variant"] == "vector" and float(rows[0]["AvgTime_s"]) > 0
+    events = [json.loads(ln) for ln in (kept.parent / "events.jsonl").read_text().splitlines()]
+    if signame == "SIGTERM":
+        assert events[-1]["kind"] == "end" and events[-1]["interrupted"]
+        assert "Stopped from outside (SIGTERM" in outs[0]
+        assert (arch / ".pools" / "P5" / "stop").read_text().strip().endswith(": n1 interrupted")
+    else:
+        assert events[-1]["kind"] != "end"
+
+
+def test_sigterm_kills_the_ctest_tree(tmp_path):
+    """The ctest phase runs in a session of its own: a SIGTERM to the runner
+    takes its tree down too, no orphan test left to load the machine."""
+    import signal
+    pidfile = tmp_path / "pid"
+    code = ("import sys; from bench_runner import cli, runs\n"
+            "cli._raise_on_sigterm()\n"
+            "runs.run_capture_stdout_streaming(['bash', '-c', 'sleep 60 & echo $! > %s; wait'], {}, 50)\n" % pidfile)
+    p = subprocess.Popen([sys.executable, "-c", code], cwd=str(PYDIR), stderr=subprocess.DEVNULL)
+    t0 = time.time()
+    while not (pidfile.exists() and pidfile.read_text().strip()) and time.time() - t0 < 20:
+        time.sleep(0.02)
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=20) != 0
+
+    def alive(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    pid, t0 = int(pidfile.read_text()), time.time()
+    while alive(pid) and time.time() - t0 < 5:
+        time.sleep(0.05)
+    assert not alive(pid)
+
+
 def test_rerun_failed_replays_the_whole_pool(tmp_path):
     """--rerun-failed with --pool: the failures every job recorded, in one job."""
     _fake_tree(tmp_path / "root", tmp_path / "calls")

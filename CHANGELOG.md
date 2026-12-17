@@ -139,6 +139,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `bench_and_test.py` keeps its timings when it is stopped from outside (`scancel`, `ccc_mdel`, the
+  job's time limit, shrink_gui's stop): they were only written at the end of the campaign.
+  `bench_summary.csv` is rewritten after each measured point, so a `SIGKILL` loses the current one
+  only; `SIGTERM` now ends the run as Ctrl+C does (partial summary, "end" event, `--pool` stopped,
+  the ctest tree killed), with exit code 143.
+
 - `zero_any::Array<long double>` built with Clang: a write into a uniform chunk could crash
   (SIGSEGV). The marking filter read the read-only first-value buffer through a 16-byte atomic
   load, which Clang may emit as a compare-and-swap, a write to the processor (`cmpxchg16b`: seen

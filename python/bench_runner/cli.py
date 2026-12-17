@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Command line and the campaign itself (bench_and_test.py calls main())."""
 import os
+import signal
 import sys
 import time
 import argparse
@@ -473,6 +474,22 @@ def setup_outputs(args):
     print(f"📂 Output directory: {out_dir}")
 
 
+class Terminated(KeyboardInterrupt):
+    """SIGTERM: scancel / ccc_mdel, the job's time limit, shrink_gui's stop. A
+    KeyboardInterrupt, so that all that cleans up after Ctrl+C (the ctest tree
+    killed, the phase closed as interrupted) does after it too."""
+
+
+def _raise_on_sigterm():
+    """Turn the first SIGTERM into Terminated. The next ones are ignored, the
+    partial results being written (timeout(1) sends two: to its child, then to
+    its group) -- by a function, not SIG_IGN, which the children would inherit."""
+    def _first(_sig, _frame):
+        signal.signal(signal.SIGTERM, lambda _s, _f: None)
+        raise Terminated
+    signal.signal(signal.SIGTERM, _first)
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
@@ -495,7 +512,10 @@ def main():
     interrupted = False
     stopped_by = None       # --pool: another job stopped the pool (its "<job>: <why>")
 
+    terminated = False
+
     try:
+        _raise_on_sigterm()
         # --- Phase 0b: validation harnesses (ctest) ----------------------
         # First on purpose: quick, and a failure here reads better than the
         # same fault surfacing as a bench crash three phases later.
@@ -555,9 +575,11 @@ def main():
         with events.phase("fuzz", errors):
             run_fuzz_phase(args, extra_ldpath, errors)
 
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
         interrupted = True
-        print("\n\n⛔ User interrupt — writing partial results...")
+        terminated = isinstance(e, Terminated)
+        print("\n\n⛔ " + ("Stopped from outside (SIGTERM: job cancelled, or its time limit)" if terminated
+                          else "User interrupt") + " — writing partial results...")
         # --pool: this job's units left half done, an oracle it was making
         # never finished: the others stop at their next claim rather than
         # wait for it (a failed CASE stops nothing: recorded, and the job
@@ -585,7 +607,7 @@ def main():
                 summary_csv=args.summary_csv, errors_log=args.errors_log,
                 **({"stopped_by": stopped_by} if stopped_by else {}))
     # Stopped by another job of the pool: 1, its share of the campaign not done.
-    sys.exit(1 if errors or stopped_by else (130 if interrupted else 0))
+    sys.exit(1 if errors or stopped_by else (143 if terminated else 130 if interrupted else 0))
 
 
 if __name__ == "__main__":
