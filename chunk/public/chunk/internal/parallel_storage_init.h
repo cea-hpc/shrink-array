@@ -43,10 +43,9 @@
  *          otherwise. Never an orphaned `omp for`: an array built by each
  *          thread of a team would get 1/N of its chunks initialised, and one
  *          built under `omp single` would block on a barrier. use_own_team() is
- *          the library's only threshold rule; chunk_array_new::init_chunks
- *          wraps for_each_chunk(), and for_each_chunk_in() is its form with a
- *          per-thread state (the release of a shrinking resize). Do not pass
- *          local literals instead.
+ *          the library's only threshold rule (do not pass local literals instead),
+ *          and for_each_chunk_in() is for_each_chunk() with a per-thread state (the
+ *          release of a shrinking resize).
  */
 
 #include <cstddef>     // std::size_t

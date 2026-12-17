@@ -41,23 +41,6 @@ namespace shrink_array
 // instantiated only with Enabled=true (OpenMP); the serial build uses the <..., false>
 // specialisation. Chunk's own members compile in both modes.
 
-// Out of line on purpose, as operator delete[] below: see there.
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void* zero::ChunkThreadPolicy<T, Derived, Enabled>::operator new[](std::size_t sz)
-{
-    auto* chunks = static_cast<zero::Chunk<T>*>(::operator new(sz));
-    init_chunks_const_val(chunks, sz / sizeof(zero::Chunk<T>));
-    return static_cast<void*>(chunks);
-}
-
-// Out of line on purpose, as operator new[] above: avoids a false -Wmismatched-new-delete
-// (see zero_any::ChunkThreadPolicy::operator delete[] in zero_any_chunk_inline.h).
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void zero::ChunkThreadPolicy<T, Derived, Enabled>::operator delete[](void* ptr)
-{
-    ::operator delete(ptr);
-}
-
 template <typename T, typename Derived, bool Enabled>
 void zero::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_candidates(int              thr,
                                                                               CandidateTuples& compressible_chunks)

@@ -50,11 +50,6 @@
 #                           write in 7 per thread is deferred with no
 #                           compressor in sight, and the result must still
 #                           equal a std::vector's, bit for bit.
-#   chunk_array_new_validation  the variant's operator new[] hands back an
-#                           array whose every chunk is at the first constant,
-#                           at every size and from inside a parallel region as
-#                           well as outside. Nothing else covers it: the
-#                           library never array-news a chunk.
 #   mark_path_validation    a chunk written back to a constant everywhere is
 #                           compressed by the incremental path alone -- the
 #                           write marks it, the between-region pass compresses
@@ -459,13 +454,6 @@ foreach(_geom IN LISTS _rt_geometries)
       endif()
     endforeach()
     set(_rt_group ${_group})
-    # chunk_array_new_validation: the variant's operator new[] hands back an
-    # array whose every chunk is at the first constant. OpenMP builds only: the
-    # operators are the threaded *ThreadPolicy's (the serial specialisations
-    # declare none), and the harness calls them from an `omp single`.
-    if (CHUNK_OPENMP)
-      list(APPEND _group chunk_array_new_validation)
-    endif()
     # bits_container_validation: BitArray (zero_or_value::Array<Bit>) against
     # std::vector<bool>. zero_or_value libraries only, every geometry.
     if (_vname STREQUAL "zero_or_value")

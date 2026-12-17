@@ -433,7 +433,6 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/array_chunk_dirty_bitset_inline.h
         public/chunk/internal/bit_words.h
         public/chunk/internal/block_pass_precheck.h
-        public/chunk/internal/chunk_array_new.h
         public/chunk/internal/chunk_index_sample.h
         public/chunk/internal/chunk_size_policy_inline.h
         public/chunk/internal/churn_counters.h

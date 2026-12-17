@@ -16,7 +16,6 @@
 
 #pragma once
 
-#include <cstddef>     // std::size_t
 #include <cstdint>     // uint32_t / uintptr_t (the ring-log chunk id)
 #include <tuple>       // the candidate-list entries
 #include <type_traits> // std::is_same_v (concurrent-ops base)
@@ -35,9 +34,8 @@
 #include "chunk/internal/second_value_chunk_base.h" // SecondValueChunkBase
 #include "chunk/internal/chunk_stats.h"             // inc_chunk_write
 
-#include "chunk/internal/chunk_tuples.h"    // ZeroAnyCompOf, CandidateList
-#include "chunk/internal/immortal.h"        // Immortal / LazyImmortal: statics safe for global arrays
-#include "chunk/internal/chunk_array_new.h" // chunk_array_new::init_chunks (init_chunks_const_val)
+#include "chunk/internal/chunk_tuples.h" // ZeroAnyCompOf, CandidateList
+#include "chunk/internal/immortal.h"     // Immortal / LazyImmortal: statics safe for global arrays
 
 
 namespace shrink_array
@@ -236,15 +234,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
     using Base::is_not_bool;
     using Base::values_;
 
-    /// @brief Array-new for chunks: allocates and points every chunk at the
-    ///        first constant (init_chunks_const_val).
-    /// @warning `new zero_any::Chunk<T>[n]` runs the DEFAULT CONSTRUCTORS after this, overwriting
-    ///          that initialisation; it pays off only for a placement-new array. Nothing in
-    ///          the library array-news a chunk (zero::Array* hold a std::vector).
-    void* operator new[](std::size_t sz);
-    /// @brief Matching array-delete.
-    void operator delete[](void* ptr);
-
     /*!
      * \brief Materialise this chunk's buffer (allocate + fill + CAS-publish),
      *        for a specific thread. Non-bool only.
@@ -336,18 +325,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      *      writer, no pass, no reader): the refill's source.
      */
     void release_buffer(ConstSlot* const_slot, SecondValueRef<T> second_value_slot, int thr_rank);
-
-  private:
-    /// @brief Point @p count freshly allocated chunks at the first constant.
-    /// @details Parallel past 500 chunks, and only when called from OUTSIDE a
-    ///          parallel region (inside one it stays on the calling thread: an
-    ///          allocation is made by one thread, and an orphaned `omp for`
-    ///          would hang waiting for the others). Shared by the three
-    ///          variants -- chunk_array_new::init_chunks.
-    static void init_chunks_const_val(Derived* chunks, std::size_t count) noexcept
-    {
-        chunk_array_new::init_chunks(chunks, count, [](Derived& chunk) { chunk.init_after_constructor(); });
-    }
 };
 
 /**

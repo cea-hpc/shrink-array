@@ -102,6 +102,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- Removed: the array-new and array-delete operators of the chunk classes, with their header and
+  harness, left from the raw chunk arrays of 2025. Nothing called them: the arrays build their
+  chunk list from a team (`parallel_storage_init.h`).
+
 - The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
   0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
   `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new
