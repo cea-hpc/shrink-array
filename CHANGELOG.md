@@ -139,6 +139,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_any::Array<long double>` built with Clang: a write into a uniform chunk could crash
+  (SIGSEGV). The marking filter read the read-only first-value buffer through a 16-byte atomic
+  load, which Clang may emit as a compare-and-swap, a write to the processor (`cmpxchg16b`: seen
+  with clang 18, `-march=native`). Elements wider than 8 bytes are no longer read that way, as with
+  GCC, except by clang 23 or later with AVX, whose load is a plain one.
+  `second_value_registry_validation`, case G.
+
 - Serial dynamic builds with `CHUNK_DYN_MAX_SIZE` at 65536 or more: a chunk of 65536 elements or
   more never compressed again once written (`zero`, `zero_or_value`), its 16-bit counters unable to
   reach the chunk size; the values stayed right. The counters are 32-bit in those builds only
