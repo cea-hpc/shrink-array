@@ -26,7 +26,8 @@
  *        arenas, where the append-buffer and its replay carry the writes (five writes of
  *        each element by one thread: the replay keeps the last); assign() of every element,
  *        then chunk-aligned writes of a part or of whole chunks in the same phase, constants
- *        and others: the later write wins over the replay.
+ *        and others: the later write wins over the replay; and the reverse, spans that fail
+ *        then assign() to a part of their elements: the assign() wins over finish(f).
  *
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON, for CUDA or HIP
  *          (-DCHUNK_DEVICE_LANGUAGE). Each round checks every element, the materialised
@@ -566,6 +567,82 @@ void run_then_write(std::int64_t n, std::int64_t lo, std::int64_t hi, const char
     }
 }
 
+/// @brief assign() of [@p lo, @p hi): @p c, or a value of i if @p c is negative.
+template <unsigned int S, sd::Variant V>
+__global__ void assign_range(sd::Writer<double, S, V> w, std::int64_t lo, std::int64_t hi, double c)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = lo + blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; i < hi; i += stride)
+    {
+        w.assign(i, c < 0.0 ? static_cast<double>(i) + 0.5 : c);
+    }
+}
+
+/// @brief a(i) = load(i) + 1 over [@p lo, @p hi): the load finds the appends of an earlier kernel.
+template <unsigned int S, sd::Variant V>
+__global__ void add_one(sd::Writer<double, S, V> w, std::int64_t lo, std::int64_t hi)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = lo + blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; i < hi; i += stride)
+    {
+        w.assign(i, w.load(i) + 1.0);
+    }
+}
+
+/// @brief Writer::write of every element into an arena of one buffer, nearly every span failed,
+///        then in the same phase assign() of the middle half (the array's constant, then others)
+///        and one more added to its first 1000 elements:
+///        finish(f), which writes the spans last, must keep those. With @p around, assign() of all
+///        before and the same write of the first half after: each order in one phase. With
+///        @p pending, a finish() without f first, which leaves the spans to finish(f).
+template <unsigned int S, sd::Variant V>
+void run_write_then_assign(std::int64_t n, bool around, bool pending)
+{
+    for (const double late : {0.0, -1.0})
+    {
+        const Later             f{false};
+        sd::Array<double, S, V> a(n, 1, 0.0, 4 * static_cast<unsigned long long>(n));
+        const auto              w = a.writer();
+        if (around)
+        {
+            assign_range<S, V><<<64, 256>>>(w, 0, n, 3.0);
+        }
+        sd::kernels::for_each_chunk<256><<<64, 256>>>(w, 0, n, f);
+        assign_range<S, V><<<64, 256>>>(w, n / 4, 3 * n / 4, late);
+        add_one<S, V><<<16, 256>>>(w, n / 4, n / 4 + 1000); // few: each load scans the append-buffer
+        if (around)
+        {
+            sd::kernels::for_each_chunk<256><<<64, 256>>>(w, 0, n / 2, f);
+        }
+        bool threw = false;
+        if (pending)
+        {
+            try
+            {
+                a.finish();
+            }
+            catch (const std::exception&)
+            {
+                threw = a.spans_pending() != 0;
+            }
+        }
+        a.finish(f);
+        const std::vector<double> got   = a.to_host();
+        long                      wrong = 0;
+        for (std::int64_t i = 0; i < n; ++i)
+        {
+            const bool   kept = i >= (around ? n / 2 : n / 4) && i < 3 * n / 4;
+            const double plus = i < n / 4 + 1000 ? 1.0 : 0.0;
+            const double want = !kept ? f(i) : (late < 0.0 ? static_cast<double>(i) + 0.5 : late) + plus;
+            wrong += got[static_cast<std::size_t>(i)] == want ? 0 : 1;
+        }
+        char line[160];
+        std::snprintf(line, sizeof line, "S=%u, %s%s%s: %ld wrong", S, around ? "assign, write, assign, write" : "write, assign",
+                      late < 0.0 ? "" : " the constant", pending ? ", finish() first" : "", wrong);
+        expect(wrong == 0 && threw == pending && a.arena().in_use() == a.materialised(), line);
+    }
+}
+
 int main()
 {
     std::printf("device_assign_validation: Writer::assign / load against a host mirror\n");
@@ -593,6 +670,16 @@ int main()
         run_then_write<1024, any>(m, 100, m - 200, "zero_any, a part,");
         run_then_write<256, two>(m, 0, m, "zero_or_value, all,");
         run_then_write<1024, zero>(m, 0, m, "zero, all,");
+        std::printf("[failed spans, then assign() in the same phase, arena=1]\n");
+        for (const bool around : {false, true})
+        {
+            for (const bool pending : {false, true})
+            {
+                run_write_then_assign<256, any>(m, around, pending);
+                run_write_then_assign<1024, zero>(m, around, pending);
+                run_write_then_assign<16384, two>(m, around, pending); // deduplicated on the host
+            }
+        }
     }
     catch (const std::exception& e)
     {

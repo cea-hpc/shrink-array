@@ -160,6 +160,9 @@ the tag's checksum to the recipe.
 - GPU: `Writer::assign` then `Writer::write` (or `parallel_for_chunks`, `fill_range`) on the same
   elements in one phase: if the arena had run out, `finish()` replayed the older `assign()` values
   over the later ones, with no error. `device_assign_validation`, "then chunk-aligned writes".
+  The reverse too: spans of `Writer::write` that failed, then `assign()` to their elements, and
+  `finish(f)` put the spans' values back. Same validation, "failed spans,
+  then assign()".
 
 - GPU: `md::reduce_tiles` and `md::update_tiles` on a `pattern` array took a motif chunk for a
   uniform tile: wrong results, with no error. New `View::one_constant(c)`: no buffer and no motif.

@@ -218,9 +218,19 @@ chunk en constante, et elle publie un buffer frais même quand elle couvre tout 
 élément écrit a son bit, et le rejeu l'omet. Si l'arène est toujours épuisée, sa plage échoue, et
 `finish(f)` l'écrit après le rejeu. Jusqu'en décembre 2026 elle ne faisait rien de cela : 16128
 éléments sur 16384 reprenaient leur ancienne valeur, sans erreur (`device_assign_validation`,
-"then chunk-aligned writes"). L'ordre inverse n'est pas traité : une plage qui a échoué, puis un
-`assign()` de ses éléments dans un noyau suivant de la même phase, et `finish(f)` écrit la plage en
-dernier. Appeler `finish(f)` entre les deux.
+"then chunk-aligned writes").
+
+L'ordre inverse : une plage échoue, puis un noyau suivant de la phase appelle `assign()` sur ses
+éléments. `finish(f)` écrit la plage après le rejeu ; ces `assign()` sont donc écrits une troisième
+fois, après elle. Un échec note le chunk (un second bit à côté de `appended`), pour que chaque
+écriture suivante y laisse une trace, son bit ou une entrée. Une entrée contient, au-dessus de son
+indice (les bits que size() laisse libres dans les 64), le nombre de plages déjà en échec : celles de
+numéro inférieur précèdent l'ajout, les autres le suivent. Avant le rejeu, `keep_late()` liste les
+éléments des plages en échec dont le dernier ajout suit leur dernière plage, ou dont le bit est mis ;
+`replay_late()` les écrit une fois les plages écrites (au `finish(f)` suivant si celui-ci n'a pas de
+`f`). Le coût : un bit par chunk, et du temps seulement dans une phase où une plage a échoué. Avec 2^40
+éléments, une entrée compte 2^23 plages ; une phase qui en rate plus et qui ajoute le dit dans
+l'exception de `finish()`.
 
 ### 3.5 La fin de la phase
 
