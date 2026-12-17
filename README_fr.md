@@ -490,12 +490,14 @@ changé d'une version à l'autre : [CHANGELOG.md](CHANGELOG.md) (en anglais).
 shrink-array en est à la version 0.4 : avant la 1.0, une version mineure peut changer
 l'interface ([politique de versions](CHANGELOG.md)). Chaque push lance les vérifications des
 sources, les builds GCC 14 (OpenMP, série et threads std avec oneTBB), les tests de validation, le backend std
-sous ThreadSanitizer et les modèles GenMC, le build OpenMP sur x86-64 et sur AArch64, un projet qui
-consomme la bibliothèque par `FetchContent` ([CI](.github/workflows/ci.yml)) ; chaque nuit, les
+sous ThreadSanitizer, le build OpenMP sur x86-64 et sur AArch64, les modèles des protocoles compilés
+en programmes natifs, un projet qui consomme la bibliothèque par `FetchContent`
+([CI](.github/workflows/ci.yml)) ; chaque nuit, les
 builds AArch64 trop longs pour un push -- le backend std sous ThreadSanitizer, le build `_dyn` --
 et, sur x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, les plus anciens
 compilateurs pris en charge (GCC 13, Clang 18) et la recette Spack installée depuis le dépôt
-([nightly](.github/workflows/nightly.yml)).
+([nightly](.github/workflows/nightly.yml)). GenMC lui-même se lance à la main, quand une
+modification touche un protocole (`formal/run_genmc.sh`) : aucun des deux workflows ne l'installe.
 
 Le retour le plus utile est un essai sur vos données : si la bibliothèque économise de
 la mémoire dans votre code -- ou n'en économise pas --
