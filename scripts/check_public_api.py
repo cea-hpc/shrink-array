@@ -39,6 +39,7 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*"((?:chunk|fast_allocators)/[^"]+)"', r
 INTERNAL_CLIENTS = (
     "examples/validation/",                       # the harnesses: white-box tests
     "examples/shrink_bench/",                     # the benchmark: counters, pools, ring log
+    "examples/common/baseline_vector.h",          # the std::vector baseline: pmp::parallel_for, every backend
     "examples/access_cost/access_cost_pattern.cpp",  # the motif census walks the chunk list
     "examples/multi_mat/",                        # in_parallel_region, print_info_chunk: not public yet
 )

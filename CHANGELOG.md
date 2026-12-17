@@ -111,6 +111,11 @@ the tag's checksum to the recipe.
   pages on one NUMA node. Growing a `zero_any` array of 4.2 million chunks by 1/8, laptop:
   33-41 ms to 21-25 ms at 8 threads, 35 ms to 28 ms at 20. `bulk_write_team_validation`.
 
+- `simple_array_vector`, `access_cost_pattern` and the vector materials of `multi_mat` use
+  `shrink_bench`'s `BaselineVector`, moved to `examples/common/`: a `std::vector` zeroed in
+  parallel. Their plain `std::vector` was zeroed by one thread, all its pages on that thread's
+  NUMA node. Their vector times do not compare with earlier runs.
+
 - The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
   0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
   `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new

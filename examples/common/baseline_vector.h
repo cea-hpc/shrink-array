@@ -16,7 +16,8 @@
 
 /**
  * @file baseline_vector.h
- * @brief The std::vector of the baseline build, zeroed in parallel.
+ * @brief The std::vector the examples and shrink_bench compare the chunked
+ *        arrays with, zeroed in parallel.
  *
  * `std::vector<T> v(n)` value-initialises its n elements: one thread writes
  * every byte. That costs the creation time, and it places every page on that

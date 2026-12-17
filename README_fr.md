@@ -342,7 +342,7 @@ threads et retombe vers 12 à 128.
 
 **Une référence équitable.** Le `std::vector` de ces mesures (`shrink_bench_<backend>_vector_*`) est un
 vrai `std::vector`, dont la mise à zéro est parallèle
-([examples/shrink_bench/baseline_vector.h](examples/shrink_bench/baseline_vector.h)). Un
+([examples/common/baseline_vector.h](examples/common/baseline_vector.h)). Un
 `std::vector<T> v(n)` ordinaire initialise ses `n` éléments sur le seul thread qui le
 construit : la création est séquentielle, et sur un nœud à plusieurs sockets toutes les pages
 sont placées sur le nœud NUMA de ce thread (*first touch*), si bien que chaque boucle

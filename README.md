@@ -332,7 +332,7 @@ to 37), while `std::vector` peaks near 22 at 64 threads and drops to about 12 at
 
 **A fair baseline.** The `std::vector` of these runs (`shrink_bench_<backend>_vector_*`) is a real
 `std::vector` whose zeroing is parallel
-([examples/shrink_bench/baseline_vector.h](examples/shrink_bench/baseline_vector.h)). A plain
+([examples/common/baseline_vector.h](examples/common/baseline_vector.h)). A plain
 `std::vector<T> v(n)` value-initialises its `n` elements on the one thread that constructs it:
 the creation is serial, and on a multi-socket node every page lands on that thread's NUMA node
 (first touch), so every parallel loop afterwards reads remote memory. The chunked arrays
