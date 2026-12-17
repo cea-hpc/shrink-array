@@ -168,6 +168,11 @@ the tag's checksum to the recipe.
   uniform tile: wrong results, with no error. New `View::one_constant(c)`: no buffer and no motif.
   `kokkos_mdspan_validation`, "motif tiles".
 
+- GPU: more than two failed spans of `Writer::write` per chunk in one phase (a caller's own kernel,
+  the arena exhausted) made every later `finish()` of the array throw. The phase is now finished: the
+  spans the list holds are written, the others reported once ("spans lost"), and the array goes on.
+  `device_write_validation`, "four spans a chunk".
+
 - GPU: an arena made with no buffer whose first growth passed its virtual range could later grow an
   ordinary arena as if it were the range, its length past its allocation: buffers out of bounds.
   `device_arena_validation`, "outgrown at once".

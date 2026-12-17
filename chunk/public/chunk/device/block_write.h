@@ -94,7 +94,7 @@ struct Span
 struct WriteCounters
 {
     unsigned long long n_lost;     ///< entries of the lost list (past its capacity: an error)
-    unsigned long long n_failed;   ///< entries of the failed-span list (past its capacity: an error)
+    unsigned long long n_failed;   ///< entries of the failed-span list (past its capacity: spans lost)
     unsigned long long cas_lost;   ///< publications that lost their CAS
     unsigned long long n_append;   ///< entries of the append-buffer (past its capacity: writes lost)
     unsigned long long claim_wait; ///< assign() calls that waited for another thread's claim

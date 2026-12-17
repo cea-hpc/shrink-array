@@ -574,6 +574,10 @@ class Array
     /// @brief The end of a write phase whose kernels called Writer::write with @p f: settles
     ///        the fresh buffers, writes the spans the arena could not serve again after
     ///        growing it (as often as needed), gives the lost buffers back. Waits.
+    /// @throws std::runtime_error if the kernels failed more spans than their list holds (two
+    ///         per chunk): those past it are not written. The phase is finished as after an
+    ///         overflow of the append-buffer (finish()), and the arena has grown by more than a
+    ///         buffer per chunk: the same phase run again fits.
     template <int BLOCK = default_block, typename F>
     void finish(const F& f);
 
@@ -1027,9 +1031,9 @@ class Array
 // ---------------------------------------------------------------------------
 
 /// @details The failed-span list holds two spans per chunk (a chunk-aligned loop fails once
-///          per chunk at most; a caller's kernel may have more spans per chunk, past that the
-///          phase throws). The lost list holds one buffer per buffer of the arena: a buffer is
-///          lost at most once per take (fit_lost_list() follows the arena's growth).
+///          per chunk at most; a caller's kernel may have more spans per chunk, past that
+///          finish() reports the spans lost). The lost list holds one buffer per buffer of the
+///          arena: a buffer is lost at most once per take (fit_lost_list() follows the arena's growth).
 template <typename T, unsigned int S, Variant V>
 Array<T, S, V>::Array(std::int64_t       n,
                       unsigned long long arena_buffers,
@@ -1263,7 +1267,19 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
     // 37x to 57x the flat time for those phases).
     unsigned long long demand = first.fresh; // the buffers this phase needed (keep_headroom)
     // The spans this phase left; not those an earlier finish() did, whose late writes are kept.
-    const unsigned long long spans = spans_pending_ == 0 && first.n_failed <= failed_capacity_ ? first.n_failed : 0;
+    const unsigned long long listed     = first.n_failed < failed_capacity_ ? first.n_failed : failed_capacity_;
+    const unsigned long long spans      = spans_pending_ == 0 ? listed : 0;
+    const unsigned long long spans_lost = first.n_failed - listed; // never stored
+    if (spans_lost != 0)
+    {
+        // As the append-buffer's overflow: the spans listed are written, the others reported at
+        // the end. Thrown from here, the count stayed past the capacity and every later finish()
+        // threw again.
+        WriteCounters c{};
+        copy(&c, counters_, 1);
+        c.n_failed = listed;
+        copy(counters_, &c, 1);
+    }
     if (spans != 0 && first.n_append == 0)
     {
         keep_late(spans, 0, nullptr);
@@ -1285,11 +1301,6 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
     {
         WriteCounters c{};
         copy(&c, counters_, 1);
-        if (c.n_failed > failed_capacity_)
-        {
-            throw std::runtime_error("shrink_array::device::Array::finish: " + std::to_string(c.n_failed) +
-                                     " failed spans, past the capacity of the list");
-        }
         if (c.n_failed == 0)
         {
             spans_pending_ = 0; // every span written, those of an earlier finish() included
@@ -1356,6 +1367,12 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
         what += (what.empty() ? "" : "; ") + std::to_string(appends_lost_) +
                 " writes lost (append-buffer full: a larger one, or a larger arena); the array holds the others";
         appends_lost_ = 0;
+    }
+    if (spans_lost != 0)
+    {
+        what += (what.empty() ? "" : "; ") + std::to_string(spans_lost) +
+                " Writer::write spans lost (the arena exhausted, more failed spans than their list holds); the array "
+                "holds the others";
     }
     if (spans_pending_ != 0)
     {

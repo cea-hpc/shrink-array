@@ -36,15 +36,20 @@
  *          zero_or_value: the same rounds with the second value 2.5, then 1.5 from round 4 on;
  *          the model folds only to +0.0 and the current second value, and the chunks folded to
  *          2.5 keep reading it once the second value has changed.
+ *
+ *          Four spans per chunk on an arena of one buffer overflow the failed-span list (two
+ *          per chunk): finish(f), or finish() then finish(f), reports the spans lost once, the
+ *          array holds the others and takes the next phases.
  */
 
-#include <algorithm> // std::all_of, std::count, std::fill, std::max, std::min, std::shuffle
+#include <algorithm> // std::all_of, std::count, std::equal, std::fill, std::max, std::min, std::shuffle
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::snprintf
 #include <cstring>   // std::memcmp
 #include <exception> // std::exception
-#include <stdexcept> // std::invalid_argument
+#include <stdexcept> // std::invalid_argument, std::runtime_error
 #include <random>    // std::mt19937_64
+#include <string>    // std::string
 #include <vector>    // std::vector
 
 #include "chunk/device/array.h"   // device::Array, Writer
@@ -300,6 +305,93 @@ void run(unsigned           seed,
     sd::release(d_target);
 }
 
+/// @brief What @p finish threw, empty if nothing.
+template <typename Finish>
+std::string thrown_by(const Finish& finish)
+{
+    try
+    {
+        finish();
+    }
+    catch (const std::runtime_error& e)
+    {
+        return e.what();
+    }
+    return {};
+}
+
+/// @brief More failed spans than their list holds. @p bare: finish() first, then finish(f).
+template <sd::Variant V>
+void run_span_overflow(bool bare)
+{
+    constexpr int          BLOCK  = 32;
+    constexpr unsigned int S      = 256;
+    constexpr std::int64_t chunks = 64;
+    constexpr std::int64_t n      = chunks * S;
+    constexpr std::int64_t span   = S / 4;
+    constexpr long         spans  = 4 * chunks;
+    std::printf("[%sfour spans a chunk, arena of one buffer%s]\n", variant_name(V), bare ? ", finish() first" : "");
+    sd::Array<double, S, V> a(n, 1);
+    std::vector<double>     target(static_cast<std::size_t>(n));
+    std::vector<Range>      ranges;
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        target[static_cast<std::size_t>(i)] = static_cast<double>(1 + i);
+    }
+    for (std::int64_t lo = 0; lo < n; lo += span)
+    {
+        ranges.push_back({lo, lo + span});
+    }
+    double* const d_target = sd::allocate<double>(target.size());
+    Range* const  d_ranges = sd::allocate<Range>(ranges.size());
+    sd::copy(d_target, target.data(), target.size());
+    sd::copy(d_ranges, ranges.data(), ranges.size());
+    const FromArray f{d_target};
+    const auto      phase = [&] { write_ranges<BLOCK, S, V><<<64, BLOCK>>>(a.writer(), d_ranges, spans, f); };
+    const auto      whole = [&]
+    {
+        const std::vector<double> got = a.to_host();
+        return std::equal(got.begin(), got.end(), target.begin(), same_bits);
+    };
+
+    phase();
+    sd::synchronize();
+    const unsigned long long failed   = a.write_counters().n_failed;
+    const unsigned long long listed   = 2 * static_cast<unsigned long long>(chunks) + 1;
+    const unsigned long long expected = failed > listed ? failed - listed : 0;
+    expect(expected != 0, "the list overflows");
+    const std::string lost = std::to_string(expected) + " Writer::write spans lost";
+    if (bare)
+    {
+        const std::string what = thrown_by([&] { a.finish(); });
+        expect(what.find(lost) != std::string::npos, "finish() reports the spans lost");
+        expect(a.spans_pending() == listed, "and keeps those of the list for finish(f)");
+        expect(thrown_by([&] { a.template finish<BLOCK>(f); }).empty(), "finish(f) writes them, nothing reported again");
+    }
+    else
+    {
+        const std::string what = thrown_by([&] { a.template finish<BLOCK>(f); });
+        expect(what.find(lost) != std::string::npos, "finish(f) reports the spans lost");
+    }
+    expect(a.spans_pending() == 0, "no span left");
+    const std::vector<double> got     = a.to_host();
+    unsigned long long        missing = 0;
+    bool                      others  = true;
+    for (const Range& r : ranges)
+    {
+        // A span is written whole or not at all.
+        const bool none = std::all_of(got.begin() + r.lo, got.begin() + r.hi, [](double x) { return same_bits(x, 0.0); });
+        missing += none ? 1 : 0;
+        others = others && (none || std::equal(got.begin() + r.lo, got.begin() + r.hi, target.begin() + r.lo, same_bits));
+    }
+    expect(others && missing == expected, "the array holds every other span");
+    expect(thrown_by([&] { a.finish(); }).empty(), "the next finish() has nothing to report");
+    phase();
+    expect(thrown_by([&] { a.template finish<BLOCK>(f); }).empty() && whole(), "the same phase again: every span written");
+    sd::release(d_ranges);
+    sd::release(d_target);
+}
+
 } // namespace
 
 int main()
@@ -340,6 +432,12 @@ int main()
         {
             sd::Array<double, 256, zov> b(1024, 4, 2.5);
             expect(b.second_value() == 2.5, "zero_or_value: a constant other than T{} is the second value");
+        }
+        for (const bool bare : {false, true})
+        {
+            run_span_overflow<sd::Variant::zero_any>(bare);
+            run_span_overflow<zero>(bare);
+            run_span_overflow<zov>(bare);
         }
     }
     catch (const std::exception& e)
