@@ -912,7 +912,19 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(this Derived
             }
         }
 
-        const auto init_func = [need_set_second_value, second_value_slot](T* ptr)
+        // The constant the buffer is filled from, and the one the CAS expects: the
+        // same load. Filled from the slot and published against whatever constant the
+        // chunk held at CAS time, a chunk that another thread materialised, wrote and
+        // a pass recompressed to another second value meanwhile took a buffer of the
+        // OLD value (its writes lost). Without a writer flag (alloc_chunk()) nothing
+        // keeps that pass away. A chunk no longer at that constant: nothing done, the
+        // caller looks again (alloc_chunk() loops while the chunk is constant).
+        T* const seen = self.SecondValueChunkBase<T, Derived>::values_load();
+        if (need_set_second_value ? !Derived::is_second_value_ptr_of(seen) : seen != Base::first_value_ptr())
+        {
+            return;
+        }
+        const auto init_func = [need_set_second_value, seen](T* ptr)
         {
             if (!need_set_second_value)
             {
@@ -921,7 +933,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(this Derived
             else
             {
                 // Object-level fill: safe for any T (complex...).
-                std::fill_n(ptr, shrink_array::alloc_chunk_count(), second_value_slot.get());
+                std::fill_n(ptr, shrink_array::alloc_chunk_count(), Derived::second_value_from_ptr(seen));
             }
         };
 
@@ -929,13 +941,9 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(this Derived
         // where zero_any::Chunk's alias is private (clang rejects it; gcc lets it through).
         T* values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
 
-        self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(values_loc, thr_rank,
-                                                                    [&self, need_set_second_value](T* const_ptr)
-                                                                    {
-                                                                        // One CAS on the specific constant pointer.
-                                                                        return self.compare_and_swap(
-                                                                            const_ptr, need_set_second_value);
-                                                                    });
+        self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(
+            values_loc, thr_rank, [&self, seen, need_set_second_value](T* new_ptr)
+            { return self.compare_and_swap(new_ptr, seen, need_set_second_value); });
     }
 
     else
@@ -972,8 +980,13 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(this De
         T* values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
 
         self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(
-            values_loc, thr_rank, [&self, need_set_second_value](bool* const_ptr)
-            { return self.compare_and_swap(const_ptr, need_set_second_value); });
+            values_loc, thr_rank,
+            [&self, need_set_second_value](bool* const_ptr)
+            {
+                return self.compare_and_swap(
+                    const_ptr, need_set_second_value ? SecondValueRegistry<T>::m_ptr.data() : Base::first_value_ptr(),
+                    need_set_second_value);
+            });
     }
     else
     {
@@ -1274,35 +1287,14 @@ template <typename T, typename Derived>
 template <typename T, typename Derived>
 [[nodiscard]] bool zero_any::ChunkConcurrentOps<T, Derived>::compare_and_swap(this Derived& self,
                                                                               T*            values_loc,
+                                                                              T*            expected,
                                                                               bool expected_second_value) noexcept
 {
-    // A chunk's second constant IS its values pointer (no per-chunk copy). The CAS must
-    // still expect a CONSTANT, never "whatever values holds now": if another thread
-    // materialised the chunk since the caller looked, values is its buffer, and a CAS
-    // expecting it would replace that buffer -- and its write -- by ours (a lost write).
-    // So if the loaded pointer is not in the second-value region, report failure without
-    // attempting the CAS; the caller recycles our buffer.
-    T* expected = nullptr;
-    if constexpr (is_not_bool)
-    {
-        if (expected_second_value)
-        {
-            expected = self.values_load();
-            if (!Holder::is_second_value_ptr(expected))
-            {
-                return true; // failed: someone else materialised it first
-            }
-        }
-        else
-        {
-            expected = Base::first_value_ptr();
-        }
-    }
-    else
-    {
-        expected = expected_second_value ? Holder::m_ptr.data() : Base::first_value_ptr();
-    }
-
+    // @p expected is the constant the caller filled @p values_loc from, loaded before
+    // the fill: never "whatever values holds now". If another thread materialised the
+    // chunk since, values is its buffer and a CAS expecting it would replace that buffer
+    // -- and its write -- by ours; if a pass then compressed it to another second value,
+    // ours holds the old one. Either way the CAS fails and the caller recycles our buffer.
     // Spelled out, not self.Base::: name lookup in `self` finds zero_any::Chunk's own
     // private Base alias first (clang rejects it).
     const bool failed = self.SecondValueChunkBase<T, Derived>::compare_and_swap_gen(values_loc, expected);
@@ -1449,7 +1441,9 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  co
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::alloc_chunk(this Derived& self, SecondValueRef<T> second_value_slot)
 {
-    if (self.is_constant())
+    // A loop, not an if: create_value() gives up when the chunk left the constant it
+    // read (materialised and recompressed by others meanwhile); it is looked at again.
+    while (self.is_constant())
     {
         // From the constant the chunk holds: filled with the first one, a
         // chunk compressed to a second value read T{} from then on.
@@ -1471,7 +1465,7 @@ void zero_any::ChunkImpl<T, Derived>::alloc_chunk(this Derived&        self,
                                                   SecondValueRef<T>    second_value_slot,
                                                   [[maybe_unused]] int thr_rank)
 {
-    if (self.is_constant())
+    while (self.is_constant()) // see alloc_chunk(second_value_slot)
     {
         if constexpr (chunk_config::stats)
         {

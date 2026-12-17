@@ -155,6 +155,46 @@ class SizeCell // NOSONAR(cpp:S3624): the cell is the unique_ptr's; a copy makes
 
 /// @brief The index-type-independent part of a chunked array of ChunkT (see the description at the top of
 ///        this file).
+
+namespace internal
+{
+/// @brief The next InstanceSerial (0 is never handed out).
+inline std::atomic<std::uint64_t> g_next_instance_serial{1};
+
+/**
+ * @brief A number no other array object of the process ever had: what tells
+ *        an array from a later one built at the same address.
+ * @details It names the OBJECT, not its contents: a copy or a move
+ *          construction takes a new number, an assignment (copy, move, swap,
+ *          rechunk_to()) leaves both numbers where they are.
+ */
+class InstanceSerial
+{
+  public:
+    InstanceSerial() noexcept : value_(g_next_instance_serial.fetch_add(1, std::memory_order_relaxed)) {}
+    InstanceSerial(const InstanceSerial& /*other*/) noexcept : InstanceSerial() {}
+    InstanceSerial(InstanceSerial&& /*other*/) noexcept : InstanceSerial() {}
+    InstanceSerial& operator=(const InstanceSerial& /*other*/) noexcept // NOLINT(cert-oop54-cpp): nothing to copy
+    {
+        return *this;
+    }
+    InstanceSerial& operator=(InstanceSerial&& /*other*/) noexcept
+    {
+        return *this;
+    }
+    ~InstanceSerial() = default;
+
+    /// @brief The number.
+    [[nodiscard]] std::uint64_t value() const noexcept
+    {
+        return value_;
+    }
+
+  private:
+    std::uint64_t value_;
+};
+} // namespace internal
+
 template <typename ChunkT>
 class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 {
@@ -173,6 +213,12 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     [[nodiscard]] unsigned int alloc_key() const noexcept
     {
         return alloc_key_;
+    }
+    /// @brief A number unique to this array object in the process: an array
+    ///        built later at the same address has another (RechunkDecider).
+    [[nodiscard]] std::uint64_t instance_serial() const noexcept
+    {
+        return instance_serial_.value();
     }
     /// @brief Number of live chunks.
     [[nodiscard]] int chunk_count() const noexcept
@@ -323,8 +369,11 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
      *          madvises them away. At a sequential point only (destructor,
      *          rechunk_to): the drain opens its own region. Key 0 (the shared
      *          pool): nothing to give back per array.
+     * @param retire destroy the set too (TypeState::retire_alloc_key()). The key stays the
+     *          array's: a resize() after a clear() registers it again. False for the old
+     *          storage of a re-chunk, whose slabs rechunk_to() sweeps first.
      */
-    void drain_own_reuse_list() noexcept;
+    void drain_own_reuse_list(bool retire) noexcept;
 
     /**
      * @brief Chunk-size policy — the single home for chunk geometry.
@@ -346,6 +395,8 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     internal::SizeCell elem_count_;
 
     int array_id_{0}; ///< Identity of this array in the per-type registries.
+    /// This object's number (instance_serial()): never exchanged, never copied.
+    internal::InstanceSerial instance_serial_{};
     /// @brief Number of arrays of this element type created so far (source of
     ///        array_id), all index types together: array_id indexes the per-T
     ///        tables of the proxies.

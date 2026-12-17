@@ -49,7 +49,7 @@
 #include <vector>    // std::vector
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
-#include "chunk/range_ops.h"             // fill_range, copy_range
+#include "chunk/range_ops.h"             // fill_range, copy_range, fill_range_mt, copy_range_mt
 #include "chunk/runtime.h"               // Runtime::init
 #include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
 #include "chunk/config.h"                // chunk_config::use_zero_or_value*, use_compression_with_counter
@@ -457,6 +457,75 @@ int run_compound_case(Op op)
     return bad ? 1 : 0;
 }
 
+enum class Tail
+{
+    fill,
+    copy,
+    fill_mt,
+    copy_mt
+};
+
+const char* tail_name(Tail kind)
+{
+    switch (kind)
+    {
+        case Tail::fill:
+            return "fill_range";
+        case Tail::copy:
+            return "copy_range";
+        case Tail::fill_mt:
+            return "fill_range_mt";
+        default:
+            return "copy_range_mt";
+    }
+}
+
+/// A partial last chunk made uniform by a bulk write (audit B4): an array of one chunk and a
+/// half, every chunk materialised with plain values, then the whole array written at the
+/// compressible constant (0 for zero, the second value otherwise) by @p kind, then a phase end.
+/// No chunk may stay materialised -- as with the element loop. The bulk filters used to read
+/// offsets S/2 and S-1 of the last chunk, past size(), where the buffer keeps the old constant.
+int run_partial_tail_case(Tail kind)
+{
+    Array<double> arr;
+    const auto    chunk_sz = static_cast<std::size_t>(arr.chunk_size());
+    const auto    count    = chunk_sz + (chunk_sz / 2) + 1;
+    arr.resize(static_cast<int>(count));
+    maybe_set_second_value(arr, second_value);
+    const double constant = chunk_config::use_zero ? 0.0 : second_value;
+
+    shrink_array::fill_range(arr, 0, count, plain_value); // both chunks materialised
+    const std::vector src(count, constant);
+    switch (kind)
+    {
+        case Tail::fill:
+            shrink_array::fill_range(arr, 0, count, constant);
+            break;
+        case Tail::copy:
+            shrink_array::copy_range(arr, 0, count, src.begin());
+            break;
+        case Tail::fill_mt:
+            shrink_array::fill_range_mt(arr, 0, count, constant);
+            break;
+        default:
+            shrink_array::copy_range_mt(arr, 0, count, src.begin());
+            break;
+    }
+    run_empty_phase();
+    writers_pass<Array<double>>();
+
+    int bad = 0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        bad += std::as_const(arr)[static_cast<int>(i)] != constant ? 1 : 0;
+    }
+    const int  left = arr.written_chunk_count();
+    const bool ok   = bad == 0 && left == 0;
+    println("[{}/partial tail {}] {}: {} elements, {} wrong, {} chunk(s) left materialised", variant_name(),
+            tail_name(kind), ok ? "OK" : "FAIL", count, bad, left);
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int run(int /*argc*/, char** /*argv*/)
@@ -473,6 +542,10 @@ int run(int /*argc*/, char** /*argv*/)
     fails += run_case(Case::copy);
     fails += run_fill_constant_case();
     fails += run_mul_zero_case();
+    for (const Tail kind : {Tail::fill, Tail::copy, Tail::fill_mt, Tail::copy_mt})
+    {
+        fails += run_partial_tail_case(kind);
+    }
     for (const Op op : {and_, shl, shr, add0, sub0, or0, xor0})
     {
         fails += run_compound_case(op);

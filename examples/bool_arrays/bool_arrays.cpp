@@ -93,16 +93,20 @@ try
         sa::BitArray<>                 mask(count);  // a bit per element, all false, nothing allocated
 
         // Write both, neighbouring elements from different threads. No
-        // set_second_value(): for booleans the second value is `true`.
+        // set_second_value(): for booleans the second value is `true`. The
+        // team shares the loop itself, for_static_chunks() with blocks of 1
+        // (an `omp for schedule(static, 1)` under OpenMP, the same share with
+        // the std backend, where every rank runs the body of parallel_phase()
+        // and a `#pragma omp for` would be ignored: every rank the whole loop).
         sa::parallel_phase(
             [&]
             {
-#pragma omp for schedule(static, 1)
-                for (int i = 0; i < count / 2; ++i)
-                {
-                    flags[i] = expected(i, count);
-                    mask[i]  = expected(i, count);
-                }
+                sa::pmp::current_team().for_static_chunks(0, count / 2, 1,
+                                                          [&](int i)
+                                                          {
+                                                              flags[i] = expected(i, count);
+                                                              mask[i]  = expected(i, count);
+                                                          });
             });
 
         // Read back through const references: Array<bool> gives a bool,

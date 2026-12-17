@@ -353,8 +353,8 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
                                                                InitReused init_reused,
                                                                InitFresh  init_fresh)
 {
-    const auto& self       = static_cast<const Derived&>(*this);
-    T*          values_loc = nullptr;
+    const auto& self = static_cast<const Derived&>(*this);
+    T*          values_loc;
 
     // The per-thread reuse list is not always sized here (fast-alloc builds
     // never park in the legacy store; a geometry born from a re-chunk has no
@@ -436,8 +436,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
                                                                 [[maybe_unused]] InitReused init_reused,
                                                                 InitFresh                   init_fresh)
 {
-    const auto& self       = static_cast<const Derived&>(*this);
-    T*          values_loc = nullptr;
+    const auto& self = static_cast<const Derived&>(*this);
 
     if constexpr (chunk_config::stats)
     {
@@ -448,22 +447,23 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
 
     if constexpr (build_config::use_fast_alloc)
     {
-        values_loc = self.get_chunk_allocator(0).alloc();
+        T* values_loc = self.get_chunk_allocator(0).alloc();
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.fast_serial");
         // Ledger: FREE -> LIVE, as in the OpenMP variant.
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.fast_serial");
         init_fresh(values_loc);
+
+        return values_loc;
     }
     else
     {
-        values_loc = fast_alloc::svcalloc_align<T>(Derived::storage_units(alloc_chunk_count()));
+        T* values_loc = fast_alloc::svcalloc_align<T>(Derived::storage_units(alloc_chunk_count()));
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.svcalloc_serial");
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.svcalloc_serial");
         init_fresh(values_loc);
+
+        return values_loc;
     }
-
-
-    return values_loc;
 }
 
 // ---------------------------------------------------------------------------
@@ -537,6 +537,47 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size(unsigned int
         allocator.init(static_cast<int>(Derived::storage_units(size)), slab_bytes, chunk_config::value_slab_reserve);
     }
     allocator_pool_->emplace(pool_key(key, size), std::move(arr));
+}
+
+template <typename T, typename Derived>
+bool ChunkDynamicAllocPolicy<T, Derived, true>::keyed_set_idle(unsigned int key, unsigned int size) noexcept
+{
+    const auto it = allocator_pool_->find(pool_key(key, size));
+    if (it == allocator_pool_->end())
+    {
+        return true;
+    }
+    for (const auto& allocator : it->second)
+    {
+        for (const auto* node : {allocator.block, allocator.block_full})
+        {
+            for (; node != nullptr; node = node->next)
+            {
+                if (node->n_live != 0)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+template <typename T, typename Derived>
+void ChunkDynamicAllocPolicy<T, Derived, true>::unregister_keyed_set(unsigned int key, unsigned int size)
+{
+    const auto it = allocator_pool_->find(pool_key(key, size));
+    if (key == 0 || it == allocator_pool_->end())
+    {
+        return;
+    }
+    // One batch per rank to the arena, where the destructor would take its lock per slab.
+    std::vector<void*> scratch;
+    for (auto& allocator : it->second)
+    {
+        (void)allocator.recycle_empty_slabs(scratch);
+    }
+    allocator_pool_->erase(it);
 }
 
 template <typename T, typename Derived>
@@ -1207,7 +1248,14 @@ T* ChunkBase<T, Derived>::map_first_value_buffer()
         arr[i] = first_value;
     }
 
-    mprotect(ptr, allocsize, PROT_READ);
+    // Read-only from here: the buffer is shared by every chunk compressed to the first
+    // value, a stray store through it would change them all. A failure would leave it
+    // writable without a word: fatal, as the mmap above.
+    if (mprotect(ptr, allocsize, PROT_READ) != 0)
+    {
+        CHUNK_INVARIANT_FAILED("mprotect(PROT_READ) of the first-value buffer ({} bytes) failed: {}", allocsize,
+                               std::strerror(errno));
+    }
     return arr;
 }
 
@@ -1488,7 +1536,7 @@ template <bool Relaxed>
     }
     else if constexpr (Relaxed)
     {
-        return internal::load_element_relaxed(vals + offset);
+        return internal::load_parts_relaxed(vals + offset);
     }
     else
     {

@@ -50,7 +50,7 @@
 #include "chunk/print.h"               // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
-#include "validation_variant.h" // Array, variant_name, begin_phase / end_phase
+#include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, run_empty_phase
 
 namespace validation::bystander_validation
 {
@@ -310,11 +310,7 @@ long queued_run(Queue q, bool with_temporary)
             tmp.resize(static_cast<Index>(chunk_sz));
             tmp[0] = 4.0;
         }
-#pragma omp parallel
-        {
-            begin_phase();
-        }
-        end_phase();
+        run_empty_phase();
     }
     else
     {

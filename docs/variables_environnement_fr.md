@@ -35,6 +35,7 @@
 | `CHUNK_THREADS` | vide | backend de threads de la bibliothèque : `openmp`, `std` (des workers `std::jthread` à elle, sans OpenMP) ou `serial` ; vide : `openmp` avec `CHUNK_OPENMP=ON`, `serial` sinon. Renseigné, il fixe `CHUNK_OPENMP` en conséquence |
 | `CHUNK_STATIC_SIZES` | `auto` | tailles de chunk statiques construites (cibles `_<taille>`) ; `auto` : `256;1024`, `256` seule dans un build Debug ou sanitizer |
 | `CHUNK_BUILD_DYN` | `ON` | construire aussi une bibliothèque à géométrie dynamique (`_dyn`) par variante |
+| `CHUNK_VARIANTS` | `zero;zero_or_value;zero_any` | les variantes construites, une liste séparée par des points-virgules ; une seule variante ne construit que ses bibliothèques et ses exemples (les anciens noms `chunk`, `chunk2`, `chunk2a`, `zero_one_value` sont refusés, avec le nouveau nom dans le message) |
 | `SHRINK_ARRAY_BUILD_EXAMPLES` | `ON` au niveau racine | construire les exemples, le banc et les tests de validation ; `OFF` par défaut quand le projet est inclus dans un autre (`add_subdirectory`, `FetchContent`) |
 | `SHRINK_ARRAY_BUILD_TESTS` | `ON` au niveau racine | enregistrer les tests auprès de CTest ; `OFF` par défaut quand le projet est inclus dans un autre, dont le `ctest` ne les lance alors pas |
 | `CHUNK_STD_ALLOC` | `OFF` | allocateur standard pour les tampons de chunks au lieu de `fast_allocators` (utile sous ASan : chaque tampon est un vrai `malloc`) |

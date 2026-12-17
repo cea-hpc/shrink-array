@@ -397,9 +397,16 @@ void GlobalVecHolder<T>::index_publish(InT<T> value, T* ptr) noexcept
             return;
         }
         // Budget exhausted at <= 50% load: pathological clustering. One
-        // more doubling before giving up.
+        // more doubling before giving up -- once only: an index already
+        // degraded has had its doubling, and a table that doubles at every
+        // further failed publication is an allocation without bound (a
+        // bad_alloc out of this noexcept function). The lookups scan the chain.
         if (attempt == 0)
         {
+            if (index_degraded.load(std::memory_order_relaxed))
+            {
+                return;
+            }
             table = index_grow();
         }
     }
@@ -593,8 +600,7 @@ void GlobalVecHolder<T>::region_reset() noexcept
 template <typename T>
 size_t GlobalVecHolder<T>::index_hash(InT<T> value) noexcept
 {
-    uint64_t bits = 0;
-    std::memcpy(&bits, &value, sizeof(T) < sizeof(uint64_t) ? sizeof(T) : sizeof(uint64_t));
+    uint64_t bits = internal::value_hash_bits(value);
     bits ^= bits >> 33U;
     bits *= 0xff51afd7ed558ccdULL;
     bits ^= bits >> 33U;

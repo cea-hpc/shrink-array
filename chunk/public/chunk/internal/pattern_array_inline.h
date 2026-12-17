@@ -57,6 +57,12 @@ bool pattern::Array<T, IntType>::install_motif(int chunk_index, const T* elems)
         motif[j] = ChunkT::wrapping_sub(elems[j], elems[0]);
     }
     const T* const entry = MotifRegion<T>::find_or_register(motif.data(), count);
+    if (entry == nullptr)
+    {
+        // The region refused it (no segment left for this size: MotifStats::full). Stored, the
+        // null would be read as a buffer of the chunk's own: a fault at the first access.
+        return false;
+    }
     // The offset first, then the pointer: the order of the compression to come.
     Array::ProxyType::BaseSpec::set(this->array_id_, chunk_index, elems[0]);
     // Never written through: a motif chunk materialises first.

@@ -101,7 +101,7 @@ l'emplacement de seconde valeur du chunk, et rend le tableau partagé à install
 ## 4. Quand un chunk devient candidat à la compression
 
 En plus du critère commun aux variantes à deux constantes (une écriture de l'une des
-constantes du chunk par-dessus autre chose), `zero_any` met un chunk en liste dans deux cas qui
+constantes du chunk par-dessus autre chose), `zero_any` met un chunk en liste dans des cas qui
 lui sont propres :
 
 - **découverte** : une écriture d'une valeur non nulle dans un chunk qui n'a pas encore de
@@ -112,9 +112,16 @@ lui sont propres :
   repeinte par-dessus une autre se termine par des écritures sur des valeurs qui ne sont aucune
   des constantes. Ne pas le restreindre aux écritures qui quittent la seconde valeur : un chunk
   compressé une fois à V, puis rendu uniforme à W par-dessus d'autres valeurs, ne serait plus
-  jamais remis en liste (`mark_path_validation`, scénario D).
+  jamais remis en liste (`mark_path_validation`, scénario D);
+- **ailleurs** (les types que le filtre ci-dessous sait lire : les scalaires et, partie par partie,
+  `std::complex`, `std::array` et les agrégats déclarés avec `CHUNK_VALUE_IDENTITY`) : une écriture d'une
+  valeur qui n'est ni zéro ni la seconde valeur du chunk, quelle que soit l'ancienne, y compris la même. Une règle
+  limitée aux écritures qui quittent V manquait un chunk compressé à V, réécrit avec des valeurs variées, puis uniformément à W :
+  aucune écriture ne quittait V, et le chunk restait matérialisé pour de bon (`shrink_to_fit()`
+  ne fait que vider les listes). La passe le compresse à W (elle compare au premier élément du
+  chunk, pas à la valeur enregistrée).
 
-Ces deux cas sont filtrés par une **condition nécessaire** (`may_become_uniform`) : deux
+Tous ces cas sont filtrés par une **condition nécessaire** (`may_become_uniform`) : deux
 autres éléments du chunk (le premier et le dernier, ou leurs voisins si l'un d'eux est
 l'élément écrit) contiennent déjà la valeur écrite. Sans ce filtre, un chunk de données variées
 était mis en liste, relu, trouvé non uniforme, retiré, puis remis en liste par l'écriture

@@ -113,11 +113,15 @@ void ArrayChunkCore<ChunkT>::release_chunk_list()
 }
 
 template <typename ChunkT>
-void ArrayChunkCore<ChunkT>::drain_own_reuse_list() noexcept
+void ArrayChunkCore<ChunkT>::drain_own_reuse_list(bool retire) noexcept
 {
     if (alloc_key_ != 0 && !CHUNK_PMP_IN_PARALLEL_REGION)
     {
         ManagerType::drain_reuse_list_for_size(size_policy_.size());
+        if (retire)
+        {
+            ManagerType::retire_alloc_key(alloc_key_, size_policy_.size());
+        }
     }
 }
 

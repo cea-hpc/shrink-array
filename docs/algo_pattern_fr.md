@@ -93,7 +93,10 @@ de lecture de chaque élément.
   enregistrer leur propre motif par collision, une première rencontre sur quelques centaines.
 - **Reclaim.** `pattern::Array<T>::reclaim_second_values()`, à un point séquentiel : les
   constantes comme `zero_any`, puis les motifs qu'aucun chunk ne désigne plus ; leurs
-  identifiants sont réutilisés, l'index reconstruit et la table de probation vidée.
+  identifiants sont réutilisés, l'index reconstruit et la table de probation vidée. Un segment
+  resté sans motif revient à la région : ses pages au système, le segment à la prochaine taille
+  qui en demande un. Un seul motif survivant garde tout son segment, et rien n'est rendu sans
+  appel.
 
 ## 4. Quand un chunk devient candidat à la compression
 

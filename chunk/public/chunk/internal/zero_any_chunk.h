@@ -82,12 +82,18 @@ class ChunkConcurrentOps
 
   protected:
     /// @brief Publish @p values_loc as this chunk's buffer, expecting the
-    ///        chunk to still be compressed to the constant the caller saw
-    ///        (@p expected_second_value: the second value, else the first).
-    /// @return true when the swap FAILED (someone else materialised the chunk
-    ///         first; the caller recycles @p values_loc), the convention of
-    ///         ChunkBase::compare_and_swap_gen().
-    [[nodiscard]] bool compare_and_swap(this Derived& self, T* values_loc, bool expected_second_value) noexcept;
+    ///        chunk to still hold @p expected, the constant the caller filled
+    ///        @p values_loc from (loaded BEFORE the fill).
+    /// @param values_loc the buffer to publish, already filled from @p expected
+    /// @param expected the constant the chunk must still point at: the first
+    ///        value's buffer or a second value's shared array
+    /// @param expected_second_value whether @p expected is a second value (the
+    ///        check builds' invariant and the ring log only)
+    /// @return true when the swap FAILED (the chunk left @p expected: someone
+    ///         else materialised it; the caller recycles @p values_loc), the
+    ///         convention of ChunkBase::compare_and_swap_gen().
+    [[nodiscard]] bool
+    compare_and_swap(this Derived& self, T* values_loc, T* expected, bool expected_second_value) noexcept;
 
   private:
     static constexpr bool is_not_bool = !std::is_same_v<T, bool>;
@@ -541,11 +547,12 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     static void compress_sweep_rank(int thr, bool apply);
 
     /// @brief Does that pass also sweep, serially, the ranks past the team?
-    ///        Only the OpenMP non-OMPT apply pass, which drains with
-    ///        make_block_compression().
+    ///        The passes that empty the lists: every OMPT pass
+    ///        (compress_rank_queue()), and without OMPT the apply pass, which
+    ///        drains with make_block_compression().
     [[nodiscard]] static constexpr bool compress_sweep_mops_up(bool apply) noexcept
     {
-        return build_config::threaded && chunk_config::not_use_compression_with_ompt && apply;
+        return build_config::threaded && (chunk_config::use_compression_with_ompt || apply);
     }
     static bool has_queued(int max_thr);
 

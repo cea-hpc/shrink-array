@@ -88,7 +88,7 @@ The source checks run with the others (`ctest -R check_`):
 | `check_tracked` | every file the sources name (a quoted `#include`, a relative Python import, a CMake source or harness, a Markdown link) is tracked by git, not only present on disk |
 | `check_public_api` | the public headers and names are those `scripts/public_api.txt` lists: fails when one is added, moved, removed or renamed |
 | `check_format` | every C++ file of `chunk/`, `fast_allocators/` and `examples/` is as clang-format 23 leaves it (`scripts/check_format.py --fix` rewrites them); registered only when CMake finds that version |
-| `check_doxygen` | the Doxygen documentation builds without a warning; registered only when CMake finds Doxygen, skipped before 1.9 |
+| `check_doxygen` | the Doxygen documentation builds without a warning; registered only when CMake finds Doxygen, skipped before 1.9.8 |
 | `check_docs` | links, code names cited in the documents, English/French pairs, no history markers in comments, the files cited in comments exist |
 
 ## 3. Code rules

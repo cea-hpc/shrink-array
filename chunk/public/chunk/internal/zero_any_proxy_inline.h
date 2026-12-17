@@ -764,7 +764,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U
                     // read this element meanwhile -- as the compound ops' replay does.
                     if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
                     {
-                        internal::store_element_relaxed(values_before + elem_offset, static_cast<T>(ctx->operand));
+                        internal::store_parts_relaxed(values_before + elem_offset, static_cast<T>(ctx->operand));
                     }
                     else
                     {
@@ -1702,7 +1702,16 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::should_mark_for_compression(InT<T> old_
     const bool discover = (same_value(second_value, first_value) && !same_value(new_value, first_value));
     const bool change   = (!same_value(second_value, first_value) && !same_value(new_value, second_value) &&
                            !same_value(new_value, old_value));
-    if (!discover && !change)
+    // elsewhere: the chunk has a second value V, and this write is of a third value W,
+    // over W too (which change leaves out). Only for the types with the filter: without
+    // it every write of varied data into such a chunk would queue it.
+    bool elsewhere = false;
+    if constexpr (internal::relaxed_parts_access_v<T>)
+    {
+        elsewhere = !same_value(second_value, first_value) && !same_value(new_value, first_value) &&
+                    !same_value(new_value, second_value);
+    }
+    if (!discover && !change && !elsewhere)
     {
         return false;
     }
@@ -1723,7 +1732,7 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::should_mark_for_compression(InT<T> old_
 template <typename T, typename Derived, typename ChunkT>
 [[nodiscard]] bool zero_any::ProxyImpl<T, Derived, ChunkT>::may_become_uniform(InT<T> value) const noexcept
 {
-    if constexpr (!internal::relaxed_element_access_v<T>)
+    if constexpr (!internal::relaxed_parts_access_v<T>)
     {
         return true;
     }

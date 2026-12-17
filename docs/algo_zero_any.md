@@ -98,7 +98,7 @@ chunk's second-value slot, and returns the shared array to install.
 ## 4. When a chunk becomes a compression candidate
 
 In addition to the criterion common to the two-constant variants (a write of one of the
-chunk's constants over something else), `zero_any` puts a chunk in the list in two cases of
+chunk's constants over something else), `zero_any` puts a chunk in the list in cases of
 its own:
 
 - **discovery**: a write of a non-zero value into a chunk that does not yet have a
@@ -108,9 +108,15 @@ its own:
   a third value, regardless of what the last write replaced: a region painted over another one ends
   with writes over values that are neither constant. Do not narrow it to writes that leave
   the second value: a chunk compressed once at V, then made uniform at W over other values,
-  would never be put back in the list (`mark_path_validation`, scenario D).
+  would never be put back in the list (`mark_path_validation`, scenario D);
+- **elsewhere** (the types the filter below can read: the scalars, and part by part
+  `std::complex`, `std::array` and the aggregates declared with `CHUNK_VALUE_IDENTITY`): a write of a value that is
+  neither zero nor the chunk's second value, over any value, including the value it replaces. A rule limited to writes that leave V missed a chunk
+  compressed at V, then rewritten with varied data, then uniformly at W: no write left V, and
+  the chunk stayed materialised for good (`shrink_to_fit()` only drains the lists). The pass
+  compresses it at W (it scans against the chunk's first element, not the registered value).
 
-Both cases are filtered by a **necessary condition** (`may_become_uniform`): two
+All these cases are filtered by a **necessary condition** (`may_become_uniform`): two
 other elements of the chunk (the first and the last, or their neighbours if one of them is
 the written element) already hold the written value. Without this filter, a chunk of varied data
 was put in the list, re-read, found non-uniform, removed, then put back in the list by the next

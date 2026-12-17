@@ -409,6 +409,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/zero_chunk_inline.h
         public/chunk/internal/compression_manager.h
         public/chunk/internal/compression_manager_inline.h
+        public/chunk/internal/compress_only.h
         public/chunk/internal/compress_only_filter.h
         public/chunk/internal/concept_array_chunk_element.h
         public/chunk/internal/concept_chunk.h
@@ -546,6 +547,7 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/config.h
         public/chunk/log.h
         public/chunk/print.h
+        public/chunk/value_identity.h
         public/chunk/threads.h
 )
 

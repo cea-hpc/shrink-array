@@ -33,8 +33,8 @@ namespace zero
 struct ChunkDef
 {
     /// Upper bound on CHUNK_SIZE, a sanity bound for config validation, NOT the
-    /// geometry (shrink_array::static_chunk_size). The hard limit is the per-chunk
-    /// counter capacity (unsigned short, static_assert in conditional_counter.h).
+    /// geometry (shrink_array::static_chunk_size). The static_assert is in
+    /// conditional_counter.h.
     constexpr static int size_max = 65535;
 
     constexpr static int size_min_list_chunk_to_check_compress = 100; ///< Floor of the per-thread list threshold
