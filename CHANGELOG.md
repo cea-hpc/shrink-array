@@ -173,6 +173,10 @@ the tag's checksum to the recipe.
   spans the list holds are written, the others reported once ("spans lost"), and the array goes on.
   `device_write_validation`, "four spans a chunk".
 
+- GPU: a host phase (`host_writer()`) from a small arena grew it an eighth at a time and threw at its
+  64th arena (from one buffer: at chunk 9755). The arena now doubles in the last quarter of its slots,
+  up to a buffer per chunk. `device_hybrid_validation`, "a host phase over 60000 chunks".
+
 - GPU: an arena made with no buffer whose first growth passed its virtual range could later grow an
   ordinary arena as if it were the range, its length past its allocation: buffers out of bounds.
   `device_arena_validation`, "outgrown at once".

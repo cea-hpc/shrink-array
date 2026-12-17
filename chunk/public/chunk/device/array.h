@@ -1521,11 +1521,22 @@ void Array<T, S, V>::reclaim_lost()
 ///          O(log) of the growth. The step is the free memory an array may hold at its end,
 ///          its newest arena's unused tail: a quarter held 0.47 GB free against 1.51 GB in use
 ///          (zero_any) and 3.1 against 19.2 (zero) on the MI300A, an eighth halves the bound for
-///          twice the arenas (max_arenas 64). Between phases.
+///          twice the arenas (max_arenas 64). An eighth at a time from a small arena reaches
+///          them all the same (a host phase from one buffer: at 9755 chunks), so the arena
+///          doubles in the last quarter of the slots, up to a buffer per chunk: sixteen
+///          doublings, past any memory. Between phases, or under host_grow_.
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::grow_arena(unsigned long long more)
 {
-    const unsigned long long step = arena_.buffers() / 8;
+    const unsigned long long held = arena_.buffers();
+    unsigned long long       step = held / 8;
+    if (arena_.arenas() >= max_arenas - max_arenas / 4)
+    {
+        const auto               chunks  = static_cast<unsigned long long>(n_chunks_);
+        const unsigned long long missing = chunks > held ? chunks - held : 0;
+        const unsigned long long twice   = missing < held ? missing : held;
+        step                             = twice > step ? twice : step;
+    }
     arena_.grow(more > step ? more : step);
     fit_lost_list();
 }
