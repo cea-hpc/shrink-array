@@ -147,6 +147,16 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
+  `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
+  (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the
+  append-buffer ("writes lost"; 2^25 doubles, one chunk folded: 31 million). `compress()` now leaves
+  such an array its buffer per chunk; `shrink_to_fit()` still gives the memory back, and the next
+  `writer()` or `host_writer()` grows it again. A `DynArray(n)` lost them after a re-chunk, whatever
+  its size: the new array had an arena of the chunks materialised and 1024 appends. It now takes the
+  promise and the append-buffer's size (`full_arena()`, `keep_full_arena()`, `append_capacity()`,
+  `device::rechunked()`). `device_resize_validation`, "full arena"; `device_rechunk_validation`, "across a re-chunk".
+
 - GPU: `device::RechunkDecider` (`chunk/device/rechunk_decider.h`) kept its state by array address
   and never dropped it, as the host decider did: an array built where a destroyed one lived
   inherited its back-off, cooldown and anti-reversal sizes. `consider()` now starts such an array

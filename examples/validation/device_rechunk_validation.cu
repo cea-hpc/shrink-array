@@ -45,6 +45,9 @@
  *            double): the new array's arena started at the one buffer the copy needed and its
  *            append-buffer at 4096 entries, the phase lost its writes before rechunk_copy handed
  *            the demand on (kokkos_shrink_bench, windows of 3 x 10^5: "writes lost").
+ *          - DynArray(n)'s promise across a re-chunk: compressed, re-chunked, then every element
+ *            written by one assign() phase, larger than any before it: no write lost. The arena
+ *            stays small until that phase; an Array(n, arena_buffers)'s copy keeps its append-buffer.
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -539,6 +542,43 @@ void run_decider_reuse()
     sd::release(d);
 }
 
+/// @brief A DynArray(n) re-chunked while compressed, then one assign() phase over every element.
+void run_full_arena()
+{
+    std::printf("[DynArray(n) across a re-chunk, zero_any double]\n");
+    const std::int64_t n = std::int64_t{1} << 20;
+    char               line[200];
+    for (const unsigned int to : {256U, 1024U})
+    {
+        sa::zero_any::DeviceDynArray<double> a(n, 512);
+        a.rechunk_to(to);
+        const auto buffers = [&] { return a.visit([](const auto& x) { return x.arena().buffers(); }); };
+        const unsigned long long small = buffers();
+        std::string              what;
+        try
+        {
+            a.visit([&](auto& x) { ramp<<<512, 256>>>(x.writer(), n); });
+            a.visit([](auto& x) { x.finish(); });
+        }
+        catch (const std::exception& e)
+        {
+            what = e.what();
+        }
+        const std::vector<double> got = a.to_host();
+        sa::zero_any::DeviceDynArray<double> want(n, 512);
+        want.visit([&](auto& x) { ramp<<<512, 256>>>(x.writer(), n); });
+        want.visit([](auto& x) { x.finish(); });
+        std::snprintf(line, sizeof line, "512 -> %u: %llu buffers, %llu after the whole phase: %s", to, small, buffers(),
+                      what.empty() ? "no write lost" : what.c_str());
+        expect(what.empty() && got == want.to_host() && small < 8 && buffers() == static_cast<unsigned long long>(n / to),
+               line);
+    }
+    const sd::Array<double, 1024, sd::Variant::zero_any> b(n, 4, 0.0, 50000);
+    const auto                                           c = sd::rechunked<256>(b, 4);
+    expect(c->size() == n && c->append_capacity() == 50000 && !c->full_arena(),
+           "Array(n, 4 buffers, 50000 appends): the append-buffer kept, the arena the caller's");
+}
+
 } // namespace
 
 int main()
@@ -558,6 +598,7 @@ int main()
         run_decider();
         run_decider_reuse();
         run_demand();
+        run_full_arena();
     }
     catch (const std::exception& e)
     {

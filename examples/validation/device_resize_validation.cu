@@ -42,6 +42,10 @@
  *            range's start (DeviceArena::compact_in_place), the arena down to those in use and
  *            an eighth plus a piece, every element kept; then another chunk in four written
  *            (the free buffers stacked again, then a growth): every element;
+ *          - an Array(n) as large, one chunk folded by compress(), then every element written
+ *            by one assign() phase: no write lost, nothing appended (the pass had left the arena
+ *            a 16th of its buffers); the same after shrink_to_fit(), whose arena a fill_range()
+ *            leaves small and the next writer() grows back;
  *          - every allocation of a construction, a resize(), a reserve() and a
  *            shrink_to_fit() made to fail in turn (the AllocHook of backend.h, built in
  *            this target only): the exception reaches the caller, no block is left
@@ -325,6 +329,66 @@ void run_compaction(const char* name)
     expect(wrong(a, mirror) == 0 && a.arena().in_use() == a.materialised(), line);
 }
 
+/// @brief Array(n)'s promise, no phase loses a write, after a compress() that folded one chunk
+///        and after a shrink_to_fit(): a whole assign() phase each time.
+template <typename Arr>
+void run_full_arena(const char* name)
+{
+    using T          = typename Arr::value_type;
+    constexpr auto s = static_cast<std::int64_t>(Arr::chunk_size());
+    std::printf("[%s full arena, %s, S=%u]\n", name, sizeof(T) == 8 ? "double" : "int", Arr::chunk_size());
+    const std::size_t gran = sd::VmRange::granularity();
+    if (gran == 0)
+    {
+        std::printf("  no virtual memory API on this device: skipped\n");
+        return;
+    }
+    char               line[200];
+    const auto         chunks = static_cast<std::int64_t>(sd::vm_min_granules * gran / Arr::slot_bytes) + 64;
+    const auto         full   = static_cast<unsigned long long>(chunks);
+    const std::int64_t n      = chunks * s;
+    Arr                a(n);
+    std::vector<T>     mirror(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        mirror[static_cast<std::size_t>(i)] = static_cast<T>(1 + i % 5);
+    }
+    const auto whole_phase = [&](const char* after)
+    {
+        std::string what;
+        try
+        {
+            assign_all<decltype(a.writer()), T><<<512, 256>>>(a.writer(), n);
+            a.finish();
+        }
+        catch (const std::exception& e)
+        {
+            what = e.what();
+        }
+        std::snprintf(line, sizeof line, "every element written after %s: %s", after,
+                      what.empty() ? "no write lost" : what.c_str());
+        expect(what.empty() && wrong(a, mirror) == 0 && a.appended() == 0, line);
+    };
+
+    assign_all<decltype(a.writer()), T><<<1, 256>>>(a.writer(), 256); // the first chunk's phase
+    a.finish();
+    sd::fill_range(a, 0, s, T{});
+    const unsigned long long folded = a.compress();
+    std::snprintf(line, sizeof line, "compress(): %llu chunk folded, %llu buffers for %llu chunks", folded,
+                  a.arena().buffers(), full);
+    expect(folded >= 1 && a.arena().buffers() >= full, line);
+    whole_phase("a compress()");
+
+    sd::fill_range(a, 0, n, T{});
+    a.shrink_to_fit();
+    const unsigned long long shrunk = a.arena().buffers();
+    sd::fill_range(a, 0, n, T{});
+    const unsigned long long filled = a.arena().buffers();
+    std::snprintf(line, sizeof line, "shrink_to_fit(): %llu buffers, %llu after a fill_range()", shrunk, filled);
+    expect((!a.arena().in_place() || shrunk < full / 8) && filled == shrunk, line);
+    whole_phase("a shrink_to_fit()");
+}
+
 /// @brief Runs @p f with the allocation numbered @p k from now made to fail; true if it threw
 ///        that failure (any other exception goes on).
 template <typename F>
@@ -430,6 +494,9 @@ int main()
         run_compaction<sa::zero::DeviceArray<int, 1024>>("zero");
         run_compaction<sa::zero_or_value::DeviceArray<double, 256>>("zero_or_value");
         run_compaction<sa::pattern::DeviceArray<int, 256>>("pattern");
+        run_full_arena<sa::zero_any::DeviceArray<double, 1024>>("zero_any");
+        run_full_arena<sa::zero::DeviceArray<int, 256>>("zero");
+        run_full_arena<sa::pattern::DeviceArray<int, 1024>>("pattern");
         run_alloc_failures<sa::zero_any::DeviceArray<double, 256>>("zero_any");
         run_alloc_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
         run_alloc_failures<sa::pattern::DeviceArray<int, 256>>("pattern");

@@ -510,7 +510,8 @@ class Array
     /// @brief For a write kernel of the caller's that calls Writer::write (then finish(f)) or
     ///        Writer::assign (then finish()). The start of a write phase: grows the arena to
     ///        the free buffers the largest phase needed and a quarter more, counting those a
-    ///        compress() since the last phase gave back (keep_headroom). Take it again for
+    ///        compress() since the last phase gave back (keep_headroom); to a buffer per chunk
+    ///        if full_arena(). Take it again for
     ///        each phase: a Writer kept from an earlier phase sees neither that growth nor
     ///        the arena's.
     /// @throws std::logic_error while Writer::write spans of an earlier phase wait for
@@ -523,6 +524,28 @@ class Array
     [[nodiscard]] unsigned long long spans_pending() const noexcept
     {
         return spans_pending_;
+    }
+
+    /// @brief Whether the arena is kept at a buffer per chunk for the Writer::assign phases, so
+    ///        that none can exhaust it and lose a write: an array made by Array(n) or
+    ///        Array(state), or keep_full_arena(). compress() leaves it whole; after a
+    ///        shrink_to_fit(), the next writer() or host_writer() grows it back.
+    [[nodiscard]] bool full_arena() const noexcept
+    {
+        return full_arena_;
+    }
+
+    /// @brief full_arena() from now on: the next writer() grows the arena to a buffer per chunk
+    ///        (a re-chunk hands the promise of Array(n) on: rechunked()).
+    void keep_full_arena() noexcept
+    {
+        full_arena_ = true;
+    }
+
+    /// @brief The entries the append-buffer holds (the constructor's append_capacity).
+    [[nodiscard]] unsigned long long append_capacity() const noexcept
+    {
+        return append_capacity_;
     }
 
     /// @brief The next write phases may each take up to @p buffers buffers (chunks they
@@ -615,7 +638,8 @@ class Array
     ///        whose elements below size() are one value folds back to it (zero_or_value: if
     ///        it is T{} or the second value; zero: if it is T{}), its buffer back to the
     ///        arena; the arenas left with no buffer in use go back to the device
-    ///        (DeviceArena::release_free). Returns the chunks folded back. Waits.
+    ///        (DeviceArena::release_free), but a buffer per chunk if full_arena()
+    ///        (shrink_to_fit() gives those back). Returns the chunks folded back. Waits.
     unsigned long long compress();
 
     /// @brief compress() of the chunks that hold an element of [@p lo, @p hi) only: a pass in
@@ -785,8 +809,9 @@ class Array
     ///        folds), the buffers in use moved to the start of a virtual range and the range
     ///        past them, but an eighth of them, back to the device (Arena::compact_in_place();
     ///        with no virtual range, the arenas with no buffer in use), and the chunk tables
-    ///        fitted to size(). An Array(n) gives its flat memory back here. Invalidates the
-    ///        views and writers. Waits.
+    ///        fitted to size(). An Array(n) gives its flat memory back here, until the next
+    ///        writer() (full_arena()); fill_range() and the other parallel_for_chunks() loops
+    ///        do not need it back. Invalidates the views and writers. Waits.
     void shrink_to_fit();
 
     /// @brief Where the descriptors and buffers live (Memory::shared: the hybrid mode).
@@ -899,6 +924,7 @@ class Array
     void                             refuse_pending_spans(const char* who) const;
     void                             keep_headroom(unsigned long long taken, unsigned long long demand, bool exact);
     void                             ensure_headroom();
+    void                             restore_full_arena();
     [[nodiscard]] unsigned long long headroom() const noexcept
     {
         return peak_demand_ + peak_demand_ / 4;
@@ -921,7 +947,7 @@ class Array
     std::int64_t                  n_;
     std::int64_t                  n_chunks_;
     std::int64_t                  cap_chunks_;         ///< chunks the tables hold (capacity())
-    bool                          full_arena_ = false; ///< made by Array(n): a buffer per chunk kept by resize()
+    bool                          full_arena_ = false; ///< full_arena()
     DeviceBuffer<ChunkDesc<T, V>> desc_;
     DeviceBuffer<unsigned>        written_;
     DeviceBuffer<Span>            failed_;
@@ -1089,6 +1115,7 @@ template <typename T, unsigned int S, Variant V>
 [[nodiscard]] Writer<T, S, V> Array<T, S, V>::writer()
 {
     refuse_pending_spans("writer");
+    restore_full_arena();
     ensure_headroom();
     return make_writer();
 }
@@ -1141,7 +1168,11 @@ void Array<T, S, V>::parallel_for_chunks(std::int64_t lo, std::int64_t hi, const
     {
         const std::int64_t chunks = (hi + S - 1) / S - lo / S;
         const auto         blocks = static_cast<unsigned int>(chunks < grid ? chunks : grid);
-        kernels::for_each_chunk<BLOCK><<<blocks, BLOCK>>>(writer(), lo, hi, f);
+        // As writer(), without restore_full_arena(): the spans a short arena refuses are written
+        // again by finish(f), no write is lost.
+        refuse_pending_spans("parallel_for_chunks");
+        ensure_headroom();
+        kernels::for_each_chunk<BLOCK><<<blocks, BLOCK>>>(make_writer(), lo, hi, f);
     }
     finish<BLOCK>(f);
 }
@@ -1364,6 +1395,25 @@ void Array<T, S, V>::ensure_headroom()
     }
     free_hint_  = arena_.buffers() - in_use;
     free_known_ = true;
+}
+
+/// @details full_arena(): a buffer per chunk. Writer::assign publishes one buffer per compressed
+///          chunk at most, so a phase cannot find the arena empty, whatever the earlier phases
+///          needed. The headroom alone follows those: an Array(n) of 2^25 doubles that had folded
+///          one chunk kept 2268 buffers of 32768, and the next whole write lost 31 million
+///          elements past the append-buffer. Nothing to do, and nothing read on the device, while
+///          the arena is whole.
+template <typename T, unsigned int S, Variant V>
+void Array<T, S, V>::restore_full_arena()
+{
+    const auto chunks = static_cast<unsigned long long>(n_chunks_);
+    if (!full_arena_ || arena_.buffers() >= chunks)
+    {
+        return;
+    }
+    arena_.grow(chunks - arena_.buffers()); // exactly: the flat array's memory, no more
+    fit_lost_list();
+    free_known_ = false;
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -1742,7 +1792,9 @@ unsigned long long Array<T, S, V>::compress_end(FoldCounts counts)
     if (folded > 0)
     {
         const auto               chunks = static_cast<unsigned long long>(n_chunks_);
-        const unsigned long long keep   = headroom() > peak_cycle_ ? headroom() : peak_cycle_;
+        const unsigned long long recent = headroom() > peak_cycle_ ? headroom() : peak_cycle_;
+        // full_arena(): a buffer per chunk stays, which the next writer() would map again.
+        const unsigned long long keep = full_arena_ ? chunks : recent;
         // The emptied arenas back to the device. Its count of the buffers in use is kept as the
         // free count of the next writer() (ensure_headroom), which counted them again, a kernel
         // and a wait: rarely an arena is freed (kokkos_shrink_bench zero_any 2^27, arenas from
@@ -2281,6 +2333,7 @@ template <typename T, unsigned int S, Variant V>
                                "(Memory::shared for the host)");
     }
     refuse_pending_spans("host_writer");
+    restore_full_arena();
     synchronize();
     arena_.normalise_host();
     return HostWriter<T, S, V>(this);
