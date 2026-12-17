@@ -387,7 +387,7 @@ def test_one_job_of_several_nodes(gui, site, monkeypatch):
     assert pump(lambda: qos_max(w, "test", "gh200-bxi") == 3 * 3600, 10)
     from test_nodes_job import MQINFO
     from shrink_gui import qos
-    w.qos_rows = qos.parse_mqinfo(MQINFO)            # inti's real limits (xlong: 128 cores per user)
+    w.qos_rows = qos.parse_mqinfo(MQINFO)            # xlong: 200 cores per user
     w.fill_qos("auto")
     w.program.setCurrentText("compile_all.sh")
     assert pump(lambda: w.form.schema is not None and "pool" in w.form.widgets)
