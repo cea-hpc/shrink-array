@@ -37,8 +37,10 @@ foreach(_vi RANGE ${_ac_nvar_last})
   endif ()
   chunk_require_cxx20(${_tgt} PRIVATE)
 
-  foreach(_nthr 1 8)
-    add_test(NAME ${_tgt}_smoke_${_nthr}thr COMMAND ${_tgt} --n 262144 --reps 2 --verify)
+  # --min_time 0: the smoke test checks the values, one pass per sample does; the
+  # default repeats each sample for 0.05 s, for a time worth reading.
+  foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
+    add_test(NAME ${_tgt}_smoke_${_nthr}thr COMMAND ${_tgt} --n 262144 --reps 2 --min_time 0 --verify)
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY LABELS validation)
   endforeach()
@@ -60,7 +62,7 @@ if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE} AND NOT CHUNK_SECOND_VALUE_INDEX
     target_link_libraries(${_tgt} PUBLIC OpenMP::OpenMP_CXX)
   endif ()
   chunk_require_cxx20(${_tgt} PRIVATE)
-  foreach(_nthr 1 8)
+  foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
     add_test(NAME ${_tgt}_smoke_${_nthr}thr COMMAND ${_tgt} --n 262144 --reps 2 --verify)
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY LABELS validation)

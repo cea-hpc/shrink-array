@@ -263,7 +263,7 @@ endfunction()
 #     validation_zero_any_256 compress_roundtrip_validation [args...]
 #
 # The ctest names are the ones of the one-executable-per-harness layout
-# (compress_roundtrip_zero_any_256_8thr, rechunk_validation_zero_dyn_second-value-grow,
+# (compress_roundtrip_zero_any_256_8thr, rechunk_validation_zero_dyn_mostly-constant,
 # ...), so `ctest -R` and python/bench_and_test.py see no difference.
 # CHUNK_VALIDATION_UNITY=OFF goes back to one executable per harness, named as
 # before -- the one to debug a harness alone. CHUNK_VALIDATION_UNITY_BATCH caps
@@ -391,12 +391,17 @@ option(CHUNK_VALIDATION_STRESS "Register the stress tests (label stress): many t
 set(CHUNK_VALIDATION_STRESS_THREADS "32;64" CACHE STRING "Thread counts of the stress tests (CHUNK_VALIDATION_STRESS)")
 
 # test name, executable, harness, thread counts ("" = one test, OMP_NUM_THREADS=8), args...
+# A serial build takes the first count only: it has one thread whatever
+# OMP_NUM_THREADS says, the others would run the same test again.
 function(validation_add_test name exe harness nthreads)
   if (nthreads STREQUAL "")
     add_test(NAME ${name} COMMAND ${exe} ${harness} ${ARGN})
     set_property(TEST ${name} PROPERTY ENVIRONMENT OMP_NUM_THREADS=8)
     set_property(TEST ${name} PROPERTY LABELS validation)
   else()
+    if (NOT CHUNK_THREADED)
+      list(GET nthreads 0 nthreads)
+    endif()
     foreach(_nthr IN LISTS nthreads)
       add_test(NAME ${name}_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
       set(_env OMP_NUM_THREADS=${_nthr})
@@ -416,7 +421,11 @@ function(validation_add_test name exe harness nthreads)
       if (harness STREQUAL "nested_region_validation")
         set(_cap CHUNK_THREAD_CAPACITY=4)
       endif()
-      foreach(_nthr IN LISTS CHUNK_VALIDATION_STRESS_THREADS)
+      set(_stress_threads ${CHUNK_VALIDATION_STRESS_THREADS})
+      if (NOT CHUNK_THREADED)
+        set(_stress_threads "")
+      endif()
+      foreach(_nthr IN LISTS _stress_threads)
         add_test(NAME ${name}_stress_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr} ${_cap})
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY LABELS stress)
@@ -596,8 +605,8 @@ foreach(_geom IN LISTS _rt_geometries)
         # must match the case table of rechunk_validation.cpp -- an unknown
         # --case fails the test, so a drift shows up at once.
         foreach(_case coexistence range-ops scale-64-to-tgt mostly-constant sin-quantized
-                      shrink-to-smaller all-same all-different second-value-grow second-value-shrink
-                      invalid-size-refused empty-ambient active-size-refused multiple-of-64-chain index-split
+                      shrink-to-smaller all-same all-different
+                      invalid-size-refused empty-ambient active-size-refused max-size multiple-of-64-chain index-split
                       bool-grow bool-shrink bool-uneven bool-sliced sliced-grow sliced-shrink
                       sliced-second-value-grow sliced-second-value-uneven)
           validation_add_test(${_base}_${_case} ${_exe} ${_h} "" --case ${_case})
@@ -625,7 +634,8 @@ foreach(_geom IN LISTS _rt_geometries)
           # why and what is left visible): appended to TSAN_OPTIONS, so the
           # CI's halt_on_error stays.
           validation_add_test(${_base} ${_exe} ${_h} "1;8" 65536)
-          foreach(_t ${_base}_1thr ${_base}_8thr)
+          foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
+            set(_t ${_base}_${_nthr}thr)
             set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT_MODIFICATION
                          "TSAN_OPTIONS=string_append: suppressions=${PROJECT_SOURCE_DIR}/tsan_tbb.supp")
             set_property(TEST ${_t} PROPERTY TIMEOUT 3000)
@@ -794,7 +804,7 @@ if (TARGET chunk_zero_and_zero_or_value_${CHUNK_DEFAULT_SIZE})
   add_executable(${_tgt} fill_range_mt_zero_and_zero_or_value_validation.cpp)
   target_link_libraries(${_tgt} PRIVATE chunk_zero_and_zero_or_value_${CHUNK_DEFAULT_SIZE}) # CHUNK_VARIANT_ZERO, _ZERO_OR_VALUE, CHUNK_SIZE: PUBLIC
   validation_setup_target(${_tgt})
-  foreach(_nthr 1 8)
+  foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
     add_test(NAME ${_tgt}_${_nthr}thr COMMAND ${_tgt})
     set_property(TEST ${_tgt}_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
     set_property(TEST ${_tgt}_${_nthr}thr PROPERTY LABELS validation)
@@ -1003,7 +1013,7 @@ if (NOT CHUNK_STD_ALLOC)
   # The 1-thread run also takes the sizes past 2 GiB and 4 GiB (BLK_HUGE):
   # address space only -- 4 KiB written at each end -- 0.2 s and under
   # 100 MB resident. Once is enough: that check runs on one thread.
-  foreach(_nthr 1 8)
+  foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
     add_test(NAME blk_allocator_validation_${_nthr}thr COMMAND blk_allocator_validation)
     set(_blk_env OMP_NUM_THREADS=${_nthr})
     if (_nthr EQUAL 1)

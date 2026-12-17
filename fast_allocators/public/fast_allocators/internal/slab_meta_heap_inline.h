@@ -25,10 +25,12 @@
 #include <sys/mman.h> // mmap
 #include <array>      // std::array (the free lists)
 #include <atomic>     // std::atomic (n_chunks_mapped)
+#include <cerrno>     // errno (a failed mmap)
 #include <cstddef>    // std::size_t, std::byte
-#include <cstring>    // std::memset
-#include <new>        // std::bad_alloc, std::align_val_t, placement new
+#include <cstring>    // std::memset, std::strerror
+#include <new>        // std::nothrow, std::align_val_t, placement new
 
+#include "fast_allocators/internal/fatal.h"          // FAST_ALLOC_FATAL
 #include "fast_allocators/internal/slab_meta_heap.h" // allocate, deallocate, unit, max_bytes
 
 namespace fast_alloc::slab_meta
@@ -185,22 +187,32 @@ struct ExitKey
     return (bytes == 0 ? unit : (bytes + unit - 1) / unit * unit);
 }
 
-/// @brief A fresh chunk of #chunk_bytes: zeroed, as anonymous memory is.
-[[nodiscard]] inline std::byte* map_chunk()
+/// @brief A fresh chunk of #chunk_bytes: zeroed, as anonymous memory is. Null,
+///        with errno set, when it cannot be mapped.
+[[nodiscard]] inline std::byte* map_chunk() noexcept
 {
     void* const base =
         ::mmap(nullptr, chunk_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (base == MAP_FAILED)
     {
-        throw std::bad_alloc();
+        return nullptr;
     }
     n_chunks_mapped.fetch_add(1, std::memory_order_relaxed);
     return static_cast<std::byte*>(base);
 }
 
+/// @brief allocate() has no memory for a new chunk: report it and abort.
+/// @param err errno as mmap() left it.
+[[noreturn]] inline void chunk_refused(int err) noexcept
+{
+    FAST_ALLOC_FATAL("slab metadata: mmap of {} bytes failed ({}); {} chunk(s) mapped before", chunk_bytes,
+                     std::strerror(err), n_chunks_mapped.load(std::memory_order_relaxed));
+}
+
 /// @brief This thread's cache on first use: the one an exited thread left,
-///        or a new one at the start of a first chunk.
-[[nodiscard]] inline ThreadCache& thread_cache()
+///        or a new one at the start of a first chunk. Null, with errno set,
+///        when that chunk cannot be mapped.
+[[nodiscard]] inline ThreadCache* thread_cache() noexcept
 {
     if (tls_cache == nullptr) [[unlikely]]
     {
@@ -208,9 +220,13 @@ struct ExitKey
         if (cache == nullptr)
         {
             std::byte* const chunk = map_chunk();
-            cache                  = new (chunk) ThreadCache{};
-            cache->cur             = chunk + rounded(sizeof(ThreadCache));
-            cache->end             = chunk + chunk_bytes;
+            if (chunk == nullptr)
+            {
+                return nullptr;
+            }
+            cache      = new (chunk) ThreadCache{};
+            cache->cur = chunk + rounded(sizeof(ThreadCache));
+            cache->end = chunk + chunk_bytes;
         }
         tls_cache = cache;
         if (const ExitKey& exit = exit_key(); exit.valid)
@@ -220,7 +236,7 @@ struct ExitKey
             (void)::pthread_setspecific(exit.key, cache);
         }
     }
-    return *tls_cache;
+    return tls_cache;
 }
 
 } // namespace detail
@@ -230,17 +246,26 @@ inline std::size_t chunks_mapped() noexcept
     return detail::n_chunks_mapped.load(std::memory_order_relaxed);
 }
 
-inline void* allocate(std::size_t bytes)
+inline void* allocate(std::size_t bytes) noexcept
 {
     // Tested before rounding: a request near SIZE_MAX would round to 0.
     if (use_global || bytes > max_bytes) [[unlikely]]
     {
-        void* const object = ::operator new(bytes, std::align_val_t{unit});
+        void* const object = ::operator new(bytes, std::align_val_t{unit}, std::nothrow);
+        if (object == nullptr)
+        {
+            FAST_ALLOC_FATAL("slab metadata: allocation of {} bytes failed", bytes);
+        }
         std::memset(object, 0, bytes); // allocate() promises zeroed memory
         return object;
     }
+    detail::ThreadCache* const own = detail::thread_cache();
+    if (own == nullptr) [[unlikely]]
+    {
+        detail::chunk_refused(errno);
+    }
+    detail::ThreadCache& cache = *own;
     const std::size_t    size  = detail::rounded(bytes);
-    detail::ThreadCache& cache = detail::thread_cache();
     const std::size_t    idx   = (size / unit) - 1;
     detail::FreeList&    list  = cache.free_lists[idx];
     if (list.head == nullptr)
@@ -261,8 +286,13 @@ inline void* allocate(std::size_t bytes)
     {
         // The rest of the old chunk is left unused: under #max_bytes, and
         // never touched, so never resident.
-        cache.cur = detail::map_chunk();
-        cache.end = cache.cur + chunk_bytes;
+        std::byte* const chunk = detail::map_chunk();
+        if (chunk == nullptr) [[unlikely]]
+        {
+            detail::chunk_refused(errno);
+        }
+        cache.cur = chunk;
+        cache.end = chunk + chunk_bytes;
     }
     void* const object = cache.cur;
     cache.cur += size;
@@ -289,11 +319,8 @@ inline void deallocate(void* ptr, std::size_t bytes) noexcept
     detail::ThreadCache* cache = detail::tls_cache;
     if (cache == nullptr) [[unlikely]]
     {
-        try
-        {
-            cache = &detail::thread_cache();
-        }
-        catch (...)
+        cache = detail::thread_cache();
+        if (cache == nullptr)
         {
             return; // no chunk for this thread's lists: the object stays unused
         }

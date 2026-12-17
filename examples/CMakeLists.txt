@@ -109,6 +109,14 @@ int main()
     target_link_libraries(${target} PRIVATE m)
 endfunction()
 
+# The thread counts the tests run at. A serial build has one thread whatever
+# OMP_NUM_THREADS says: a second count would run the same test again.
+if (CHUNK_THREADED)
+    set(CHUNK_TEST_THREADS 1 8)
+else()
+    set(CHUNK_TEST_THREADS 1)
+endif()
+
 # What the example programs and shrink_bench share, none of it about the
 # library (common/example_utils.h: the memory figure, the replayable seed).
 add_library(shrink_examples_common INTERFACE)

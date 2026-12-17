@@ -184,9 +184,8 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
      *
      * @details This is NOT the chunk geometry — use shrink_array::static_chunk_size for
      *          that; it only validates a size coming from an example or a config.
-     *          The real hard limit is the per-chunk counter capacity (unsigned
-     *          short), enforced by a static_assert in conditional_counter.h, hence
-     *          65535.
+     *          A static_assert in conditional_counter.h enforces it. A dynamic
+     *          build goes past it with rechunk_to(), up to CHUNK_DYN_MAX_SIZE.
      */
     static constexpr int size_max = 65535;
 

@@ -32,7 +32,11 @@
 //   - one thread frees what the others allocate, round after round: the others
 //     take it back (the depot), the chunks mapped stop growing;
 //   - eight threads per core, born and dying together: no stall on the list
-//     of the caches left.
+//     of the caches left;
+//   - out of memory (a child process with its address space capped):
+//     allocate() ends in the library's fatal report, which names the heap,
+//     not in a std::bad_alloc through noexcept callers; deallocate() on a
+//     thread without a cache gives the object up and goes on.
 // AddressSanitizer builds serve every object from the global operator new
 // (slab_meta::use_global): nothing to check there.
 //
@@ -43,12 +47,29 @@
 #include <cstddef>   // std::size_t, std::byte
 #include <cstdio>    // std::printf
 #include <cstring>   // std::memset
+#include <string>    // std::string
 #include <thread>    // std::thread
 #include <vector>    // std::vector
 
+#include <sys/resource.h> // setrlimit, RLIMIT_AS
+#include <unistd.h>       // getpid, _exit
+
 #include "fast_allocators/internal/slab_meta_heap.h" // allocate, deallocate, chunks_mapped
+#include "validation_process.h"                      // run_process
 
 namespace meta = fast_alloc::slab_meta;
+
+// ThreadSanitizer maps its own memory as it goes: it does not survive the cap.
+#if defined(__SANITIZE_THREAD__)
+    #define SLAB_META_VALIDATION_TSAN 1
+#elif defined(__has_feature)
+    #if __has_feature(thread_sanitizer)
+        #define SLAB_META_VALIDATION_TSAN 1
+    #endif
+#endif
+#ifndef SLAB_META_VALIDATION_TSAN
+    #define SLAB_META_VALIDATION_TSAN 0
+#endif
 
 namespace
 {
@@ -288,10 +309,94 @@ void check_free_only_threads()
     }
     expect(meta::chunks_mapped() - before <= 1, "free-only churn: 500 threads map at most one chunk");
 }
+
+/// Nothing more can be mapped from here on, in this process.
+void cap_address_space()
+{
+    const rlimit none{.rlim_cur = 0, .rlim_max = 0};
+    if (::setrlimit(RLIMIT_AS, &none) != 0)
+    {
+        std::printf("setrlimit failed\n");
+        std::fflush(stdout);
+        ::_exit(3);
+    }
+}
+
+/// Child: allocates past its chunk with no memory left, behind a noexcept function
+/// as the library's callers are. Does not return.
+[[noreturn]] void run_allocate_child()
+{
+    const auto fill = []() noexcept
+    {
+        for (std::size_t got = 0; got <= 2 * meta::chunk_bytes; got += meta::max_bytes)
+        {
+            (void)meta::allocate(meta::max_bytes);
+        }
+    };
+    (void)meta::allocate(meta::unit); // the first chunk
+    cap_address_space();
+    fill();
+    ::_exit(0); // two chunks' worth served with no memory to map: not expected
+}
+
+/// Child: a thread whose first call is a free, with no memory left for its cache.
+[[noreturn]] void run_deallocate_child()
+{
+    void* const  object = meta::allocate(meta::unit);
+    std::barrier step(2);
+    std::thread  freeing(
+        [&]
+        {
+            step.arrive_and_wait();
+            meta::deallocate(object, meta::unit);
+        });
+    cap_address_space();
+    step.arrive_and_wait();
+    freeing.join();
+    ::_exit(meta::chunks_mapped() == 1 ? 0 : 1);
+}
+
+/// Out of memory, each side in a child of its own.
+void check_out_of_memory(const char* self)
+{
+    if (SLAB_META_VALIDATION_TSAN != 0)
+    {
+        std::printf("out of memory: skipped under ThreadSanitizer\n");
+        return;
+    }
+    validation::ProcessOptions opt;
+    opt.output    = "slab_meta_validation." + std::to_string(::getpid()) + ".out";
+    opt.timeout_s = 60;
+    opt.no_core   = true;
+
+    const auto allocating = validation::run_process({self, "--oom-allocate"}, opt);
+    const bool named      = allocating.output.find("slab metadata: mmap of") != std::string::npos;
+    expect(allocating.stopped() && allocating.signal == SIGABRT, "out of memory: allocate() aborts");
+    expect(named, "out of memory: the fatal report names the slab metadata heap");
+    if (!named)
+    {
+        std::printf("--- the child's output:\n%s---\n", allocating.output.c_str());
+    }
+
+    const auto freeing = validation::run_process({self, "--oom-deallocate"}, opt);
+    expect(freeing.ok(), "out of memory: deallocate() gives the object up and goes on");
+    if (!freeing.ok())
+    {
+        std::printf("--- the child's output:\n%s---\n", freeing.output.c_str());
+    }
+}
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc > 1 && std::string(argv[1]) == "--oom-allocate")
+    {
+        run_allocate_child();
+    }
+    if (argc > 1 && std::string(argv[1]) == "--oom-deallocate")
+    {
+        run_deallocate_child();
+    }
     if (meta::use_global)
     {
         std::printf("slab_meta_validation: AddressSanitizer build, objects come from operator new: skipped\n");
@@ -303,6 +408,7 @@ int main()
     check_concurrent_waves();
     check_free_only_threads();
     check_oversubscribed_churn();
+    check_out_of_memory(argv[0]);
     std::printf("slab_meta_validation: %s (%zu chunk(s) mapped)\n", g_failures == 0 ? "OK" : "FAILED",
                 meta::chunks_mapped());
     return g_failures == 0 ? 0 : 1;

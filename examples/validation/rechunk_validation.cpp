@@ -53,6 +53,7 @@
 // ambient chunk size, the registries -- so they run in separate processes,
 // never side by side in one).
 
+#include <algorithm>  // std::min
 #include <cstdio>     // std::fprintf, stderr
 #include <cstring>    // std::strcmp
 #include <functional> // std::function
@@ -206,6 +207,14 @@ int check_invariance(const char* label,
 {
     const std::string lab_s = pass_label(label);
     label                   = lab_s.c_str();
+
+    // A serial build's "parallel" pass differs from the serial one before the
+    // re-chunk alone (the candidates drained after the fill). Its rewrite rounds
+    // are the serial pass's: one is enough.
+    if (!build_config::threaded && g_parallel)
+    {
+        post_rounds = std::min(post_rounds, 1);
+    }
 
     Array<T> arr(count);
     maybe_set_second_value(arr, sv_value); // no-op on zero; required on zero_or_value
@@ -673,6 +682,73 @@ int check_empty_rechunk_ambient(const char* label)
     return bad ? 1 : 0;
 }
 
+/// @brief At the largest chunk of the build (const_buffer_size), chunks written with
+///        varied values then zeroed, or set to the second value, compress again.
+///        Built with CHUNK_DYN_MAX_SIZE at 65536 or more, the per-chunk counters of
+///        the serial builds were 16 bits wide and no chunk ever did.
+int check_max_size(const char* label)
+{
+    const std::string lab_s = pass_label(label);
+    label                   = lab_s.c_str();
+
+    constexpr long chunks = 4;
+    const long     count  = chunks * static_cast<long>(const_buffer_size);
+    Array<double>  arr(count);
+    maybe_set_second_value(arr, 2.0);
+    arr.rechunk_to(const_buffer_size);
+    int bad = 0;
+    if (arr.chunk_size() != const_buffer_size)
+    {
+        println("[{}/{}] FAIL: geometry {} (expect {})", variant_name(), label, arr.chunk_size(), const_buffer_size);
+        return 1;
+    }
+    // One thread per chunk at most: a chunk shared by two writers may wait for a later pass.
+    const auto write = [&](auto&& value)
+    {
+        for_each_index(chunks,
+                       [&](long c)
+                       {
+                           const long first = c * static_cast<long>(const_buffer_size);
+                           for (long i = first; i < first + static_cast<long>(const_buffer_size); ++i)
+                           {
+                               arr[i] = value(i);
+                           }
+                       });
+        drain_compression_backlog();
+        if constexpr (!build_config::threaded)
+        {
+            shrink_array::finalize_parallel_phase(); // serial zero_any: its queue
+        }
+    };
+    const auto check = [&](const char* what, long want, auto&& value)
+    {
+        const long written = arr.written_chunk_count();
+        const long mism    = count_if_index(count, [&](long i) { return arr[i] != value(i); });
+        if (written != want || mism != 0)
+        {
+            println("[{}/{}] FAIL: {}: {} chunk(s) materialised (expect {}), {} mismatch(es)", variant_name(), label,
+                    what, written, want, mism);
+            ++bad;
+        }
+    };
+    const auto varied = [](long i) { return 3.0 + static_cast<double>(i % 7); };
+    const auto zero   = [](long) { return 0.0; };
+    const auto second = [](long) { return 2.0; };
+    write(varied);
+    check("varied", chunks, varied);
+    write(zero);
+    check("zeroed", 0, zero);
+    write(varied);
+    write(second);
+    check("second value", chunk_config::use_zero ? chunks : 0, second);
+    if (bad == 0)
+    {
+        println("[{}/{}] OK: {} chunks of {} elements compressed again", variant_name(), label, chunks,
+                const_buffer_size);
+    }
+    return bad != 0 ? 1 : 0;
+}
+
 /// @brief set_active_chunk_size() refuses, in every build, a size that is not
 ///        a chunk geometry (0: the next DynamicChunkSize divided by 0; 100)
 ///        or wider than const_buffer_size: the active size is kept, and an
@@ -938,6 +1014,8 @@ static int run_body(int argc, char** argv)
                  "scale-64-to-tgt", n_scale, tgt, [](long i) -> double { return double((i / 5000) % 3); },
                  /*sv_value=*/2.0, /*post_rounds=*/rounds);
          }},
+        // Growth 512 -> 2048 with a second value: targets the second_value_buffers queue
+        // (zero_or_value) + the second_value round-trip.
         {"mostly-constant", 512,
          [&]
          {
@@ -952,6 +1030,7 @@ static int run_body(int argc, char** argv)
                  "sin-quantized", count, 4096,
                  [](long i) -> double { return std::floor(std::sin(double(i) * 0.001) * 4.0); }, /*sv_value=*/1.0);
          }},
+        // Shrink with a second value (queue never read past S', must pass).
         {"shrink-to-smaller", 512,
          [&]
          {
@@ -978,30 +1057,14 @@ static int run_body(int argc, char** argv)
              return check_invariance<double>(
                  "all-different", 100000, 1024, [](long i) -> double { return double(i); }, /*sv_value=*/1.0);
          }},
-        // Growth 512 -> 2048 with a second value: targets the second_value_buffers queue
-        // (zero_or_value) + the second_value round-trip.
-        {"second-value-grow", 512,
-         [&]
-         {
-             return check_invariance<double>(
-                 "second-value-grow", count, 2048, [](long i) -> double { return double((i / 5000) % 3); },
-                 /*sv_value=*/2.0);
-         }},
         // A size that is neither a power of two nor a multiple of 64: refused, nothing changed.
         {"invalid-size-refused", 512, [] { return check_non_pow2_refused("invalid-size-refused"); }},
         {"empty-ambient", 64, [] { return check_empty_rechunk_ambient("empty-ambient"); }},
         // set_active_chunk_size: 0, 100 and a size over const_buffer_size refused in every build.
         {"active-size-refused", 512, [] { return check_active_size_refused("active-size-refused"); }},
+        {"max-size", 64, [] { return check_max_size("max-size"); }},
         {"multiple-of-64-chain", 256, [] { return check_multiple_of_64_chain("multiple-of-64-chain"); }},
         {"index-split", 256, [] { return check_index_split("index-split"); }},
-        // Shrink with a second value (queue never read past S', must pass).
-        {"second-value-shrink", 512,
-         [&]
-         {
-             return check_invariance<double>(
-                 "second-value-shrink", count, 256, [](long i) -> double { return double((i / 1000) % 2); },
-                 /*sv_value=*/1.0);
-         }},
         // The zero refill's SLICED path (fast-alloc OpenMP builds): it slices
         // only from 8192 new chunks on (n_new / 4096 slices, up to 16), which
         // no case above reaches. Every slice boundary drains the old geometry's

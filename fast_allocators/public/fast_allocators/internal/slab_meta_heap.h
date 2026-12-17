@@ -93,13 +93,19 @@ inline constexpr std::size_t batch_bytes = static_cast<std::size_t>(64) << 10U;
 }
 
 /**
- * @brief @p bytes of zeroed memory aligned on #unit.
- * @throws std::bad_alloc when a chunk cannot be mapped.
+ * @brief @p bytes of zeroed memory aligned on #unit; never null.
+ * @details Out of memory is fatal, with a report (FAST_ALLOC_FATAL), as in the
+ *          arenas and in svalloc.h: the callers are noexcept, and a
+ *          std::bad_alloc through them ended the process without saying why.
+ *          With vm.overcommit_memory=2 a chunk is charged whole when it is
+ *          mapped, so this can happen with memory still free.
  */
-[[nodiscard]] void* allocate(std::size_t bytes);
+[[nodiscard]] void* allocate(std::size_t bytes) noexcept;
 
 /**
  * @brief Take back what allocate(@p bytes) returned, on any thread.
+ * @details On a thread without a cache yet and with no memory left to make one,
+ *          the object is given up: never reused, the process goes on.
  * @param ptr The object; null is a no-op.
  * @param bytes The size given to allocate().
  */

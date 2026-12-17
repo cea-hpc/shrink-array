@@ -153,6 +153,28 @@ the tag's checksum to the recipe.
   afresh (`instance_serial()` of the `DynArray`s); new `forget(key)` and `tracked()`.
   `device_rechunk_validation`, "address reuse".
 
+- `zero_any::Array<long double>` built with Clang: a write into a uniform chunk could crash
+  (SIGSEGV). The marking filter read the read-only first-value buffer through a 16-byte atomic
+  load, which Clang may emit as a compare-and-swap, a write to the processor (`cmpxchg16b`: seen
+  with clang 18, `-march=native`). Elements wider than 8 bytes are no longer read that way, as with
+  GCC, except by clang 23 or later with AVX, whose load is a plain one.
+  `second_value_registry_validation`, case G.
+
+- Serial dynamic builds with `CHUNK_DYN_MAX_SIZE` at 65536 or more: a chunk of 65536 elements or
+  more never compressed again once written (`zero`, `zero_or_value`), its 16-bit counters unable to
+  reach the chunk size; the values stayed right. The counters are 32-bit in those builds only
+  (audit B10). `rechunk_validation`, case `max-size`.
+
+- `CHUNK_STATS` "reuse pool bytes" and the per-size breakdown count the buffers parked on an
+  array's own lists too (a re-chunked array with a chunk table of 16 MiB or more), as documented;
+  the breakdown gives the affinity key of each line (audit B11). `pool_accounting_validation`.
+
+- The slab metadata heap says why the process stops when it cannot map a chunk. It threw
+  `std::bad_alloc`, which its `noexcept` callers turned into a bare `std::terminate()`; it now ends
+  in the library's fatal report (size, cause, backtrace), as the arenas do. Seen first with
+  `vm.overcommit_memory=2`, where each 4 MiB chunk is charged whole when it is mapped (audit B8).
+  `slab_meta_validation`, "out of memory".
+
 - The slab metadata heap gives back to the other threads what one thread frees for them. A freed
   object stayed with the freeing thread, so a thread destroying the slabs of the others (an
   allocator set at a re-chunk) piled the objects up while the others mapped new chunks: 84 MiB in

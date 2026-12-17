@@ -29,7 +29,5 @@ set_property(TEST simple_array_chunk PROPERTY LABELS examples)
 # finds it.
 set_property(GLOBAL APPEND PROPERTY SHRINK_CHECK_TARGETS simple_array_chunk)
 
-# Not labelled `examples`: one std::vector of 10^9 doubles per array, more
-# memory than a CI runner has (simple_array_chunk is the same program compressed).
-add_test(NAME simple_array_vector COMMAND simple_array_vector)
-set_property(TEST simple_array_vector PROPERTY ENVIRONMENT OMP_NUM_THREADS=8)
+# simple_array_vector is no test: a std::vector program, 2.4 GB of it, to run by
+# hand next to simple_array_chunk and compare the times and the memory.
