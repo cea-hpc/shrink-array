@@ -53,6 +53,7 @@
 // ambient chunk size, the registries -- so they run in separate processes,
 // never side by side in one).
 
+#include <algorithm>  // std::min
 #include <cstdio>     // std::fprintf, stderr
 #include <cstring>    // std::strcmp
 #include <functional> // std::function
@@ -206,6 +207,14 @@ int check_invariance(const char* label,
 {
     const std::string lab_s = pass_label(label);
     label                   = lab_s.c_str();
+
+    // A serial build's "parallel" pass differs from the serial one before the
+    // re-chunk alone (the candidates drained after the fill). Its rewrite rounds
+    // are the serial pass's: one is enough.
+    if (!build_config::threaded && g_parallel)
+    {
+        post_rounds = std::min(post_rounds, 1);
+    }
 
     Array<T> arr(count);
     maybe_set_second_value(arr, sv_value); // no-op on zero; required on zero_or_value
