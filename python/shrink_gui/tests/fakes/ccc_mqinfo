@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake ccc_mqinfo: the QoS limits of the fake inti (test is 3 h on gh200-bxi,
 # 2 h on milan-bxi; long is not open on milan-bxi, xlong not on gh200-bxi).
 cat <<'TABLE'

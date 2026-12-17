@@ -361,6 +361,11 @@ ctest --test-dir build
 cmake --install build
 ```
 
+A build of the repository itself is tuned for the machine that compiles it (`-march=native`): on an
+older processor it stops with an illegal instruction. To install for other machines, a cluster's
+compute nodes for example, add `-DCHUNK_NATIVE_TUNING=OFF`, with your own `-march=` in
+`CMAKE_CXX_FLAGS` if you want one.
+
 Then, in your project:
 
 ```cmake

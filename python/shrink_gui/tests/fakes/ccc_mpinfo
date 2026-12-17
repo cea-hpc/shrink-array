@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake ccc_mpinfo: the (made-up) partitions of the fake inti, in the real command's
 # layout (two header lines, the CPUS / NODES groups, MpC, CpN, GpN...): the
 # table of tests/data/ccc_mpinfo_sample.txt, which test_partitions.py also reads

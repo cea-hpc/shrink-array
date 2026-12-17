@@ -1224,6 +1224,7 @@ if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME check_tracked
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_tracked.py ${PROJECT_SOURCE_DIR})
     set_property(TEST check_tracked PROPERTY LABELS validation)
+    set_property(TEST check_tracked PROPERTY SKIP_RETURN_CODE 77) # outside git
     # The documentation matches the code, and the English and French versions
     # each other (scripts/check_docs.py).
     add_test(NAME check_docs
