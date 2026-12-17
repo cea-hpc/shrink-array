@@ -186,7 +186,7 @@ jobs:
       - name: read_reclaim harnesses, repeated
         run: |
           ulimit -c unlimited
-          ctest --test-dir build -R '^read_reclaim_validation_' --repeat until-fail:20 --timeout 600 --output-on-failure
+          ctest --test-dir build -R '^read_reclaim_validation_' --repeat until-fail:20 --timeout 600 --no-tests=error --output-on-failure
       # On a failure, the validation executables (the faulting pc is an offset in one of
       # them: print_module_map above), for objdump -d around it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -240,7 +240,7 @@ jobs:
           ref: ${{ matrix.ref }}
       - name: Toolchain
         run: |
-          wget --max-redirect=0 -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          .github/llvm_apt_key.sh
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
           # libstdc++-14-dev: clang takes the newest libstdc++ installed.
           .github/apt_install.sh clang-23 libomp-23-dev libstdc++-14-dev ninja-build libbz2-dev
@@ -260,7 +260,7 @@ jobs:
       - name: Examples (ctest -L examples)
         run: |
           cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
-          ctest --test-dir build -L examples --output-on-failure
+          ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # The _dyn build on x86, serial, Release-like (RelWithDebInfo): the re-chunk
   # paths gated somewhere other than AArch64 OpenMP (arm-openmp-dyn) and the
@@ -364,7 +364,7 @@ jobs:
       - name: Examples (ctest -L examples)
         run: |
           cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
-          ctest --test-dir build -L examples --output-on-failure
+          ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # UndefinedBehaviorSanitizer (CHUNK_SANITIZER=undefined), OpenMP: signed overflow in
   # the index arithmetic, shifts, misaligned accesses, out-of-range conversions.
@@ -466,7 +466,7 @@ jobs:
       - name: apt.llvm.org
         if: matrix.llvm
         run: |
-          wget --max-redirect=0 -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          .github/llvm_apt_key.sh
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
       - name: Toolchain
         run: |
@@ -612,7 +612,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
+      # The tag, and the commit it must be: a tag can be moved.
       SPACK_REF: v1.0.4
+      SPACK_COMMIT: f36409b78591f8b02e8332eb4ad78da62c02571e
       SPACK_USER_CONFIG_PATH: ${{ github.workspace }}/.spack-config
       SPACK_USER_CACHE_PATH: ${{ github.workspace }}/.spack-cache
       SPACK_DISABLE_LOCAL_CONFIG: 1
@@ -623,6 +625,7 @@ jobs:
       - name: Spack
         run: |
           git clone --quiet --depth 1 --branch "$SPACK_REF" https://github.com/spack/spack.git "$RUNNER_TEMP/spack"
+          [ "$(git -C "$RUNNER_TEMP/spack" rev-parse HEAD)" = "$SPACK_COMMIT" ]
           . "$RUNNER_TEMP/spack/share/spack/setup-env.sh"
           spack --version
           spack compiler find
@@ -704,7 +707,7 @@ jobs:
         run: cmake --build build
       - name: Validation harnesses
         continue-on-error: true
-        run: ctest --test-dir build -j4 -LE examples --timeout 1800 --output-on-failure
+        run: ctest --test-dir build -j4 -LE examples --timeout 1800 --no-tests=error --output-on-failure
       # The traces' own paths: the size predictor (chunk_size_predictor.h, at
       # every zero_any clear() with advisor=info in a check build) and the
       # compression residual's chunk sample (compress=info) and the slab
@@ -718,7 +721,7 @@ jobs:
         continue-on-error: true
         env:
           CHUNK_LOG: warn,advisor=info,compress=info,arena=info
-        run: ctest --test-dir build -j4 -R '^(compress_roundtrip_validation|bulk_write_team_validation)_' --timeout 1800 --output-on-failure
+        run: ctest --test-dir build -j4 -R '^(compress_roundtrip_validation|bulk_write_team_validation)_' --timeout 1800 --no-tests=error --output-on-failure
       - name: Coverage report
         if: always()
         run: |

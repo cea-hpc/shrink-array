@@ -153,6 +153,14 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- The README and `docs/getting_started.md` say that a build of the repository is tuned for the machine
+  that compiles it, and how to install for others (`-DCHUNK_NATIVE_TUNING=OFF`).
+- The source checks cover what they say (audit D10): license headers on the `.c`, `.cu`, YAML, TOML and
+  suppression files and the scripts without a suffix; raw reads on a line that starts with `*`; a root
+  without sources is an error.
+- CI (audit D8): `check_doxygen` runs on the C++20 branches, a `ctest` selection that matches no test
+  fails, and Spack, the apt.llvm.org key and `clang-format` are checked against known values.
+
 - `pattern::Array`, check builds (Debug, `CHUNK_CHECK_OPTIM`): the motifs are read-only once
   registered, so a raw store through a motif's address faults instead of changing every chunk with
   that motif. `docs/api.md` says what `a(i) = v` without `alloc_chunk()` does in each build. Release
