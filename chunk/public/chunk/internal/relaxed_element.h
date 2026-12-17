@@ -34,7 +34,8 @@
  *          lock-free scalar is the plain instruction.
  *
  *          Eligible: types atomic_ref handles without a lock and at their own
- *          alignment -- the scalars -- and, part by part, the aggregates made
+ *          alignment -- the scalars of at most max_relaxed_element_bytes
+ *          (a 16-byte load may write) -- and, part by part, the aggregates made
  *          of them: std::complex (its two parts, the standard's F[2] view),
  *          std::array, and a type declared with CHUNK_VALUE_IDENTITY (its
  *          members). A part-wise load may be torn (one part from before a
@@ -59,8 +60,20 @@
 namespace shrink_array::internal
 {
 
-/// @brief Whether T is trivially copyable and std::atomic_ref<T> is always lock-free with a required
-///        alignment equal to alignof(T).
+/// @brief The widest element read through an atomic_ref: 8 bytes, 16 where the load is known to be
+///        a plain one. "Lock-free" does not say so: for 16 bytes (long double) Clang may emit a
+///        compare-and-swap (cmpxchg16b on x86-64, stxp or casp on AArch64), which needs a writable
+///        page even to read, and a uniform chunk reads the read-only first-value buffer: SIGSEGV.
+///        Clang 23 with AVX loads with vmovdqa; without AVX, and Clang 18 even with it, cmpxchg16b.
+///        Clang 19 to 22 and AArch64 are not checked: 8. GCC does not call 16 bytes lock-free.
+#if defined(__clang__) && __clang_major__ >= 23 && defined(__x86_64__) && defined(__AVX__)
+inline constexpr std::size_t max_relaxed_element_bytes = 16;
+#else
+inline constexpr std::size_t max_relaxed_element_bytes = 8;
+#endif
+
+/// @brief Whether T is trivially copyable, of at most max_relaxed_element_bytes, and std::atomic_ref<T>
+///        is always lock-free with a required alignment equal to alignof(T).
 template <typename T>
 consteval bool relaxed_element_access()
 {
@@ -71,7 +84,8 @@ consteval bool relaxed_element_access()
     }
     else
     {
-        return std::atomic_ref<T>::is_always_lock_free && std::atomic_ref<T>::required_alignment == alignof(T);
+        return sizeof(T) <= max_relaxed_element_bytes && std::atomic_ref<T>::is_always_lock_free &&
+               std::atomic_ref<T>::required_alignment == alignof(T);
     }
 }
 
