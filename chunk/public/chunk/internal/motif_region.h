@@ -22,7 +22,7 @@
  *        virtual range (docs/algo_pattern.md, sections 3 and 6).
  */
 
-#include <sys/mman.h> // mmap, MAP_NORESERVE
+#include <sys/mman.h> // mmap, mprotect, MAP_NORESERVE
 
 #include <array>   // std::array (the probation table, the segments)
 #include <atomic>  // std::atomic (the range bounds, the index, the probation counters)
@@ -102,6 +102,13 @@ struct MotifStats
  *          slot carved, 1-based), so the reclaim's flags are one vector. With no
  *          segment left for a size, a registration is refused (MotifStats::full):
  *          the chunk stays materialised, a missed saving, never a wrong value.
+ *
+ *          In a check build (build_config::any_check) the range is read-only but for
+ *          the copy of an entry being registered: a raw store through the values
+ *          pointer of a motif chunk faults there, instead of changing the motif of
+ *          every chunk that points at it. (a(i) = v without alloc_chunk() is stopped
+ *          before that, by operator()'s own check.) A release build maps it writable
+ *          and checks nothing.
  *
  *          A motif chunk's offset is not here: it lives in the chunk's
  *          second-value slot (ProxySpec's table).
@@ -281,6 +288,11 @@ class MotifRegion
 
     /// @brief Reserve the range. Under #mutex_.
     static void reserve();
+
+    /// @brief Check builds: the pages of the @p bytes at @p entry opened for the copy
+    ///        (@p writable), or closed after it. Under #mutex_. Readers of the entries on
+    ///        the same pages are not disturbed: the pages stay readable.
+    static void protect(T* entry, std::size_t bytes, bool writable);
 
     /// @brief A free entry of @p count elements: a reclaimed identifier of that size
     ///        first, else carved from its open segment or a new one; null if none is

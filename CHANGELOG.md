@@ -153,6 +153,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `pattern::Array`, check builds (Debug, `CHUNK_CHECK_OPTIM`): the motifs are read-only once
+  registered, so a raw store through a motif's address faults instead of changing every chunk with
+  that motif. `docs/api.md` says what `a(i) = v` without `alloc_chunk()` does in each build. Release
+  builds are unchanged.
+
 - `shrink_gui` (audit F). A run waiting for another one no longer gives up when `squeue` fails to
   answer. A run whose `meta.json` cannot be read is listed as such, instead of no list at all. A call
   without an answer is given up (3 minutes, 30 for those that change or move something), where the
