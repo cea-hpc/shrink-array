@@ -1005,6 +1005,8 @@ static int run_body(int argc, char** argv)
                  "scale-64-to-tgt", n_scale, tgt, [](long i) -> double { return double((i / 5000) % 3); },
                  /*sv_value=*/2.0, /*post_rounds=*/rounds);
          }},
+        // Growth 512 -> 2048 with a second value: targets the second_value_buffers queue
+        // (zero_or_value) + the second_value round-trip.
         {"mostly-constant", 512,
          [&]
          {
@@ -1019,6 +1021,7 @@ static int run_body(int argc, char** argv)
                  "sin-quantized", count, 4096,
                  [](long i) -> double { return std::floor(std::sin(double(i) * 0.001) * 4.0); }, /*sv_value=*/1.0);
          }},
+        // Shrink with a second value (queue never read past S', must pass).
         {"shrink-to-smaller", 512,
          [&]
          {
@@ -1045,15 +1048,6 @@ static int run_body(int argc, char** argv)
              return check_invariance<double>(
                  "all-different", 100000, 1024, [](long i) -> double { return double(i); }, /*sv_value=*/1.0);
          }},
-        // Growth 512 -> 2048 with a second value: targets the second_value_buffers queue
-        // (zero_or_value) + the second_value round-trip.
-        {"second-value-grow", 512,
-         [&]
-         {
-             return check_invariance<double>(
-                 "second-value-grow", count, 2048, [](long i) -> double { return double((i / 5000) % 3); },
-                 /*sv_value=*/2.0);
-         }},
         // A size that is neither a power of two nor a multiple of 64: refused, nothing changed.
         {"invalid-size-refused", 512, [] { return check_non_pow2_refused("invalid-size-refused"); }},
         {"empty-ambient", 64, [] { return check_empty_rechunk_ambient("empty-ambient"); }},
@@ -1062,14 +1056,6 @@ static int run_body(int argc, char** argv)
         {"max-size", 64, [] { return check_max_size("max-size"); }},
         {"multiple-of-64-chain", 256, [] { return check_multiple_of_64_chain("multiple-of-64-chain"); }},
         {"index-split", 256, [] { return check_index_split("index-split"); }},
-        // Shrink with a second value (queue never read past S', must pass).
-        {"second-value-shrink", 512,
-         [&]
-         {
-             return check_invariance<double>(
-                 "second-value-shrink", count, 256, [](long i) -> double { return double((i / 1000) % 2); },
-                 /*sv_value=*/1.0);
-         }},
         // The zero refill's SLICED path (fast-alloc OpenMP builds): it slices
         // only from 8192 new chunks on (n_new / 4096 slices, up to 16), which
         // no case above reaches. Every slice boundary drains the old geometry's
