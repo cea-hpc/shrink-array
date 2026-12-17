@@ -789,6 +789,8 @@ EN_RE = [(re.compile(a), b) for a, b in (
     (r"^vérification des options de (\S+)…$", r"checking the options of \1…"),
     (r"^options non vérifiées \((.*)\) : soumis quand même$", r"options not checked (\1): submitted anyway"),
     (r"^commande illisible : ", "unreadable command: "),
+    (r"^machine changée pendant la vérification des options : rien soumis$",
+     "machine changed while the options were checked: nothing submitted"),
     (r"^environnement illisible : ", "unreadable environment: "),
     (r"^environnement : « (.*) » n'est pas de la forme NOM=valeur$", r"environment: \"\1\" is not NAME=value"),
     (r"^environnement : (\S+) est réservé au script du run$", r"environment: \1 is reserved for the run's script"),

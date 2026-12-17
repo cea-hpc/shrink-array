@@ -646,15 +646,32 @@ SUMMARY_HEADER = ["target", "exe", "threads", "ok_runs", "best_s", "median_s", "
                   "best_compute_s", "peak_mem_mo", "speedup", "efficiency"]
 
 
+class whole_file:
+    """open(path, "w") for a CSV written whole or not at all: to a file beside it,
+    renamed once complete (the job can be killed at any moment)."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.f = open(self.path + ".tmp", "w", newline="")
+        return self.f
+
+    def __exit__(self, exc, *_):
+        self.f.close()
+        if exc is None:
+            os.replace(self.path + ".tmp", self.path)
+
+
 def write_csvs(outdir, a, rows, summary):
-    with open(os.path.join(outdir, "results.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "results.csv")) as f:
         w = csv.writer(f)
         w.writerow(RESULTS_HEADER)
         for r in rows:
             w.writerow([a.target, r["exe"], r["threads"], r["rep"], "%.4f" % r["wall_s"],
                         "" if r["compute_s"] is None else "%.4f" % r["compute_s"],
                         "" if r["mem_mo"] is None else "%.1f" % r["mem_mo"], r["rc"]])
-    with open(os.path.join(outdir, "summary.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "summary.csv")) as f:
         w = csv.writer(f)
         w.writerow(SUMMARY_HEADER)
         for row in summary:
@@ -912,12 +929,12 @@ def merge_main(argv):
     if os.path.isdir(outdir) and os.listdir(outdir):
         sys.exit("--merge: %s exists and is not empty (give another --out)" % outdir)
     os.makedirs(outdir, exist_ok=True)
-    with open(os.path.join(outdir, "summary.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "summary.csv")) as f:
         w = csv.writer(f)
         w.writerow(SUMMARY_HEADER)
         w.writerows(rows)
     if results is not None:
-        with open(os.path.join(outdir, "results.csv"), "w", newline="") as f:
+        with whole_file(os.path.join(outdir, "results.csv")) as f:
             w = csv.writer(f)
             w.writerow(RESULTS_HEADER)
             w.writerows(results)

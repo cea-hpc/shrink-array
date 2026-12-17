@@ -1125,3 +1125,36 @@ def test_a_partly_refused_submission_can_be_stopped(gui, site):
     assert "QOSMaxSubmitJobPerUserLimit" in w.last_error
     runs = sorted(p.name for p in site.runs.iterdir())
     assert len(runs) == 3 and [(site.runs / r / "stopped").exists() for r in runs] == [True, True, False]
+
+
+def test_the_form_edited_during_the_check(gui, monkeypatch):
+    """The options are checked on the cluster first: what is submitted is the
+    form as it was at the click, not as edited meanwhile."""
+    from shrink_gui import config
+    w, pump = gui
+    _choose_fake(w, pump)
+    monkeypatch.setitem(config.PROGRAMS, "fake_stress.py",
+                        dict(config.PROGRAMS["fake_stress.py"], scan="argparse", validate=True))
+    call, held = w.remote.helper, []
+
+    def helper(action, args, done, **kw):
+        if action == "validate":
+            held.append(done)
+        else:
+            call(action, args, done, **kw)
+
+    monkeypatch.setattr(w.remote, "helper", helper)
+    w.form.set_values({"runs": "2"})
+    seconds = w.time_s.value()
+    w.launch()
+    assert len(held) == 1
+    w.form.set_values({"runs": "77"})
+    w.time_s.setValue(seconds + 3600)
+    held.pop()({"skipped": "test"})
+    assert pump(lambda: len(w.runs) == 1, 20)
+    meta = w.runs[0]["meta"]
+    assert "77" not in meta["command"] and "77" not in json.dumps(meta["values"]) and meta["time_s"] == seconds
+    w.launch()
+    w.remote.host_fn = lambda: "elsewhere"
+    held.pop()({"skipped": "test"})
+    assert "rien soumis" in w.last_error

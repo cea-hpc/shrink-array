@@ -1026,11 +1026,26 @@ def act_stop(a):
     except (OSError, ValueError, TypeError) as e:
         print(json.dumps({"error": str(e)}))
 
+class Base64Out(object):
+    """A file object that writes to stdout in base64 as it goes: an out.log has
+    no limit, and the login node's memory has."""
+    def __init__(self):
+        self.rest = b""
+    def write(self, data):
+        size, data = len(data), self.rest + bytes(data)
+        n = len(data) // 3 * 3
+        self.rest = data[n:]
+        sys.stdout.write(base64.b64encode(data[:n]).decode())
+        return size
+    def close(self):
+        sys.stdout.write(base64.b64encode(self.rest).decode())
+        self.rest = b""
+
 def act_pack(a):
     d = rdir(a[0], a[1])
     meta = meta_of(d)
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+    out = Base64Out()
+    with tarfile.open(fileobj=out, mode="w|gz") as t:
         for name in sorted(os.listdir(d)):
             t.add(os.path.join(d, name), arcname="run/" + name)
         m = re.search(meta.get("out_re") or r"$^", read(os.path.join(d, "out.log"), "")[:400000])
@@ -1040,7 +1055,7 @@ def act_pack(a):
                 for p in sorted(glob.glob(os.path.join(od, pat)))[:200]:
                     if os.path.isfile(p):
                         t.add(p, arcname="outputs/" + os.path.basename(p))
-    sys.stdout.write(base64.b64encode(buf.getvalue()).decode())
+    out.close()
 
 def own_copy(d, name):
     """The run's own copy of output file @p name, kept in its directory when
@@ -1508,8 +1523,9 @@ def outputs_to_delete(base, rid, d, meta, own):
     od = os.path.expanduser(od)
     real = os.path.realpath(od)
     home = os.path.realpath(os.path.expanduser("~"))
+    repos = [os.path.realpath(os.path.expanduser(r)) for r in ("~/shrink-array", meta.get("repo")) if r]
     if (not os.path.isabs(od) or real in ("/", home) or real.count(os.sep) < 3
-            or os.path.realpath(os.path.join(home, "shrink-array")).startswith(real)):
+            or any((r + os.sep).startswith(real + os.sep) for r in repos)):
         return None, "dossier de sortie refusé : %s" % od
     if not os.path.isdir(od):
         return [], None                        # already gone: nothing to do

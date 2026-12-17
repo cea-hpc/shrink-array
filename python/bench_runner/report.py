@@ -5,9 +5,19 @@ import csv
 import os
 import shutil
 
-from .builds import _variant_base, short_config_label
+from .builds import _variant_base, is_compression_only_config, short_config_label, virtual_base
 from .settings import DEFAULT_BASELINE, SHRINK_VARIANTS
 from .term import blue, bold, green, red, yellow
+
+
+def _baseline_of(base, cfg, tc):
+    """The baseline's entry of @p base ((cfg, tc) -> value) for @p cfg, or None. A
+    compression-only config (-have-aggressive-compression) does not time the
+    baseline again, its binary is the base config's: that one's entry, as the
+    console does (phases/perf.py)."""
+    if (cfg, tc) not in base and is_compression_only_config(cfg):
+        cfg = virtual_base(cfg) or cfg
+    return base.get((cfg, tc))
 
 
 def _memory_guard_errors(norm, baseline_variant,
@@ -59,16 +69,18 @@ def _memory_guard_errors(norm, baseline_variant,
                 )
 
     if vs_baseline_max is not None:
+        # The baseline (vector) has no size declination: matched on (cfg, tc)
+        # with any size.
+        base_mem = {}
+        for (cfg, tc, _sz, base), mem in by_key.items():
+            if base == baseline_variant:
+                base_mem.setdefault((cfg, tc), mem)
         for (cfg, tc, sz, base), mem in by_key.items():
             if base == baseline_variant or base not in SHRINK_VARIANTS:
                 continue
-            # The baseline (vector) has no size declination: match on (cfg, tc)
-            # with any size.
-            refs = [m for (c, t, _s, b), m in by_key.items()
-                    if c == cfg and t == tc and b == baseline_variant]
-            if not refs:
+            ref = _baseline_of(base_mem, cfg, tc)
+            if ref is None:
                 continue
-            ref = refs[0]
             ratio = mem / ref
             if ratio > vs_baseline_max:
                 errs.append(
@@ -99,8 +111,9 @@ def write_summary_csv(results, summary_csv, baseline_variant=DEFAULT_BASELINE):
         for (cfg, var, tc), (avg, mem) in sorted(norm.items()):
             mem_str = f"{mem:.1f}" if mem is not None else ""
             speedup_str = mem_ratio_str = mem_saved_str = ""
-            if var != baseline_variant and (cfg, tc) in base:
-                base_time, base_mem = base[(cfg, tc)]
+            ref = _baseline_of(base, cfg, tc) if var != baseline_variant else None
+            if ref is not None:
+                base_time, base_mem = ref
                 # Time speedup (>1 = faster than baseline).
                 if avg > 0:
                     speedup_str = f"{base_time / avg:.3f}"

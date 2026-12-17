@@ -432,6 +432,27 @@ def _failed_cases_path(errors_log):
     return os.path.join(os.path.dirname(os.path.abspath(errors_log)), "failed_cases.jsonl")
 
 
+def _open_cases(path, mode):
+    """The failure list opened for writing, this user's alone: its commands are
+    run again as they are (--rerun-failed), so nobody else may write it."""
+    f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode == "a" else os.O_TRUNC), 0o600), mode)
+    try:
+        os.fchmod(f.fileno(), 0o600)         # one an earlier version made
+    except OSError:
+        pass
+    return f
+
+
+def _untrusted(path):
+    """Why the commands of failure list @p path are not to be run, or None."""
+    st = os.stat(path)
+    if st.st_uid != os.getuid():
+        return "it belongs to another user"
+    if st.st_mode & 0o022:
+        return "other users can write it (once read over: chmod go-w)"
+    return None
+
+
 def _append_error_now(errors_log, entry):
     """Append a single error entry to the log immediately, so failures are on
     disk the instant they happen — not only at the final flush_summary(). This
@@ -456,7 +477,7 @@ def _append_error_now(errors_log, entry):
         case = {"kind": first.split(":", 1)[0], "summary": first[:300],
                 "runs": list(state._PENDING_FAILED_RUNS)}
         state._PENDING_FAILED_RUNS.clear()
-        with open(_failed_cases_path(errors_log), "a") as f:
+        with _open_cases(_failed_cases_path(errors_log), "a") as f:
             f.write(json.dumps(case) + "\n")
     except (OSError, TypeError, ValueError):
         pass
@@ -474,6 +495,11 @@ def run_rerun_failed(args):
         print(red(f"--rerun-failed: {', '.join(srcs) or 'no other job of the pool'} not found "
                   "(no failed run recorded there)"))
         return 2
+    for p in found:
+        why = _untrusted(p)
+        if why:
+            print(red(f"--rerun-failed: {p} holds commands to run, and {why}: nothing replayed"))
+            return 2
     src = found[0] if len(found) == 1 else f"{len(found)} jobs of the pool"
     cases = []
     for p in found:
@@ -535,13 +561,13 @@ def run_rerun_failed(args):
     try:
         if os.path.abspath(src) == os.path.abspath(dst):
             os.replace(dst, dst.replace(".jsonl", ".prev.jsonl"))
-        with open(dst, "w") as f:
+        with _open_cases(dst, "w") as f:
             for case in still + [c for c in cases if not (c.get("runs") or [])]:
                 f.write(json.dumps(case) + "\n")
     except OSError:
         pass
     print(bold(f"\n🔁 {n_ok} pass, {n_fail} still fail, {n_skip} not replayable  -> {dst}"))
-    return 1 if n_fail else 0
+    return 1 if n_fail else 3 if n_skip else 0      # 3: failures remain that only a full run can clear
 
 
 def effective_timeout(base_timeout, per_thread, tc):
