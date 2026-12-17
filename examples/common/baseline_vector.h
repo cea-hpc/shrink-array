@@ -116,8 +116,8 @@ class DefaultInitAllocator : public A
  *        the static schedule that works on it.
  *
  * Only for a trivially default-constructible T and std::complex; any other T
- * is initialised by its
- * constructor, sequentially, as std::vector does. bool keeps
+ * is initialised by its constructor, sequentially, as std::vector does (so the
+ * library's chunk list is not one: see ArrayChunkCore::ChunkListType). bool keeps
  * std::vector<bool>, packed bits that it zeroes itself and that two threads
  * cannot write side by side.
  */
