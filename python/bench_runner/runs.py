@@ -25,6 +25,27 @@ def _text(v):
     return v or ""
 
 
+def _run_group(cmd, timeout, **kw):
+    """subprocess.run(cmd, timeout=), its output captured, in a process group of
+    its own that goes whole at the timeout and on an interrupt: killing ctest
+    alone leaves the test it started, which holds the pipes open -- run() then
+    waits for it without an end."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True, **kw)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except BaseException as e:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        out, err = proc.communicate()
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err) from None
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def _take_full_log():
     """The full log the last run of this thread wrote, forgotten once read."""
     p = getattr(state._LAST_FULL_LOG, "path", None)
@@ -118,11 +139,7 @@ def _run_cmd_impl(cmd, env_vars, timeout, extra_ld_library_path=None, cwd=None, 
     cmd = _numa.interleave_prefix(child_env, numa_mode or state._NUMA_MODE) + list(cmd)  # --numa-interleave
     try:
         oom0 = killinfo.oom_counts()
-        res = subprocess.run(
-            cmd, env=child_env, cwd=cwd,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            timeout=timeout,
-        )
+        res = _run_group(cmd, timeout, env=child_env, cwd=cwd)
         err_tail = "\n".join(res.stderr.splitlines()[-30:]) if res.stderr else ""
         mem_mo = parse_peak_memory_mo(res.stdout)
         _write_full_log(cmd, child_env, res.returncode, res.stdout, res.stderr)
@@ -589,11 +606,7 @@ def _run_capture_stdout_impl(cmd, env_vars, timeout, extra_ld_library_path=None,
     cmd = _numa.interleave_prefix(child_env, state._NUMA_MODE) + list(cmd)  # --numa-interleave
     try:
         oom0 = killinfo.oom_counts()
-        res = subprocess.run(
-            cmd, env=child_env, cwd=cwd,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            timeout=timeout,
-        )
+        res = _run_group(cmd, timeout, env=child_env, cwd=cwd)
         err_tail = "\n".join(res.stderr.splitlines()[-30:]) if res.stderr else ""
         _write_full_log(cmd, child_env, res.returncode, res.stdout, res.stderr)
         text = (res.stdout or "") + ("\n" + res.stderr if merge_stderr and res.stderr else "")

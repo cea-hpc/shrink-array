@@ -426,3 +426,47 @@ def test_without_pool_the_paths_are_unchanged(tmp_path):
     assert sorted(x.name for x in arch.iterdir()) == ["bench_errors.log", "bench_output.log", "bench_summary.csv",
                                                        "failed_cases.jsonl", "oracle", "run_logs"]
     assert "[pool]" not in o
+
+
+def test_a_dead_job_is_not_waited_for(pooled, monkeypatch):
+    """A job killed outright leaves its claims unsettled: once it gave no sign of
+    life for DEAD_S, its oracle is given up at once, and its units are named."""
+    from bench_runner import pool as pool_mod
+    share, p = pooled
+    _other_claims(p, "oracle_cfg")
+    _other_claims(p, "perf/b")
+    assert not p.dead("oracle_cfg")                            # never a sign of life: unknown
+    os.makedirs(p.path("alive"), exist_ok=True)
+    beat = p.path("alive", "otherhost.1")
+    with open(beat, "w"):
+        pass
+    assert not p.dead("oracle_cfg") and not share.take("perf", "b")
+    assert "no sign of life" not in share.summary_line()
+    old = time.time() - pool_mod.DEAD_S - 60
+    os.utime(beat, (old, old))
+    t0 = time.time()
+    assert not share.wait_oracle("cfg", "cfg") and time.time() - t0 < 5
+    assert share.oracle_timeout_entry("cfg", "cfg").startswith("POOL_ORACLE_OWNER_DEAD: the oracle of cfg")
+    assert "perf/b (otherhost.1)" in share.summary_line()
+
+
+def test_a_pool_shows_signs_of_life(tmp_path, monkeypatch):
+    from bench_runner import pool as pool_mod
+    monkeypatch.setattr(pool_mod, "BEAT_S", 0.05)
+    p = pool_mod.Pool("L", str(tmp_path))
+    p.open("test")
+    beat = p.path("alive", p.me)
+    os.utime(beat, (1, 1))
+    t0 = time.time()
+    while os.path.getmtime(beat) < 10 and time.time() - t0 < 10:
+        time.sleep(0.02)
+    assert os.path.getmtime(beat) > 10
+
+
+def test_a_timeout_takes_the_whole_tree(tmp_path):
+    """--rerun-failed replays a hung test: the test ctest started holds the
+    pipes, and goes with it."""
+    from bench_runner import runs
+    t0 = time.time()
+    ok, _dur, code, _out, tail = runs._run_capture_stdout_impl(["bash", "-c", "sleep 30 & wait"], {}, 1)
+    assert not ok and code == -9 and "TIMEOUT" in tail and time.time() - t0 < 15

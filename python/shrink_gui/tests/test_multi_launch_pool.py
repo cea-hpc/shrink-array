@@ -154,6 +154,20 @@ def test_a_failure_stops_both_jobs(tmp_path):
     assert "stopped for every job" in outs[codes.index(3)]
 
 
+def test_a_run_that_hangs_or_cannot_start_stops_the_campaign(tmp_path):
+    for pool, body, code, rc in (("P5", "#!/bin/bash\nexec sleep 60\n", 124, "124"),
+                                 ("P6", "#!/no/such/interpreter\n", 1, "-1")):
+        root = tmp_path / pool
+        _fake_tree(root, tmp_path / f"calls_{pool}")
+        for b in ("omp-a", "omp-b"):
+            (root / f"cmake-build-{b}" / "shrink_bench_omp_zero_or_value_dyn").write_text(body)
+        codes, outs = _run_pool(root, pool, 200, ["--allow-stale-ref", "--run-timeout", "1"])
+        assert code in codes and 0 not in codes, outs
+        assert (root / "multi_launch_runs" / ".pools" / pool / "stop").exists()
+        rows = _csv_rows(root)
+        assert 1 <= len(rows) <= 2 and {r["returncode"] for r in rows} == {rc}
+
+
 def test_a_stale_reference_stops_before_the_first_run(tmp_path):
     """Without --regen-ref, a reference not written by the build's current
     vector binary (no marker, or another fingerprint) refuses the run; one

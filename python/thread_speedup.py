@@ -492,8 +492,11 @@ RUN_EVENT_S = 30     # a run_progress record every this many seconds (shrink_gui
 
 
 def run_one(exe, threads, bench_args, a, log_path, ev=None, rep=1):
+    # `true`, set by the gcc modules of Grace, names no policy: libomp spreads the
+    # threads over the sockets under it (numa_launch.pinned_env). Read as close.
+    bind = os.environ.get("OMP_PROC_BIND", "").strip()
     env = dict(os.environ, OMP_NUM_THREADS=str(threads),
-               OMP_PROC_BIND=os.environ.get("OMP_PROC_BIND", "close"),
+               OMP_PROC_BIND="close" if bind.lower() in ("", "true") else bind,
                OMP_PLACES=os.environ.get("OMP_PLACES", "cores"),
                # numa_launch.pinned_env: libgomp's default wait policy put the
                # curves down past 128 threads on GH200.

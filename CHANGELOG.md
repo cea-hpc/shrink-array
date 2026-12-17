@@ -158,6 +158,13 @@ the tag's checksum to the recipe.
   that motif. `docs/api.md` says what `a(i) = v` without `alloc_chunk()` does in each build. Release
   builds are unchanged.
 
+- Campaign scripts (audit F). `--pool`: a job killed outright is recognised after 15 minutes
+  (`CHUNK_POOL_DEAD`), where the others waited up to 6 hours for its reference, and the units it
+  had claimed are named at the end; a pool is kept 30 days after its last use, not 7 after its start.
+  `multi_launch_stress.py`: a run is killed after `--run-timeout` (6 h by default), and a run that
+  hangs or cannot start stops the campaign with an error. `bench_and_test.py --rerun-failed` no
+  longer hangs on the test it replays. `thread_speedup.py` reads `OMP_PROC_BIND=true` as `close`.
+
 - `shrink_gui` (audit F). A run waiting for another one no longer gives up when `squeue` fails to
   answer. A run whose `meta.json` cannot be read is listed as such, instead of no list at all. A call
   without an answer is given up (3 minutes, 30 for those that change or move something), where the
