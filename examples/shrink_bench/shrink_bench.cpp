@@ -192,10 +192,10 @@ static void run_prealloc_checks(Int count)
 // ── zero_any CompressOnly: the list of second values a chunk may take ────────
 //
 // zero_any builds, --mode check (the ctest shrink_bench_*_zero_any_check_*):
-// one small array, built with CompressOnly{1.0, -1.0}, chunk j written whole
-// at a cycle of values in and out of the list. A chunk at T{} or at a listed
-// value compresses, a chunk at another value stays materialised, every
-// element reads back. Eight chunks of its own: no load on the run, no
+// one small array, built with CompressOnly{1.0, -1.0}, chunk j written whole,
+// by one thread, at a cycle of values in and out of the list. A chunk at T{}
+// or at a listed value compresses, a chunk at another value stays
+// materialised, every element reads back. Eight chunks of its own: no load on the run, no
 // change to the workload or its reference files.
 
 #ifdef CHUNK_VARIANT_ZERO_ANY
@@ -213,9 +213,14 @@ static void run_compress_only_check()
         [&]([[maybe_unused]] bench_par::Team& team)
         {
             begin_parallel_phase_g();
-            team.for_static<Int>(
-                0, n_chunk * step, [&](const Int i) __attribute__((always_inline)) { arr[i] = value_of(i); },
-                bench_par::nowait);
+            // One thread per chunk (blocks of a chunk): with many threads on a
+            // chunk, two final writes landing together may both miss the
+            // uniformity hint (may_become_uniform(): a chunk left materialised,
+            // never a wrong value), and the count below failed at 144 and 288
+            // threads, 5 of 8 compressed. What it checks is the list.
+            team.for_static_chunks<Int>(
+                0, n_chunk * step, bench_par::block(step),
+                [&](const Int i) __attribute__((always_inline)) { arr[i] = value_of(i); }, bench_par::nowait);
             finalize_parallel_phase_only_flush_g();
         });
     finalize_parallel_phase_after_flush_g();
