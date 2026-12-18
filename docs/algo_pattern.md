@@ -176,7 +176,8 @@ implemented:
   thread, stores o2 and switches the pointer back to A. The reader's re-check sees A again and
   returns `A[j] + V`, a value the chunk never held. With the wait, a reader that loaded A before
   the chunk was materialised has ended before the pointer can return to A; an optimistic reader
-  sees the epoch the wait bumps. A pass between regions has no reader alongside: no wait.
+  sees the epoch the wait bumps. A pass between regions has no reader alongside: no wait (F8,
+  [formal_models.md](formal_models.md) section 8.9).
 
 Checked for every target, up to 3 readers or 3 reads, under RC11 and IMM, and for the two-pass
 ABA (`TWO_PASSES`); each part of the rule is load-bearing (the model's mutations). Cost: one

@@ -188,7 +188,8 @@ le tampon que la passe libère, pas la case. Le modèle GenMC réduit l'a trouv�
   lecteur revoit A et il rend `A[j] + V`, une valeur que le chunk n'a jamais tenue. Avec
   l'attente, un lecteur qui a lu A avant la matérialisation a fini avant que le pointeur puisse
   revenir à A ; un lecteur optimiste voit l'époque que l'attente incrémente. Une passe entre
-  régions n'a aucun lecteur à côté : pas d'attente.
+  régions n'a aucun lecteur à côté : pas d'attente (F8, [formal_models_fr.md](formal_models_fr.md)
+  section 8.9).
 
 Vérifié pour toutes les cibles, jusqu'à 3 lecteurs ou 3 lectures, sous RC11 et IMM, et pour l'ABA à
 deux passes (`TWO_PASSES`) ; chaque partie de la règle est indispensable (les mutations du modèle).
