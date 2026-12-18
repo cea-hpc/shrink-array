@@ -262,6 +262,11 @@ the tag's checksum to the recipe.
   allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
   while another read the configuration raced on it.
 
+- Serial builds (counter mode): `fill_range()`, `copy_range()` and the bit-packed bulk store tried
+  one constant on an array's partial last chunk. There the counters also count the tail past
+  `size()`, so both constants may look full; the element check refused the first and the chunk
+  stayed materialised although it held the second. A refused constant now lets the other be tried.
+
 - The re-chunk (`release_sources`, the second-value index of the refill) and the chunk-size scan
   chose their branch by the build's variant flags (`chunk_config::use_zero`, `use_zero_or_value`),
   not by the array's chunk type: in a build holding several variants, a `zero_or_value::Array` took
