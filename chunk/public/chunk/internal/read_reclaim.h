@@ -364,6 +364,17 @@ struct Deferred
 ///        appends here instead of releasing.
 inline thread_local std::vector<Deferred>* t_batch = nullptr;
 
+/// @brief Does a scoped pass run on this thread (a PassScope is open): may other
+///        threads be reading the chunks it compresses?
+[[nodiscard]] inline bool in_pass_scope() noexcept
+{
+    if constexpr (enabled)
+    {
+        return t_batch != nullptr;
+    }
+    return false;
+}
+
 /**
  * @brief Scope of a compression pass that may run while other threads read.
  * @details Collects the buffers the pass releases, then -- one grace period

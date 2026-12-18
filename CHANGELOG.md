@@ -239,6 +239,15 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
+  a value the chunk never held. The pointer came back to the reader's motif through a constant:
+  a writer materialised the chunk, a pass made it constant, a writer materialised it again, and a
+  second pass, on another thread inside the region, switched it back to the same motif while the
+  first pass was still in its grace period. The reader's re-check then passed. A pass inside a
+  region that compresses to a motif now waits for the readers in flight first, once per batch.
+  The GenMC model `formal/motif_offset.c` checks the two-pass case (`TWO_PASSES`, mutation
+  `MUT_NO_MOTIF_WAIT`); `docs/algo_pattern.md` section 6 described the ABA as harmless.
+
 - `parallel_phase([] {})` ends the phase again in the OMPT builds (clang with libomp). At -O2 and
   above, LLVM's OpenMPOpt deleted the region because it had no side effect, so there was no
   `parallel_end` callback and no phase end: the chunks zeroed by serial writes stayed materialised.

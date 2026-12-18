@@ -164,11 +164,24 @@ implemented:
 - every rewrite of the slot of a chunk of a member with the motif state is a **release** atomic
   store (`SecondValueRef::reset_release()`, `set_from_array_release()`), made after the pass saw
   the materialised buffer: a reader that sees the new slot cannot see the old pointer again;
-- the slot first, the pointer second; an ABA (compressed back to the same motif) is harmless.
+- the slot first, the pointer second; a direct ABA (compressed back to the same motif) is
+  harmless: the pointer and the slot then describe the new state together;
+- a pass **inside a region** (`read_reclaim::PassScope`) that compresses to a motif first waits
+  for the readers in flight (`read_reclaim::wait_for_readers()`), once per batch in
+  `compress_motif_candidates()`, per chunk in `compress_to_motif()`. Without it, the pointer can
+  come back to a reader's motif **through another state**: the reader loads motif A; a writer
+  materialises the chunk; a pass compresses it to a constant V (the slot holds V), releases its
+  claim and is still in its grace period -- `PassScope` waits in its destructor; the reader loads
+  the slot, V; a writer materialises the constant and leaves A plus o2; a second pass, on another
+  thread, stores o2 and switches the pointer back to A. The reader's re-check sees A again and
+  returns `A[j] + V`, a value the chunk never held. With the wait, a reader that loaded A before
+  the chunk was materialised has ended before the pointer can return to A; an optimistic reader
+  sees the epoch the wait bumps. A pass between regions has no reader alongside: no wait.
 
-Checked for every target, up to 3 readers or 3 reads, under RC11 and IMM; each part of the rule is
-load-bearing (the model's mutations). Cost: one acquire load and a second load of the pointer,
-from the same cache line, on the read of a motif chunk only.
+Checked for every target, up to 3 readers or 3 reads, under RC11 and IMM, and for the two-pass
+ABA (`TWO_PASSES`); each part of the rule is load-bearing (the model's mutations). Cost: one
+acquire load and a second load of the pointer, from the same cache line, on the read of a motif
+chunk only; one grace period per in-region pass that compresses to a motif.
 
 ## 7. The write
 
