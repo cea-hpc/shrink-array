@@ -111,6 +111,11 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `CHUNK_VALIDATION_UNITY_BATCH` is 16 by default (was 0: every harness of a group in one unity
+  translation unit). Building the validation harnesses (Turin, gcc 16.1, `-j32`): 194 s to 161 s,
+  +4 % CPU, the compiler's memory peak 5.4 GB to 3.9 GB. A build directory configured before keeps
+  its cached value.
+
 - shrink_bench: the fast-math targets (`shrink_bench_<backend>_vector_perf`, `_vector_int64_perf`)
   refuse `--mode check`. The reference they wrote differs from the strict results in the last bits
   (`-funsafe-math-optimizations`), the differences grow over the iterations, and the check builds
