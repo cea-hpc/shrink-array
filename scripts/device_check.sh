@@ -21,8 +21,13 @@
 #
 # Run it ON the GPU node (the GH200's host is aarch64: a build made on an x86
 # login node does not run there): the build tree is build-device-<lang>-<arch>
-# in the repository, configured once, then only rebuilt. The logs go to
-# device-check-<lang>-<commit>/ in the repository.
+# in the repository, configured once, then only rebuilt -- configured afresh
+# when its configuration changes (CUDA_ARCH, HIP_ARCH, ROCM_PATH, the compilers
+# or their versions: build-device-*/device_check.config records them). The logs
+# go to device-check-<lang>-<commit>/ in the repository.
+#
+# The validations run are every device_*_validation* test the configure
+# registered (ctest -N), so a new one is not forgotten here.
 #
 # The toolchain comes from the environment (module load before, or the
 # variables below); the script loads nothing.
@@ -37,7 +42,7 @@
 #         module); its driver also looked for libamdhip64.so there.
 #
 # Exit status: 0 when every validation passes (and the repeats of
-# device_assign_validation), 1 otherwise.
+# device_assign_validation) and every bench run ends with 0, 1 otherwise.
 # ─────────────────────────────────────────────────────────────────────────────
 set -u
 
@@ -80,12 +85,10 @@ command -v ninja > /dev/null && gen=(-G Ninja)
 
 echo "device_check: $lang, repo $src at $(git log --oneline -1 2>/dev/null), host $(uname -m), build $build"
 
-targets="device_assign_validation device_write_validation device_arena_validation device_api_validation device_convert_validation device_memory_validation_zero_any device_pattern_validation device_pattern_convert_validation device_range_validation device_resize_validation device_rechunk_validation device_hybrid_validation device_compress_only_validation device_bit_validation device_bit_convert_validation"
 cmake_args=(-DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER="$gxx"
             -DCHUNK_BUILD_VALIDATION=ON -DCHUNK_DEVICE_CORE_CHECK=ON)
 if [ "$lang" = cuda ]; then
     command -v nvidia-smi > /dev/null && nvidia-smi -L
-    [ $pattern_only = 1 ] || targets="$targets device_core_validation"
     cmake_args+=(-DCHUNK_DEVICE_LANGUAGE=CUDA -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCH:-90}"
                  -DCMAKE_CUDA_HOST_COMPILER="$gxx")
 else
@@ -107,15 +110,57 @@ else
     echo "device_check: ROCM_PATH=$ROCM_PATH"
 fi
 
-if [ ! -f "$build/CMakeCache.txt" ]; then
-    if ! cmake -S . -B "$build" "${gen[@]}" "${cmake_args[@]}" > "$logs/cmake.log" 2>&1; then
-        tail -30 "$logs/cmake.log"
-        rm -rf "$build" # the next run configures afresh
-        echo "device_check: configure failed ($logs/cmake.log)"
+# What the build tree was configured with: the CMake arguments and the
+# compilers that answer, path and version. A tree configured otherwise is
+# configured afresh: CMake keeps a compiler and the architectures of its cache
+# whatever this script passes the second time.
+toolchain_id() {
+    printf '%s\n' "$@"
+    "$gxx" --version 2> /dev/null | head -1
+    if [ "$lang" = cuda ]; then
+        local nvcc=${CUDACXX:-$(command -v nvcc || true)}
+        echo "nvcc=$nvcc"
+        [ -n "$nvcc" ] && "$nvcc" --version 2> /dev/null | tail -1
+    else
+        "$ROCM_PATH/llvm/bin/clang++" --version 2> /dev/null | head -1
+    fi
+}
+# configure <tree> <log> <cmake arguments...>: once, and again when the
+# configuration changes.
+configure() {
+    local tree=$1 log=$2
+    shift 2
+    local want
+    want=$(toolchain_id "${gen[@]}" "$@")
+    if [ -f "$tree/CMakeCache.txt" ] && [ "$(cat "$tree/device_check.config" 2> /dev/null)" != "$want" ]; then
+        echo "device_check: $tree was configured otherwise, configured afresh:"
+        diff <(cat "$tree/device_check.config" 2> /dev/null) <(printf '%s\n' "$want") | grep '^[<>]' | sed 's/^/    /'
+        rm -rf "$tree"
+    fi
+    [ -f "$tree/CMakeCache.txt" ] && return 0
+    if ! cmake -S . -B "$tree" "${gen[@]}" "$@" > "$log" 2>&1; then
+        tail -30 "$log"
+        rm -rf "$tree" # the next run configures afresh
+        return 1
+    fi
+    printf '%s\n' "$want" > "$tree/device_check.config"
+}
+
+if ! configure "$build" "$logs/cmake.log" "${cmake_args[@]}"; then
+    echo "device_check: configure failed ($logs/cmake.log)"
+    exit 1
+fi
+if [ $pattern_only = 1 ]; then
+    targets="device_pattern_validation device_pattern_convert_validation"
+else
+    # Every device validation the configure registered (the test is named after its executable).
+    targets=$(ctest --test-dir "$build" -N -R '^device_.*_validation' | sed -n 's/^ *Test *#[0-9]*: *//p' | tr '\n' ' ')
+    if [ -z "$targets" ]; then
+        echo "device_check: no device_*_validation test in $build (CHUNK_DEVICE_LANGUAGE not taken?)"
         exit 1
     fi
 fi
-[ $pattern_only = 1 ] && targets="device_pattern_validation device_pattern_convert_validation"
+echo "device_check: $(echo $targets | wc -w) validations: $targets"
 # shellcheck disable=SC2086 # the target list splits on purpose
 if ! cmake --build "$build" -j "$jobs" --target $targets device_bench device_pattern_bench device_hybrid_bench > "$logs/build.log" 2>&1; then
     tail -30 "$logs/build.log"
@@ -144,17 +189,23 @@ echo "device_assign_validation repeats: $fails failure(s) out of $repeat"
 
 if [ $bench = 1 ] && [ $pattern_only = 0 ]; then
     "$bin/device_bench/device_bench" 30 10 > "$logs/device_bench.log" 2>&1
-    echo "device_bench rc=$?"
+    rc=$?
+    echo "device_bench rc=$rc"
+    [ $rc -eq 0 ] || status=1
     grep -E "^== S|assign\(\)|claim waits" "$logs/device_bench.log"
 fi
 if [ $bench = 1 ] && [ $pattern_only = 0 ]; then
     "$bin/device_bench/device_hybrid_bench" 27 10 > "$logs/device_hybrid_bench.log" 2>&1
-    echo "device_hybrid_bench rc=$?"
+    rc=$?
+    echo "device_hybrid_bench rc=$rc"
+    [ $rc -eq 0 ] || status=1
     cat "$logs/device_hybrid_bench.log"
 fi
 if [ $bench = 1 ]; then
     "$bin/device_bench/device_pattern_bench" 27 20 > "$logs/device_pattern_bench.log" 2>&1
-    echo "device_pattern_bench rc=$?"
+    rc=$?
+    echo "device_pattern_bench rc=$rc"
+    [ $rc -eq 0 ] || status=1
     cat "$logs/device_pattern_bench.log"
 fi
 if [ -n "$kokkos" ]; then
@@ -175,15 +226,11 @@ if [ -n "$kokkos" ]; then
         echo "device_check: --kokkos: set KOKKOS_ARCH for CUDA_ARCH=${CUDA_ARCH}"
         exit 1
     fi
-    if [ ! -f "$kbuild/CMakeCache.txt" ]; then
-        if ! cmake -S . -B "$kbuild" "${gen[@]}" "${cmake_args[@]}" -DCHUNK_DEVICE_KOKKOS=ON \
-            -DCHUNK_KOKKOS_ARCH="$karch" -DCHUNK_KOKKOS_URL="$kokkos" -DCHUNK_STATIC_SIZES=256 \
-            -DCHUNK_BUILD_DYN=OFF > "$logs/cmake_kokkos.log" 2>&1; then
-            tail -30 "$logs/cmake_kokkos.log"
-            rm -rf "$kbuild"
-            echo "device_check: Kokkos configure failed ($logs/cmake_kokkos.log)"
-            exit 1
-        fi
+    if ! configure "$kbuild" "$logs/cmake_kokkos.log" "${cmake_args[@]}" -DCHUNK_DEVICE_KOKKOS=ON \
+        -DCHUNK_KOKKOS_ARCH="$karch" -DCHUNK_KOKKOS_URL="$kokkos" -DCHUNK_STATIC_SIZES=256 \
+        -DCHUNK_BUILD_DYN=OFF; then
+        echo "device_check: Kokkos configure failed ($logs/cmake_kokkos.log)"
+        exit 1
     fi
     if ! cmake --build "$kbuild" -j "$jobs" --target kokkos_validation > "$logs/build_kokkos.log" 2>&1; then
         tail -30 "$logs/build_kokkos.log"

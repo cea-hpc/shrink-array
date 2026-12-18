@@ -167,6 +167,13 @@ the tag's checksum to the recipe.
   the error is rethrown as it was, or, when several arrays failed, one `std::runtime_error` names
   each. `device_write_validation`, "finish_all".
 
+- `scripts/device_check.sh` (GPU audit): a build tree configured with another `CUDA_ARCH`,
+  `HIP_ARCH`, ROCm, compiler or generator is configured afresh instead of rebuilt as it was
+  (`build-device-*/device_check.config` records the configuration, the Kokkos tree too); a bench
+  that ends with an error makes the script end with 1; the validations run are every
+  `device_*_validation*` test of the configure, `device_memory_validation_zero` included, which
+  the fixed list had left out.
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the
