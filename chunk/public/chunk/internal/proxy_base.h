@@ -643,10 +643,10 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///          before it releases anything, as for element_at.
     [[nodiscard]] T read_values_outside_session() const noexcept;
 
-    /// @brief Whether the compound operation @p operation(zero, operand) leaves a zero element at
-    ///        zero, so that the write can be skipped (it would materialise a compressed chunk that
-    ///        a 0 -> 0 write never queues). Reads the element outside the write session; false
-    ///        while a deferred op is queued. Only where such a chunk is never queued (zero, zero_any).
+    /// @brief Whether the compound operation @p operation(element, operand) leaves the element as
+    ///        it is, so that the write can be skipped (it would materialise a compressed chunk that
+    ///        an old == new write never queues). Reads the element outside the write session; false
+    ///        while a deferred op is queued, and for zero's serial counter build.
     template <typename ComputeType, typename U, typename Op>
     [[nodiscard]] bool write_leaves_zero_alone(const U& operand, Op operation) const noexcept;
     /// @brief Read through the chunk WITHOUT synchronising first, inside the

@@ -1060,22 +1060,23 @@ template <typename ComputeType, typename U, typename Op>
 bool ProxyBase<Derived, T, ChunkT>::write_leaves_zero_alone([[maybe_unused]] const U& operand,
                                                             [[maybe_unused]] Op       operation) const noexcept
 {
-    // An operation that leaves a zero element at zero (0 += 0, 0 -= 0, 0 ^= 0, 0 >>= 1, ...) has
-    // nothing to write. Without this the write materialises a compressed chunk and, the transition
-    // being 0 -> 0, never queues it: it keeps its buffer for good (should_mark needs old != 0 &&
-    // new == 0). As the `0 * x` shortcut of apply_compound_operation(): the value is read inside a
-    // ReadSection, and not trusted while a deferred op is queued (it may change the element).
-    // zero_any in every build (its serial build materialises the chunk too); zero with fast block
-    // compression only (its serial counter build settles the 0 -> 0 write itself). zero_or_value
-    // queues the chunk, and compress() folds it back.
-    if constexpr (chunk_config::use_zero_any || (chunk_config::use_zero && chunk_config::use_fast_block_compression))
+    // An operation that leaves the element as it is (0 += 0, 0 ^= 0, 0 >>= 1, V += 0, V |= 0, ...)
+    // has nothing to write. Without this the write materialises a chunk folded to a constant and,
+    // old == new, neither the marking nor the counters queue it: it keeps its buffer for good. As
+    // the `0 * x` shortcut of apply_compound_operation(): the value is read inside a ReadSection,
+    // and not trusted while a deferred op is queued (it may change the element).
+    // zero_or_value and zero_any, either constant, in every build (their serial builds materialise
+    // the chunk too); zero with fast block compression only (its serial counter build settles the
+    // 0 -> 0 write itself). By the chunk type, not the build's variant list: a build may hold several.
+    constexpr bool probe = std::is_same_v<ChunkT, zero_or_value::Chunk<T>> || is_zero_any_family_v<ChunkT> ||
+                           (std::is_same_v<ChunkT, zero::Chunk<T>> && chunk_config::use_fast_block_compression);
+    if constexpr (probe)
     {
         if (!CompressionManagerType::have_deferred_queue())
         {
             const T v_old = read_values_outside_session();
-            return same_value(v_old, T{}) && same_value(static_cast<T>(operation(static_cast<ComputeType>(v_old),
-                                                                                 static_cast<ComputeType>(operand))),
-                                                        v_old);
+            return same_value(
+                static_cast<T>(operation(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand))), v_old);
         }
     }
     return false;

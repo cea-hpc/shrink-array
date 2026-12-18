@@ -56,7 +56,8 @@
 #                           it -- with no compress() call: what a perf build
 #                           keeps. Plain-then-constant, second-constant
 #                           round trips, and an array with no declared second
-#                           value, per variant.
+#                           value, compound writes that change nothing,
+#                           per variant.
 #   stale_proxy_validation  check builds: a write proxy used after its array
 #                           rebuilt its storage (resize, reserve, clear,
 #                           assign, swap, assignments, shrink_to_fit, a

@@ -244,6 +244,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value` and `zero_any`: a compound write that leaves the element as it is (`+= 0`,
+  `-= 0`, `|= 0`, `&= ~0`, `>>= k` on 0) no longer materialises a chunk folded to a constant. The
+  write gave the chunk a buffer and, old value equal to new, neither the marking nor the counters
+  queued it: it kept the buffer until a `compress()`. Such a write is now skipped, as zero already
+  did for its first value. `mark_path_validation` scenario D checks it on every variant.
+
 - `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
   a value the chunk never held. The pointer came back to the reader's motif through a constant:
   a writer materialised the chunk, a pass made it constant, a writer materialised it again, and a
