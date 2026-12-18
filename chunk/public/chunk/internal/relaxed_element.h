@@ -25,7 +25,7 @@
  *          they do not own:
  *            - zero_any::Proxy::may_become_uniform(), the marking filter: element 0 or
  *              1, and n-1 or n-2;
- *            - fill_range_mt's may_be_uniform(): 0, n/2 and n-1 (n: the chunk's
+ *            - fill_range_mt's may_be_uniform_relaxed(): 0, n/2 and n-1 (n: the chunk's
  *              elements below size(), S but on an array's partial last chunk).
  *          Both only take a hint from the value, but plain accesses there are
  *          still a data race (undefined behaviour). Both sides therefore go

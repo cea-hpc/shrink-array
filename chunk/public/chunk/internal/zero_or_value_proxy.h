@@ -117,7 +117,8 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
      *          using ptr_on_array as key. Also initializes compression flag pointer.
      * @pre ptr_on_array must point to valid array
      * @post second_value, second_index, array_id, and candidate_flag_ are valid
-     * @note For bool specialization, this is a no-op as metadata is fixed
+     * @note The bool specialisation is not a no-op either: second_value/second_index are
+     *       fixed, but array_id is per array (see its set_info_second_value_idx()).
      */
 
     void set_info_on_chunk();
@@ -189,16 +190,17 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
     }
 
     /**
-     * @brief Most common non-zero value in the chunk
-     * @details Used for second-level compression. When a chunk contains mostly
-     *          this value (and first_value), it can be compressed to save memory.
+     * @brief The owning array's second value (zero_or_value::Array::set_second_value),
+     *        cached from its registry record.
+     * @details A chunk whose elements all equal it compresses to that value's shared
+     *          read-only block.
      */
     T second_value_{};
 
     /**
-     * @brief Index into the chunk's second-value table
-     * @details Multiple chunks can share second-value storage; this index
-     *          identifies which slot this chunk uses.
+     * @brief The owning array's second-value index: its block in
+     *        ChunkSpec<T>::second_value_buffers, shared by every array that declares
+     *        the same value.
      */
 
     int second_index_ = 0;
@@ -485,7 +487,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     /**
      * @brief Get the compression candidate list for a specific thread
      * @param thr Thread rank [0, MAX_THREADS)
-     * @return Reference to vector of (chunk*, chunk_idx, array_idx) tuples
+     * @return Reference to the CandidateList: (chunk*, chunk_index, array_id, ChunkElems) tuples
      * @details Uses second_value as key to index into per-thread compression maps.
      *          This allows grouping chunks with the same second_value for batch compression.
      */
@@ -496,7 +498,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      * @brief Async-context counterpart of candidates_of_thread().
      * @param ctx Async write context (supplies the second_value key).
      * @param thr Thread rank [0, MAX_THREADS).
-     * @return Reference to vector of (chunk*, chunk_idx, array_idx) tuples.
+     * @return Reference to the CandidateList: (chunk*, chunk_index, array_id, ChunkElems) tuples.
      */
     CandidateList<Chunk, T>& candidates_of_thread_async(auto* ctx, int thr) const;
 
@@ -529,8 +531,8 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     // ------------------------------------------------------------------
 
     /**
-     * @brief No-op, called at array teardown. The slot's buffer is released when
-     *        resize_chunk_tables() reassigns this array_id; a slot never reused keeps it until exit.
+     * @brief No-op, called at array teardown before the purge; the flag row itself is freed
+     *        later in clear_core() by release_chunk_tables().
      * @param array_id Array index being torn down.
      */
     static void clear_is_int([[maybe_unused]] int array_id)

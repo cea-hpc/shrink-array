@@ -35,16 +35,18 @@
  *             and reads back bit for bit). Same cost as the floating-point
  *             compare, vectorised as an integer one.
  *           - long double (and any other floating-point type): == and the same
- *             sign bit. The x87 format has padding bytes, so no bit_cast; a NaN
- *             is never the same as anything (as before: never compressed).
+ *             sign bit; two NaNs are the same value when their sign and value
+ *             bytes match (internal::nan_order(), padding ignored). The x87
+ *             format has padding bytes, so no bit_cast.
  *           - std::complex<F>, std::array<E, N>: part by part, element by element.
  *           - anything else: operator==. An aggregate of floating-point members
  *             with a defaulted operator== compares them with ==, so it keeps
  *             losing the sign of a zero member; specialise ValueIdentity<T> for
  *             it (see below) to make it exact.
  *
- *          ValueIdentityLess<T> is the strict weak order that agrees with it,
- *          for the containers keyed by value (value_less.h).
+ *          ValueLess<T> (value_less.h), built on identity_less() /
+ *          internal::identity_order(), is the strict weak order that agrees
+ *          with it, for the containers keyed by value.
  */
 
 #include <array>       // std::array

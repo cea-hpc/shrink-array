@@ -60,7 +60,7 @@ extern std::atomic<bool> g_need_flush_deferred;
 
 // The definitions below are members of the mode-specific policies, so the
 // specialization itself selects the mode: <..., true> is only ever
-// instantiated under OpenMP, <..., false> only without it.
+// instantiated in threaded builds, <..., false> only in serial ones.
 
 /**
  * @brief Sizes the per-rank free-lists of released buffers to the current team.
@@ -318,7 +318,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::flush_all_deferred(bool in_parallel
 
 /**
  * @brief Create this type's array of per-thread chunk allocators.
- * @note Fast-alloc OpenMP builds only; a no-op everywhere else, since the other
+ * @note Fast-alloc threaded builds only; a no-op everywhere else, since the other
  *       modes have no per-thread allocator to build.
  */
 template <template <typename> typename ChunkT, typename T>
@@ -382,7 +382,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::init_allocators([[maybe_unused]] in
 /**
  * @brief Initialise this type's single chunk allocator (serial build).
  * @param block_size Slab size in bytes (Runtime::block_size).
- * @note The OpenMP counterpart is init_allocators(), one allocator per rank.
+ * @note The threaded counterpart is init_allocators(), one allocator per rank.
  */
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, false>::init_allocator(int block_size) const
@@ -437,7 +437,8 @@ void TypeStateDynImpl<ChunkT, T, true>::register_chunk_size(unsigned int size, [
     // BOTH modes, BOTH alloc backends: the per-size reuse free-list needs a slot for `size`.
     // Without it the by-size lookup falls back to the (non-OMP: unsized) legacy list:
     // drain_reuse_list_for_size reads a garbage vector and buffers of different geometries
-    // get mixed (overflow in init_block). max_thr is CHUNK_PMP_MAX_THREADS (1 in non-OMP).
+    // get mixed (overflow in init_block). this_thr is the thread capacity,
+    // CHUNK_PMP_THREAD_CAPACITY (1 in a serial build).
     Mgr::register_free_list_size(size, this_thr);
 }
 

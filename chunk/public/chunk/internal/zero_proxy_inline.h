@@ -812,7 +812,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::PointerMap<T>
+// zero::PointerMap<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -832,7 +832,7 @@ template <typename T>
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyFastCompPolicy<Derived, T, Enabled>
+// zero::ProxyFastCompPolicy<Derived, T, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, bool Enabled>
@@ -876,7 +876,7 @@ zero::ProxyFastCompPolicy<Derived, T, Enabled>::get_array_id_async(auto*        
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Proxy<T>
+// zero::Proxy<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>

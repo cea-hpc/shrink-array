@@ -412,7 +412,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived, ChunkT>
 
     using BaseSpec::BaseSpec;
 
-    // --- per-thread candidate list plumbing (OpenMP only) -----------------
+    // --- per-thread candidate list plumbing (threaded only) ---------------
     template <typename Lambda>
     void execute_simple_operation_async(auto* ctx, Lambda operation);
 

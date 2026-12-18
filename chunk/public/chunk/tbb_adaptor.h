@@ -67,10 +67,10 @@
  *    tasks run (in_parallel() true, no team of the std backend), and the flush and
  *    the compression pass of finalize_parallel_phase() run on the std backend.
  *    The registry must hold every TBB thread alive at once and the calling
- *    thread: its capacity is that of chunk_thread_capacity() (the hardware
- *    threads by default, CHUNK_THREAD_CAPACITY to raise it) -- enough for
- *    TBB's default arena; a task_arena wider than the machine needs
- *    CHUNK_THREAD_CAPACITY.
+ *    thread: its capacity is that of chunk_thread_capacity() (the largest of
+ *    the team size, the hardware threads and 256 by default, CHUNK_THREAD_CAPACITY
+ *    to raise it) -- enough for TBB's default arena; a task_arena wider than
+ *    that needs CHUNK_THREAD_CAPACITY.
  *  - serial: the library is not thread-safe, so the body runs on the
  *    calling thread over the whole range (the index form: every index in
  *    order), without TBB, then finalize_parallel_phase() -- not a no-op

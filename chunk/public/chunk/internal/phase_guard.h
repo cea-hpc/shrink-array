@@ -51,7 +51,8 @@
  *    without the brackets is legitimate (region_storage_validation). What
  *    needs the brackets is a write left queued in a rank's queue.
  *
- * Only where the protocol is manual (build_config::needs_explicit_phases, OpenMP):
+ * Only where the protocol is manual (build_config::needs_explicit_phases: OpenMP
+ * without OMPT, and the std backend):
  * under OMPT the runtime callbacks make the calls themselves (`tracked`).
  * Both checks run in EVERY such build, release included. The finalize check
  * costs one level query and one comparison per thread and per region, never
@@ -107,8 +108,9 @@ inline void next_phase() noexcept
     return armed_for == generation.load(std::memory_order_relaxed);
 }
 
-/// @brief The protocol is manual in this build (OpenMP without OMPT): the
-///        generations are kept and the finalize check runs, in every build type.
+/// @brief The protocol is manual in this build (a threaded build without OMPT:
+///        OpenMP, or the std backend): the generations are kept and the finalize
+///        check runs, in every build type.
 inline constexpr bool tracked = build_config::threaded && build_config::needs_explicit_phases;
 
 

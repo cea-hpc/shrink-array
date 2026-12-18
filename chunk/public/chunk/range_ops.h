@@ -387,6 +387,16 @@ void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::si
     }
 }
 
+/// @brief The one door range_ops has into zero_or_value::Array's private registry mirror.
+struct RangeOpsAccess
+{
+    template <typename Arr>
+    [[nodiscard]] static const auto* registry_mirror(const Arr& arr) noexcept
+    {
+        return arr.registry_mirror();
+    }
+};
+
 /**
  * @brief zero_or_value (non-bool): the array's (second value, second_index, array_id),
  *        read from its registry mirror -- what operator[] arms the write
@@ -401,16 +411,6 @@ void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::si
  *          check builds compare it with the registry, once per registry
  *          generation, as the armed proxies do.
  */
-/// @brief The one door range_ops has into zero_or_value::Array's private registry mirror.
-struct RangeOpsAccess
-{
-    template <typename Arr>
-    [[nodiscard]] static const auto* registry_mirror(const Arr& arr) noexcept
-    {
-        return arr.registry_mirror();
-    }
-};
-
 template <typename Arr>
     requires has_second_value_v<Arr>
 [[nodiscard]] const auto& second_value_info(const Arr& arr) noexcept
@@ -625,7 +625,7 @@ void packed_chunk_store(Arr&         arr,
 } // namespace internal
 
 // ─────────────────────────────────────────────────────────────────────────────
-// zero::Array overloads
+// Chunked-array overloads (every variant)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**

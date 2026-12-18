@@ -80,7 +80,7 @@ struct TypeStateDynImpl<ChunkT, T, false> : public virtual TypeStateDynInterface
 template <template <typename> class ChunkT, typename T, bool Threaded = build_config::threaded>
 class TypeStateParallelImpl; // primary left undefined: only the 2 specializations exist
 
-/// @brief OpenMP builds: the per-rank allocator and free-list overrides.
+/// @brief Threaded builds: the per-rank allocator and free-list overrides.
 template <template <typename> class ChunkT, typename T>
 class TypeStateParallelImpl<ChunkT, T, true> : public virtual TypeStateParallelInterface<true>
 {

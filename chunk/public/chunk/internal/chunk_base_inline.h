@@ -1412,10 +1412,11 @@ template <bool Relaxed>
     // nvhpc evaluates it differently on the still-incomplete CRTP Derived.
     // A specialisation per member of the family cannot differ.
     //
-    // The three reads (here, read_block, read_block_or_constant) know one
-    // kind of registry entry: a constant, zero_any's second value. A member
-    // whose entries differ element by element (pattern::Array: a motif
-    // plus the chunk's offset) fails the static_assert below until its own
+    // The three reads (here, read_block, read_block_or_constant) know two
+    // kinds of registry entry: a constant (zero_any's second value) and, for
+    // has_motif_state_v members (pattern::Array), a motif plus the chunk's
+    // offset, read through the offset-slot overloads. A new member whose
+    // entries differ otherwise fails the static_assert below until its own
     // branch is written here. The calls stay those of zero_any, not a hook
     // in front of them: even forced inline, one more function level on
     // this path changed gcc 14's code for zero_any's write path.
@@ -1509,7 +1510,7 @@ template <bool Relaxed>
 {
     if constexpr (is_packed)
     {
-        // raw-read: load_at, called by element_at_unguarded only
+        // raw-read: load_at -- each caller holds a ReadSection, scans a claimed chunk or reads a shared constant
         return elem_get(vals, static_cast<std::size_t>(offset)); // relaxed word load under OpenMP
     }
     else if constexpr (Relaxed)
@@ -1518,7 +1519,7 @@ template <bool Relaxed>
     }
     else
     {
-        // raw-read: load_at, called by element_at_unguarded only
+        // raw-read: load_at -- each caller holds a ReadSection, scans a claimed chunk or reads a shared constant
         return vals[offset];
     }
 }

@@ -74,8 +74,8 @@
  *    (build_config::threaded); the queue-driven compression is on
  *    zero_or_value::ChunkFastCompPolicy<..., true>.
  *  - **Geometry comes from the queued entry, never from the ambient size.**
- *    Every candidate tuple carries the chunk count of its owning array
- *    (field `<3>`), because the thread consuming the entry may have a different
+ *    Every candidate tuple carries the chunk size (element count) of its owning
+ *    array (field `<3>`, a ChunkElems), because the thread consuming the entry may have a different
  *    ambient size — after a rechunk, scanning at the ambient size overruns a
  *    buffer allocated at another geometry.
  *
@@ -325,7 +325,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
  * indexes the candidate map and in which compress overload each chunk gets, so
  * those are the two things the caller supplies. Null chunk pointers are batch
  * sentinels and are skipped; each live entry is compressed at the geometry it
- * carries. The list is emptied afterwards and re-reserved to a tenth of its size.
+ * carries. The list is emptied afterwards (clear(): its capacity is kept for the next pass).
  *
  * ORDER -- compress FIRST, clear the "already queued" flag SECOND.
  *
@@ -338,10 +338,10 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
  * throughout, so every concurrent write loses the CAS until the chunk reaches
  * its final state.
  *
- * Today the drain has no concurrent writers (on_parallel_end() puts an
- * `omp barrier` in front of it; the zero_or_value::Array call sites are gated on
- * !CHUNK_PMP_IN_PARALLEL_REGION), so either order works; this one stays
- * correct if that precondition slips, as on zero_any.
+ * Today the drain has no concurrent writers (on_parallel_end() runs once the
+ * team has joined, after the region's implicit barrier; the zero_or_value::Array
+ * call sites are gated on !CHUNK_PMP_IN_PARALLEL_REGION), so either order
+ * works; this one stays correct if that precondition slips, as on zero_any.
  *
  * @tparam CompressFn callable `(ChunkType*, ChunkElems n_elems)`.
  * @param thr_rank     Rank whose list is drained.
@@ -1160,7 +1160,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
 // each zero_or_value::ChunkThreadPolicy specialisation.
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkSpec<T>
+// zero_or_value::ChunkSpec<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -1270,7 +1270,7 @@ void zero_or_value::ChunkSpec<T>::init_block_2nd_value(T* values_loc)
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkThreadPolicy<T, Derived, Enabled>
+// zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
@@ -1303,7 +1303,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bo
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkFastCompPolicy<T, Derived, Enabled>
+// zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
@@ -1378,7 +1378,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::candidates_of_thread(in
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Chunk<T>
+// zero_or_value::Chunk<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>

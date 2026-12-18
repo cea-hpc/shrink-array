@@ -448,14 +448,10 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool 
         g_need_flush_deferred.store(false, std::memory_order_relaxed);
     }
 
-    // #pragma omp barrier // dead lock with ompt ?
-
     if (have_flushed && !in_parallel)
     {
         destroy_after_flush(false);
     }
-
-    //  #pragma omp barrier // dead lock with ompt
 
     if (toggle_flag)
     {
@@ -570,7 +566,7 @@ void print_all_reuse_pool_breakdown(const char* label)
 template <typename Derived>
 void TypeStateRegistryParallelInterface<Derived, true>::clear_reuse_list()
 {
-    // ONE region for all nine element types, four phases separated by
+    // ONE region for every registered element type, four phases separated by
     // barriers -- see TypeStateParallelImpl::clear_reuse_list_* for
     // what each does and why it is independent per bucket / per slice.
     //

@@ -155,7 +155,7 @@ struct SecondValueRef
     /// @brief The chunk's second value; T{} (== first_value, 0) when none.
     [[nodiscard]] T get() const noexcept;
     /// @brief Record @p value as the chunk's second value. For an indexed type this
-    ///        registers the value's slot if it is new (find_or_set).
+    ///        registers the value's slot if it is new (SecondValueRegistry::id_for_value()).
     void set(T value) const;
     /// @brief Record the value of a slot the caller already has.
     void set_from_array(const T* src) const noexcept;
@@ -878,8 +878,9 @@ class SecondValueRegistry
      * @brief The slot for @p second_v, registering it if new.
      *
      * @param second_v The constant to compress to.
-     * @param second_value_slot Out-parameter: the caller's own copy of the value,
-     *        written before anything else.
+     * @param second_value_slot Out-parameter: the chunk's second-value slot, set
+     *        from the slot found or registered (set_from_array()), last, and only
+     *        on success.
      * @return The value's slot (an identifier, never dereferenced); null when the
      *         value is new and no identifier is left: @p second_value_slot is then
      *         untouched, and the caller leaves the chunk materialised.

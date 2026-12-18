@@ -17,7 +17,7 @@
 #pragma once
 
 // The values a zero_any array may compress its chunks to, besides T{}: the
-// list its constructor was given (zero_any::CompressOnly). Read by the passes
+// list its constructor was given (CompressOnly, compress_only.h). Read by the passes
 // that make a chunk a second-value chunk -- the compression of a candidate,
 // compress(), the import of a chunk state -- through the array's row of
 // zero_any::ProxyImpl::compress_only_filters, never on the write path.
@@ -100,7 +100,7 @@ class CompressOnlyFilter
         return scan(value);
     }
 
-    /// @brief The values, duplicates dropped (sorted when the list is long).
+    /// @brief The values, duplicates dropped (sorted by ValueLess when T has that order).
     [[nodiscard]] const std::vector<T>& values() const noexcept
     {
         return values_;
@@ -114,7 +114,7 @@ class CompressOnlyFilter
     }
 
     std::vector<T> values_;
-    bool           sorted_ = false; ///< values_ sorted by ValueLess (only if has_value_less_v<T>)
+    bool           sorted_ = false; ///< allows() searches by halves: T has ValueLess, list longer than scan_max
 };
 
 } // namespace shrink_array::internal

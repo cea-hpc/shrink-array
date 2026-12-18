@@ -134,7 +134,7 @@ template <typename Arr>
 bool ChunkSizeScan<Arr>::compressible_value([[maybe_unused]] const T& elem) const
 {
     // zero_any: any uniform value is compressible (compress() registers it per
-    // chunk, find_or_set). Do not apply the first_value gate below to it: the
+    // chunk, find_or_register_second_value). Do not apply the first_value gate below to it: the
     // finer rows would miss every other uniform sub-block, and a costly
     // coarsening could never look worse than refining back.
     // The family, not the build: pattern::Array in a zero_or_value build too.

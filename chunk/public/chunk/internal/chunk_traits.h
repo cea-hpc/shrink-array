@@ -31,8 +31,8 @@ namespace shrink_array
 //   zero             zeros only
 //   zero_or_value   zero and one value declared for the whole array
 //   zero_any         zero and, chunk by chunk, any value
-//   pattern          integers: zero, any value, and (being written) a shared motif
-//                    plus an offset per chunk (docs/algo_pattern.md)
+//   pattern          integers: zero, any value, and a shared motif plus an offset
+//                    per chunk (docs/algo_pattern.md)
 namespace zero
 {
 template <ArrayChunkElement T, typename IntType = int>

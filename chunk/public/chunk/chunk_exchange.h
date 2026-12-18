@@ -264,7 +264,7 @@ template <ExchangeableArray Arr>
     // second_value
     if constexpr (is_zero_any_family_v<ChunkType>)
     {
-        // What a type-2 compression commits (find_or_set on the chunk's
+        // What a type-2 compression commits (find_or_register_second_value on the chunk's
         // second-value slot, type table, values pointer), minus the buffer:
         // array_chunk_rechunk_refill_inline.h, Refill::install_second_value(). bool registers
         // nothing: its one second value is a shared block of true.

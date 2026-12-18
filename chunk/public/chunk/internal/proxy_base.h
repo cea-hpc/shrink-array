@@ -17,7 +17,8 @@
 #pragma once
 /**
  * @file proxy_base.h
- * @brief Common base class for zero_or_value::Proxy and zero_any::Proxy using CRTP pattern
+ * @brief Common CRTP base of the write proxies: zero::Proxy, zero_or_value::Proxy and zero_any::Proxy
+ *        (pattern::Proxy through zero_any::ProxyImpl).
  *
  * ProxyBase holds all common functionality; derived classes keep only
  * chunk-specific logic.
@@ -665,8 +666,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Run @p write_body on the fast path, or defer it.
      * @tparam WriteCallable The write itself.
      * @tparam LbdInfo Callable arming whatever metadata the write needs.
-     * @return TRUE if the write was performed, FALSE if it was deferred and
-     *         will be replayed later.
+     * @return TRUE if the write did NOT happen and the caller must defer it
+     *         (enqueue); FALSE if it was applied.
      * @note @p lbd_info runs BEFORE the body, and only when the metadata is
      *       actually needed -- it is a no-op without fast block compression.
      * @note Force-inlined, like the const operator[] (array_chunk_base.h):
@@ -730,8 +731,9 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Has a thread's candidate list grown past the point where it must be drained?
      *
      * The single definition of the "list became dangerous" threshold, shared by
-     * the trigger_compression_if_needed() of zero::Proxy, zero_or_value::Proxy and zero_any::Proxy. Keep it
-     * that way: three copies of the comparison drift apart.
+     * the trigger_compression_if_needed() of zero::Proxy and zero_any::Proxy;
+     * zero_or_value tests it at the push (note_candidate_pushed()), with the same
+     * comparison written inline.
      *
      * @param sz  Current candidate count for the thread.
      * @param szm Maximum tolerated before the list is flagged dangerous.

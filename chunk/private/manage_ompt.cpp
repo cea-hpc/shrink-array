@@ -19,7 +19,7 @@
  * @brief OMPT tool wiring the chunk library into the OpenMP runtime.
  *
  * Compiled as a real tool only under `CHUNK_OPT_OMPT`.
- * The runtime discovers it through ompt_start_tool(), which registers three
+ * The runtime discovers it through ompt_start_tool(), which registers four
  * callbacks; each of them maps a point of the OpenMP lifecycle onto one of the
  * phase transitions declared in chunk/phases.h, so an application built
  * this way needs no explicit call at all.
@@ -210,7 +210,7 @@ void ompt_finalize(ompt_data_t*)
 /**
  * @brief `ompt_callback_implicit_task`: start/end of a thread's implicit task.
  *
- * Runs on EVERY thread of the team, and is the only callback that does. The
+ * Runs on EVERY thread of the team (as the sync-region callback does). The
  * `ompt_scope_begin` endpoint seeds the thread-local rank cache via
  * shrink_array::begin_parallel_phase(). The `ompt_scope_end` endpoint, and a
  * begin while the callbacks are suspended, clear it (-1): the next
@@ -324,7 +324,7 @@ void parallel_end_chunk_work()
 /**
  * @brief Hand the fast_allocators per-thread free batches back to the ladder.
  *
- * @details Inside a region SizeClassLadder::try_free_block / freeBlockAlign park
+ * @details Inside a region SizeClassLadder::try_free_block parks
  *          freed blocks in a per-thread batch that is flushed only when it
  *          overflows (4 MiB or 10000 blocks, per ladder): without this, up to
  *          that much per thread stays out of every free list after the region.
@@ -478,7 +478,7 @@ void on_barrier_end(ompt_sync_region_t    kind,
 /**
  * @brief OMPT tool initialiser, called once by the runtime at startup.
  *
- * Looks up `ompt_set_callback` and registers the three callbacks above. If the
+ * Looks up `ompt_set_callback` and registers the four callbacks above. If the
  * lookup fails the tool stays inert (an error is printed): no phase transition
  * happens at all, which shows up as retained memory rather than as a crash.
  *

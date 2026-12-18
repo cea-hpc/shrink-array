@@ -476,8 +476,8 @@ inline std::array<std::map<unsigned int, long>, chunk_stats_n_variant> g_chunk_s
 
 /**
  * @brief Record one array's current chunk size in the end-of-life size
- *        distribution (g_chunk_size_dist). No-op on static builds or when
- *        stats are disabled.
+ *        distribution (g_chunk_size_dist). No-op on static builds. Exists
+ *        only in CHUNK_STATS builds (no no-op mirror, see below).
  * @tparam C Chunk type (selects the variant slot).
  * @param size The array's current chunk size.
  */
@@ -549,7 +549,8 @@ inline ChunkStatsThr reduce_chunk_stats(int variant) noexcept
 
 // record_chunk_size_at_exit() and reduce_chunk_stats() have no no-op mirror on
 // purpose: every call to the former is wrapped in `if constexpr
-// (chunk_config::stats)` (array_chunk*_inline.h), and the latter returns
+// (chunk_config::stats)` (zero_array_inline.h, zero_or_value_array_inline.h,
+// zero_any_array_inline.h), and the latter returns
 // ChunkStatsThr, which exists only in this branch, so its caller
 // (runtime.cpp) is gated behind `#if CHUNK_OPT_STATS` anyway.
 

@@ -604,10 +604,10 @@ inline void reset_ctx_allocators()
  *    thread_local, independent of descriptor lifetime. Destroying
  *    descriptors releases nothing; blocks live for program lifetime.
  *
- * DO NOT make descriptors own their pools without first fixing cross-thread
- * free_list references (destroy_after_flush's defensive drain recycles other
- * threads' blocks into the draining thread's free_list): this call would become
- * a deferred use-after-free.
+ * DO NOT make descriptors own their pools: a block may still be referenced from
+ * another thread (destroy_after_flush's defensive drain hands other threads'
+ * blocks back to their owners' remote lists, recycle()), and their slabs must
+ * outlive that: this call would become a deferred use-after-free.
  */
 inline void reset_all()
 {

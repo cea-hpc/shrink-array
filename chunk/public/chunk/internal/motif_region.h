@@ -69,7 +69,7 @@ struct MotifStats
  *          generations until the next reclaim, so a lock-free reader never holds
  *          a freed table (the technique of zero_any's GlobalVecHolder).
  *
- *          Admission (section 7): registering every distinct motif would make
+ *          Admission (section 3): registering every distinct motif would make
  *          random data cost more. find_or_admit() registers a motif the SECOND
  *          time it is seen, BY ANOTHER CHUNK; the first sighting only records,
  *          at its hash in a probation table of 64 Ki entries of 16 bits, 8 more
@@ -83,7 +83,7 @@ struct MotifStats
  *          early, and two chunks sharing a tag delay an admission: a missed or
  *          a useless entry at worst, never a wrong value.
  *
- *          Reclaim (section 7): at a sequential point, the caller marks the
+ *          Reclaim (section 3): at a sequential point, the caller marks the
  *          identifiers its chunks still point at (pattern::Array's
  *          reclaim_second_values() walks its arrays); reclaim_unmarked() frees
  *          the others, which later registrations reuse, rebuilds the index from

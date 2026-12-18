@@ -38,7 +38,7 @@
 namespace shrink_array
 {
 // No build guard: the ChunkThreadPolicy definitions below belong to the PRIMARY template,
-// instantiated only with Enabled=true (OpenMP); the serial build uses the <..., false>
+// instantiated only with Enabled=true (threaded); the serial build uses the <..., false>
 // specialisation. Chunk's own members compile in both modes.
 
 template <typename T, typename Derived, bool Enabled>
@@ -243,7 +243,8 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
                                                                             const zero::Proxy<T>* trigger_proxy)
 {
     // Before the first parallel region the per-rank lists do not exist (sized at region
-    // begin), yet zero::Array::resize() calls this from create(): do not index them.
+    // begin), yet zero::Array::resize() (through drain_candidates()) may call this before the
+    // first region: do not index them.
     if (thr < 0 || static_cast<size_t>(thr) >= Manager::zero_candidates_thr.size())
     {
         return;
@@ -358,7 +359,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     }
 }
 
-// CHUNK_STATS: release counter is "pool" under OpenMP, "free" serially. The OMP zero::Chunk
+// CHUNK_STATS: release counter is "pool" in threaded builds, "free" serially. The threaded zero::Chunk
 // path does not come here (compress_to_constant releases the block itself and counts there): do not
 // count in both if this entry point is ever wired up.
 template <typename T>
@@ -461,7 +462,7 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int          t
 template <typename T, typename Derived>
 void zero::ChunkThreadPolicy<T, Derived, false>::compress_and_release()
 {
-    // CHUNK_STATS: serial twin of the OpenMP compress_and_release above.
+    // CHUNK_STATS: serial twin of the threaded compress_and_release above.
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();

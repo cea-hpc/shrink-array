@@ -67,9 +67,9 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     // ========================================================================
 
     /// @brief Common block clear implementation for zero_or_value/zero_any
-    /// @tparam IndexT Type of index parameter (can be std::nullopt_t for zero_any)
+    /// @tparam IndexT Type of the index parameter (int)
     /// @param const_index Which constant value to compress to (0 or 1)
-    /// @param index_opt Optional index parameter (for zero_or_value) or std::nullopt (for zero_any)
+    /// @param index_opt zero_or_value's second-value index; ignored by the zero_any family (its callers pass 0)
     /// @param thr_rank Thread rank
     /// @param const_slot Pointer to constant type indicator (zero_any only)
     /// @param second_value_slot Pointer to second value (zero_any only)

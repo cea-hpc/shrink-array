@@ -746,8 +746,9 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
  *
  * Reads the live geometry from the array on a direct write, but returns the
  * value frozen at enqueue time on a deferred replay, where `ptr_on_array` may
- * already be dangling. Geometry is immutable after construction, so the two
- * sources always agree.
+ * already be dangling. A re-chunk (rechunk_to) changes the geometry, but it
+ * flushes the array's deferred writes first, at the old geometry: a replay
+ * uses the geometry in force at its enqueue.
  *
  * @return The number of elements per chunk.
  */

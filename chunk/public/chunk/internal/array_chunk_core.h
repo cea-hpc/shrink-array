@@ -153,9 +153,6 @@ class SizeCell // NOSONAR(cpp:S3624): the cell is the unique_ptr's; a copy makes
 
 } // namespace internal
 
-/// @brief The index-type-independent part of a chunked array of ChunkT (see the description at the top of
-///        this file).
-
 namespace internal
 {
 /// @brief The next InstanceSerial (0 is never handed out).
@@ -195,6 +192,8 @@ class InstanceSerial
 };
 } // namespace internal
 
+/// @brief The index-type-independent part of a chunked array of ChunkT (see the description at the top of
+///        this file).
 template <typename ChunkT>
 class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 {

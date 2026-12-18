@@ -227,8 +227,8 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     ///        reaches <= 0).
     /// @param count Number of operations being retired.
     void pending_retire(int32_t count) noexcept;
-    /// @brief Whether anything is currently pending on this chunk (either
-    ///        OFF or ON encoding, decoded correctly either way).
+    /// @brief Whether anything is currently pending on this chunk (count
+    ///        sign-extended from the packed [owner|count] word).
     /// @return true if the (sign-extended) pending count is > 0.
     [[nodiscard]] bool pending_any() const noexcept
     {
@@ -942,8 +942,8 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     /**
      * @brief Units of T to allocate for a chunk of @p n_elems elements.
-     * @details One per element: element i is values[i]. A packed chunk
-     *          (ChunkBits: 8 bools per byte) hides this with fewer, and every
+     * @details One per element: element i is values[i]. A chunk of Bit (bit.h,
+     *          8 bools per byte) needs fewer (bits::bytes_for(n) / sizeof(T)), and every
      *          allocation, allocator geometry and byte count goes through
      *          Derived::storage_units(), never through the element count alone.
      */

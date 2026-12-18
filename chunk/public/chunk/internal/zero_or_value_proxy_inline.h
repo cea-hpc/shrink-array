@@ -1202,7 +1202,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>
+// zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
@@ -1264,7 +1264,7 @@ template <typename Derived, typename T, typename ChunkT, bool Enabled>
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyFastCompPolicy<Derived, T, ChunkT, false>
+// zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT>
@@ -1335,7 +1335,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Proxy<T>
+// zero_or_value::Proxy<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
