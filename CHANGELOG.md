@@ -1599,8 +1599,8 @@ fast_allocators is 2.5.0.
   kept there. The advisor now counts them (`ChunkSizeEstimate::motif`, new, appended; `mat`
   no longer includes them; `mem_bytes` adds one entry per distinct motif) and forecasts them
   at the other sizes from the motif pointers and offsets. `pattern_validation` gains S.
-- CI: the `check_*` step ran 8 of the 10 `scripts/check_*.py`; `check_public_api` (the frozen
-  interface) and `check_inline_bodies` ran under ctest only. Both are in the loop.
+- CI: the source-check step ran 8 of the 10 check scripts of `scripts/`; `check_public_api`
+  (the frozen interface) and `check_inline_bodies` ran under ctest only. Both are in the loop.
 - `README.md` and `README_fr.md` gave the version as 0.1.
 - `check_doxygen.py` run by hand with no Doxygen installed ended on a
   `FileNotFoundError` traceback: it says Doxygen is not found and exits 77 (skipped).
