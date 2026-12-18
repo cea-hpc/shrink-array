@@ -13,14 +13,21 @@
 #
 # Environment:
 #   COVERITY_TOKEN  the project token (scan.coverity.com, Project Settings);
-#                   TOKEN is read if COVERITY_TOKEN is unset. Never written.
+#                   TOKEN is read if COVERITY_TOKEN is unset. Never written,
+#                   and given to curl on its standard input, never on its
+#                   command line (which ps shows to every user of the machine).
 #   COVERITY_EMAIL  where the result mail goes (default: git config user.email)
 #   COV_BIN         cov-analysis bin/ directory (default: the 2024.12.1 tree
-#                   under /tmp/$USER/coverity, unpacked from
+#                   under ${XDG_CACHE_HOME:-~/.cache}/coverity, unpacked from
 #                   ~/Downloads/cov-analysis-linux64-2024.12.1.tar.gz if absent).
 #                   Coverity Scan only accepts cov-build 2024.12.1 or 2024.6.1.
-#   COV_BUILD_DIR   the build tree (default: /tmp/$USER/build-cov; emptied, so
-#                   only under /tmp/, $RUNNER_TEMP or the repository's build-*)
+#   COV_BUILD_DIR   the build tree (default: the repository's build-cov; emptied,
+#                   so only under /tmp/, $RUNNER_TEMP or the repository's build-*)
+#
+# Under /tmp, writable by every user, a directory another user created first
+# could hold their cov-build, run with your account, or links into your files:
+# COV_BIN and COV_BUILD_DIR there must be yours and writable by you alone,
+# down from the first directory below /tmp.
 #   GCC_MODULE      compiler module, where modules exist (default: gcc/gcc-14.2.0-x86_64)
 #   CXX             the C++ compiler (default: the g++ on PATH after the module)
 #   CMAKE_ARGS      extra CMake arguments (default: -DCHUNK_OPENMP=ON, size 256)
@@ -40,15 +47,44 @@ case "${1:-}" in
     --capture-only) MODE=capture ;;
     --submit-only) MODE=submit ;;
     "") ;;
-    *) sed -n '4,33p' "$0"; exit 2 ;;
+    *) sed -n '4,40p' "$0"; exit 2 ;;
 esac
 
-COV_BUILD_DIR=${COV_BUILD_DIR:-/tmp/$USER/build-cov}
+COV_BUILD_DIR=${COV_BUILD_DIR:-$REPO/build-cov}
 GCC_MODULE=${GCC_MODULE:-gcc/gcc-14.2.0-x86_64}
 CMAKE_ARGS=${CMAKE_ARGS:--DCHUNK_OPENMP=ON -DCHUNK_STATIC_SIZES=256 -DCHUNK_BUILD_DYN=OFF}
 JOBS=${JOBS:-2}
 
 die() { echo "coverity_submit: $*" >&2; exit 1; }
+
+# A path under /tmp: every existing directory from the one below /tmp down to
+# the path itself must belong to this user and be writable by nobody else.
+# What does not exist yet is created by this user (mkdir -p, cmake), so mode
+# 700 for the first one when this script creates it.
+check_private_tmp() {
+    local path dir rel first owner mode
+    # Not resolved (-s): a link is checked, and refused, where it is.
+    path=$(realpath -s -m -- "$1")
+    [[ "$path" == /tmp/?* ]] || return 0
+    rel=${path#/tmp/}
+    first=/tmp/${rel%%/*}
+    if [ ! -e "$first" ] && [ ! -L "$first" ]; then
+        mkdir -m 700 -- "$first" || die "cannot create $first"
+    fi
+    dir=$first
+    while :; do
+        if [ -e "$dir" ]; then
+            [ ! -L "$dir" ] || die "$dir (under $1) is a link: give the real path"
+            [ -d "$dir" ] || die "$dir (under $1) is not a directory"
+            read -r owner mode < <(stat -c '%u %a' -- "$dir")
+            [ "$owner" = "$(id -u)" ] || die "$dir (under $1) belongs to another user: choose another path"
+            (( (8#$mode & 8#022) == 0 )) || die "$dir (under $1) is writable by others (mode $mode): chmod go-w, or choose another path"
+        fi
+        [ "$dir" = "$path" ] && break
+        rel=${path#"$dir"/}
+        dir=$dir/${rel%%/*}
+    done
+}
 
 # COV_BUILD_DIR is emptied with rm -rf: only a tree under /tmp/, under the
 # runner's temp, or a build-* directory at the top of the repository (the CI's
@@ -73,7 +109,7 @@ check_build_dir() {
 }
 
 capture() {
-    local cov_root=/tmp/$USER/coverity/cov-analysis-linux64-2024.12.1
+    local cov_root=${XDG_CACHE_HOME:-$HOME/.cache}/coverity/cov-analysis-linux64-2024.12.1
     local tarball=$HOME/Downloads/cov-analysis-linux64-2024.12.1.tar.gz
     if [ -z "${COV_BIN:-}" ]; then
         if [ ! -x "$cov_root/bin/cov-build" ]; then
@@ -84,12 +120,14 @@ capture() {
         fi
         COV_BIN=$cov_root/bin
     fi
+    check_private_tmp "$COV_BIN"
     export PATH=$COV_BIN:$PATH
     cov-build --ident | head -3
 
     # A clean tree: cov-build only sees what it watches being compiled.
     # (\rm: rm may be aliased to rm -i in the login shell.)
     check_build_dir
+    check_private_tmp "$COV_BUILD_DIR"
     \rm -rf "$COV_BUILD_DIR"
     # shellcheck disable=SC1091
     if command -v module > /dev/null 2>&1 || [ -f /etc/profile.d/modules.sh ]; then
@@ -118,13 +156,15 @@ submit() {
     [ -n "$token" ] || die "COVERITY_TOKEN (or TOKEN) is empty"
     [ -n "$email" ] || die "COVERITY_EMAIL is empty"
     command -v jq > /dev/null || die "jq is needed"
+    check_private_tmp "$COV_BUILD_DIR"
     cd "$COV_BUILD_DIR"
     [ -f cov-int.tgz ] || die "no $COV_BUILD_DIR/cov-int.tgz: run the capture first"
     version=$(sed -n 's/^project(shrink_array VERSION \([0-9.]*\).*/\1/p' "$REPO/CMakeLists.txt")
     desc="shrink-array $(git -C "$REPO" rev-parse --short HEAD) ($(git -C "$REPO" rev-parse --abbrev-ref HEAD))"
 
-    # 1. A new build. Refused while an earlier one is still queued.
-    resp=$(curl -sS --proxy-negotiate -U : -X POST --data-urlencode "token=$token" --data-urlencode "email=$email" \
+    # 1. A new build. Refused while an earlier one is still queued. The token
+    # on standard input (token@-), never on the command line.
+    resp=$(printf %s "$token" | curl -sS --proxy-negotiate -U : -X POST --data-urlencode token@- --data-urlencode "email=$email" \
         -d file_name=cov-int.tgz --data-urlencode "version=$version" --data-urlencode "description=$desc" \
         "https://scan.coverity.com/projects/$PROJECT/builds/init")
     echo "$resp" | jq -e .build_id > /dev/null 2>&1 || die "builds/init refused: $resp"
@@ -139,7 +179,7 @@ submit() {
     echo "upload: HTTP 200"
 
     # 3. Into the analysis queue.
-    resp=$(curl -sS --proxy-negotiate -U : -X PUT --data-urlencode "token=$token" \
+    resp=$(printf %s "$token" | curl -sS --proxy-negotiate -U : -X PUT --data-urlencode token@- \
         "https://scan.coverity.com/projects/$PROJECT/builds/$(jq -r .build_id resp.json)/enqueue")
     echo "$resp" | jq -e .id > /dev/null 2>&1 || die "enqueue refused: $resp"
     echo "enqueued: $resp -- the result mail goes to $email"

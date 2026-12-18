@@ -148,6 +148,15 @@ the tag's checksum to the recipe.
   had the library compiled against libstdc++. AppleClang is left to its own libc++ (audit A8 of
   the build findings).
 
+- Maintenance scripts on a shared machine (audit D9): `scripts/coverity_submit.sh` no longer
+  runs a `cov-build` found under a predictable `/tmp/$USER` path (the tool goes to
+  `${XDG_CACHE_HOME:-~/.cache}/coverity`, the build tree to the repository's `build-cov`, and a
+  `/tmp` path given for either must belong to the user, writable by them alone, with no link on
+  the way), and gives the Coverity token to curl on its standard input instead of its command
+  line, as `.github/workflows/coverity.yml` now does too. `scripts/diag_alloc.sh` writes its
+  logs in its build tree instead of fixed names in `/tmp` (no collision between users, and the
+  race count no longer reads an earlier run's logs), and is executable.
+
 - Removed: three compilation macros that no build, test or script ever set.
   `SHRINK_AGGRESSIVE_INLINE` (`__attribute__((flatten))` on the element accessors);
   `CHUNK_TUNING_LEVEL`, whose levels 1 and 2 changed zero_or_value's compression thresholds
