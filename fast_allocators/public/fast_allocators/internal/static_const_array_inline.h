@@ -75,7 +75,6 @@ inline void* SizeClassLadder::get_block_alloc(unsigned int sz)
         return int_alloc(sz);
     }
 
-    // Tree: unbalanced: favor speed on small blocks
     if (sz <= max_const_block_size)
     {
         void* vv = nullptr;

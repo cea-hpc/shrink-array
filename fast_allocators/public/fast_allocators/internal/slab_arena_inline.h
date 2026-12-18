@@ -52,8 +52,7 @@ void EmptySlabSweep<Slab>::add(Slab* slab) noexcept
     catch (...)
     {
         // Out of memory for the batch: advise this one on its own rather
-        // than leave it resident (the floor is not consulted: it cannot
-        // be, the sweep's size is unknown yet).
+        // than leave it resident.
         detail::advise_one_slab(slab);
     }
 }

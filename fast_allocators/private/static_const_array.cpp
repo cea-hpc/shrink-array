@@ -111,8 +111,8 @@ namespace
  *          type-erased ::VTCTypeAllocator and each one enrols itself from its
  *          constructor.
  *
- * @warning Serial builds only. An OpenMP build declares no set and every
- *          method below is a no-op, because a std::set with no lock would be
+ * @warning Serial builds only. A threaded build (OpenMP or std) leaves the set
+ *          empty and every method below is a no-op, because a std::set with no lock would be
  *          written concurrently by every rank that creates an allocator -- so
  *          compute_sum_allocated_size_tc_alloc() reports the ladder alone there.
  */
@@ -130,7 +130,7 @@ class ManageTCTypeAllocator
     ManageTCTypeAllocator(ManageTCTypeAllocator&&)                 = delete;
     ManageTCTypeAllocator& operator=(ManageTCTypeAllocator&&)      = delete;
 
-    /// @brief Enrol an allocator. No-op in an OpenMP build.
+    /// @brief Enrol an allocator. No-op in a threaded build.
     void add_tc_type_allocator_inst([[maybe_unused]] VTCTypeAllocator* ptr_tcallocator)
     {
         if constexpr (!alloc_config::threaded)
@@ -139,7 +139,7 @@ class ManageTCTypeAllocator
         }
     }
 
-    /// @brief Withdraw one. No-op in an OpenMP build.
+    /// @brief Withdraw one. No-op in a threaded build.
     void remove_tc_type_allocator_inst([[maybe_unused]] VTCTypeAllocator* ptr_tcallocator)
     {
         if constexpr (!alloc_config::threaded)
@@ -149,7 +149,7 @@ class ManageTCTypeAllocator
     }
 
     /// @brief Add every enrolled allocator's footprint to the totals.
-    /// @details Adds nothing in an OpenMP build; the set is empty by design.
+    /// @details Adds nothing in a threaded build; the set is empty by design.
     void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const
     {
         for (const VTCTypeAllocator* inst : set_allocator_)
@@ -159,8 +159,8 @@ class ManageTCTypeAllocator
     }
 
   protected:
-    // Filled in a serial build only (no concurrent insert); left empty under
-    // OpenMP, where the allocators are not enrolled.
+    // Filled in a serial build only (no concurrent insert); left empty in a
+    // threaded build, where the allocators are not enrolled.
     using SetAllocatorT = std::set<VTCTypeAllocator*>;
 
     SetAllocatorT set_allocator_;

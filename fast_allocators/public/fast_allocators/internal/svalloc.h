@@ -20,8 +20,8 @@
  *
  * Shared with the chunk library, which includes it from here: a std-alloc
  * build, which has no fast_allocators library, still has fast_allocators'
- * headers on chunk's include path for this one and singleton.h (see
- * chunk/CMakeLists.txt).
+ * headers on chunk's include path for this one, singleton.h, log_core.h,
+ * fatal.h, raw_memory.h and the threading backend (see chunk/CMakeLists.txt).
  *
  * Each allocation asserts a non-zero count (debug builds). An allocation that
  * fails -- or whose byte count would overflow size_t -- prints what was asked
