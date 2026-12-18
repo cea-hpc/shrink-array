@@ -43,7 +43,10 @@
  *          its own kernels, not a Kokkos TeamPolicy, whose CUDA teams sit on threadIdx.y where
  *          Writer::write expects threadIdx.x. The calls that run the library's kernels or
  *          read its counters fence Kokkos first (end_write, parallel_for_chunks, compress);
- *          write() and read() launch nothing and do not.
+ *          write() and read() launch nothing and do not. Past 2^31 - 1 elements, a loop of
+ *          the program takes a 64-bit index, `Kokkos::RangePolicy<Kokkos::IndexType<std::int64_t>>
+ *          (0, n)`: Kokkos::parallel_for("f", n, ...) and RangePolicy<>, with the 32-bit index of
+ *          CUDA and HIP, abort on such a bound (the facade's own loops take the 64-bit one).
  */
 
 #include <cstdint> // std::int64_t
@@ -191,8 +194,11 @@ class Array : public facade::ArrayCore<T, S, V>
         facade::for_each_step(*this->a_, lo, hi, steps, std::numeric_limits<std::int64_t>::max(),
                               [this, &f](std::int64_t s_lo, std::int64_t s_hi)
                               {
+                                  // A 64-bit index: the default one of CUDA and HIP is 32 bits,
+                                  // and a slice's bounds are absolute (Kokkos aborted on a bound
+                                  // past 2^31 - 1).
                                   Kokkos::parallel_for("shrink_array::kokkos::Array::parallel_for_in_steps",
-                                                       Kokkos::RangePolicy<>(s_lo, s_hi),
+                                                       Kokkos::RangePolicy<Kokkos::IndexType<std::int64_t>>(s_lo, s_hi),
                                                        internal::Body<T, S, V, F>{write(), f});
                                   end_write();
                                   (void)compress_range(s_lo, s_hi);

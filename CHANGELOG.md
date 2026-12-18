@@ -174,6 +174,12 @@ the tag's checksum to the recipe.
   `device_*_validation*` test of the configure, `device_memory_validation_zero` included, which
   the fixed list had left out.
 
+- GPU, Kokkos facade: `parallel_for_in_steps` aborted the program on an array of more than
+  2^31 - 1 elements ("Kokkos::RangePolicy bound type error"): each slice was launched with its
+  absolute bounds in a `RangePolicy<>`, whose index is 32 bits on CUDA and HIP. It takes a 64-bit
+  index now; `kokkos_adaptor.h` says a program's own loops past 2^31 - 1 need one too.
+  `kokkos_validation`, "steps past 2^31" (2^31 + 2053 zeros, written around 2^31).
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the

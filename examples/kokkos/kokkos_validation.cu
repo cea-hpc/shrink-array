@@ -43,13 +43,13 @@
  *          rechunk_to()).
  */
 
-#include <algorithm> // std::fill
-#include <cstdint> // std::int64_t
-#include <cstdio>  // std::printf, std::snprintf
-#include <cstring>   // std::memcmp
-#include <exception> // std::exception
+#include <algorithm>   // std::fill
+#include <cstdint>     // std::int64_t
+#include <cstdio>      // std::printf, std::snprintf
+#include <cstring>     // std::memcmp
+#include <exception>   // std::exception
 #include <type_traits> // std::is_same_v
-#include <vector>  // std::vector
+#include <vector>      // std::vector
 
 #include <Kokkos_Core.hpp> // Kokkos::View, parallel_for, parallel_reduce, deep_copy
 
@@ -102,11 +102,11 @@ KOKKOS_INLINE_FUNCTION double value_of(std::int64_t i, int r)
 template <typename A>
 void check(const A& a, const std::vector<double>& mirror, const char* what)
 {
-    const std::int64_t                n = a.size();
-    Kokkos::View<double*>             out("out", n);
-    const auto                        r = a.read();
+    const std::int64_t    n = a.size();
+    Kokkos::View<double*> out("out", n);
+    const auto            r = a.read();
     Kokkos::parallel_for("read back", n, KOKKOS_LAMBDA(std::int64_t i) { out(i) = r(i); });
-    const auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
+    const auto h     = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
     long       wrong = 0;
     for (std::int64_t i = 0; i < n; ++i)
     {
@@ -131,14 +131,16 @@ void run(std::int64_t n, unsigned long long arena_buffers, const char* label)
     {
         const std::int64_t m = n / 3;
         const auto         w = a.write();
-        Kokkos::parallel_for("scatter 1", m / 2, KOKKOS_LAMBDA(std::int64_t k) {
-            const std::int64_t i = permuted(k, n);
-            w(i)                 = value_of(i, 1);
-        });
-        Kokkos::parallel_for("scatter 2", Kokkos::RangePolicy<>(m / 2, m), KOKKOS_LAMBDA(std::int64_t k) {
-            const std::int64_t i = permuted(k, n);
-            w(i)                 = value_of(i, 1);
-        });
+        Kokkos::parallel_for(
+            "scatter 1", m / 2, KOKKOS_LAMBDA(std::int64_t k) {
+                const std::int64_t i = permuted(k, n);
+                w(i)                 = value_of(i, 1);
+            });
+        Kokkos::parallel_for(
+            "scatter 2", Kokkos::RangePolicy<>(m / 2, m), KOKKOS_LAMBDA(std::int64_t k) {
+                const std::int64_t i = permuted(k, n);
+                w(i)                 = value_of(i, 1);
+            });
         a.end_write();
         for (std::int64_t k = 0; k < m; ++k)
         {
@@ -151,10 +153,11 @@ void run(std::int64_t n, unsigned long long arena_buffers, const char* label)
     // 2. w(i) += 1.5, twice, by the thread that owns i.
     {
         const auto w = a.write();
-        Kokkos::parallel_for("add", n, KOKKOS_LAMBDA(std::int64_t i) {
-            w(i) += 1.5;
-            w(i) += 1.5;
-        });
+        Kokkos::parallel_for(
+            "add", n, KOKKOS_LAMBDA(std::int64_t i) {
+                w(i) += 1.5;
+                w(i) += 1.5;
+            });
         a.end_write();
         for (auto& x : mirror)
         {
@@ -229,17 +232,18 @@ void run(std::int64_t n, unsigned long long arena_buffers, const char* label)
         const std::int64_t      m  = n / 4;
         const auto              wa = a.write();
         const auto              wb = b.write();
-        Kokkos::parallel_for("two arrays", m, KOKKOS_LAMBDA(std::int64_t k) {
-            const std::int64_t i = permuted(k, n);
-            wa(i)                = value_of(i, 6);
-            wb(n - 1 - i)        = value_of(i, 7);
-        });
+        Kokkos::parallel_for(
+            "two arrays", m, KOKKOS_LAMBDA(std::int64_t k) {
+                const std::int64_t i = permuted(k, n);
+                wa(i)                = value_of(i, 6);
+                wb(n - 1 - i)        = value_of(i, 7);
+            });
         sk::end_write(a, b);
         for (std::int64_t k = 0; k < m; ++k)
         {
-            const std::int64_t i                            = permuted(k, n);
-            mirror[static_cast<std::size_t>(i)]             = value_of(i, 6);
-            mirror_b[static_cast<std::size_t>(n - 1 - i)]   = value_of(i, 7);
+            const std::int64_t i                          = permuted(k, n);
+            mirror[static_cast<std::size_t>(i)]           = value_of(i, 6);
+            mirror_b[static_cast<std::size_t>(n - 1 - i)] = value_of(i, 7);
         }
         check(a, mirror, "end_write(a, b): a");
         check(b, mirror_b, "end_write(a, b): b");
@@ -256,7 +260,7 @@ unsigned long long kept_chunks(const std::vector<double>& mirror, double second)
     {
         const std::int64_t e    = (c + 1) * S < n ? (c + 1) * S : n;
         const double       head = mirror[static_cast<std::size_t>(c * S)];
-        bool               all  = V == sd::Variant::zero ? same_bits(head, 0.0)
+        bool               all  = V == sd::Variant::zero            ? same_bits(head, 0.0)
                                   : V == sd::Variant::zero_or_value ? same_bits(head, 0.0) || same_bits(head, second)
                                                                     : true;
         for (std::int64_t i = c * S; i < e && all; ++i)
@@ -286,9 +290,8 @@ void run_steps(const char* label)
     char                line[160];
 
     // 1. Every element varied, in 8 steps.
-    a.parallel_for_in_steps(0, n, 8, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) {
-        w(i) = value_of(i, 1);
-    });
+    a.parallel_for_in_steps(
+        0, n, 8, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) = value_of(i, 1); });
     for (std::int64_t i = 0; i < n; ++i)
     {
         mirror[static_cast<std::size_t>(i)] = value_of(i, 1);
@@ -298,9 +301,8 @@ void run_steps(const char* label)
     // 2. The fold value over an unaligned range in 16 steps: the chunks inside it fold, each
     //    by its own slice's compression; materialised() = the chunks the mirror keeps.
     const std::int64_t lo = n / 9 + 3, hi = n - n / 11;
-    a.parallel_for_in_steps(lo, hi, 16, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) {
-        w(i) = fold;
-    });
+    a.parallel_for_in_steps(
+        lo, hi, 16, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) = fold; });
     for (std::int64_t i = lo; i < hi; ++i)
     {
         mirror[static_cast<std::size_t>(i)] = fold;
@@ -313,8 +315,8 @@ void run_steps(const char* label)
     }
 
     // 3. Read-modify-write through w, more steps than chunks (a chunk per step), unaligned.
-    a.parallel_for_in_steps(5, 7 * S + 9, 1L << 30,
-                            KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) += 1.0; });
+    a.parallel_for_in_steps(
+        5, 7 * S + 9, 1L << 30, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) += 1.0; });
     for (std::int64_t i = 5; i < 7 * S + 9; ++i)
     {
         mirror[static_cast<std::size_t>(i)] += 1.0;
@@ -322,15 +324,12 @@ void run_steps(const char* label)
     check(a, mirror, "w(i) += 1.0, a chunk per step");
 
     // 4. Nothing to do: an empty range, a reversed one; steps = 0 is one step.
-    a.parallel_for_in_steps(100, 100, 4, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) {
-        w(i) = -1.0;
-    });
-    a.parallel_for_in_steps(200, 100, 4, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) {
-        w(i) = -1.0;
-    });
-    a.parallel_for_in_steps(n - 3, n + 50, 0, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) {
-        w(i) = 7.0;
-    });
+    a.parallel_for_in_steps(
+        100, 100, 4, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) = -1.0; });
+    a.parallel_for_in_steps(
+        200, 100, 4, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) = -1.0; });
+    a.parallel_for_in_steps(
+        n - 3, n + 50, 0, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) = 7.0; });
     for (std::int64_t i = n - 3; i < n; ++i)
     {
         mirror[static_cast<std::size_t>(i)] = 7.0;
@@ -347,8 +346,8 @@ void run_steps(const char* label)
         const unsigned long long before = a.materialised();
         const unsigned long long got    = a.compress_range(S + 1, 4 * S + 1);
         const unsigned long long rest   = a.compress();
-        std::snprintf(line, sizeof line, "compress_range: %llu folded (4 expected), then compress() %llu of %llu",
-                      got, rest, before);
+        std::snprintf(line, sizeof line, "compress_range: %llu folded (4 expected), then compress() %llu of %llu", got,
+                      rest, before);
         expect(got == 4 && got + rest == before && a.materialised() == 0, line);
         check(a, mirror, "after compress_range and compress()");
     }
@@ -363,13 +362,13 @@ void run_steps(const char* label)
             b.set_second_value(1.5);
         }
         const double other = V == sd::Variant::zero ? 0.0 : 1.5; // zero: the steps write T{}, nothing to hold
-        b.parallel_for_in_steps(0, n, 16, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) {
-            w(i) = other;
-        });
+        b.parallel_for_in_steps(
+            0, n, 16, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) { w(i) = other; });
         const double flat  = static_cast<double>(n) * sizeof(double);
         const double share = static_cast<double>(b.arena_bytes()) / flat;
-        std::snprintf(line, sizeof line, "16 steps from 64 buffers: arena %.1f %% of the flat bytes (<= 11 %%), %llu kept",
-                      100.0 * share, b.materialised());
+        std::snprintf(line, sizeof line,
+                      "16 steps from 64 buffers: arena %.1f %% of the flat bytes (<= 11 %%), %llu kept", 100.0 * share,
+                      b.materialised());
         expect(share <= 0.11 && b.materialised() == 0, line);
         std::snprintf(line, sizeof line, "16 steps: %llu transient chunks (0 expected)", b.transient_chunks());
         expect(b.transient_chunks() == 0, line);
@@ -408,6 +407,45 @@ void run_steps(const char* label)
 ///        default arena, a Kokkos write phase, compress() by the variant's rule (a value 3
 ///        everywhere folds in zero_any, in zero_or_value once 3 is the second value, never in
 ///        zero), read back.
+/// @brief parallel_for_in_steps past index 2^31 - 1: a slice is launched with its absolute
+///        bounds, which a RangePolicy of the device's 32-bit index type refused
+///        (Kokkos::abort, "RangePolicy bound type error"). An array of 2^31 + 2 S + 5 zeros
+///        stays compressed (chunk metadata only); the steps write the chunks around 2^31.
+void run_steps_past_int32()
+{
+    constexpr unsigned int S  = 1024;
+    constexpr auto         V  = sd::Variant::zero;
+    const std::int64_t     n  = (std::int64_t{1} << 31) + 2 * S + 5;
+    const std::int64_t     lo = (std::int64_t{1} << 31) - S - 3; // the slices straddle 2^31
+    std::printf("[steps past 2^31] S=%u n=%lld\n", S, static_cast<long long>(n));
+    sk::Array<double, S, V> a(n, 8, 0.0, 4 * S);
+    a.parallel_for_in_steps(
+        lo, n, 4, KOKKOS_LAMBDA(const sk::WriteAccess<double, S, V>& w, std::int64_t i) {
+            w(i) = 1.0 + static_cast<double>(i % 7);
+        });
+    // Read back from a chunk before lo, with a 64-bit index (the read kernel's own bounds
+    // are past 2^31 too).
+    const std::int64_t                                   first = lo - lo % S - S;
+    Kokkos::View<double*>                                out("out", n - first);
+    const auto                                           r = a.read();
+    Kokkos::RangePolicy<Kokkos::IndexType<std::int64_t>> policy(first, n);
+    Kokkos::parallel_for("read back past 2^31", policy, KOKKOS_LAMBDA(std::int64_t i) { out(i - first) = r(i); });
+    const auto h     = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
+    long       wrong = 0;
+    for (std::int64_t i = first; i < n; ++i)
+    {
+        const double want = i < lo ? 0.0 : 1.0 + static_cast<double>(i % 7);
+        wrong += same_bits(h(i - first), want) ? 0 : 1;
+    }
+    char line[160];
+    std::snprintf(line, sizeof line, "steps over [2^31 - S - 3, n): %ld wrong", wrong);
+    expect(wrong == 0, line);
+    const auto want_chunks = static_cast<unsigned long long>((n - 1) / S - lo / S + 1);
+    std::snprintf(line, sizeof line, "%llu materialised, %llu expected (the written chunks)", a.materialised(),
+                  want_chunks);
+    expect(a.materialised() == want_chunks, line);
+}
+
 template <typename A>
 void run_alias(const char* name)
 {
@@ -442,12 +480,13 @@ void run_alias(const char* name)
     {
         const std::int64_t S = A::chunk_size();
         const auto         w = a.write();
-        Kokkos::parallel_for("alias: a ramp every eighth chunk", n, KOKKOS_LAMBDA(std::int64_t i) {
-            if ((i / S) % 8 == 0)
-            {
-                w(i) = 0.5 * static_cast<double>(i % 97);
-            }
-        });
+        Kokkos::parallel_for(
+            "alias: a ramp every eighth chunk", n, KOKKOS_LAMBDA(std::int64_t i) {
+                if ((i / S) % 8 == 0)
+                {
+                    w(i) = 0.5 * static_cast<double>(i % 97);
+                }
+            });
         a.end_write();
         for (std::int64_t i = 0; i < n; ++i)
         {
@@ -547,12 +586,12 @@ void run_ranges()
     const std::int64_t n = 300 * 256 + 19;
     std::printf("[range operations: zero_any::KokkosArray<double, 256>, zero::KokkosArray<double, 1024>] n=%lld\n",
                 static_cast<long long>(n));
-    char                line[160];
-    A                   a(n);
-    B                   b(n);
-    std::vector<double> am(static_cast<std::size_t>(n), 0.0);
-    std::vector<double> bm(static_cast<std::size_t>(n), 0.0);
-    std::vector<double> ramp(static_cast<std::size_t>(n));
+    char                  line[160];
+    A                     a(n);
+    B                     b(n);
+    std::vector<double>   am(static_cast<std::size_t>(n), 0.0);
+    std::vector<double>   bm(static_cast<std::size_t>(n), 0.0);
+    std::vector<double>   ramp(static_cast<std::size_t>(n));
     Kokkos::View<double*> src("src", n);
     Kokkos::parallel_for(
         "ranges: ramp", n, KOKKOS_LAMBDA(std::int64_t i) { src(i) = static_cast<double>(1 + i % 11); });
@@ -611,11 +650,11 @@ void run_ranges()
 ///        the facades (device::Array(n, CompressOnly), set_compress_only, compress_only_values).
 void run_compress_only()
 {
-    namespace sa         = shrink_array;
-    using A              = sa::zero_any::KokkosArray<double, 256>;
-    using D              = sa::zero_any::KokkosDynArray<double>;
-    const std::int64_t n = 40 * 256 + 7;
-    const auto chunks    = static_cast<unsigned long long>((n + 255) / 256);
+    namespace sa              = shrink_array;
+    using A                   = sa::zero_any::KokkosArray<double, 256>;
+    using D                   = sa::zero_any::KokkosDynArray<double>;
+    const std::int64_t n      = 40 * 256 + 7;
+    const auto         chunks = static_cast<unsigned long long>((n + 255) / 256);
     std::printf("[CompressOnly: zero_any::KokkosArray<double, 256>, KokkosDynArray<double>] n=%lld\n",
                 static_cast<long long>(n));
     A a(n, sa::CompressOnly{5.0, -2.0});
@@ -657,8 +696,7 @@ void run_resize()
     m.resize(2000, 0.0);
     expect(a.to_host() == m, "resize(650) then resize(2000): the cut chunk's tail reads 0.0");
     a.reserve(100 * 256);
-    expect(a.capacity() >= 100 * 256 && a.size() == 2000 && a.to_host() == m,
-           "reserve(100S): size, elements kept");
+    expect(a.capacity() >= 100 * 256 && a.size() == 2000 && a.to_host() == m, "reserve(100S): size, elements kept");
     a.shrink_to_fit();
     std::snprintf(line, sizeof line, "shrink_to_fit(): capacity %lld (8S)", static_cast<long long>(a.capacity()));
     expect(a.capacity() == 8 * 256 && a.to_host() == m, line);
@@ -765,7 +803,7 @@ void run_dyn()
     std::fill(m.begin() + 10, m.begin() + 20, 9.0);
     Kokkos::View<double*> out("out", n);
     sk::read_range(b, 0, n, out);
-    const auto h  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
+    const auto h   = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), out);
     long       bad = 0;
     for (std::int64_t i = 0; i < n; ++i)
     {
@@ -807,8 +845,8 @@ void run_dyn()
     const unsigned long long apart    = c2.compress() + d2.compress();
     std::fill(mc.begin(), mc.begin() + n / 2, 0.0);
     std::fill(md.begin(), md.begin() + n / 2, 0.0);
-    std::snprintf(line, sizeof line, "one compress(c, d, b) over DynArrays: %llu folded, %llu one by one",
-                  together, apart);
+    std::snprintf(line, sizeof line, "one compress(c, d, b) over DynArrays: %llu folded, %llu one by one", together,
+                  apart);
     expect(together == apart && together > 0 && c.to_host() == mc && d.to_host() == md && c2.to_host() == mc &&
                d2.to_host() == md && b.to_host() == m,
            line);
@@ -826,7 +864,13 @@ void run_hybrid()
     std::vector<double> m(static_cast<std::size_t>(n), 0.0);
     {
         const auto w = a.write();
-        Kokkos::parallel_for("hybrid: gpu", n, KOKKOS_LAMBDA(std::int64_t i) { if (i % 3 == 0) { w(i) = 2.0; } });
+        Kokkos::parallel_for(
+            "hybrid: gpu", n, KOKKOS_LAMBDA(std::int64_t i) {
+                if (i % 3 == 0)
+                {
+                    w(i) = 2.0;
+                }
+            });
         a.end_write();
     }
     for (std::int64_t i = 0; i < n; i += 3)
@@ -895,12 +939,13 @@ void run_bits()
     expect(sa::DeviceBitArray<1024>::buffer_bytes == 128, "a buffer is S / 8 bytes");
     {
         const auto w = a.write();
-        Kokkos::parallel_for("bits: scattered", n, KOKKOS_LAMBDA(std::int64_t i) {
-            if ((i / S) % 4 != 3) // a quarter of the chunks stay compressed
-            {
-                w(i) = sa::Bit((i * 7 + i / 5) % 3 == 0);
-            }
-        });
+        Kokkos::parallel_for(
+            "bits: scattered", n, KOKKOS_LAMBDA(std::int64_t i) {
+                if ((i / S) % 4 != 3) // a quarter of the chunks stay compressed
+                {
+                    w(i) = sa::Bit((i * 7 + i / 5) % 3 == 0);
+                }
+            });
         a.end_write();
         for (std::int64_t i = 0; i < n; ++i)
         {
@@ -999,11 +1044,13 @@ int main(int argc, char** argv)
         run<256, sd::Variant::zero>((1L << 20) + 77, 1L << 10, "small arena, tail chunk");
         run<1024, sd::Variant::zero>((1L << 20) + 77, (1L << 10) + 1, "roomy arena, tail chunk");
         namespace sa = shrink_array;
-        static_assert(std::is_same_v<sa::zero_any::KokkosArray<double, 256>, sk::Array<double, 256, sd::Variant::zero_any>>,
-                      "the per-variant names are the facade");
+        static_assert(
+            std::is_same_v<sa::zero_any::KokkosArray<double, 256>, sk::Array<double, 256, sd::Variant::zero_any>>,
+            "the per-variant names are the facade");
         run_steps<256, sd::Variant::zero_any>("zero_any");
         run_steps<1024, sd::Variant::zero_or_value>("zero_or_value");
         run_steps<256, sd::Variant::zero>("zero");
+        run_steps_past_int32();
         run_alias<sa::zero::KokkosArray<double>>("zero");
         run_alias<sa::zero_any::KokkosArray<double>>("zero_any");
         run_alias<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
