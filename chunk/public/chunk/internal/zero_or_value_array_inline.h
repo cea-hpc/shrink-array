@@ -269,6 +269,10 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
                 }
             }
             const ArrayInfo old_info = get_info_second_value();
+            // The buffers below are sized (alloc_chunk_count(), the counter) and
+            // routed by the thread's ambient geometry: this array's, not the one
+            // the last array it served left (after the drain, which may set it).
+            this->pin_alloc_geometry();
             for (int j = 0; j < chunk_count_; ++j)
             {
                 if (chunk_list_[j].is_second_value(old_info.second_index))

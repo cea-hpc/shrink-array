@@ -42,6 +42,11 @@
 //   several geometries is rechunk_validation; it is about neither re-chunk
 //   nor any one variant.
 //
+//   One path allocates outside the proxy: zero_or_value's set_second_value()
+//   gives the chunks folded to the old value a buffer each. Those must take the
+//   array's geometry, not the one the last array the thread served left
+//   (second_value_geometry(), the only case with a compression pass).
+//
 // WHAT IT DOES NOT COVER
 //
 //   Only the supported usage is asserted (register, then use). The unregistered
@@ -50,6 +55,7 @@
 //
 // Compile OMP or non-OMP, dyn, check. Exit 0 = every size round-trips.
 
+#include <string>      // std::to_string
 #include <string_view> // std::string_view (to_string)
 #include <vector>      // std::vector
 
@@ -143,6 +149,72 @@ static int round_trip_at(unsigned int csz, long count)
 
     println("[{}/size={}] OK: {} elements round-trip", variant_name(), csz, count);
     return 0;
+}
+
+/**
+ * @brief zero_or_value: set_second_value() materialises the chunks folded to the
+ *        old value in THIS array's geometry, after another array of a smaller
+ *        chunk size was written last on the thread.
+ * @return 0 on success, 1 otherwise (details on stdout). 0 for other variants.
+ */
+static int second_value_geometry()
+{
+    if constexpr (!chunk_config::use_zero_or_value)
+    {
+        return 0;
+    }
+    else
+    {
+        constexpr unsigned int wide   = 256;
+        constexpr unsigned int narrow = 64;
+        constexpr long         count  = 4 * wide;
+        Runtime::register_chunk_size(wide);
+        Runtime::register_chunk_size(narrow);
+
+        set_active_chunk_size(wide);
+        set_thread_chunk_size(wide);
+        Array<double> a(count);
+        a.set_second_value(1.0);
+        for (long i = 0; i < count; ++i)
+        {
+            a[i] = 1.0;
+        }
+        a.compress();
+        if (a.written_chunk_count() != 0)
+        {
+            println("[{}] second value geometry: FAIL: chunks not folded to 1.0 (precondition)", variant_name());
+            return 1;
+        }
+
+        // Written last: leaves the thread's ambient geometry at 64.
+        set_active_chunk_size(narrow);
+        set_thread_chunk_size(narrow);
+        Array<double> b(count);
+        for (long i = 0; i < count; ++i)
+        {
+            b[i] = 7.0 + double(i);
+        }
+
+        a.set_second_value(3.0); // chunk 0 gets a buffer of its own, full of 1.0
+
+        long bad = 0;
+        for (long i = 0; i < count; ++i)
+        {
+            bad += a[i] != 1.0 ? 1 : 0;
+        }
+        for (long i = 0; i < count; ++i)
+        {
+            a[i] = double(i % 5);
+        }
+        for (long i = 0; i < count; ++i)
+        {
+            bad += a[i] != double(i % 5) ? 1 : 0;
+            bad += b[i] != 7.0 + double(i) ? 1 : 0;
+        }
+        println("[{}] second value geometry: {}", variant_name(),
+                bad == 0 ? "OK" : std::to_string(bad) + " mismatches: FAILED");
+        return bad == 0 ? 0 : 1;
+    }
 }
 
 // The refusals the round-trips stop short of: a size wider than
@@ -240,6 +312,7 @@ static int run_body(int argc, char** argv)
     {
         fails += round_trip_at(csz, count);
     }
+    fails += second_value_geometry();
     fails += refused_sizes();
 
     println("\n[{}] {}", variant_name(),
