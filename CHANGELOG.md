@@ -102,6 +102,16 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- A program compiled with another value than its library of a macro that sets a layout, a table
+  shared by every file or the allocation (`CHUNK_DIRTY_WORD_ALIGN`, `CHUNK_READ_RECLAIM_SLOTS`,
+  `CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`, `CHUNK_SECOND_VALUE_MAX_IDS`,
+  `CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`, `CHUNK_MOTIF_SEGMENT_BYTES`,
+  `FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_ALIGN`, `FAST_ALLOC_SIMD_SZ`), or with ThreadSanitizer or
+  AddressSanitizer when the library was not (or the reverse), no longer links: the undefined symbol
+  names the setting and the program's value (`link_check.h`). It compiled before, and went wrong in
+  silence. The defaults of these macros are in `internal/abi_settings.h` of chunk and of
+  fast_allocators (audit D2).
+
 - Removed: the array-new and array-delete operators of the chunk classes, with their header and
   harness, left from the raw chunk arrays of 2025. Nothing called them: the arrays build their
   chunk list from a team (`parallel_storage_init.h`).

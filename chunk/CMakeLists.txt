@@ -379,6 +379,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/isolated.h
         public/chunk/internal/in_t.h
         public/chunk/internal/invariant_check.h
+        public/chunk/internal/abi_settings.h
         public/chunk/internal/link_check.h
         public/chunk/internal/live_arrays.h
         public/chunk/internal/type_state.h
@@ -802,7 +803,8 @@ install(FILES ${CHUNK_GENERATED_INCLUDE_DIR}/chunk/build_options.h
 # includes chunk's headers reach outside their CHUNK_OPT_FAST_ALLOC blocks;
 # scripts/check_tracked.py (rule 6) recomputes it and fails when one is missing.
 if (CHUNK_STD_ALLOC)
-  install(FILES ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/append_text.h
+  install(FILES ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/abi_settings.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/append_text.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/fatal.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/log_core.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_loops.h

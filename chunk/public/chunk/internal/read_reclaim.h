@@ -98,14 +98,12 @@
 #include <vector>      // std::vector
 
 #include "chunk/config.h"                              // build_config::threaded
+#include "chunk/internal/abi_settings.h"               // CHUNK_READ_RECLAIM_SLOTS
 #include "chunk/internal/chunk_size_policy.h"          // t_active_chunk_size / t_alloc_key, restored per released block
 #include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE
 #include "chunk/internal/def_force_inline.h"           // CHUNK_FORCE_INLINE (retry_after, retry, fold)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::heavy_barrier / asymmetric_active
 
-#ifndef CHUNK_READ_RECLAIM_SLOTS
-    #define CHUNK_READ_RECLAIM_SLOTS 1024
-#endif
 
 namespace shrink_array::read_reclaim
 {

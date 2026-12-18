@@ -15,11 +15,80 @@
  */
 
 // The one function whose name spells this library's variant, chunk size and
-// geometry mode: see chunk/internal/link_check.h.
+// geometry mode, and the functions of the shared settings for this library's
+// values only: see chunk/internal/link_check.h.
 
-#include "chunk/internal/link_check.h" // CHUNK_LINK_CHECK, the declaration defined here
+#include "chunk/internal/link_check.h" // CHUNK_LINK_CHECK and the setting templates defined here
 
 namespace shrink_array::link_check
 {
 void CHUNK_LINK_CHECK() noexcept {}
+
+template <bool On>
+void thread_sanitizer() noexcept
+{
+}
+template <bool On>
+void address_sanitizer() noexcept
+{
+}
+template <std::size_t Bytes>
+void dirty_word_align() noexcept
+{
+}
+template <int Slots>
+void read_reclaim_slots() noexcept
+{
+}
+template <int Threads>
+void stats_max_threads() noexcept
+{
+}
+template <std::size_t Bytes>
+void second_value_region_bytes() noexcept
+{
+}
+template <std::size_t Ids>
+void second_value_max_ids() noexcept
+{
+}
+template <int Log2>
+void second_value_lookup_log2() noexcept
+{
+}
+template <std::size_t Bytes>
+void motif_region_bytes() noexcept
+{
+}
+template <std::size_t Bytes>
+void motif_segment_bytes() noexcept
+{
+}
+template <bool On>
+void fast_alloc_std_alloc() noexcept
+{
+}
+template <bool On>
+void fast_alloc_align() noexcept
+{
+}
+template <std::size_t Bytes>
+void fast_alloc_simd_size() noexcept
+{
+}
+
+// This library's values, and only them: the same expressions as shared_settings().
+template void thread_sanitizer<CHUNK_LINK_CHECK_TSAN>() noexcept;
+template void address_sanitizer<FAST_ALLOC_SLAB_META_GLOBAL != 0>() noexcept;
+template void dirty_word_align<static_cast<std::size_t>(CHUNK_DIRTY_WORD_ALIGN)>() noexcept;
+template void read_reclaim_slots<static_cast<int>(CHUNK_READ_RECLAIM_SLOTS)>() noexcept;
+template void stats_max_threads<static_cast<int>(CHUNK_STATS_MAX_THR)>() noexcept;
+template void second_value_region_bytes<static_cast<std::size_t>(CHUNK_SECOND_VALUE_REGION_BYTES)>() noexcept;
+template void second_value_max_ids<static_cast<std::size_t>(CHUNK_SECOND_VALUE_MAX_IDS)>() noexcept;
+template void second_value_lookup_log2<static_cast<int>(CHUNK_SECOND_VALUE_LOOKUP_LOG2)>() noexcept;
+template void motif_region_bytes<static_cast<std::size_t>(CHUNK_MOTIF_REGION_BYTES)>() noexcept;
+template void motif_segment_bytes<static_cast<std::size_t>(CHUNK_MOTIF_SEGMENT_BYTES)>() noexcept;
+template void fast_alloc_std_alloc<FAST_ALLOC_ABI_STD_ALLOC != 0>() noexcept;
+template void fast_alloc_align<FAST_ALLOC_ABI_ALIGN != 0>() noexcept;
+template void fast_alloc_simd_size<static_cast<std::size_t>(FAST_ALLOC_SIMD_SZ)>() noexcept;
 } // namespace shrink_array::link_check

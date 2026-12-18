@@ -77,6 +77,7 @@
 #include "chunk/internal/env_parse.h"            // env_number (CHUNK_SECOND_VALUE_ID_LIMIT)
 #include "chunk/internal/in_t.h"                 // InT<T>: the value parameters
 #include "chunk/config.h"                        // build_config::any_check, second_value_indexed
+#include "chunk/internal/abi_settings.h"         // CHUNK_SECOND_VALUE_REGION_BYTES / _MAX_IDS / _LOOKUP_LOG2
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/isolated.h"             // IsolatedAtomic / IsolatedMutex / IsolatedValue
@@ -282,10 +283,6 @@ class GlobalVecHolder
     // used by the reservation, the range test (region_end) and region_alloc()'s refusal. Running
     // out refuses the new value (region_alloc() returns null), and the chunk stays materialised:
     // a fallback array outside the region would break the range test.
-#ifndef CHUNK_SECOND_VALUE_REGION_BYTES
-    #define CHUNK_SECOND_VALUE_REGION_BYTES (std::size_t{2} << 30U)
-#endif
-
     static constexpr std::size_t region_bytes = CHUNK_SECOND_VALUE_REGION_BYTES;
     static constexpr std::size_t id_stride    = 64; ///< One cache line per identifier (see region_init()).
 
@@ -326,9 +323,6 @@ class GlobalVecHolder
     ///          (max_ids + 1) x sizeof(T) of value table per type, address space
     ///          only (MAP_NORESERVE, backed as identifiers are handed out). The
     ///          default leaves ample headroom over real workloads.
-#ifndef CHUNK_SECOND_VALUE_MAX_IDS
-    #define CHUNK_SECOND_VALUE_MAX_IDS (std::size_t{4} << 20U)
-#endif
     static constexpr std::size_t max_ids = (region_bytes / id_stride) < CHUNK_SECOND_VALUE_MAX_IDS
                                                ? (region_bytes / id_stride)
                                                : CHUNK_SECOND_VALUE_MAX_IDS;
@@ -767,12 +761,7 @@ class GlobalVecHolder
     static constexpr std::size_t region_usable =
         (max_ids * id_stride) < region_bytes ? (max_ids * id_stride) : region_bytes;
 
-#ifndef CHUNK_SECOND_VALUE_LOOKUP_LOG2
-    static constexpr int lookup_slots_log2 = 18;
-    // 2^18 = 262144 slots, 2 Mio/type; <11% load at 30k values
-#else
-    static constexpr int lookup_slots_log2 = CHUNK_SECOND_VALUE_LOOKUP_LOG2;
-#endif
+    static constexpr int lookup_slots_log2 = CHUNK_SECOND_VALUE_LOOKUP_LOG2; // 18 by default (abi_settings.h)
 
     static constexpr size_t index_cap       = size_t{1} << lookup_slots_log2; ///< Initial capacity.
     static constexpr int    index_max_probe = 64;                             ///< Bounded; giving up means fallback.

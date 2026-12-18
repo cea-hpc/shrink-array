@@ -34,6 +34,7 @@
 #include <vector>  // std::vector (free identifiers, live flags, entries, size classes, generations)
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
+#include "chunk/internal/abi_settings.h"         // CHUNK_MOTIF_REGION_BYTES, CHUNK_MOTIF_SEGMENT_BYTES
 #include "chunk/internal/immortal.h"             // Immortal: statics safe for global arrays
 
 namespace shrink_array::pattern
@@ -119,15 +120,9 @@ template <typename T>
 class MotifRegion
 {
   public:
-#ifndef CHUNK_MOTIF_REGION_BYTES
-    #define CHUNK_MOTIF_REGION_BYTES (std::size_t{1} << 30U)
-#endif
     /// @brief Size of the reservation: CHUNK_MOTIF_REGION_BYTES (1 GiB by default).
     static constexpr std::size_t region_bytes = CHUNK_MOTIF_REGION_BYTES;
 
-#ifndef CHUNK_MOTIF_SEGMENT_BYTES
-    #define CHUNK_MOTIF_SEGMENT_BYTES (std::size_t{1} << 26U)
-#endif
     /// @brief Size of a segment, the unit a chunk size owns: CHUNK_MOTIF_SEGMENT_BYTES (64 MiB).
     static constexpr std::size_t segment_bytes = CHUNK_MOTIF_SEGMENT_BYTES;
 

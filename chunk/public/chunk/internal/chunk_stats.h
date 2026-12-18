@@ -42,9 +42,10 @@
 #include <concepts>    // ChunkStatsZeroComparable
 #include <string_view> // chunk_variant_name
 
-#include "chunk/internal/pmp_chunk.h"  // get_thr_rank_fast / CHUNK_PMP_MAX_THREADS
-#include "chunk/config.h"              // build_config::chunk_dynamic
-#include "chunk/internal/same_value.h" // same_value
+#include "chunk/internal/pmp_chunk.h"    // get_thr_rank_fast / CHUNK_PMP_MAX_THREADS
+#include "chunk/config.h"                // build_config::chunk_dynamic
+#include "chunk/internal/abi_settings.h" // CHUNK_STATS_MAX_THR
+#include "chunk/internal/same_value.h"   // same_value
 
 namespace shrink_array
 {
@@ -52,12 +53,8 @@ namespace shrink_array
 /// @brief Number of chunk variants tracked: zero (0), zero_or_value (1), zero_any (2).
 inline constexpr int chunk_stats_n_variant = 3;
 
-/// @brief Upper bound on threads. Generous fixed size so the counter table
-///        is a plain static array (no init-order/alloc concerns). Override
-///        with -DCHUNK_STATS_MAX_THR.
-#ifndef CHUNK_STATS_MAX_THR
-    #define CHUNK_STATS_MAX_THR 1024
-#endif
+// Upper bound on threads, CHUNK_STATS_MAX_THR (internal/abi_settings.h). Generous fixed size
+// so the counter table is a plain static array (no init-order/alloc concerns).
 
 /// @brief Display name for each variant, indexed by stat_variant.
 inline constexpr std::array<std::string_view, chunk_stats_n_variant> chunk_variant_name = {"zero", "zero_or_value",

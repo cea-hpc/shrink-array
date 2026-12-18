@@ -145,6 +145,15 @@ and how the shared options reach the headers, are in
 | `CHUNK_TEST_PASS_DELAY_EVERY=<n>`, `CHUNK_TEST_PASS_DELAY_US=<µs>` | test hook: a delay (200 µs) in one compression pass in N |
 | `CHUNK_GCOV_DUMP` | coverage builds (`--coverage`): the fatal report writes the gcov counters before `abort()`, so the paths the death tests take are counted; set by the nightly coverage job |
 
+The macros that set a layout, a table shared by every file or the allocation must have the same
+value in the library and in the program: `CHUNK_DIRTY_WORD_ALIGN`, `CHUNK_READ_RECLAIM_SLOTS`,
+`CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`, `CHUNK_SECOND_VALUE_MAX_IDS`,
+`CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`, `CHUNK_MOTIF_SEGMENT_BYTES`,
+`FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_ALIGN`, `FAST_ALLOC_SIMD_SZ`, and ThreadSanitizer or
+AddressSanitizer. A program built otherwise does not link, and the undefined symbol names the
+setting (`chunk/internal/link_check.h`). Their defaults are in `internal/abi_settings.h` of chunk
+and of fast_allocators.
+
 The thresholds of `zero_any`'s compression passes are constants of `zero_any_chunk_def.h` (the levels
 1 to 3 of the former `CHUNK2A_COMPRESS_LEVEL` were never built or tested).
 

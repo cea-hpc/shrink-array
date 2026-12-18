@@ -31,6 +31,7 @@ set(ALLOCATORS_PUBLIC_HEADERS
 
 # The implementation the two facades pull in: installed with them, not API.
 set(ALLOCATORS_INTERNAL_HEADERS
+  public/fast_allocators/internal/abi_settings.h
   public/fast_allocators/internal/alloc_config.h
   public/fast_allocators/internal/append_text.h
   public/fast_allocators/internal/fatal.h

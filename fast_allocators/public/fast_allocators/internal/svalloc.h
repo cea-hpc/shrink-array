@@ -43,11 +43,8 @@
 
 #include <stdlib.h> // posix_memalign (POSIX: <cstdlib> need not declare it)
 
-#include "fast_allocators/internal/fatal.h" // FAST_ALLOC_FATAL (out_of_memory)
-
-#ifndef FAST_ALLOC_SIMD_SZ
-    #define FAST_ALLOC_SIMD_SZ 32u
-#endif
+#include "fast_allocators/internal/abi_settings.h" // FAST_ALLOC_SIMD_SZ
+#include "fast_allocators/internal/fatal.h"        // FAST_ALLOC_FATAL (out_of_memory)
 
 namespace fast_alloc
 {
