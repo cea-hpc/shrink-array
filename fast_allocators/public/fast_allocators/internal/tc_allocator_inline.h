@@ -553,16 +553,18 @@ void TCSlabPool<Derived, ElemT, Slab>::destroy_int()
 template <typename Derived, typename ElemT, typename Slab>
 Slab* TCSlabPool<Derived, ElemT, Slab>::new_slab()
 {
-    auto* const slab = new Slab;
-    slab->arena_kind = arena_kind_; // route slab to its op/ctx/value arena
-    slab->owner      = static_cast<Derived*>(this);
-    slab->owner_rank = rank_;
-    slab->owner_key  = key_;
+    // The block first: allocate_batch() may throw (std::bad_alloc), and a
+    // header allocated before it would leak.
     if (n_spare_ == 0)
     {
         n_spare_ = static_cast<int>(fast_alloc::arena_for(arena_kind_)
                                         .allocate_batch(slab_bytes_, slab_bytes_, rank_, spare_.data(), spare_batch));
     }
+    auto* const slab = new Slab;
+    slab->arena_kind = arena_kind_; // route slab to its op/ctx/value arena
+    slab->owner      = static_cast<Derived*>(this);
+    slab->owner_rank = rank_;
+    slab->owner_key  = key_;
     slab->init(static_cast<int>(element_size_), requested_slab_bytes_, spare_[static_cast<std::size_t>(--n_spare_)]);
     FAST_ALLOC_DBG_ASSERT(slab->slab_bytes() == slab_bytes_);
     return slab;

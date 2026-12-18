@@ -250,6 +250,12 @@ the tag's checksum to the recipe.
   queued it: it kept the buffer until a `compress()`. Such a write is now skipped, as zero already
   did for its first value. `mark_path_validation` scenario D checks it on every variant.
 
+- fast_allocators: an out-of-memory in `SlabArena::deallocate()` or `recycle_batch()` (both
+  `noexcept`) is reported (`FAST_ALLOC_FATAL`) instead of ending the process through
+  `std::terminate` with no message; a new slab no longer leaks its header when its block cannot be
+  allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
+  while another read the configuration raced on it.
+
 - `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
   a value the chunk never held. The pointer came back to the reader's motif through a constant:
   a writer materialised the chunk, a pass made it constant, a writer materialised it again, and a
