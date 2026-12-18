@@ -66,6 +66,13 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on
+  GH200) and the builds run there without ccache; the logs are copied back to
+  `$CHUNK_BUILD_ROOT/logs`. On GH200 a run from the NFS home into Lustre kept the CPU 59 % idle:
+  65 compilers were waiting for file pages, and ccache missed 97 % of the calls while cleaning a
+  full 100 GB cache. `--no-ccache` (or `CHUNK_CCACHE=off`) alone configures the builds with
+  `CHUNK_USE_CCACHE=OFF`.
+
 - The versioned interface catches up with `docs/api.md` (audit E4): `alloc_chunk` and
   `make_block_compression` (the containers), `ChunkKind` (`chunk/chunk_exchange.h`, the field
   `ChunkState::kind`), `tbb::PhaseBody` (`chunk/tbb_adaptor.h`) are listed in
