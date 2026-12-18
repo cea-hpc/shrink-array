@@ -173,6 +173,13 @@ the tag's checksum to the recipe.
   allocator's fallback blocks through the 32-byte aligned allocation (nothing relies on that
   alignment; the value buffers and the bucket ladder are aligned without it).
 
+- The build no longer holds paths of the CEA machines: CMake takes the defaults of
+  `CHUNK_GCC_TOOLCHAIN_DIR`, `CHUNK_INTEL_ICPX_GLOB` and `ARMPL_ROOT` from the environment variables
+  of the same names (`ARMPL_DIR` for the last one, as Arm's module sets it), empty when unset.
+  `scripts/site_env.sh`, which the build scripts source, sets them on the CEA site, so
+  `compile_all.sh` builds as before; a hand-made configure there needs `source scripts/site_env.sh`
+  first, or the options on the command line (audit C3).
+
 - Removed: the array-new and array-delete operators of the chunk classes, with their header and
   harness, left from the raw chunk arrays of 2025. Nothing called them: the arrays build their
   chunk list from a team (`parallel_storage_init.h`).
@@ -1427,7 +1434,7 @@ fast_allocators is 2.5.0.
 - Documentation brought back in line with the sources, in both languages.
   `docs/algo_pattern_fr.md` §5 lacked the paragraph on the OMPT pass
   (`Chunk::compress_to_motif()`). `docs/developer_settings.md` lists the CMake options it
-  missed (`SHRINK_BENCH_INT64_SIZES`, `CHUNK_VALIDATION_UNITY_BATCH`, `GCC_TOOLCHAIN_DIR`,
+  missed (`SHRINK_BENCH_INT64_SIZES`, `CHUNK_VALIDATION_UNITY_BATCH`, `CHUNK_GCC_TOOLCHAIN_DIR`,
   `USE_MOLD`, `CHUNK_VEC_REPORT`, `GETTING_STARTED_LIB`, `BOOL_ARRAYS_LIB`) and, in a new §8,
   the variables the tools and the harnesses read (`CHUNK_BUILD_ROOT`, `CHUNK_BENCH_EVENTS`,
   `CHUNK_POOL_REF_WAIT`, `CHUNK_POOL_POLL`, `CATCH_CRASH_EXE`, `CLANG_FORMAT`, `FK_SECONDS`,

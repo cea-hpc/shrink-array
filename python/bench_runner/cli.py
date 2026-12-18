@@ -151,7 +151,7 @@ def build_parser():
                              "module is not loaded (libc++.so.1 not found), or for the "
                              "gcc lib64 (libstdc++ GLIBCXX_* not found). Not needed once "
                              "the binaries carry a proper RPATH. "
-                             "e.g. /ccc/products/llvm-20.1.8/system__cuda--12.4/default/lib")
+                             "e.g. /opt/llvm-20/lib")
     parser.add_argument("--auto-libpath", action="store_true",
                         help="Derive the lib/ dir automatically from `command -v clang++` "
                              "(replaces <bin> with <lib>). Load the llvm module first.")
