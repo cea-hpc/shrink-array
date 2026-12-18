@@ -56,6 +56,11 @@
 //      They used to stay, one per re-chunk, for the life of the process.
 //      The buffers such an array parks are counted like the others (blocks, blocks at
 //      a size, bytes): the keyed lists were left out of the three.
+//   7. The deferred-op pool of an object size does not depend on the type that
+//      first used it: a block recycled by an op of type A, then a reset of the
+//      registry (every phase end does one), is reused by the next op of type B,
+//      of the same size. The pool was keyed on the first type: B then bound a
+//      new pool and cut a new slab, while A's free list kept its blocks.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -65,6 +70,8 @@
 // Compile OMP or non-OMP, static or dyn, check. Exit 0 = every count matches.
 
 #include <algorithm>   // std::max
+#include <array>       // std::array (case 7)
+#include <cstddef>     // std::byte (case 7)
 #include <type_traits> // std::conditional_t
 
 #include "chunk/internal/chunk_traits.h"            // forward decls + default IntType = int
@@ -81,6 +88,7 @@
 #include "chunk/print.h"                            // shrink_array::println
 #include "chunk/internal/singleton.h"               // Singleton
 #include "chunk/internal/type_state_registry.h"     // TypeStateRegistry: ready_block_size, reuse_pool_bytes
+#include "chunk/internal/deferred_op_pool.h"        // OpRegistry, CtxRegistry (case 7)
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
@@ -125,6 +133,36 @@ static void materialise_all(Array<double>& arr, long count)
 {
     parallel_phase(
         [&] { pmp::current_team().for_static(0L, count, [&](long i) { arr[i] = 1.0 + static_cast<double>(i); }); });
+}
+
+/// Case 7. Two types of one size, as two deferred ops of different element types.
+struct PoolProbeA
+{
+    std::array<std::byte, 72> bytes;
+};
+struct PoolProbeB
+{
+    std::array<std::byte, 72> bytes;
+};
+static_assert(sizeof(PoolProbeA) == sizeof(PoolProbeB));
+
+/// Case 7, on the op registry (OpRegistry) or the ctx one (CtxRegistry).
+template <typename Registry>
+static void check_pool_type_order(const char* what)
+{
+    if constexpr (build_config::pool_no_reuse)
+    {
+        println("[{}]      {}: CHUNK_POOL_NO_REUSE, no reuse to check", variant_name(), what);
+    }
+    else
+    {
+        void* const a = Registry::template get_or_create<PoolProbeA>()->allocate_raw();
+        Registry::template get_or_create<PoolProbeA>()->recycle(a);
+        Registry::reset(); // what reset_all() does at a phase end
+        void* const b = Registry::template get_or_create<PoolProbeB>()->allocate_raw();
+        expect(b == a, what, b == a ? 1 : 0, 1);
+        Registry::template get_or_create<PoolProbeB>()->recycle(b);
+    }
 }
 
 /// Case 6. 2^26 elements, nearly all constant (no buffer): at 16 and 32 elements per chunk the
@@ -311,6 +349,10 @@ int run(int argc, char** argv)
            base);
 
     check_keyed_sets<Array<double>>();
+
+    // --- 7. one deferred-op pool per size, whatever type comes first ----------
+    check_pool_type_order<OpRegistry>("op pool: a type of the same size reuses the block after reset");
+    check_pool_type_order<CtxRegistry>("ctx pool: a type of the same size reuses the block after reset");
 
     Manager::compute_size_max_number_of_chunk_to_check_compress();
     expect(

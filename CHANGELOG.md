@@ -299,6 +299,12 @@ the tag's checksum to the recipe.
   computed `end - begin` with `end` below `begin`, which wrapped, and the import allocated that
   many elements (`pattern::Array`: aborted). Such a chunk holds no element; nothing is imported.
 
+- Deferred-op and context pools: one pool per object size and arena, whatever type of that size a
+  thread uses first. The pool was keyed on the first type: after a phase end's registry reset, a
+  thread whose first op of that size was of another type bound a new pool and cut a new slab, while
+  the old one kept its free list and the blocks other threads handed back to it, unused until that
+  type came first again. Memory only, bounded; `pool_accounting_validation` case 7.
+
 - `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
   a value the chunk never held. The pointer came back to the reader's motif through a constant:
   a writer materialised the chunk, a pass made it constant, a writer materialised it again, and a
