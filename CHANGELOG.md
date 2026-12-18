@@ -161,6 +161,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- GPU: `finish_all(a, b, ...)` (and `facade::finish_all`, the Kokkos and Arcane `end_write(a, b, ...)`)
+  stopped at the first array whose `finish()` threw: the arrays after it kept their phase open,
+  their appends not replayed and their fresh buffers not settled. Every array is now finished, then
+  the error is rethrown as it was, or, when several arrays failed, one `std::runtime_error` names
+  each. `device_write_validation`, "finish_all".
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the

@@ -721,6 +721,7 @@ decltype(auto) with_native(A& a, F&& f)
 ///        known at run time only). kokkos_shrink_bench --split_kernels waited once per array
 ///        and per phase, a fence and a copy each: about 2 ms an iteration for its fifteen
 ///        (MI300A).
+/// @throws As device::finish_all: after every array is finished.
 template <typename... A>
 void finish_all(A&... a)
 {
@@ -732,7 +733,10 @@ void finish_all(A&... a)
     {
         const CounterSlot slots[] = {with_native(a, [](auto& x) { return x.counter_slot(); })...};
         device::wait_counters(slots, static_cast<int>(sizeof...(A)));
-        (with_native(a, [](auto& x) { x.finish_end(); }), ...);
+        FinishErrors errors; // one that throws does not leave the next ones unfinished
+        int          j = 0;
+        (errors.run(j++, [&] { with_native(a, [](auto& x) { x.finish_end(); }); }), ...);
+        errors.rethrow();
     }
 }
 

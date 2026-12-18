@@ -51,6 +51,7 @@
 #include <cstring>      // std::memcpy (Bit chunks of a state)
 #include <cstdio>       // std::fprintf, std::snprintf (internal::device_warning)
 #include <cstdlib>      // std::getenv (internal::device_warnings_on)
+#include <exception>    // std::exception_ptr, std::current_exception, std::rethrow_exception (FinishErrors)
 #include <string_view>  // std::string_view (CHUNK_LOG)
 #include <atomic>       // std::atomic_ref, std::atomic_thread_fence (HostWriter)
 #include <memory>       // std::unique_ptr, std::make_unique, std::make_unique_for_overwrite
@@ -2688,14 +2689,80 @@ void wait_counters(const Slot* slots, int n)
     synchronize();
 }
 
+/// @brief The errors of the arrays finish_all() finishes: one that throws no longer leaves
+///        the next ones unfinished (their appends not replayed, their fresh buffers not
+///        settled, their phase left open). Each step runs; then the one error is rethrown as
+///        it was, or several are reported in one std::runtime_error, each with its array's
+///        position in the call.
+class FinishErrors
+{
+  public:
+    /// @brief @p step() for the array at @p index; what it throws is kept, not propagated.
+    template <typename F>
+    void run(int index, F&& step);
+
+    /// @brief Throws what run() kept, if anything.
+    void rethrow() const;
+
+  private:
+    void keep(int index, const char* what);
+
+    std::exception_ptr first_;
+    std::string        what_;
+    int                count_ = 0;
+};
+
+template <typename F>
+void FinishErrors::run(int index, F&& step)
+{
+    try
+    {
+        static_cast<F&&>(step)();
+    }
+    catch (const std::exception& e)
+    {
+        keep(index, e.what());
+    }
+    catch (...)
+    {
+        keep(index, "an exception not derived from std::exception");
+    }
+}
+
+inline void FinishErrors::rethrow() const
+{
+    if (count_ == 1)
+    {
+        std::rethrow_exception(first_);
+    }
+    if (count_ > 1)
+    {
+        throw std::runtime_error("shrink_array::device::finish_all: " + std::to_string(count_) +
+                                 " arrays failed, every array finished: " + what_);
+    }
+}
+
+inline void FinishErrors::keep(int index, const char* what)
+{
+    if (count_ == 0)
+    {
+        first_ = std::current_exception();
+    }
+    what_ += (count_ == 0 ? "" : "; ") + std::string("array ") + std::to_string(index) + ": " + what;
+    ++count_;
+}
+
 /// @brief finish() of every array of @p a with one wait for all: their counters copied into
 ///        pinned host memory by one kernel (per gather_max arrays), one synchronize(), each
 ///        array finished from its copy. A phase that wrote several arrays (kokkos_shrink_bench's
 ///        five) waited once per array, a synchronisation and a blocking copy each: most of such
 ///        a phase's time when its kernels are small.
+/// @throws What an array's finish() throws, after every array is finished (FinishErrors):
+///         that exception when one array failed, a std::runtime_error naming each when more.
 template <typename... A>
 void finish_all(A&... a)
 {
+    FinishErrors      errors;
     const CounterSlot slots[] = {a.counter_slot()...};
     constexpr int     n       = static_cast<int>(sizeof...(A));
     wait_counters(slots, n);
@@ -2725,22 +2792,28 @@ void finish_all(A&... a)
         (
             [&]
             {
-                if (counts[j] != 0)
-                {
-                    a.batch_settle_done(counts[j]);
-                }
-                else
-                {
-                    a.finish_end();
-                }
+                errors.run(j,
+                           [&]
+                           {
+                               if (counts[j] != 0)
+                               {
+                                   a.batch_settle_done(counts[j]);
+                               }
+                               else
+                               {
+                                   a.finish_end();
+                               }
+                           });
                 ++j;
             }(),
             ...);
     }
     else
     {
-        (a.finish_end(), ...);
+        int j = 0;
+        (errors.run(j++, [&] { a.finish_end(); }), ...);
     }
+    errors.rethrow();
 }
 
 /// @brief compress() of every array of @p a with two waits for all instead of two each: their

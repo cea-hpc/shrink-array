@@ -40,6 +40,10 @@
  *          Four spans per chunk on an arena of one buffer overflow the failed-span list (two
  *          per chunk): finish(f), or finish() then finish(f), reports the spans lost once, the
  *          array holds the others and takes the next phases.
+ *
+ *          finish_all() over arrays of which one or two overflow their append-buffer: the
+ *          others are finished all the same (appends replayed, fresh buffers settled), one
+ *          error is rethrown as it was, two in one message naming each.
  */
 
 #include <algorithm> // std::all_of, std::count, std::equal, std::fill, std::max, std::min, std::shuffle
@@ -108,8 +112,10 @@ bool same_bits(double a, double b)
 
 /// @brief Every element against the mirror, and the materialised chunks against the model.
 template <unsigned int S, sd::Variant V>
-void check(const sd::Array<double, S, V>& a, const std::vector<double>& mirror, const std::vector<char>& mat,
-           const char* what)
+void check(const sd::Array<double, S, V>& a,
+           const std::vector<double>&     mirror,
+           const std::vector<char>&       mat,
+           const char*                    what)
 {
     const std::vector<double> got   = a.to_host();
     long                      wrong = 0;
@@ -151,17 +157,18 @@ void run(unsigned           seed,
     }
     const auto folds = [&](double v)
     {
-        return V == sd::Variant::zero_any || same_bits(v, 0.0) || (V == sd::Variant::zero_or_value && same_bits(v, second));
+        return V == sd::Variant::zero_any || same_bits(v, 0.0) ||
+               (V == sd::Variant::zero_or_value && same_bits(v, second));
     };
-    const auto           nn = static_cast<std::size_t>(n);
-    std::vector<double>  mirror(nn, constant), target(nn);
+    const auto          nn = static_cast<std::size_t>(n);
+    std::vector<double> mirror(nn, constant), target(nn);
     // The host model of the chunks: materialised or not, and the constant of each.
-    std::vector<char>    mat(static_cast<std::size_t>(a.n_chunks()), 0);
-    std::vector<double>  cst(static_cast<std::size_t>(a.n_chunks()), constant);
-    std::mt19937_64      rng(seed);
-    const double         palette[] = {0.0, -0.0, 1.5, 2.5};
-    double*              d_target  = sd::allocate<double>(nn);
-    const FromArray      f{d_target};
+    std::vector<char>   mat(static_cast<std::size_t>(a.n_chunks()), 0);
+    std::vector<double> cst(static_cast<std::size_t>(a.n_chunks()), constant);
+    std::mt19937_64     rng(seed);
+    const double        palette[] = {0.0, -0.0, 1.5, 2.5};
+    double*             d_target  = sd::allocate<double>(nn);
+    const FromArray     f{d_target};
     // One Writer::write call on [lo, hi) of chunk c. zero_any, zero_or_value: a compressed chunk
     // written whole with one value it folds to takes it as its constant, no buffer
     // (Writer::fold_whole).
@@ -249,7 +256,8 @@ void run(unsigned           seed,
             std::vector<Range> ranges;
             for (std::int64_t lo = 0; lo < n;)
             {
-                const std::int64_t hi = std::min<std::int64_t>(n, lo + 1 + static_cast<std::int64_t>(rng() % (3ULL * S)));
+                const std::int64_t hi =
+                    std::min<std::int64_t>(n, lo + 1 + static_cast<std::int64_t>(rng() % (3ULL * S)));
                 if (rng() % 3 != 0) // a third of the gaps not written
                 {
                     ranges.push_back({lo, hi});
@@ -264,14 +272,16 @@ void run(unsigned           seed,
             // the first one's fresh buffers, not settled yet.
             const auto half = static_cast<long>(ranges.size() / 2);
             write_ranges<BLOCK, S, V><<<1024, BLOCK>>>(a.writer(), d_ranges, half, f);
-            write_ranges<BLOCK, S, V><<<1024, BLOCK>>>(a.writer(), d_ranges + half,
-                                                    static_cast<long>(ranges.size()) - half, f);
+            write_ranges<BLOCK, S, V>
+                <<<1024, BLOCK>>>(a.writer(), d_ranges + half, static_cast<long>(ranges.size()) - half, f);
             a.template finish<BLOCK>(f);
             sd::release(d_ranges);
         }
         char line[160];
         std::snprintf(line, sizeof line, "round %d (%s)", round,
-                      ranges_round ? "ranges" : round == 3 ? "whole array" : "the constant");
+                      ranges_round ? "ranges"
+                      : round == 3 ? "whole array"
+                                   : "the constant");
         check(a, mirror, mat, line);
         if (with_compress)
         {
@@ -281,11 +291,12 @@ void run(unsigned           seed,
             unsigned long long expected_folds = 0;
             for (std::size_t c = 0; c < mat.size(); ++c)
             {
-                const std::size_t lo = c * S;
-                const std::size_t hi = std::min<std::size_t>(lo + S, nn);
-                const double head = V == sd::Variant::zero ? 0.0 : mirror[lo];
-                if (mat[c] != 0 && folds(head) && std::all_of(mirror.begin() + static_cast<long>(lo), mirror.begin() + static_cast<long>(hi),
-                                               [&](double x) { return same_bits(x, head); }))
+                const std::size_t lo   = c * S;
+                const std::size_t hi   = std::min<std::size_t>(lo + S, nn);
+                const double      head = V == sd::Variant::zero ? 0.0 : mirror[lo];
+                if (mat[c] != 0 && folds(head) &&
+                    std::all_of(mirror.begin() + static_cast<long>(lo), mirror.begin() + static_cast<long>(hi),
+                                [&](double x) { return same_bits(x, head); }))
                 {
                     mat[c] = 0;
                     cst[c] = head;
@@ -318,6 +329,77 @@ std::string thrown_by(const Finish& finish)
         return e.what();
     }
     return {};
+}
+
+/// @brief Writer::assign of base + i for i in [@p lo, @p hi).
+template <unsigned int S, sd::Variant V>
+__global__ void assign_range(sd::Writer<double, S, V> w, std::int64_t lo, std::int64_t hi, double base)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t i = lo + static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x; i < hi; i += stride)
+    {
+        w.assign(i, base + static_cast<double>(i));
+    }
+}
+
+/// @brief finish_all() over arrays of which some throw (an append-buffer of 16 entries that
+///        overflows): every array is still finished -- the appends of the others replayed,
+///        their buffers settled --, then one error is rethrown as it was, or several in one
+///        message naming each. @p two: two arrays overflow, the second one last.
+template <sd::Variant V>
+void run_finish_all_errors(bool two)
+{
+    constexpr unsigned int S = 256;
+    constexpr std::int64_t n = 64 * S;
+    std::printf("[%sfinish_all, %s]\n", variant_name(V), two ? "two arrays throw" : "the first array throws");
+    sd::Array<double, S, V> a(n, 1, 0.0, 16);    // one buffer, 16 appends: overflows
+    sd::Array<double, S, V> b(n);                // half written, fresh buffers to settle
+    sd::Array<double, S, V> c(n, 1, 0.0, 4 * n); // one buffer, appends to replay
+    sd::Array<double, S, V> d(n, 1, 0.0, 16);    // overflows too, when two
+    assign_range<S, V><<<16, 256>>>(a.writer(), 0, n, 1.0);
+    assign_range<S, V><<<16, 256>>>(b.writer(), 0, n / 2, 1.0);
+    assign_range<S, V><<<16, 256>>>(c.writer(), 0, n, 1.0);
+    if (two)
+    {
+        assign_range<S, V><<<16, 256>>>(d.writer(), 0, n, 1.0);
+    }
+    sd::synchronize();
+    const std::string what = thrown_by([&] { two ? sd::finish_all(a, b, c, d) : sd::finish_all(a, b, c); });
+    expect(!what.empty(), "finish_all() reports the overflow");
+    if (two)
+    {
+        expect(what.find("2 arrays failed") != std::string::npos && what.find("array 0: ") != std::string::npos &&
+                   what.find("array 3: ") != std::string::npos,
+               "two errors: one message naming arrays 0 and 3");
+    }
+    else
+    {
+        expect(what.find("finish_all") == std::string::npos, "one error: rethrown as it was");
+    }
+    const auto is = [](const sd::Array<double, S, V>& x, auto want)
+    {
+        const std::vector<double> h = x.to_host();
+        for (std::size_t i = 0; i < h.size(); ++i)
+        {
+            if (h[i] != want(static_cast<std::int64_t>(i)))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    expect(is(b, [](std::int64_t i) { return i < n / 2 ? 1.0 + static_cast<double>(i) : 0.0; }),
+           "an array after the one that threw is finished (its writes read back)");
+    expect(c.write_counters().n_append == 0 && is(c, [](std::int64_t i) { return 1.0 + static_cast<double>(i); }),
+           "its appends replayed");
+    expect(thrown_by(
+               [&]
+               {
+                   b.finish();
+                   c.finish();
+               })
+               .empty(),
+           "nothing left for their next finish()");
 }
 
 /// @brief More failed spans than their list holds. @p bare: finish() first, then finish(f).
@@ -366,7 +448,8 @@ void run_span_overflow(bool bare)
         const std::string what = thrown_by([&] { a.finish(); });
         expect(what.find(lost) != std::string::npos, "finish() reports the spans lost");
         expect(a.spans_pending() == listed, "and keeps those of the list for finish(f)");
-        expect(thrown_by([&] { a.template finish<BLOCK>(f); }).empty(), "finish(f) writes them, nothing reported again");
+        expect(thrown_by([&] { a.template finish<BLOCK>(f); }).empty(),
+               "finish(f) writes them, nothing reported again");
     }
     else
     {
@@ -380,14 +463,17 @@ void run_span_overflow(bool bare)
     for (const Range& r : ranges)
     {
         // A span is written whole or not at all.
-        const bool none = std::all_of(got.begin() + r.lo, got.begin() + r.hi, [](double x) { return same_bits(x, 0.0); });
+        const bool none =
+            std::all_of(got.begin() + r.lo, got.begin() + r.hi, [](double x) { return same_bits(x, 0.0); });
         missing += none ? 1 : 0;
-        others = others && (none || std::equal(got.begin() + r.lo, got.begin() + r.hi, target.begin() + r.lo, same_bits));
+        others =
+            others && (none || std::equal(got.begin() + r.lo, got.begin() + r.hi, target.begin() + r.lo, same_bits));
     }
     expect(others && missing == expected, "the array holds every other span");
     expect(thrown_by([&] { a.finish(); }).empty(), "the next finish() has nothing to report");
     phase();
-    expect(thrown_by([&] { a.template finish<BLOCK>(f); }).empty() && whole(), "the same phase again: every span written");
+    expect(thrown_by([&] { a.template finish<BLOCK>(f); }).empty() && whole(),
+           "the same phase again: every span written");
     sd::release(d_ranges);
     sd::release(d_target);
 }
@@ -432,6 +518,11 @@ int main()
         {
             sd::Array<double, 256, zov> b(1024, 4, 2.5);
             expect(b.second_value() == 2.5, "zero_or_value: a constant other than T{} is the second value");
+        }
+        for (const bool two : {false, true})
+        {
+            run_finish_all_errors<sd::Variant::zero_any>(two);
+            run_finish_all_errors<zov>(two);
         }
         for (const bool bare : {false, true})
         {
