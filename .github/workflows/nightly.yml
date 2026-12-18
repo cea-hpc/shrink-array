@@ -691,7 +691,8 @@ jobs:
         run: |
           .github/apt_install.sh g++-14 ninja-build libbz2-dev
           python3 -m venv "$RUNNER_TEMP/gcovr"
-          "$RUNNER_TEMP/gcovr/bin/pip" install -q gcovr==8.8
+          # gcovr and its dependencies by the content of their wheels.
+          "$RUNNER_TEMP/gcovr/bin/pip" install -q --only-binary :all: --require-hashes -r .github/gcovr-requirements.txt
           g++-14 --version
           cmake --version
       - name: Configure

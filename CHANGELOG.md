@@ -157,6 +157,10 @@ the tag's checksum to the recipe.
   logs in its build tree instead of fixed names in `/tmp` (no collision between users, and the
   race count no longer reads an earlier run's logs), and is executable.
 
+- The nightly coverage job installs gcovr and its dependencies with `--require-hashes` from
+  `.github/gcovr-requirements.txt`, which Dependabot now keeps up to date, as it does the actions
+  (audit D8, the rest).
+
 - Removed: three compilation macros that no build, test or script ever set.
   `SHRINK_AGGRESSIVE_INLINE` (`__attribute__((flatten))` on the element accessors);
   `CHUNK_TUNING_LEVEL`, whose levels 1 and 2 changed zero_or_value's compression thresholds
