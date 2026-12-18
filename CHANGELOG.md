@@ -262,6 +262,10 @@ the tag's checksum to the recipe.
   allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
   while another read the configuration raced on it.
 
+- `import_chunk()` on a chunk wholly past `size()` (the chunks of a `reserve()`): the motif branch
+  computed `end - begin` with `end` below `begin`, which wrapped, and the import allocated that
+  many elements (`pattern::Array`: aborted). Such a chunk holds no element; nothing is imported.
+
 - `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
   a value the chunk never held. The pointer came back to the reader's motif through a constant:
   a writer materialised the chunk, a pass made it constant, a writer materialised it again, and a
