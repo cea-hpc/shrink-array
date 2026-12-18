@@ -34,25 +34,25 @@
  *          shortcut, reduce_tiles (cells, sum, and the indices its element function gets);
  *          zero_any's materialised tiles counted against the tiles the box crosses without
  *          covering them. Then, pattern, tiles that share a motif (no buffer, yet not one value):
- *          reduce_tiles and update_tiles must take them cell by cell. Then sub-views (md::submdspan): row-major and tiled, read in a kernel
- *          against their parent, written through a tiled write sub-view, and the tile
- *          operations on a tiled sub-view (fill_box, reduce_tiles: nothing outside it changes).
- *          Then a DynArray at each chunk size (256 to 2048), in visit(): the field through
- *          md::chunk_tiled_view (a tile per chunk, its shape tile_shape(S)), read back in a
+ *          reduce_tiles and update_tiles must take them cell by cell. Then sub-views (md::submdspan): row-major and
+ * tiled, read in a kernel against their parent, written through a tiled write sub-view, and the tile operations on a
+ * tiled sub-view (fill_box, reduce_tiles: nothing outside it changes). Then a DynArray at each chunk size (256 to
+ * 2048), in visit(): the field through md::chunk_tiled_view (a tile per chunk, its shape tile_shape(S)), read back in a
  *          kernel, fill_box and reduce_tiles on it.
  *          Exit status 0 when every check passes.
  */
 
-#include <cmath>   // std::abs
+#include <array>       // std::array (the extents of the empty views)
+#include <cmath>       // std::abs
 #include <type_traits> // std::is_same_v
-#include <cstdint> // std::int64_t
-#include <cstdio>  // std::printf
-#include <vector>  // std::vector
+#include <cstdint>     // std::int64_t
+#include <cstdio>      // std::printf
+#include <vector>      // std::vector
 
 #include <Kokkos_Core.hpp> // Kokkos::ScopeGuard, parallel_for, parallel_reduce, MDRangePolicy
 
-#include "chunk/device/kokkos_adaptor.h" // zero::KokkosArray, zero_or_value::KokkosArray, zero_any::KokkosArray
-#include "chunk/device/kokkos_mdspan.h"  // device::md::view, tiled_view, tiled_size
+#include "chunk/device/kokkos_adaptor.h"         // zero::KokkosArray, zero_or_value::KokkosArray, zero_any::KokkosArray
+#include "chunk/device/kokkos_mdspan.h"          // device::md::view, tiled_view, tiled_size
 #include "chunk/device/kokkos_mdspan_tile_ops.h" // device::md::fill_box, update_tiles, reduce_tiles
 
 namespace sa = shrink_array;
@@ -127,9 +127,8 @@ unsigned long long one_layout(Array& a, const Make& make, const char* name)
     {
         const auto f = make(a.write());
         Kokkos::parallel_for(
-            "md write", Policy2({0, 0}, {nx, ny}), KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) {
-                f(i, j) = field(i, j);
-            });
+            "md write", Policy2({0, 0}, {nx, ny}),
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) { f(i, j) = field(i, j); });
         a.end_write();
     }
     {
@@ -151,9 +150,7 @@ unsigned long long one_layout(Array& a, const Make& make, const char* name)
         std::int64_t miss = 0;
         Kokkos::parallel_reduce(
             "md read", Policy2({0, 0}, {nx, ny}),
-            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t & m) {
-                m += r(i, j) == expected(i, j) ? 0 : 1;
-            },
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t& m) { m += r(i, j) == expected(i, j) ? 0 : 1; },
             miss);
         std::snprintf(line, sizeof line, "%s: read view in a kernel, %lld mismatches", name,
                       static_cast<long long>(miss));
@@ -191,7 +188,7 @@ void one_variant(const char* variant)
     }
     const unsigned long long m_row   = one_layout(row, RowMajor{}, "layout_right");
     const unsigned long long m_tiled = one_layout(tiled, Tiled{}, "layout_tiled<32, 32>");
-    char line[256];
+    char                     line[256];
     std::snprintf(line, sizeof line, "chunks materialised: row-major %llu of %lld, tiled %llu of %lld", m_row,
                   static_cast<long long>(row.size() / 1024), m_tiled, static_cast<long long>(tiled.size() / 1024));
     expect(m_tiled < m_row, line);
@@ -218,7 +215,7 @@ void mapping_and_3d()
                "2D index, required_span_size(), is_exhaustive() (padded)");
     }
     {
-        constexpr std::int64_t e0 = 20, e1 = 24, e2 = 40; // tiles 8 x 8 x 16 = 1024: 3 x 3 x 3 tiles
+        constexpr std::int64_t            e0 = 20, e1 = 24, e2 = 40; // tiles 8 x 8 x 16 = 1024: 3 x 3 x 3 tiles
         sa::zero_any::KokkosArray<double> a(md::tiled_size<8, 8, 16>(e0, e1, e2));
         {
             const auto w = a.write();
@@ -230,11 +227,10 @@ void mapping_and_3d()
         const auto   r    = md::tiled_view<8, 8, 16>(a.read(), e0, e1, e2);
         std::int64_t miss = 0;
         Kokkos::parallel_reduce(
-            "3d read",
-            Kokkos::MDRangePolicy<Kokkos::Rank<3>, Kokkos::IndexType<std::int64_t>>({0, 0, 0}, {e0, e1, e2}),
-            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t k, std::int64_t & m) {
-                const std::int64_t want = ((i / 8) * 3 * 3 + (j / 8) * 3 + k / 16) * 1024 + (i % 8) * 128 +
-                                          (j % 8) * 16 + k % 16;
+            "3d read", Kokkos::MDRangePolicy<Kokkos::Rank<3>, Kokkos::IndexType<std::int64_t>>({0, 0, 0}, {e0, e1, e2}),
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t k, std::int64_t& m) {
+                const std::int64_t want =
+                    ((i / 8) * 3 * 3 + (j / 8) * 3 + k / 16) * 1024 + (i % 8) * 128 + (j % 8) * 16 + k % 16;
                 m += r(i, j, k) == static_cast<double>(want) ? 0 : 1;
             },
             miss);
@@ -376,7 +372,8 @@ void tile_ops(const char* variant)
     const unsigned long long before = a.materialised();
     md::update_tiles(a, g, Affine{}, AffineUniform{});
     miss = mismatches(a, m, 2.75, 1.0);
-    std::snprintf(line, sizeof line, "update_tiles(0.5 v + 1, uniform shortcut): %lld mismatches, %llu -> %llu materialised",
+    std::snprintf(line, sizeof line,
+                  "update_tiles(0.5 v + 1, uniform shortcut): %lld mismatches, %llu -> %llu materialised",
                   static_cast<long long>(miss), before, a.materialised());
     expect(miss == 0 && (!any || a.materialised() == before), line);
 
@@ -386,15 +383,82 @@ void tile_ops(const char* variant)
                   static_cast<long long>(miss));
     expect(miss == 0, line);
 
-    const auto   r     = md::tiled_view<32, 32>(a.read(), nx, ny);
-    const double cells = md::reduce_tiles(r, CountElem{}, CountUniform{});
-    const double sum   = md::reduce_tiles(r, SumElem{}, SumUniform{});
-    const double wrong = md::reduce_tiles(r, WrongElem{2.375, 1.5}, NoneUniform{});
+    const auto   r         = md::tiled_view<32, 32>(a.read(), nx, ny);
+    const double cells     = md::reduce_tiles(r, CountElem{}, CountUniform{});
+    const double sum       = md::reduce_tiles(r, SumElem{}, SumUniform{});
+    const double wrong     = md::reduce_tiles(r, WrongElem{2.375, 1.5}, NoneUniform{});
     const double cells_box = static_cast<double>((hi0 - lo0) * (hi1 - lo1));
-    const double want  = 2.375 * cells_box + 1.5 * (static_cast<double>(nx * ny) - cells_box);
+    const double want      = 2.375 * cells_box + 1.5 * (static_cast<double>(nx * ny) - cells_box);
     std::snprintf(line, sizeof line, "reduce_tiles: %.0f cells, sum %.3f (%.3f), %.0f wrong in materialised tiles",
                   cells, sum, want, wrong);
     expect(cells == static_cast<double>(nx * ny) && std::abs(sum - want) <= 1e-9 * want && wrong == 0.0, line);
+}
+
+/// @brief Edge tiles and empty views. A 40 x 40 view in 32 x 32 tiles has one whole tile and
+///        three edge tiles (padding past 40): fill_box over all of it compresses the four, its
+///        padding filled too; a box that stops inside an edge tile leaves it materialised and
+///        the cells past the box as they were. An extent of 0 past the first used to divide by
+///        zero in the tile grid (SIGFPE): the three operations do nothing there.
+void edge_tiles_and_empty_views()
+{
+    std::printf("edge tiles, empty views (zero_any)\n");
+    using A = sa::zero_any::KokkosArray<double>;
+    char line[256];
+    {
+        A          a(md::tiled_size<32, 32>(40, 40));
+        const auto g = md::tiled_view<32, 32>(a.read(), 40, 40);
+        md::fill_box(a, g, {0, 0}, {40, 40}, 3.5);
+        const std::vector<double> h    = a.to_host();
+        long                      miss = 0;
+        for (std::int64_t i = 0; i < 40; ++i)
+        {
+            for (std::int64_t j = 0; j < 40; ++j)
+            {
+                miss += h[static_cast<std::size_t>(g.mapping()(i, j))] == 3.5 ? 0 : 1;
+            }
+        }
+        std::snprintf(line, sizeof line,
+                      "fill_box over a 40 x 40 view: %ld mismatches, %llu of 4 tiles materialised (0)", miss,
+                      a.materialised());
+        expect(miss == 0 && a.materialised() == 0, line);
+    }
+    {
+        A          a(md::tiled_size<32, 32>(40, 40));
+        const auto g = md::tiled_view<32, 32>(a.read(), 40, 40);
+        md::fill_box(a, g, {0, 0}, {40, 35}, 3.5); // stops in the second column of tiles
+        const std::vector<double> h    = a.to_host();
+        long                      miss = 0;
+        for (std::int64_t i = 0; i < 40; ++i)
+        {
+            for (std::int64_t j = 0; j < 40; ++j)
+            {
+                miss += h[static_cast<std::size_t>(g.mapping()(i, j))] == (j < 35 ? 3.5 : 0.0) ? 0 : 1;
+            }
+        }
+        std::snprintf(line, sizeof line, "fill_box [0, 40) x [0, 35): %ld mismatches, %llu tiles materialised (2)",
+                      miss, a.materialised());
+        expect(miss == 0 && a.materialised() == 2, line);
+    }
+    for (const auto& e : {std::array<std::int64_t, 2>{64, 0}, std::array<std::int64_t, 2>{0, 64}})
+    {
+        A          a(4096);
+        const auto g = md::tiled_view<32, 32>(a.read(), e[0], e[1]);
+        md::fill_box(a, g, {0, 0}, {e[0], e[1]}, 3.5);
+        md::update_tiles(a, g, Affine{});
+        const auto   r     = md::tiled_view<32, 32>(a.read(), e[0], e[1]);
+        const double cells = md::reduce_tiles(r, CountElem{}, CountUniform{});
+        const double sum   = md::reduce_tiles(r, SumElem{}, SumUniform{});
+        const auto   h     = a.to_host();
+        long         set   = 0;
+        for (const double v : h)
+        {
+            set += v != 0.0 ? 1 : 0;
+        }
+        std::snprintf(line, sizeof line,
+                      "a %lld x %lld view: fill_box, update_tiles, reduce_tiles (%.0f cells, sum %.1f), %ld set",
+                      static_cast<long long>(e[0]), static_cast<long long>(e[1]), cells, sum, set);
+        expect(cells == 0.0 && sum == 0.0 && set == 0 && a.materialised() == 0, line);
+    }
 }
 
 /// @brief The field of pattern_tiles(): tiles of one motif, then (i >= 512) of 5.0.
@@ -425,7 +489,7 @@ struct MinusOne
 void pattern_tiles()
 {
     std::printf("tile operations, pattern: motif tiles\n");
-    constexpr std::int64_t            side = 1024;
+    constexpr std::int64_t                 side = 1024;
     sa::pattern::KokkosArray<std::int64_t> a(md::tiled_size<32, 32>(side, side));
     {
         const auto f = md::tiled_view<32, 32>(a.write(), side, side);
@@ -444,8 +508,8 @@ void pattern_tiles()
     expect(sum == (4.5 + 5.0) * half, line);
     md::update_tiles(a, r, Plus100{}, MinusOne{});
     const std::vector<std::int64_t> h    = a.to_host();
-    const auto                m    = r.mapping();
-    std::int64_t              miss = 0;
+    const auto                      m    = r.mapping();
+    std::int64_t                    miss = 0;
     for (std::int64_t i = 0; i < side; ++i)
     {
         for (std::int64_t j = 0; j < side; ++j)
@@ -465,7 +529,7 @@ std::int64_t sub_mismatches(const Sub& sub, const Full& full, std::int64_t o0, s
     std::int64_t miss = 0;
     Kokkos::parallel_reduce(
         "md sub read", Policy2({0, 0}, {sub.extent(0), sub.extent(1)}),
-        KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t & m) {
+        KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t& m) {
             m += sub(i, j) == full(i + o0, j + o1) ? 0 : 1;
         },
         miss);
@@ -479,8 +543,7 @@ struct SubWrite
     void operator()(const W& w) const
     {
         Kokkos::parallel_for(
-            "md sub write", Policy2({0, 0}, {w.extent(0), w.extent(1)}),
-            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) {
+            "md sub write", Policy2({0, 0}, {w.extent(0), w.extent(1)}), KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) {
                 w(i, j) = 10.0 + static_cast<double>(i) + static_cast<double>(j) * 1e-4;
             });
     }
@@ -504,15 +567,17 @@ void sub_views()
         expect(miss == 0 && sub.extent(0) == 233 && sub.extent(1) == 994, line);
     }
     // Tiled: slices on the tiles, the second one up to the extent (not a multiple of 32).
-    constexpr std::int64_t s0 = 64, e0 = 320, s1 = 32; // [64, 320) x [32, ny)
+    constexpr std::int64_t            s0 = 64, e0 = 320, s1 = 32; // [64, 320) x [32, ny)
     sa::zero_any::KokkosArray<double> a(md::tiled_size<32, 32>(nx, ny));
     one_layout(a, Tiled{}, "layout_tiled<32, 32> (the field for the sub-views)");
     {
         const auto full = md::tiled_view<32, 32>(a.read(), nx, ny);
         const auto sub  = md::submdspan(full, P{s0, e0}, P{s1, ny});
         const auto miss = sub_mismatches(sub, full, s0, s1);
-        std::snprintf(line, sizeof line, "tiled sub-view [64, 320) x [32, 1500): %lld x %lld, %lld mismatches, "
-                      "offset %lld", static_cast<long long>(sub.extent(0)), static_cast<long long>(sub.extent(1)),
+        std::snprintf(line, sizeof line,
+                      "tiled sub-view [64, 320) x [32, 1500): %lld x %lld, %lld mismatches, "
+                      "offset %lld",
+                      static_cast<long long>(sub.extent(0)), static_cast<long long>(sub.extent(1)),
                       static_cast<long long>(miss), static_cast<long long>(sub.data_handle().base));
         expect(miss == 0 && sub.extent(0) == e0 - s0 && sub.extent(1) == ny - s1 &&
                    sub.data_handle().base == ((s0 / 32) * ((ny + 31) / 32) + s1 / 32) * 1024,
@@ -534,16 +599,15 @@ void sub_views()
         {
             for (std::int64_t j = 0; j < ny; ++j)
             {
-                const bool   in   = i >= s0 && i < e0 && j >= s1;
-                const double want = in ? 10.0 + static_cast<double>(i - s0) + static_cast<double>(j - s1) * 1e-4
-                                       : expected(i, j);
+                const bool   in = i >= s0 && i < e0 && j >= s1;
+                const double want =
+                    in ? 10.0 + static_cast<double>(i - s0) + static_cast<double>(j - s1) * 1e-4 : expected(i, j);
                 const double got = h[static_cast<std::size_t>(m(i, j))];
                 if (got != want && miss < 12)
                 {
                     std::printf("    (%lld, %lld) index %lld chunk %lld: %.6f, expected %.6f (field %.6f)\n",
-                                static_cast<long long>(i), static_cast<long long>(j),
-                                static_cast<long long>(m(i, j)), static_cast<long long>(m(i, j) / 1024), got, want,
-                                expected(i, j));
+                                static_cast<long long>(i), static_cast<long long>(j), static_cast<long long>(m(i, j)),
+                                static_cast<long long>(m(i, j) / 1024), got, want, expected(i, j));
                 }
                 miss += got == want ? 0 : 1;
             }
@@ -555,7 +619,7 @@ void sub_views()
     // The tile operations on the sub-view: fill_box of all of it, reduce_tiles over it.
     {
         const unsigned long long before = a.materialised();
-        const auto g = md::submdspan(md::tiled_view<32, 32>(a.read(), nx, ny), P{s0, e0}, P{s1, ny});
+        const auto               g      = md::submdspan(md::tiled_view<32, 32>(a.read(), nx, ny), P{s0, e0}, P{s1, ny});
         md::fill_box(a, g, {0, 0}, {nx, ny}, 7.0);
         const auto                m    = md::tiled_view<32, 32>(a.read(), nx, ny).mapping();
         const std::vector<double> h    = a.to_host();
@@ -570,8 +634,10 @@ void sub_views()
         }
         // Its (256 / 32) x ((1500 - 32 + 31) / 32) tiles all whole and uniform now: compressed.
         const auto tiles = static_cast<unsigned long long>(((e0 - s0) / 32) * ((ny - s1 + 31) / 32));
-        std::snprintf(line, sizeof line, "fill_box over the sub-view: %lld mismatches, %llu -> %llu materialised (%llu "
-                      "tiles in it)", static_cast<long long>(miss), before, a.materialised(), tiles);
+        std::snprintf(line, sizeof line,
+                      "fill_box over the sub-view: %lld mismatches, %llu -> %llu materialised (%llu "
+                      "tiles in it)",
+                      static_cast<long long>(miss), before, a.materialised(), tiles);
         expect(miss == 0 && a.materialised() <= before, line);
         const auto   r     = md::submdspan(md::tiled_view<32, 32>(a.read(), nx, ny), P{s0, e0}, P{s1, ny});
         const double cells = md::reduce_tiles(r, CountElem{}, CountUniform{});
@@ -599,29 +665,26 @@ struct DynStep
         {
             const auto w = md::chunk_tiled_view(x.write(), nx, ny);
             Kokkos::parallel_for(
-                "dyn write", Policy2({0, 0}, {nx, ny}), KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) {
-                    w(i, j) = field(i, j);
-                });
+                "dyn write", Policy2({0, 0}, {nx, ny}),
+                KOKKOS_LAMBDA(std::int64_t i, std::int64_t j) { w(i, j) = field(i, j); });
             x.end_write();
         }
         x.compress();
-        *mat = x.materialised();
-        const auto r = md::chunk_tiled_view(x.read(), nx, ny);
-        *tile0       = r.mapping().tile_extent(0);
-        *tile1       = r.mapping().tile_extent(1);
+        *mat           = x.materialised();
+        const auto r   = md::chunk_tiled_view(x.read(), nx, ny);
+        *tile0         = r.mapping().tile_extent(0);
+        *tile1         = r.mapping().tile_extent(1);
         std::int64_t m = 0;
         Kokkos::parallel_reduce(
             "dyn read", Policy2({0, 0}, {nx, ny}),
-            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t & acc) {
-                acc += r(i, j) == field(i, j) ? 0 : 1;
-            },
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t& acc) { acc += r(i, j) == field(i, j) ? 0 : 1; },
             m);
         md::fill_box(x, r, {250, 450}, {750, 950}, 3.5); // the disk's bounding box
-        const auto r2 = md::chunk_tiled_view(x.read(), nx, ny);
+        const auto   r2 = md::chunk_tiled_view(x.read(), nx, ny);
         std::int64_t m2 = 0;
         Kokkos::parallel_reduce(
             "dyn read 2", Policy2({0, 0}, {nx, ny}),
-            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t & acc) {
+            KOKKOS_LAMBDA(std::int64_t i, std::int64_t j, std::int64_t& acc) {
                 const bool in = i >= 250 && i < 750 && j >= 450 && j < 950;
                 acc += r2(i, j) == (in ? 3.5 : field(i, j)) ? 0 : 1;
             },
@@ -645,8 +708,8 @@ void dyn_arrays()
         std::snprintf(line, sizeof line,
                       "chunk size %u: tile %lld x %lld, %lld cells held, %llu of %lld chunks materialised, %lld "
                       "mismatches, reduce_tiles %.0f cells",
-                      s, static_cast<long long>(t0), static_cast<long long>(t1), static_cast<long long>(a.size()),
-                      mat, static_cast<long long>(a.size() / s), static_cast<long long>(miss), cells);
+                      s, static_cast<long long>(t0), static_cast<long long>(t1), static_cast<long long>(a.size()), mat,
+                      static_cast<long long>(a.size() / s), static_cast<long long>(miss), cells);
         expect(miss == 0 && t0 * t1 == static_cast<std::int64_t>(s) && a.chunk_size() == s &&
                    a.size() == md::chunk_tiled_size(s, nx, ny) && cells == static_cast<double>(nx * ny),
                line);
@@ -673,6 +736,7 @@ int main(int argc, char* argv[])
     tile_ops<sa::zero::KokkosArray<double>>("zero");
     tile_ops<sa::zero_or_value::KokkosArray<double>>("zero_or_value");
     tile_ops<sa::zero_any::KokkosArray<double>>("zero_any");
+    edge_tiles_and_empty_views();
     pattern_tiles();
     sub_views();
     dyn_arrays();

@@ -121,6 +121,11 @@ struct TileBox
     /// @brief Whether @p idx is inside the box.
     [[nodiscard]] CHUNK_HD bool in_box(const index_type (&idx)[R]) const noexcept;
 
+    /// @brief Whether the box holds every cell inside the extents of the tile of @p idx (a
+    ///        cell of the tile, padding included): fill_box fills the padding of such a tile,
+    ///        which then comes out uniform.
+    [[nodiscard]] CHUNK_HD bool covers_tile(const index_type (&idx)[R]) const noexcept;
+
     /// @brief Cells of the tile of chunk @p c inside the view's extents.
     [[nodiscard]] CHUNK_HD index_type cells_inside(index_type c) const noexcept;
 };
@@ -141,6 +146,24 @@ tile_box(const Map& m, index_type base, const std::array<index_type, R>& lo, con
         b.tstride[r]  = m.tile_stride(rr);
         b.ntiles[r]   = m.tiles(rr);
         b.extent[r]   = m.extents().extent(r);
+    }
+    for (std::size_t r = 0; r < R; ++r)
+    {
+        // An empty view: no tile, an empty box. An extent of 0 past the first makes the tile
+        // strides before it 0, and the grid below would divide by them.
+        if (b.extent[r] <= 0)
+        {
+            for (std::size_t q = 0; q < R; ++q)
+            {
+                b.grid[q]    = 1;
+                b.origin[q]  = 0;
+                b.t_first[q] = 0;
+                b.t_count[q] = 0;
+                b.lo[q]      = 0;
+                b.hi[q]      = 0;
+            }
+            return b;
+        }
     }
     for (std::size_t r = 0; r < R; ++r)
     {
@@ -184,7 +207,9 @@ CHUNK_HD auto call(const Op& op, const T& v, const index_type (&idx)[R], std::in
     return op(v, idx[K]...);
 }
 
-/// @brief fill_box's function of the cell: @p value inside the box, the old value elsewhere.
+/// @brief fill_box's function of the cell: @p value inside the box, the old value elsewhere;
+///        in the padding of a tile the box covers (an edge tile), @p value too, so that the tile
+///        comes out uniform and compresses, as on the host.
 template <typename T, unsigned int S, Variant V, std::size_t R>
 struct FillBox
 {
@@ -195,7 +220,8 @@ struct FillBox
     CHUNK_HD T operator()(std::int64_t i) const noexcept
     {
         index_type idx[R];
-        return box.template cell<S>(i, idx) && box.in_box(idx) ? value : old(i);
+        const bool inside = box.template cell<S>(i, idx);
+        return (inside ? box.in_box(idx) : box.covers_tile(idx)) ? value : old(i);
     }
 };
 

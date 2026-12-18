@@ -78,6 +78,21 @@ template <std::size_t R>
 }
 
 template <std::size_t R>
+[[nodiscard]] CHUNK_HD bool detail::TileBox<R>::covers_tile(const index_type (&idx)[R]) const noexcept
+{
+    for (std::size_t r = 0; r < R; ++r)
+    {
+        const index_type from = idx[r] / tile[r] * tile[r];
+        const index_type to   = from + tile[r] < extent[r] ? from + tile[r] : extent[r];
+        if (from < lo[r] || to > hi[r])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <std::size_t R>
 [[nodiscard]] CHUNK_HD index_type detail::TileBox<R>::cells_inside(index_type c) const noexcept
 {
     index_type t[R];

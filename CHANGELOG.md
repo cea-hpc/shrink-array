@@ -187,6 +187,12 @@ the tag's checksum to the recipe.
   state's own second value still replaces the array's. `device_rechunk_validation`, "settings
   kept".
 
+- GPU mdspan tile operations: `fill_box`, `update_tiles` and `reduce_tiles` on a tiled view with an
+  extent of 0 past the first divided by zero in the tile grid (SIGFPE); they do nothing there now.
+  `fill_box` left the padding of an edge tile it covers at its old value, so that tile never came
+  out uniform and stayed materialised (3 of 4 tiles of a 40 x 40 view filled whole); it fills that
+  padding too, as on the host. `kokkos_mdspan_validation`, "edge tiles, empty views".
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the
