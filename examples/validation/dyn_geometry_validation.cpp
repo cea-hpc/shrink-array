@@ -174,7 +174,7 @@ static int second_value_geometry()
         set_active_chunk_size(wide);
         set_thread_chunk_size(wide);
         Array<double> a(count);
-        a.set_second_value(1.0);
+        maybe_set_second_value(a, 1.0);
         for (long i = 0; i < count; ++i)
         {
             a[i] = 1.0;
@@ -195,7 +195,7 @@ static int second_value_geometry()
             b[i] = 7.0 + double(i);
         }
 
-        a.set_second_value(3.0); // chunk 0 gets a buffer of its own, full of 1.0
+        maybe_set_second_value(a, 3.0); // chunk 0 gets a buffer of its own, full of 1.0
 
         long bad = 0;
         for (long i = 0; i < count; ++i)
