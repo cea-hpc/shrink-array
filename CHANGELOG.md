@@ -262,6 +262,12 @@ the tag's checksum to the recipe.
   allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
   while another read the configuration raced on it.
 
+- The re-chunk (`release_sources`, the second-value index of the refill) and the chunk-size scan
+  chose their branch by the build's variant flags (`chunk_config::use_zero`, `use_zero_or_value`),
+  not by the array's chunk type: in a build holding several variants, a `zero_or_value::Array` took
+  `zero`'s path, and a `zero::Array` failed to compile against `zero_or_value`'s. They test the
+  type now (`is_zero_chunk_v`, `is_zero_or_value_chunk_v`), as `range_ops.h` does.
+
 - `import_chunk()` on a chunk wholly past `size()` (the chunks of a `reserve()`): the motif branch
   computed `end - begin` with `end` below `begin`, which wrapped, and the import allocated that
   many elements (`pattern::Array`: aborted). Such a chunk holds no element; nothing is imported.
