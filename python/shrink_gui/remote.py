@@ -10,6 +10,15 @@ from PySide6.QtCore import QProcess, QTimer
 
 from shrink_gui.config import LOCAL, LOCAL_SHELL, NEWEST_PY, SSH
 
+# How long an action may take before its call is given up (ms): the window
+# keeps no call of a kind already pending, and one that never returned (a
+# stalled file system, a dead network) froze the table. Those that change
+# something, or move much data, get longer; the others ANSWER_MS.
+ANSWER_MS = 3 * 60 * 1000
+LONG_MS = 30 * 60 * 1000
+LONG_ACTIONS = ("launch", "stop", "delete", "delete_many", "pack", "git_pull", "git_switch", "git_branches",
+                "clean_builds", "build_targets")
+
 # The helper run on inti, sent on ssh's stdin (see remote_helper.py).
 REMOTE_HELPER = pathlib.Path(__file__).with_name("remote_helper.py").read_text()
 
@@ -36,11 +45,12 @@ class Remote:
         p = QProcess(self.parent)
         self.procs.add(p)
         out = bytearray()
+        late = []
         p.readyReadStandardOutput.connect(lambda: out.extend(bytes(p.readAllStandardOutput())))
         if timeout_ms:
             t = QTimer(p)            # dies with p
             t.setSingleShot(True)
-            t.timeout.connect(p.kill)
+            t.timeout.connect(lambda: (late.append(True), p.kill()))
             t.start(timeout_ms)
 
         def finished(code, status):
@@ -53,16 +63,25 @@ class Remote:
                     done(None)
                     return
                 where = "local" if self.is_local() else f"ssh {self.host_fn()}"
-                self.on_error(f"{where} : code {code}\n{err[-2000:]}")
+                self.on_error(f"{where} : pas de réponse après {timeout_ms // 1000} s" if late else
+                              f"{where} : code {code}\n{err[-2000:]}")
                 done(None)
                 return
             done(bytes(out) if binary else bytes(out).decode("utf-8", "replace"))
 
+        def failed(e):
+            if e != QProcess.FailedToStart:      # the others end in finished()
+                return
+            self.procs.discard(p)
+            p.deleteLater()
+            if not quiet:
+                self.on_error(f"{program} : {e}")
+            done(None)
+
         p.finished.connect(finished)
-        p.errorOccurred.connect(
-            lambda e: self.on_error(f"{program} : {e}") if e == QProcess.FailedToStart and not quiet else None)
+        p.errorOccurred.connect(failed)
         p.start(program, args)
-        if stdin_text is not None:
+        if stdin_text is not None and p in self.procs:
             p.write(stdin_text.encode())
             p.closeWriteChannel()
 
@@ -112,10 +131,12 @@ class Remote:
                     return
                 done(r)
 
+        limit = LONG_MS if action in LONG_ACTIONS else ANSWER_MS
         if self.is_local():
             shell = LOCAL_SHELL
-            self._run(shell[1:] + [remote_cmd], REMOTE_HELPER, parse, binary=binary, program=shell[0])
+            self._run(shell[1:] + [remote_cmd], REMOTE_HELPER, parse, binary=binary, program=shell[0],
+                      timeout_ms=limit)
         else:
             self._run(["-o", "BatchMode=yes", self.host_fn(), remote_cmd], REMOTE_HELPER, parse,
-                      binary=binary)
+                      binary=binary, timeout_ms=limit)
 

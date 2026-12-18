@@ -564,7 +564,7 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
             using CtxType = ArithmeticAffectationContext<T, std::remove_cvref_t<U>, ChunkType, Proxy<T>>;
 
             // Capture only location + operand
-            auto* ctx = pool_new_ctx<CtxType>(*this, value, ptr_on_array_);
+            auto* const ctx = pool_new_ctx<CtxType>(*this, value, ptr_on_array_);
 
             auto lbd_equal_asynch = [ctx] // the operand lives in the context: no second copy in the closure
             {
@@ -610,7 +610,7 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
                     }
                 }
 
-                T* values = chunk.values_load();
+                T* const values = chunk.values_load();
                 // Check-build guard: read-side sanity check to correlate with producer-side
                 // instrumentation (values_store / CAS / freelist / second_value_ptr).
                 // Producer traces should fire first; if only this fires, a store site
@@ -797,7 +797,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_si
     }
 
     const InT<T> v_old  = read_values_async(ctx);
-    T*           values = chunk.values_load();
+    T* const     values = chunk.values_load();
     operation(values);
 
     const InT<T> v_new = read_values_async(ctx);
@@ -883,7 +883,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_ar
     }
     else if (!proxy.is_second_value())
     {
-        T* values_ptr = ctx->chunk.values_load();
+        T* const values_ptr = ctx->chunk.values_load();
         elem_set(values_ptr, static_cast<std::size_t>(ctx->elem_offset), static_cast<T>(v_new_precise));
         Base::check_nan_written_async(ctx, static_cast<T>(v_new_precise));
         proxy.mark_for_compression_if_needed_with_value(v_old, static_cast<T>(v_new_precise));
@@ -1059,7 +1059,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_in
         }
     }
 
-    T* values = chunk.values_load();
+    T* const values = chunk.values_load();
     // raw-read: deferred replay, after materialisation -- flushes exclude the stealers
     elem_update(values, static_cast<std::size_t>(elem_offset), operation);
 
@@ -1192,7 +1192,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>
+// zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
@@ -1254,7 +1254,7 @@ template <typename Derived, typename T, typename ChunkT, bool Enabled>
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyFastCompPolicy<Derived, T, ChunkT, false>
+// zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, typename ChunkT>
@@ -1325,7 +1325,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Proxy<T>
+// zero_or_value::Proxy<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>

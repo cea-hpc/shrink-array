@@ -417,7 +417,8 @@ fin de phase, parcours du conseiller) est écrit une fois contre la couche `pmp`
 La décision a été de garder deux backends threadés dans la bibliothèque et d'adapter TBB
 au-dessus du backend std plutôt que d'ajouter un backend TBB : un programme TBB lie TBB, la
 bibliothèque n'en dépend pas. [threading_backends.md](threading_backends.md) (en anglais) consigne
-les étapes et le contrat de phase.
+les étapes, comme plan de la branche ; le contrat de phase en vigueur est celui de
+[chunk/phases.h](../chunk/public/chunk/phases.h) et de [api_fr.md](api_fr.md) §6.
 
 ## 11. État du processus et durée de vie
 
@@ -508,7 +509,8 @@ les étapes et le contrat de phase.
 | les protocoles d'échange, leurs preuves, les règles pour les modifier | [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) |
 | la vérification par modèles des protocoles | [formal_models_fr.md](formal_models_fr.md) |
 | géométrie dynamique et rechunk | [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md) |
-| les backends de threads et le contrat de phase | [threading_backends.md](threading_backends.md) (en anglais) |
+| le contrat de phase | [chunk/phases.h](../chunk/public/chunk/phases.h), [api_fr.md](api_fr.md) §6 |
+| l'historique des backends de threads (le plan de la branche `threads`) | [threading_backends.md](threading_backends.md) (en anglais) |
 | la conception GPU | [conception_gpu_fr.md](conception_gpu_fr.md) |
 | réglages, interrupteurs de développement | [variables_environnement_fr.md](variables_environnement_fr.md), [reglages_developpeur_fr.md](reglages_developpeur_fr.md) |
 | mesurer mémoire et temps | [mesures_performance_fr.md](mesures_performance_fr.md) |

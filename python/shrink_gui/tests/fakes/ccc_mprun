@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake ccc_mprun [options] <command...>: drops the options, runs the command --
 # -n N (N > 1, a job of several nodes): N times at once, as N tasks, each with
 # its SLURM_PROCID / SLURM_NODEID (0..N-1); the exit code is the last non-zero

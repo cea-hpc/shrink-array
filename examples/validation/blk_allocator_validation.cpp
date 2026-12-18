@@ -35,7 +35,7 @@
 //   totals    compute_sum_allocated_size_tc_alloc(): the live bytes grow by
 //             exactly what 20000 blocks of 64 B take, full slabs included;
 //   parallel  (OpenMP builds) the same from every thread at once -- the
-//             ladder's critical sections and the per-thread free batches --
+//             ladder's mutex and the per-thread free batches --
 //             then clear_free_batch() at the quiescent point after the region.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
@@ -240,9 +240,10 @@ void check_parallel()
 }
 
 /// @brief The ladder reached from inside the CALLER's own unnamed critical
-///        section, by every thread. The ladder's criticals are named
-///        (fast_alloc_ladder): unnamed, they were the same lock as the
-///        caller's, and a critical is not reentrant -- this hung.
+///        section, by every thread. The ladder holds its own mutex
+///        (ladder_mutex()); when it used an unnamed omp critical, it was the
+///        same lock as the caller's, and a critical is not reentrant -- this
+///        hung.
 void check_inside_caller_critical()
 {
     long bad = 0;

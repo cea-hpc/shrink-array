@@ -83,7 +83,7 @@ template <typename ProxyT, typename ChunkT>
  * @param where caller, for the message
  */
 template <typename ProxyT>
-inline void check_no_flush_outside_start([[maybe_unused]] const char* where) noexcept
+void check_no_flush_outside_start([[maybe_unused]] const char* where) noexcept
 {
     if constexpr (build_config::threaded && build_config::any_check)
     {

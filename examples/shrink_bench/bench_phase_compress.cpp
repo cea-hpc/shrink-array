@@ -28,8 +28,8 @@ namespace
 ///
 /// compress() exists on the zero::Array* alone, and `if constexpr` in a plain
 /// function still type-checks its discarded branch -- but the body of a
-/// TEMPLATE is genuinely not instantiated, so routing the thirteen calls through
-/// one abbreviated function template lets the guard below be `if constexpr`.
+/// TEMPLATE is genuinely not instantiated, so routing the calls through one
+/// abbreviated function template lets the guard below be `if constexpr`.
 void compress_one(auto& arr)
 {
     if constexpr (chunk_config::is_shrink_enabled)
@@ -53,7 +53,7 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
     // The OMPT bracketing belongs to the compression: a caller cannot forget
     // what it does not have to write. The outer guard keeps the baseline build
     // doing strictly nothing here rather than running the parallel region and
-    // printing thirteen names.
+    // printing the arrays' names.
     if constexpr (chunk_config::is_shrink_enabled)
     {
         chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
@@ -81,9 +81,9 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
         auto& array_mask      = bench_arr.array_mask;
         auto& array_conn      = bench_arr.array_conn;
 
-        // Compress the queued candidates first, from outside the region: each
-        // compress() below runs in an `omp single`, where compress_int cannot
-        // drain (it would nest a parallel region), so a candidate still queued
+        // Compress the queued candidates first, from outside the region:
+        // compress() below is a team-wide pass inside an existing region and
+        // does not drain the candidate lists itself, so a candidate still queued
         // by the serial writes of the iteration (fill_range / copy_range) was
         // reported as a miss its self-heal had to compress.
         if constexpr (build_config::threaded)

@@ -148,7 +148,7 @@ class FreeBatch
 class SizeClassLadder
 {
   public:
-    // Per-thread batching of freed blocks: OpenMP free path only, declared in
+    // Per-thread batching of freed blocks: threaded free path only, declared in
     // every build so that body type-checks serially.
 
     /// @brief Return thread @p thr_rank's batched blocks to the ladder.
@@ -194,7 +194,8 @@ class SizeClassLadder
      *
      * @details Block size grows with element size so a bucket always holds a
      *          useful number of elements -- 1 MiB up to the 512-byte class,
-     *          then doubling, to 32 MiB for the 65536-byte one.
+     *          then doubling to 16 MiB at 8192 bytes, 16 MiB up to 32768, and
+     *          32 MiB for the 65536-byte one.
      *
      * @warning IMMORTAL, and the leak is deliberate: see the comment below.
      */
@@ -298,8 +299,8 @@ static_assert(SizeClassLadder::bucket_index(SizeClassLadder::max_const_block_siz
  *          does not (a `fast_alloc::alignment`-byte header keeps it as a
  *          size_t). Every size is compared with the ceiling in size_t, before
  *          any narrowing.
- *          Thread-safety: within ONE OpenMP team only, no nesting, no other
- *          threads -- a thread is its omp_get_thread_num() (two teams share
+ *          Thread-safety: within ONE team of the backend only, no nesting, no
+ *          other threads -- a thread is its pmp::thread_rank() (two teams share
  *          ranks, hence batches), and outside a region no lock is taken.
  *
  *          Not called by shrink-array: the entry point for outside code,
@@ -385,7 +386,7 @@ struct TypeAllocator
  * @param sum_live_bytes Bytes currently handed out.
  * @param alloc_sz Bytes held in blocks, whether handed out or not.
  * @details Walks the ladder, then the registry of fast_alloc::TCTypeAllocator instances.
- * @note Only a serial build fills the registry, so an OpenMP build reports
+ * @note Only a serial build fills the registry, so a threaded build reports
  *       the ladder alone.
  */
 void compute_sum_allocated_size_tc_alloc(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz);

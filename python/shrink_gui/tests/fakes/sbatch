@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake sbatch (a plain Slurm site, sites/slurm_example.toml): as the fake
 # ccc_msub, from "#SBATCH --output=" and the "#SBATCH --dependency=" /
 # "#SBATCH --begin=" lines; prints Slurm's "Submitted batch job <id>".

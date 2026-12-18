@@ -42,7 +42,8 @@ class ChunkDef
     /// Floor of the global (unsized) free-list reuse budget, in buffers per thread.
     constexpr static int min_parked_buffers = 500;
 
-    /// Reuse budget per thread = chunks / (this * max threads); used for every variant, global and per size.
+    /// Reuse budget per thread = chunks / (this * max threads); used for every variant, global and per
+    /// allocator key.
     constexpr static int factor_div_total_chunk_buffer_reuse = 50;
 };
 

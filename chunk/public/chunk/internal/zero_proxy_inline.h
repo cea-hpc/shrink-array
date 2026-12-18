@@ -266,10 +266,10 @@ namespace internal
 /// @param where     Replay body, for the message.
 /// @param elem_offset       Element offset, for the message.
 template <typename ChunkT, typename T>
-inline void check_replay_store([[maybe_unused]] ChunkT&     chunk,
-                               [[maybe_unused]] const T*    stored_to,
-                               [[maybe_unused]] const char* where,
-                               [[maybe_unused]] int         elem_offset) noexcept
+void check_replay_store([[maybe_unused]] ChunkT&     chunk,
+                        [[maybe_unused]] const T*    stored_to,
+                        [[maybe_unused]] const char* where,
+                        [[maybe_unused]] int         elem_offset) noexcept
 {
     if constexpr (build_config::any_check)
     {
@@ -316,7 +316,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_arithmetic_compound
         auto&     chunk_loc   = ctx->chunk;
         const int elem_offset = ctx->elem_offset;
 
-        T* values_ptr = chunk_loc.values_load();
+        T* const values_ptr = chunk_loc.values_load();
 
         const T old_value = values_ptr[elem_offset];
 
@@ -422,7 +422,7 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
         {
             using CtxType = ArithmeticAffectationProxyContext<T, std::remove_cvref_t<U>>;
 
-            auto* ctx = pool_new_ctx<CtxType>(*this, value, ptr_on_array_);
+            auto* const ctx = pool_new_ctx<CtxType>(*this, value, ptr_on_array_);
 
             auto lbd_equal_asynch = [ctx] // the operand lives in the context: no second copy in the closure
             {
@@ -574,7 +574,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_simple_operation_as
     }
 
     const InT<T> v_old  = Base::read_values_async(ctx);
-    T*           values = ctx->chunk.values_load();
+    T* const     values = ctx->chunk.values_load();
     operation(values);
     internal::check_replay_store(ctx->chunk, values, "execute_simple_operation_async", ctx->elem_offset);
 
@@ -683,7 +683,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_inplace_operation_a
         proxy.create_value();
     }
 
-    T* values = chunk_loc.values_load();
+    T* const values = chunk_loc.values_load();
 
     // raw-read: deferred replay, after materialisation -- flushes exclude the stealers
     operation(values[elem_offset]);
@@ -815,7 +815,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression(this co
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::PointerMap<T>
+// zero::PointerMap<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -835,7 +835,7 @@ template <typename T>
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyFastCompPolicy<Derived, T, Enabled>
+// zero::ProxyFastCompPolicy<Derived, T, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename T, bool Enabled>
@@ -879,7 +879,7 @@ zero::ProxyFastCompPolicy<Derived, T, Enabled>::get_array_id_async(auto*        
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Proxy<T>
+// zero::Proxy<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>

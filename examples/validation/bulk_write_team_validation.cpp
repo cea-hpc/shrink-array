@@ -19,7 +19,8 @@
 // (ArrayChunkBase::write_range_by_chunks): the copy constructor and copy
 // assignment (copy_from), assign(count, val), assign(first, last) from a
 // random-access and from a forward source, resize(n, val); a shrinking resize
-// (release_chunk_range on a team); and zero_any::Array's operator== (on a team,
+// (release_chunk_range on a team); a growing resize whose kept chunks are copied
+// by a team (a chunk list of 2 MiB or more); and zero_any::Array's operator== (on a team,
 // stopping at a difference).
 //
 // The arrays have far more chunks than parallel_init_min_chunks, so outside a
@@ -38,15 +39,16 @@
 #include <utility>      // std::as_const
 #include <vector>       // std::vector
 
-#include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
-#include "chunk/zero_any_array.h"        // zero_any::Array
-#include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
-#include "chunk/config.h"                // chunk_config::use_zero*
-#include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
-#include "chunk/phases.h"                // parallel_phase
-#include "chunk/internal/env_parse.h"    // shrink_array::arg_number
-#include "chunk/print.h"                 // shrink_array::println
+#include "chunk/internal/chunk_traits.h"          // forward decls + default IntType = int
+#include "chunk/zero_any_array.h"                 // zero_any::Array
+#include "chunk/runtime.h"                        // Runtime::init
+#include "chunk/internal/zero_chunk.h"            // release_chunk_pools, Runtime::shutdown
+#include "chunk/config.h"                         // chunk_config::use_zero*
+#include "chunk/internal/pmp_chunk.h"             // CHUNK_PMP_MAX_THREADS
+#include "chunk/phases.h"                         // parallel_phase
+#include "chunk/internal/parallel_storage_init.h" // first_touch_min_bytes
+#include "chunk/internal/env_parse.h"             // shrink_array::arg_number
+#include "chunk/print.h"                          // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name
@@ -238,6 +240,56 @@ int run_type(const char* type, long count)
     return fails;
 }
 
+/// @brief A growing resize() of an array whose chunk list is long enough for its
+///        kept chunks to be copied by a team (parallel_storage_init::resize_unfilled).
+///        One chunk in 101 is written; one element per chunk is read back.
+template <typename T>
+int run_long_list_growth(const char* type)
+{
+    using ChunkType   = typename Array<T>::ChunkType;
+    const int  chunks = static_cast<int>(parallel_storage_init::first_touch_min_bytes / sizeof(ChunkType)) + 1000;
+    Array<T>   arr(chunks * 64);
+    const int  stride  = static_cast<int>(arr.chunk_size());
+    const int  count   = chunks * stride;
+    const auto written = [stride](int i) { return (i / stride) % 101 == 0; };
+    const auto value   = [stride](int i) { return static_cast<T>(((i / stride) % 89) + 1); };
+    int        fails   = 0;
+    const auto verify  = [&](const char* step, int size)
+    {
+        long bad = 0;
+        for (int i = 0; i < size; i += stride)
+        {
+            const T expected = i < count && written(i) ? value(i) : T{};
+            bad += std::as_const(arr)[i] == expected ? 0 : 1;
+        }
+        if (bad || static_cast<int>(arr.size()) != size)
+        {
+            println("[{}/{}/{}] FAIL: {} chunk(s) differ, size {}", variant_name(), type, step, bad,
+                    static_cast<long>(arr.size()));
+            ++fails;
+        }
+    };
+
+    arr.resize(count);
+    for (int i = 0; i < count; i += stride)
+    {
+        if (written(i))
+        {
+            arr[i] = value(i);
+        }
+    }
+    const int grown = count + (count / 8);
+    arr.resize(grown); // past the capacity: the chunk list moves
+    verify("long-list-growth", grown);
+    arr.compress();
+    verify("long-list-growth, compressed", grown);
+    if (fails == 0)
+    {
+        println("[{}/{}] OK: a list of {} chunks grown", variant_name(), type, chunks);
+    }
+    return fails;
+}
+
 } // namespace
 
 int run(int argc, char** argv)
@@ -250,6 +302,7 @@ int run(int argc, char** argv)
     int fails = 0;
     fails += run_type<double>("double", count);
     fails += run_type<int>("int", count);
+    fails += run_long_list_growth<double>("double");
 
     release_chunk_pools();
     Runtime::shutdown();

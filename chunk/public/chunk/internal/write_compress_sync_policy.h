@@ -482,7 +482,8 @@ inline void choose_next_phase_protocol() noexcept
  *          compressors' own counts (hard_inflight_, stealing_inflight_) live in
  *          CompressionManager.
  *
- *          The whole policy is OpenMP-only; the serial build gets the empty
+ *          The whole policy exists only in threaded builds (build_config::threaded:
+ *          every backend but serial); the serial build gets the empty
  *          specialisation below, since a single thread cannot race with itself.
  *
  * @tparam ProxyT    proxy type the policy is instantiated for -- it keys the static

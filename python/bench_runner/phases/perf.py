@@ -6,6 +6,7 @@ import sys
 from .. import share
 from ..builds import is_compression_only_config, is_threaded_config, short_config_label, skip_variant_on_config
 from ..progress import _prog, get_progress_bar
+from ..report import save_partial
 from ..runs import _append_error_now, effective_timeout, run_with_rebuild_retry
 from ..settings import PERF_TIMEOUT_BASELINE_FACTOR, config_env
 from ..term import bold, cyan, dim, green, red, yellow
@@ -13,7 +14,8 @@ from ..term import bold, cyan, dim, green, red, yellow
 
 def run_perf_phase(args, plan, counter, errors, results):
     """Time every (config, variant, thread count), --reps_perf runs where the
-    policy says so, and record (average, peak memory) in results."""
+    policy says so, and record (average, peak memory) in results, the summary
+    CSV rewritten at each point."""
     print(cyan(bold(f"\n🚀 Performance — threads {args.threads}")))
     baseline_times = {}
     baseline_mems  = {}
@@ -100,6 +102,7 @@ def run_perf_phase(args, plan, counter, errors, results):
                     avg = sum(run_times) / len(run_times)
                     peak_mem = max(run_mems) if run_mems else None
                     results[(cfg, var, tc)] = (avg, peak_mem)
+                    save_partial(results, args.summary_csv, args.errors_log, args.baseline_variant)
                     mem_str = (f" | {peak_mem:7.0f} Mo"
                                if peak_mem is not None else " |          ")
 

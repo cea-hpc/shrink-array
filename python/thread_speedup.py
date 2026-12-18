@@ -87,7 +87,7 @@ it exists and is not empty (default: speedup_<target>_merged_<date> next to the
 first DIR). Each DIR must hold a summary.csv. OUTDIR gets the rows of every
 summary.csv (sorted as a run sorts them: executable, then threads), the runs of
 every results.csv, and plot.gp and speedup.png written by the functions a run
-uses, the title naming the hosts merged (inti5012+inti5013+inti5014; "<n>
+uses, the title naming the hosts merged (node12+node13+node14; "<n>
 nodes" past four) instead of this machine; its meta.json lists the directories
 merged with their host, CPU and command. The speedups are copied, not
 recomputed: each is against its executable at its own run's first thread
@@ -492,8 +492,11 @@ RUN_EVENT_S = 30     # a run_progress record every this many seconds (shrink_gui
 
 
 def run_one(exe, threads, bench_args, a, log_path, ev=None, rep=1):
+    # `true`, set by the gcc modules of Grace, names no policy: libomp spreads the
+    # threads over the sockets under it (numa_launch.pinned_env). Read as close.
+    bind = os.environ.get("OMP_PROC_BIND", "").strip()
     env = dict(os.environ, OMP_NUM_THREADS=str(threads),
-               OMP_PROC_BIND=os.environ.get("OMP_PROC_BIND", "close"),
+               OMP_PROC_BIND="close" if bind.lower() in ("", "true") else bind,
                OMP_PLACES=os.environ.get("OMP_PLACES", "cores"),
                # numa_launch.pinned_env: libgomp's default wait policy put the
                # curves down past 128 threads on GH200.
@@ -643,15 +646,32 @@ SUMMARY_HEADER = ["target", "exe", "threads", "ok_runs", "best_s", "median_s", "
                   "best_compute_s", "peak_mem_mo", "speedup", "efficiency"]
 
 
+class whole_file:
+    """open(path, "w") for a CSV written whole or not at all: to a file beside it,
+    renamed once complete (the job can be killed at any moment)."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.f = open(self.path + ".tmp", "w", newline="")
+        return self.f
+
+    def __exit__(self, exc, *_):
+        self.f.close()
+        if exc is None:
+            os.replace(self.path + ".tmp", self.path)
+
+
 def write_csvs(outdir, a, rows, summary):
-    with open(os.path.join(outdir, "results.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "results.csv")) as f:
         w = csv.writer(f)
         w.writerow(RESULTS_HEADER)
         for r in rows:
             w.writerow([a.target, r["exe"], r["threads"], r["rep"], "%.4f" % r["wall_s"],
                         "" if r["compute_s"] is None else "%.4f" % r["compute_s"],
                         "" if r["mem_mo"] is None else "%.1f" % r["mem_mo"], r["rc"]])
-    with open(os.path.join(outdir, "summary.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "summary.csv")) as f:
         w = csv.writer(f)
         w.writerow(SUMMARY_HEADER)
         for row in summary:
@@ -825,7 +845,7 @@ def summary_rows(rows):
 
 
 def host_label(hosts):
-    """The hosts of a merge as the plot title names them: inti5012+inti5013
+    """The hosts of a merge as the plot title names them: node12+node13
     up to four, else "<n> nodes"."""
     short = list(dict.fromkeys(h.split(".")[0] for h in hosts if h))
     if not short:
@@ -909,12 +929,12 @@ def merge_main(argv):
     if os.path.isdir(outdir) and os.listdir(outdir):
         sys.exit("--merge: %s exists and is not empty (give another --out)" % outdir)
     os.makedirs(outdir, exist_ok=True)
-    with open(os.path.join(outdir, "summary.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "summary.csv")) as f:
         w = csv.writer(f)
         w.writerow(SUMMARY_HEADER)
         w.writerows(rows)
     if results is not None:
-        with open(os.path.join(outdir, "results.csv"), "w", newline="") as f:
+        with whole_file(os.path.join(outdir, "results.csv")) as f:
             w = csv.writer(f)
             w.writerow(RESULTS_HEADER)
             w.writerows(results)

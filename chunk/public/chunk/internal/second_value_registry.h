@@ -77,6 +77,7 @@
 #include "chunk/internal/env_parse.h"            // env_number (CHUNK_SECOND_VALUE_ID_LIMIT)
 #include "chunk/internal/in_t.h"                 // InT<T>: the value parameters
 #include "chunk/config.h"                        // build_config::any_check, second_value_indexed
+#include "chunk/internal/abi_settings.h"         // CHUNK_SECOND_VALUE_REGION_BYTES / _MAX_IDS / _LOOKUP_LOG2
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/isolated.h"             // IsolatedAtomic / IsolatedMutex / IsolatedValue
@@ -154,7 +155,7 @@ struct SecondValueRef
     /// @brief The chunk's second value; T{} (== first_value, 0) when none.
     [[nodiscard]] T get() const noexcept;
     /// @brief Record @p value as the chunk's second value. For an indexed type this
-    ///        registers the value's slot if it is new (find_or_set).
+    ///        registers the value's slot if it is new (SecondValueRegistry::id_for_value()).
     void set(T value) const;
     /// @brief Record the value of a slot the caller already has.
     void set_from_array(const T* src) const noexcept;
@@ -282,10 +283,6 @@ class GlobalVecHolder
     // used by the reservation, the range test (region_end) and region_alloc()'s refusal. Running
     // out refuses the new value (region_alloc() returns null), and the chunk stays materialised:
     // a fallback array outside the region would break the range test.
-#ifndef CHUNK_SECOND_VALUE_REGION_BYTES
-    #define CHUNK_SECOND_VALUE_REGION_BYTES (2uz << 30U)
-#endif
-
     static constexpr std::size_t region_bytes = CHUNK_SECOND_VALUE_REGION_BYTES;
     static constexpr std::size_t id_stride    = 64; ///< One cache line per identifier (see region_init()).
 
@@ -326,9 +323,6 @@ class GlobalVecHolder
     ///          (max_ids + 1) x sizeof(T) of value table per type, address space
     ///          only (MAP_NORESERVE, backed as identifiers are handed out). The
     ///          default leaves ample headroom over real workloads.
-#ifndef CHUNK_SECOND_VALUE_MAX_IDS
-    #define CHUNK_SECOND_VALUE_MAX_IDS (4uz << 20U)
-#endif
     static constexpr std::size_t max_ids = (region_bytes / id_stride) < CHUNK_SECOND_VALUE_MAX_IDS
                                                ? (region_bytes / id_stride)
                                                : CHUNK_SECOND_VALUE_MAX_IDS;
@@ -645,9 +639,9 @@ class GlobalVecHolder
      */
     static Segment<T>* append_segment(Segment<T>* last)
     {
-        auto* new_seg = new Segment<T>();
-        last->next    = new_seg;
-        tail          = new_seg; // keep the cached tail in sync (under insert_mutex)
+        auto* const new_seg = new Segment<T>();
+        last->next          = new_seg;
+        tail                = new_seg; // keep the cached tail in sync (under insert_mutex)
         return new_seg;
     }
 
@@ -767,12 +761,7 @@ class GlobalVecHolder
     static constexpr std::size_t region_usable =
         (max_ids * id_stride) < region_bytes ? (max_ids * id_stride) : region_bytes;
 
-#ifndef CHUNK_SECOND_VALUE_LOOKUP_LOG2
-    static constexpr int lookup_slots_log2 = 18;
-    // 2^18 = 262144 slots, 2 Mio/type; <11% load at 30k values
-#else
-    static constexpr int lookup_slots_log2 = CHUNK_SECOND_VALUE_LOOKUP_LOG2;
-#endif
+    static constexpr int lookup_slots_log2 = CHUNK_SECOND_VALUE_LOOKUP_LOG2; // 18 by default (abi_settings.h)
 
     static constexpr size_t index_cap       = 1uz << lookup_slots_log2; ///< Initial capacity.
     static constexpr int    index_max_probe = 64;                       ///< Bounded; giving up means fallback.
@@ -889,8 +878,9 @@ class SecondValueRegistry
      * @brief The slot for @p second_v, registering it if new.
      *
      * @param second_v The constant to compress to.
-     * @param second_value_slot Out-parameter: the caller's own copy of the value,
-     *        written before anything else.
+     * @param second_value_slot Out-parameter: the chunk's second-value slot, set
+     *        from the slot found or registered (set_from_array()), last, and only
+     *        on success.
      * @return The value's slot (an identifier, never dereferenced); null when the
      *         value is new and no identifier is left: @p second_value_slot is then
      *         untouched, and the caller leaves the chunk materialised.

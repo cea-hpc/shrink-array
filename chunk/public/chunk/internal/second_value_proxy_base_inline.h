@@ -116,8 +116,9 @@ template <typename Derived, typename T, typename ChunkT>
                                                                                    InT<T>              first_value,
                                                                                    InT<T> second_val) noexcept
 {
-    // CRTP dispatch: each variant owns its fast pre-check. zero_or_value keeps the
-    // "a constant is written" test below; zero_any widens it (see
+    // CRTP dispatch: each variant owns its fast pre-check. zero_or_value narrows the
+    // "a constant is written" test (an array with a candidate list for the value);
+    // zero_any widens it (see
     // zero_any::Proxy::pre_check_mark_for_compression) because its
     // should_mark_for_compression() accepts a case this test would reject.
     //

@@ -206,8 +206,9 @@ class PointerMap
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
     static constexpr bool is_not_bool = !is_bool;
 
-    // Keys are inserted once at setup, before any parallel region, so a miss is
-    // either a GARBAGE key or a VALID key that vanished (container raced). Printing
+    // Keys are inserted when an array is created (possibly inside a region, for a
+    // thread's work array, under the registry lock), so a miss is either a GARBAGE
+    // key or a VALID key that vanished (container raced). Printing
     // the searched key beside every stored one tells the two apart.
     /// @brief Check-only: write the searched @p key and every stored
     ///        (key, array_id) on the log (an error) before a lookup from @p

@@ -37,7 +37,7 @@ foreach(_vi RANGE ${_vc_nvar_last})
   endif ()
   chunk_require_cxx_std(${_tgt} PRIVATE)
 
-  foreach(_nthr 1 8)
+  foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
     add_test(NAME ${_tgt}_smoke_${_nthr}thr COMMAND ${_tgt} --n 262144 --iters 4 --constants 4 --verify)
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
     set_property(TEST ${_tgt}_smoke_${_nthr}thr PROPERTY LABELS validation)

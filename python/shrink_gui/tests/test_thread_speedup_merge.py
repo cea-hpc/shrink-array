@@ -43,7 +43,7 @@ def fake_run(root, host, execs, base, cpu="Neoverse-V2", multiply=2.0):
         for e in execs:
             for t in (1, 2, 4):
                 w.writerow(["omp-llvm", e, t, 1, "%.4f" % (base / t), "%.4f" % (base / t), "10.0", 0])
-    meta = {"command": "python3 thread_speedup.py --target omp-llvm --all-exec --pool=p1", "host": host + ".inti",
+    meta = {"command": "python3 thread_speedup.py --target omp-llvm --all-exec --pool=p1", "host": host + ".cluster",
             "cpu": cpu, "arch": "aarch64", "target": "omp-llvm", "execs": {e: "/br/" + e for e in PLAN},
             "threads": [1, 2, 4], "reps": 1, "multiply": multiply, "mode": "perf", "metric": "compute_s",
             "numa": "off", "bench_args": ["--mode", "perf", "--no_io", "--multiply", "%g" % multiply],
@@ -65,9 +65,9 @@ def interpreters():
 def test_merge_of_three_pool_jobs(tmp_path, python):
     # zero_any_dyn measured twice (a claim given twice): kept from the first
     # directory given, n3's left out.
-    a = fake_run(tmp_path, "inti5012", ["shrink_bench_omp_zero_dyn", "shrink_bench_omp_zero_any_dyn"], 8.0)
-    b = fake_run(tmp_path, "inti5013", ["shrink_bench_omp_vector_perf"], 4.0)
-    c = fake_run(tmp_path, "inti5014", ["shrink_bench_omp_zero_or_value_dyn", "shrink_bench_omp_zero_any_dyn"],
+    a = fake_run(tmp_path, "node12", ["shrink_bench_omp_zero_dyn", "shrink_bench_omp_zero_any_dyn"], 8.0)
+    b = fake_run(tmp_path, "node13", ["shrink_bench_omp_vector_perf"], 4.0)
+    c = fake_run(tmp_path, "node14", ["shrink_bench_omp_zero_or_value_dyn", "shrink_bench_omp_zero_any_dyn"],
                  6.0, cpu="AMD EPYC 7763", multiply=1.0)
     out = tmp_path / "merged"
     p = subprocess.run([python, str(SCRIPT), "--merge", str(a), str(b), str(c), "--out", str(out)],
@@ -89,11 +89,11 @@ def test_merge_of_three_pool_jobs(tmp_path, python):
     assert res[0] == RESULTS_HEADER and len(res) == 1 + 4 * 3
 
     meta = json.loads((out / "meta.json").read_text())
-    assert meta["host"] == "inti5012+inti5013+inti5014" and meta["threads"] == [1, 2, 4]
+    assert meta["host"] == "node12+node13+node14" and meta["threads"] == [1, 2, 4]
     assert [m["dir"] for m in meta["merge"]] == [str(a), str(b), str(c)]
     assert meta["merge"][2]["execs"] == ["shrink_bench_omp_zero_or_value_dyn"]
     gp = (out / "plot.gp").read_text()
-    assert "omp-llvm -- inti5012+inti5013+inti5014 (perf, --multiply 2, compute time)" in gp
+    assert "omp-llvm -- node12+node13+node14 (perf, --multiply 2, compute time)" in gp
     # the gnuplot curves in the runs' plan order: vector first
     assert [e for e in PLAN if '"%s"' % e in gp] == PLAN
     assert gp.index("omp_vector_perf") < gp.index("omp_zero_dyn") < gp.index("omp_zero_any_dyn")
@@ -111,7 +111,7 @@ def test_merge_of_three_pool_jobs(tmp_path, python):
 
 
 def test_merge_refuses_a_directory_without_summary(tmp_path):
-    a = fake_run(tmp_path, "inti5012", ["shrink_bench_omp_zero_dyn"], 8.0)
+    a = fake_run(tmp_path, "node12", ["shrink_bench_omp_zero_dyn"], 8.0)
     empty = tmp_path / "empty"
     empty.mkdir()
     p = subprocess.run([sys.executable, str(SCRIPT), "--merge", str(a), str(empty), "--out", str(tmp_path / "m")],
@@ -124,6 +124,6 @@ def test_merge_refuses_a_directory_without_summary(tmp_path):
 def test_host_label():
     sys.path.insert(0, str(PYDIR))
     import thread_speedup
-    assert thread_speedup.host_label(["inti5012.inti", "inti5013", "inti5013.x"]) == "inti5012+inti5013"
+    assert thread_speedup.host_label(["node12.cluster", "node13", "node13.x"]) == "node12+node13"
     assert thread_speedup.host_label(["n%d" % k for k in range(6)]) == "6 nodes"
     assert thread_speedup.host_label(["", None]) == "merged runs"

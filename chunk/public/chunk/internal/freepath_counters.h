@@ -21,8 +21,9 @@
  *
  * @details A slab returns its pages only once all its blocks are free, so
  *          "released many blocks" and "no block reached its allocator" both
- *          leave madvise_calls at 0. The counters (slab_arena.h, printed as
- *          [FREEPATH] next to [RECLAIM]) separate them.
+ *          leave madvise_calls at 0. The counters (slab_arena.h, the
+ *          `freepath` lines of channel arena, next to the `reclaim` ones;
+ *          CHUNK_LOG=arena=info) separate them.
  *
  *          A macro because std-alloc builds have no fast_allocators: it is the
  *          counter in a fast-alloc build and nothing otherwise, so call sites

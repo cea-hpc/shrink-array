@@ -139,7 +139,9 @@ class CompressCandidates
     ///        serial build).
     static auto& get_zero_any_candidates([[maybe_unused]] int thr) noexcept;
 
-    /// @brief Is no zero_any chunk queued for compression, on any thread?
+    /// @brief Serial builds: is the single zero_any list empty? Threaded builds:
+    ///        is the per-rank store still unsized (no rank list exists yet)? It
+    ///        does not look inside the per-rank lists (has_queued() does).
     [[nodiscard]] static bool is_zero_any_candidates_empty() noexcept;
 
     /**

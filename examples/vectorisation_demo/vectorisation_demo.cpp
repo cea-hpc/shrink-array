@@ -16,7 +16,6 @@
 
 #include <chrono>    // std::chrono::steady_clock
 #include <cmath>     // std::cos, std::sin, std::sqrt
-#include <cstdlib>   // std::abort
 #include <exception> // std::exception (main's catch)
 #include <ctime>     // std::time
 #include <random>    // std::mt19937, std::uniform_int_distribution, std::default_random_engine

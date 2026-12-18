@@ -18,26 +18,17 @@
 
 #include <cstddef> // size_t, std::byte
 
-#include "fast_allocators/internal/alloc_config.h" // alloc_config::alloc_align
-#include "fast_allocators/internal/svalloc.h"      // svalloc, svalloc_align, svfree, svfree_align
+#include "fast_allocators/internal/svalloc.h" // svalloc, svalloc_align, svfree, svfree_align
 
 namespace fast_alloc
 {
 
-/// @brief Release a buffer obtained from int_alloc(size_t), with the matching
-///        routine: aligned or not, as alloc_config::alloc_align says.
+/// @brief Release a buffer obtained from int_alloc(size_t).
 /// @param var Buffer to release.
 template <typename T>
 void int_free(const T* var)
 {
-    if constexpr (alloc_config::alloc_align)
-    {
-        svfree_align(var);
-    }
-    else
-    {
-        svfree(var);
-    }
+    svfree(var);
 }
 
 /// @brief Release a buffer obtained from int_alloc_align(size_t).
@@ -48,19 +39,12 @@ void int_free_align(const T* var)
     svfree_align(var);
 }
 
-/// @brief @p size bytes, aligned when alloc_config::alloc_align is set.
+/// @brief @p size bytes, with malloc's alignment.
 /// @param size Number of bytes.
 /// @return The buffer; release with int_free().
 inline void* int_alloc(size_t size)
 {
-    if constexpr (alloc_config::alloc_align)
-    {
-        return svalloc_align<std::byte>(size);
-    }
-    else
-    {
-        return svalloc<std::byte>(size);
-    }
+    return svalloc<std::byte>(size);
 }
 
 /// @brief @p size bytes, always aligned.

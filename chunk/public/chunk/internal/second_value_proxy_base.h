@@ -409,7 +409,9 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
     passes_mark_pre_check(this const Derived& self, InT<T> new_value, InT<T> first_value, InT<T> second_val) noexcept;
 
     /**
-     * @brief Default pre-check hook (zero_or_value behaviour).
+     * @brief Default pre-check hook: the strict test (a constant is written).
+     *        Every variant shadows it: zero_or_value narrows it (has_candidate_list),
+     *        zero_any and pattern widen it.
      * @details Variants that widen should_mark_for_compression() MUST shadow
      *          this method and widen the pre-check to match -- otherwise the
      *          extra predicate clauses are unreachable.

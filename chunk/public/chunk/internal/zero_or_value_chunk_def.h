@@ -16,49 +16,25 @@
 
 #pragma once
 
-#include "chunk/config.h" // chunk_config::tuning_level
 namespace shrink_array::zero_or_value
 {
 
 /**
- * @brief Compile-time settings of zero_or_value: the compression-list thresholds,
- *        adjusted by chunk_config::tuning_level.
+ * @brief Compile-time settings of zero_or_value: the compression-list thresholds.
  */
 struct ChunkDef
 {
     // --- Compression List Settings ---
-    // Level 1: Trigger compression every 2 modified chunks (Extreme stress)
-    // Level 3: zero_any's floor. At high thread counts the floor IS the threshold: a higher
-    // one keeps threads x floor materialised candidates alive until a rank compresses, and
-    // their slabs stay resident (a few hundred MiB more RSS).
-    /// Floor of the per-thread "to compress" list threshold (entries), by chunk_config::tuning_level.
-    constexpr static int size_min_list_chunk_to_check_compress = []
-    {
-        switch (chunk_config::tuning_level)
-        {
-            case 1:
-                return 2;
-            case 3:
-                return 500;
-            default:
-                return 100;
-        }
-    }();
+    // zero_any's values. At high thread counts the floor IS the threshold: a higher one
+    // keeps threads x floor materialised candidates alive until a rank compresses, and their
+    // slabs stay resident (a few hundred MiB more RSS). The levels 1 and 2 of the former
+    // CHUNK_TUNING_LEVEL macro (stress, intermediate) were never built or tested.
 
-    // Level 1: Divisor 2000 -> Threshold will be very low even for huge arrays
+    /// Floor of the per-thread "to compress" list threshold (entries).
+    constexpr static int size_min_list_chunk_to_check_compress = 500;
+
     /// List threshold = chunks created / (this * max threads), floored by size_min_list_chunk_to_check_compress.
-    constexpr static int factor_div_chunk_count_for_compress = []
-    {
-        switch (chunk_config::tuning_level)
-        {
-            case 1:
-                return 2000;
-            case 3:
-                return 50; // zero_any's
-            default:
-                return 100;
-        }
-    }();
+    constexpr static int factor_div_chunk_count_for_compress = 50;
 };
 
 } // namespace shrink_array::zero_or_value

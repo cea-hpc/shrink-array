@@ -68,7 +68,7 @@
  * size overflows the buffer.
  *
  * @see zero_any_proxy.h for the declarations, proxy_base_inline.h for the write engine
- *      these bodies are handed to, zero_any_array.h for the chunk itself.
+ *      these bodies are handed to, zero_any_chunk.h for the chunk itself.
  */
 
 namespace shrink_array
@@ -264,7 +264,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_id, 
  *
  * Called after every fast-path write. It does NOT compress: past the threshold
  * it marks the list "dangerous", so the next write takes the slow path into
- * perform_compression(), which clears the mark. OpenMP-only.
+ * perform_compression(), which clears the mark. Threaded builds only.
  *
  * @param thr_rank Rank whose candidate list is examined.
  */
@@ -334,7 +334,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_compression() noexcept
     }
     // Cleared whether or not there was work. Do not move it inside the `if`:
     // a list drained meanwhile would keep the rank on the slow path for every
-    // write (see mark_list_dangerous_for_thread). OpenMP only, as the trigger.
+    // write (see mark_list_dangerous_for_thread). Threaded builds only, as the trigger.
     if constexpr (build_config::threaded)
     {
         CompressionManagerType::mark_list_safe_for_thread(thr_rank);
@@ -421,8 +421,9 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
  * happens here — make_proxy_with_info() already did it.
  *
  * @param proxy Proxy rebuilt from the deferred-operation context.
- * @note Reached only from the async materialisers, never from a deferred
- *       replay, so `proxy.chunk_size()` is the live geometry here.
+ * @note Reached from the replay twins (execute_simple_operation_async,
+ *       execute_inplace_operation_async): `proxy.chunk_size()` is the op's
+ *       geometry, frozen at enqueue.
  */
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::ensure_writable_storage_async(
@@ -680,7 +681,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U
             // behind the large-operand operator='s `const U&`.
             using CtxType = ArithmeticAffectationContext<T, std::remove_cvref_t<U>, ChunkType, Derived>;
 
-            auto* ctx = pool_new_ctx<CtxType>(self, value, self.ptr_on_array_);
+            auto* const ctx = pool_new_ctx<CtxType>(self, value, self.ptr_on_array_);
 
             auto lbd_equal_asynch = [ctx] // the operand lives in the context: no second copy in the closure
             {
@@ -710,7 +711,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U
                         }
                     }
 
-                    T* values_before = chunk.values_load();
+                    T* const values_before = chunk.values_load();
 
                     // Pre-store guard: ensure values_before is a heap buffer.
                     if (chunk.is_constant_ptr(values_before)) [[unlikely]]
@@ -894,7 +895,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_
 
         const InT<T> v_old = Base::read_values_async(ctx);
 
-        T* values_before = ctx->chunk.values_load();
+        T* const values_before = ctx->chunk.values_load();
 
         if (ctx->chunk.is_constant_ptr(values_before)) [[unlikely]]
         {
@@ -1244,7 +1245,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
         // by the post-store test.
         const InT<T> v_old = Base::read_values_async(ctx);
 
-        T* values_before = ctx->chunk.values_load();
+        T* const values_before = ctx->chunk.values_load();
 
         if (ctx->chunk.is_constant_ptr(values_before)) [[unlikely]]
         {

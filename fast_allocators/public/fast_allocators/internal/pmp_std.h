@@ -34,7 +34,8 @@
 //     sleeps); single(): one CAS on a team-wide mark; the end of a team is a join;
 //   - a team opened inside a team (nested) runs as a team of one, as OpenMP's
 //     default (max_active_levels 1); one team of the pool at a time: a second
-//     thread opening one meanwhile waits for it.
+//     thread opening one meanwhile runs a team of one instead (it never waits
+//     for the pool).
 //
 // Standard library only.
 

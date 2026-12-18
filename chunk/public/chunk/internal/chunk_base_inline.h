@@ -63,7 +63,7 @@ void ChunkBase<T, Derived>::free_block_to_pool(this Derived& self, [[maybe_unuse
         // budget are that array's, on this rank. Key 0 is the shared pool.
         const auto&    mgr               = self.get_manager();
         auto&          allocator         = self.get_chunk_allocator(thr_rank);
-        auto*          slab              = allocator.slab_of(val); // resolved ONCE; every route below reuses it
+        auto* const    slab              = allocator.slab_of(val); // resolved ONCE; every route below reuses it
         const unsigned key               = slab ? slab->owner_key : 0u;
         auto&          ll_block_free_thr = mgr.get_reuse_list(thr_rank, key);
 
@@ -145,9 +145,9 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
     // Cached per thread: no guard check per call; the singleton outlives every thread.
     thread_local auto* storage = &DeferredOpsStorage<PerThreadMap>::instance();
 
-    auto* arr = storage->get(); // simple acquire load, always fresh
+    auto* const arr = storage->get(); // simple acquire load, always fresh
 
-    auto* chunk_ptr = static_cast<Derived*>(const_cast<ChunkDeferredOpsPolicy*>(this)); // NOSONAR(cpp:S859)
+    auto* const chunk_ptr = static_cast<Derived*>(const_cast<ChunkDeferredOpsPolicy*>(this)); // NOSONAR(cpp:S859)
 
     // ── Enqueue vs cross-thread flush: PER-RANK shard lock ────────────────
     // The requirement is pairwise (flusher of rank r <-> writer of rank r), which is what
@@ -245,7 +245,7 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::wait_for_availability([[maybe_unu
         inc_chunk_read_sync<Derived>();
     }
 
-    auto* chunk_ptr = static_cast<Derived*>(const_cast<ChunkDeferredOpsPolicy*>(this)); // NOSONAR(cpp:S859)
+    auto* const chunk_ptr = static_cast<Derived*>(const_cast<ChunkDeferredOpsPolicy*>(this)); // NOSONAR(cpp:S859)
 
     // ── Stage 1: drain OUR OWN rank only ───────────────────────────────────
     // sync_chunk runs on the write operators too, so the dominant case is a thread re-touching
@@ -447,7 +447,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
 
     if constexpr (build_config::use_fast_alloc)
     {
-        T* values_loc = self.get_chunk_allocator(0).alloc();
+        T* const values_loc = self.get_chunk_allocator(0).alloc();
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.fast_serial");
         // Ledger: FREE -> LIVE, as in the OpenMP variant.
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.fast_serial");
@@ -457,7 +457,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
     }
     else
     {
-        T* values_loc = fast_alloc::svcalloc_align<T>(Derived::storage_units(alloc_chunk_count()));
+        T* const values_loc = fast_alloc::svcalloc_align<T>(Derived::storage_units(alloc_chunk_count()));
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.svcalloc_serial");
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.svcalloc_serial");
         init_fresh(values_loc);
@@ -1234,7 +1234,7 @@ T* ChunkBase<T, Derived>::map_first_value_buffer()
     const size_t pagesize  = sysconf(_SC_PAGESIZE);
     const size_t allocsize = ((bytes + pagesize - 1) / pagesize) * pagesize;
 
-    void* ptr = mmap(nullptr, allocsize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* const ptr = mmap(nullptr, allocsize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 
     if (ptr == MAP_FAILED)
     {
@@ -1242,7 +1242,7 @@ T* ChunkBase<T, Derived>::map_first_value_buffer()
                                std::strerror(errno));
     }
 
-    auto* arr = static_cast<T*>(ptr);
+    auto* const arr = static_cast<T*>(ptr);
     for (size_t i = 0; i < const_buffer_size; ++i)
     {
         arr[i] = first_value;
@@ -1433,10 +1433,11 @@ template <bool Relaxed>
     // nvhpc evaluates it differently on the still-incomplete CRTP Derived.
     // A specialisation per member of the family cannot differ.
     //
-    // The three reads (here, read_block, read_block_or_constant) know one
-    // kind of registry entry: a constant, zero_any's second value. A member
-    // whose entries differ element by element (pattern::Array: a motif
-    // plus the chunk's offset) fails the static_assert below until its own
+    // The three reads (here, read_block, read_block_or_constant) know two
+    // kinds of registry entry: a constant (zero_any's second value) and, for
+    // has_motif_state_v members (pattern::Array), a motif plus the chunk's
+    // offset, read through the offset-slot overloads. A new member whose
+    // entries differ otherwise fails the static_assert below until its own
     // branch is written here. The calls stay those of zero_any, not a hook
     // in front of them: even forced inline, one more function level on
     // this path changed gcc 14's code for zero_any's write path.
@@ -1502,8 +1503,8 @@ void ChunkBase<T, Derived>::release_to_owner(this Derived& self, int thr_rank, T
     {
         thr_rank = CHUNK_PMP_THREAD_RANK;
     }
-    auto& mine = get_chunk_allocator(thr_rank); // same slab geometry for every key
-    auto* slab = mine.slab_of(ptr);
+    auto&       mine = get_chunk_allocator(thr_rank); // same slab geometry for every key
+    auto* const slab = mine.slab_of(ptr);
     if (slab == nullptr || slab->owner == nullptr)
     {
         // No slab behind this pointer (bypass_slabs, or an instance never
@@ -1511,8 +1512,8 @@ void ChunkBase<T, Derived>::release_to_owner(this Derived& self, int thr_rank, T
         mine.free_elem_pow2(ptr);
         return;
     }
-    using AllocT = std::remove_reference_t<decltype(mine)>;
-    auto* owner  = static_cast<AllocT*>(slab->owner);
+    using AllocT      = std::remove_reference_t<decltype(mine)>;
+    auto* const owner = static_cast<AllocT*>(slab->owner);
     if (slab->owner_rank < 0 || slab->owner_rank == thr_rank || !CHUNK_PMP_IN_PARALLEL_REGION)
     {
         CHUNK_FREEPATH_INC(freed);
@@ -1531,7 +1532,7 @@ template <bool Relaxed>
     CHUNK_ASSUME(offset >= 0); // an offset in the chunk: the address needs no sign extension
     if constexpr (is_packed)
     {
-        // raw-read: load_at, called by element_at_unguarded only
+        // raw-read: load_at -- each caller holds a ReadSection, scans a claimed chunk or reads a shared constant
         return elem_get(vals, static_cast<std::size_t>(offset)); // relaxed word load under OpenMP
     }
     else if constexpr (Relaxed)
@@ -1540,7 +1541,7 @@ template <bool Relaxed>
     }
     else
     {
-        // raw-read: load_at, called by element_at_unguarded only
+        // raw-read: load_at -- each caller holds a ReadSection, scans a claimed chunk or reads a shared constant
         return vals[offset];
     }
 }

@@ -80,6 +80,7 @@ void TypeStateRegistry::ensure_manager()
     [[maybe_unused]] static const bool registered = []
     {
         link_check::CHUNK_LINK_CHECK(); // links only against a library built with this TU's settings
+        link_check::shared_settings();  // and the same shared settings (sanitizers, -D layouts)
         ensure_ready();                 // init(true) if the program has not run it
         Singleton<TypeStateRegistry>::get_ref().register_manager<ManagerT>();
         return true;

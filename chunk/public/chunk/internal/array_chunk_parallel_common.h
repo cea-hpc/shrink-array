@@ -18,7 +18,7 @@
 
 /**
  * @file array_chunk_parallel_common.h
- * @brief What the three array variants share under OpenMP: the drain of the
+ * @brief What the three array variants share in a threaded build: the drain of the
  *        deferred writes queued on an array's chunks.
  *
  * @details flush_pending_deferred_ops() must run before anything frees or
@@ -42,7 +42,7 @@ namespace shrink_array
 [[nodiscard]] inline bool block_pass_refused_in_region();
 
 /**
- * @brief The OpenMP machinery shared by the three array variants.
+ * @brief The threaded-build machinery shared by the three array variants.
  *
  * @tparam Derived the concrete array type (zero::Array, zero_or_value::Array or
  *         zero_any::Array). Only reached through ParallelSupport.
@@ -76,7 +76,7 @@ class ParallelSupportCommon
      *
      * @param own_rank_only Drain the calling thread's rank alone: the teardown, inside a
      *              region, of an array no other rank holds a write of (see
-     *              owned_by_calling_rank()).
+     *              ArrayChunkCore::teardown_on_own_rank()).
      *
      * @note Guarded on chunk_config::use_fast_block_compression inside: only
      *       that mode queues deferred ops at all.
@@ -85,18 +85,18 @@ class ParallelSupportCommon
 };
 
 /**
- * @brief Serial counterpart: nothing is deferred without OpenMP.
+ * @brief Serial counterpart: nothing is deferred in a serial build.
  * @tparam Derived the concrete array type.
  */
 template <typename Derived>
 struct ParallelSupportCommonSerial
 {
-    /** @brief No-op: nothing is deferred without OpenMP. */
+    /** @brief No-op: nothing is deferred in a serial build. */
     static void flush_pending_deferred_ops(bool /*force*/ = false, bool /*own_rank_only*/ = false) noexcept {}
 };
 
 /**
- * @brief The OpenMP-only members of an array: the deferred-op flush, inert
+ * @brief The threaded-build-only members of an array: the deferred-op flush, inert
  *        without threads.
  *
  * @tparam Derived the concrete array type.

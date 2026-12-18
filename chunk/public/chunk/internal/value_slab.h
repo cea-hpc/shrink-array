@@ -47,7 +47,7 @@ namespace shrink_array
  *          middle of a slab (TCSlab::slab_bytes_for).
  */
 template <typename T>
-[[nodiscard]] inline std::size_t value_slab_request(int block_size, std::size_t max_element_bytes) noexcept
+[[nodiscard]] std::size_t value_slab_request(int block_size, std::size_t max_element_bytes) noexcept
 {
     constexpr int     per_word = std::max(static_cast<int>(8 / sizeof(T)), 1);
     static const long page     = ::sysconf(_SC_PAGESIZE);

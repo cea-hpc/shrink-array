@@ -17,7 +17,7 @@ node hits every one of them alike.
 Run it INSIDE a job allocation on one compute node (ccc_msub / salloc):
 
     python3 python/ab_settings_campaign.py --build-root <dir with cmake-build-omp-gnu/> \\
-        --out /ccc/work/.../ab_settings [--threads 64] [--reps 3]
+        --out <work dir>/ab_settings [--threads 64] [--reps 3]
 
 or with --bindir <dir holding the shrink_bench executables>. --list prints the
 plan and runs nothing. The results go to <out>/results.jsonl as the runs end:

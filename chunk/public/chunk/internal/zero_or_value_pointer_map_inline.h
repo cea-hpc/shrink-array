@@ -42,7 +42,7 @@ ZeroOrValueArrayInfoPolicy<T, Enabled>::find_array_info(InT<T> key) const
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::PointerMap<T>
+// zero_or_value::PointerMap<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -238,10 +238,6 @@ zero_or_value::PointerMap<T>::get_info_second_value(Key key) const noexcept
         return vec_[0].second; // fallback: not registered (should not happen)
     }
 }
-
-// ---------------------------------------------------------------------------
-// shrink_array::PointerMap<T>
-// ---------------------------------------------------------------------------
 
 template <typename T>
 void zero_or_value::PointerMap<T>::insert_only_array_id(Key key, int array_id)

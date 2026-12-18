@@ -145,6 +145,15 @@ and how the shared options reach the headers, are in
 | `CHUNK_TEST_PASS_DELAY_EVERY=<n>`, `CHUNK_TEST_PASS_DELAY_US=<µs>` | test hook: a delay (200 µs) in one compression pass in N |
 | `CHUNK_GCOV_DUMP` | coverage builds (`--coverage`): the fatal report writes the gcov counters before `abort()`, so the paths the death tests take are counted; set by the nightly coverage job |
 
+The macros that set a layout, a table shared by every file or the allocation must have the same
+value in the library and in the program: `CHUNK_DIRTY_WORD_ALIGN`, `CHUNK_READ_RECLAIM_SLOTS`,
+`CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`, `CHUNK_SECOND_VALUE_MAX_IDS`,
+`CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`, `CHUNK_MOTIF_SEGMENT_BYTES`,
+`FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_SIMD_SZ`, and ThreadSanitizer or
+AddressSanitizer. A program built otherwise does not link, and the undefined symbol names the
+setting (`chunk/internal/link_check.h`). Their defaults are in `internal/abi_settings.h` of chunk
+and of fast_allocators.
+
 The thresholds of `zero_any`'s compression passes are constants of `zero_any_chunk_def.h` (the levels
 1 to 3 of the former `CHUNK2A_COMPRESS_LEVEL` were never built or tested).
 
@@ -190,8 +199,8 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `CHUNK_HEAVY_JOB_POOL` | empty | Ninja job pool for the executables compiled as a single unit (limits compilation memory) |
 | `CHUNK_X86_MARCH` | `native` | GCC, Clang on x86-64: `-march=` of the optimised builds; a fixed level gives a binary independent of the machine (`x86-64-v3` in the nightly's ASan job, `native` faults there on Zen 5) |
 | `CHUNK_NATIVE_TUNING` | ON (OFF in a project that consumes the library: add_subdirectory, FetchContent) | OFF: no target flag from the project at all (`-march=`/`-mcpu=native`, `-tp=host`, `-xHost`): the target is the caller's. The Spack recipe sets it OFF, so that the spec's `target=` is the one compiled for; the project's flag came after the wrapper's and won |
-| `CHUNK_USE_LIBCXX` | `OFF` | Clang builds: `ON` for libc++ (`-stdlib=libc++`) instead of the compiler's default standard library, libstdc++ on Linux |
-| `CHUNK_GCC_TOOLCHAIN_DIR` | depends on the machine | Clang builds: the GCC installation whose libstdc++ and runtime clang uses (`--gcc-toolchain=`); empty: the driver's own choice. A path without `lib/gcc` (no GCC installation there) is ignored, with a warning; so is the variable when `CMAKE_CXX_FLAGS` already holds a `--gcc-toolchain=` |
+| `CHUNK_USE_LIBCXX` | `OFF` | Clang builds: `ON` for libc++ (`-stdlib=libc++`) instead of the compiler's default standard library, libstdc++ on Linux. A `-stdlib=` already in `CMAKE_CXX_FLAGS` (a parent project's, under `add_subdirectory` / FetchContent) is kept as it is. Not for AppleClang |
+| `CHUNK_GCC_TOOLCHAIN_DIR` | `$CHUNK_GCC_TOOLCHAIN_DIR` (set by `scripts/site_env.sh`), else empty | Clang builds: the GCC installation whose libstdc++ and runtime clang uses (`--gcc-toolchain=`); empty: the driver's own choice. A path without `lib/gcc` (no GCC installation there) is ignored, with a warning; so is the variable when `CMAKE_CXX_FLAGS` already holds a `--gcc-toolchain=` |
 | `CHUNK_USE_CCACHE` | `AUTO` | compile through ccache (>= 4.8): `AUTO` (when it is found, on `PATH` or with `-DCCACHE_EXECUTABLE=...`), `ON` (an error otherwise), `OFF`. The cache is split by host CPU, so `-march=native` objects never cross nodes; a `CMAKE_CXX_COMPILER_LAUNCHER` already given is kept |
 | `CHUNK_COMPILE_PIPE` | `OFF` | pass `-pipe` to gcc / clang: the assembly goes to the assembler through a pipe instead of a file in `TMPDIR`. For cluster nodes whose `/tmp` is a tmpfs charged to the job, where the assembler can die of a SIGBUS on a large unit's file; `scripts/compile_all_gnu.sh` turns it on |
 | `CHUNK_PGO`, `CHUNK_PGO_DIR` | `OFF`, `<build dir>/pgo-profile` | profile-guided optimisation of the C++ code, two passes in the same build dir: `GENERATE` instruments (GCC, Clang, IntelLLVM), the executables run write their profiles into `CHUNK_PGO_DIR`, `USE` recompiles with them (Clang: merged by `llvm-profdata` at configure time). `compile_all.sh --pgo=generate|use` sets it |
@@ -291,6 +300,7 @@ Read by the Python tools, the check scripts and a few harnesses, not by the libr
 | `CHUNK_BUILD_ROOT` | current directory | where the `cmake-build-<target>` directories are: default of `--build-root` in `bench_and_test.py`, `multi_launch_stress.py` and `thread_speedup.py`; `compile_all.sh` takes its builds there, `scripts/site_env.sh` sets it per site. `shrink_gui` exports it in the scripts it submits |
 | `CHUNK_BENCH_EVENTS` | unset | file the campaigns append their events to, one JSON record per line (default of `--events-file`); `shrink_gui` sets it and follows the file |
 | `CHUNK_POOL_REF_WAIT` | 21,600 | `--pool` campaigns: seconds a job waits for the reference another job generates, before skipping what needs it |
+| `CHUNK_POOL_DEAD` | 900 | `--pool` campaigns: seconds without a sign of life (one a minute) after which a job is held dead, and its reference no longer waited for |
 | `CHUNK_POOL_POLL` | 2 | `--pool` campaigns: seconds between two looks at what the other jobs did |
 | `CATCH_CRASH_EXE` | unset | default of `--exe` in `python/catch_crash.py` |
 | `CLANG_FORMAT` | unset | the clang-format binary `scripts/check_format.py` runs, before `clang-format-23` and `clang-format` on the PATH (version 23 is required). `ctest` sets it to the one CMake found |

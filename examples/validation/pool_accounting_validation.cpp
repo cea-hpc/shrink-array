@@ -69,7 +69,7 @@
 
 #include "chunk/internal/chunk_traits.h"            // forward decls + default IntType = int
 #include "chunk/runtime.h"                          // Runtime::init
-#include "chunk/internal/zero_chunk.h"              // release_chunk_pools, Runtime::shutdown, *_reuse_list(s)
+#include "chunk/internal/zero_chunk.h"              // release_chunk_pools, *_reuse_list(s)
 #include "chunk/internal/chunk_size_policy.h"       // const_buffer_size
 #include "chunk/config.h"                           // chunk_config::use_zero*
 #include "chunk/internal/pmp_chunk.h"               // CHUNK_PMP_MAX_THREADS, pmp::current_team
@@ -82,7 +82,6 @@
 #include "chunk/internal/singleton.h"               // Singleton
 #include "chunk/internal/type_state_registry.h"     // TypeStateRegistry: ready_block_size, reuse_pool_bytes
 
-// Defined by every executable of the library (the fast allocator reads it).
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
 

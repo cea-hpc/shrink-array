@@ -148,6 +148,15 @@ dans [variables_environnement_fr.md](variables_environnement_fr.md) §3.
 | `CHUNK_TEST_PASS_DELAY_EVERY=<n>`, `CHUNK_TEST_PASS_DELAY_US=<µs>` | crochet de test : délai (200 µs) dans une passe de compression sur N |
 | `CHUNK_GCOV_DUMP` | builds de couverture (`--coverage`) : le rapport fatal écrit les compteurs gcov avant `abort()`, pour que les chemins des tests de mort soient comptés ; posée par le job de couverture du nightly |
 
+Les macros qui fixent une disposition, une table partagée par tous les fichiers ou l'allocation
+doivent avoir la même valeur dans la bibliothèque et dans le programme : `CHUNK_DIRTY_WORD_ALIGN`,
+`CHUNK_READ_RECLAIM_SLOTS`, `CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`,
+`CHUNK_SECOND_VALUE_MAX_IDS`, `CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`,
+`CHUNK_MOTIF_SEGMENT_BYTES`, `FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_SIMD_SZ`, ainsi
+que ThreadSanitizer ou AddressSanitizer. Un programme construit autrement ne se lie pas, et le
+symbole manquant nomme le réglage (`chunk/internal/link_check.h`). Leurs valeurs par défaut sont
+dans `internal/abi_settings.h` de chunk et de fast_allocators.
+
 Les seuils des passes de compression de `zero_any` sont des constantes de `zero_any_chunk_def.h`
 (les niveaux 1 à 3 de l'ancienne `CHUNK2A_COMPRESS_LEVEL` n'ont jamais été construits ni testés).
 
@@ -193,8 +202,8 @@ Les options de [variables_environnement_fr.md](variables_environnement_fr.md) §
 | `CHUNK_HEAVY_JOB_POOL` | vide | pool de jobs Ninja pour les exécutables compilés en une unité (limite la mémoire de compilation) |
 | `CHUNK_X86_MARCH` | `native` | GCC, Clang sur x86-64 : `-march=` des builds optimisés ; un niveau fixe donne un binaire indépendant de la machine (`x86-64-v3` dans le job ASan du nightly, `native` y plante sur Zen 5) |
 | `CHUNK_NATIVE_TUNING` | ON (OFF dans un projet qui intègre la bibliothèque : add_subdirectory, FetchContent) | OFF : aucune option de cible venant du projet (`-march=`/`-mcpu=native`, `-tp=host`, `-xHost`) : la cible est celle de l'appelant. La recette Spack le met à OFF, pour que le `target=` de la spec soit celui compilé ; l'option du projet passait après celle du wrapper et l'emportait |
-| `CHUNK_USE_LIBCXX` | `OFF` | builds Clang : `ON` pour libc++ (`-stdlib=libc++`) au lieu de la bibliothèque standard par défaut du compilateur, libstdc++ sous Linux |
-| `CHUNK_GCC_TOOLCHAIN_DIR` | selon la machine | builds Clang : l'installation de GCC dont clang prend la libstdc++ et le runtime (`--gcc-toolchain=`) ; vide : le choix du driver. Un chemin sans `lib/gcc` (pas d'installation de GCC) est ignoré, avec un avertissement ; la variable l'est aussi quand `CMAKE_CXX_FLAGS` contient déjà un `--gcc-toolchain=` |
+| `CHUNK_USE_LIBCXX` | `OFF` | builds Clang : `ON` pour libc++ (`-stdlib=libc++`) au lieu de la bibliothèque standard par défaut du compilateur, libstdc++ sous Linux. Un `-stdlib=` déjà présent dans `CMAKE_CXX_FLAGS` (celui d'un projet parent, sous `add_subdirectory` / FetchContent) est gardé tel quel. Pas pour AppleClang |
+| `CHUNK_GCC_TOOLCHAIN_DIR` | `$CHUNK_GCC_TOOLCHAIN_DIR` (posée par `scripts/site_env.sh`), sinon vide | builds Clang : l'installation de GCC dont clang prend la libstdc++ et le runtime (`--gcc-toolchain=`) ; vide : le choix du driver. Un chemin sans `lib/gcc` (pas d'installation de GCC) est ignoré, avec un avertissement ; la variable l'est aussi quand `CMAKE_CXX_FLAGS` contient déjà un `--gcc-toolchain=` |
 | `CHUNK_USE_CCACHE` | `AUTO` | compiler à travers ccache (>= 4.8) : `AUTO` (s'il est trouvé, dans le `PATH` ou avec `-DCCACHE_EXECUTABLE=...`), `ON` (une erreur sinon), `OFF`. Le cache est séparé par CPU de l'hôte, donc les objets `-march=native` ne passent pas d'un nœud à l'autre ; un `CMAKE_CXX_COMPILER_LAUNCHER` déjà donné est conservé |
 | `CHUNK_COMPILE_PIPE` | `OFF` | passer `-pipe` à gcc / clang : l'assembleur reçoit le code assembleur par un tube au lieu d'un fichier dans `TMPDIR`. Pour les nœuds de calcul dont `/tmp` est un tmpfs compté dans la mémoire du job, où l'assembleur peut mourir d'un SIGBUS sur le fichier d'une grosse unité ; `scripts/compile_all_gnu.sh` l'active |
 | `CHUNK_PGO`, `CHUNK_PGO_DIR` | `OFF`, `<répertoire de build>/pgo-profile` | optimisation guidée par profil du code C++, deux passes dans le même répertoire de build : `GENERATE` instrumente (GCC, Clang, IntelLLVM), les exécutables lancés écrivent leurs profils dans `CHUNK_PGO_DIR`, `USE` recompile avec eux (Clang : fusionnés par `llvm-profdata` à la configuration). `compile_all.sh --pgo=generate|use` le règle |
@@ -296,6 +305,7 @@ Lues par les outils Python, les scripts de vérification et quelques tests, pas 
 | `CHUNK_BUILD_ROOT` | répertoire courant | où sont les répertoires `cmake-build-<cible>` : défaut de `--build-root` dans `bench_and_test.py`, `multi_launch_stress.py` et `thread_speedup.py` ; `compile_all.sh` y met ses builds, `scripts/site_env.sh` la fixe selon le site. `shrink_gui` l'exporte dans les scripts qu'il soumet |
 | `CHUNK_BENCH_EVENTS` | non défini | fichier où les campagnes ajoutent leurs événements, un enregistrement JSON par ligne (défaut de `--events-file`) ; `shrink_gui` le positionne et suit le fichier |
 | `CHUNK_POOL_REF_WAIT` | 21 600 | campagnes `--pool` : secondes pendant lesquelles un job attend la référence qu'un autre job génère, avant de sauter ce qui en dépend |
+| `CHUNK_POOL_DEAD` | 900 | campagnes `--pool` : secondes sans signe de vie (un par minute) au bout desquelles un job est tenu pour mort, et sa référence n'est plus attendue |
 | `CHUNK_POOL_POLL` | 2 | campagnes `--pool` : secondes entre deux regards sur ce que les autres jobs ont fait |
 | `CATCH_CRASH_EXE` | non défini | défaut de `--exe` dans `python/catch_crash.py` |
 | `CLANG_FORMAT` | non défini | le binaire clang-format que lance `scripts/check_format.py`, avant `clang-format-23` et `clang-format` du PATH (la version 23 est exigée). `ctest` le positionne sur celui que CMake a trouvé |

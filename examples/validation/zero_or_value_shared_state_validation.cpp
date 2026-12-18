@@ -18,8 +18,8 @@
 // zero_or_value shared-state harness. zero_or_value only, default static size.
 // ============================================================================
 //
-// Two things one array does that must leave the OTHER arrays of its type
-// alone, both through state the arrays of a type share:
+// Four things one array does that must leave the OTHER arrays of its type
+// alone, all through state the arrays of a type share:
 //
 // 1. copy-assign (`a = b`, `b` declaring another second value). The constant
 //    block of a second value is shared by every array that declares it. A
@@ -50,6 +50,11 @@
 //    compresses as many of them as it does without that array (the control
 //    run).
 //
+// 3. the array a second value is registered under goes away (see section 3
+//    below).
+//
+// 4. set_second_value(T{}) after another value (see section 4 below).
+//
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
 #include <cstddef> // std::size_t
@@ -58,7 +63,7 @@
 
 #include "chunk/zero_or_value_array.h" // zero_or_value::Array
 #include "chunk/runtime.h"             // Runtime::init
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h" // release_chunk_pools
 #include "chunk/config.h"              // build_config::use_openmp
 #include "chunk/print.h"               // shrink_array::println
 

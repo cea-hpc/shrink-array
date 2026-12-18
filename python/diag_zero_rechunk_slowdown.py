@@ -9,7 +9,7 @@ by an environment variable the library already reads. Run it INSIDE a job
 allocation on one compute node (ccc_msub / salloc), from anywhere:
 
     python3 diag_zero_rechunk_slowdown.py --bindir <build>/examples/shrink_bench \\
-        --threads 64 --out /ccc/work/.../diag_zero [--perf] [--reps 2]
+        --threads 64 --out <work dir>/diag_zero [--perf] [--reps 2]
 
 shrink_bench runs in --mode perf (large sizes, --iter_max iterations; the
 default check mode stops at 33 iterations of a small problem and never

@@ -440,7 +440,7 @@ void RechunkSupport<Derived, true>::Refill::rebuild_one(int new_chunk, std::vect
     // fast path (the per-element proxy path is much slower): it takes one
     // decision per chunk, arms with real proxy writes, stores the rest
     // straight into the buffer, and restores the zero counter the bulk store
-    // bypasses -- with the same variant split, bool (bit-packed) going per
+    // bypasses -- with the same variant split, bool and Bit going per
     // element.
     //
     // assume_drained: rechunk_to() has already flushed this array's deferred
@@ -522,7 +522,7 @@ bool RechunkSupport<Derived, true>::Refill::install_second_value([[maybe_unused]
     // zero_any: all sources are the same second constant -> install it.
     // Filling a buffer and folding it back (fold_back) gives the same state,
     // but the pages those allocations touch stay with the process. This is
-    // what a type-2 compression commits (find_or_set on the chunk's
+    // what a type-2 compression commits (find_or_register_second_value on the chunk's
     // second-value slot, type table, values pointer), minus the buffer; tmp's
     // chunk is reachable by no other thread until the swap, so no CAS.
     if constexpr (is_zero_any_family_v<ChunkType> && !std::is_same_v<T, bool>)
@@ -534,10 +534,10 @@ bool RechunkSupport<Derived, true>::Refill::install_second_value([[maybe_unused]
             // auto: SecondValueRef is not declared in every TU that
             // instantiates this file (zero_or_value_array.cpp), and the name
             // would be looked up even in a discarded branch.
-            const auto value = static_cast<T>(std::as_const(src_)[span.base]);
-            auto&      nch   = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
-            const auto psv   = ProxyType::BaseSpec::get_array_second_value(tmp_.array_id_, new_chunk);
-            ConstSlot* ptc   = &ProxyType::const_slots[tmp_.array_id_][new_chunk];
+            const auto       value = static_cast<T>(std::as_const(src_)[span.base]);
+            auto&            nch   = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
+            const auto       psv   = ProxyType::BaseSpec::get_array_second_value(tmp_.array_id_, new_chunk);
+            ConstSlot* const ptc   = &ProxyType::const_slots[tmp_.array_id_][new_chunk];
             // The sources hold the value, so it is registered and found, never refused; were
             // it refused (no identifier left, or outside tmp's CompressOnly list, which is
             // the source's), the span would be filled as elements.
@@ -580,7 +580,7 @@ void RechunkSupport<Derived, true>::Refill::read_span([[maybe_unused]] int new_c
     // identifier region that was never written -> fill with the constant;
     // anything else (materialised buffer, first-value sentinel, zero_or_value's
     // filled second-value array) is readable as is -> memcpy. bool / Bit keep the
-    // per-element path (bit-packed storage).
+    // per-element path (Bit: bit-packed storage).
     if constexpr (std::is_trivially_copyable_v<T> && !is_bool_like_v<T>)
     {
         std::size_t pos = 0;
@@ -792,7 +792,7 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
     //
     // Wired for zero_any (compress() by chunk_index, array_id) and zero_or_value
     // (by the array's array_info record). bool registers no second value
-    // (get_idx_second_value aborts) and is bit-packed: never this path.
+    // (get_idx_second_value aborts): never this path.
     if constexpr (is_zero_any_family_v<ChunkType>)
     {
         if (sources.all_folded)

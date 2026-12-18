@@ -19,9 +19,8 @@
 /*---------------------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/
 
-#include <cstddef> // std::size_t
-#include <tuple>   // the candidate-list entries
-#include <vector>  // std::vector
+#include <tuple>  // the candidate-list entries
+#include <vector> // std::vector
 
 #include "chunk/internal/chunk_base.h"          // ChunkBase
 #include "chunk/config.h"                       // build_config::threaded, chunk_config
@@ -32,7 +31,6 @@
 #include "chunk/internal/zero_proxy.h"          // Proxy<T>
 #include "chunk/internal/immortal.h"            // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/pool_release.h"        // release_chunk_pools, shutdown_runtime
-#include "chunk/internal/chunk_array_new.h"     // chunk_array_new::init_chunks (init_chunks_const_val)
 
 namespace shrink_array
 {
@@ -69,7 +67,7 @@ class TypeStateRegistry;
 template <bool Enabled = build_config::threaded, typename Registry = TypeStateRegistry>
 struct ChunkPoolParallelInterface; // primary left undefined: only the 2 specializations exist
 
-/// @brief OpenMP builds: the pools are per-rank.
+/// @brief Threaded builds: the pools are per-rank.
 template <typename Registry>
 struct ChunkPoolParallelInterface<true, Registry>
 {
@@ -82,9 +80,9 @@ struct ChunkPoolParallelInterface<true, Registry>
     static void clear_all_reuse_lists();
     /// @brief Release the per-rank list containers themselves.
     static void delete_list_block_chunk_free_itself();
-    /// @brief No-op here: an OpenMP build has no single allocator to delete, it
+    /// @brief No-op here: a threaded build has no single allocator to delete, it
     ///        releases through the per-rank pair above. Present so callers need
-    ///        no <tt>\#ifdef _OPENMP</tt>.
+    ///        no build test.
     static void delete_chunk_allocator() {}
     /// @copydoc shrink_array::release_chunk_pools
     static void release_chunk_pools();
@@ -136,7 +134,7 @@ namespace zero
  *
  * @details zero compresses a chunk once ALL its elements are zero. The
  *          serial build keeps a running count of zero elements instead of
- *          rescanning; the OpenMP build queues candidates and scans them in
+ *          rescanning; the threaded build queues candidates and scans them in
  *          batches instead (see ChunkFastCompPolicy).
  *
  * @tparam EnableCounter chunk_config::use_compression_with_counter; false makes
@@ -180,12 +178,12 @@ class ChunkCounterPolicy
   private:
     // [[no_unique_address]]: a DISABLED counter is an empty type, but an empty
     // MEMBER still takes a byte, which grows the chunk header from 16 to 24
-    // bytes in OpenMP builds (counter off).
+    // bytes in threaded builds (counter off).
     [[no_unique_address]] ConditionalCounter<EnableCounter> n_val_eq_zero_;
 };
 
 /**
- * @brief Chunk's OpenMP-only surface: per-thread allocation, CAS and clearing.
+ * @brief Chunk's threaded-only surface: per-thread allocation, CAS and clearing.
  *
  * @details A serial build has no thread ranks, CAS-stealing window or
  *          per-thread free-lists. Split on build_config::threaded (as
@@ -212,15 +210,6 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
     using Base::is_first_value;
     using Base::values_;
 
-    /// @brief Array-new for chunks: allocates and points every chunk at the
-    ///        first constant (init_chunks_const_val).
-    /// @warning `new Chunk<T>[n]` runs the DEFAULT CONSTRUCTORS after this,
-    ///          overwriting that initialisation; it pays off only for a
-    ///          placement-new array. The library never array-news a chunk.
-    void* operator new[](std::size_t sz);
-    /// @brief Matching array-delete.
-    void operator delete[](void* ptr);
-
     /**
      * @brief Materialise this chunk's storage from @p thr_rank's free-list.
      * @param thr_rank calling thread's rank, selecting its allocator pool
@@ -245,7 +234,9 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
     /// @param count_release count it as a release (CHUNK_STATS `released`);
     ///        compress_and_release passes false, having counted a compression instead
     void release_buffer(this Derived& self, int thr_rank, unsigned int n_elems, bool count_release = true);
-    /// @brief Release the buffer outright, without parking it for reuse.
+    /// @brief CAS this chunk to first_value and hand its old buffer to free_block_to_pool():
+    ///        parked for reuse within the rank's budget, freed beyond it. Counts a
+    ///        compression (CHUNK_STATS).
     void compress_to_constant(this Derived& self, int thr_rank);
 
     /**
@@ -275,16 +266,6 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
      *       concurrent writers -- see CompressionManager's hard_inflight_.
      */
     T* try_mark_const_and_get_old(this Derived& self);
-
-    /// @brief Point @p count freshly allocated chunks at the first constant.
-    /// @details Parallel past 500 chunks, and only from OUTSIDE a parallel
-    ///          region (inside one, an orphaned `omp for` would hang waiting for
-    ///          the other threads). An application that placement-news an array
-    ///          of chunks initialises it here.
-    static void init_chunks_const_val(Chunk<T>* chunks, std::size_t count) noexcept
-    {
-        chunk_array_new::init_chunks(chunks, count, [](Chunk<T>& chunk) { chunk.init_values_const_val(); });
-    }
 
     /**
      * @brief Zero-fill a buffer that allocate_chunk_internal has just created.
@@ -321,7 +302,7 @@ class ChunkThreadPolicy<T, Derived, false> : public ChunkBase<T, Derived>
 };
 
 /**
- * @brief Batched, queue-driven compression -- the OpenMP path's trigger.
+ * @brief Batched, queue-driven compression -- the threaded path's trigger.
  *
  * @details Where the serial build compresses eagerly on a zero-counter (see
  *          ChunkCounterPolicy), this one defers: a write that leaves a chunk
@@ -332,7 +313,7 @@ class ChunkThreadPolicy<T, Derived, false> : public ChunkBase<T, Derived>
  * @tparam T       stored element type
  * @tparam Derived CRTP derived chunk type (Chunk<T>)
  * @tparam Enabled chunk_config::use_fast_block_compression, i.e. embedded
- *                 compression AND OpenMP; the false specialisation below is all
+ *                 compression in a threaded build; the false specialisation below is all
  *                 no-ops
  */
 template <typename T, typename Derived, bool Enabled>
@@ -421,7 +402,7 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
     }
 };
 /**
- * @brief One chunk of a ChunkArray: a block of chunk-size elements that collapses to zero.
+ * @brief One chunk of a zero::Array: a block of chunk-size elements that collapses to zero.
  *
  * @details The simplest of the three variants. A chunk holds either a real
  *          buffer or, once every element is zero, the shared first_value constant
@@ -432,7 +413,7 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
  *          Three policies supply what depends on the build, so this class holds
  *          only what every mode needs:
  *          - ChunkCounterPolicy -- the eager zero-counter trigger (serial)
- *          - ChunkFastCompPolicy -- the batched candidate queue (OpenMP)
+ *          - ChunkFastCompPolicy -- the batched candidate queue (threaded)
  *          - ChunkThreadPolicy -- per-thread allocation, CAS and clearing
  *
  * @tparam T stored element type

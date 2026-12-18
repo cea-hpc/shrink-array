@@ -31,7 +31,7 @@
 #include <span>             // std::span (compress_only_values)
 
 #include "chunk/internal/second_value_array_base.h"     // for SecondValueArrayBase
-#include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport -- OpenMP-only mixin
+#include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport -- threaded-only mixin
 #include "chunk/internal/array_chunk_rechunk_hooks.h"   // RechunkHooks — CHUNK_DYNAMIC-only mixin
 #include "chunk/internal/array_chunk_base.h"            // for ArrayChunkBase
 #include "chunk/internal/concept_array_chunk_element.h" // for ArrayChunkElement
@@ -350,8 +350,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
     /**
      * @brief Release all storage and report end-of-life statistics.
-     * @details clear_core() plus the end-of-life I/O (compression stats and the
-     *          size predictor).
+     * @details invalidate_proxies(), the size predictor (advisor=info), then clear_core(),
+     *          which prints the compression stats when exit_census_ is set.
      * @see clear_core
      */
     void clear();
@@ -516,8 +516,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
     /// @brief Storage teardown shared by clear() and rechunk_to().
     ///
-    /// Everything clear() does EXCEPT the end-of-life I/O: drain, terminal compression,
-    /// buffer release, metadata reset. rechunk_to() must release storage through this same
+    /// Everything clear() does except the size predictor: drain, stats (exit_census_ only),
+    /// terminal compression, buffer release, metadata reset. rechunk_to() must release storage through this same
     /// (ledger-correct) path. In non-OMP builds it does NOT tear down the shared second_value
     /// holder, so it does not affect other arrays.
     void clear_core();

@@ -751,8 +751,9 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl([[maybe_unused]] th
  *
  * Reads the live geometry from the array on a direct write, but returns the
  * value frozen at enqueue time on a deferred replay, where `ptr_on_array` may
- * already be dangling. Geometry is immutable after construction, so the two
- * sources always agree.
+ * already be dangling. A re-chunk (rechunk_to) changes the geometry, but it
+ * flushes the array's deferred writes first, at the old geometry: a replay
+ * uses the geometry in force at its enqueue.
  *
  * @return The number of elements per chunk.
  */
@@ -809,7 +810,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
 {
     // This const guards the proxy, not the array: enqueueing marks the array's
     // dirty bitset now, the write itself replays at the phase end.
-    auto* arr = const_cast<ArrayChunkForT<ChunkT>*>(ptr_on_array_); // NOSONAR(cpp:S859)
+    auto* const arr = const_cast<ArrayChunkForT<ChunkT>*>(ptr_on_array_); // NOSONAR(cpp:S859)
     arr->mark_chunk_dirty(ctx->chunk_index);
     inc_chunk_gate_deferred<ChunkT>();
 
@@ -822,8 +823,8 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
     // This rank now holds a write of that array: its teardown must drain it.
     internal::ArrayUsers<ChunkT>::note(ctx->array_id, thr_rank);
 
-    using OpType = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
-    auto* op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);
+    using OpType       = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
+    auto* const op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);
 
     chunk_.to_be_queued_for_deferred_processing(thr_rank, ctx->elem_offset, op_ptr);
     CompressionManagerType::record_enqueue_deferred(thr_rank, ctx->chunk);
@@ -862,7 +863,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(this Derived& self,
         std::conditional_t<is_simple_proxy<ProxyType>::value, ArithmeticOperationProxyContext<T, Op, OperandT>,
                            ArithmeticOperationContext<T, Op, ChunkT, ProxyType, OperandT>>;
 
-    auto* ctx = pool_new_ctx<CtxType>(self, static_cast<OperandT>(operand), operation, self.ptr_on_array_);
+    auto* const ctx = pool_new_ctx<CtxType>(self, static_cast<OperandT>(operand), operation, self.ptr_on_array_);
 
     auto op_async = [ctx, body = std::forward<AsyncBody>(async_body)]() mutable
     {
@@ -1326,11 +1327,11 @@ void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(this Derived&       
         {
             using ProxyType = Derived;
 
-            using CtxType = std::conditional_t<is_simple_proxy<ProxyType>::value,
-                                               ArithmeticProxyContext<T>,              // Proxy<T>
-                                               ArithmeticContext<T, ChunkT, ProxyType> // the second-value proxies
-                                               >;
-            auto* ctx     = pool_new_ctx<CtxType>(self, self.ptr_on_array_);
+            using CtxType   = std::conditional_t<is_simple_proxy<ProxyType>::value,
+                                                 ArithmeticProxyContext<T>,              // Proxy<T>
+                                                 ArithmeticContext<T, ChunkT, ProxyType> // the second-value proxies
+                                                 >;
+            auto* const ctx = pool_new_ctx<CtxType>(self, self.ptr_on_array_);
 
             // Rebuild a fresh proxy at replay time.
             auto write_body = [ctx, op = std::move(async_op)]() mutable // async_op: by value

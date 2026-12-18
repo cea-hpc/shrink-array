@@ -153,9 +153,6 @@ class SizeCell // NOSONAR(cpp:S3624): the cell is the unique_ptr's; a copy makes
 
 } // namespace internal
 
-/// @brief The index-type-independent part of a chunked array of ChunkT (see the description at the top of
-///        this file).
-
 namespace internal
 {
 /// @brief The next InstanceSerial (0 is never handed out).
@@ -195,14 +192,26 @@ class InstanceSerial
 };
 } // namespace internal
 
+/// @brief The index-type-independent part of a chunked array of ChunkT (see the description at the top of
+///        this file).
 template <typename ChunkT>
 class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 {
   public:
-    using ChunkType     = ChunkT;                                             ///< Chunk type held in chunk_list_.
-    using ChunkListType = std::vector<ChunkType, NoInitAllocator<ChunkType>>; ///< chunk_list_'s type.
-    using ProxyType     = ChunkTraits<ChunkT>::ProxyType;                     ///< Proxy type owning the per-T registry.
-    using ManagerType   = ChunkTraits<ChunkT>::ManagerType;                   ///< Per-T manager owning the allocators.
+    using ChunkType = ChunkT; ///< Chunk type held in chunk_list_.
+
+    /// @brief chunk_list_'s type: a std::vector that constructs nothing when it is sized.
+    /// @details std::vector<ChunkType>(n) would run n constructors on one thread: a serial
+    ///          creation, and every page on that thread's NUMA node. Here the init loop
+    ///          (construct_chunk() from for_each_chunk()) is the first write, by a team for a
+    ///          large array, and constructs the chunk and points it at the first constant in
+    ///          one pass. The benchmark's BaselineVector (examples/common/baseline_vector.h)
+    ///          does not fit: it zeroes simple types in parallel, but a type with a
+    ///          constructor, as a chunk, is constructed by the calling thread.
+    using ChunkListType = std::vector<ChunkType, NoInitAllocator<ChunkType>>;
+
+    using ProxyType   = ChunkTraits<ChunkT>::ProxyType;   ///< Proxy type owning the per-T registry.
+    using ManagerType = ChunkTraits<ChunkT>::ManagerType; ///< Per-T manager owning the allocators.
 
     /// @brief The chunk geometry: elements per chunk.
     [[nodiscard]] unsigned int chunk_size() const noexcept

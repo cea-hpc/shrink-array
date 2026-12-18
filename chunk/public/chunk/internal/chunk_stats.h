@@ -42,9 +42,10 @@
 #include <concepts>    // ChunkStatsZeroComparable
 #include <string_view> // chunk_variant_name
 
-#include "chunk/internal/pmp_chunk.h"  // get_thr_rank_fast / CHUNK_PMP_MAX_THREADS
-#include "chunk/config.h"              // build_config::chunk_dynamic
-#include "chunk/internal/same_value.h" // same_value
+#include "chunk/internal/pmp_chunk.h"    // get_thr_rank_fast / CHUNK_PMP_MAX_THREADS
+#include "chunk/config.h"                // build_config::chunk_dynamic
+#include "chunk/internal/abi_settings.h" // CHUNK_STATS_MAX_THR
+#include "chunk/internal/same_value.h"   // same_value
 
 namespace shrink_array
 {
@@ -52,12 +53,8 @@ namespace shrink_array
 /// @brief Number of chunk variants tracked: zero (0), zero_or_value (1), zero_any (2).
 inline constexpr int chunk_stats_n_variant = 3;
 
-/// @brief Upper bound on threads. Generous fixed size so the counter table
-///        is a plain static array (no init-order/alloc concerns). Override
-///        with -DCHUNK_STATS_MAX_THR.
-#ifndef CHUNK_STATS_MAX_THR
-    #define CHUNK_STATS_MAX_THR 1024
-#endif
+// Upper bound on threads, CHUNK_STATS_MAX_THR (internal/abi_settings.h). Generous fixed size
+// so the counter table is a plain static array (no init-order/alloc concerns).
 
 /// @brief Display name for each variant, indexed by stat_variant.
 inline constexpr std::array<std::string_view, chunk_stats_n_variant> chunk_variant_name = {"zero", "zero_or_value",
@@ -169,7 +166,7 @@ inline ChunkStatsThr& chunk_stats_slot(int variant) noexcept
 
 /// @brief Count one fresh allocation.
 template <typename C>
-inline void inc_chunk_alloc() noexcept
+void inc_chunk_alloc() noexcept
 {
     chunk_stats_slot(C::stat_variant).alloc++;
 }
@@ -479,13 +476,13 @@ inline std::array<std::map<unsigned int, long>, chunk_stats_n_variant> g_chunk_s
 
 /**
  * @brief Record one array's current chunk size in the end-of-life size
- *        distribution (g_chunk_size_dist). No-op on static builds or when
- *        stats are disabled.
+ *        distribution (g_chunk_size_dist). No-op on static builds. Exists
+ *        only in CHUNK_STATS builds (no no-op mirror, see below).
  * @tparam C Chunk type (selects the variant slot).
  * @param size The array's current chunk size.
  */
 template <typename C>
-inline void record_chunk_size_at_exit(unsigned int size) noexcept
+void record_chunk_size_at_exit(unsigned int size) noexcept
 {
     if constexpr (build_config::chunk_dynamic && chunk_config::stats)
     {
@@ -552,7 +549,8 @@ inline ChunkStatsThr reduce_chunk_stats(int variant) noexcept
 
 // record_chunk_size_at_exit() and reduce_chunk_stats() have no no-op mirror on
 // purpose: every call to the former is wrapped in `if constexpr
-// (chunk_config::stats)` (array_chunk*_inline.h), and the latter returns
+// (chunk_config::stats)` (zero_array_inline.h, zero_or_value_array_inline.h,
+// zero_any_array_inline.h), and the latter returns
 // ChunkStatsThr, which exists only in this branch, so its caller
 // (runtime.cpp) is gated behind `#if CHUNK_OPT_STATS` anyway.
 

@@ -15,10 +15,10 @@ INTI = sitecfg.load(SITES / "cea_inti.toml")
 
 
 def test_parse_ccc_mpinfo():
-    rows = partitions.parse((TESTS / "data" / "ccc_mpinfo_inti.txt").read_text())
+    rows = partitions.parse((TESTS / "data" / "ccc_mpinfo_sample.txt").read_text())
     assert [(r["name"], r["status"], r["cores"], r["gpus"], r["mem_per_core"]) for r in rows] == [
-        ("gh200-bxi", "up", 288, 4, 1700), ("milan-bxi", "up", 64, 0, 3900),
-        ("rome-bxi", "up", 128, 0, 1900), ("a64fx", "down", 48, 0, 666)]
+        ("gh200-bxi", "up", 288, 4, 1500), ("milan-bxi", "up", 64, 0, 3000),
+        ("cpu-demo", "up", 96, 0, 2500), ("arm-demo", "down", 40, 0, 800)]
 
 
 def test_parse_sinfo():
@@ -33,16 +33,16 @@ def test_parse_nothing(text):
 
 
 def test_presets_from_the_templates():
-    rows = partitions.parse((TESTS / "data" / "ccc_mpinfo_inti.txt").read_text())
+    rows = partitions.parse((TESTS / "data" / "ccc_mpinfo_sample.txt").read_text())
     found = partitions.presets(rows, INTI.discovered, set(INTI.partitions))
-    assert list(found) == ["rome-bxi", "a64fx"]          # the site file's two win
-    rome, a64 = found["rome-bxi"], found["a64fx"]
-    assert rome["label"] == "rome-bxi — x86, 128 cœurs" and rome["arch"] == "x86"
-    assert rome["msub"] == "#MSUB -q rome-bxi\n#MSUB -N 1\n#MSUB -n 1\n#MSUB -c 128\n"
-    assert rome["mprun"] == "-N1 -c 128 -p rome-bxi -Xfirst" and rome["launcher"] == ""
-    assert a64["arch"] == "arm" and a64["label"] == "a64fx — ARM, 48 cœurs, down"
-    skip = dict(INTI.discovered, skip="^a64")
-    assert list(partitions.presets(rows, skip, set(INTI.partitions))) == ["rome-bxi"]
+    assert list(found) == ["cpu-demo", "arm-demo"]      # the site file's two win
+    cpu, arm = found["cpu-demo"], found["arm-demo"]
+    assert cpu["label"] == "cpu-demo — x86, 96 cœurs" and cpu["arch"] == "x86"
+    assert cpu["msub"] == "#MSUB -q cpu-demo\n#MSUB -N 1\n#MSUB -n 1\n#MSUB -c 96\n"
+    assert cpu["mprun"] == "-N1 -c 96 -p cpu-demo -Xfirst" and cpu["launcher"] == ""
+    assert arm["arch"] == "arm" and arm["label"] == "arm-demo — ARM, 40 cœurs, down"
+    skip = dict(INTI.discovered, skip="^arm")
+    assert list(partitions.presets(rows, skip, set(INTI.partitions))) == ["cpu-demo"]
     gpu = partitions.presets([dict(rows[0], name="gpu-x")], INTI.discovered, set())
     assert gpu["gpu-x"]["label"] == "gpu-x — x86, 288 cœurs, 4 GPU"
 
@@ -69,21 +69,21 @@ def test_invalid_discovered(tmp_path, change, key):
 
 def test_check_reads_the_partitions(site):
     r = site.helper("check", "~/shrink-array", BATCH_ARG)
-    assert [p["name"] for p in partitions.parse(r["mpinfo"])] == ["gh200-bxi", "milan-bxi", "rome-bxi", "a64fx"]
+    assert [p["name"] for p in partitions.parse(r["mpinfo"])] == ["gh200-bxi", "milan-bxi", "cpu-demo", "arm-demo"]
 
 
 def test_window_offers_the_machine_partitions(gui, site):
     w, pump = gui
     from shrink_gui import config
-    assert pump(lambda: w.preset.findData("rome-bxi") >= 0), [w.preset.itemData(i) for i in range(w.preset.count())]
+    assert pump(lambda: w.preset.findData("cpu-demo") >= 0), [w.preset.itemData(i) for i in range(w.preset.count())]
     keys = [w.preset.itemData(i) for i in range(w.preset.count())]
-    assert keys[:2] == ["gh200-bxi", "milan-bxi"] and "a64fx" in keys and "local" not in keys
+    assert keys[:2] == ["gh200-bxi", "milan-bxi"] and "arm-demo" in keys and "local" not in keys
     assert keys.count("gh200-bxi") == 1                      # the site file's entry, not the table's
-    w.preset.setCurrentIndex(w.preset.findData("rome-bxi"))
-    assert w.directives.toPlainText().startswith("#MSUB -q rome-bxi\n")
-    assert "#MSUB -c 128" in w.directives.toPlainText() and w.arch() == "x86"
+    w.preset.setCurrentIndex(w.preset.findData("cpu-demo"))
+    assert w.directives.toPlainText().startswith("#MSUB -q cpu-demo\n")
+    assert "#MSUB -c 96" in w.directives.toPlainText() and w.arch() == "x86"
     assert "ccc_mpinfo" in w.preset.itemData(w.preset.currentIndex(), 3)   # Qt.ToolTipRole
     # remembered: the next start lists them before any check
-    assert "rome-bxi" in w.settings.value(w.mpinfo_key(), "")
+    assert "cpu-demo" in w.settings.value(w.mpinfo_key(), "")
     assert config.set_discovered("") == []                   # no table: nothing changes
-    assert "rome-bxi" in config.PRESETS
+    assert "cpu-demo" in config.PRESETS

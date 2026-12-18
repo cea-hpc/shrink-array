@@ -108,7 +108,8 @@ class ShrinkArray(CMakePackage):
     depends_on("zstd", when="+examples")
     # The source checks registered as tests (scripts/check_*.py) and the scripts
     # the validation runs.
-    depends_on("python@3.8:", type="test")
+    # 3.9: str.removesuffix in scripts/check_docs.py (pyproject.toml says the same).
+    depends_on("python@3.9:", type="test")
     # threads=openmp: the OpenMP runtime is the compiler's own (libgomp, libomp,
     # libiomp5), found by find_package(OpenMP). No package to depend on: a
     # Clang without libomp fails at configure, with CMake's message.
@@ -153,6 +154,11 @@ class ShrinkArray(CMakePackage):
             self.define("CHUNK_USE_LIBCXX", False),
             self.define("CHUNK_USE_MOLD", "OFF"),
             self.define("SHRINK_INTEL_LIBM", False),
+            # Nothing from the caller's environment: no --gcc-toolchain= taken
+            # from $CHUNK_GCC_TOOLCHAIN_DIR (another libstdc++ than the spec's),
+            # no ccache wrapped around Spack's compiler wrapper.
+            self.define("CHUNK_GCC_TOOLCHAIN_DIR", ""),
+            self.define("CHUNK_USE_CCACHE", "OFF"),
         ]
         if threads == "std":
             args.append(self.define("CHUNK_THREADS", "std"))

@@ -139,7 +139,7 @@ est comparée au registre.
 L'opérateur de lecture renvoie une **valeur**, jamais une référence :
 
 ```cpp
-CHUNK_FLATTEN CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
+CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
 {
     const int chunk_index = i >> size_policy_.shift();
     const int elem_offset       = i & size_policy_.modulo();

@@ -149,7 +149,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_deferred(int thr)
     // Do not test emptiness here: flush_chunk_all_ranks erases from this set under the
     // rank-thr shard, so an unlocked .empty() is a data race. Checked under the lock below.
 
-    auto* arr = ChunkT::get_deferred_ops();
+    auto* const arr = ChunkT::get_deferred_ops();
     if (arr == nullptr)
     {
         return false;
@@ -343,7 +343,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_deferred(int thr)
 template <typename T, typename ChunkT, bool Enabled>
 bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(ChunkT* chunk, bool self_only) noexcept
 {
-    auto* arr = ChunkT::get_deferred_ops();
+    auto* const arr = ChunkT::get_deferred_ops();
     if (arr == nullptr)
     {
         return false;
@@ -497,7 +497,7 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::erase_own_rank_op(int  
                                                                            ChunkT* chunk,
                                                                            int     elem_offset) noexcept
 {
-    auto* arr = ChunkT::get_deferred_ops();
+    auto* const arr = ChunkT::get_deferred_ops();
     if (arr == nullptr)
     {
         return;
@@ -519,7 +519,7 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::erase_own_rank_op(int  
     {
         return;
     }
-    auto* op_map = ops_map_ptr.get();
+    auto* const op_map = ops_map_ptr.get();
 
     const auto it_op = op_map->find(elem_offset);
     if (it_op == op_map->end())
@@ -633,13 +633,12 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
 #endif
     constexpr int max_yields = CHUNK_COMPRESS_MAX_YIELDS; // tune via -D
 
-    // Wait HOLDING our hard increment, deliberately: the write-path gate consults
-    // hard_inflight_, so a parked compressor steers new writers to the slow path and the
-    // window opens (compressor priority). No parked livelock triangle: create_value and the
-    // flush drains wait on stealing_inflight_ only, not incremented yet.
-    // With the per-chunk marks the window is "no writer on a chunk this pass MARKED" (other
-    // chunks' writers are neither waited for nor steered away); without them, "no writer
-    // anywhere".
+    // Wait holding our hard increment (finish() pairs with it). The write-path gate reads the
+    // per-chunk marks set before start(), so writers of the chunks this pass marked are steered
+    // to the slow path and the window opens (compressor priority). No parked livelock triangle:
+    // create_value and the flush drains wait on stealing_inflight_ only, not incremented yet.
+    // The window is "no writer on a chunk this pass MARKED"; other chunks' writers are neither
+    // waited for nor steered away.
     const auto window_shut = [max_thr] // NOSONAR(cpp:S1481): a run-time bound in threaded builds
     {
         if constexpr (chunk_config::use_chunk_steal_mark)
@@ -752,9 +751,8 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     return true;
 }
 
-// Yield budget of the writer-side wait at the gate. With the per-chunk marks the wait is a
-// parked compressor's window (microseconds) or the pass reaching this chunk; without them,
-// the whole pass (hundreds of microseconds to a millisecond). Past the budget the write is
+// Yield budget of the writer-side wait at the gate. The wait is a parked compressor's window
+// (microseconds) or the pass reaching this chunk. Past the budget the write is
 // deferred, as without the wait, so a bigger budget only buys fewer deferrals on unusually
 // long passes. The budget in time is mostly the yields (~1 us each).
 #ifndef CHUNK_WRITE_WAIT_MAX_YIELDS
@@ -1018,11 +1016,11 @@ CompressionManagerThreadPolicy<T, ChunkT, Enabled>::must_defer_write(const Chunk
     }
     else
     {
-        // Serial build only (every threaded build has marks): no concurrent
-        // compressor. Acquire, paired with finish()'s seq_cst decrement,
-        // as when the SHRINK_SMALL_CHUNK build ran this gate under threads
-        // (docs/formal_models.md, F1): a writer that sees a pass OVER also
-        // sees the `values` that pass installed.
+        // Never instantiated: this policy exists only in threaded builds, which
+        // all have the marks (use_chunk_steal_mark == build_config::threaded).
+        // The gate of the removed SHRINK_SMALL_CHUNK build (docs/formal_models.md,
+        // F1). Acquire, paired with finish()'s seq_cst decrement: a writer that
+        // sees a pass OVER also sees the `values` that pass installed.
         return hard_inflight_.load(std::memory_order_acquire) > 0;
     }
 }

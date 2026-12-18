@@ -33,11 +33,12 @@
 //   replay defers next to nothing (`gate deferred = 0` in the stats): the
 //   deferred path runs only when a compressor holds the chunk at the very
 //   instant of a write, which the marks made a microsecond-sized window. The
-//   code is live, it is just never exercised. This executable is built with
-//   CHUNK_FORCE_DEFER_EVERY (see config.h): one write in N per thread takes
-//   the deferred exit with no compressor in sight, alternating check #1 and
-//   check #2, so the path runs a few hundred thousand times in a second on
-//   an ordinary laptop, at 1 thread and at 8.
+//   code is live, it is just never exercised. This executable turns on the
+//   forced-deferral hook at start (test_hooks::force_defer_every, test_hooks.h;
+//   7 unless a CHUNK_FORCE_DEFER_EVERY build fixed another N): one write in N
+//   per thread takes the deferred exit with no compressor in sight,
+//   alternating check #1 and check #2, so the path runs a few hundred
+//   thousand times in a second on an ordinary laptop, at 1 thread and at 8.
 //
 // WHAT IT EXERCISES
 //

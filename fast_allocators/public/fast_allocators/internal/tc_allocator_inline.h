@@ -102,7 +102,7 @@ inline void TCSlab<Links>::alloc_block(void* block)
 }
 
 template <FreeLinks Links>
-inline void TCSlab<Links>::destroy()
+void TCSlab<Links>::destroy()
 {
     if constexpr (side_links)
     {
@@ -117,7 +117,7 @@ inline void TCSlab<Links>::destroy()
 }
 
 template <FreeLinks Links>
-inline void TCSlab<Links>::init(int elem_size, uintptr_t block_bytes, void* block)
+void TCSlab<Links>::init(int elem_size, uintptr_t block_bytes, void* block)
 {
     if constexpr (!side_links)
     {
@@ -390,7 +390,7 @@ template <typename Derived, typename ElemT, typename Slab>
     // build (gcc's -Wclass-memaccess on Bit, std::complex).
     if constexpr (bypass_slabs())
     {
-        auto* elements = new ElementType[element_size_]; // element_size_ is a COUNT here
+        auto* const elements = new ElementType[element_size_]; // element_size_ is a COUNT here
         if constexpr (Derived::zero_std_alloc)
         {
             std::memset(elements, 0, element_size_ * sizeof(ElementType));
@@ -403,9 +403,9 @@ template <typename Derived, typename ElemT, typename Slab>
         return alloc_slow();
     }
 
-    auto* current_block = block;
+    auto* const current_block = block;
 
-    auto* ptr = hand_out(current_block->alloc());
+    auto* const ptr = hand_out(current_block->alloc());
 
     if (current_block->is_full()) [[unlikely]]
     {
@@ -554,7 +554,7 @@ void TCSlabPool<Derived, ElemT, Slab>::destroy_int()
 template <typename Derived, typename ElemT, typename Slab>
 Slab* TCSlabPool<Derived, ElemT, Slab>::new_slab()
 {
-    auto* slab       = new Slab;
+    auto* const slab = new Slab;
     slab->arena_kind = arena_kind_; // route slab to its op/ctx/value arena
     slab->owner      = static_cast<Derived*>(this);
     slab->owner_rank = rank_;
@@ -583,7 +583,7 @@ FAST_ALLOC_COLD TCSlabPool<Derived, ElemT, Slab>::ElementType* TCSlabPool<Derive
 {
     if (n_block_empty_ > 0)
     {
-        auto* slab = block_empty_[--n_block_empty_];
+        auto* const slab = block_empty_[--n_block_empty_];
 
         insert(block, slab);
 
@@ -592,7 +592,7 @@ FAST_ALLOC_COLD TCSlabPool<Derived, ElemT, Slab>::ElementType* TCSlabPool<Derive
         return alloc_and_file(slab);
     }
 
-    auto* slab = new_slab();
+    auto* const slab = new_slab();
 
     insert(block, slab);
 
@@ -602,7 +602,7 @@ FAST_ALLOC_COLD TCSlabPool<Derived, ElemT, Slab>::ElementType* TCSlabPool<Derive
 template <typename Derived, typename ElemT, typename Slab>
 TCSlabPool<Derived, ElemT, Slab>::ElementType* TCSlabPool<Derived, ElemT, Slab>::alloc_and_file(Slab* slab)
 {
-    auto* ptr = hand_out(slab->alloc());
+    auto* const ptr = hand_out(slab->alloc());
     if (slab->is_full()) [[unlikely]]
     {
         remove(block, slab);
@@ -814,7 +814,7 @@ int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
     {
         use_mmap_ = true;
 
-        auto* mapping = static_cast<std::byte*>(map_anonymous(mapping_bytes));
+        auto* const mapping = static_cast<std::byte*>(map_anonymous(mapping_bytes));
 
         data = mapping + ((0 - address_bits(mapping)) & (block_bytes - 1)); // align up
 
@@ -861,7 +861,7 @@ void* TCTypeAllocatorEBC<ElementSize, BlockSize>::alloc()
     {
         if (n_block_empty_ > 0)
         {
-            auto* slab = block_empty_[--n_block_empty_];
+            auto* const slab = block_empty_[--n_block_empty_];
 
             insert(block_, slab);
 
@@ -871,16 +871,16 @@ void* TCTypeAllocatorEBC<ElementSize, BlockSize>::alloc()
             return slab->alloc();
         }
 
-        auto* slab = new SlabType;
+        auto* const slab = new SlabType;
 
         insert(block_, slab);
 
         return slab->alloc();
     }
 
-    auto* current_block = block_;
+    auto* const current_block = block_;
 
-    void* ptr = current_block->alloc();
+    void* const ptr = current_block->alloc();
     if (current_block->is_full())
     {
         remove(block_, current_block);
@@ -987,8 +987,8 @@ template <typename ElemT>
     {
         return false;
     }
-    auto* owner = static_cast<TCTypeAllocator*>(const_cast<void*>(slab->owner));
-    void* head  = owner->remote_head_.load(std::memory_order_relaxed);
+    auto* const owner = static_cast<TCTypeAllocator*>(const_cast<void*>(slab->owner));
+    void*       head  = owner->remote_head_.load(std::memory_order_relaxed);
     do
     {
         std::memcpy(block, &head, sizeof(void*));

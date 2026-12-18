@@ -57,6 +57,9 @@ def test_site_path(tmp_path, monkeypatch):
     (('time = "--time={minutes}"', 'time = "--time={hours}"'), "batch.time"),  # unknown field
     (("jobid_re = 'Submitted batch job (\\d+)'", "jobid_re = 'job \\d+'"), "batch.jobid_re"),  # no group
     (('partition = "cpu"', 'partition = "gpu"'), "site.partition"),         # not a partition
+    (('time = "--time={minutes}"', 'time = "--time={minutes"'), "batch.time"),     # lone brace
+    (('time = "--time={minutes}"', 'time = "--time={minutes!r}"'), "batch.time"),  # conversion
+    (('time = "--time={minutes}"', 'time = "--time={minutes.x}"'), "batch.time"),  # attribute
     (('arch = "x86"\n', ""), "partitions.cpu.arch"),
     (('cancel = "scancel"', "cancel = []"), "batch.cancel"),
     (('slurm = "{option}"', "slurm = '{option} {options}'"), "batch.slurm"),
@@ -100,18 +103,18 @@ def test_qos_reads_sbatch_directives():
 
 
 def test_qos_star_row_with_max_sub_0_is_closed():
-    # inti's ccc_mqinfo: long is open on gh200-bxi only, xlong on milan-bxi
-    # ("long" on milan-bxi: "Invalid qos specification").
+    # long is open on gh200-bxi only, xlong on milan-bxi (a closed one is refused at
+    # submission: "Invalid qos specification"). Made-up limits.
     mq = ("Name     Partition  Priority  MaxCPUs  SumCPUs  MaxNodes  MaxRun  MaxSub        MaxTime\n"
           "-------  ---------  --------  -------  -------  --------  ------  ------  -------------\n"
-          "long             *        20        0        0                         0     3-00:00:00\n"
-          "long     gh200-bxi        20     2880     2880                       100     3-00:00:00\n"
-          "normal           *        20                                         100     1-00:00:00\n"
-          "xlong            *        20        0        0                         0   365-00:00:00\n"
-          "xlong    milan-bxi        20      128      128                       100   365-00:00:00\n")
+          "long             *        20        0        0                         0     2-12:00:00\n"
+          "long     gh200-bxi        20     1200     1200                        50     2-12:00:00\n"
+          "normal           *        20                                          50     1-00:00:00\n"
+          "xlong            *        20        0        0                         0    30-00:00:00\n"
+          "xlong    milan-bxi        20      200      200                        50    30-00:00:00\n")
     rows = qos.parse_mqinfo(mq)
     assert qos.limits(rows, "long", "milan-bxi") is None
-    assert qos.limits(rows, "normal", "milan-bxi")["max_sub"] == 100
+    assert qos.limits(rows, "normal", "milan-bxi")["max_sub"] == 50
     assert qos.choose(rows, "milan-bxi", 64, 2 * 86400)[0] == "xlong"
     assert qos.choose(rows, "gh200-bxi", 288, 2 * 86400)[0] == "long"
 

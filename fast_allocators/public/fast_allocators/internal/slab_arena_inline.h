@@ -52,8 +52,7 @@ void EmptySlabSweep<Slab>::add(Slab* slab) noexcept
     catch (...)
     {
         // Out of memory for the batch: advise this one on its own rather
-        // than leave it resident (the floor is not consulted: it cannot
-        // be, the sweep's size is unknown yet).
+        // than leave it resident.
         detail::advise_one_slab(slab);
     }
 }
@@ -283,7 +282,7 @@ inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int
     // Reuse a same-size slab from this arena's free-list if available.
     if (const auto it = free_lists_.find(size); it != free_lists_.end() && !it->second.empty())
     {
-        void* block = it->second.back();
+        void* const block = it->second.back();
         it->second.pop_back();
         // Impossible by construction (a free-list slab was removed from live_).
         if (live_.contains(fast_alloc::address_bits(block)))
@@ -625,7 +624,7 @@ inline void SlabArena::grow(std::size_t min_bytes)
         want = align_up(min_bytes, 1uz << 21U); // round to 2 MiB
     }
 
-    void* base = ::mmap(nullptr, want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* const base = ::mmap(nullptr, want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED)
     {
         const int err = errno;

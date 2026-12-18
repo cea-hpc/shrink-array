@@ -23,7 +23,7 @@
 #include "chunk/config.h"                         // build_config::any_check, chunk_config::use_fast_block_compression
 #include "chunk/internal/pmp_chunk.h"             // get_thr_rank_fast (the constant-buffer write check)
 #include "chunk/internal/chunk_base.h"            // ChunkBase
-#include "chunk/internal/const_slot.h"            // ConstSlot (clear_impl's type-of-constant slot)
+#include "chunk/internal/const_slot.h"            // ConstSlot (block_clear_common's type-of-constant slot)
 #include "chunk/internal/second_value_registry.h" // SecondValueRef, the zero_any second-value slot handle
 #include "chunk/internal/type_name.h"             // type_name<T>
 
@@ -66,9 +66,9 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     // ========================================================================
 
     /// @brief Common block clear implementation for zero_or_value/zero_any
-    /// @tparam IndexT Type of index parameter (can be std::nullopt_t for zero_any)
+    /// @tparam IndexT Type of the index parameter (int)
     /// @param const_index Which constant value to compress to (0 or 1)
-    /// @param index_opt Optional index parameter (for zero_or_value) or std::nullopt (for zero_any)
+    /// @param index_opt zero_or_value's second-value index; ignored by the zero_any family (its callers pass 0)
     /// @param thr_rank Thread rank
     /// @param const_slot Pointer to constant type indicator (zero_any only)
     /// @param second_value_slot Pointer to second value (zero_any only)
@@ -106,19 +106,6 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
   private:
     static constexpr bool is_zero_any_family_derived = is_zero_any_family_v<Derived>;
     static constexpr bool is_zero_or_value_derived   = std::is_same_v<Derived, zero_or_value::Chunk<T>>;
-
-    /// @brief Clear chunk and reset to constant value
-    /// @tparam IndexT Type of index parameter
-    /// @param index_opt Optional index (zero_or_value) or std::nullopt (zero_any)
-    /// @param thr_rank Thread rank
-    /// @param const_slot Constant type pointer (zero_any only)
-    /// @param second_value_slot Second value pointer (zero_any only)
-    template <typename IndexT>
-    void clear_impl(this Derived&     self,
-                    IndexT            index_opt,
-                    int               thr_rank,
-                    ConstSlot*        const_slot        = nullptr,
-                    SecondValueRef<T> second_value_slot = {});
 
     /**
      * @brief Ensures the provided pointer does not target shared constant memory.

@@ -232,11 +232,14 @@ endif()
 # The flags of one C++ compiler are for C++ only: the C targets (formal/) build
 # with the system cc when only CXX is set (compile_all.sh: CXX=icpx, nvc++...),
 # and GCC rejects -fp-model=precise, -tp=host, -xHost...
-if(CMAKE_CXX_COMPILER_ID MATCHES "PGI")
+# nvc++ is NVHPC since CMake 3.20 (PGI was never matched: no -Kieee, non-IEEE
+# floating point in the checksum comparisons).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Kieee>)
 endif()
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+# Clang itself: not AppleClang, whose only standard library is libc++.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
 
     # OFF: the standard library is the one the compiler picks by itself
     # (libstdc++ on Linux). ON asked for a libc++ most installations of Clang
@@ -247,19 +250,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -lc++ -lc++abi")
     else()
-        # The CEA default only where it exists: on a workstation an empty
-        # GCC_TOOLCHAIN_DIR leaves clang its own libstdc++ (the system one).
-        # The installation is under system/default: /ccc/products/gcc-15.2.0
-        # itself holds no lib/gcc, and clang given it links nothing
-        # (crtbeginS.o and -lstdc++ not found, every try_compile fails, and
-        # FindThreads stops the configure).
-        if(EXISTS "/ccc/products/gcc-15.2.0/system/default/lib/gcc")
-            set(_chunk_default_gcc_toolchain "/ccc/products/gcc-15.2.0/system/default")
-        else()
-            set(_chunk_default_gcc_toolchain "")
-        endif()
+        # The default comes from the environment: scripts/site_env.sh sets
+        # CHUNK_GCC_TOOLCHAIN_DIR for the site (and for a GCC built under
+        # ~/opt). Unset or empty, clang keeps its own libstdc++ (the system
+        # one). It must be the installation itself, the directory holding
+        # lib/gcc: a prefix above it links nothing (crtbeginS.o and -lstdc++
+        # not found, every try_compile fails, and FindThreads stops the
+        # configure), hence the check below.
+        set(_chunk_default_gcc_toolchain "$ENV{CHUNK_GCC_TOOLCHAIN_DIR}")
         set(CHUNK_GCC_TOOLCHAIN_DIR "${_chunk_default_gcc_toolchain}" CACHE PATH "Path to GCC toolchain (empty: the driver's default)")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libstdc++")
+        # A -stdlib= already in CMAKE_CXX_FLAGS is the caller's (a parent project's,
+        # under add_subdirectory / FetchContent): it stays the only one. A second
+        # one after it would win, and compile the library against another standard
+        # library than the program's own files.
+        if(NOT CMAKE_CXX_FLAGS MATCHES "-stdlib=")
+            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libstdc++")
+        endif()
         if(CMAKE_CXX_FLAGS MATCHES "--gcc-toolchain=")
             # The caller's own, in CMAKE_CXX_FLAGS: a second one after it
             # would win.
@@ -1023,8 +1029,9 @@ if(SHRINK_INTEL_LIBM AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
     # (34.6% of the zero_any_256 profile). INTEL_ICPX names one; otherwise the
     # newest match of INTEL_ICPX_GLOB is taken.
     set(CHUNK_INTEL_ICPX "" CACHE FILEPATH "icpx whose libimf to link when icpx is not in PATH (default: newest match of CHUNK_INTEL_ICPX_GLOB)")
-    set(CHUNK_INTEL_ICPX_GLOB "/ccc/products/icx-*/system/default/*/bin/icpx" CACHE STRING
-        "Where to look for an installed icpx when it is not in PATH (SHRINK_INTEL_LIBM)")
+    # The site's pattern comes from the environment (scripts/site_env.sh).
+    set(CHUNK_INTEL_ICPX_GLOB "$ENV{CHUNK_INTEL_ICPX_GLOB}" CACHE STRING
+        "Where to look for an installed icpx when it is not in PATH (SHRINK_INTEL_LIBM; default: $CHUNK_INTEL_ICPX_GLOB)")
     set(_shrink_icpx_used "${_shrink_icpx}")
     if(NOT _shrink_icpx)
         if(CHUNK_INTEL_ICPX AND EXISTS "${CHUNK_INTEL_ICPX}")
@@ -1237,6 +1244,7 @@ if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME check_tracked
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_tracked.py ${PROJECT_SOURCE_DIR})
     set_property(TEST check_tracked PROPERTY LABELS validation)
+    set_property(TEST check_tracked PROPERTY SKIP_RETURN_CODE 77) # outside git
     # The documentation matches the code, and the English and French versions
     # each other (scripts/check_docs.py).
     add_test(NAME check_docs

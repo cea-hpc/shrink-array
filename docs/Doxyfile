@@ -1,3 +1,5 @@
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # shrink-array -- Doxygen configuration.
 #
 # Lives in docs/ and is run FROM docs/ (every path below is relative to it):
@@ -2065,7 +2067,6 @@ PREDEFINED             = _OPENMP \
                          CHUNK_DYNAMIC \
                          CHUNK_STATS \
                          "CHUNK_FORCE_INLINE=inline" \
-                         "CHUNK_FLATTEN=" \
                          "CHUNK_ASSUME(x)=" \
                          "CHUNK_INHERIT_CTOR_TYPENAME=" \
                          "FAST_ALLOC_COLD=" \

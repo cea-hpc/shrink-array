@@ -100,7 +100,7 @@ struct ChunkPmpSchedule
 };
 } // namespace shrink_array
 
-// The threaded backends (OpenMP today): the rank checks, the capacity and the
+// The threaded backends (OpenMP, std): the rank checks, the capacity and the
 // queries, all through fast_alloc::pmp. Stays a directive: the serial branch
 // below defines the same names as constants.
 #if FAST_ALLOC_PMP_THREADED

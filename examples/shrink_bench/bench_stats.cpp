@@ -27,7 +27,7 @@
 #include <print>       // std::println, std::print
 
 #include "bench_config.h"  // the CONSTEXPR macro
-#include "bench_prelude.h" // zero_or_value::Proxy<T>::array_registry (share_info line)
+#include "bench_prelude.h" // Int, ComplexDouble, chunk_config::, shrink_array::pmp (the census sums)
 #include "bench_phases.h"  // bench_stats, bench_print_checksums (defined here)
 #include "bench_utils.h"   // calculate_checksum, bench_text
 
@@ -120,8 +120,9 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
         const Int  n_values = census[1];
         const Int  n        = census[2];
 
-        // Over the array's own size: array_float and array_char hold 2 * sz
-        // elements, array_short sz / 2, array_mask mask_scale * sz, array_conn whole rows.
+        // Over the array's own size: array_mask holds mask_scale * sz, array_conn
+        // whole rows (array_float and array_char were created at 2 * sz,
+        // array_short at sz / 2; all three are back to sz by now).
         const double pc  = double(n) / double(ssz);
         const double pcz = double(n_zero) / double(ssz);
         const double pcv = double(n_values) / double(ssz);
