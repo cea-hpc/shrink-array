@@ -430,6 +430,12 @@ threads: for the others, use the std backend.
   %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
 - **`zero_or_value` compresses only to its declared second value.** Without `set_second_value()`, a
   `zero_or_value` array compresses to zero only.
+- **No `fork()` without `exec`.** A child created by `fork()` once the parent has created its
+  first array must not use the library: it gets one thread only, and a lock that another thread of
+  the parent held at that moment (allocator, log) stays taken, so its first allocation or log line
+  can block for good; with the std backend, its first team waits on workers that no longer exist.
+  `fork()` followed by `exec` (`system()`, `popen()`, `posix_spawn()`) is fine. With Python's
+  `multiprocessing`, use the `spawn` or `forkserver` start method.
 - **Measure memory with the right tool.** `VmRSS` lags behind on many threads; see
   [performance_measurement.md](performance_measurement.md).
 

@@ -445,6 +445,13 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   compilent pas : écrire `=`, `&=`, `|=` ou `^=`.
 - **`zero_or_value` ne compresse qu'à sa seconde valeur déclarée.** Sans `set_second_value()`, un
   tableau `zero_or_value` ne compresse qu'à zéro.
+- **Pas de `fork()` sans `exec`.** Un fils créé par `fork()` après que le père a créé son premier
+  tableau ne doit pas utiliser la bibliothèque : il n'a qu'un thread, et un verrou qu'un autre
+  thread du père tenait à cet instant (allocateur, log) reste pris, si bien que sa première
+  allocation ou ligne de log peut bloquer pour de bon ; avec le backend std, sa première équipe
+  attend des workers qui n'existent plus. `fork()` suivi d'un `exec` (`system()`, `popen()`,
+  `posix_spawn()`) ne pose pas de problème. Avec le `multiprocessing` de Python, prendre la méthode
+  de démarrage `spawn` ou `forkserver`.
 - **Mesurer la mémoire avec le bon outil.** `VmRSS` est en retard à plusieurs threads : voir
   [mesures_performance_fr.md](mesures_performance_fr.md).
 

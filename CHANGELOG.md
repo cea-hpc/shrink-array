@@ -117,6 +117,12 @@ the tag's checksum to the recipe.
   `zero_any@1024`, 64 and 320 threads) the cost is 0 to 2.2 %, below the 4.5 % between two orders of
   the same runs.
 
+- Docs: `fork()` is stated unsupported in a child once the parent has created an array
+  (`docs/getting_started.md` §6, `docs/design.md` §14, and their French versions). No
+  pthread_atfork handler takes the allocator and log locks, so such a child can block on its first
+  allocation or log line, or, with the std backend, on its first team. `fork()` followed by `exec`
+  is fine.
+
 - `CHUNK_VALIDATION_UNITY_BATCH` is 16 by default (was 0: every harness of a group in one unity
   translation unit). Building the validation harnesses (Turin, gcc 16.1, `-j32`): 194 s to 161 s,
   +4 % CPU, the compiler's memory peak 5.4 GB to 3.9 GB. A build directory configured before keeps
