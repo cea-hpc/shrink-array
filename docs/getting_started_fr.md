@@ -412,8 +412,8 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   change ensuite. Dans du code venu d'un `std::vector`, remplacer `auto` par le type de
   l'élément. Tous les builds refusent de compiler l'utilisation d'un tel `v`, avec un message explicite.
 - **Convertir un élément avant de le transmettre.** `std::printf("%f", arr[i])` passerait le
-  proxy, pas la valeur : refusé (GCC par `-Werror=conditionally-supported`, que pose la
-  bibliothèque ; clang toujours). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` et une
+  proxy, pas la valeur : clang le refuse, GCC l'accepte et affiche n'importe quoi (ajouter
+  `-Werror=conditionally-supported` aux options de GCC pour qu'il le refuse). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` et une
   fonction générique qui prend `arr[i]` par valeur sont refusés aussi. Écrire `double(arr[i])`,
   ou `T(arr[i])`.
 - **Pas de `T&` sur un élément.** `arr[i].x = 1` ne compile pas : lire l'élément, le modifier,

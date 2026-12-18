@@ -261,9 +261,12 @@ endif()
 # An element passed through `...` -- std::printf("%f", a[i]) -- is the write
 # proxy, an object, not the value: GCC accepts it ("conditionally supported",
 # a -Wformat warning at most) and printf then prints garbage; clang refuses
-# it. An error with GCC too, for the library and every consumer (installed
-# ones included): write double(a[i]).
-target_compile_options(chunk_hardening INTERFACE $<$<CXX_COMPILER_ID:GNU>:-Werror=conditionally-supported>)
+# it. An error with GCC too, for the library and the programs of this tree
+# only: the option applies to a whole file and also refuses the dlsym idiom
+# (a cast between function and object pointers), so an installed consumer is
+# not given it (docs/api.md says to add it). Write double(a[i]).
+target_compile_options(chunk_hardening INTERFACE
+        $<BUILD_INTERFACE:$<$<CXX_COMPILER_ID:GNU>:-Werror=conditionally-supported>>)
 
 install(TARGETS chunk_hardening EXPORT chunk-targets)
 

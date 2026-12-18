@@ -112,7 +112,7 @@ Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an 
 | `a[i] += v;` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | compound operations, for the types that have them; return a proxy |
 | `++a[i]`, `--a[i]` | return a proxy; `a[i]++` returns the old value as a `T` |
 | `a[i] == v`, `a[i] != v` | compare the current value; other comparisons go through the conversion to `T` |
-| `std::printf("%f", a[i])` | refused: `...` would get the proxy, not the value (GCC: `-Werror=conditionally-supported`, set by the library; clang: always). Write `double(a[i])` |
+| `std::printf("%f", a[i])` | `...` would get the proxy, not the value: clang refuses it; GCC accepts it and prints garbage, unless the program adds `-Werror=conditionally-supported` (the library's own builds do; it is not exported, as it also refuses a `dlsym` cast). Write `double(a[i])` |
 
 `auto x = a[i];` keeps the proxy, which follows the element. A proxy must not outlive the
 array's storage: every **(S)** operation invalidates it. In every build,

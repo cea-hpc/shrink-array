@@ -400,8 +400,8 @@ threads: for the others, use the std backend.
   later. In code ported from `std::vector`, replace `auto` with the element type. Every build
   refuses to compile a use of such a `v`, and says so.
 - **Convert an element before handing it on.** `std::printf("%f", arr[i])` would pass the proxy,
-  not the value: refused (GCC through `-Werror=conditionally-supported`, which the library sets;
-  clang always). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` and a generic function
+  not the value: clang refuses it, GCC accepts it and prints garbage (add
+  `-Werror=conditionally-supported` to your GCC flags to have it refused). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` and a generic function
   that takes `arr[i]` by value are refused too. Write `double(arr[i])`, or `T(arr[i])`.
 - **No `T&` on an element.** `arr[i].x = 1` does not compile; read the element, change it,
   write it back. `data()`, mutable iterators and an in-place `std::sort` do not exist either:

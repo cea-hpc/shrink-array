@@ -129,6 +129,12 @@ the tag's checksum to the recipe.
   fast_allocators a MINOR of chunk: 0.4.1 had taken fast_allocators from 2.5.0 to 3.0.0 under the
   same `.so.0.4` (audit D3).
 
+- `-Werror=conditionally-supported` is no longer given to the programs that use an installed
+  library: it applies to their whole files and refused there the `dlsym` idiom (a cast between
+  function and object pointers) as well as an element passed to `printf`. The library's own builds
+  keep it; a program that wants `std::printf("%f", a[i])` refused by GCC adds it (`docs/api.md`)
+  (audit D4).
+
 - Removed: three compilation macros that no build, test or script ever set.
   `SHRINK_AGGRESSIVE_INLINE` (`__attribute__((flatten))` on the element accessors);
   `CHUNK_TUNING_LEVEL`, whose levels 1 and 2 changed zero_or_value's compression thresholds
