@@ -30,7 +30,7 @@
  *          so the pools need no logging include.
  */
 
-#include <atomic>           // std::atomic, std::memory_order_relaxed
+#include <atomic>           // std::atomic (fetch_max), std::memory_order_relaxed
 #include <initializer_list> // the slot list of reset()
 
 namespace shrink_array::internal
@@ -72,11 +72,7 @@ struct DrainProbe
   private:
     static void raise(std::atomic<long long>& slot, long long value) noexcept
     {
-        long long cur = slot.load(std::memory_order_relaxed);
-        while (value > cur && !slot.compare_exchange_weak(cur, value, std::memory_order_relaxed))
-        {
-            // a failed compare_exchange_weak reloaded cur: retry
-        }
+        slot.fetch_max(value, std::memory_order_relaxed); // C++26 (P0493)
     }
 };
 

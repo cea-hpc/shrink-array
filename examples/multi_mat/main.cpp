@@ -36,7 +36,6 @@
 #include <cstdlib>     // std::abort
 #include <exception>   // std::exception (main's catch)
 #include <vector>      // std::vector
-#include <functional>  // std::function
 #include <type_traits> // std::is_same_v, std::remove_reference_t
 #include <chrono>      // std::chrono::steady_clock
 
@@ -169,7 +168,7 @@ try
     // The filling rates: of the first chunk material only (only_first_chunk,
     // from inside the run) or of every material with its real rate (at the
     // end).
-    const std::function<void(bool)> lbd_stats_chunk = [&](bool only_first_chunk)
+    const auto lbd_stats_chunk = [&](bool only_first_chunk)
     {
         mm_algo.loop(0, n_materials,
                      [&](int& mat, const auto& get_mat_vec, const auto&)

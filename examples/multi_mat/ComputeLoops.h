@@ -33,7 +33,7 @@
 #include <array>       // Simu::arrays (std::array)
 #include <vector>      // Simu::ll, array_size, array_start (std::vector)
 #include <cmath>       // std::cos, std::sin, std::tan
-#include <functional>  // std::function
+#include <functional>  // std::function_ref
 #include <type_traits> // std::is_same_v, std::remove_reference_t
 #include <print>       // std::println
 
@@ -45,7 +45,7 @@
 
 template <typename LoopsVec, typename LoopsChunk>
 void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
-                         const std::function<void(bool)>&    lbd_stats,
+                         std::function_ref<void(bool)>       lbd_stats,
                          double&                             value)
 {
     multi_mat::begin_parallel_phase(); // manual executable only, see config.h

@@ -24,7 +24,7 @@
 
 #include <vector>     // std::vector
 #include <array>      // std::array
-#include <functional> // std::function
+#include <functional> // std::function_ref
 #include <algorithm>  // std::min, std::max
 #include <cstddef>    // std::size_t
 #include <version>    // __cpp_lib_mdspan
@@ -125,9 +125,8 @@ struct Simu
      * @param value     This thread's share of the gadget result.
      */
     template <typename LoopsVec, typename LoopsChunk>
-    void compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
-                       const std::function<void(bool)>&    lbd_stats,
-                       double&                             value);
+    void
+    compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo, std::function_ref<void(bool)> lbd_stats, double& value);
 
     int n_materials = n_materials_default; ///< Materials
 
