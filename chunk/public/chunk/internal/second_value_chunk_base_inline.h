@@ -92,69 +92,6 @@ void SecondValueChunkBase<T, Derived>::block_clear_common(int                  c
     }
 }
 
-template <typename T, typename Derived>
-template <typename IndexT>
-void SecondValueChunkBase<T, Derived>::clear_impl(IndexT            index_opt,
-                                                  int               thr_rank,
-                                                  ConstSlot*        const_slot,
-                                                  SecondValueRef<T> second_value_slot)
-{
-    bool is_written = false;
-    if constexpr (std::is_same_v<IndexT, std::nullopt_t>)
-    {
-        is_written = derived().written();
-    }
-    else
-    {
-        is_written = derived().written(index_opt);
-    }
-
-    if (!is_written)
-    {
-        return;
-    }
-
-    if constexpr (build_config::any_check)
-    {
-        const auto* current_ptr = static_cast<const void*>(values_load());
-        if (is_first_value())
-        {
-            invariant_failed(
-                "Free List Corruption: Attempted to add 'first_value' (zero-constant) to the thread-local free pool. "
-                "Type: {} | Chunk Addr: {} | Ptr being freed: {} | First value ptr: {} | Thread Rank: {}",
-                type_name<T>(), this, current_ptr, static_cast<const void*>(Base::first_value_ptr()),
-                get_thr_rank_fast());
-        }
-
-        invariant_failed(
-            "Free List Corruption: Attempted to add 'second_value' (secondary constant) to the thread-local free pool. "
-            "Type: {} | Chunk Addr: {} | Ptr being freed: {} | Thread Rank: {}",
-            type_name<T>(), this, current_ptr, get_thr_rank_fast());
-    }
-
-    auto& ll_block_free_thr = derived().get_manager().get_reuse_list(thr_rank);
-    ll_block_free_thr.push_back(values_.load());
-
-    // zero_any specific cleanup
-    if constexpr (std::is_same_v<IndexT, std::nullopt_t>)
-    {
-        second_value_slot.reset();
-        derived().set_to_first_value(const_slot);
-        derived().init_values_const_val(const_slot, second_value_slot);
-    }
-    else
-    {
-        // zero_or_value specific cleanup
-        derived().set_to_first_value();
-        derived().init_values_const_val();
-
-        if constexpr (is_zero_or_value_derived && chunk_config::use_compression_with_counter)
-        {
-            derived().reset_n_val_eq_second_value();
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // shrink_array::SecondValueChunkBase<T, Derived>
 // ---------------------------------------------------------------------------

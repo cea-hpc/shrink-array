@@ -441,17 +441,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      */
     template <bool IsBoolCas, typename InitFn>
     void create_value_impl(int thr_rank, InitFn&& init_func, int second_index, bool need_set_second_value) noexcept;
-
-    /*!
-     * \brief Compress this chunk to its second constant at index `second_index`
-     *        (OpenMP/deferred-queue algorithm). Non-bool.
-     * \param second_index Index of the second constant to compress to.
-     * \param thr_rank Calling thread's rank.
-     */
-    void clear(int second_index, int thr_rank)
-    {
-        Base::clear_impl(second_index, thr_rank);
-    }
 };
 
 /**

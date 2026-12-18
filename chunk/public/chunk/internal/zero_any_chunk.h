@@ -263,17 +263,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
     }
 
     /*!
-     * \brief Compress this chunk back to a constant, if it is materialised.
-     * \param const_slot     Slot of the per-chunk type table to update.
-     * \param second_value_slot The chunk's second-value slot.
-     * \param thr_rank         Rank whose pool receives the released buffer.
-     */
-    void clear(ConstSlot* const_slot, SecondValueRef<T> second_value_slot, int thr_rank)
-    {
-        Base::clear_impl(std::nullopt, thr_rank, const_slot, second_value_slot);
-    }
-
-    /*!
      * \brief Release this chunk's buffer and point it back at a constant --
      *        the single point every compression path funnels through.
      * \param const_index 0 for the first constant, otherwise the second.
@@ -426,11 +415,10 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     using Holder = SecondValueRegistry<T>;
 
-    // block_clear / compress_to_constant / clear / create_value* live on
+    // block_clear / compress_to_constant / create_value* live on
     // zero_any::ChunkThreadPolicy, one specialisation per mode (see above). Both declare
     // these names; the in-class bodies below call them unqualified.
     using ThreadPolicy::block_clear;
-    using ThreadPolicy::clear;
     using ThreadPolicy::compress_to_constant;
     using ThreadPolicy::create_value;
     using ThreadPolicy::create_value_bool;
