@@ -200,9 +200,9 @@ std::size_t GlobalVecHolder<T>::reclaim_unmarked(const std::vector<std::uint8_t>
     }
 
     // The chain again, packed: occupancy stays contiguous (Segment's note).
-    auto*       first = new Segment<T>();
+    auto* const first = new Segment<T>();
     Segment<T>* last  = first;
-    for (T* slot : kept)
+    for (T* const slot : kept)
     {
         if (last->used == Segment<T>::slots_per_segment)
         {
@@ -224,7 +224,7 @@ std::size_t GlobalVecHolder<T>::reclaim_unmarked(const std::vector<std::uint8_t>
     // slot would answer a lookup of the old value with an identifier that
     // has gone to another one.
     index_clear(); // also drops index_degraded and the cached tail
-    for (T* slot : kept)
+    for (T* const slot : kept)
     {
         index_publish(value_of_ptr(slot), slot);
     }
@@ -288,7 +288,7 @@ std::byte* GlobalVecHolder<T>::region_alloc(std::size_t bytes)
     // The counts of the two messages, in identifiers: a bytes of 0 (no caller
     // passes one, region_stride is not) must not divide by zero.
     const std::size_t per_id   = bytes != 0 ? bytes : 1;
-    const char*       limiting = limiting_bound();
+    const char* const limiting = limiting_bound();
     if (bytes != 0 && off + bytes > cap_bytes / 2) [[unlikely]]
     {
         static std::atomic warned{false};
@@ -353,7 +353,7 @@ T* GlobalVecHolder<T>::index_lookup(InT<T> value) noexcept
     const size_t slot = index_hash(value) & mask;
     for (int probe = 0; probe < index_max_probe; ++probe)
     {
-        T* entry = table->slots[(slot + probe) & mask].load(std::memory_order_acquire);
+        T* const entry = table->slots[(slot + probe) & mask].load(std::memory_order_acquire);
         if (entry == nullptr)
         {
             return nullptr; // empty slot => value is not indexed here
@@ -439,7 +439,7 @@ void GlobalVecHolder<T>::install_head()
     // (Coverity CID 661140).
     if (head.load(std::memory_order_relaxed) == nullptr)
     {
-        auto*       seg      = new Segment<T>();
+        auto* const seg      = new Segment<T>();
         Segment<T>* expected = nullptr;
         if (!head.compare_exchange_strong(expected, seg, std::memory_order_release, std::memory_order_relaxed))
         {
@@ -472,8 +472,8 @@ void GlobalVecHolder<T>::clear_if_last(int& n_second_values)
                 ++n_second_values;
             }
         }
-        auto owned = std::unique_ptr<Segment<T>>(seg);
-        seg        = owned->next;
+        const auto owned = std::unique_ptr<Segment<T>>(seg);
+        seg              = owned->next;
     }
 
     if (n_segs > 1)
@@ -541,7 +541,7 @@ void GlobalVecHolder<T>::region_init()
     // PROT_NONE for good, in every build: nothing is ever stored in the
     // region, so arr(i) on a chunk compressed to a second value faults
     // instead of reading a plausible zero, or of losing the write.
-    void* raw = mmap(nullptr, region_usable, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void* const raw = mmap(nullptr, region_usable, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (raw == MAP_FAILED) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot reserve the second-value region ({} MiB): {}",
@@ -559,7 +559,7 @@ void GlobalVecHolder<T>::region_init()
     // The value table: one T per identifier this run can hand out, plus [0].
     // Reserved the same way, so only the pages of identifiers actually handed
     // out are backed; alloc_chunk() constructs each value.
-    void* vals =
+    void* const vals =
         mmap(nullptr, value_table_bytes(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (vals == MAP_FAILED) [[unlikely]]
     {
@@ -577,7 +577,7 @@ void GlobalVecHolder<T>::region_reset() noexcept
 {
     free_ids.clear(); // the identifiers it lists go with the pages
     free_ids_count.store(0, std::memory_order_relaxed);
-    std::byte* base = region_begin.load(std::memory_order_relaxed);
+    const std::byte* base = region_begin.load(std::memory_order_relaxed);
     if (base == nullptr)
     {
         return;
@@ -620,7 +620,7 @@ GlobalVecHolder<T>::IndexTable* GlobalVecHolder<T>::index_grow() noexcept
         const std::size_t mask = cap - 1;
         for (std::size_t i = 0; i < old->cap; ++i)
         {
-            T* entry = old->slots[i].load(std::memory_order_relaxed);
+            T* const entry = old->slots[i].load(std::memory_order_relaxed);
             if (entry == nullptr)
             {
                 continue;
@@ -634,7 +634,7 @@ GlobalVecHolder<T>::IndexTable* GlobalVecHolder<T>::index_grow() noexcept
         }
         nt->used = old->used;
     }
-    IndexTable* raw = nt.get();
+    IndexTable* const raw = nt.get();
     index_generations.push_back(std::move(nt));
     index_table.store(raw, std::memory_order_release);
     return raw;
@@ -662,7 +662,7 @@ template <typename T>
     // Up to the record in the second-value table, which the reclaim's mark
     // scans: a reclaim must not run in between (LookupGuard).
     const typename VecHolder::LookupGuard in_flight;
-    T*                                    buf = find_or_register(second_v);
+    T* const                              buf = find_or_register(second_v);
     if (buf != nullptr) [[likely]]
     {
         second_value_slot.set_from_array(buf);
@@ -675,7 +675,7 @@ template <typename T>
                                                                                SecondValueRef<T> second_value_slot)
 {
     const typename VecHolder::LookupGuard in_flight; // as find_or_register_second_value()
-    T*                                    buf = find_or_register(second_v);
+    T* const                              buf = find_or_register(second_v);
     if (buf != nullptr) [[likely]]
     {
         second_value_slot.set_from_array_release(buf);
@@ -828,7 +828,7 @@ template <typename T>
     // Not present: append. The list is append-only between clears, so the
     // first free slot is last_seg->used (or slot 0 of a fresh segment).
     // create() guarantees head is never nullptr here.
-    T* buf = alloc_chunk(second_v); // value_by_id[] BEFORE publication
+    T* const buf = alloc_chunk(second_v); // value_by_id[] BEFORE publication
     if (buf == nullptr) [[unlikely]]
     {
         return nullptr; // no identifier left: nothing registered, nothing appended
