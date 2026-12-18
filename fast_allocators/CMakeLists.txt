@@ -65,9 +65,11 @@ target_sources(fast_allocators PRIVATE
   ${ALLOCATORS_INTERNAL_HEADERS}
 )
 
+# PIC: the installed .a can be linked into a user's shared object.
 set_target_properties(fast_allocators PROPERTIES
   VERSION ${ALLOCATORS_VERSION}
   SOVERSION ${ALLOCATORS_MAJOR_VERSION}
+  POSITION_INDEPENDENT_CODE ON
 )
 
 # NVHPC: CMake's compile-feature table for nvc++ 26.3 doesn't advertise
