@@ -90,7 +90,7 @@ class Materialisations
 /// @brief Count one materialisation of the array whose allocation key is
 ///        @p key (dynamic builds; key 0, the shared pool, is not counted).
 template <typename T>
-inline void note_materialisation([[maybe_unused]] int thr, [[maybe_unused]] unsigned key) noexcept
+void note_materialisation([[maybe_unused]] int thr, [[maybe_unused]] unsigned key) noexcept
 {
     if constexpr (build_config::chunk_dynamic)
     {

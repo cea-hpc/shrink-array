@@ -902,7 +902,7 @@ template <typename Derived>
 }
 
 template <typename Derived>
-inline void zero_any::ArrayImpl<Derived>::acquire_second_value_registry()
+void zero_any::ArrayImpl<Derived>::acquire_second_value_registry()
 {
     if (!holds_second_value_registry_)
     {

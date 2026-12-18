@@ -101,7 +101,7 @@ inline void TCSlab<Links>::alloc_block(void* block)
 }
 
 template <FreeLinks Links>
-inline void TCSlab<Links>::destroy()
+void TCSlab<Links>::destroy()
 {
     if constexpr (side_links)
     {
@@ -116,7 +116,7 @@ inline void TCSlab<Links>::destroy()
 }
 
 template <FreeLinks Links>
-inline void TCSlab<Links>::init(int elem_size, uintptr_t block_bytes, void* block)
+void TCSlab<Links>::init(int elem_size, uintptr_t block_bytes, void* block)
 {
     if constexpr (!side_links)
     {

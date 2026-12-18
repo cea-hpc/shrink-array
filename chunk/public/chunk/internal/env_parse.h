@@ -117,7 +117,7 @@ template <typename T>
  *        warning), or @p fallback when it is not a number of type T.
  */
 template <typename T>
-[[nodiscard]] inline T arg_number(const char* text, T fallback, const char* what) noexcept
+[[nodiscard]] T arg_number(const char* text, T fallback, const char* what) noexcept
 {
     if (T value{}; parse_number(text, value))
     {

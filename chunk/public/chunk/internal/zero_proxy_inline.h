@@ -264,7 +264,7 @@ namespace internal
 /// @param where     Replay body, for the message.
 /// @param elem_offset       Element offset, for the message.
 template <typename ChunkT, typename T>
-inline void check_replay_store([[maybe_unused]] ChunkT&     chunk,
+void check_replay_store([[maybe_unused]] ChunkT&     chunk,
                         [[maybe_unused]] const T*    stored_to,
                         [[maybe_unused]] const char* where,
                         [[maybe_unused]] int         elem_offset) noexcept

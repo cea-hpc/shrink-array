@@ -166,7 +166,7 @@ inline ChunkStatsThr& chunk_stats_slot(int variant) noexcept
 
 /// @brief Count one fresh allocation.
 template <typename C>
-inline void inc_chunk_alloc() noexcept
+void inc_chunk_alloc() noexcept
 {
     chunk_stats_slot(C::stat_variant).alloc++;
 }
@@ -482,7 +482,7 @@ inline std::array<std::map<unsigned int, long>, chunk_stats_n_variant> g_chunk_s
  * @param size The array's current chunk size.
  */
 template <typename C>
-inline void record_chunk_size_at_exit(unsigned int size) noexcept
+void record_chunk_size_at_exit(unsigned int size) noexcept
 {
     if constexpr (build_config::chunk_dynamic && chunk_config::stats)
     {
