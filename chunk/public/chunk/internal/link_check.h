@@ -145,15 +145,15 @@ inline void shared_settings() noexcept
 #endif
     thread_sanitizer<CHUNK_LINK_CHECK_TSAN>();
     address_sanitizer<FAST_ALLOC_SLAB_META_GLOBAL != 0>();
-    dirty_word_align<static_cast<std::size_t>(CHUNK_DIRTY_WORD_ALIGN)>();
-    read_reclaim_slots<static_cast<int>(CHUNK_READ_RECLAIM_SLOTS)>();
-    stats_max_threads<static_cast<int>(CHUNK_STATS_MAX_THR)>();
-    second_value_region_bytes<static_cast<std::size_t>(CHUNK_SECOND_VALUE_REGION_BYTES)>();
-    second_value_max_ids<static_cast<std::size_t>(CHUNK_SECOND_VALUE_MAX_IDS)>();
-    second_value_lookup_log2<static_cast<int>(CHUNK_SECOND_VALUE_LOOKUP_LOG2)>();
-    motif_region_bytes<static_cast<std::size_t>(CHUNK_MOTIF_REGION_BYTES)>();
-    motif_segment_bytes<static_cast<std::size_t>(CHUNK_MOTIF_SEGMENT_BYTES)>();
-    fast_alloc_std_alloc<FAST_ALLOC_ABI_STD_ALLOC != 0>();
-    fast_alloc_simd_size<static_cast<std::size_t>(FAST_ALLOC_SIMD_SZ)>();
+    dirty_word_align<CHUNK_DIRTY_WORD_ALIGN>();
+    read_reclaim_slots<CHUNK_READ_RECLAIM_SLOTS>();
+    stats_max_threads<CHUNK_STATS_MAX_THR>();
+    second_value_region_bytes<CHUNK_SECOND_VALUE_REGION_BYTES>();
+    second_value_max_ids<CHUNK_SECOND_VALUE_MAX_IDS>();
+    second_value_lookup_log2<CHUNK_SECOND_VALUE_LOOKUP_LOG2>();
+    motif_region_bytes<CHUNK_MOTIF_REGION_BYTES>();
+    motif_segment_bytes<CHUNK_MOTIF_SEGMENT_BYTES>();
+    fast_alloc_std_alloc<fast_alloc::abi_settings::std_alloc>();
+    fast_alloc_simd_size<FAST_ALLOC_SIMD_SZ>();
 }
 } // namespace shrink_array::link_check

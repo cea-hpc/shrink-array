@@ -92,14 +92,14 @@ template void fast_allocators_version<FAST_ALLOC_OPT_VERSION_MAJOR,
 #endif
 template void thread_sanitizer<CHUNK_LINK_CHECK_TSAN>() noexcept;
 template void address_sanitizer<FAST_ALLOC_SLAB_META_GLOBAL != 0>() noexcept;
-template void dirty_word_align<static_cast<std::size_t>(CHUNK_DIRTY_WORD_ALIGN)>() noexcept;
-template void read_reclaim_slots<static_cast<int>(CHUNK_READ_RECLAIM_SLOTS)>() noexcept;
-template void stats_max_threads<static_cast<int>(CHUNK_STATS_MAX_THR)>() noexcept;
-template void second_value_region_bytes<static_cast<std::size_t>(CHUNK_SECOND_VALUE_REGION_BYTES)>() noexcept;
-template void second_value_max_ids<static_cast<std::size_t>(CHUNK_SECOND_VALUE_MAX_IDS)>() noexcept;
-template void second_value_lookup_log2<static_cast<int>(CHUNK_SECOND_VALUE_LOOKUP_LOG2)>() noexcept;
-template void motif_region_bytes<static_cast<std::size_t>(CHUNK_MOTIF_REGION_BYTES)>() noexcept;
-template void motif_segment_bytes<static_cast<std::size_t>(CHUNK_MOTIF_SEGMENT_BYTES)>() noexcept;
-template void fast_alloc_std_alloc<FAST_ALLOC_ABI_STD_ALLOC != 0>() noexcept;
-template void fast_alloc_simd_size<static_cast<std::size_t>(FAST_ALLOC_SIMD_SZ)>() noexcept;
+template void dirty_word_align<CHUNK_DIRTY_WORD_ALIGN>() noexcept;
+template void read_reclaim_slots<CHUNK_READ_RECLAIM_SLOTS>() noexcept;
+template void stats_max_threads<CHUNK_STATS_MAX_THR>() noexcept;
+template void second_value_region_bytes<CHUNK_SECOND_VALUE_REGION_BYTES>() noexcept;
+template void second_value_max_ids<CHUNK_SECOND_VALUE_MAX_IDS>() noexcept;
+template void second_value_lookup_log2<CHUNK_SECOND_VALUE_LOOKUP_LOG2>() noexcept;
+template void motif_region_bytes<CHUNK_MOTIF_REGION_BYTES>() noexcept;
+template void motif_segment_bytes<CHUNK_MOTIF_SEGMENT_BYTES>() noexcept;
+template void fast_alloc_std_alloc<fast_alloc::abi_settings::std_alloc>() noexcept;
+template void fast_alloc_simd_size<FAST_ALLOC_SIMD_SZ>() noexcept;
 } // namespace shrink_array::link_check

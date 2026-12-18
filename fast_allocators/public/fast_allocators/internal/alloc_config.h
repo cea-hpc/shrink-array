@@ -27,7 +27,7 @@
  */
 
 #include "fast_allocators/build_options.h"         // FAST_ALLOC_OPT_*: the options the library was built with
-#include "fast_allocators/internal/abi_settings.h" // FAST_ALLOC_ABI_STD_ALLOC
+#include "fast_allocators/internal/abi_settings.h" // abi_settings::std_alloc
 #include "fast_allocators/internal/pmp_runtime.h"  // pmp::threaded (checked against FAST_ALLOC_OPT_THREADED)
 
 namespace fast_alloc::alloc_config
@@ -35,7 +35,7 @@ namespace fast_alloc::alloc_config
 
 /// @brief Built against `new[]`/`delete[]` rather than the slab allocator
 ///        (-DFAST_ALLOC_STD_ALLOC: a header-only use without the library).
-inline constexpr bool use_std_alloc = FAST_ALLOC_ABI_STD_ALLOC != 0;
+inline constexpr bool use_std_alloc = abi_settings::std_alloc;
 
 /// @brief Built with the slab machinery. The complement of #use_std_alloc.
 inline constexpr bool use_slabs = !use_std_alloc;

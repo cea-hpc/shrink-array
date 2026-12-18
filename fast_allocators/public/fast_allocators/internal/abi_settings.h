@@ -28,12 +28,15 @@
  * link_check.h can read them.
  */
 
-/// @brief 1 under -DFAST_ALLOC_STD_ALLOC: `new[]`/`delete[]` instead of the slab allocator.
+namespace fast_alloc::abi_settings
+{
+/// @brief True under -DFAST_ALLOC_STD_ALLOC: `new[]`/`delete[]` instead of the slab allocator.
 #ifdef FAST_ALLOC_STD_ALLOC
-    #define FAST_ALLOC_ABI_STD_ALLOC 1
+inline constexpr bool std_alloc = true;
 #else
-    #define FAST_ALLOC_ABI_STD_ALLOC 0
+inline constexpr bool std_alloc = false;
 #endif
+} // namespace fast_alloc::abi_settings
 
 /// @brief Alignment of the aligned allocations and of the aligned bucket ladder, in bytes.
 #ifndef FAST_ALLOC_SIMD_SZ
