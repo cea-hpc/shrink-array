@@ -161,6 +161,11 @@ the tag's checksum to the recipe.
   `.github/gcovr-requirements.txt`, which Dependabot now keeps up to date, as it does the actions
   (audit D8, the rest).
 
+- Documentation (audit E4, E5): `docs/api.md` presents `ValueIdentity<T>` and
+  `CHUNK_VALUE_IDENTITY`, already public in `docs/getting_started.md` and `scripts/public_api.txt`;
+  `docs/design.md` sends the phase contract to `chunk/phases.h` and `docs/api.md` §6, and
+  `docs/threading_backends.md` is cited as the plan of the `threads` branch, not as the contract.
+
 - Removed: three compilation macros that no build, test or script ever set.
   `SHRINK_AGGRESSIVE_INLINE` (`__attribute__((flatten))` on the element accessors);
   `CHUNK_TUNING_LEVEL`, whose levels 1 and 2 changed zero_or_value's compression thresholds

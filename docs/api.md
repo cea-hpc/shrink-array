@@ -34,6 +34,13 @@ All names are in namespace `shrink_array`, `build_config` and `chunk_config` inc
 that of the linked library (`shrink_array::zero_any`, ...); `chunk_config::use_zero`,
 `chunk_config::use_zero_or_value` and `chunk_config::use_zero_any` tell which, at compile time.
 
+An element reads back the bits written: values compare with `same_value()`, bit by bit for
+`float`, `double`, `std::complex` and `std::array` (`-0.0` is not `+0.0`), with `==` for the
+members of an aggregate. `ValueIdentity<T>` (`chunk/value_identity.h`) is the customisation
+point that changes this for a type: specialise it, or write `CHUNK_VALUE_IDENTITY(Point3, x, y,
+z);` after the type, every member in order, to keep the sign of a zero member
+([getting started](getting_started.md)).
+
 ## 3. Container operations
 
 What a `std::vector` has, with the differences that matter. **(S)** marks a sequential point:

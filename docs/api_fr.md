@@ -34,6 +34,13 @@ Tous les noms sont dans l'espace de noms `shrink_array`, `build_config` et `chun
 celle de la bibliothèque liée (`shrink_array::zero_any`, ...) ; `chunk_config::use_zero`,
 `chunk_config::use_zero_or_value` et `chunk_config::use_zero_any` indiquent laquelle, à la compilation.
 
+Un élément relit les bits écrits : les valeurs se comparent avec `same_value()`, bit à bit pour
+`float`, `double`, `std::complex` et `std::array` (`-0.0` n'est pas `+0.0`), avec `==` pour les
+membres d'un agrégat. `ValueIdentity<T>` (`chunk/value_identity.h`) est le point de
+personnalisation qui change cela pour un type : le spécialiser, ou écrire
+`CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le type, tous les membres dans l'ordre, pour garder
+le signe d'un membre nul ([prise en main](getting_started_fr.md)).
+
 ## 3. Opérations du conteneur
 
 Les opérations d'un `std::vector`, avec les différences importantes. **(S)** marque un point
