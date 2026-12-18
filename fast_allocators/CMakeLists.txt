@@ -75,10 +75,12 @@ set_target_properties(fast_allocators PROPERTIES
 # C++20. Set the standard flag directly for NVHPC; keep the portable feature
 # request for every other compiler. Kept inline (not a shared root-level helper)
 # so this file still configures when built standalone via its own project().
+# PUBLIC: the installed headers need C++20 too (concepts, <bit>, jthread), so a
+# consumer of fast_allocators::fast_allocators alone gets it.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
-  target_compile_options(fast_allocators PRIVATE -std=gnu++20)
+  target_compile_options(fast_allocators PUBLIC -std=gnu++20)
 else()
-  target_compile_features(fast_allocators PRIVATE cxx_std_20)
+  target_compile_features(fast_allocators PUBLIC cxx_std_20)
 endif()
 
 # --- fast_allocators/build_options.h -------------------------------------
