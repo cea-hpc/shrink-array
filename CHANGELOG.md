@@ -239,6 +239,13 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `parallel_phase([] {})` ends the phase again in the OMPT builds (clang with libomp). At -O2 and
+  above, LLVM's OpenMPOpt deleted the region because it had no side effect, so there was no
+  `parallel_end` callback and no phase end: the chunks zeroed by serial writes stayed materialised.
+  The team body now has a compiler fence, which emits no instruction. In `rechunk_validation`, the
+  serial pass of `max-size` now ends the phase that its writes opened. This fixes the 9 `dyn`
+  failures (`pool_accounting_validation_*_dyn_*`, `rechunk_validation_*_dyn_max-size`) seen with
+  clang 22 and 23.
 - The README and `docs/getting_started.md` say that a build of the repository is tuned for the machine
   that compiles it, and how to install for others (`-DCHUNK_NATIVE_TUNING=OFF`).
 - The source checks cover what they say (audit D10): license headers on the `.c`, `.cu`, YAML, TOML and

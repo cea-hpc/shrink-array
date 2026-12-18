@@ -715,6 +715,16 @@ int check_max_size(const char* label)
                            }
                        });
         drain_compression_backlog();
+        // OMPT: the phase ends at a region's end, and the serial pass opens none --
+        // the check's written_chunk_count() would count before its own region's end
+        // compresses. An empty phase closes the one these writes opened.
+        if constexpr (build_config::threaded && !build_config::needs_explicit_phases)
+        {
+            if (!g_parallel)
+            {
+                shrink_array::parallel_phase([] {});
+            }
+        }
         if constexpr (!build_config::threaded)
         {
             shrink_array::finalize_parallel_phase(); // serial zero_any: its queue
