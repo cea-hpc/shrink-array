@@ -252,7 +252,17 @@ void finalize_parallel_phase()
     if constexpr (build_config::threaded && chunk_config::is_shrink_enabled)
     {
         auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
+        // Callbacks suspended, as around the compression passes: the drain
+        // regions flush_all_deferred() opens are top-level, and the OMPT
+        // parallel_end of each would run a phase end of its own -- a
+        // compression pass over every type while this type's later drain
+        // passes, the other types' queued ops and reset_all() still wait.
+        // Under OMPT those regions open only for ops that outlived the
+        // region's implicit barrier (each rank drains its own queue at its
+        // begin): rare, not reproduced, closed by construction here.
+        chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
         type_registry.flush_all_deferred(false);
+        chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
 
         reset_all();
         // Std backend: the op pools of the application threads that exited

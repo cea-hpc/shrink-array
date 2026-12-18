@@ -60,6 +60,11 @@
 //   B. re-runs itself with `--nested-active`: max-active-levels 2 and a
 //      2-thread inner team writing the arrays, which must stop with the
 //      "nested ACTIVE" invariant failure.
+//   F. with arrays alive, regions that never touch them: two active levels
+//      (max-active-levels 2), then a team past the thread capacity. They must
+//      run: under OMPT the implicit-task callback seeded every thread's rank
+//      and stopped the program at the inner team's or the extra threads'
+//      start (a threaded BLAS or a solver's inner team, in a real program).
 // In a serial build there is no nesting: A, C and D run single-threaded, B is
 // skipped.
 //
@@ -68,6 +73,7 @@
 // entries do), or the per-thread capacity refuses rank 3 -- rightly.
 // ============================================================================
 
+#include <atomic> // std::atomic (F: the threads that ran)
 #include <cstdio> // std::fflush, stdout
 #include <string> // std::string, std::to_string
 #include <vector> // std::vector
@@ -215,6 +221,33 @@ static long run_nested(Array<int>& arr, std::vector<int>& ref, int rounds, Inner
     return 0;
 }
 
+/// F: regions the arrays have no rank for, which never touch them: two
+/// active levels, then a team past the thread capacity. The threads that
+/// ran, counted; reaching the end is the test.
+[[maybe_unused]] static int run_untouched_teams() // OpenMP builds only
+{
+    std::atomic<int> nested{0};
+    chunk_pmp_set_max_active_levels(2);
+#pragma omp parallel num_threads(2)
+    {
+#pragma omp parallel num_threads(2)
+        {
+            nested.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    chunk_pmp_set_max_active_levels(1);
+
+    const int        wide = CHUNK_PMP_THREAD_CAPACITY + 2;
+    std::atomic<int> ran{0};
+#pragma omp parallel num_threads(wide)
+    {
+        ran.fetch_add(1, std::memory_order_relaxed);
+    }
+    println("[F untouched teams] two active levels: {} threads; a team of {} past the capacity {}: {} threads",
+            nested.load(), wide, CHUNK_PMP_THREAD_CAPACITY, ran.load());
+    return nested.load() > 0 && ran.load() > 0 ? 0 : 1;
+}
+
 /// E: every chunk written by the four threads at once; the elements that did
 /// not read back what their thread had just written, plus those not zero at
 /// the end.
@@ -310,6 +343,7 @@ static int run_body(int argc, char** argv)
         println("[E shared chunks] the team of 4 on every chunk: {} wrong", shared_bad);
         fails += shared_bad;
         fails += check_nested_active(argv[0]);
+        fails += run_untouched_teams();
     }
 
     if (fails)

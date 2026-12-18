@@ -239,6 +239,17 @@ void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*
         shrink_array::g_fast_omp_rank = -1; // recomputed on the next get_thr_rank_fast()
         return;
     }
+    // A thread the arrays have no rank for -- in a second ACTIVE level, or past
+    // the thread capacity -- may run code that never touches them (a threaded
+    // BLAS, a solver's inner team): seeding its rank here would stop the
+    // program (chunk_pmp_library_rank, chunk_pmp_checked_rank). Left at -1:
+    // its first access to an array stops it, in get_thr_rank_fast(), with the
+    // same message.
+    if (omp_get_active_level() > 1 || shrink_array::chunk_pmp_library_rank() >= shrink_array::chunk_thread_capacity())
+    {
+        shrink_array::g_fast_omp_rank = -1;
+        return;
+    }
     // ompt_scope_begin is the start of the thread's work in the parallel region:
     // seed the thread-local rank cache (and arm the phase guard).
     shrink_array::begin_parallel_phase();
@@ -439,6 +450,14 @@ void on_barrier_end(ompt_sync_region_t    kind,
     // barriers and its end flush. After the return above: here the thread is
     // still in its team, so omp_get_level() reads a live one.
     if (omp_in_parallel() && omp_get_level() > 1)
+    {
+        return;
+    }
+    // A thread past the thread capacity (on_implicit_task left its rank at -1):
+    // it has no queue to flush, and the flush's rank lookup would stop the
+    // program in a team that never touches the arrays.
+    if (shrink_array::g_fast_omp_rank < 0 &&
+        shrink_array::chunk_pmp_library_rank() >= shrink_array::chunk_thread_capacity())
     {
         return;
     }
