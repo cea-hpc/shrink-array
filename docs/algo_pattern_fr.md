@@ -96,14 +96,16 @@ de lecture de chaque élément.
   identifiants sont réutilisés, l'index reconstruit et la table de probation vidée. Un segment
   resté sans motif revient à la région : ses pages au système, le segment à la prochaine taille
   qui en demande un. Un seul motif survivant garde tout son segment, et rien n'est rendu sans
-  appel.
+  appel. `reclaim_motifs()`, les motifs seuls, est refusé dans une région parallèle et compté
+  (`MotifStats::refused_parallel`), comme la récupération des constantes.
 
 ## 4. Quand un chunk devient candidat à la compression
 
 Le seul signal, ce sont les écritures, et une connectivité est écrite une fois, souvent dans
 l'ordre. Aux critères de `zero_any`, `pattern` ajoute la **règle de complétion** : une écriture du
 **premier ou du dernier élément** d'un chunk le met en file
-(`pattern::Proxy::is_completion_write()`, dans le pré-filtre rapide et dans le prédicat). Le
+(`pattern::Proxy::is_completion_write()`, dans le pré-filtre rapide et dans le prédicat) ; sur le
+dernier chunk partiel d'un tableau, le dernier élément avant `size()`. Le
 balayage dit si le chunk est vraiment un motif ; un chunk mis en file trop tôt est réexaminé à la
 prochaine écriture de ces positions. La règle rattrape aussi les chunks uniformes que le marquage
 de `zero_any` manque (une dernière écriture sur un élément dont l'ancienne valeur n'était aucune

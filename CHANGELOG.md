@@ -262,6 +262,17 @@ the tag's checksum to the recipe.
   allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
   while another read the configuration raced on it.
 
+- `pattern::Array`:
+  - `install_motif()` (and `import_chunk()` of a motif) left the chunk typed as the first value:
+    a path that rebuilds a constant chunk from its type would have read it as zeros. It is
+    typed as a motif, as a compression types it.
+  - The completion rule now also queues the write of the last element below `size()` of an
+    array's partial last chunk, whose tail is never written; before, only the chunk's own last
+    element counted, and such a chunk filled in order was never queued.
+  - `reclaim_motifs()` is refused inside a parallel region and counted in
+    `MotifStats::refused_parallel`. It ran there, where its mark can miss a chunk compressed
+    meanwhile, and the motif of that chunk be handed to another.
+
 - `docs/getting_started.md` (+ `_fr`): the phase example shows the `if constexpr
   (needs_explicit_phases)` that the text referred to as "as above", and `getting_started_ompt` is
   said to refuse an OpenMP library without OMPT, not every library without it (a serial build
