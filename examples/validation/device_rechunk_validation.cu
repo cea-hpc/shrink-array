@@ -59,8 +59,8 @@
 #include <string>    // std::string (run_demand)
 #include <vector>    // std::vector
 
-#include "chunk/device/backend.h"   // allocate, copy, release, synchronize
-#include "chunk/device/dyn_array.h"        // DynArray, the per-variant DeviceDynArray
+#include "chunk/device/backend.h"         // allocate, copy, release, synchronize
+#include "chunk/device/dyn_array.h"       // DynArray, the per-variant DeviceDynArray
 #include "chunk/device/rechunk_decider.h" // RechunkDecider, RechunkPolicy
 
 namespace sa = shrink_array;
@@ -148,10 +148,10 @@ __global__ void ramp(W w, std::int64_t m)
 void run_demand()
 {
     std::printf("[phase demand across a re-chunk, zero_any double]\n");
-    const std::int64_t                  n = std::int64_t{1} << 20;
-    const std::int64_t                  m = 400000;
+    const std::int64_t                   n = std::int64_t{1} << 20;
+    const std::int64_t                   m = 400000;
     sa::zero_any::DeviceDynArray<double> a(n, 1024);
-    const auto                          phase = [&]()
+    const auto                           phase = [&]()
     {
         a.visit([&](auto& x) { ramp<<<512, 256>>>(x.writer(), m); });
         a.visit([](auto& x) { x.finish(); });
@@ -162,8 +162,8 @@ void run_demand()
     const unsigned long long before = a.visit([](const auto& x) { return x.phase_demand(); });
     a.rechunk_to(256);
     const unsigned long long after = a.visit([](const auto& x) { return x.phase_demand(); });
-    bool        threw = false;
-    std::string what;
+    bool                     threw = false;
+    std::string              what;
     try
     {
         phase();
@@ -287,7 +287,7 @@ void run(const char* name, unsigned int start)
         {
             threw = true;
         }
-        A e(0, 256);
+        A          e(0, 256);
         const bool done = e.set_chunk_size(2048) && e.chunk_size() == 2048;
         expect(refused && threw && done && a.to_host() == m,
                "set_chunk_size(): refused with elements, done when empty; rechunk_to(300) throws");
@@ -330,6 +330,74 @@ void run(const char* name, unsigned int start)
         expect(a.to_host() == mm && b.to_host() == mm && bad == 0, line);
     }
     sd::release(d);
+}
+
+/// @brief An ArrayState of @p n elements at chunk size @p cs, every chunk at T{}, no second
+///        value: what assign() at another chunk size gets.
+template <typename T>
+sa::ArrayState<T> zero_state(std::int64_t n, unsigned int cs)
+{
+    sa::ArrayState<T> st;
+    st.size       = static_cast<std::size_t>(n);
+    st.chunk_size = cs;
+    st.chunks.resize(static_cast<std::size_t>((n + cs - 1) / cs));
+    return st;
+}
+
+/// @brief set_chunk_size() and assign() at another chunk size build a new device::Array: the
+///        second value (zero_or_value) and the CompressOnly list (zero_any) go with it, as
+///        with a re-chunk or assign() at the same size. Each is checked by its value and by
+///        what a compression then folds: a whole array at 2.5 folds to a second value of
+///        2.5; one at 7.0, outside the list {2.5}, stays materialised.
+void run_settings_kept()
+{
+    std::printf("[settings kept: set_chunk_size, assign at another size]\n");
+    constexpr std::int64_t n = 8 * 2048;
+    char                   line[200];
+    {
+        using A = sa::zero_or_value::DeviceDynArray<double>;
+        A e(0, 256);
+        e.set_second_value(2.5);
+        const bool moved = e.set_chunk_size(1024);
+        e.resize(n);
+        sd::fill_range(e, 0, n, 2.5);
+        e.compress();
+        std::snprintf(line, sizeof line, "zero_or_value, set_chunk_size(): second value %g, %llu materialised (0)",
+                      e.second_value(), e.materialised());
+        expect(moved && e.chunk_size() == 1024 && e.second_value() == 2.5 && e.materialised() == 0, line);
+
+        A a(n, 256);
+        a.set_second_value(2.5);
+        a.assign(zero_state<double>(n, 1024));
+        sd::fill_range(a, 0, n, 2.5);
+        a.compress();
+        std::snprintf(line, sizeof line,
+                      "zero_or_value, assign() at 1024 from 256: second value %g, %llu materialised (0)",
+                      a.second_value(), a.materialised());
+        expect(a.chunk_size() == 1024 && a.second_value() == 2.5 && a.materialised() == 0, line);
+    }
+    {
+        using A           = sa::zero_any::DeviceDynArray<double>;
+        const auto listed = [](const A& x)
+        { return x.compress_only_values().size() == 1 && x.compress_only_values()[0] == 2.5; };
+        constexpr unsigned chunks = n / 1024;
+        A                  e(0, sa::CompressOnly<double>{2.5}, 256);
+        const bool         moved = e.set_chunk_size(1024);
+        e.resize(n);
+        sd::fill_range(e, 0, n, 7.0);
+        e.compress();
+        std::snprintf(line, sizeof line, "zero_any, set_chunk_size(): the list {2.5} kept, %llu materialised (%u)",
+                      e.materialised(), chunks);
+        expect(moved && e.chunk_size() == 1024 && listed(e) && e.materialised() == chunks, line);
+
+        A a(n, sa::CompressOnly<double>{2.5}, 256);
+        a.assign(zero_state<double>(n, 1024));
+        sd::fill_range(a, 0, n, 7.0);
+        a.compress();
+        std::snprintf(line, sizeof line, "zero_any, assign() at 1024 from 256: the list kept, %llu materialised (%u)",
+                      a.materialised(), chunks);
+        expect(a.chunk_size() == 1024 && listed(a) && a.materialised() == chunks, line);
+    }
 }
 
 /// @brief A report at current size @p cur over 256..2048 whose model memory is @p mib (MiB)
@@ -403,7 +471,7 @@ void run_decider()
         const int          key      = 0;
         const double       small[4] = {95, 100, 100, 100}; // 5 % from 512: under the 15 % deadband
         const bool         moved    = d.observe(&key, 0, report(512, small)).act;
-        const bool due1 = d.due(&key, 1), due2 = d.due(&key, 2);
+        const bool         due1 = d.due(&key, 1), due2 = d.due(&key, 2);
         (void)d.observe(&key, 2, report(512, small)); // settled again: next look 4 ticks on
         const bool due5 = d.due(&key, 5), due6 = d.due(&key, 6);
         expect(!moved && !due1 && due2 && !due5 && due6, "deadband: no move; back-off 2 then 4 ticks between analyses");
@@ -419,7 +487,7 @@ void run_decider()
         {
             m = m || d.observe(&key, t, report(256, mid)).act;
         }
-        sd::RechunkDecider d2;
+        sd::RechunkDecider          d2;
         sd::RechunkDecider::Verdict v{};
         for (int t = 0; t < 3; ++t)
         {
@@ -431,12 +499,13 @@ void run_decider()
     {
         // consider() on a DynArray of 2^20 ints, half constant runs of 300 (uniform at 256,
         // not above), half materialised: the best is a fine size; applied, then under dry run.
-        using A               = sa::zero_any::DeviceDynArray<int>;
-        const std::int64_t n  = std::int64_t{1} << 20;
+        using A              = sa::zero_any::DeviceDynArray<int>;
+        const std::int64_t n = std::int64_t{1} << 20;
         std::vector<int>   m(static_cast<std::size_t>(n));
         for (std::int64_t i = 0; i < n; ++i)
         {
-            m[static_cast<std::size_t>(i)] = i < n / 2 ? static_cast<int>((i / 256) % 7) : static_cast<int>(i * 7919 % 1000);
+            m[static_cast<std::size_t>(i)] =
+                i < n / 2 ? static_cast<int>((i / 256) % 7) : static_cast<int>(i * 7919 % 1000);
         }
         sd::RechunkPolicy pol;
         pol.stability_ticks = 1;
@@ -447,7 +516,7 @@ void run_decider()
         {
             pol.dry_run = dry;
             A    a(n, 1024);
-            int* d      = sd::allocate<int>(static_cast<std::size_t>(n));
+            int* d = sd::allocate<int>(static_cast<std::size_t>(n));
             sd::copy(d, m.data(), static_cast<std::size_t>(n));
             sd::copy_range(a, 0, n, d);
             (void)a.compress();
@@ -458,11 +527,11 @@ void run_decider()
             sd::RechunkDecider        dec(pol);
             const bool                act = dec.consider(a, 0, "a");
             const unsigned int        now = a.chunk_size();
-            char line[200];
+            char                      line[200];
             std::snprintf(line, sizeof line, "consider()%s: best %u, decided %d, chunk size now %u, %zu event(s)",
                           dry ? " under dry_run" : "", best, act ? 1 : 0, now, dec.events().size());
-            expect(best != 1024 && act && dec.events().size() == 1 && now == (dry ? 1024U : best) &&
-                       a.to_host() == m && dec.analyses() == 1,
+            expect(best != 1024 && act && dec.events().size() == 1 && now == (dry ? 1024U : best) && a.to_host() == m &&
+                       dec.analyses() == 1,
                    line);
             if (!dry)
             {
@@ -521,7 +590,8 @@ void run_decider_reuse()
         const A* const second = &room.emplace(n, 1024);
         sd::copy_range(*room, 0, n, d);
         (void)room->compress();
-        expect(first == second && room->instance_serial() != first_serial, "a second array at the same address: another number");
+        expect(first == second && room->instance_serial() != first_serial,
+               "a second array at the same address: another number");
         expect(!moved && looks == 3 && decides(dec, *room, 7, 9) && dec.tracked() == 1,
                "the second array starts afresh: decided before the first one's next look");
     }
@@ -552,8 +622,8 @@ void run_full_arena()
     {
         sa::zero_any::DeviceDynArray<double> a(n, 512);
         a.rechunk_to(to);
-        const auto buffers = [&] { return a.visit([](const auto& x) { return x.arena().buffers(); }); };
-        const unsigned long long small = buffers();
+        const auto               buffers = [&] { return a.visit([](const auto& x) { return x.arena().buffers(); }); };
+        const unsigned long long small   = buffers();
         std::string              what;
         try
         {
@@ -564,13 +634,14 @@ void run_full_arena()
         {
             what = e.what();
         }
-        const std::vector<double> got = a.to_host();
+        const std::vector<double>            got = a.to_host();
         sa::zero_any::DeviceDynArray<double> want(n, 512);
         want.visit([&](auto& x) { ramp<<<512, 256>>>(x.writer(), n); });
         want.visit([](auto& x) { x.finish(); });
-        std::snprintf(line, sizeof line, "512 -> %u: %llu buffers, %llu after the whole phase: %s", to, small, buffers(),
-                      what.empty() ? "no write lost" : what.c_str());
-        expect(what.empty() && got == want.to_host() && small < 8 && buffers() == static_cast<unsigned long long>(n / to),
+        std::snprintf(line, sizeof line, "512 -> %u: %llu buffers, %llu after the whole phase: %s", to, small,
+                      buffers(), what.empty() ? "no write lost" : what.c_str());
+        expect(what.empty() && got == want.to_host() && small < 8 &&
+                   buffers() == static_cast<unsigned long long>(n / to),
                line);
     }
     const sd::Array<double, 1024, sd::Variant::zero_any> b(n, 4, 0.0, 50000);
@@ -599,6 +670,7 @@ int main()
         run_decider_reuse();
         run_demand();
         run_full_arena();
+        run_settings_kept();
     }
     catch (const std::exception& e)
     {

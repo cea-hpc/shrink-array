@@ -180,6 +180,13 @@ the tag's checksum to the recipe.
   index now; `kokkos_adaptor.h` says a program's own loops past 2^31 - 1 need one too.
   `kokkos_validation`, "steps past 2^31" (2^31 + 2053 zeros, written around 2^31).
 
+- GPU: `DynArray::set_chunk_size()` and `DynArray::assign()` at another chunk size dropped the
+  second value (zero_or_value) and the CompressOnly list (zero_any): the new `device::Array` they
+  build started without them, so chunks folded to `T{}` instead of the second value, or to values
+  outside the list. They carry both now, as a re-chunk and `assign()` at the same size did; a
+  state's own second value still replaces the array's. `device_rechunk_validation`, "settings
+  kept".
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the

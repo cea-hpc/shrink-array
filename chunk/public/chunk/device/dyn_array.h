@@ -244,7 +244,9 @@ class DynArray
     }
 
     /// @brief Makes this array the one @p state describes, at @p state's chunk size (a new
-    ///        array if it is not the current one).
+    ///        array if it is not the current one, with this one's second value and
+    ///        CompressOnly list, as at the same size: @p state's second value, when it has
+    ///        one, replaces this one's).
     /// @throws std::invalid_argument if that size is not one of the sizes; std::runtime_error
     ///         as device::Array::assign() (another size).
     void assign(const ArrayState<T>& state);
@@ -290,6 +292,7 @@ class DynArray
     /**
      * @brief The geometry of an EMPTY array (the host's set_chunk_size()): true if it is now
      *        @p s; false, nothing changed, if the array has elements (rechunk_to() moves them).
+     *        The second value and the CompressOnly list stay.
      * @throws std::invalid_argument if @p s is not one of the sizes.
      */
     bool set_chunk_size(unsigned int s);
@@ -352,6 +355,22 @@ class DynArray
         return h;
     }
 
+    /// @brief A new array @p dst of another chunk size takes this one's settings: the second
+    ///        value (zero_or_value) and the CompressOnly list (zero_any), as a re-chunk does
+    ///        (rechunk_copy). Before any element goes in: the list decides what folds.
+    template <typename Dst>
+    void carry_settings(Dst& dst) const
+    {
+        if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>)
+        {
+            dst.set_second_value(second_value());
+        }
+        if constexpr (V == Variant::zero_any)
+        {
+            dst.set_compress_only(compress_only_values());
+        }
+    }
+
     Memory where_;
     Holder a_;
     /// This object's number (instance_serial()): never exchanged, never copied.
@@ -368,7 +387,16 @@ void DynArray<T, V, Sizes...>::assign(const ArrayState<T>& state)
     else
     {
         a_ = make(static_cast<unsigned int>(state.chunk_size),
-                  [this, &state](auto s) { return std::make_unique<Array<T, decltype(s)::value, V>>(state, where_); });
+                  [this, &state](auto s)
+                  {
+                      // Array(state, where) is Array(size, where) then assign(state): the
+                      // settings go in between, as the same-size assign() finds them.
+                      auto dst = std::make_unique<Array<T, decltype(s)::value, V>>(
+                          static_cast<std::int64_t>(state.size), where_);
+                      carry_settings(*dst);
+                      dst->assign(state);
+                      return dst;
+                  });
     }
 }
 
@@ -384,7 +412,13 @@ bool DynArray<T, V, Sizes...>::set_chunk_size(unsigned int s)
     {
         return false;
     }
-    a_ = make(s, [this](auto c) { return std::make_unique<Array<T, decltype(c)::value, V>>(0, where_); });
+    a_ = make(s,
+              [this](auto c)
+              {
+                  auto dst = std::make_unique<Array<T, decltype(c)::value, V>>(0, where_);
+                  carry_settings(*dst);
+                  return dst;
+              });
     return true;
 }
 
