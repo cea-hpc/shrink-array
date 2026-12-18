@@ -114,6 +114,11 @@ int main()
 
     target_compile_options(${target} PRIVATE ${_fm})
     target_link_libraries(${target} PRIVATE m)
+    # For shrink_bench: a fast-math binary refuses --mode check. Its results
+    # differ in the last bits from the strict ones, the differences grow over
+    # the iterations, and a reference written by it fails the check builds
+    # (strict) past 1e-10 on some element, depending on the seed.
+    target_compile_definitions(${target} PRIVATE BENCH_FAST_MATH=1)
 endfunction()
 
 # The thread counts the tests run at. A serial build has one thread whatever

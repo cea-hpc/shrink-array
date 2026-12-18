@@ -111,6 +111,14 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- shrink_bench: the fast-math targets (`shrink_bench_<backend>_vector_perf`, `_vector_int64_perf`)
+  refuse `--mode check`. The reference they wrote differs from the strict results in the last bits
+  (`-funsafe-math-optimizations`), the differences grow over the iterations, and the check builds
+  failed on some element past 1e-10, depending on the seed: "not equal" on two values that print
+  the same, a library defect in appearance. `shrink_bench_<backend>_vector_check` writes the
+  reference, for the int64 targets too; new `shrink_bench_<backend>_vector_int64_check`
+  (`SHRINK_BENCH_INT64=ON`), strict, for an array past 2^31 - 1 elements (`--multiply`).
+
 - A program compiled with another value than its library of a macro that sets a layout, a table
   shared by every file or the allocation (`CHUNK_DIRTY_WORD_ALIGN`, `CHUNK_READ_RECLAIM_SLOTS`,
   `CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`, `CHUNK_SECOND_VALUE_MAX_IDS`,
