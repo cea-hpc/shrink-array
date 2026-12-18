@@ -68,10 +68,6 @@ template <bool On>
 void fast_alloc_std_alloc() noexcept
 {
 }
-template <bool On>
-void fast_alloc_align() noexcept
-{
-}
 template <std::size_t Bytes>
 void fast_alloc_simd_size() noexcept
 {
@@ -89,6 +85,5 @@ template void second_value_lookup_log2<static_cast<int>(CHUNK_SECOND_VALUE_LOOKU
 template void motif_region_bytes<static_cast<std::size_t>(CHUNK_MOTIF_REGION_BYTES)>() noexcept;
 template void motif_segment_bytes<static_cast<std::size_t>(CHUNK_MOTIF_SEGMENT_BYTES)>() noexcept;
 template void fast_alloc_std_alloc<FAST_ALLOC_ABI_STD_ALLOC != 0>() noexcept;
-template void fast_alloc_align<FAST_ALLOC_ABI_ALIGN != 0>() noexcept;
 template void fast_alloc_simd_size<static_cast<std::size_t>(FAST_ALLOC_SIMD_SZ)>() noexcept;
 } // namespace shrink_array::link_check

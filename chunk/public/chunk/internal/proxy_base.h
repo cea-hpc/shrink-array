@@ -673,8 +673,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *       otherwise GCC emits one out-of-line copy per (proxy, type, write
      *       lambda) and every write pays a call. Only this body is forced --
      *       the slow-path callees (wait_out_compressor, run_slow_path,
-     *       flush_deferred, ...) stay calls; do NOT turn this into
-     *       CHUNK_FLATTEN, which would copy them into every write site.
+     *       flush_deferred, ...) stay calls; do NOT flatten it
+     *       (__attribute__((flatten))), which would copy them into every write site.
      */
     template <typename WriteCallable, typename LbdInfo>
     [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_impl(WriteCallable&&          write_body,

@@ -314,18 +314,6 @@ inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMP
  */
 inline constexpr bool use_chunk_steal_mark = build_config::threaded;
 
-/**
- * @brief Tuning Levels:
- * Level 1: Small buffers, aggressive flushing/compression (Debug/Race detection)
- * Level 2: Standard production settings
- * Level 3: Large buffers, minimal management overhead (Max performance)
- */
-#ifndef CHUNK_TUNING_LEVEL
-    #define CHUNK_TUNING_LEVEL 3 // default: level 3
-#endif
-
-/// CHUNK_TUNING_LEVEL (1, 2 or 3, default 3) as a constexpr; selects zero_or_value::ChunkDef's thresholds.
-inline constexpr int tuning_level = CHUNK_TUNING_LEVEL;
 // Debug ring log: two independent switches (CMake options).
 //   CHUNK_RING_LOG_DEBUG -> ALL events, hot path included. Heavy: can mask timing bugs.
 //   CHUNK_RING_LOG_OP    -> ONLY the 4 op-lifecycle events (ALLOC/ENQUEUE/FREE/FLUSH_ONE).

@@ -188,6 +188,8 @@ ALLOWED = {
     "scripts/diag_zero_rechunk_slowdown.py",
     # removed with the four phase fences it switched off (CHANGELOG.md, Unreleased)
     "CHUNK_PHASE_FENCES",
+    # compilation macros that nothing ever set, removed (CHANGELOG.md, Unreleased, Changed)
+    "SHRINK_AGGRESSIVE_INLINE", "CHUNK_FLATTEN", "FAST_ALLOC_ALIGN",
     # the former names removed in 0.4 (CHANGELOG.md, Unreleased, Removed), which CHANGELOG.md and
     # the migration table of docs/api.md cite: the 0.2 headers and C++ names deprecated in 0.3,
     # the second-value settings' CHUNK_CONST_VAL2_* names, the switches of before CHUNK_LOG, the

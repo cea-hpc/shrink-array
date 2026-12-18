@@ -152,7 +152,7 @@ Les macros qui fixent une disposition, une table partagée par tous les fichiers
 doivent avoir la même valeur dans la bibliothèque et dans le programme : `CHUNK_DIRTY_WORD_ALIGN`,
 `CHUNK_READ_RECLAIM_SLOTS`, `CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`,
 `CHUNK_SECOND_VALUE_MAX_IDS`, `CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`,
-`CHUNK_MOTIF_SEGMENT_BYTES`, `FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_ALIGN`, `FAST_ALLOC_SIMD_SZ`, ainsi
+`CHUNK_MOTIF_SEGMENT_BYTES`, `FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_SIMD_SZ`, ainsi
 que ThreadSanitizer ou AddressSanitizer. Un programme construit autrement ne se lie pas, et le
 symbole manquant nomme le réglage (`chunk/internal/link_check.h`). Leurs valeurs par défaut sont
 dans `internal/abi_settings.h` de chunk et de fast_allocators.

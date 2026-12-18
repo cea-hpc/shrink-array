@@ -149,7 +149,7 @@ The macros that set a layout, a table shared by every file or the allocation mus
 value in the library and in the program: `CHUNK_DIRTY_WORD_ALIGN`, `CHUNK_READ_RECLAIM_SLOTS`,
 `CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`, `CHUNK_SECOND_VALUE_MAX_IDS`,
 `CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`, `CHUNK_MOTIF_SEGMENT_BYTES`,
-`FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_ALIGN`, `FAST_ALLOC_SIMD_SZ`, and ThreadSanitizer or
+`FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_SIMD_SZ`, and ThreadSanitizer or
 AddressSanitizer. A program built otherwise does not link, and the undefined symbol names the
 setting (`chunk/internal/link_check.h`). Their defaults are in `internal/abi_settings.h` of chunk
 and of fast_allocators.

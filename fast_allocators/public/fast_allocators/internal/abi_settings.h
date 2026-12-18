@@ -35,13 +35,6 @@
     #define FAST_ALLOC_ABI_STD_ALLOC 0
 #endif
 
-/// @brief 1 under -DFAST_ALLOC_ALIGN: int_alloc / int_free go through the aligned allocation.
-#ifdef FAST_ALLOC_ALIGN
-    #define FAST_ALLOC_ABI_ALIGN 1
-#else
-    #define FAST_ALLOC_ABI_ALIGN 0
-#endif
-
 /// @brief Alignment of the aligned allocations and of the aligned bucket ladder, in bytes.
 #ifndef FAST_ALLOC_SIMD_SZ
     #define FAST_ALLOC_SIMD_SZ 32u

@@ -114,8 +114,6 @@ template <std::size_t Bytes>
 void motif_segment_bytes() noexcept; ///< CHUNK_MOTIF_SEGMENT_BYTES.
 template <bool On>
 void fast_alloc_std_alloc() noexcept; ///< FAST_ALLOC_STD_ALLOC: new[] instead of the slabs.
-template <bool On>
-void fast_alloc_align() noexcept; ///< FAST_ALLOC_ALIGN: int_alloc / int_free aligned.
 template <std::size_t Bytes>
 void fast_alloc_simd_size() noexcept; ///< FAST_ALLOC_SIMD_SZ: the aligned allocations.
 
@@ -134,7 +132,6 @@ inline void shared_settings() noexcept
     motif_region_bytes<static_cast<std::size_t>(CHUNK_MOTIF_REGION_BYTES)>();
     motif_segment_bytes<static_cast<std::size_t>(CHUNK_MOTIF_SEGMENT_BYTES)>();
     fast_alloc_std_alloc<FAST_ALLOC_ABI_STD_ALLOC != 0>();
-    fast_alloc_align<FAST_ALLOC_ABI_ALIGN != 0>();
     fast_alloc_simd_size<static_cast<std::size_t>(FAST_ALLOC_SIMD_SZ)>();
 }
 } // namespace shrink_array::link_check

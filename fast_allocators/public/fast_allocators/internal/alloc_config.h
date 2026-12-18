@@ -27,7 +27,7 @@
  */
 
 #include "fast_allocators/build_options.h"         // FAST_ALLOC_OPT_*: the options the library was built with
-#include "fast_allocators/internal/abi_settings.h" // FAST_ALLOC_ABI_STD_ALLOC, FAST_ALLOC_ABI_ALIGN
+#include "fast_allocators/internal/abi_settings.h" // FAST_ALLOC_ABI_STD_ALLOC
 #include "fast_allocators/internal/pmp_runtime.h"  // pmp::threaded (checked against FAST_ALLOC_OPT_THREADED)
 
 namespace fast_alloc::alloc_config
@@ -60,7 +60,5 @@ inline constexpr bool is_debug = FAST_ALLOC_OPT_DEBUG != 0;
 ///        Linear per operation: a plain Debug build does not.
 inline constexpr bool check_slab_lists = FAST_ALLOC_OPT_DEBUG != 0 && FAST_ALLOC_OPT_CHECK_LISTS != 0;
 
-/// @brief int_alloc / int_free go through the aligned allocation (-DFAST_ALLOC_ALIGN).
-inline constexpr bool alloc_align = FAST_ALLOC_ABI_ALIGN != 0;
 
 } // namespace fast_alloc::alloc_config
