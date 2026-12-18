@@ -24,6 +24,15 @@ namespace shrink_array::link_check
 {
 void CHUNK_LINK_CHECK() noexcept {}
 
+template <int Major, int Minor, int Patch>
+void shrink_array_version() noexcept
+{
+}
+template <int Major, int Minor, int Patch>
+void fast_allocators_version() noexcept
+{
+}
+
 template <bool On>
 void thread_sanitizer() noexcept
 {
@@ -74,6 +83,13 @@ void fast_alloc_simd_size() noexcept
 }
 
 // This library's values, and only them: the same expressions as shared_settings().
+template void
+shrink_array_version<CHUNK_OPT_VERSION_MAJOR, CHUNK_OPT_VERSION_MINOR, CHUNK_OPT_VERSION_PATCH>() noexcept;
+#if CHUNK_OPT_FAST_ALLOC
+template void fast_allocators_version<FAST_ALLOC_OPT_VERSION_MAJOR,
+                                      FAST_ALLOC_OPT_VERSION_MINOR,
+                                      FAST_ALLOC_OPT_VERSION_PATCH>() noexcept;
+#endif
 template void thread_sanitizer<CHUNK_LINK_CHECK_TSAN>() noexcept;
 template void address_sanitizer<FAST_ALLOC_SLAB_META_GLOBAL != 0>() noexcept;
 template void dirty_word_align<static_cast<std::size_t>(CHUNK_DIRTY_WORD_ALIGN)>() noexcept;

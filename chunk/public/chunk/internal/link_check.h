@@ -38,12 +38,26 @@
 //
 // The other -D knobs of the headers (tuning, logging, test hooks) change what the
 // program does, not what it shares with the library, and are not checked.
+//
+// The versions too: most of the engine is in the headers and inlined into the
+// program, so a release that changes a layout, even a PATCH, breaks a program
+// compiled with the headers of another. The symbol of the headers' version
+// (chunk/build_options.h, fast_allocators/build_options.h) is the library's
+// only when both come from the same release; otherwise the link fails, or,
+// for a shared library replaced under a program, the loader stops at the
+// first array:
+//
+//     undefined symbol: void shrink_array::link_check::shrink_array_version<0, 4, 1>()
 
 #include <cstddef> // std::size_t
 
+#include "chunk/build_options.h"                   // CHUNK_OPT_VERSION_*: the headers' version
 #include "chunk/internal/abi_settings.h"           // the chunk settings checked below
 #include "chunk/internal/chunk_size_config.h"      // CHUNK_SIZE (its default, when the build gives none)
 #include "fast_allocators/internal/abi_settings.h" // the fast_allocators settings checked below
+#if CHUNK_OPT_FAST_ALLOC
+    #include "fast_allocators/build_options.h" // FAST_ALLOC_OPT_VERSION_*: not in a std-alloc build
+#endif
 
 // The 0/1 flags are pasted (##) into the symbol name below, so they must stay macros.
 // NOLINTBEGIN(modernize-macro-to-enum)
@@ -92,6 +106,10 @@ void CHUNK_LINK_CHECK() noexcept;
 
 // One per shared setting, instantiated by the library (link_check.cpp) for its value only.
 // The names are what the linker prints: keep them the settings' names.
+template <int Major, int Minor, int Patch>
+void shrink_array_version() noexcept; ///< The release of the chunk headers.
+template <int Major, int Minor, int Patch>
+void fast_allocators_version() noexcept; ///< The release of the fast_allocators headers.
 template <bool On>
 void thread_sanitizer() noexcept; ///< CHUNK_TSAN_BUILD: the writers' handshake.
 template <bool On>
@@ -121,6 +139,10 @@ void fast_alloc_simd_size() noexcept; ///< FAST_ALLOC_SIMD_SZ: the aligned alloc
 ///        against a library built with the same values (see the top of this file).
 inline void shared_settings() noexcept
 {
+    shrink_array_version<CHUNK_OPT_VERSION_MAJOR, CHUNK_OPT_VERSION_MINOR, CHUNK_OPT_VERSION_PATCH>();
+#if CHUNK_OPT_FAST_ALLOC
+    fast_allocators_version<FAST_ALLOC_OPT_VERSION_MAJOR, FAST_ALLOC_OPT_VERSION_MINOR, FAST_ALLOC_OPT_VERSION_PATCH>();
+#endif
     thread_sanitizer<CHUNK_LINK_CHECK_TSAN>();
     address_sanitizer<FAST_ALLOC_SLAB_META_GLOBAL != 0>();
     dirty_word_align<static_cast<std::size_t>(CHUNK_DIRTY_WORD_ALIGN)>();

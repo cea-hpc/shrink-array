@@ -55,6 +55,10 @@
 #define CHUNK_OPT_RECHUNK_LEDGERTRACE      @CHUNK_OPT_RECHUNK_LEDGERTRACE@
 #define CHUNK_OPT_RING_LOG_DEBUG           @CHUNK_OPT_RING_LOG_DEBUG@
 #define CHUNK_OPT_RING_LOG_OP              @CHUNK_OPT_RING_LOG_OP@
+// The library's version: link_check.h refuses a program compiled with the headers of another.
+#define CHUNK_OPT_VERSION_MAJOR            @CHUNK_MAJOR_VERSION@
+#define CHUNK_OPT_VERSION_MINOR            @CHUNK_MINOR_VERSION@
+#define CHUNK_OPT_VERSION_PATCH            @CHUNK_PATCH_VERSION@
 // clang-format on
 
 #if CHUNK_OPT_OPENMP && !defined(_OPENMP)

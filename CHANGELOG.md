@@ -33,7 +33,7 @@ release.
 |---|---|---|
 | **MAJOR** | a change that can break a correct consumer: a public name, target, option or variable removed or renamed with no compatibility path, a changed contract | removing `zero_one_value::Array::set_second_value`; dropping `chunk::chunk_zero` |
 | **MINOR** | an addition, or a change with a compatibility path (the old name kept, deprecated) | new targets installed; a user option renamed with the old spelling still accepted |
-| **PATCH** | a fix that changes no interface | a race fixed; a wrong value in a trace |
+| **PATCH** | a fix that changes no interface and no layout of a type of the headers | a race fixed; a wrong value in a trace |
 
 The installed package declares `SameMajorVersion` compatibility: `find_package(shrink_array 1.2)`
 accepts any 1.x at or above 1.2. A deprecated name stays for at least one MINOR release and is
@@ -43,10 +43,19 @@ removed only by the next MAJOR.
 (it may break) and PATCH covers additions and fixes; the package then declares
 `SameMinorVersion`: `find_package(shrink_array 0.3)` accepts 0.3.x only.
 
+**Binary compatibility**: most of the engine is in the headers and is inlined into the program, so
+a change of layout of one of their types (a member added, an alignment changed) breaks a program
+compiled with the previous headers even when no name changes. Such a change takes a MINOR release
+before 1.0 (a MAJOR from 1.0), never a PATCH: the soname changes with it (`lib*.so.0.MINOR`). The
+library also checks the release itself: a program compiled with the headers of one release does
+not link against another, and a shared library replaced under it stops the program at its first
+array (`chunk/internal/link_check.h`, `undefined symbol ... shrink_array_version<0, 4, 1>`).
+
 **fast_allocators** follows the same rules for its own interface. The chunk library pins the
 exact fast_allocators version it was built with (`CHUNK_FAST_ALLOCATORS_VERSION` in
 `chunk/CMakeLists.txt`, checked at configure time): bumping fast_allocators means bumping that
-pin too, and at least the PATCH of chunk.
+pin too, and chunk's version with it: a new MAJOR of fast_allocators takes a MINOR of chunk before
+1.0 (a MAJOR from 1.0), any other bump at least its PATCH.
 
 **Releasing**: run the stress campaign of [contributing.md](docs/contributing.md) (section 2) on a
 Grace and a Turin node, move the entries of *Unreleased* under the new version and date, set the
@@ -111,6 +120,14 @@ the tag's checksum to the recipe.
   names the setting and the program's value (`link_check.h`). It compiled before, and went wrong in
   silence. The defaults of these macros are in `internal/abi_settings.h` of chunk and of
   fast_allocators (audit D2).
+
+- A program compiled with the headers of one release no longer links against the library of
+  another (`undefined symbol ... shrink_array_version<0, 4, 1>`, `fast_allocators_version<...>`),
+  and a shared library replaced under it by another release of the same soname stops the program
+  at its first array instead of running with the old layouts inlined. The versioning policy above
+  now says that a change of layout takes a MINOR release before 1.0, and a new MAJOR of
+  fast_allocators a MINOR of chunk: 0.4.1 had taken fast_allocators from 2.5.0 to 3.0.0 under the
+  same `.so.0.4` (audit D3).
 
 - Removed: three compilation macros that no build, test or script ever set.
   `SHRINK_AGGRESSIVE_INLINE` (`__attribute__((flatten))` on the element accessors);
