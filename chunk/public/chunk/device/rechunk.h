@@ -54,6 +54,7 @@
 
 #include <cstddef> // std::size_t
 #include <cstdint> // std::int64_t
+#include <memory>  // std::unique_ptr, std::make_unique (rechunked)
 #include <vector>  // std::vector
 
 #include "chunk/device/array.h"        // device::Array
@@ -389,6 +390,29 @@ void rechunk_copy(const Array<T, S, V>& src, Array<T, S2, V>& dst)
     {
         dst.expect_phase_demand((d * S + S2 - 1) / S2 + 1);
     }
+}
+
+/**
+ * @brief A new array of chunk size @p S2 that replaces @p src in a DynArray: rechunk_copy() into
+ *        it, its first arena of @p buffers buffers, in src's memory.
+ * @details It takes what src promises its write phases: full_arena() (after the copy, which
+ *          needs no more than the chunks it materialises: the next writer() grows the arena),
+ *          and an append-buffer as large as src's at least. Without them a DynArray(n) re-chunked
+ *          while it was compressed had an arena of a few buffers and 1024 appends, and its next
+ *          phase lost nearly every write. Between phases. Waits.
+ */
+template <unsigned int S2, typename T, unsigned int S, Variant V>
+[[nodiscard]] std::unique_ptr<Array<T, S2, V>> rechunked(const Array<T, S, V>& src, unsigned long long buffers)
+{
+    const unsigned long long fresh   = Array<T, S2, V>::default_append(src.size(), buffers);
+    const unsigned long long appends = src.append_capacity() > fresh ? src.append_capacity() : fresh;
+    auto                     dst     = std::make_unique<Array<T, S2, V>>(0, buffers, T{}, appends, src.memory());
+    rechunk_copy(src, *dst);
+    if (src.full_arena())
+    {
+        dst->keep_full_arena();
+    }
+    return dst;
 }
 
 } // namespace shrink_array::device

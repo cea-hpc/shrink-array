@@ -51,11 +51,11 @@
 #include <variant>     // std::variant, std::visit
 #include <vector>      // std::vector (to_host)
 
-#include "chunk/device/array.h"         // device::Array, Variant
-#include "chunk/device/range_ops.h"     // fill_range, copy_range, transform_range(s), read_range
-#include "chunk/device/rechunk.h"       // ChunkSizeAdvisor, ChunkSizeReport, rechunk_copy, restrict_best, adapt_size
-#include "chunk/internal/chunk_state.h" // ArrayState, ArrayImage
-#include "chunk/internal/instance_serial.h"    // InstanceSerial
+#include "chunk/device/array.h"             // device::Array, Variant
+#include "chunk/device/range_ops.h"         // fill_range, copy_range, transform_range(s), read_range
+#include "chunk/device/rechunk.h"           // ChunkSizeAdvisor, ChunkSizeReport, rechunked, restrict_best, adapt_size
+#include "chunk/internal/chunk_state.h"     // ArrayState, ArrayImage
+#include "chunk/internal/instance_serial.h" // InstanceSerial
 #include "chunk/internal/rechunk_hysteresis.h" // rechunk_defaults (adapt)
 
 namespace shrink_array::device
@@ -298,7 +298,8 @@ class DynArray
      * @brief The same elements in chunks of @p s (the host's rechunk_to()): a new array,
      *        rechunk_copy() of this one into it, then this one released. Its arena starts at
      *        @p buffers (rechunk_buffers() of an analyze() of the array as it is), else at the
-     *        buffers holding the materialised elements now, and grows as the copy needs.
+     *        buffers holding the materialised elements now, and grows as the copy needs; a
+     *        DynArray(n)'s goes back to a buffer per chunk at the next write phase (rechunked()).
      *        Between phases. Waits. The memory peak is both arrays.
      * @throws std::invalid_argument if @p s is not one of the sizes.
      */
@@ -396,10 +397,12 @@ void DynArray<T, V, Sizes...>::rechunk_to(unsigned int s, unsigned long long buf
         return;
     }
     const unsigned long long held = buffers > 0 ? buffers : materialised() * chunk_size() / s + 1;
-    Holder next = make(s, [this, held](auto c)
-                       { return std::make_unique<Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_); });
-    std::visit([this](auto& dst) { visit([&dst](const auto& src) { rechunk_copy(src, *dst); }); }, next);
-    a_ = std::move(next);
+    a_                            = make(s,
+                                         [this, held](auto c)
+                                         {
+                  return std::as_const(*this).visit([held](const auto& src)
+                                                    { return rechunked<decltype(c)::value>(src, held); });
+                                         });
 }
 
 /// @brief device::fill_range on the array of the moment.

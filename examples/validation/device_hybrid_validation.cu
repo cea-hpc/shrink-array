@@ -29,7 +29,8 @@
  *            and by to_host();
  *          - a GPU assign() phase after it, read on the host; compress(); the arena's buffers
  *            in use equal the chunks holding one;
- *          - a host phase on an arena of one buffer: it grows;
+ *          - a host phase on an arena of one buffer: it grows; over 60000 chunks, within
+ *            max_arenas and a buffer per chunk;
  *          - pattern: a host write into a motif chunk pre-fills it from its motif;
  *          - host_view() / host_writer() on an array in device memory: logic_error;
  *          - a DynArray in shared memory keeps it across rechunk_to().
@@ -307,6 +308,57 @@ void run_dyn(const char* name)
            "rechunk_to(1024) keeps the shared memory; host reads and writes through visit()");
 }
 
+/// @brief Every chunk of a long array written by four host threads, from an arena of @p buffers.
+void run_long_host_phase(unsigned long long buffers)
+{
+    constexpr unsigned int S      = 32;
+    constexpr std::int64_t chunks = 60000;
+    constexpr int          n_thr  = 4;
+    std::printf("[a host phase over %lld chunks, arena of %llu]\n", static_cast<long long>(chunks), buffers);
+    sd::Array<float, S>      a(chunks * S, buffers, 0.0F, 0, sd::Memory::shared);
+    const auto               w = a.host_writer();
+    std::vector<int>         threw(n_thr, 0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < n_thr; ++t)
+    {
+        threads.emplace_back(
+            [&, t]
+            {
+                try
+                {
+                    for (std::int64_t c = t; c < chunks; c += n_thr)
+                    {
+                        w.assign(c * S, static_cast<float>(1 + c));
+                    }
+                }
+                catch (const std::exception& e)
+                {
+                    std::printf("  thread %d: %s\n", t, e.what());
+                    threw[static_cast<std::size_t>(t)] = 1;
+                }
+            });
+    }
+    for (auto& t : threads)
+    {
+        t.join();
+    }
+    a.end_host_write();
+    long threads_threw = 0;
+    for (const int t : threw)
+    {
+        threads_threw += t;
+    }
+    std::vector<float> m(static_cast<std::size_t>(chunks) * S, 0.0F);
+    for (std::int64_t c = 0; c < chunks; ++c)
+    {
+        m[static_cast<std::size_t>(c * S)] = static_cast<float>(1 + c);
+    }
+    std::printf("  %d arenas, %llu buffers\n", a.arena().arenas(), a.arena().buffers());
+    expect(threads_threw == 0, "no thread runs out of arenas");
+    expect(wrong_host(a.host_view(), m) == 0 && wrong_device(a, m) == 0, "every element, read on the host and the GPU");
+    expect(a.arena().buffers() <= static_cast<unsigned long long>(chunks) + chunks / 8, "about a buffer per chunk at most");
+}
+
 template <unsigned int S>
 void run_sizes()
 {
@@ -329,6 +381,8 @@ int main()
         run_sizes<1024>();
         run_dyn<double, sd::Variant::zero_any>("zero_any");
         run_dyn<int, sd::Variant::pattern>("pattern");
+        run_long_host_phase(1);
+        run_long_host_phase(16);
     }
     catch (const std::exception& e)
     {

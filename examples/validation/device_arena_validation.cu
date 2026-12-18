@@ -21,7 +21,8 @@
  *        given-back buffers are taken again, growth adds an arena tried first, a take goes
  *        to its home shard first, and the buffers handed out do not overlap. Then VmRange and
  *        the arena that grows in place in one (DeviceArena::in_place()), where the device has
- *        the API and CHUNK_VM_ARENA is not 0.
+ *        the API and CHUNK_VM_ARENA is not 0; a first growth larger than the range, which leaves
+ *        an ordinary arena first, never grown in place.
  *
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON, as device_core_validation. Every case
  *          launches more takers than buffers, so the shards run out under contention and
@@ -469,6 +470,34 @@ void in_place_zero_fill()
     expect(arena.buffers() == n1 && zeros(base, n0, n1), "mapped again: zero bytes");
 }
 
+/// @brief An arena made with no buffer, its first growth past the range's reservation: ordinary
+///        arenas from then on. Once the largest had gone, the one left was grown as the range: its
+///        length went past its allocation.
+void in_place_outgrown()
+{
+    Arena arena(0, sd::Memory::device, false, vm_hint);
+    if (!arena.in_place())
+    {
+        return;
+    }
+    std::printf("[in place, outgrown at once] S=%u\n", S);
+    char line[200];
+    arena.grow(2 * vm_hint + 1);
+    expect(arena.arenas() == 1 && !arena.in_place(), "grow() past the reservation: an ordinary arena first");
+    arena.grow(200);
+    const unsigned long long freed = arena.release_free();
+    expect(freed == 2 * vm_hint + 1 && arena.arenas() == 1 && arena.buffers() == 200, "the large arena freed, 200 left");
+    arena.grow(100);
+    std::snprintf(line, sizeof line, "grow(100): %d arenas, %llu buffers", arena.arenas(), arena.buffers());
+    const bool sized = arena.arenas() == 2 && arena.buffers() == 300;
+    expect(sized, line);
+    if (sized) // else the takers would write past the allocation
+    {
+        const std::vector<T*> all = take(arena, 1024);
+        expect(non_null(all).size() == 300 && distinct(non_null(all)) && filled_by_owner(all), "every buffer its taker's");
+    }
+}
+
 } // namespace
 
 int main()
@@ -483,6 +512,7 @@ int main()
         vm_range();
         in_place();
         in_place_zero_fill();
+        in_place_outgrown();
     }
     catch (const std::exception& e)
     {

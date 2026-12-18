@@ -97,6 +97,21 @@ struct View
         return desc[c].buf != nullptr;
     }
 
+    /// @brief Whether chunk @p c is one constant in its descriptor: no buffer and, pattern, no
+    ///        motif. Its first element then stands for all; a chunk without a buffer may be a
+    ///        motif chunk, whose elements differ.
+    [[nodiscard]] CHUNK_HD bool one_constant(std::int64_t c) const noexcept
+    {
+        if constexpr (V == Variant::pattern)
+        {
+            return desc[c].buf == nullptr && desc[c].motif == nullptr;
+        }
+        else
+        {
+            return desc[c].buf == nullptr;
+        }
+    }
+
     /// @brief Whether chunk @p c reads one value only (same_value()), and that value in
     ///        @p value: the test of the compression pass. A materialised chunk is scanned
     ///        over its whole buffer, the tail past size() included (it holds the pre-fill).

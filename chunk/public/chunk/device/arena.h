@@ -297,10 +297,11 @@ class DeviceArena
     void grow(unsigned long long more);
 
     /// @brief Whether the first arena is a virtual range that grows in place (see the
-    ///        constructor). Once it is full, arenas follow it: arenas() > 1.
+    ///        constructor). Once it is full, arenas follow it: arenas() > 1. False once a first
+    ///        growth larger than the range made the first arena an ordinary one (bases_ owns it).
     [[nodiscard]] bool in_place() const noexcept
     {
-        return vm_.base() != nullptr;
+        return vm_.base() != nullptr && (bases_.empty() || bases_.front().get() == nullptr);
     }
 
     /// @brief Every shard's top back to >= 0 and bump clamped to its length (a kernel):

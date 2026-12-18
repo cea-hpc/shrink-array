@@ -161,6 +161,40 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
+  `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
+  (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the
+  append-buffer ("writes lost"; 2^25 doubles, one chunk folded: 31 million). `compress()` now leaves
+  such an array its buffer per chunk; `shrink_to_fit()` still gives the memory back, and the next
+  `writer()` or `host_writer()` grows it again. A `DynArray(n)` lost them after a re-chunk, whatever
+  its size: the new array had an arena of the chunks materialised and 1024 appends. It now takes the
+  promise and the append-buffer's size (`full_arena()`, `keep_full_arena()`, `append_capacity()`,
+  `device::rechunked()`). `device_resize_validation`, "full arena"; `device_rechunk_validation`, "across a re-chunk".
+
+- GPU: `Writer::assign` then `Writer::write` (or `parallel_for_chunks`, `fill_range`) on the same
+  elements in one phase: if the arena had run out, `finish()` replayed the older `assign()` values
+  over the later ones, with no error. `device_assign_validation`, "then chunk-aligned writes".
+  The reverse too: spans of `Writer::write` that failed, then `assign()` to their elements, and
+  `finish(f)` put the spans' values back. Same validation, "failed spans,
+  then assign()".
+
+- GPU: `md::reduce_tiles` and `md::update_tiles` on a `pattern` array took a motif chunk for a
+  uniform tile: wrong results, with no error. New `View::one_constant(c)`: no buffer and no motif.
+  `kokkos_mdspan_validation`, "motif tiles".
+
+- GPU: more than two failed spans of `Writer::write` per chunk in one phase (a caller's own kernel,
+  the arena exhausted) made every later `finish()` of the array throw. The phase is now finished: the
+  spans the list holds are written, the others reported once ("spans lost"), and the array goes on.
+  `device_write_validation`, "four spans a chunk".
+
+- GPU: a host phase (`host_writer()`) from a small arena grew it an eighth at a time and threw at its
+  64th arena (from one buffer: at chunk 9755). The arena now doubles in the last quarter of its slots,
+  up to a buffer per chunk. `device_hybrid_validation`, "a host phase over 60000 chunks".
+
+- GPU: an arena made with no buffer whose first growth passed its virtual range could later grow an
+  ordinary arena as if it were the range, its length past its allocation: buffers out of bounds.
+  `device_arena_validation`, "outgrown at once".
+
 - GPU: `device::RechunkDecider` (`chunk/device/rechunk_decider.h`) kept its state by array address
   and never dropped it, as the host decider did: an array built where a destroyed one lived
   inherited its back-off, cooldown and anti-reversal sizes. `consider()` now starts such an array

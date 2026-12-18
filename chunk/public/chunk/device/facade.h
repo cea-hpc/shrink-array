@@ -44,7 +44,7 @@
 #include "chunk/bit.h"                      // Bit, is_packed_bit_v (the BitArray facades)
 #include "chunk/device/array.h"             // device::Array, Writer, View, Variant, ArrayState, ArrayImage
 #include "chunk/device/chunk_desc.h"        // ChunkDesc (descriptor bytes)
-#include "chunk/device/rechunk.h"           // ChunkSizeAdvisor, rechunk_copy, restrict_best (DynArrayCore)
+#include "chunk/device/rechunk.h"           // ChunkSizeAdvisor, rechunked, restrict_best (DynArrayCore)
 #include "chunk/internal/host_device.h"     // CHUNK_HD
 #include "chunk/internal/instance_serial.h" // InstanceSerial
 
@@ -340,9 +340,9 @@ class ArrayCore
 
     /// @brief Bytes the device holds for the array: bytes() with the arena's free buffers.
     /// @details An Array(n) starts with a first arena of a buffer per chunk, the flat array's
-    ///          memory: compress() gives back only pieces of the range past the last buffer
-    ///          in use, when it folds a chunk, past a reserve sized on the recent phases, so
-    ///          footprint() stays near the flat size whatever bytes() says. shrink_to_fit()
+    ///          memory, and compress() leaves it whole (Array::full_arena(): no phase loses a
+    ///          write), so footprint() stays near the flat size whatever bytes() says. A
+    ///          re-chunk or a shrink_to_fit() lowers it until the next write(). shrink_to_fit()
     ///          moves the buffers in use to the range's start and gives back the rest but an
     ///          eighth (in place; with no virtual range, only the arenas with no buffer in
     ///          use). Array(n, arena_buffers) with a small first arena grows from it.
@@ -685,14 +685,15 @@ template <template <typename, unsigned int, Variant> class A, typename T, Varian
 void DynArrayCore<A, T, V, Sizes...>::rechunk_now(unsigned int s, unsigned long long buffers)
 {
     const unsigned long long held = buffers > 0 ? buffers : materialised() * chunk_size() / s + 1;
-    Holder                   next = make(s,
-                                         [this, held](auto c)
-                                         {
-                           auto p = std::make_unique<device::Array<T, decltype(c)::value, V>>(0, held, T{}, 0, where_);
-                           std::visit([&p](auto& src) { rechunk_copy(std::as_const(src.native()), *p); }, a_);
-                           return A<T, decltype(c)::value, V>(std::move(p));
-                                         });
-    a_                            = std::move(next);
+    Holder                   next =
+        make(s,
+             [this, held](auto c)
+             {
+                 auto p = std::visit([held](auto& src)
+                                     { return rechunked<decltype(c)::value>(std::as_const(src.native()), held); }, a_);
+                 return A<T, decltype(c)::value, V>(std::move(p));
+             });
+    a_ = std::move(next);
 }
 
 /// @brief A facade Array: one device::Array underneath, at a chunk size fixed at compile time.

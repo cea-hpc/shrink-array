@@ -197,6 +197,24 @@ append count instead, as first done, made one wait given up anywhere turn every 
 constant into an append and every such load into a scan of the whole buffer: on windows of 10^7
 elements (GH200) the append-buffer overflowed, and the rewrite took 591x flat.
 
+A chunk-aligned write (`Writer::write`) in a later kernel of the same phase follows the same rule:
+in a chunk whose `appended` bit is set it neither votes nor folds the chunk to a constant, and it
+publishes a fresh buffer even when it covers the whole chunk, so that each element it writes has
+its bit and the replay skips it. With the arena still exhausted its span fails, and `finish(f)`
+writes it after the replay. Until December 2026 it did none of this: 16128 elements of 16384 took
+their older value back, with no error (`device_assign_validation`, "then chunk-aligned writes").
+
+The reverse order: a span fails, then a later kernel of the phase calls `assign()` on its elements.
+`finish(f)` writes the span after the replay, so these `assign()` calls are written a third time,
+after it. A failure notes the chunk (a second bit beside `appended`), so that every later write
+there leaves a trace, its bit or an entry. An entry holds, above its index (the bits size() leaves
+free in the 64), the count of spans failed so far: those numbered below it came before the append,
+the others after. Before the replay, `keep_late()` lists the elements of failed
+spans whose last append came after their last span, or whose bit is set; `replay_late()` writes
+them once the spans are (by the next `finish(f)` if this one has no `f`). It costs a
+bit a chunk, and time only in a phase that failed a span. With 2^40 elements an entry counts 2^23
+spans; a phase that fails more and appends says so in `finish()`'s exception.
+
 ### 3.5 End of the phase
 
 `finish()` without a function (the chunk-aligned path keeps `finish(f)` for its spans):

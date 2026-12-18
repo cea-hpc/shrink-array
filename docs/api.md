@@ -326,10 +326,12 @@ members besides its phases (`write()` ... `end_write()`, `read()`, `parallel_for
 `compress()`), the conversion and `to_host()` included; those that run on the device fence
 Kokkos first. `bytes()` is what the chunks use, `footprint()` what the device holds for the
 array, the arena's free buffers included. An array made by `DeviceArray(n)` holds about the flat size
-after `compress()`, which gives back only what lies past the last buffer in use. `shrink_to_fit()`
+after `compress()`, which leaves it its buffer per chunk. `shrink_to_fit()`
 moves the buffers in use to the start of the arena's virtual range and gives back the rest but an
 eighth of them; with no virtual range (a small array, or a device without virtual memory), only
-the arenas with no buffer in use.
+the arenas with no buffer in use. The next `writer()` of such an array grows the arena back to a
+buffer per chunk, as after a `rechunk_to()`: no phase loses a write (`fill_range` and the other range
+operations do without).
 `DeviceArray(n, arena_buffers, ...)` with a small first arena grows from it. A Kokkos program from creation to reads: [examples/kokkos/kokkos_getting_started.cu](../examples/kokkos/kokkos_getting_started.cu).
 `ArcaneArray` is the same facade for Arcane's accelerator API: `write(queue)` and `read(queue)`
 give the accesses a `RUNCOMMAND_LOOP1` captures, `end_write(queue)`, `compress(queue)`,

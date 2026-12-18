@@ -94,7 +94,7 @@ struct Span
 struct WriteCounters
 {
     unsigned long long n_lost;     ///< entries of the lost list (past its capacity: an error)
-    unsigned long long n_failed;   ///< entries of the failed-span list (past its capacity: an error)
+    unsigned long long n_failed;   ///< entries of the failed-span list (past its capacity: spans lost)
     unsigned long long cas_lost;   ///< publications that lost their CAS
     unsigned long long n_append;   ///< entries of the append-buffer (past its capacity: writes lost)
     unsigned long long claim_wait; ///< assign() calls that waited for another thread's claim
@@ -150,6 +150,18 @@ struct Writer
         hi                                = lo + static_cast<std::int64_t>(s.word & mask) + 1;
     }
 
+    /// @brief Words of `appended` for @p chunks chunks (one at least).
+    [[nodiscard]] __host__ __device__ static constexpr std::size_t note_words(std::size_t chunks) noexcept
+    {
+        return (chunks + 15) / 16 + 1;
+    }
+
+    /// @brief The largest count of failed spans an append_index entry holds above @p index_bits bits.
+    [[nodiscard]] __host__ __device__ static constexpr unsigned long long max_spans(unsigned index_bits) noexcept
+    {
+        return index_bits >= 63 ? 0 : index_bits <= 31 ? 0xFFFFFFFFULL : (1ULL << (63 - index_bits)) - 1;
+    }
+
     /// The unit of a buffer (packed.h): T, or a word of 32 elements for Bit.
     using P = unit_t<T>;
 
@@ -180,15 +192,19 @@ struct Writer
     WriteCounters*     counters        = nullptr;
     P**                spare           = nullptr; ///< a parked buffer per slot (slot: the warp, see park)
     unsigned long long spare_slots     = 0;       ///< a power of two
-    std::int64_t*      append_index    = nullptr; ///< append-buffer: element indices
+    std::int64_t*      append_index    = nullptr; ///< append-buffer: element indices (append())
     T*                 append_value    = nullptr; ///< append-buffer: values
     unsigned long long append_capacity = 0;
+    unsigned           index_bits      = 63;      ///< of an append_index entry: the index, the failed spans above
     std::int64_t*      fresh_list      = nullptr; ///< the chunks of the fresh publications, in order
     unsigned long long fresh_capacity  = 0;
-    /// One bit per chunk: an element of it was appended in this phase (set before the entry,
-    /// cleared by the replay). Only those chunks append their constant and look the
-    /// append-buffer up (assign_device 1., load_device).
-    unsigned* appended = nullptr;
+    /// Two bits per chunk (chunk_notes()): an element of it was appended in this phase
+    /// (note_append, set before the entry), a span of it failed (note_failed); cleared by the
+    /// replay and before the spans are written again. Only those chunks append their constant
+    /// and mark every write; only the first kind looks the append-buffer up (load_device).
+    unsigned*                 appended    = nullptr;
+    static constexpr unsigned note_append = 1U;
+    static constexpr unsigned note_failed = 2U;
     /// A bit per chunk set when settle publishes its fresh buffer, read and cleared by the
     /// compression pass: the chunks a compress() folds back right after the phases that
     /// materialised them (Array::transient_chunks). nullptr: not followed (pattern).
@@ -243,18 +259,19 @@ struct Writer
     template <int BLOCK>
     __device__ void
     write_plain(P* buf, std::int64_t c, std::int64_t lo, std::int64_t hi, const T* new_vals) const noexcept;
-    __device__ P**                spare_slot() const noexcept;
-    __device__ P*                 take_buffer(std::int64_t c) const noexcept;
-    __device__ void               park(P* buf) const noexcept;
-    __device__ void               fail(std::int64_t c, std::int64_t lo, std::int64_t hi) const noexcept;
-    __device__ P*                 publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept;
-    __device__ P*                 wait_claim(ChunkDesc<T, V>& d, P* found) const noexcept;
-    __device__ P*                 materialise_grouped(std::int64_t c, ChunkDesc<T, V>& d, P* seen) const noexcept;
-    __device__ void               append(std::int64_t i, T v) const noexcept;
-    __device__ void               mark_written(std::int64_t c, P* p, unsigned int e) const noexcept;
-    __device__ void               note_fresh(std::int64_t c) const noexcept;
-    [[nodiscard]] __device__ T    appended_or(std::int64_t i, T otherwise) const noexcept;
-    [[nodiscard]] __device__ bool chunk_appended(std::int64_t c) const noexcept;
+    __device__ P**                    spare_slot() const noexcept;
+    __device__ P*                     take_buffer(std::int64_t c) const noexcept;
+    __device__ void                   park(P* buf) const noexcept;
+    __device__ void                   fail(std::int64_t c, std::int64_t lo, std::int64_t hi) const noexcept;
+    __device__ P*                     publish(std::int64_t c, ChunkDesc<T, V>& d) const noexcept;
+    __device__ P*                     wait_claim(ChunkDesc<T, V>& d, P* found) const noexcept;
+    __device__ P*                     materialise_grouped(std::int64_t c, ChunkDesc<T, V>& d, P* seen) const noexcept;
+    __device__ void                   append(std::int64_t i, T v) const noexcept;
+    __device__ void                   mark_written(std::int64_t c, P* p, unsigned int e) const noexcept;
+    __device__ void                   note_fresh(std::int64_t c) const noexcept;
+    [[nodiscard]] __device__ T        appended_or(std::int64_t i, T otherwise) const noexcept;
+    __device__ void                   note(std::int64_t c, unsigned what) const noexcept;
+    [[nodiscard]] __device__ unsigned chunk_notes(std::int64_t c) const noexcept;
 };
 
 namespace kernels
@@ -653,6 +670,136 @@ __global__ void replay_appends(Writer<T, S, V> w, const std::int64_t* index, con
     }
 }
 
+// ---------------------------------------------------------------------------
+// The assign() calls that came after a failed span (Array::keep_late): finish(f) writes the span
+// after the replay, then these again. Before the replay, which sets bits of its own.
+
+/// @brief The @p n failed spans linked by chunk: @p head per chunk and @p next per span, a span's
+///        number + 1, 0 for none.
+template <typename T, unsigned int S, Variant V>
+__global__ void link_spans(Writer<T, S, V> w, unsigned long long n, unsigned* head, unsigned* next)
+{
+    const unsigned long long stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (unsigned long long k = blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x; k < n;
+         k += stride)
+    {
+        std::int64_t c  = 0;
+        std::int64_t lo = 0;
+        std::int64_t hi = 0;
+        Writer<T, S, V>::span_bounds(w.failed[k], c, lo, hi);
+        next[k] = atomicExch(&head[c], static_cast<unsigned>(k) + 1U);
+    }
+}
+
+/// @brief Entries [0, @p m) of the append-buffer reduced to their indices (Writer::append packs
+///        the failed spans above them); those counts in @p spans unless nullptr.
+template <typename Index>
+__global__ void unpack_appends(Index* index, unsigned long long m, unsigned index_bits, unsigned* spans)
+{
+    const unsigned long long stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (unsigned long long k = blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x; k < m;
+         k += stride)
+    {
+        const std::int64_t e = index[k];
+        index[k]             = e & ((std::int64_t{1} << index_bits) - 1);
+        if (spans != nullptr)
+        {
+            spans[k] = static_cast<unsigned>(e >> index_bits);
+        }
+    }
+}
+
+/// @brief Entries [0, @p m) of the deduplicated append-buffer whose element a failed span holds,
+///        appended after the last such span (@p before: the spans failed before each entry), and not written directly
+///        since (its bit: late_writes): counted in @p cursor, and copied to @p out_index and @p out_value unless
+///        nullptr.
+template <typename T, unsigned int S, Variant V>
+__global__ void late_appends(Writer<T, S, V>     w,
+                             unsigned long long  m,
+                             const unsigned*     before,
+                             const unsigned*     head,
+                             const unsigned*     next,
+                             std::int64_t*       out_index,
+                             T*                  out_value,
+                             unsigned long long* cursor)
+{
+    const unsigned long long stride = static_cast<unsigned long long>(gridDim.x) * blockDim.x;
+    for (unsigned long long k = blockIdx.x * static_cast<unsigned long long>(blockDim.x) + threadIdx.x; k < m;
+         k += stride)
+    {
+        const std::int64_t i = w.append_index[k];
+        if (i < 0)
+        {
+            continue; // a later append of the same element
+        }
+        bool covered = false;
+        bool after   = true;
+        for (unsigned s = head[i / S]; s != 0; s = next[s - 1])
+        {
+            std::int64_t c  = 0;
+            std::int64_t lo = 0;
+            std::int64_t hi = 0;
+            Writer<T, S, V>::span_bounds(w.failed[s - 1], c, lo, hi);
+            if (i >= lo && i < hi)
+            {
+                covered = true;
+                after   = after && s <= before[k]; // span s - 1
+            }
+        }
+        if (!covered || !after)
+        {
+            continue;
+        }
+        auto* const buf = load_ptr(&w.desc[i / S].buf);
+        const auto  e   = static_cast<unsigned int>(i % S);
+        if (is_fresh(buf) && ((load(w.bits_of(i / S, untag(buf)) + (e >> 5)) >> (e & 31)) & 1U) != 0)
+        {
+            continue;
+        }
+        const unsigned long long p = fetch_add(cursor, 1ULL);
+        if (out_index != nullptr)
+        {
+            out_index[p] = i;
+            out_value[p] = w.append_value[k];
+        }
+    }
+}
+
+/// @brief The elements of the @p n failed spans whose bit is set: written directly since, the
+///        chunk having got a buffer after the failure (a chunk with one fails no span). Counted
+///        and copied as late_appends. One block per span.
+template <typename T, unsigned int S, Variant V>
+__global__ void
+late_writes(Writer<T, S, V> w, unsigned long long n, std::int64_t* out_index, T* out_value, unsigned long long* cursor)
+{
+    for (unsigned long long k = blockIdx.x; k < n; k += gridDim.x)
+    {
+        std::int64_t c  = 0;
+        std::int64_t lo = 0;
+        std::int64_t hi = 0;
+        Writer<T, S, V>::span_bounds(w.failed[k], c, lo, hi);
+        auto* const buf = load_ptr(&w.desc[c].buf);
+        if (!is_fresh(buf))
+        {
+            continue;
+        }
+        for (std::int64_t i = lo + threadIdx.x; i < hi; i += blockDim.x)
+        {
+            const auto e = static_cast<unsigned int>(i % S);
+            if (((load(w.bits_of(c, untag(buf)) + (e >> 5)) >> (e & 31)) & 1U) == 0)
+            {
+                continue;
+            }
+            const unsigned long long p = fetch_add(cursor, 1ULL);
+            if (out_index != nullptr)
+            {
+                out_index[p] = i;
+                out_value[p] = elem_load<T>(untag(buf), e);
+            }
+        }
+    }
+}
+
 } // namespace kernels
 
 // ---------------------------------------------------------------------------
@@ -663,15 +810,17 @@ template <int BLOCK, typename F>
 __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int64_t hi, const F& f) const noexcept
 {
     static_assert(S % BLOCK == 0 && BLOCK % warp_size == 0, "Writer::write: BLOCK divides S, a multiple of the warp");
-    constexpr int      per_thread = static_cast<int>(S) / BLOCK; // elements per thread
-    __shared__ P*      s_buf;
-    ChunkDesc<T, V>&   d    = desc[c];
-    const std::int64_t base = c * S;
-    const int          t    = static_cast<int>(threadIdx.x);
+    constexpr int       per_thread = static_cast<int>(S) / BLOCK; // elements per thread
+    __shared__ P*       s_buf;
+    __shared__ unsigned s_notes; // chunk_notes(), one answer for the block
+    ChunkDesc<T, V>&    d    = desc[c];
+    const std::int64_t  base = c * S;
+    const int           t    = static_cast<int>(threadIdx.x);
 
     __syncthreads(); // every thread has read s_buf of the previous call
     if (t == 0)
     {
+        s_notes = chunk_notes(c); // with the descriptor's load, as in assign_device
         // An assign() claim of the same kernel: wait for its publication, as assign() does.
         P* seen = load_ptr(&d.buf);
         for (unsigned int spins = 0; seen == busy_mark<P>() && spins < claim_spin_max; ++spins)
@@ -709,8 +858,13 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
         }
         return;
     }
-    // Compressed: the vote first (the constant onto its own chunk costs nothing).
-    bool differs = false;
+    // Compressed, and an element of it appended by an earlier kernel of the phase: the replay
+    // would put that older value over this write, unless it finds the element's bit. So neither
+    // a vote nor a fold (no bit to set), and a fresh buffer even for the whole chunk: every
+    // element written is marked below, or the span fails, written by finish(f) after the replay.
+    const unsigned notes   = s_notes;
+    const bool     app     = (notes & note_append) != 0;
+    bool           differs = app;
     for (int j = 0; j < per_thread; ++j)
     {
         differs = differs || !same_value(new_vals[j], unwritten_of(d, static_cast<unsigned int>(t + j * BLOCK)));
@@ -720,7 +874,7 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
         return;
     }
     const std::int64_t valid_hi = base + S < n ? base + S : n;
-    const bool         whole    = lo <= base && hi >= valid_hi;
+    bool               whole    = !app && lo <= base && hi >= valid_hi;
     if constexpr (V != Variant::zero)
     {
         if (whole && fold_whole<BLOCK>(d, base, valid_hi, new_vals))
@@ -728,6 +882,8 @@ __device__ void Writer<T, S, V>::write(std::int64_t c, std::int64_t lo, std::int
             return; // the chunk reads its new value, no buffer (docs/gpu_design.md 7.3)
         }
     }
+    // A span of the chunk failed: a fresh buffer too, so that the writes after this one set bits.
+    whole = whole && notes == 0;
     if (t == 0)
     {
         s_buf = take_buffer(c);
@@ -1109,13 +1265,17 @@ __device__ void Writer<T, S, V>::note_fresh(std::int64_t c) const noexcept
 template <typename T, unsigned int S, Variant V>
 __device__ void Writer<T, S, V>::append(std::int64_t i, T v) const noexcept
 {
-    const std::int64_t c = i / S;
-    fetch_or(&appended[c >> 5], 1U << (c & 31));
+    note(i / S, note_append);
     const unsigned long long k = fetch_add(&counters->n_append, 1ULL);
     if (k < append_capacity)
     {
-        append_index[k] = i;
-        append_value[k] = v;
+        // The spans failed so far above the index: the kernels of a phase run one after the other
+        // and write an element once each, so a failed span of this element came before this append
+        // if its number is below that count, after it otherwise (Array::keep_late).
+        const unsigned long long spans = device::load(&counters->n_failed);
+        const unsigned long long most  = max_spans(index_bits);
+        append_index[k]                = i | static_cast<std::int64_t>((spans < most ? spans : most) << index_bits);
+        append_value[k]                = v;
     }
 }
 
@@ -1212,7 +1372,9 @@ __device__ void Writer<T, S, V>::assign_device(std::int64_t i, T v) const noexce
     // load after the descriptor's, on the way to the write, cost what the `written` bit it
     // spares a zero-byte buffer costs (T1000, kokkos_shrink_bench: writes around the window
     // +1 to +2 us per kernel).
-    const bool       app = ((device::load(&appended[c >> 5]) >> (c & 31)) & 1U) != 0;
+    // A failed span of the chunk counts as an append: finish(f) writes it last, unless this
+    // write leaves a trace, its bit or an entry (Array::keep_late).
+    const bool       app = chunk_notes(c) != 0;
     ChunkDesc<T, V>& d   = desc[c];
     P*               buf = load_ptr(&d.buf);
     if (buf == nullptr || buf == busy_mark<P>())
@@ -1260,7 +1422,7 @@ template <typename T, unsigned int S, Variant V>
 {
     const std::int64_t     c   = i / S;
     const auto             e   = static_cast<unsigned int>(i % S);
-    const bool             app = chunk_appended(c); // with the descriptor's load, as in assign_device
+    const bool             app = (chunk_notes(c) & note_append) != 0; // with the descriptor's load, as in assign_device
     const ChunkDesc<T, V>& d   = desc[c];
     P* const               buf = load_ptr(&d.buf);
     if (buf == nullptr || buf == busy_mark<P>())
@@ -1295,10 +1457,11 @@ template <typename T, unsigned int S, Variant V>
 template <typename T, unsigned int S, Variant V>
 [[nodiscard]] __device__ T Writer<T, S, V>::appended_or(std::int64_t i, T otherwise) const noexcept
 {
-    const unsigned long long n = device::load(&counters->n_append);
+    const std::int64_t       mask = (std::int64_t{1} << index_bits) - 1; // past size(): never an unused entry's
+    const unsigned long long n    = device::load(&counters->n_append);
     for (unsigned long long k = n < append_capacity ? n : append_capacity; k > 0; --k)
     {
-        if (append_index[k - 1] == i)
+        if ((append_index[k - 1] & mask) == i)
         {
             return append_value[k - 1];
         }
@@ -1306,11 +1469,18 @@ template <typename T, unsigned int S, Variant V>
     return otherwise;
 }
 
-/// @brief Whether an element of chunk @p c was appended in this phase (append()).
+/// @brief What happened to chunk @p c in this phase: note_append, note_failed, both or 0.
 template <typename T, unsigned int S, Variant V>
-[[nodiscard]] __device__ bool Writer<T, S, V>::chunk_appended(std::int64_t c) const noexcept
+[[nodiscard]] __device__ unsigned Writer<T, S, V>::chunk_notes(std::int64_t c) const noexcept
 {
-    return ((device::load(&appended[c >> 5]) >> (c & 31)) & 1U) != 0;
+    return (device::load(&appended[c >> 4]) >> (2 * (c & 15))) & 3U;
+}
+
+/// @brief Adds @p what to chunk_notes(@p c).
+template <typename T, unsigned int S, Variant V>
+__device__ void Writer<T, S, V>::note(std::int64_t c, unsigned what) const noexcept
+{
+    fetch_or(&appended[c >> 4], what << (2 * (c & 15)));
 }
 
 template <typename T, unsigned int S, Variant V>
@@ -1320,6 +1490,7 @@ __device__ void Writer<T, S, V>::fail(std::int64_t c, std::int64_t lo, std::int6
     {
         return; // nothing to write again (and no length to pack)
     }
+    note(c, note_failed);
     const unsigned long long k = fetch_add(&counters->n_failed, 1ULL);
     if (k < failed_capacity)
     {
