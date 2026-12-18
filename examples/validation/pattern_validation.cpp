@@ -121,6 +121,11 @@
  *          V  after T, reclaim_motifs(): every segment left without a motif goes
  *             back to the region -- other sizes fill it again, three times over, with
  *             no new identifier -- and the motif a chunk points at stays.
+ *          X  install_motif() gives its chunk the motif type (a path rebuilding a
+ *             constant chunk from its type would have made it the first value);
+ *             the last element below size() of a partial last chunk is a completion
+ *             write (only the chunk's last element was); reclaim_motifs() inside a
+ *             parallel region is refused and counted (MotifStats::refused_parallel).
  *          W  (check builds) a raw store into a motif, which every chunk pointing at
  *             it would read, ends the process, in a child of this harness: a(i) = v
  *             without alloc_chunk() at operator()'s check, a store through the motif's
@@ -131,6 +136,7 @@
  */
 
 #include <algorithm> // std::copy (the motif chunks), std::fill (M)
+#include <atomic>    // std::atomic (X: the region's results)
 #include <cstdint>   // std::uint64_t (the random values)
 #include <cstdio>    // std::fflush, stdout (W's child)
 #include <string>    // std::string (W's child)
@@ -145,7 +151,8 @@
 #include "chunk/runtime.h"               // Runtime::init
 #include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero_any, build_config::needs_explicit_phases
-#include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
+#include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS, pmp::team (X), CHUNK_PMP_IN_PARALLEL_REGION
+#include "chunk/internal/const_slot.h"   // ConstSlot::motif (X)
 #include "chunk/phases.h"                // finalize_parallel_phase
 #include "chunk/internal/env_parse.h"    // arg_number (checked, not atoi)
 #include "chunk/print.h"                 // shrink_array::println
@@ -1239,6 +1246,70 @@ static void shared_registry(long nch)
     expect_same("pattern values", pa, constants(7000));
 }
 
+template <typename T>
+static void pattern_contracts(const char* tname)
+{
+    using Arr      = pattern::Array<T, long>;
+    using Region   = pattern::MotifRegion<T>;
+    const auto csz = static_cast<long>(Arr(0).chunk_size());
+    println("--- X  {}: install_motif's type, a partial chunk's completion write, reclaim_motifs() in a region", tname);
+
+    // An installed motif chunk is typed as a compressed one is: ConstSlot::motif.
+    {
+        Arr            arr(3 * csz);
+        std::vector<T> vals(static_cast<std::size_t>(csz));
+        for (long j = 0; j < csz; ++j)
+        {
+            vals[static_cast<std::size_t>(j)] = static_cast<T>(10 + (3 * j));
+        }
+        expect_true("X  install_motif accepted", arr.install_motif(1, vals.data()));
+        expect_true("X  the installed chunk's type is motif",
+                    Arr::ProxyType::const_slots[arr.array_id_][1] == ConstSlot::motif);
+        expect_eq("X  its last element", static_cast<long>(std::as_const(arr)[(2 * csz) - 1]),
+                  static_cast<long>(vals.back()));
+    }
+
+    // The completion rule on an array's partial last chunk: its last element below
+    // size() completes it, the one before does not.
+    if (csz >= 8)
+    {
+        const long n = (2 * csz) + (csz / 2);
+        Arr        arr(n);
+        expect_true("X  a[size-1] (partial last chunk) is a completion write",
+                    arr.element_proxy(n - 1).is_completion_write());
+        expect_true("X  a[size-2] is not", !arr.element_proxy(n - 2).is_completion_write());
+        expect_true("X  a full chunk's last element still is", arr.element_proxy((2 * csz) - 1).is_completion_write());
+        expect_true("X  a full chunk's first element still is", arr.element_proxy(2 * csz).is_completion_write());
+    }
+
+    // reclaim_motifs() is a sequential point: refused inside a region, counted.
+    {
+        const auto        refused_before = static_cast<long>(Region::stats().refused_parallel);
+        std::atomic<long> in_region{0};
+        std::atomic<long> freed{0};
+        pmp::team(pmp::Options{},
+                  [&](pmp::Team& team)
+                  {
+                      team.masked(
+                          [&]
+                          {
+                              in_region.store(CHUNK_PMP_IN_PARALLEL_REGION ? 1 : 0);
+                              freed.store(static_cast<long>(Arr::reclaim_motifs()));
+                          });
+                  });
+        if (in_region.load() != 0)
+        {
+            expect_eq("X  reclaim_motifs() in a region: nothing freed", freed.load(), 0);
+            expect_eq("X  the refusal counted", static_cast<long>(Region::stats().refused_parallel) - refused_before,
+                      1);
+        }
+        else
+        {
+            println("    (no parallel region in this build: the refusal is not exercised)");
+        }
+    }
+}
+
 int run(int argc, char** argv)
 {
     Runtime::init(true);
@@ -1290,6 +1361,7 @@ int run(int argc, char** argv)
     advisor_agrees<int>("int", nch);
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
     motif_region_full<unsigned short>("unsigned short");
+    pattern_contracts<int>("int");
     if constexpr (build_config::any_check)
     {
         raw_store_stopped(argv[0]);

@@ -209,7 +209,8 @@ SHRINK_ARRAY_EXPORT template <ExchangeableArray Arr>
  * @param index the chunk, below arr.chunk_count()
  * @param state what the chunk is to hold
  * @return false, and nothing done, when the chunk is not at the first value
- *         (written and not compressed back since).
+ *         (written and not compressed back since). A chunk wholly past
+ *         arr.size() holds no element: true, and nothing done.
  */
 SHRINK_ARRAY_EXPORT template <ExchangeableArray Arr>
 [[nodiscard]] bool import_chunk(Arr& arr, std::size_t index, const ChunkState<typename Arr::value_type>& state)
@@ -227,7 +228,14 @@ SHRINK_ARRAY_EXPORT template <ExchangeableArray Arr>
     const auto        chunk_sz = static_cast<std::size_t>(arr.chunk_size());
     const auto        size     = static_cast<std::size_t>(arr.size());
     const std::size_t begin    = index * chunk_sz;
-    const std::size_t end      = begin + chunk_sz < size ? begin + chunk_sz : size;
+    if (begin >= size)
+    {
+        // A chunk wholly past size() (reserve()'s, or a fresh array's spare last
+        // chunk): no element to give a state, and end - begin below would wrap. It
+        // stays at the first value, as a later resize() expects it.
+        return true;
+    }
+    const std::size_t end = begin + chunk_sz < size ? begin + chunk_sz : size;
 
     if constexpr (build_config::chunk_dynamic)
     {

@@ -494,6 +494,12 @@ les étapes, comme plan de la branche ; le contrat de phase en vigueur est celui
   - *les motifs plus courts qu'un chunk* (un pas qui ne divise pas la taille du chunk, un offset
     qui croît dans le chunk) ne sont pas couverts : `chunk[j] = P[j mod s] + (j div s) * pas`
     serait une seconde sorte de motif, à mesurer d'abord sur de vraies connectivités.
+- **Pas de prise en charge de `fork()`** : aucun gestionnaire pthread_atfork ne prend les
+  verrous des allocateurs et du log ni ne remet à zéro le pool d'équipes std, si bien qu'un fils
+  créé par `fork()` après le premier tableau ne doit pas utiliser la bibliothèque (`fork()` puis
+  `exec` ne pose pas de problème ; [getting_started_fr.md](getting_started_fr.md) §6). La prendre
+  en charge demanderait une dizaine de verrous pris dans un ordre fixe autour du fork, et un pool
+  reconstruit dans le fils.
 - **Les modèles** couvrent de petites configurations (quelques écrivains ou lecteurs, un chunk,
   une passe) : ils ne sont pas une preuve pour un nombre quelconque de threads.
 

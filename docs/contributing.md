@@ -31,6 +31,7 @@ The whole matrix (GNU, LLVM, oneAPI, AOCC, NVHPC, sanitizers, statistics, std-al
 | `--exec=<glob>` | build only some executables in each configuration |
 | `--fresh-cache` | after a change to a `CMakeLists.txt` or to an option, so no stale cached value is used |
 | `--jobs=<n>` | fewer configurations at once when the node runs out of memory (`CHUNK_MEM_PER_JOB_MB` sets the memory per compiler) |
+| `--tmp[=<dir>]` | on a node whose sources and build trees are on NFS or Lustre (GH200: compilers waiting on the disks): sources and builds in `<dir>` (`/tmp/shrink-array-$USER` by default), no ccache, the logs copied back |
 | `--with-ledger` | add the Debug build with the block ledger (`CHUNK_FORCE_LEDGER=ON`), for allocator work |
 
 ## 2. Test

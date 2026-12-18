@@ -279,10 +279,12 @@ end. Without it (GCC's libgomp), your program does:
 ```cpp
 #pragma omp parallel
 {
-    shrink_array::begin_parallel_phase();     // every thread, before its first access
+    if constexpr (sa::build_config::needs_explicit_phases)
+        sa::begin_parallel_phase();           // every thread, before its first access
     // ... omp for loops on the arrays ...
 }
-shrink_array::finalize_parallel_phase();      // once, after the region
+if constexpr (sa::build_config::needs_explicit_phases)
+    sa::finalize_parallel_phase();            // once, after the region
 ```
 
 Forget them and the values never come out wrong without a message. As long as no write is
@@ -295,8 +297,8 @@ next replayed a freed deferred write (finalize forgotten) or left values wrong (
 forgotten). Deferrals are rare, so a run can pass without one and stop on a larger input or
 thread count: run the program once in a check build (Debug, `CHUNK_CHECK_OPTIM`), or use
 `parallel_phase()` below.
-Writing them behind `if constexpr (sa::build_config::needs_explicit_phases)`, as above, keeps one
-source for both runtimes.
+The `if constexpr (sa::build_config::needs_explicit_phases)` keeps one source for both runtimes:
+under OMPT the calls are left out, the runtime's callbacks make them.
 
 `shrink_array::parallel_phase()` writes the region and both calls for you, and leaves them out
 under OMPT:
@@ -317,8 +319,10 @@ With OMPT you may also write no phase at all: plain `#pragma omp parallel for` l
 code as on a `std::vector`.
 [`examples/getting_started/getting_started_ompt.cpp`](../examples/getting_started/getting_started_ompt.cpp)
 is the program of §4 written that way: one function fills a `std::vector<double>` and a
-`zero_any::Array<double>`, and the program checks that they read back the same. It refuses to
-compile against a library without OMPT; its test runs with `CHUNK_REQUIRE_OMPT=1`.
+`zero_any::Array<double>`, and the program checks that they read back the same. CMake builds it
+only against a library with the OMPT tool, and its source refuses to compile against an OpenMP
+library without it (a serial build compiles it: the pragmas are then ignored); its test runs with
+`CHUNK_REQUIRE_OMPT=1`.
 
 **Sequential points.** Everything that rebuilds an array's storage is a sequential point:
 `resize()`, `reserve()`, `push_back()` beyond the capacity, `clear()`, `assign()`, `swap()`,
@@ -447,6 +451,12 @@ threads: for the others, use the std backend.
   %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
 - **`zero_or_value` compresses only to its declared second value.** Without `set_second_value()`, a
   `zero_or_value` array compresses to zero only.
+- **No `fork()` without `exec`.** A child created by `fork()` once the parent has created its
+  first array must not use the library: it gets one thread only, and a lock that another thread of
+  the parent held at that moment (allocator, log) stays taken, so its first allocation or log line
+  can block for good; with the std backend, its first team waits on workers that no longer exist.
+  `fork()` followed by `exec` (`system()`, `popen()`, `posix_spawn()`) is fine. With Python's
+  `multiprocessing`, use the `spawn` or `forkserver` start method.
 - **Measure memory with the right tool.** `VmRSS` lags behind on many threads; see
   [performance_measurement.md](performance_measurement.md).
 

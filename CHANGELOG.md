@@ -70,6 +70,13 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on
+  GH200) and the builds run there without ccache; the logs are copied back to
+  `$CHUNK_BUILD_ROOT/logs`. On GH200 a run from the NFS home into Lustre kept the CPU 59 % idle:
+  65 compilers were waiting for file pages, and ccache missed 97 % of the calls while cleaning a
+  full 100 GB cache. `--no-ccache` (or `CHUNK_CCACHE=off`) alone configures the builds with
+  `CHUNK_USE_CCACHE=OFF`.
+
 - The versioned interface catches up with `docs/api.md` (audit E4): `alloc_chunk` and
   `make_block_compression` (the containers), `ChunkKind` (`chunk/chunk_exchange.h`, the field
   `ChunkState::kind`), `tbb::PhaseBody` (`chunk/tbb_adaptor.h`) are listed in
@@ -120,6 +127,12 @@ the tag's checksum to the recipe.
   user's (a plugin, a Python extension). On Turin (gcc 15.2, shrink_bench int64, `zero@dyn` and
   `zero_any@1024`, 64 and 320 threads) the cost is 0 to 2.2 %, below the 4.5 % between two orders of
   the same runs.
+
+- Docs: `fork()` is stated unsupported in a child once the parent has created an array
+  (`docs/getting_started.md` §6, `docs/design.md` §14, and their French versions). No
+  pthread_atfork handler takes the allocator and log locks, so such a child can block on its first
+  allocation or log line, or, with the std backend, on its first team. `fork()` followed by `exec`
+  is fine.
 
 - `CHUNK_VALIDATION_UNITY_BATCH` is 16 by default (was 0: every harness of a group in one unity
   translation unit). Building the validation harnesses (Turin, gcc 16.1, `-j32`): 194 s to 161 s,
@@ -274,6 +287,43 @@ the tag's checksum to the recipe.
   `std::terminate` with no message; a new slab no longer leaks its header when its block cannot be
   allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
   while another read the configuration raced on it.
+
+- `pattern::Array`:
+  - `install_motif()` (and `import_chunk()` of a motif) left the chunk typed as the first value:
+    a path that rebuilds a constant chunk from its type would have read it as zeros. It is
+    typed as a motif, as a compression types it.
+  - The completion rule now also queues the write of the last element below `size()` of an
+    array's partial last chunk, whose tail is never written; before, only the chunk's own last
+    element counted, and such a chunk filled in order was never queued.
+  - `reclaim_motifs()` is refused inside a parallel region and counted in
+    `MotifStats::refused_parallel`. It ran there, where its mark can miss a chunk compressed
+    meanwhile, and the motif of that chunk be handed to another.
+
+- `docs/getting_started.md` (+ `_fr`): the phase example shows the `if constexpr
+  (needs_explicit_phases)` that the text referred to as "as above", and `getting_started_ompt` is
+  said to refuse an OpenMP library without OMPT, not every library without it (a serial build
+  compiles it).
+
+- Serial builds (counter mode): `fill_range()`, `copy_range()` and the bit-packed bulk store tried
+  one constant on an array's partial last chunk. There the counters also count the tail past
+  `size()`, so both constants may look full; the element check refused the first and the chunk
+  stayed materialised although it held the second. A refused constant now lets the other be tried.
+
+- The re-chunk (`release_sources`, the second-value index of the refill) and the chunk-size scan
+  chose their branch by the build's variant flags (`chunk_config::use_zero`, `use_zero_or_value`),
+  not by the array's chunk type: in a build holding several variants, a `zero_or_value::Array` took
+  `zero`'s path, and a `zero::Array` failed to compile against `zero_or_value`'s. They test the
+  type now (`is_zero_chunk_v`, `is_zero_or_value_chunk_v`), as `range_ops.h` does.
+
+- `import_chunk()` on a chunk wholly past `size()` (the chunks of a `reserve()`): the motif branch
+  computed `end - begin` with `end` below `begin`, which wrapped, and the import allocated that
+  many elements (`pattern::Array`: aborted). Such a chunk holds no element; nothing is imported.
+
+- Deferred-op and context pools: one pool per object size and arena, whatever type of that size a
+  thread uses first. The pool was keyed on the first type: after a phase end's registry reset, a
+  thread whose first op of that size was of another type bound a new pool and cut a new slab, while
+  the old one kept its free list and the blocks other threads handed back to it, unused until that
+  type came first again. Memory only, bounded; `pool_accounting_validation` case 7.
 
 - `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
   a value the chunk never held. The pointer came back to the reader's motif through a constant:

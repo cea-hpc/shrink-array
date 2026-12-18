@@ -167,7 +167,8 @@ class Array : public zero_any::ArrayImpl<Array<T, IntType>>
      * @brief The motif registry's reclaim alone: mark the motif every chunk of every
      *        pattern::Array<T> points at, whatever its index type, and free the others
      *        (MotifRegion::reclaim_unmarked()).
-     * @return How many motifs were freed.
+     * @return How many motifs were freed; 0, counted in MotifStats::refused_parallel,
+     *         when called inside a parallel region (refused).
      * @pre As reclaim_second_values().
      */
     static std::size_t reclaim_motifs();

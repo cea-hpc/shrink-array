@@ -309,7 +309,11 @@ FastAllocatorBase* AllocatorRegistry<Tag>::find_or_create()
         }
     }
 
-    auto                     ptr = std::make_unique<FastAllocatorConcrete<T, arena_of_tag<Tag>::value>>();
+    // Keyed on the size, not on T: the same pool whichever type of that size comes first.
+    constexpr auto arena = arena_of_tag<Tag>::value;
+    using Block          = PoolBlock<sizeof(T), arena>;
+    static_assert(sizeof(Block) == sizeof(T));
+    auto                     ptr = std::make_unique<FastAllocatorConcrete<Block, arena>>();
     FastAllocatorBase* const raw = ptr.get();
     allocators.push_back(std::move(ptr));
     return raw;

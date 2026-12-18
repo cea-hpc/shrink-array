@@ -30,11 +30,11 @@
 #include <utility>     // std::as_const
 #include <vector>      // the refill buffers
 
-#include "chunk/internal/pmp_chunk.h"                  // get_thr_rank_fast, pmp::team, chunk_pmp_*_schedule
-#include "chunk/range_ops.h"                           // copy_range -- the public bulk fill
-#include "chunk/bit.h"                                 // is_bool_like_v (the bulk read gate)
-#include "chunk/internal/chunk_traits.h"               // is_zero_any_family_v, has_motif_state_v
-#include "chunk/config.h"                              // build_config::threaded, chunk_config::use_zero*
+#include "chunk/internal/pmp_chunk.h"    // get_thr_rank_fast, pmp::team, chunk_pmp_*_schedule
+#include "chunk/range_ops.h"             // copy_range -- the public bulk fill
+#include "chunk/bit.h"                   // is_bool_like_v (the bulk read gate)
+#include "chunk/internal/chunk_traits.h" // is_zero_any_family_v, is_zero_chunk_v, has_motif_state_v
+#include "chunk/config.h"                // build_config::threaded, chunk_config::use_fast_block_compression
 #include "chunk/internal/array_chunk_rechunk_refill.h" // Refill, the class these bodies belong to
 #include "chunk/internal/array_chunk_rechunk_trace.h"  // rechunk_trace_on, rss_mib_now, g_slice_times
 #include "chunk/internal/drain_probe.h"                // g_drain_probe (the boundary drain's split)
@@ -738,7 +738,8 @@ void RechunkSupport<Derived, true>::Refill::release_sources([[maybe_unused]] con
             auto& och = src_.chunk_list_[static_cast<std::size_t>(oc)];
             // release_buffer, not a compress_* call: a release once copied, not a
             // compression (CHUNK_STATS counted every rebuilt chunk as one).
-            if constexpr (chunk_config::use_zero)
+            // The chunk type, not chunk_config::use_zero: a build may hold several variants.
+            if constexpr (is_zero_chunk_v<ChunkType>)
             {
                 if (!och.is_first_value())
                 {

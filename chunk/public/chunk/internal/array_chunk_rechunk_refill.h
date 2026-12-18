@@ -55,8 +55,8 @@
 
 #include "chunk/internal/pmp_chunk.h"                 // pmp::Team, ChunkPmpSchedule
 #include "chunk/bit.h"                                // is_packed_bit_v (releases_sources)
-#include "chunk/internal/chunk_traits.h"              // is_zero_any_family_v
-#include "chunk/config.h"                             // chunk_config::use_zero_or_value
+#include "chunk/internal/chunk_traits.h"              // is_zero_any_family_v, is_zero_or_value_chunk_v
+#include "chunk/config.h"                             // build_config::threaded
 #include "chunk/internal/array_chunk_rechunk.h"       // RechunkSupport, the class Refill is nested in
 #include "chunk/internal/array_chunk_rechunk_trace.h" // SliceProbe
 
@@ -83,8 +83,8 @@ inline const RebuildSchedule& rebuild_schedule() noexcept
 }
 
 /// @brief The refill folds through zero_or_value's second-value index: a
-///        zero_or_value build, a chunk outside the zero_any family (not
-///        pattern::Array) and a non-bool element (bool registers no second
+///        zero_or_value chunk (the type, not chunk_config::use_zero_or_value: a
+///        build may hold zero::Array too) and a non-bool element (bool registers no second
 ///        value: get_idx_second_value() aborts).
 /// @details The test on Derived::is_not_bool is NESTED in a discarded branch:
 ///          `&&` short-circuits evaluation, never name lookup, and zero::Array
@@ -93,7 +93,7 @@ inline const RebuildSchedule& rebuild_schedule() noexcept
 template <typename Derived, typename ChunkType>
 inline constexpr bool rechunk_second_index_v = []
 {
-    if constexpr (chunk_config::use_zero_or_value && !is_zero_any_family_v<ChunkType>)
+    if constexpr (is_zero_or_value_chunk_v<ChunkType>)
     {
         return Derived::is_not_bool;
     }

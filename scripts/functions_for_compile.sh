@@ -200,6 +200,13 @@ __ninja_opt() {
     return 0
 }
 
+# CHUNK_CCACHE=off (compile_all.sh --no-ccache, --tmp): " -DCHUNK_USE_CCACHE=OFF"
+# on every configure, else nothing (the build dir keeps its CHUNK_USE_CCACHE).
+__ccache_opt() {
+    [ "${CHUNK_CCACHE:-}" = off ] && printf ' -DCHUNK_USE_CCACHE=OFF'
+    return 0
+}
+
 run_cmd() {
     # --target applies HERE, not in launch_build at the end of the block: by
     # then the title and the whole cmake line have already been printed, which
@@ -249,7 +256,7 @@ run_cmd() {
     # nvhpc sections of compile_all.sh) gets the same flags as the gnu builds.
     local _cmd="$*"
     case "$_cmd" in
-        *cmake*" -B "*) _cmd="$(__with_hardening "$_cmd")$(__ninja_opt)" ;;
+        *cmake*" -B "*) _cmd="$(__with_hardening "$_cmd")$(__ninja_opt)$(__ccache_opt)" ;;
     esac
     if [ "$DRYRUN" = true ]; then
         echo "$_cmd"
@@ -1746,7 +1753,7 @@ compile_with_cmake() {
     local _hard
     _hard=$(hardening_opts_for "$cmake_args")
     [ -n "$_hard" ] && cmake_args="$cmake_args $_hard"
-    cmake_args="$cmake_args $(lto_opts_for "$cmake_args") $(pgo_opts_for "$cmake_args")$(__ninja_opt)"
+    cmake_args="$cmake_args $(lto_opts_for "$cmake_args") $(pgo_opts_for "$cmake_args")$(__ninja_opt)$(__ccache_opt)"
 
     if [ "$DRYRUN" = true ]; then
         if [ "$BUILD_ONLY" = false ]; then
