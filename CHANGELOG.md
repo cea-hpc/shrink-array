@@ -263,6 +263,12 @@ the tag's checksum to the recipe.
 - CI (audit D8): `check_doxygen` runs on the C++20 branches, a `ctest` selection that matches no test
   fails, and Spack, the apt.llvm.org key and `clang-format` are checked against known values.
 
+- Examples: `vectorisation_demo` read elements other threads were still initialising (the
+  calculations index through a shuffled permutation, after `nowait` loops): a barrier now follows
+  the initialisation, and every loop shares the interval out the same way (`schedule(static)`).
+  `vectorisation_demo` and `simple_array` mark their phases without OMPT (libgomp): their
+  regions write chunk arrays.
+
 - `pattern::Array`, check builds (Debug, `CHUNK_CHECK_OPTIM`): the motifs are read-only once
   registered, so a raw store through a motif's address faults instead of changing every chunk with
   that motif. `docs/api.md` says what `a(i) = v` without `alloc_chunk()` does in each build. Release
