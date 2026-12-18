@@ -221,6 +221,11 @@ run ok    "two writes (value, constant), arena 0"             -- -DNO_SPAN -DTWO
 run ok    "two writes, arena 1, wait given up"                -- -DNO_SPAN -DTWO_WRITES -DSPIN_MAX=1 $M8
 run ok    "two writes + span, arena 0"                        -- -DTWO_WRITES -DARENA=0 $M8
 run ok    "two writes + span, zeroed, wait given up"          -- -DTWO_WRITES -DZEROED -DSPIN_MAX=1 $M8
+# Case 4: a phase of two kernels -- an element written in each (keep_late, the vote after an append).
+run ok    "two kernels, arena 0 (failed span then assign, append then the constant)" -- -DNASSIGN=1 -DTWO_KERNELS -DARENA=0 $M8
+run ok    "two kernels, arena 1"                              --check-liveness -- -DNASSIGN=1 -DTWO_KERNELS $M8
+run ok    "two kernels, arena 1, wait given up"               -- -DNASSIGN=1 -DTWO_KERNELS -DSPIN_MAX=1 $M8
+run ok    "two kernels, zeroed constant, arena 0"             -- -DNASSIGN=1 -DTWO_KERNELS -DZEROED -DARENA=0 $M8
 echo "-- mutations: each must be refused --"
 run error "MUT_CLAIM_LOSS_AS_WIN (two publications)"          -- -DNO_SPAN -DARENA=2 -DMUT_CLAIM_LOSS_AS_WIN $M8
 run error "MUT_SPAN_IGNORES_BUSY (claimed after the CAS)"     -- -DNASSIGN=1 -DMUT_SPAN_IGNORES_BUSY $M8
@@ -229,5 +234,7 @@ run error "MUT_NO_WRITTEN_BIT (settle writes over it)"        -- -DNO_SPAN -DMUT
 run error "MUT_REPLAY_IGNORES_BITS (append replayed last)"    -- -DNO_SPAN -DTWO_WRITES -DSPIN_MAX=1 -DMUT_REPLAY_IGNORES_BITS $M8
 run error "MUT_NO_APP_CHECK (the constant after an append)"   -- -DNO_SPAN -DTWO_WRITES -DARENA=0 -DMUT_NO_APP_CHECK $M8
 run error "MUT_OVERFLOW_THROWS_EARLY (throw before replaying)"     -- -DNO_SPAN -DARENA=0 -DAPPCAP=1 -DMUT_OVERFLOW_THROWS_EARLY $M8
+run error "MUT_SPAN_VOTE_IGNORES_APP (the constant voted away)" -- -DNASSIGN=1 -DTWO_KERNELS -DARENA=0 -DMUT_SPAN_VOTE_IGNORES_APP $M8
+run error "MUT_NO_KEEP_LATE (the failed span written last)"   -- -DNASSIGN=1 -DTWO_KERNELS -DARENA=0 -DMUT_NO_KEEP_LATE $M8
 
 exit $fail

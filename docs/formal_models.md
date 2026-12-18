@@ -568,12 +568,13 @@ The mapping to the source is the table at the head of the file. The properties:
 | 2 assign; 3 assign (arena of 1, unbounded wait, liveness) | pass | pass | 16; 288 |
 | 2 assign, arena 0: every write appended | pass | pass | 48 |
 | 2 assign, a constant of zero bytes (zeroed buffer) | pass | pass | 8 |
-| 1 assign + span; 2 assign + span (arena of 1: the CAS loser parks); arena of 2 | pass | pass | 11; 296; 248 |
-| 2 assign + span, arena 0: `fail()` and appends | pass | pass | 336 |
-| 2 assign + span, zeroed | pass | pass | 208 |
-| waits given up at once (`SPIN_MAX=1`): 2 assign + span; 3 assign | pass | pass | 384; 624 |
-| append-buffer of 1 entry, arena 0: 2 assign; 2 assign + span | pass | pass | 48; 336 |
-| thread 0 writes a value, then the constant: arena 0; arena 1, wait given up; + span, arena 0; + span, zeroed, wait given up | pass | pass | 216; 34; 1,740; 1,245 |
+| 1 assign + span; 2 assign + span (arena of 1: the CAS loser parks); arena of 2 | pass | pass | 14; 1,264; 280 |
+| 2 assign + span, arena 0: `fail()` and appends | pass | pass | 8,096 |
+| 2 assign + span, zeroed | pass | pass | 1,168 |
+| waits given up at once (`SPIN_MAX=1`): 2 assign + span; 3 assign | pass | pass | 1,872; 624 |
+| append-buffer of 1 entry, arena 0: 2 assign; 2 assign + span | pass | pass | 48; 4,048 |
+| thread 0 writes a value, then the constant: arena 0; arena 1, wait given up; + span, arena 0; + span, zeroed, wait given up | pass | pass | 216; 34; 104,816; 16,447 |
+| two kernels (1 assign + span, then assign + span): arena 0; arena 1 (liveness); arena 1, wait given up; zeroed, arena 0 | pass | pass | 576; 104; 130; 576 |
 | `MUT_CLAIM_LOSS_AS_WIN`: a lost claim publishes all the same | fail | safety violation (a write lost) | 4 |
 | `MUT_SPAN_IGNORES_BUSY`: `Writer::write` meets a claim after its CAS and writes nowhere | fail | safety violation (a write lost) | 4 |
 | `MUT_NO_PARK`: the CAS loser of `Writer::write` drops its buffer | fail | safety violation (a buffer in no place) | 4 |
@@ -581,15 +582,20 @@ The mapping to the source is the table at the head of the file. The properties:
 | `MUT_REPLAY_IGNORES_BITS`: the replay writes over a later direct write | fail | safety violation | 7 |
 | `MUT_NO_APP_CHECK`: the constant dropped on a chunk that appended -- the wrong checksums of `kokkos_shrink_bench` on the MI300A | fail | safety violation | -- |
 | `MUT_OVERFLOW_THROWS_EARLY`: `finish()` throws at the overflow before replaying -- `replay_appends()` before the fix of December 2026 | fail | safety violation (a stored append never replayed) | -- |
+| `MUT_SPAN_VOTE_IGNORES_APP` (two kernels, arena 0): the constant voted away on a chunk that appended -- before 95975e2f5 | fail | safety violation (P1: the older value replayed) | -- |
+| `MUT_NO_KEEP_LATE` (two kernels, arena 0): the failed span written last -- before 0287b63ec | fail | safety violation (P1: the later `assign()` lost) | -- |
 
-GenMC 0.20 built against LLVM 21.1 (through a wrapper that restores the first argument after
-`--`, which that build's parser drops); on the same day the 110 verdicts of the other models in
-`run_genmc.sh` were all as expected. No finding: within these bounds the claim, the relaxed
-publication and the fallbacks lose no write and no buffer. Two lessons of the model's own
-writing: a wait written `while (x == BUSY) x = load(...)` was explored as an unbounded loop
-(the load in the condition is the form GenMC takes for a wait), and a CAS retry loop that exits
-on a bound was reported as a liveness violation (the arena's take is a `fetch_add` in the
-model).
+GenMC 0.20 built against LLVM 19 (Ubuntu 24.04 container, December 18, 2026; the earlier table
+came from a build against LLVM 21.1, which got other models' verdicts wrong): the 140 verdicts
+of `run_genmc.sh`, every model, all as expected. The executions grew with the model (the chunk's
+notes and the vote's load are two more relaxed accesses per write). No finding: within these
+bounds the claim, the relaxed publication, the fallbacks and the phases of two kernels lose no
+write and no buffer. Two lessons of the model's own writing: a wait written
+`while (x == BUSY) x = load(...)` was explored as an unbounded loop (the load in the condition
+is the form GenMC takes for a wait), and a CAS retry loop that exits on a bound was reported as
+a liveness violation (the arena's take is a `fetch_add` in the model). The native run of the
+two-kernel case is a test of its own (`formal_native_device_claim_two_kernels`, ctest -L
+formal).
 
 What the model does not see, beyond the limits of section 9:
 

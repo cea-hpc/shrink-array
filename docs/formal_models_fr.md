@@ -604,12 +604,13 @@ table en tête du fichier. Les propriétés :
 | 2 assign ; 3 assign (arène de 1, attente non bornée, vivacité) | passe | passe | 16 ; 288 |
 | 2 assign, arène 0 : toutes les écritures en append | passe | passe | 48 |
 | 2 assign, constante de zéro octet (tampon zeroed) | passe | passe | 8 |
-| 1 assign + plage ; 2 assign + plage (arène de 1 : le perdant du CAS se gare) ; arène de 2 | passe | passe | 11 ; 296 ; 248 |
-| 2 assign + plage, arène 0 : `fail()` et appends | passe | passe | 336 |
-| 2 assign + plage, zeroed | passe | passe | 208 |
-| attentes abandonnées tout de suite (`SPIN_MAX=1`) : 2 assign + plage ; 3 assign | passe | passe | 384 ; 624 |
-| append-buffer d'une entrée, arène 0 : 2 assign ; 2 assign + plage | passe | passe | 48 ; 336 |
-| le thread 0 écrit une valeur, puis la constante : arène 0 ; arène 1, attente abandonnée ; + plage, arène 0 ; + plage, zeroed, attente abandonnée | passe | passe | 216 ; 34 ; 1 740 ; 1 245 |
+| 1 assign + plage ; 2 assign + plage (arène de 1 : le perdant du CAS se gare) ; arène de 2 | passe | passe | 14 ; 1 264 ; 280 |
+| 2 assign + plage, arène 0 : `fail()` et appends | passe | passe | 8 096 |
+| 2 assign + plage, zeroed | passe | passe | 1 168 |
+| attentes abandonnées tout de suite (`SPIN_MAX=1`) : 2 assign + plage ; 3 assign | passe | passe | 1 872 ; 624 |
+| append-buffer d'une entrée, arène 0 : 2 assign ; 2 assign + plage | passe | passe | 48 ; 4 048 |
+| le thread 0 écrit une valeur, puis la constante : arène 0 ; arène 1, attente abandonnée ; + plage, arène 0 ; + plage, zeroed, attente abandonnée | passe | passe | 216 ; 34 ; 104 816 ; 16 447 |
+| deux kernels (1 assign + plage, puis assign + plage) : arène 0 ; arène 1 (vivacité) ; arène 1, attente abandonnée ; zeroed, arène 0 | passe | passe | 576 ; 104 ; 130 ; 576 |
 | `MUT_CLAIM_LOSS_AS_WIN` : une réservation perdue publie quand même | échoue | violation de sûreté (une écriture perdue) | 4 |
 | `MUT_SPAN_IGNORES_BUSY` : `Writer::write` trouve une réservation après son CAS et n'écrit nulle part | échoue | violation de sûreté (une écriture perdue) | 4 |
 | `MUT_NO_PARK` : le perdant du CAS de `Writer::write` lâche son tampon | échoue | violation de sûreté (un tampon nulle part) | 4 |
@@ -617,15 +618,20 @@ table en tête du fichier. Les propriétés :
 | `MUT_REPLAY_IGNORES_BITS` : le rejeu écrit par-dessus une écriture directe plus récente | échoue | violation de sûreté | 7 |
 | `MUT_NO_APP_CHECK` : la constante abandonnée sur un chunk qui a fait des appends -- les sommes de contrôle fausses de `kokkos_shrink_bench` sur la MI300A | échoue | violation de sûreté | -- |
 | `MUT_OVERFLOW_THROWS_EARLY` : `finish()` lève au débordement avant de rejouer -- `replay_appends()` avant la correction de décembre 2026 | échoue | violation de sûreté (un append stocké jamais rejoué) | -- |
+| `MUT_SPAN_VOTE_IGNORES_APP` (deux kernels, arène 0) : la constante supprimée par le vote sur un chunk qui a fait des appends -- avant 95975e2f5 | échoue | violation de sûreté (P1 : l'ancienne valeur rejouée) | -- |
+| `MUT_NO_KEEP_LATE` (deux kernels, arène 0) : la plage en échec écrite en dernier -- avant 0287b63ec | échoue | violation de sûreté (P1 : l'`assign()` suivant perdu) | -- |
 
-GenMC 0.20 construit contre LLVM 21.1 (par un script qui rétablit le premier argument après
-`--`, que l'analyseur de ce build perd) ; le même jour, les 110 verdicts des autres modèles de
-`run_genmc.sh` étaient tous conformes. Aucun constat : dans ces bornes, la réservation, la
-publication relaxed et les replis ne perdent ni écriture ni tampon. Deux leçons de l'écriture du
-modèle lui-même : une attente écrite `while (x == BUSY) x = load(...)` a été explorée comme une
-boucle non bornée (le chargement dans la condition est la forme que GenMC prend pour une
+GenMC 0.20 construit contre LLVM 19 (conteneur Ubuntu 24.04, 18 décembre 2026 ; la table
+précédente venait d'un build contre LLVM 21.1, qui donnait de faux verdicts sur d'autres
+modèles) : les 140 verdicts de `run_genmc.sh`, tous modèles, tous conformes. Les exécutions ont
+crû avec le modèle (les notes du chunk et le chargement du vote font deux accès relaxed de plus
+par écriture). Aucun constat : dans ces bornes, la réservation, la publication relaxed, les
+replis et les phases de deux kernels ne perdent ni écriture ni tampon. Deux leçons de l'écriture
+du modèle lui-même : une attente écrite `while (x == BUSY) x = load(...)` a été explorée comme
+une boucle non bornée (le chargement dans la condition est la forme que GenMC prend pour une
 attente), et une boucle de reprise de CAS qui sort sur une borne a été signalée comme violation
-de vivacité (la prise dans l'arène est un `fetch_add` dans le modèle).
+de vivacité (la prise dans l'arène est un `fetch_add` dans le modèle). L'exécution native du cas
+à deux kernels est un test à part (`formal_native_device_claim_two_kernels`, ctest -L formal).
 
 Ce que le modèle ne voit pas, au-delà des limites de la section 9 :
 

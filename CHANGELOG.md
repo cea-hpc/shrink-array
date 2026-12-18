@@ -210,6 +210,14 @@ the tag's checksum to the recipe.
   6.1 sends the prototype's acquire/release protocol to section 10. `CHUNK_DEVICE_LANGUAGE`'s
   help no longer says HIP builds one validation only.
 
+- Formal: `formal/device_claim.c` models a phase of two kernels (`TWO_KERNELS`): an element
+  written in each, which the fixes of December 17 cover and the one-kernel model could not reach
+  -- `Array::keep_late` / `replay_late` (a failed span written after a later `assign()`) and the
+  vote of `Writer::write` on a chunk that appended. Two mutations, `MUT_NO_KEEP_LATE` and
+  `MUT_SPAN_VOTE_IGNORES_APP`, are refused. GenMC 0.20 against LLVM 19: the 140 verdicts of
+  `run_genmc.sh` as expected; `formal_native_device_claim_two_kernels` runs the case natively.
+  `docs/formal_models.md` section 11 with the new executions.
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the
