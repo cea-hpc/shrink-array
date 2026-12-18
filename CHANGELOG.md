@@ -113,8 +113,8 @@ the tag's checksum to the recipe.
 
 - The chunk variant libraries and fast_allocators are compiled as position-independent code
   (`POSITION_INDEPENDENT_CODE ON`): an installed `.a` can now be linked into a shared object of the
-  user's (a plugin, a Python extension). On Turin (gcc 15.2, shrink_bench int64, zero@dyn and
-  zero_any@1024, 64 and 320 threads) the cost is 0 to 2.2 %, below the 4.5 % between two orders of
+  user's (a plugin, a Python extension). On Turin (gcc 15.2, shrink_bench int64, `zero@dyn` and
+  `zero_any@1024`, 64 and 320 threads) the cost is 0 to 2.2 %, below the 4.5 % between two orders of
   the same runs.
 
 - `CHUNK_VALIDATION_UNITY_BATCH` is 16 by default (was 0: every harness of a group in one unity
