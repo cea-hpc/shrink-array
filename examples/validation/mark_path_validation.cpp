@@ -52,6 +52,15 @@
 //      read-back of every element. The first 0 written over a materialised
 //      chunk of such an array must find its candidate list.
 //
+//   D  the second constant, a plain value, then a third (5.0) and a fourth
+//      (6.0) value everywhere, and a read-back of every element: a chunk
+//      compressed at a value that is not its former second value.
+//
+//   E  the second constant everywhere, then `+= 0.0` everywhere; the first,
+//      then `-= 0.0`: compound writes that change nothing. They must leave
+//      the chunks folded (a no-op write materialised a zero_or_value chunk,
+//      and old == new never queued it back).
+//
 //   What is expected depends on the variant: zero has no second
 //   constant, so its runs of 1.0 or 7.0 stay materialised; zero_any picks a
 //   second value per chunk, so its runs of 7.0 compress even with nothing
@@ -276,6 +285,23 @@ int run(int /*argc*/, char** /*argv*/)
             ++fails;
         }
         arr_d.clear();
+    }
+
+    // E: compound writes that leave every element as it is, on chunks folded
+    // to either constant: nothing to write, so nothing may be materialised.
+    // zero_or_value materialised them and, old == new, never queued them.
+    {
+        Array<double> arr_e(count);
+        maybe_set_second_value(arr_e, 1.0);
+        phase(arr_e, count, [&](int i) { arr_e[i] = 1.0; });
+        fails += check("E", "second", arr_e, Kind::declared);
+        phase(arr_e, count, [&](int i) { arr_e[i] += 0.0; });
+        fails += check("E", "second+=0", arr_e, Kind::declared);
+        phase(arr_e, count, [&](int i) { arr_e[i] = 0.0; });
+        fails += check("E", "first", arr_e, Kind::first);
+        phase(arr_e, count, [&](int i) { arr_e[i] -= 0.0; });
+        fails += check("E", "first-=0", arr_e, Kind::first);
+        arr_e.clear();
     }
 
     // The library's own teardown, as in the other harnesses.

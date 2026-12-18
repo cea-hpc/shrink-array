@@ -717,9 +717,12 @@ function(chunk_add_variant target_name variant_define size is_dyn)
   else()
     set(_chunk_soversion ${CHUNK_MAJOR_VERSION})
   endif()
+  # PIC: an installed .a can be linked into a user's shared object (a plugin,
+  # a Python extension). Cost measured on Turin below the run-to-run noise.
   set_target_properties(${target_name} PROPERTIES
           VERSION ${CHUNK_VERSION}
           SOVERSION ${_chunk_soversion}
+          POSITION_INDEPENDENT_CODE ON
   )
 endfunction()
 

@@ -400,7 +400,9 @@ inline std::once_flag init_once;
 inline std::mutex     sink_mutex;
 inline Sink           sink      = nullptr; ///< nullptr: the default sink
 inline void*          sink_user = nullptr;
-inline std::FILE*     out       = nullptr; ///< the default sink's stream; stderr until CHUNK_LOG_FILE opens
+/// The default sink's stream; stderr until CHUNK_LOG_FILE opens. Atomic: read_environment()
+/// opens it after store() made other threads' messages pass enabled(), while they may print.
+inline std::atomic<std::FILE*> out{nullptr};
 
 /// @brief The calling thread's kernel id, read once per thread.
 [[nodiscard]] inline long thread_id() noexcept
@@ -452,8 +454,9 @@ inline void default_sink(const Record& record) noexcept
         // arguments (append_text.h). The bare message, so nothing is lost.
         len = static_cast<std::size_t>(append_text(line, line + sizeof(line) - 1, record.message) - line);
     }
-    line[len++]           = '\n';
-    std::FILE* const file = out != nullptr ? out : stderr;
+    line[len++]             = '\n';
+    std::FILE* const opened = out.load(std::memory_order_acquire);
+    std::FILE* const file   = opened != nullptr ? opened : stderr;
     std::fwrite(line, 1, len, file);
     std::fflush(file);
 }
@@ -508,7 +511,8 @@ inline void emit_fatal(const Record& record) noexcept
     {
         ensure_configured();
     }
-    const bool to_file = out != nullptr && out != stderr;
+    std::FILE* const opened  = out.load(std::memory_order_acquire);
+    const bool       to_file = opened != nullptr && opened != stderr;
     if (!in_sink)
     {
         for (int attempt = 0; attempt < 1000; ++attempt)
@@ -619,9 +623,10 @@ inline void read_environment() noexcept
                 expanded[used++] = *p;
             }
         }
-        expanded[used] = '\0';
-        out            = std::fopen(expanded, "a");
-        if (out == nullptr)
+        expanded[used]          = '\0';
+        std::FILE* const opened = std::fopen(expanded, "a");
+        out.store(opened, std::memory_order_release);
+        if (opened == nullptr)
         {
             char       msg[line_max];
             const auto len = format_message(msg, "CHUNK_LOG_FILE=\"{}\" cannot be opened: the log stays on stderr",

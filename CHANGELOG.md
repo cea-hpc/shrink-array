@@ -115,6 +115,17 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The chunk variant libraries and fast_allocators are compiled as position-independent code
+  (`POSITION_INDEPENDENT_CODE ON`): an installed `.a` can now be linked into a shared object of the
+  user's (a plugin, a Python extension). On Turin (gcc 15.2, shrink_bench int64, `zero@dyn` and
+  `zero_any@1024`, 64 and 320 threads) the cost is 0 to 2.2 %, below the 4.5 % between two orders of
+  the same runs.
+
+- `CHUNK_VALIDATION_UNITY_BATCH` is 16 by default (was 0: every harness of a group in one unity
+  translation unit). Building the validation harnesses (Turin, gcc 16.1, `-j32`): 194 s to 161 s,
+  +4 % CPU, the compiler's memory peak 5.4 GB to 3.9 GB. A build directory configured before keeps
+  its cached value.
+
 - shrink_bench: the fast-math targets (`shrink_bench_<backend>_vector_perf`, `_vector_int64_perf`)
   refuse `--mode check`. The reference they wrote differs from the strict results in the last bits
   (`-funsafe-math-optimizations`), the differences grow over the iterations, and the check builds
@@ -243,6 +254,27 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value` and `zero_any`: a compound write that leaves the element as it is (`+= 0`,
+  `-= 0`, `|= 0`, `&= ~0`, `>>= k` on 0) no longer materialises a chunk folded to a constant. The
+  write gave the chunk a buffer and, old value equal to new, neither the marking nor the counters
+  queued it: it kept the buffer until a `compress()`. Such a write is now skipped, as zero already
+  did for its first value. `mark_path_validation` scenario E checks it on every variant.
+
+- fast_allocators: an out-of-memory in `SlabArena::deallocate()` or `recycle_batch()` (both
+  `noexcept`) is reported (`FAST_ALLOC_FATAL`) instead of ending the process through
+  `std::terminate` with no message; a new slab no longer leaks its header when its block cannot be
+  allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
+  while another read the configuration raced on it.
+
+- `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
+  a value the chunk never held. The pointer came back to the reader's motif through a constant:
+  a writer materialised the chunk, a pass made it constant, a writer materialised it again, and a
+  second pass, on another thread inside the region, switched it back to the same motif while the
+  first pass was still in its grace period. The reader's re-check then passed. A pass inside a
+  region that compresses to a motif now waits for the readers in flight first, once per batch.
+  The GenMC model `formal/motif_offset.c` checks the two-pass case (`TWO_PASSES`, mutation
+  `MUT_NO_MOTIF_WAIT`); `docs/algo_pattern.md` section 6 described the ABA as harmless.
+
 - `parallel_phase([] {})` ends the phase again in the OMPT builds (clang with libomp). At -O2 and
   above, LLVM's OpenMPOpt deleted the region because it had no side effect, so there was no
   `parallel_end` callback and no phase end: the chunks zeroed by serial writes stayed materialised.
@@ -257,6 +289,12 @@ the tag's checksum to the recipe.
   without sources is an error.
 - CI (audit D8): `check_doxygen` runs on the C++20 branches, a `ctest` selection that matches no test
   fails, and Spack, the apt.llvm.org key and `clang-format` are checked against known values.
+
+- Examples: `vectorisation_demo` read elements other threads were still initialising (the
+  calculations index through a shuffled permutation, after `nowait` loops): a barrier now follows
+  the initialisation, and every loop shares the interval out the same way (`schedule(static)`).
+  `vectorisation_demo` and `simple_array` mark their phases without OMPT (libgomp): their
+  regions write chunk arrays.
 
 - `pattern::Array`, check builds (Debug, `CHUNK_CHECK_OPTIM`): the motifs are read-only once
   registered, so a raw store through a motif's address faults instead of changing every chunk with

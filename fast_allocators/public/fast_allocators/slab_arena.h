@@ -582,6 +582,11 @@ class SlabArena
      */
     void recycle_batch(void* const* blocks, std::size_t count, std::size_t size, int rank) noexcept;
 
+  private:
+    /// @brief recycle_batch() under #mtx_; may throw std::bad_alloc, which recycle_batch() reports.
+    void recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank);
+
+  public:
     /**
      * @brief Give back the pages of every recycled slab nobody took and that
      *        was not advised yet: one madvise per run of adjacent slabs.

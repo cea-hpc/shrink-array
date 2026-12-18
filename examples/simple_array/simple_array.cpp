@@ -34,7 +34,8 @@
 #include "chunk/runtime.h"    // Runtime, Runtime::shutdown
 #include "chunk/zero_array.h" // zero::Array
 #include "chunk/threads.h"    // shrink_array::max_threads
-#include "chunk/config.h"     // chunk_config::use_zero*, stats
+#include "chunk/config.h"     // chunk_config::use_zero*, stats, build_config::needs_explicit_phases
+#include "chunk/phases.h"     // begin_parallel_phase, finalize_parallel_phase (without OMPT)
 
 #include "baseline_vector.h" // BaselineVector
 #include "example_utils.h"   // initialize_rng, report_memory_mib
@@ -103,6 +104,29 @@ void if_chunk(F&& func, A&... arrays)
     }
 }
 
+namespace
+{
+/// @brief Every thread of a region that writes the arrays, first: without an OMPT
+///        runtime (libgomp) the phase is the application's to mark (chunk/phases.h).
+void begin_phase()
+{
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        begin_parallel_phase();
+    }
+}
+
+/// @brief After such a region, once: the deferred writes replayed, the
+///        compression pass run. Under OMPT the runtime's callbacks do both.
+void end_phase()
+{
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        finalize_parallel_phase();
+    }
+}
+} // namespace
+
 int main()
 {
     if constexpr (use_chunk_array)
@@ -141,11 +165,16 @@ int main()
     start                                         = end;
     std::println("\nElapsed time creation : {:g}s", elapsed_seconds.count());
 
-#pragma omp          parallel for default(shared)
-    for (int i = 0; i < sz; ++i)
+#pragma omp parallel default(shared)
     {
-        arr1[i] = arr2[i] = arr3[i] = 0;
+        begin_phase();
+#pragma omp for
+        for (int i = 0; i < sz; ++i)
+        {
+            arr1[i] = arr2[i] = arr3[i] = 0;
+        }
     }
+    end_phase();
 
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
@@ -230,6 +259,7 @@ int main()
         {
 #pragma omp parallel reduction(+ : value)
             {
+                begin_phase();
                 // To simulate comportement of a code where we read more than we write
 #pragma omp for schedule(static) nowait
                 for (int i = start0; i < end0; ++i)
@@ -256,6 +286,7 @@ int main()
                     }
                 }
             }
+            end_phase();
         }
 
         std::println("k : {} v = {:g}", k, value);

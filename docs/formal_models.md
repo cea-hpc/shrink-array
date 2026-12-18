@@ -258,7 +258,10 @@ element 1 NREADS times (up to 3) under a `ReadSection`, as `element_at(offset, s
 writer materialising the chunk from its motif and writing both elements; one pass compressing the
 buffer to its TARGET -- another motif, the same motif (the pointer comes back: an ABA), the first
 or the second constant -- by the slot store then the CAS, then waiting the grace period out and
-recycling the buffer. The writer and the pass never work on the chunk at the same time: that is handshake
+recycling the buffer; a pass to a motif waits for the readers first. `TWO_PASSES` adds a second
+cycle (section 8.9): the first pass makes the chunk the second constant, the writer materialises
+it again and leaves motif A plus 20, and a second pass, on its own thread, switches it back to A
+while the first may still be in its grace period. The writer and the pass never work on the chunk at the same time: that is handshake
 1, taken as given (the pass waits for the writer's mark). The property: a reader returns a value
 element 1 held at some point, and never accesses the slot through a racing non-atomic store; the
 read sections and the buffer's free are checked as in section 6.
@@ -268,20 +271,23 @@ read sections and the buffer's free are checked as in section 6.
 | `values`, `slot` | `internal/chunk_base.h` `ChunkBase::values_`; the chunk's `SecondValueRef<T>::slot` |
 | `read_element()` | `internal/chunk_base_inline.h` `element_at_unguarded(offset, slot)`, `read_block()`, `read_block_or_constant()`; `internal/proxy_base_inline.h` `read_values_at()`; `pattern_chunk.h` `Chunk::motif_offset()` |
 | `writer()` | `internal/zero_any_chunk_inline.h` `create_value()`, the motif branch |
-| `pass()`, a motif | `internal/pattern_chunk_inline.h` `block_clear_motif()` |
+| `pass()`, a motif | `internal/pattern_chunk_inline.h` `block_clear_motif()`; its first `wait_for_readers()`: `compress_motif_candidates()`, `compress_to_motif()` (inside a `PassScope`) |
 | `pass()`, a constant | `internal/second_value_chunk_base_inline.h` `block_clear_common()` (`reset_release()`); `internal/zero_any_chunk_inline.h` `find_or_register_second_value_release()` |
 
 | case | expected | verdict | executions |
 |---|---|---|---|
-| source: another motif; the same motif; first constant; second constant | pass | pass | 23 each |
-| source, 3 reads; 2 readers x 2 reads; 3 readers | pass | pass | 287; 10,201; 12,167 |
-| `MUT_NO_RECHECK`: the reader as stage 2 left it -- **F5**, another motif; first constant; second constant | fail | **safety violation** (a value the chunk never held) | 2 |
+| source: another motif; the same motif; first constant; second constant | pass | pass | 15; 15; 23; 23 |
+| source, 3 reads; 2 readers x 2 reads; 3 readers | pass | pass | 506; 12,544; 3,375 |
+| source, `TWO_PASSES`; with 2 readers | pass | pass | 121; 14,285 |
+| `MUT_NO_RECHECK`: the reader as stage 2 left it -- **F5**, first constant; second constant | fail | **safety violation** (a value the chunk never held) | 2 |
+| `MUT_NO_RECHECK`, another motif (F5's first execution): the motif pass's wait covers it now | pass | pass | 11 |
 | `MUT_NO_RECHECK`, the same motif: the slot then holds the new state's offset | pass | pass | 11 |
 | `MUT_SLOT_STORE_PLAIN`: the pass's store as `zero_any`'s `reset()` and `set_from_array()` -- **F5** | fail | **non-atomic race** | -- |
-| `MUT_SLOT_LOAD_RELAXED`: the re-check with a relaxed slot load | fail | safety violation | 17 |
-| `MUT_SLOT_STORE_RELAXED`: the pass's slot store relaxed | fail | safety violation | 17 |
+| `MUT_SLOT_LOAD_RELAXED`: the re-check with a relaxed slot load; second constant; `TWO_PASSES` | fail | safety violation | 17; 85 |
+| `MUT_SLOT_STORE_RELAXED`: the pass's slot store relaxed; second constant | fail | safety violation | 17 |
 | `MUT_CAS_BEFORE_SLOT`: the pointer switched before the slot is rewritten | fail | safety violation | 6 |
-| `MUT_NO_GRACE`: the buffer freed without the grace period (calibration) | fail | access to freed memory | 1 |
+| `MUT_NO_MOTIF_WAIT`, `TWO_PASSES`: the motif pass without its first wait -- **F8** | fail | **safety violation** (5 + 30 = 35) | 111 |
+| `MUT_NO_GRACE`: the buffer freed without the grace period (calibration) | fail | access to freed memory | 4 |
 
 The same verdicts under IMM. The design note's argument for this hazard did not hold (section
 8.6): the model found it in two executions, and the source was changed before the variant was
@@ -407,9 +413,10 @@ state the two loads bracket, and the value is `motif[j] + offset`; moved, it sta
 stores for a member with the motif state (`reset_release()`, `set_from_array_release()`, and the
 store of `block_clear_motif()`, already release); they pair with the reader's acquire load and
 carry the pass's own sight of the materialised buffer, so a reader that sees the new slot cannot
-see the old motif pointer again (`MUT_SLOT_LOAD_RELAXED`, `MUT_SLOT_STORE_RELAXED`). The ABA --
-the pass compressing to the same motif -- is harmless with or without the re-check: the pointer
-and the slot then describe the new state together. The slot first, the pointer second (section 6
+see the old motif pointer again (`MUT_SLOT_LOAD_RELAXED`, `MUT_SLOT_STORE_RELAXED`). The direct
+ABA -- the pass compressing to the same motif -- is harmless with or without the re-check: the
+pointer and the slot then describe the new state together. An ABA through another state is not:
+section 8.9. The slot first, the pointer second (section 6
 of the note) stays load-bearing (`MUT_CAS_BEFORE_SLOT`).
 
 Cost: on the read path of a motif chunk only, one acquire load instead of a relaxed one and a
@@ -571,6 +578,37 @@ has the same shape, and says so in its comment, but it only gates the writes of 
 (the "discover" and "leave" clauses): a write of one of the two constants is queued without it.
 A fence on its "no" would be paid by every write of varied data; it is left as it is.
 
+### 8.9 F8: the motif pointer could come back through a constant (fixed)
+
+Found by reading the source (the audit of develop, 2026-12-18), then modelled. Section 8.6's
+re-check assumes that a pointer seen twice means one state. It does not when the chunk goes
+through another state and back between the reader's two loads:
+
+1. the reader loads motif A (offset 10 in the slot);
+2. a writer materialises the chunk and writes it;
+3. pass X compresses it to a constant, the slot to its second value 30 (release), then the
+   pointer; it releases its claim, and waits for the readers only in `PassScope`'s destructor;
+4. the reader loads the slot: 30;
+5. a writer materialises the constant and leaves A plus 20;
+6. pass Y, on another thread, stores 20 in the slot and switches the pointer back to A;
+7. the reader loads the pointer again: A. The re-check passes, and the read returns
+   `A[1] + 30` = 35, where the chunk held 15, 30, then 25.
+
+An optimistic reader is not safe either: its re-check of the epoch can come before X's bump,
+which waits for X's destructor, while Y's CAS is already visible.
+
+The model's single pass could not see it; `TWO_PASSES` adds the second writer and pass (section
+7), and without the fix (`MUT_NO_MOTIF_WAIT`) the checker finds the 35. The fix: a pass inside a
+region (`PassScope`) that compresses to a motif first waits for the readers in flight -- once per
+batch in `compress_motif_candidates()`, per chunk in `compress_to_motif()`. Every candidate is
+materialised and claimed at that point, so a reader that loaded a candidate's motif earlier has
+ended before the pointer can return to it, and an optimistic reader sees the epoch the wait bumps.
+A pass between regions has no reader alongside and does not wait. With the wait, the re-check
+stays load-bearing for the passes to a constant: the slot-ordering mutations of section 7 now run
+on that target.
+
+Cost: one grace period per in-region pass that compresses at least one chunk to a motif.
+
 ## 9. Limits
 
 - **Fidelity.** The model is a reduction written by hand from the source: a line the model
@@ -579,9 +617,10 @@ A fence on its "no" would be paid by every write of varied data; it is left as i
   nothing.
 - **Bounds.** Up to 5 writers (handshake 1; 3 for handshake 2, each with its own flush; 3
   readers and 3 reads each for handshake 3; 3 readers, or 2 readers of 2 reads, and one
-  materialisation then one compression for handshake 4), one chunk, one pass, one write each (5 writers with
-  materialisation: 9,637 executions, 7 s). A bug that needs two passes or
-  a chunk recycled twice is out of scope.
+  materialisation then one compression for handshake 4, or two cycles with `TWO_PASSES`), one
+  chunk, one pass, one write each (5 writers with materialisation: 9,637 executions, 7 s). Apart
+  from handshake 4's `TWO_PASSES`, a bug that needs two passes or a chunk recycled twice is out of
+  scope.
 - **`membarrier()`.** No language memory model has it. The checker verifies the symmetric shape;
   the asymmetric one rests on section 4.2 and on `membarrier(2)`'s contract. GenMC also treats
   `atomic_signal_fence()` as a thread fence, so the compiler barrier of the asymmetric shape is
