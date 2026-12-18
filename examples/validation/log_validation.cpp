@@ -718,7 +718,7 @@ void check_fatal(const char* self)
     // "verbose" (inherited from main), written while the configuration is
     // read: the failure must not wait on that read.
     check(run.status == abort_status && run.out.find("failure inside the sink, on \"") != std::string::npos,
-          "fatal: a failure inside the sink stops, even during the configuration (no deadlock: timeout 60 s)");
+          "fatal: a failure inside the sink stops, even during the configuration (no deadlock: timeout 120 s)");
 
     run = run_child(self, 5);
     check(run.status == abort_status && run.out.find("[CRITICAL_FAILURE] allocator failure 6") != std::string::npos &&

@@ -26,7 +26,7 @@
 // headers, and link those libraries.
 #ifdef SHRINK_ARRAY_IMPORT
 import std;          // std::bit_cast, std::chrono, std::mt19937, std::conditional_t, std::println, ...
-import shrink_array; // zero::Array, Runtime, max_threads, chunk_config
+import shrink_array; // zero::Array, Runtime, max_threads, chunk_config, the phase calls
 #else
     #include <algorithm>   // std::min
     #include <bit>         // std::bit_cast (calculate_checksum)
@@ -37,16 +37,17 @@ import shrink_array; // zero::Array, Runtime, max_threads, chunk_config
     #include <array>       // std::array
     #include <string>      // std::string, std::to_string
     #include <type_traits> // std::conditional_t (Array)
-    #include <vector>      // std::vector
     #include <print>       // std::println, std::print
 
     #include "chunk/runtime.h"    // Runtime, Runtime::shutdown
     #include "chunk/zero_array.h" // zero::Array
     #include "chunk/threads.h"    // shrink_array::max_threads
-    #include "chunk/config.h"     // chunk_config::use_zero*, stats
+    #include "chunk/config.h"     // chunk_config::use_zero*, stats, build_config::needs_explicit_phases
+    #include "chunk/phases.h"     // begin_parallel_phase, finalize_parallel_phase (without OMPT)
 #endif
 
-#include "example_utils.h" // initialize_rng, report_memory_mib
+#include "baseline_vector.h" // BaselineVector
+#include "example_utils.h"   // initialize_rng, report_memory_mib
 
 /// @brief splitmix64's finaliser: a bijection on 64 bits that spreads every
 ///        input bit over the whole output.
@@ -94,9 +95,10 @@ uint64_t calculate_checksum(const V& vec)
 using namespace shrink_array;
 
 /// simple_array_chunk (CHUNK_VARIANT_ZERO, or _ZERO_OR_VALUE) runs on zero::Array, simple_array_vector
-/// on std::vector.
+/// on BaselineVector, a std::vector zeroed in parallel: std::vector's own constructor writes the
+/// 2.4 GB from one thread, all on its NUMA node.
 constexpr bool use_chunk_array = chunk_config::use_zero || chunk_config::use_zero_or_value;
-using Array                    = std::conditional_t<use_chunk_array, zero::Array<double>, std::vector<double>>;
+using Array                    = std::conditional_t<use_chunk_array, zero::Array<double>, BaselineVector<double>>;
 
 /// @brief Calls @p func on @p arrays in simple_array_chunk only. @p func is a generic
 ///        lambda using zero::Array's members (compress, stats): its body is then
@@ -110,6 +112,29 @@ void if_chunk(F&& func, A&... arrays)
         func(arrays...);
     }
 }
+
+namespace
+{
+/// @brief Every thread of a region that writes the arrays, first: without an OMPT
+///        runtime (libgomp) the phase is the application's to mark (chunk/phases.h).
+void begin_phase()
+{
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        begin_parallel_phase();
+    }
+}
+
+/// @brief After such a region, once: the deferred writes replayed, the
+///        compression pass run. Under OMPT the runtime's callbacks do both.
+void end_phase()
+{
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        finalize_parallel_phase();
+    }
+}
+} // namespace
 
 int main()
 {
@@ -149,11 +174,16 @@ int main()
     start                                         = end;
     std::println("\nElapsed time creation : {:g}s", elapsed_seconds.count());
 
-#pragma omp          parallel for default(shared)
-    for (int i = 0; i < sz; ++i)
+#pragma omp parallel default(shared)
     {
-        arr1[i] = arr2[i] = arr3[i] = 0;
+        begin_phase();
+#pragma omp for
+        for (int i = 0; i < sz; ++i)
+        {
+            arr1[i] = arr2[i] = arr3[i] = 0;
+        }
     }
+    end_phase();
 
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
@@ -238,6 +268,7 @@ int main()
         {
 #pragma omp parallel reduction(+ : value)
             {
+                begin_phase();
                 // To simulate comportement of a code where we read more than we write
 #pragma omp for schedule(static) nowait
                 for (int i = start0; i < end0; ++i)
@@ -264,6 +295,7 @@ int main()
                     }
                 }
             }
+            end_phase();
         }
 
         std::println("k : {} v = {:g}", k, value);

@@ -19,9 +19,14 @@ import re
 import shutil
 import socket
 import sys
+import threading
 import time
 
-POOL_DAYS = 7          # the pools older than this, beside the one opened, are removed
+# The pools older than this, beside the one opened, are removed. A pool in use
+# stays young (_beat); a job can wait in the queue for longer than a week.
+POOL_DAYS = 30
+BEAT_S = float(os.environ.get("CHUNK_POOL_BEAT", 60))     # a job's sign of life, every so often
+DEAD_S = float(os.environ.get("CHUNK_POOL_DEAD", 900))    # without one for that long: the job is dead
 
 
 class Pool:
@@ -84,7 +89,42 @@ class Pool:
                         shutil.rmtree(d, ignore_errors=True)
                 except OSError:
                     pass
+        self._beat()
+        threading.Thread(target=self._beat_forever, daemon=True).start()
         print("[pool] %s: %s (%s); this job is %s" % (self.id, what, self.dir, self.who()), flush=True)
+
+    def _beat(self):
+        """This job's sign of life: <pool>/alive/<me>, its date. Left there at the
+        end: a claim still not settled then will not be."""
+        p = self.path("alive", self.me)
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write("%d\n" % time.time())
+            os.utime(self.dir, None)
+            return os.path.getmtime(p)
+        except OSError:
+            return None
+
+    def _beat_forever(self):
+        while True:
+            time.sleep(BEAT_S)
+            self._beat()
+
+    def dead(self, name):
+        """The job that claimed @p name gave no sign of life for DEAD_S: killed
+        (time limit, node lost) without stopping the pool. False when unknown: no
+        owner file, or no sign of life ever (a job without _beat). Both dates
+        are the shared file system's, not this node's clock."""
+        owner = self.owner(name)
+        if not owner or owner == self.me:
+            return False
+        try:
+            theirs = os.path.getmtime(self.path("alive", owner))
+        except OSError:
+            return False
+        mine = self._beat()
+        return mine is not None and mine - theirs > DEAD_S
 
     def path(self, *names):
         return os.path.join(self.dir, *names)

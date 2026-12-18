@@ -15,13 +15,14 @@
  */
 
 #pragma once
-#include <sys/mman.h>  // madvise, mmap
+#include <sys/mman.h>  // madvise, mmap, mprotect
 #include <unistd.h>    // sysconf
 #include <algorithm>   // std::copy_if, std::find_if, std::none_of
+#include <cerrno>      // errno (protect)
 #include <atomic>      // std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
 #include <cstddef>     // std::byte, std::size_t
 #include <cstdint>     // std::uint16_t, std::uint32_t, std::uint64_t, std::uint8_t
-#include <cstring>     // std::memcmp, std::memcpy
+#include <cstring>     // std::memcmp, std::memcpy, std::strerror
 #include <iterator>    // std::back_inserter
 #include <mutex>       // std::scoped_lock
 #include <type_traits> // std::make_unsigned_t
@@ -118,7 +119,15 @@ template <typename T>
         full_.fetch_add(1, std::memory_order_relaxed); // no segment left for this size
         return nullptr;
     }
+    if constexpr (build_config::any_check)
+    {
+        protect(entry, count * sizeof(T), true);
+    }
     std::memcpy(entry, motif, count * sizeof(T));
+    if constexpr (build_config::any_check)
+    {
+        protect(entry, count * sizeof(T), false);
+    }
     live().at(id_of(entry)) = 1;
     index_publish(entry, h); // after the copy: a reader that finds it sees the motif
     entries_.fetch_add(1, std::memory_order_relaxed);
@@ -232,8 +241,8 @@ void pattern::MotifRegion<T>::release_segment(std::size_t s)
 template <typename T>
 void pattern::MotifRegion<T>::reserve()
 {
-    void* const raw =
-        ::mmap(nullptr, region_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    constexpr int access = build_config::any_check ? PROT_READ : PROT_READ | PROT_WRITE; // protect()
+    void* const   raw    = ::mmap(nullptr, region_bytes, access, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (raw == MAP_FAILED)
     {
         CHUNK_INVARIANT_FAILED("pattern::MotifRegion: cannot reserve {} bytes of address space", region_bytes);
@@ -242,6 +251,20 @@ void pattern::MotifRegion<T>::reserve()
     entry_by_id().assign(1, nullptr);
     segment_ids().assign(segment_count, {});
     begin_.store(static_cast<std::byte*>(raw), std::memory_order_release);
+}
+
+template <typename T>
+void pattern::MotifRegion<T>::protect(T* entry, std::size_t bytes, bool writable)
+{
+    const auto        page  = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+    std::byte* const  base  = begin_.load(std::memory_order_relaxed); // page-aligned (mmap)
+    const std::size_t first = ::fast_alloc::address_bits(entry) - ::fast_alloc::address_bits(base);
+    const std::size_t begin = first / page * page;
+    const std::size_t end   = (first + bytes + page - 1) / page * page;
+    if (::mprotect(base + begin, end - begin, writable ? PROT_READ | PROT_WRITE : PROT_READ) != 0)
+    {
+        CHUNK_INVARIANT_FAILED("pattern::MotifRegion: mprotect of a motif's pages failed: {}", std::strerror(errno));
+    }
 }
 
 template <typename T>

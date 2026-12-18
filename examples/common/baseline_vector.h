@@ -16,7 +16,8 @@
 
 /**
  * @file baseline_vector.h
- * @brief The std::vector of the baseline build, zeroed in parallel.
+ * @brief The std::vector the examples and shrink_bench compare the chunked
+ *        arrays with, zeroed in parallel.
  *
  * `std::vector<T> v(n)` value-initialises its n elements: one thread writes
  * every byte. That costs the creation time, and it places every page on that
@@ -36,15 +37,20 @@
 
 #pragma once
 
-#include <complex>     // std::complex (zeroed in parallel too)
-#include <cstddef>     // std::size_t, std::ptrdiff_t
-#include <memory>      // std::allocator, std::allocator_traits
-#include <new>         // placement new
-#include <type_traits> // std::is_trivially_default_constructible_v, std::is_same_v, std::is_nothrow_default_constructible_v
-#include <utility>     // std::forward
-#include <vector>      // std::vector: BaselineVector's base
+// With CHUNK_MODULES=ON (SHRINK_ARRAY_IMPORT) the program includes this
+// header after its `import std;` and `import shrink_array;`, which declare
+// the rest (pmp::parallel_for among them).
+#ifndef SHRINK_ARRAY_IMPORT
+    #include <complex> // std::complex (zeroed in parallel too)
+    #include <cstddef> // std::size_t, std::ptrdiff_t
+    #include <memory>  // std::allocator, std::allocator_traits
+    #include <new>     // placement new
+    #include <type_traits> // std::is_trivially_default_constructible_v, std::is_same_v, std::is_nothrow_default_constructible_v
+    #include <utility> // std::forward
+    #include <vector>  // std::vector: BaselineVector's base
 
-#include "chunk/internal/pmp_chunk.h" // pmp::parallel_for (zero_from)
+    #include "chunk/internal/pmp_chunk.h" // pmp::parallel_for (zero_from)
+#endif
 
 namespace shrink_array
 {
@@ -115,8 +121,8 @@ class DefaultInitAllocator : public A
  *        the static schedule that works on it.
  *
  * Only for a trivially default-constructible T and std::complex; any other T
- * is initialised by its
- * constructor, sequentially, as std::vector does. bool keeps
+ * is initialised by its constructor, sequentially, as std::vector does (so the
+ * library's chunk list is not one: see ArrayChunkCore::ChunkListType). bool keeps
  * std::vector<bool>, packed bits that it zeroes itself and that two threads
  * cannot write side by side.
  */

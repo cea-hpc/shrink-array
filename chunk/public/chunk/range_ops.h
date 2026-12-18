@@ -396,6 +396,22 @@ void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::si
     }
 }
 
+/// @brief The one door range_ops has into zero_or_value::Array's private registry mirror.
+struct RangeOpsAccess
+{
+    template <typename Arr>
+    [[nodiscard]] static const auto* registry_mirror(const Arr& arr) noexcept
+    {
+        return arr.registry_mirror();
+    }
+};
+
+// Defined in zero_or_value_proxy_inline.h, which this header does not include: declared
+// here for the call in second_value_info(), which the module build (the whole library in one
+// purview, this header ahead of that one) would otherwise not find.
+template <typename Derived, typename Ptr, typename ArrayInfo>
+void verify_armed_second_value_mirror(Ptr ptr, const ArrayInfo& armed);
+
 /**
  * @brief zero_or_value (non-bool): the array's (second value, second_index, array_id),
  *        read from its registry mirror -- what operator[] arms the write
@@ -410,22 +426,6 @@ void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::si
  *          check builds compare it with the registry, once per registry
  *          generation, as the armed proxies do.
  */
-/// @brief The one door range_ops has into zero_or_value::Array's private registry mirror.
-struct RangeOpsAccess
-{
-    template <typename Arr>
-    [[nodiscard]] static const auto* registry_mirror(const Arr& arr) noexcept
-    {
-        return arr.registry_mirror();
-    }
-};
-
-// Defined in zero_or_value_proxy_inline.h, which this header does not include: declared
-// here for the call below, which the module build (the whole library in one purview,
-// this header ahead of that one) would otherwise not find.
-template <typename Derived, typename Ptr, typename ArrayInfo>
-void verify_armed_second_value_mirror(Ptr ptr, const ArrayInfo& armed);
-
 template <typename Arr>
     requires has_second_value_v<Arr>
 [[nodiscard]] const auto& second_value_info(const Arr& arr) noexcept
@@ -658,7 +658,7 @@ void packed_chunk_store(Arr&         arr,
         return; // the whole span was the chunk's constant
     }
 
-    bits::WordT* words = shrink_array::internal::as_words(ch.values_load());
+    bits::WordT* const words = shrink_array::internal::as_words(ch.values_load());
     store_bits(words, i - c_begin, hi - c_begin);
 
     if constexpr (track_zero_or_value_counts_v<Arr>)
@@ -691,7 +691,7 @@ void packed_chunk_store(Arr&         arr,
 } // namespace internal
 
 // ─────────────────────────────────────────────────────────────────────────────
-// zero::Array overloads
+// Chunked-array overloads (every variant)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -959,7 +959,7 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
                 continue; // still constant: the range held only that constant
             }
 
-            T* dst = ch.values_load();
+            T* const dst = ch.values_load();
             for (std::size_t k = i; k < hi; ++k)
             {
                 dst[k - c_begin] = value;
@@ -1156,7 +1156,7 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
                 continue; // the whole span was the chunk's constant
             }
 
-            T* dst = ch.values_load();
+            T* const dst = ch.values_load();
             for (std::size_t k = i; k < hi; ++k)
             {
                 dst[k - c_begin] = static_cast<T>(*(src_first + static_cast<std::ptrdiff_t>(k - first)));
@@ -1477,7 +1477,7 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                 Policy::announce_write(thr, &ch);                                                           // 3.
                 if (!Mgr::must_defer_write(ch) && !ch.pending_any() && materialised(arr, ch, second_index)) // 4.
                 {
-                    T* dst = ch.values_load(); // 5.
+                    T* const dst = ch.values_load(); // 5.
                     if constexpr (is_packed_bit_v<T>)
                     {
                         // BitArray: other threads write the other bits of

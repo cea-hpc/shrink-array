@@ -22,8 +22,9 @@
 #include "chunk/config.h"                    // build_config::not_threaded, chunk_config::use_fast_block_compression
 #include "chunk/internal/chunk_traits.h"     // is_zero_any_family_v
 #include "chunk/internal/in_t.h"             // InT<T>
-#include "chunk/internal/pmp_chunk.h"        // CHUNK_PMP_IN_PARALLEL_REGION, pmp::team
-#include "chunk/internal/read_reclaim.h"     // read_reclaim::PassScope (perform_compression / compress in a region)
+#include "chunk/internal/parallel_storage_init.h" // resize_unfilled (chunk_list_)
+#include "chunk/internal/pmp_chunk.h"             // CHUNK_PMP_IN_PARALLEL_REGION, pmp::team
+#include "chunk/internal/read_reclaim.h" // read_reclaim::PassScope (perform_compression / compress in a region)
 
 namespace shrink_array
 {
@@ -167,7 +168,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         }
 
         self.await_chunk_readers();
-        self.chunk_list_.resize(self.chunk_count_);
+        parallel_storage_init::resize_unfilled(self.chunk_list_, static_cast<std::size_t>(self.chunk_count_));
         self.Base::reallocate_dirty_bitset(old_chunk_count, self.chunk_count_);
 
         ManagerType::inc_total_chunk_create(self.chunk_count_ - old_chunk_count);

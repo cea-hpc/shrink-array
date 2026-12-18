@@ -25,7 +25,6 @@ import shrink_array; // zero::Array, Runtime, max_threads, chunk_config::stats
 #else
     #include <chrono>      // std::chrono::steady_clock
     #include <cmath>       // std::cos, std::sin, std::sqrt
-    #include <cstdlib>     // std::abort
     #include <exception>   // std::exception (main's catch)
     #include <ctime>       // std::time
     #include <random>      // std::mt19937, std::uniform_int_distribution, std::default_random_engine
@@ -39,7 +38,8 @@ import shrink_array; // zero::Array, Runtime, max_threads, chunk_config::stats
     #include "chunk/runtime.h"    // Runtime, Runtime::shutdown
     #include "chunk/zero_array.h" // zero::Array
     #include "chunk/threads.h"    // shrink_array::max_threads
-    #include "chunk/config.h"     // chunk_config::stats
+    #include "chunk/config.h"     // chunk_config::stats, build_config::needs_explicit_phases
+    #include "chunk/phases.h"     // begin_parallel_phase, finalize_parallel_phase (without OMPT)
 #endif
 
 #include "example_utils.h" // initialize_rng, report_memory_mib
@@ -94,7 +94,7 @@ void calculate(double                  val,
     // clause (clang 23 honours it).
     if constexpr (std::is_same_v<V, std::vector<double>>)
     {
-#pragma omp for simd nowait
+#pragma omp for simd schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -102,7 +102,7 @@ void calculate(double                  val,
     }
     else
     {
-#pragma omp for nowait
+#pragma omp for schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -128,7 +128,7 @@ void calculate1(double                     val,
     // As in calculate: two loops, simd on the std::vector one only.
     if constexpr (std::is_same_v<V, std::vector<double>>)
     {
-#pragma omp for simd nowait
+#pragma omp for simd schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -136,7 +136,7 @@ void calculate1(double                     val,
     }
     else
     {
-#pragma omp for nowait
+#pragma omp for schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -309,10 +309,23 @@ try
         {
 #pragma omp parallel
             {
+                // The chunk arrays are written in this region: without an OMPT runtime
+                // (libgomp) the phase is the application's to mark (chunk/phases.h).
+                if constexpr (build_config::needs_explicit_phases)
+                {
+                    begin_parallel_phase();
+                }
                 // To simulate behavior of a code where we read more than we write
 
                 init(start0, end0, k, array_threshold1, array_threshold2, arr1, arr2, arr3);
                 init(start0, end0, k, array_threshold1, array_threshold2, array_chunk1, array_chunk2, array_chunk3);
+                // The calculations read arr2[index[i]], an element another thread
+                // initialised: every init done first. After it, each element is
+                // touched by one thread only: index is a permutation of
+                // [start0, end0), and every loop shares that interval out the same
+                // way (schedule(static), same bounds), so calculate and calculate1,
+                // nowait, meet on no element.
+#pragma omp barrier
 
                 for (int p = 0; p < 5; ++p)
                 {
@@ -324,6 +337,10 @@ try
                     calculate1(val1, start0, end0, index, array_vec, arr1, arr2, arr3);
                     calculate1(val2, start0, end0, index, array_vec, array_chunk1, array_chunk2, array_chunk3);
                 }
+            }
+            if constexpr (build_config::needs_explicit_phases)
+            {
+                finalize_parallel_phase();
             }
         }
         const double progress = (static_cast<double>(k) / iter_max) * 100;

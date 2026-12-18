@@ -269,6 +269,10 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
                 }
             }
             const ArrayInfo old_info = get_info_second_value();
+            // The buffers below are sized (alloc_chunk_count(), the counter) and
+            // routed by the thread's ambient geometry: this array's, not the one
+            // the last array it served left (after the drain, which may set it).
+            this->pin_alloc_geometry();
             for (int j = 0; j < chunk_count_; ++j)
             {
                 if (chunk_list_[j].is_second_value(old_info.second_index))
@@ -492,7 +496,7 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
 
     // Cross-variant probe ("would zero_any have helped?"): zero_or_value shares ONE
     // second value across the array, whereas zero_any registers a second value
-    // per chunk (find_or_set path). So zero_any pays off exactly on the blocks
+    // per chunk (find_or_register_second_value path). So zero_any pays off exactly on the blocks
     // that are constant to a value which is NEITHER first_value NOR the array's
     // registered second value: zero_or_value cannot compress those in any state (they
     // are always materialised here), zero_any would have. Counted by content
@@ -561,8 +565,8 @@ void zero_or_value::Array<T, IntType>::clear_core()
     }
 
     // Drain any deferred write still targeting this array's chunks before
-    // chunk_list_ is freed below. See SecondValueArrayBase::flush_pending_deferred_ops()
-    // for the full rationale (dangling chunk refs in the global deferred maps).
+    // chunk_list_ is freed below. See ParallelSupportCommon::flush_pending_deferred_ops()
+    // (array_chunk_parallel_common.h) for the full rationale (dangling chunk refs in the global deferred maps).
     // Safe here: chunk_count / chunk_list_ / the dirty bitset are unchanged at this
     // point, so the dirty-bit scan stays in bounds.
     // force: the pending-op counter can read 0 while ops are still queued
@@ -733,7 +737,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
     // The candidate flags (one byte per chunk): released HERE, after the
     // purge (clear_is_int() above runs before it and must stay a no-op) and
     // after the chunks -- a re-chunk's old storage dies under its own array_id.
-    // array_id from the REGISTRY, like clear_is_int() above. Not this->array_id:
+    // array_id from the REGISTRY, like clear_is_int() above. Not this->array_id_:
     // zero_or_value::Array never sets that base member (it stays 0), so it would free
     // row 0, another live array's.
     if constexpr (chunk_config::use_fast_block_compression)
@@ -861,8 +865,8 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
     // first_value / second_value that were never marked (is_inside=0) -- e.g. a
     // chunk that became all-V before V was designated second_value, with no write
     // since to re-trigger the mark. The scan proved them constant, so compress
-    // them directly (the call make_block_compression uses). Check builds only
-    // (compress_int is PERF-gated). Serial here: thr_rank is the calling thread.
+    // them directly (the call make_block_compression uses). Serial here: thr_rank
+    // is the calling thread.
     //
     // A scanned chunk may be on a compression list -- another rank's, whose
     // pass can be running now, in a parallel region (the drain above skipped):
@@ -1131,7 +1135,7 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
                         // The size read here, not captured: stats builds only use it.
                         add_chunk_released<Chunk<T>>(1, chunk_buffer_bytes<Chunk<T>, T>(this->size_policy_.size()));
                     }
-                    T* values_loc = chunk_list_[j].values_;
+                    T* const values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");
                     lbf.push_back(values_loc);
                     // Neutralise, as clear_core(): the buffer belongs to the
@@ -1183,7 +1187,7 @@ void zero_or_value::Array<T, IntType>::resize(const IntType newsz)
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Array<T, IntType>
+// zero_or_value::Array<T, IntType>
 // ---------------------------------------------------------------------------
 
 template <ArrayChunkElement T, typename IntType>

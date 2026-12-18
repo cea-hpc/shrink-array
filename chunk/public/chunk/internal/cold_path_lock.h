@@ -116,22 +116,7 @@ class RegistryWriteLock
 // path is then one atomic load of a line that is only written by a registry
 // change, plus thread-local memory.
 
-/// @brief Runs @p verify -- a cross-check that reads a registry under
-///        RegistryReadLock and reports a mismatch itself -- unless this thread
-///        already ran it on @p key since the last registry change.
-/// @details A memo per thread and per call site (a lambda has a type of its
-///          own, so does each template instantiation of the enclosing
-///          function): 16 sets of 4 ways, the set picked by a multiplicative
-///          hash of @p slot_hint. Not direct-mapped: with 16 slots indexed by
-///          a few address bits, two arrays a loop writes in turn could share a
-///          slot, depending on where ASLR put them, and evict each other on
-///          every write -- the lock on every write again, in one run out of
-///          two. The generation is loaded BEFORE @p verify: a change during it
-///          leaves an older generation in the memo, and the next call checks
-///          again.
-/// @param slot_hint the array's address: picks the memo set.
-/// @param key       everything the answer depends on besides the registries
-///                  (the array, the values the proxy was armed with).
+/// @brief One way of the memo: a verified (generation, key) pair.
 template <typename Key>
 struct GenerationMemo
 {
@@ -152,6 +137,23 @@ struct GenerationMemoSet
     std::size_t                                           next_victim = 0; ///< round robin
 };
 
+/// @brief Runs @p verify -- a cross-check that reads a registry under
+///        RegistryReadLock and reports a mismatch itself -- unless this thread
+///        already ran it on @p key since the last registry change.
+/// @details A memo per thread and per call site (a lambda has a type of its
+///          own, so does each template instantiation of the enclosing
+///          function): 16 sets of 4 ways, the set picked by a multiplicative
+///          hash of @p slot_hint. Not direct-mapped: with 16 slots indexed by
+///          a few address bits, two arrays a loop writes in turn could share a
+///          slot, depending on where ASLR put them, and evict each other on
+///          every write -- the lock on every write again, in one run out of
+///          two. The generation is loaded BEFORE @p verify: a change during it
+///          leaves an older generation in the memo, and the next call checks
+///          again.
+/// @param slot_hint the array's address: picks the memo set.
+/// @param key       everything the answer depends on besides the registries
+///                  (the array, the values the proxy was armed with).
+/// @param verify    the cross-check, run on a memo miss.
 template <typename Key, typename Verify>
 void verify_once_per_generation(const void* slot_hint, const Key& key, Verify&& verify)
 {

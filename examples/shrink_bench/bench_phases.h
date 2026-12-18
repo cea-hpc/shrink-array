@@ -37,8 +37,8 @@
 // strictly identical to the manual `if constexpr (build_config::needs_explicit_phases)
 // { ... }` blocks they replace: the `if constexpr` is evaluated at compile
 // time, so under `has_ompt` the body is elided and the call becomes a no-op
-// that the optimizer folds away. Kept in an anonymous namespace so linkage
-// is local and no library header change is required.
+// that the optimizer folds away. `inline` at namespace scope, so every TU
+// shares one definition and no library header change is required.
 //
 // The TBB bench (bench_par::region_ends_phase): bench_par::region() begins and
 // ends the phase itself, as OMPT does; the wrappers are no-ops there too.
@@ -152,11 +152,11 @@ void neutral_sqrt_assign(Arr& arr, Int index, T value)
  * @param v_real see val_sum.
  * @param v_im see val_sum.
  *
- * @details Six `omp for` loops inside a single `omp parallel reduction`
- *          region -- the largest block of the bench.
- * @note The reduction is done on zero-initialised LOCALS and added to the
- *       caller's accumulators on return: the same arithmetic as reducing
- *       straight into them, with no reference in the reduction clause.
+ * @details One region (bench_par::region) of nowait worksharing loops -- the
+ *          largest block of the bench.
+ * @note The sums go into zero-initialised LOCALS, each thread adding its
+ *       partial atomically (no reduction clause), and are added to the
+ *       caller's accumulators on return.
  */
 void bench_phase_compute(BenchArrays&            bench_arr,
                          Int                     iter,
@@ -237,7 +237,7 @@ void bench_phase_stress_dynamic(BenchArrays& bench_arr, Int grain, Int beg_s, In
 /**
  * @brief Stress (d): fill_range_mt from every thread, over [beg_s, end_s).
  * @details 64-element blocks dealt round-robin, so chunks are shared between
- *          threads; eight arrays, every constant outcome plus a plain value
+ *          threads; nine arrays, every constant outcome plus a plain value
  *          alternating between neighbouring blocks. @p iter picks which of the
  *          two value sets runs, so chunks go back and forth across the run.
  *          See bench_phase_ranges.cpp.
@@ -254,16 +254,16 @@ void bench_phase_range_d(BenchArrays& bench_arr, Int beg, Int seg_end);
 /// @}
 
 /**
- * @brief Compress all thirteen arrays, one `omp single nowait` each.
+ * @brief Compress every array (twenty, fewer under --no_struct / --no_mask /
+ *        --no_conn).
  *
  * @note Brackets itself with the OMPT phase update: a caller cannot forget
  *       what it need not write.
- * @details The thirteen compress calls go through the compress_one(auto&)
- *          template, so the body needs no #ifdef. `single nowait` per array
- *          rather than a loop: the arrays have thirteen DIFFERENT types, so
- *          there is nothing to loop over -- the region hands one array to
- *          whichever thread arrives, and nowait lets the next start
- *          immediately.
+ * @details The calls go through the compress_one(auto&) template, so the body
+ *          needs no #ifdef. In a team region every thread calls each array's
+ *          compress(), a team-wide pass that shares the chunks out, and one
+ *          thread prints its name (single nowait); TBB builds compress each
+ *          array once at a serial point.
  * @note Does strictly nothing in the std::vector baseline build.
  */
 void bench_phase_compress_all(BenchArrays& bench_arr);
@@ -290,9 +290,9 @@ struct BenchIoFlags
  *
  * @param idx the iteration index, or -1 for the pass that runs before the loop.
  *
- * @details lbd_check is GENERIC (`const auto& arr`): it is called with all
- *          thirteen array types, so it lives in the same file as its caller,
- *          instantiated once there, behind this ordinary function.
+ * @details lbd_check is GENERIC (`const auto& arr`): it is called with every
+ *          array type of BenchArrays, so it lives in the same file as its
+ *          caller, instantiated once there, behind this ordinary function.
  */
 void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io);
 
@@ -304,7 +304,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io);
  *        stays clear of the mode machinery.
  *
  * @details lbd_stats calls lbd_fill_values and lbd_fill_chunk, both generic
- *          over the array type since they are applied to all eleven arrays:
+ *          over the array type since they are applied to every array:
  *          the three live together in one file, behind this ordinary function.
  */
 void bench_stats(BenchArrays& bench_arr, bool stats);
@@ -328,7 +328,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats);
 void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int start0, Int end0);
 
 /**
- * @brief Print the thirteen checksums.
+ * @brief Print the arrays' checksums.
  * @param check_sum have_check_sum(): false in perf mode, where nothing is read
  *        back and the census would only cost time.
  * @details With the variadic print_checksums helper it alone needs.
@@ -358,7 +358,7 @@ void bench_init_library();
  *            1. array_*.clear() -- clear() runs clear_core(), which is what feeds
  *               the teardown_clear counter;
  *            2. only THEN chunk_stats(), or the counter always reads 0;
- *            3. the compression check, the pool breakdown, and last the
- *               library's own pool release.
+ *            3. the compression check, and last the library's own pool
+ *               release.
  */
 void bench_teardown(BenchArrays& bench_arr, bool test_stl);

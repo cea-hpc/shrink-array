@@ -19,7 +19,7 @@
  * @brief OMPT tool wiring the chunk library into the OpenMP runtime.
  *
  * Compiled as a real tool only under `CHUNK_OPT_OMPT`.
- * The runtime discovers it through ompt_start_tool(), which registers three
+ * The runtime discovers it through ompt_start_tool(), which registers four
  * callbacks; each of them maps a point of the OpenMP lifecycle onto one of the
  * phase transitions declared in chunk/phases.h, so an application built
  * this way needs no explicit call at all.
@@ -214,7 +214,7 @@ void ompt_finalize(ompt_data_t*)
 /**
  * @brief `ompt_callback_implicit_task`: start/end of a thread's implicit task.
  *
- * Runs on EVERY thread of the team, and is the only callback that does. The
+ * Runs on EVERY thread of the team (as the sync-region callback does). The
  * `ompt_scope_begin` endpoint seeds the thread-local rank cache via
  * shrink_array::begin_parallel_phase(). The `ompt_scope_end` endpoint, and a
  * begin while the callbacks are suspended, clear it (-1): the next
@@ -241,6 +241,17 @@ void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*
     if (endpoint != ompt_scope_begin || shrink_array::g_ompt_suspended.load(std::memory_order_relaxed) != 0)
     {
         shrink_array::g_fast_omp_rank = -1; // recomputed on the next get_thr_rank_fast()
+        return;
+    }
+    // A thread the arrays have no rank for -- in a second ACTIVE level, or past
+    // the thread capacity -- may run code that never touches them (a threaded
+    // BLAS, a solver's inner team): seeding its rank here would stop the
+    // program (chunk_pmp_library_rank, chunk_pmp_checked_rank). Left at -1:
+    // its first access to an array stops it, in get_thr_rank_fast(), with the
+    // same message.
+    if (omp_get_active_level() > 1 || shrink_array::chunk_pmp_library_rank() >= shrink_array::chunk_thread_capacity())
+    {
+        shrink_array::g_fast_omp_rank = -1;
         return;
     }
     // ompt_scope_begin is the start of the thread's work in the parallel region:
@@ -328,7 +339,7 @@ void parallel_end_chunk_work()
 /**
  * @brief Hand the fast_allocators per-thread free batches back to the ladder.
  *
- * @details Inside a region SizeClassLadder::try_free_block / freeBlockAlign park
+ * @details Inside a region SizeClassLadder::try_free_block parks
  *          freed blocks in a per-thread batch that is flushed only when it
  *          overflows (4 MiB or 10000 blocks, per ladder): without this, up to
  *          that much per thread stays out of every free list after the region.
@@ -447,6 +458,14 @@ void on_barrier_end(ompt_sync_region_t    kind,
     {
         return;
     }
+    // A thread past the thread capacity (on_implicit_task left its rank at -1):
+    // it has no queue to flush, and the flush's rank lookup would stop the
+    // program in a team that never touches the arrays.
+    if (shrink_array::g_fast_omp_rank < 0 &&
+        shrink_array::chunk_pmp_library_rank() >= shrink_array::chunk_thread_capacity())
+    {
+        return;
+    }
 
     // Same suppression as on_parallel_end (see parallel_end_chunk_work): the
     // rebuild's own parallel region ends with an implicit barrier too.
@@ -483,7 +502,7 @@ void on_barrier_end(ompt_sync_region_t    kind,
 /**
  * @brief OMPT tool initialiser, called once by the runtime at startup.
  *
- * Looks up `ompt_set_callback` and registers the three callbacks above. If the
+ * Looks up `ompt_set_callback` and registers the four callbacks above. If the
  * lookup fails the tool stays inert (an error is printed): no phase transition
  * happens at all, which shows up as retained memory rather than as a crash.
  *

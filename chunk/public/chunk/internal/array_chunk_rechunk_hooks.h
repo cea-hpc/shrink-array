@@ -24,8 +24,8 @@
  *
  * @details RechunkSupport (array_chunk_rechunk.h) carries the shared re-chunk
  *          algorithm and calls back into the concrete array through the
- *          rechunk_* hooks; zero and zero_any provide three of them and inherit the
- *          base defaults for the other three. Those three only ever run under
+ *          rechunk_* hooks; zero and zero_any provide three of them here and inherit
+ *          the base defaults for the others. Those three only ever run under
  *          RechunkSupport<Derived, true>::rechunk_to(), which does not exist in
  *          a static-geometry build.
  *

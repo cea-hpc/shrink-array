@@ -28,38 +28,31 @@
  * There region() also begins and ends the library's phase around the tasks,
  * as OMPT does around an OpenMP region (region_ends_phase).
  *
- * Inside it, the loops are written as a header macro followed by the body:
+ * Inside it, the loops are Team's worksharing calls -- for_static()
+ * (`schedule(static)`), for_static_chunks() (`schedule(static, chunk)`, chunk
+ * bench_par::block(sched_blk): bench_sched_for(), bench_prelude.h),
+ * for_dynamic() -- and for_static_vec() (bench_prelude.h), for_static_sum() /
+ * for_static_chunks_sum() below, the body a lambda:
  *
- *     BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, first_index, start0)
- *     {
- *         arr[i] = ...;
- *     }
+ *     team.for_static<Int>(first_index, start0, [&](const Int i) { arr[i] = ...; }, bench_par::nowait);
  *
- * - OpenMP: the macro is the pragma the loop had, then
- *   `for (Int i = (b); i < (e); ++i)`. The worksharing the compiler sees is
- *   the same as before: orphaned `omp for` constructs binding to the region.
- * - std / serial: the macro is a loop over the calling thread's share,
- *   computed from t.rank() and t.size() exactly as libgomp shares the same
- *   schedule out. A rank gets the same iterations in every loop of the same
- *   bounds and schedule -- what the nowait reasoning of the phases relies on
+ * - OpenMP: an orphaned `omp for` binding to the region.
+ * - std / serial: a static loop runs the calling thread's share, computed
+ *   from t.rank() and t.size() exactly as libgomp deals the same schedule. A
+ *   rank gets the same iterations in every loop of the same bounds and
+ *   schedule -- what the nowait reasoning of the phases relies on
  *   (bench_phase_compute.cpp) -- and the same blocks from one region to the
  *   next (the std backend's worker k is always rank k: first touch).
  *
- * The schedules: _STATIC (`schedule(static)`, one block per thread), _BLOCK
- * (`schedule(static, sched_blk)`, a local named sched_blk:
- * bench_sched_for(), bench_prelude.h), _ROUND_ROBIN (`schedule(static, 1)`).
  * Every loop is NOWAIT, every single() too: the regions have no barrier,
  * which is what lets the TBB bench run them as tasks (below).
  *
- * Reductions (_RED): the body adds to BENCH_RED(v), not to v: each thread adds
- * into a private partial, BENCH_RED(v), which goes into v atomically once the
- * thread's share is done -- whole after the next barrier or the end of the
- * region. Every build, OpenMP included: an orphaned `omp for reduction(+ : v)`
- * in the body of the region's lambda, v a capture by reference, is refused by
- * clang ("reduction variable must be shared"), accepted by gcc.
- *
- * The macros name the loop's variable, so the body is the same text in every
- * build; `continue` works, `break` is refused by OpenMP anyway.
+ * Reductions: for_static_sum() adds into a per-thread partial, which goes
+ * into the shared variable atomically once the thread's share is done --
+ * whole after the next barrier or the end of the region. Every build, OpenMP
+ * included: an orphaned `omp for reduction(+ : v)` in the body of the
+ * region's lambda, v a capture by reference, is refused by clang ("reduction
+ * variable must be shared"), accepted by gcc.
  */
 
 #pragma once

@@ -297,6 +297,10 @@ parser.add_argument("--numa-interleave", choices=list(_numa.MODES), default="aut
                     help="auto: launch under `numactl --interleave=<nodes>` when the run spans "
                          "2+ NUMA nodes (the CPU nodes of the cores it uses). off: never.")
 
+parser.add_argument("--run-timeout", type=float, default=6 * 3600, metavar="S",
+                    help="Kill a run still going after S seconds and stop on it as on a failed run "
+                         "(return code 124 in the summary): a deadlock, which would otherwise last until "
+                         "the job's time limit and leave no trace. 0: no limit. Default: 21600 (6 h)")
 parser.add_argument("--keep-stderr", action="store_true",
                     help="Keep the stderr of SUCCESSFUL runs as stderr_<run>_<build>_<exe>.txt "
                          "(default: removed; error_*.txt is kept for failed runs only).")
@@ -625,14 +629,17 @@ REF_WAIT_S = int(os.environ.get("CHUNK_POOL_REF_WAIT", 6 * 3600))   # a full-siz
 def _wait_ref(build):
     """Wait for the reference another job of the pool regenerates for @p
     build (its done marker), polling; False when the pool was stopped
-    meanwhile. Past REF_WAIT_S, this job gives up: the claimer died (time
-    limit, node lost) without stopping the pool, or is far too slow."""
+    meanwhile. This job gives up when the claimer died (time limit, node
+    lost) without stopping the pool, or is far too slow (REF_WAIT_S)."""
     claim = _ref_claim(build)
     label = build or os.path.basename(_bin_dir)
     t0, said = time.time(), False
     while not pool.marked(claim, "done"):
         if pool.stopped():
             return False
+        if pool.dead(claim):
+            sys.exit(f"❌ [pool] the reference for {label} was claimed by {pool.owner(claim)}, which gives no "
+                     "sign of life any more: giving up")
         if time.time() - t0 > REF_WAIT_S:
             sys.exit(f"❌ [pool] the reference for {label} was claimed by {pool.owner(claim) or 'another job'} "
                      f"and is still not regenerated after {REF_WAIT_S}s (no {pool.path(claim, 'done')}): "
@@ -918,11 +925,13 @@ for i in _run_indices():
             # cwd: the build's own directory under --builds (its oracle lives
             # there), the current directory otherwise (None).
             if no_io:
-                result = subprocess.run(numa_prefix + [exe] + MODE_ARGS, check=False, env=env, cwd=ref_dir_of[build])
+                result = subprocess.run(numa_prefix + [exe] + MODE_ARGS, check=False, env=env, cwd=ref_dir_of[build],
+                                        timeout=args.run_timeout or None)
             else:
                 with open(stdout_file, "w") as stdout, open(stderr_file, "w") as stderr:
                     result = subprocess.run(numa_prefix + [exe] + MODE_ARGS, check=False, stdout=stdout,
-                                            stderr=stderr, env=env, cwd=ref_dir_of[build])
+                                            stderr=stderr, env=env, cwd=ref_dir_of[build],
+                                            timeout=args.run_timeout or None)
 
             wall_seconds = time.perf_counter() - t0
             returncode = result.returncode
@@ -964,7 +973,8 @@ for i in _run_indices():
 
         except Exception as e:
             wall_seconds = time.perf_counter() - t0
-            print(f"⚠️ Exception during run {i+1}/{n} for {exe_label}: {e} (elapsed {wall_seconds:.3f}s)")
+            code = 124 if isinstance(e, subprocess.TimeoutExpired) else -1     # 124: as timeout(1)
+            print(f"❌ Exception during run {i+1}/{n} for {exe_label}: {e} (elapsed {wall_seconds:.3f}s)")
             with open(summary_file, "a", newline="") as csvf:
                 writer = csv.writer(csvf)
                 writer.writerow([
@@ -973,8 +983,9 @@ for i in _run_indices():
                     exe_tag,
                     exe_threads,
                     f"{wall_seconds:.6f}",
-                    -1,
+                    code,
                     "" if no_io else stdout_file,
                     "" if no_io else stderr_file
                 ] + _node_col)
-            break
+            _pool_stop(f"run {i + 1}/{n}, {exe_label}, {e}")
+            sys.exit(code if code > 0 else 1)

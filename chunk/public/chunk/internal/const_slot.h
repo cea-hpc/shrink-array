@@ -18,7 +18,7 @@
 
 /**
  * @file const_slot.h
- * @brief Which of its two constants a zero_any chunk is compressed to.
+ * @brief What a compressed chunk of the zero_any family points back at.
  */
 
 #include <cstdint> // std::uint8_t
@@ -27,9 +27,11 @@ namespace shrink_array
 {
 
 /**
- * @brief Which of a zero_any chunk's two constants it is compressed to: the
- *        one byte per chunk of zero_any::Proxy<T>::const_slots, read when
- *        the chunk's values are pointed back at its constant.
+ * @brief What a compressed chunk of the zero_any family points back at: its
+ *        first constant, its second constant, or (pattern::Array) a shared
+ *        motif plus its offset. The one byte per chunk of
+ *        zero_any::Proxy<T>::const_slots, read when the chunk's values are
+ *        pointed back at it.
  * @details Meaningful only while the chunk is constant. `first` is also the
  *          value a fresh row is filled with.
  */

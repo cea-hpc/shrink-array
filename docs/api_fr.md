@@ -39,6 +39,13 @@ ligne par ligne ou en tuiles alignées sur les chunks), et `chunk/mdspan_tile_op
 une telle vue tuile par tuile, une tuile uniforme en un appel, et en remplit une boîte par suites :
 voir [mdspan_fr.md](mdspan_fr.md).
 
+Un élément relit les bits écrits : les valeurs se comparent avec `same_value()`, bit à bit pour
+`float`, `double`, `std::complex` et `std::array` (`-0.0` n'est pas `+0.0`), avec `==` pour les
+membres d'un agrégat. `ValueIdentity<T>` (`chunk/value_identity.h`) est le point de
+personnalisation qui change cela pour un type : le spécialiser, ou écrire
+`CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le type, tous les membres dans l'ordre, pour garder
+le signe d'un membre nul ([prise en main](getting_started_fr.md)).
+
 ## 3. Opérations du conteneur
 
 Les opérations d'un `std::vector`, avec les différences importantes. **(S)** marque un point
@@ -53,7 +60,7 @@ il invalide les proxys du tableau.
 | lecture | `operator[](i) const`, `at(i) const`, `front()`, `back()`, `operator()(i) const` | renvoient un `T` |
 | écriture | `operator[](i)`, `at(i)` | renvoient un proxy d'écriture (§4) |
 | référence brute | `operator()(i)` (non const) | un `T&` dans le tampon : **seulement sur un chunk matérialisé**, contourne la bibliothèque |
-| préallocation | `alloc_chunk(i)`, `alloc_chunk(i, rank)` | matérialise le chunk de l'élément `i` s'il est compressé, en gardant ce qu'il lit (`T{}`, ou la seconde valeur à laquelle il était compressé) ; la boucle qui suit peut alors écrire par `operator()(i)`. Appelable dans une région parallèle, chaque thread sur ses propres chunks (`rank` : celui du thread appelant, sa réserve de tampons) |
+| préallocation | `alloc_chunk(i)`, `alloc_chunk(i, rank)` | matérialise le chunk de l'élément `i` s'il est compressé, en gardant ce qu'il lit (`T{}`, ou la seconde valeur à laquelle il était compressé) ; la boucle qui suit peut alors écrire par `operator()(i)`. Sans cet appel, `a(i) = v` sur un chunk compressé est hors contrat : les builds de contrôle (Debug, `CHUNK_CHECK_OPTIM`) s'y arrêtent ; en release, l'écriture provoque une faute, sauf sur un chunk à motif de `pattern::Array`, où elle change en silence tous les chunks de même motif. Appelable dans une région parallèle, chaque thread sur ses propres chunks (`rank` : celui du thread appelant, sa réserve de tampons) |
 | agrandir, réduire **(S)** | `resize(n)`, `reserve(n)`, `clear()`, `shrink_to_fit()` | `shrink_to_fit()` replie aussi chaque chunk devenu constant ; un `n` négatif (ici et au constructeur) lève `std::length_error`, comme `std::vector` |
 | ajout | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** seulement quand il faut un nouveau chunk |
 | remplacement **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
@@ -121,7 +128,7 @@ Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un t
 | `a[i] += v;` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | opérations composées, pour les types qui les ont ; renvoient un proxy |
 | `++a[i]`, `--a[i]` | renvoient un proxy ; `a[i]++` renvoie l'ancienne valeur sous forme de `T` |
 | `a[i] == v`, `a[i] != v` | comparent la valeur courante ; les autres comparaisons passent par la conversion en `T` |
-| `std::printf("%f", a[i])` | refusé : `...` recevrait le proxy, pas la valeur (GCC : `-Werror=conditionally-supported`, posé par la bibliothèque ; clang : toujours). Écrire `double(a[i])` |
+| `std::printf("%f", a[i])` | `...` recevrait le proxy, pas la valeur : clang le refuse ; GCC l'accepte et affiche n'importe quoi, sauf si le programme ajoute `-Werror=conditionally-supported` (les builds de la bibliothèque le font ; il n'est pas exporté, car il refuse aussi un transtypage de `dlsym`). Écrire `double(a[i])` |
 
 `auto x = a[i];` garde le proxy, qui suit l'élément. Un proxy ne doit pas survivre au
 stockage du tableau : toute opération **(S)** l'invalide. Dans tous les builds,

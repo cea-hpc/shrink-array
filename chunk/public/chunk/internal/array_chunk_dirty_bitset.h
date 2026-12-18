@@ -18,14 +18,14 @@
 
 /**
  * @file array_chunk_dirty_bitset.h
- * @brief The per-chunk "dirty" bitset — an OpenMP-only concern, isolated in its
+ * @brief The per-chunk "dirty" bitset — a threaded-build-only concern, isolated in its
  *        own mixin so it disappears entirely from a serial build.
  *
  * @details The bitset is the coarse pre-filter of the deferred-op read gate: the
  *          enqueue path sets a chunk's bit (mark_chunk_dirty) and
  *          ArrayChunkBase::sync_chunk tests it before paying for the precise
- *          per-chunk gate. Both the marking and the testing exist only under
- *          OpenMP — in a serial build there is no deferred path, sync_chunk
+ *          per-chunk gate. Both the marking and the testing exist only in a
+ *          threaded build — in a serial build there is no deferred path, sync_chunk
  *          compiles to nothing and the flush loops are behind
  *          `if constexpr (build_config::threaded)`.
  *
@@ -70,7 +70,7 @@ static_assert(sizeof(PaddedDirtyWord) == build_config::dirty_word_align,
               "PaddedDirtyWord: exactly one padded line per word");
 
 /**
- * @brief Per-chunk dirty bitset, present only when the build has OpenMP.
+ * @brief Per-chunk dirty bitset, present only in a threaded build.
  *
  * @tparam Derived the array core that owns it, ArrayChunkCore<ChunkType>
  *         (needed by clear_all_dirty_bitsets to walk the per-type registry,
@@ -82,9 +82,9 @@ static_assert(sizeof(PaddedDirtyWord) == build_config::dirty_word_align,
 template <typename Derived, bool Enabled = build_config::threaded>
 class DirtyBitsetSupport;
 
-// ── OpenMP build: the real bitset ────────────────────────────────────────────
+// ── Threaded build: the real bitset ──────────────────────────────────────────
 /**
- * @brief OpenMP specialisation: owns the bit array and the dirty-bit verbs.
+ * @brief Threaded-build specialisation: owns the bit array and the dirty-bit verbs.
  * @copydetails DirtyBitsetSupport
  */
 template <typename Derived>

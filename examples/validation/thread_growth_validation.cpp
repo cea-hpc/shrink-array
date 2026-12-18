@@ -56,7 +56,7 @@
 #include "chunk/internal/pmp_chunk.h"    // chunk_pmp_set_num_threads, CHUNK_PMP_THREAD_CAPACITY
 #include "chunk/print.h"                 // shrink_array::println
 
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h" // release_chunk_pools
 #include "validation_harness.h"        // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h"        // Array, variant_name, begin_phase / end_phase
 

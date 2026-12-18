@@ -650,8 +650,8 @@ void ArrayChunkBase<Derived>::swap(this Derived& self, Derived& other) noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator()(this const Derived& self, IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T ArrayChunkBase<Derived>::operator()(this const Derived& self,
+                                                                                  IndexType           index) noexcept
 {
     const int   chunk_index = self.chunk_index_of(index);
     const int   elem_offset = self.offset_in_chunk(index);
@@ -670,8 +670,8 @@ ArrayChunkBase<Derived>::operator()(this const Derived& self, IndexType index) n
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T&
-ArrayChunkBase<Derived>::operator()(this Derived& self, IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T& ArrayChunkBase<Derived>::operator()(this Derived& self,
+                                                                                   IndexType     index) noexcept
 {
     const int chunk_index = self.chunk_index_of(index);
     const int elem_offset = self.offset_in_chunk(index);
@@ -698,8 +698,8 @@ ArrayChunkBase<Derived>::operator()(this Derived& self, IndexType index) noexcep
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator[](this const Derived& self, IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T ArrayChunkBase<Derived>::operator[](this const Derived& self,
+                                                                                  IndexType           index) noexcept
 {
     const int chunk_index = self.chunk_index_of(index);
     const int elem_offset = self.offset_in_chunk(index);
@@ -724,8 +724,8 @@ ArrayChunkBase<Derived>::operator[](this const Derived& self, IndexType index) n
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::reference
-ArrayChunkBase<Derived>::operator[](this Derived& self, IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::operator[](this Derived& self,
+                                                                                          IndexType     index) noexcept
 {
     if constexpr (build_config::strict_element_ref)
     {
@@ -738,8 +738,8 @@ ArrayChunkBase<Derived>::operator[](this Derived& self, IndexType index) noexcep
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType
-ArrayChunkBase<Derived>::element_proxy(this Derived& self, IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType ArrayChunkBase<Derived>::element_proxy(this Derived& self,
+                                                                                             IndexType index) noexcept
 {
     const int chunk_index = self.chunk_index_of(index);
     const int elem_offset = self.offset_in_chunk(index);

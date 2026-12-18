@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake ssh for the tests: "-O check <host>" succeeds; "[-o opt]... <host> <cmd>"
 # runs <cmd> HERE, with HOME=$FAKE_HOME standing for the home directory on inti.
 if [ "$1" = "-O" ]; then echo "Master running" >&2; exit 0; fi

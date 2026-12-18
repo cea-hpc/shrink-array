@@ -527,8 +527,8 @@ void chunk_align_probe([[maybe_unused]] const char* site, [[maybe_unused]] void*
 template <typename T, typename... Args>
 [[nodiscard]] T* pool_new_op(Args&&... args)
 {
-    FastAllocatorBase* alloc = OpRegistry::get_or_create<T>();
-    void*              mem   = alloc->allocate_raw();
+    FastAllocatorBase* const alloc = OpRegistry::get_or_create<T>();
+    void* const              mem   = alloc->allocate_raw();
     assert(mem && "OpRegistry allocator returned null");
     chunk_align_probe<T>("op", mem);
     // Check builds: the block must not be live as a ctx or an op already.
@@ -537,7 +537,7 @@ template <typename T, typename... Args>
         // slab_addr() is virtual: not called at all when the ledger is off.
         pool_ledger::on_op_alloc(mem, sizeof(T), alloc->slab_addr());
     }
-    T* constructed = std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...);
+    T* const constructed = std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...);
     // Debug ring log AFTER construct_at, so OP_ALLOC marks a fully-built op
     // (vptr written).
     if constexpr (chunk_config::ring_log_debug || chunk_config::ring_log_op_only)
@@ -553,8 +553,8 @@ template <typename T, typename... Args>
 template <typename T, typename... Args>
 [[nodiscard]] T* pool_new_ctx(Args&&... args)
 {
-    FastAllocatorBase* alloc = CtxRegistry::get_or_create<T>();
-    void*              mem   = alloc->allocate_raw();
+    FastAllocatorBase* const alloc = CtxRegistry::get_or_create<T>();
+    void* const              mem   = alloc->allocate_raw();
     assert(mem && "CtxRegistry allocator returned null");
     chunk_align_probe<T>("ctx", mem);
     if constexpr (pool_ledger::pool_ledger_enabled)
@@ -581,7 +581,7 @@ void free_op(T* op)
         ring_log_op(get_tid(), EventCode::op_free, 0, static_cast<const void*>(op));
     }
     pool_ledger::on_op_free(static_cast<void*>(op));
-    FastAllocatorBase* alloc = OpRegistry::get_or_create<T>();
+    FastAllocatorBase* const alloc = OpRegistry::get_or_create<T>();
     alloc->recycle(static_cast<void*>(op));
 }
 
@@ -591,7 +591,7 @@ template <typename T>
 void free_ctx(T* context)
 {
     pool_ledger::on_ctx_free(static_cast<void*>(context));
-    FastAllocatorBase* alloc = CtxRegistry::get_or_create<T>();
+    FastAllocatorBase* const alloc = CtxRegistry::get_or_create<T>();
     alloc->recycle(static_cast<void*>(context));
 }
 
@@ -617,10 +617,10 @@ inline void reset_ctx_allocators()
  *    thread_local, independent of descriptor lifetime. Destroying
  *    descriptors releases nothing; blocks live for program lifetime.
  *
- * DO NOT make descriptors own their pools without first fixing cross-thread
- * free_list references (destroy_after_flush's defensive drain recycles other
- * threads' blocks into the draining thread's free_list): this call would become
- * a deferred use-after-free.
+ * DO NOT make descriptors own their pools: a block may still be referenced from
+ * another thread (destroy_after_flush's defensive drain hands other threads'
+ * blocks back to their owners' remote lists, recycle()), and their slabs must
+ * outlive that: this call would become a deferred use-after-free.
  */
 inline void reset_all()
 {

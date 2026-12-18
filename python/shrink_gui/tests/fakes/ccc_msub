@@ -1,10 +1,18 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake ccc_msub: runs the batch script in the background, in its own session
 # (the job id is that session's leader pid), output to its "#MSUB -o" file.
 # '#MSUB -E "..."' is honoured as Slurm would: --dependency=afterok|afterany:J[:J2...]
 # waits for the jobs J to end (afterok: each J's run must have written exit_code 0,
 # or the job stays pending for ever, as DependencyNeverSatisfied), --begin=now+N
 # waits N seconds. A waiting job is listed PENDING by the fake squeue.
+# $FAKE_Q/max_jobs, when there is one: that many submissions accepted, the next ones refused.
+if [ -e "$FAKE_Q/max_jobs" ]; then
+    n=$(cat "$FAKE_Q/max_jobs")
+    [ "$n" -gt 0 ] || { echo "error: QOSMaxSubmitJobPerUserLimit" >&2; exit 1; }
+    echo $((n - 1)) > "$FAKE_Q/max_jobs"
+fi
 job="$1"; out=$(grep '^#MSUB -o' "$job" | awk '{print $3}')
 E=$(grep '^#MSUB -E' "$job" | sed -e 's/^#MSUB -E //' -e 's/"//g')
 dep=$(grep -o 'after\(ok\|any\)\(:[0-9]*\)*' <<< "$E")

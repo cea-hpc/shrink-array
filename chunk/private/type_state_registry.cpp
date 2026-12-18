@@ -257,7 +257,17 @@ void finalize_parallel_phase()
     if constexpr (build_config::threaded && chunk_config::is_shrink_enabled)
     {
         auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
+        // Callbacks suspended, as around the compression passes: the drain
+        // regions flush_all_deferred() opens are top-level, and the OMPT
+        // parallel_end of each would run a phase end of its own -- a
+        // compression pass over every type while this type's later drain
+        // passes, the other types' queued ops and reset_all() still wait.
+        // Under OMPT those regions open only for ops that outlived the
+        // region's implicit barrier (each rank drains its own queue at its
+        // begin): rare, not reproduced, closed by construction here.
+        chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
         type_registry.flush_all_deferred(false);
+        chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
 
         reset_all();
         // Std backend: the op pools of the application threads that exited
@@ -453,14 +463,10 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(this 
         g_need_flush_deferred.store(false, std::memory_order_relaxed);
     }
 
-    // #pragma omp barrier // dead lock with ompt ?
-
     if (have_flushed && !in_parallel)
     {
         self.destroy_after_flush(false);
     }
-
-    //  #pragma omp barrier // dead lock with ompt
 
     if (toggle_flag)
     {
@@ -575,7 +581,7 @@ void print_all_reuse_pool_breakdown(const char* label)
 template <typename Derived>
 void TypeStateRegistryParallelInterface<Derived, true>::clear_reuse_list(this Derived& self)
 {
-    // ONE region for all nine element types, four phases separated by
+    // ONE region for every registered element type, four phases separated by
     // barriers -- see TypeStateParallelImpl::clear_reuse_list_* for
     // what each does and why it is independent per bucket / per slice.
     //

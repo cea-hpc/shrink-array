@@ -23,6 +23,7 @@
 #include "chunk/internal/pattern_chunk.h"   // the class these bodies belong to
 #include "chunk/internal/chunk_traits.h"    // ChunkTraits<Chunk>::ProxyType
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/read_reclaim.h"    // read_reclaim::in_pass_scope, wait_for_readers (the motif passes)
 #include "chunk/config.h"                   // build_config::threaded, chunk_dynamic
 
 namespace shrink_array
@@ -64,6 +65,11 @@ void pattern::Chunk<T>::compress_to_motif(int thr, int chunk_index, int array_id
     {
         // The geometry pin is the caller's (compress_rank_queue()).
         const SecondValueRef<T> slot = ProxyT::BaseSpec::get_array_second_value(array_id, chunk_index);
+        // Inside a region: the readers of an earlier motif state first (compress_motif_candidates()).
+        if (read_reclaim::in_pass_scope())
+        {
+            read_reclaim::wait_for_readers();
+        }
         block_clear_motif(&ProxyT::const_slots[array_id][chunk_index], slot, motif, offset, thr);
     }
 }
@@ -72,6 +78,20 @@ template <typename T>
 void pattern::Chunk<T>::compress_motif_candidates(int thr)
 {
     using ProxyT = ChunkTraits<Chunk>::ProxyType;
+    // A pass inside a region (PassScope): other threads may be reading. A reader may still
+    // hold the motif pointer of an earlier state of a candidate, loaded before the chunk was
+    // materialised; since then another pass may have rewritten the slot (a constant: its
+    // second value) and still be in its own grace period, which PassScope waits out only in
+    // its destructor, after the claims are released. Switching the pointer back to that motif
+    // would let the reader's re-check (motif_offset()) pass with the constant's slot: motif[j]
+    // plus a value that was never an offset of it. So the readers in flight end first, once
+    // for the batch: every candidate is materialised and claimed now, and a reader that loads
+    // its motif pointer after this sees the slot the batch writes (docs/algo_pattern.md,
+    // section 6; formal/motif_offset.c, TWO_PASSES).
+    if (!motif_candidates_.empty() && read_reclaim::in_pass_scope())
+    {
+        read_reclaim::wait_for_readers();
+    }
     for (const auto& [chunk, motif, offset, chunk_index, array_id, size] : motif_candidates_)
     {
         // Per-chunk geometry pin, as make_block_compression() for the constants: the

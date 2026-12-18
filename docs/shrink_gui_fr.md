@@ -188,7 +188,7 @@ enregistrée, et la barre d'état donne le chemin écrit. Sur le calculateur,
 sortie des jobs (chacun affiche `<outdir>/summary.csv ...` à la fin) en un seul, tel qu'un run
 sur tous les exécutables l'aurait écrit : `summary.csv`, `results.csv`, `meta.json` (les
 dossiers réunis, avec leur hôte, leur CPU et leur commande), et `plot.gp` et `speedup.png`
-tracés par les fonctions d'un run, le titre nommant les hôtes (`inti5012+inti5013+inti5014`,
+tracés par les fonctions d'un run, le titre nommant les hôtes (`node12+node13+node14`,
 « `<n>` nodes » au-delà de quatre). Les speedups sont recopiés, pas recalculés (chacun est
 relatif au premier nombre de threads de son run) ; un exécutable présent dans plusieurs
 dossiers est pris dans le premier donné, comme le fait le Graphique, avec un avertissement, de

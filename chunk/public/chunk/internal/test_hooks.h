@@ -80,7 +80,7 @@ inline constexpr bool compiled = false;
 
 // ── Write side: forced deferrals ─────────────────────────────────────────────
 
-/// @brief The forced-deferral hook is compiled in: OpenMP builds only, the
+/// @brief The forced-deferral hook is compiled in: threaded builds only, the
 ///        deferred path does not exist without them.
 inline constexpr bool force_defer_compiled =
     build_config::threaded && (compiled || build_config::force_defer_every > 0);
@@ -176,7 +176,7 @@ inline void maybe_pass_delay() noexcept
 
 // ── Pass side: the writer window of start() ──────────────────────────────────
 
-/// @brief The forced give-up hook is compiled in: OpenMP builds only, as the
+/// @brief The forced give-up hook is compiled in: threaded builds only, as the
 ///        writer window.
 inline constexpr bool start_giveup_compiled = build_config::threaded && compiled;
 

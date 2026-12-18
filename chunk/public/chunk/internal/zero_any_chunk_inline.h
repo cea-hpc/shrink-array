@@ -17,6 +17,7 @@
 #pragma once
 
 #include <algorithm>       // std::fill_n (the create_value fills)
+#include <cstddef>         // std::size_t
 #include <cstdlib>         // std::abort
 #include <optional>        // std::nullopt (the clears)
 #include <thread>          // std::this_thread::yield (wait_before_materialise)
@@ -80,25 +81,6 @@
 
 namespace shrink_array
 {
-
-// ── Array-new (placement-new arrays; see chunk_array_new.h) ────────────────
-// Out of line on purpose, as operator delete[] below: see there.
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void* zero_any::ChunkThreadPolicy<T, Derived, Enabled>::operator new[](std::size_t sz)
-{
-    auto* chunks = static_cast<Derived*>(::operator new(sz));
-    init_chunks_const_val(chunks, sz / sizeof(Derived));
-    return static_cast<void*>(chunks);
-}
-
-// Out of line on purpose, as operator new[] above: inlined, either one shows gcc's
-// -Wmismatched-new-delete a ::operator new/delete paired with the class's other operator
-// (a false positive). As calls, the pair it sees is the class's own new[] / delete[].
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::operator delete[](void* ptr)
-{
-    ::operator delete(ptr);
-}
 
 /**
  * @brief Scans this chunk and sorts it into one of the two compression lists.
@@ -197,7 +179,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(this Derived&         s
  * @param trigger_proxy Proxy of the write that triggered the pass; may be null. Used ONLY for
  *                the compression handshake and re-queueing its chunk, never for sizing.
  *
- * @note Under OpenMP the body is gated by `compression_mgr.start()`, which can decline
+ * @note In threaded builds the body is gated by `compression_mgr.start()`, which can decline
  *       (another thread is compressing): the pass then does nothing.
  */
 template <typename T, typename Derived>
@@ -217,7 +199,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     }
 
     // The body runs in both modes; only the compression_mgr start/finish coordination is
-    // OpenMP-specific.
+    // threaded-only.
     if constexpr (build_config::threaded)
     {
         if (trigger_proxy)
@@ -280,7 +262,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         const int chunk_index = std::get<1>(tup);
         const int array_id    = std::get<2>(tup);
 
-        auto* chunk_ptr = std::get<0>(tup);
+        auto* const chunk_ptr = std::get<0>(tup);
 
         // Per-chunk geometry pin -- see this function's header comment.
         if constexpr (build_config::chunk_dynamic)
@@ -288,9 +270,9 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             shrink_array::set_thread_chunk_size(std::get<3>(tup).count());
         }
 
-        ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+        ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
-        // Long form in both modes: thr is 0 with OpenMP off.
+        // Long form in both modes: thr is 0 in a serial build.
         const SecondValueRef<T> second_value_slot = ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
         chunk_ptr->compress_to_constant(0, const_slot, second_value_slot, thr);
         chunk_ptr->steal_unmark();
@@ -310,9 +292,9 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         {
             if (!same_value(second_v, T{}))
             {
-                ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+                ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
-                // find_or_set records the second value in the chunk's slot and returns the
+                // find_or_register_second_value() records the second value in the chunk's slot and returns the
                 // shared array; compress_to_constant installs it as `values` (the CAS).
                 const SecondValueRef<T> second_value_slot =
                     ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
@@ -344,7 +326,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             // shared array of true needs no registering: compress_to_constant() takes it
             // from Holder::find_second_value_ptr().
 
-            ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+            ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
             const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
@@ -390,11 +372,11 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
  * @param chunk_index      Index of this chunk in its array.
  * @param array_id        Table number of the owning array.
  * @param apply          true: scan, and compress the chunk if constant;
- *                       false: nothing at all in an OpenMP build without OMPT (see the
+ *                       false: nothing at all in a threaded build without OMPT (see the
  *                       body), the scan alone elsewhere.
  * @param size           Geometry of the owning array.
  *
- * @note In an OpenMP build without OMPT the between-region pass is
+ * @note In a threaded build without OMPT the between-region pass is
  *       make_block_compression() (compress_queued); this is what
  *       the rechunk fold calls on a chunk of its own, with apply = true.
  */
@@ -406,7 +388,7 @@ void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
                                                [[maybe_unused]] bool apply,
                                                ChunkElems            size)
 {
-    // OpenMP without OMPT, apply = false (the lists' purge walks): the body would only scan
+    // Threaded without OMPT, apply = false (the lists' purge walks): the body would only scan
     // and register a second_value that make_block_compression redoes -- a large cost for no
     // compression, so skip it. apply = true (rechunk fold, chunk no writer can reach) runs.
     if constexpr (build_config::threaded && chunk_config::not_use_compression_with_ompt)
@@ -427,7 +409,7 @@ void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
         bool compact1 = false;
         bool compact2 = false;
 
-        // new_second_value_ptr: result of find_or_set, the array compress_to_constant
+        // new_second_value_ptr: result of find_or_register_second_value(), the array compress_to_constant
         // installs as the chunk's values pointer.
         T* new_second_value_ptr = nullptr;
 
@@ -474,7 +456,7 @@ void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
         {
             const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
-            ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+            ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
             if (compact1)
             {
                 self.compress_to_constant(0, const_slot, second_value_slot, thr_rank);
@@ -558,11 +540,11 @@ void zero_any::ChunkImpl<T, Derived>::fill_constant_st(this Derived& self,
 }
 
 /**
- * @brief Compresses every thread's candidate chunks, opening a parallel region if needed.
+ * @brief One rank's share of compress_queued(), run by each thread of TypeStateRegistry's
+ *        single sweep region (no region opened here).
  *
- * Used between parallel phases (by compress_queued(), which disarms the OMPT
- * callbacks so its own region does not re-enter compression). Without OMPT the per-chunk
- * compress() is a no-op and the pass is make_block_compression() over every rank.
+ * Threaded without OMPT: apply = true is make_block_compression(thr, nullptr) on this rank;
+ * apply = false walks the list (compress() returns at once). Otherwise compress_rank_queue().
  *
  * @param thr            Rank whose candidate chunks are compressed.
  * @param apply          Forwarded to compress().
@@ -600,7 +582,7 @@ void zero_any::ChunkImpl<T, Derived>::compress_queued(bool apply)
  *
  * Cheap gate for callers that would otherwise open a parallel region for nothing.
  *
- * @param max_thr Number of per-thread lists to examine (OpenMP builds only).
+ * @param max_thr Number of per-thread lists to examine (threaded builds only).
  * @return True as soon as one list is non-empty.
  */
 template <typename T, typename Derived>
@@ -939,7 +921,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(this Derived
 
         // SecondValueChunkBase spelled out, not Base: `self.Base::` looks Base up in Derived first,
         // where zero_any::Chunk's alias is private (clang rejects it; gcc lets it through).
-        T* values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
+        T* const values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
 
         self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(
             values_loc, thr_rank, [&self, seen, need_set_second_value](T* new_ptr)
@@ -977,7 +959,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(this De
             std::fill_n(ptr, shrink_array::alloc_chunk_count(), need_set_second_value);
         };
 
-        T* values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
+        T* const values_loc = self.SecondValueChunkBase<T, Derived>::allocate_chunk_internal(thr_rank, init_func);
 
         self.SecondValueChunkBase<T, Derived>::apply_cas_or_reclaim(
             values_loc, thr_rank,
@@ -1124,8 +1106,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(this Deriv
 /**
  * @brief Releases this chunk's buffer and points it back at a constant.
  *
- * The single point every compression path funnels through (both modes, every variant):
- * the "block compressed" statistic is counted here and nowhere else.
+ * The point every threaded zero_any-family compression funnels through: the "block compressed"
+ * statistic of this variant is counted here (the serial twin below counts its own).
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(this Derived&        self,
@@ -1183,7 +1165,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(this Derived&  
                                                                  int /*thr_rank*/,
                                                                  T* second_ptr)
 {
-    // As try_mark_const_and_get_old() on the OpenMP side: a chunk already at a constant has no
+    // As try_mark_const_and_get_old() on the threaded side: a chunk already at a constant has no
     // buffer; freeing that pointer corrupts the allocator (or faults). The type table already
     // describes the constant in place.
     if (self.values_ == Base::first_value_ptr() || Derived::Holder::is_second_value_ptr(self.values_)) [[unlikely]]
@@ -1228,7 +1210,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(this D
 }
 
 // compress_to_constant(const_index, const_slot, second_value_slot), which supplies the calling
-// rank, is defined in-class on the OpenMP zero_any::ChunkThreadPolicy specialisation.
+// rank, is defined in-class on the threaded zero_any::ChunkThreadPolicy specialisation.
 
 // ---------------------------------------------------------------------------
 // shrink_array::ChunkConcurrentOps<T, Derived>
@@ -1239,14 +1221,14 @@ template <typename T, typename Derived>
                                                                                       int           const_index,
                                                                                       T*            second_ptr) noexcept
 {
-    T* old = self.values_load();
+    T* const old = self.values_load();
     if (old == Base::first_value_ptr() || Holder::is_second_value_ptr(old))
     {
         return nullptr;
     }
 
-    T* new_ptr  = (const_index == 0) ? Base::first_value_ptr() : second_ptr;
-    T* expected = old;
+    T* const new_ptr  = (const_index == 0) ? Base::first_value_ptr() : second_ptr;
+    T*       expected = old;
 
     if constexpr (chunk_config::ring_log_debug)
     {
@@ -1418,7 +1400,7 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  co
     }
     if constexpr (is_not_bool)
     {
-        T* registered_ptr = Holder::find_second_value_ptr(second_value_slot.get());
+        T* const registered_ptr = Holder::find_second_value_ptr(second_value_slot.get());
         if constexpr (build_config::any_check)
         {
             if (registered_ptr == nullptr)

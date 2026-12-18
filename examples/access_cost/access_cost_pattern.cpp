@@ -73,6 +73,8 @@
 #include "chunk/internal/env_parse.h"    // arg_number (checked, not atoi)
 #include "chunk/print.h"                 // shrink_array::println
 
+#include "baseline_vector.h" // BaselineVector: the std::vector side, first touched by the static loops
+
 using namespace shrink_array;
 
 static_assert(chunk_config::use_zero_any, "access_cost_pattern: link chunk_zero_any_*");
@@ -147,10 +149,10 @@ struct Mesh
 };
 
 /// A fixed pseudo-random index sequence (splitmix64), every index in [0, count).
-std::vector<int> random_indices(long count)
+BaselineVector<int> random_indices(long count)
 {
-    std::vector<int> idx(static_cast<std::size_t>(count));
-    const auto       ni = static_cast<int>(count);
+    BaselineVector<int> idx(static_cast<std::size_t>(count));
+    const auto          ni = static_cast<int>(count);
 #pragma omp parallel for schedule(static)
     for (int k = 0; k < ni; ++k)
     {
@@ -177,7 +179,7 @@ struct Sample
 };
 
 // ── The cases, on a std::vector ──────────────────────────────────────────────
-Sample vec_read(const std::vector<T>& vec)
+Sample vec_read(const BaselineVector<T>& vec)
 {
     const auto t0    = Clk::now();
     const auto count = static_cast<int>(vec.size());
@@ -190,7 +192,7 @@ Sample vec_read(const std::vector<T>& vec)
     return {secs_since(t0), sum};
 }
 
-Sample vec_read_random(const std::vector<T>& vec, const std::vector<int>& idx)
+Sample vec_read_random(const BaselineVector<T>& vec, const BaselineVector<int>& idx)
 {
     const auto t0    = Clk::now();
     const auto count = static_cast<int>(idx.size());
@@ -204,7 +206,7 @@ Sample vec_read_random(const std::vector<T>& vec, const std::vector<int>& idx)
 }
 
 template <typename F>
-Sample vec_write(std::vector<T>& vec, F value)
+Sample vec_write(BaselineVector<T>& vec, F value)
 {
     const auto t0    = Clk::now();
     const auto count = static_cast<int>(vec.size());
@@ -237,7 +239,7 @@ Sample arr_read(Arr& arr, int count)
 }
 
 template <typename Arr>
-Sample arr_read_random(Arr& arr, const std::vector<int>& idx)
+Sample arr_read_random(Arr& arr, const BaselineVector<int>& idx)
 {
     const auto  t0    = Clk::now();
     const auto  count = static_cast<int>(idx.size());
@@ -284,7 +286,7 @@ long long arr_sum(const Arr& arr, int count)
     return sum;
 }
 
-long long vec_sum(const std::vector<T>& vec)
+long long vec_sum(const BaselineVector<T>& vec)
 {
     long long sum = 0;
     for (const T value : vec)
@@ -295,7 +297,7 @@ long long vec_sum(const std::vector<T>& vec)
 }
 
 template <typename Arr>
-long verify_elements(const char* what, const char* name, const Arr& arr, const std::vector<T>& vec)
+long verify_elements(const char* what, const char* name, const Arr& arr, const BaselineVector<T>& vec)
 {
     long bad = 0;
     for (std::size_t i = 0; i < vec.size(); ++i)
@@ -429,9 +431,9 @@ try
                 n_elems, mesh.nx, mesh.ny, chunk_sz, CHUNK_PMP_MAX_THREADS, reps);
     }
 
-    const std::vector<int> idx = random_indices(n_elems);
-    std::vector<T>         vvar(static_cast<std::size_t>(n_elems));
-    std::vector<T>         vconn(static_cast<std::size_t>(n_elems));
+    const BaselineVector<int> idx = random_indices(n_elems);
+    BaselineVector<T>         vvar(static_cast<std::size_t>(n_elems));
+    BaselineVector<T>         vconn(static_cast<std::size_t>(n_elems));
     vec_write(vvar, varied);
     vec_write(vconn, mesh);
 
@@ -510,9 +512,9 @@ try
                      2, [&] { return vec_read_random(vconn, idx); }, [&] { return arr_read_random(zconn, idx); },
                      [&] { return arr_read_random(pconn, idx); }));
         {
-            std::vector<T> fv(static_cast<std::size_t>(n_elems), 0);
-            ZArr           zf(count);
-            PArr           pf(count);
+            BaselineVector<T> fv(static_cast<std::size_t>(n_elems));
+            ZArr              zf(count);
+            PArr              pf(count);
             run3(
                 3, [&] { return vec_write(fv, mesh); }, [&] { return arr_write(zf, count, mesh); },
                 [&] { return arr_write(pf, count, mesh); });

@@ -157,16 +157,15 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      * @brief Decide whether NOW is a good time to run a compression pass
      *        for this thread, and if so, trigger it.
      * @details Checks the candidate-list size against the trigger
-     *          threshold; if crossed and no deferred queue is already
-     *          active for this thread, activates the slow write-compress
-     *          path (when running multi-threaded) and calls
-     *          Chunk<T>::make_block_compression() directly.
+     *          threshold; if crossed, flushes this rank's deferred ops, then
+     *          runs Chunk<T>::make_block_compression() on its list. Clears the
+     *          rank's dangerous flag either way.
      */
     void perform_compression(this const Derived& self) noexcept;
 
     /**
      * @brief Async-context counterpart of execute_arithmetic_compound_operation().
-     * @tparam Op Binary operator (e.g. std::plus<>, std::minus<>).
+     * @tparam Op Binary operator (std::divides<>, std::multiplies<>, modulo).
      * @tparam Body Callable used only on the "chunk was not written" fast path.
      * @tparam U Type of the operand.
      * @param ctx Async write context.
@@ -507,10 +506,11 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     T* perform_core_assignment(T* vals, InT<T> value) const noexcept;
 
     /**
-     * @brief Shared implementation behind operator+=/operator-=: materialise
-     *        the chunk if needed, then apply `op` in a common high-precision
-     *        type before truncating back to T.
-     * @tparam Op Binary operator (e.g. std::plus<>, std::minus<>).
+     * @brief Shared implementation behind operator/=, operator*= and operator%=
+     *        (via apply_compound_operation()): materialise the chunk if needed,
+     *        then apply `op` in a common high-precision type before truncating
+     *        back to T.
+     * @tparam Op Binary operator (std::divides<>, std::multiplies<>, modulo).
      * @tparam Body Callable used only on the "chunk was not written" fast path.
      * @tparam U Type of the operand being combined with the current value.
      * @param op The operator to apply.

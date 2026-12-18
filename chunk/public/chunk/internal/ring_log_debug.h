@@ -69,7 +69,7 @@ struct RingEntry
     uint32_t  tid;
     EventCode ev;
     uint32_t  info;
-    uint64_t  addr; // op address for EV_OP_* events (0 otherwise)
+    uint64_t  addr; // address for the events of ring_log_op() (op_*, value_*), 0 otherwise
 };
 
 /// @brief Record a begin event, timestamped with the serialising start counter read.
@@ -164,7 +164,7 @@ class ScopedRingLog
     /// @param payload_value Optional payload. 0 means no payload.
     explicit ScopedRingLog(uint32_t payload_value = 0) noexcept;
 
-    /// @brief Emit EndEvent unless in Manual mode; in Manual mode, check builds print a message on stderr when
+    /// @brief Emit EndEvent unless in Manual mode; in Manual mode, check builds stop (CHUNK_INVARIANT_FAILED) when
     ///        end() was not called.
     ~ScopedRingLog() noexcept;
 

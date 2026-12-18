@@ -367,8 +367,9 @@ void print_progress_line(const std::string& icon,
 }
 } // namespace
 
-// Analyze the ring buffer and report overlaps where one thread is in fast-path
-// while another thread is performing compression using a sweep-line algorithm.
+// Analyze the ring buffer with a sweep line and report every fast-path interval that
+// overlaps a compression. Another thread's compression is reported only; one on the
+// same thread is an invariant violation (the return value).
 
 bool analyze_ring_sweep()
 {
@@ -636,10 +637,7 @@ bool analyze_ring_sweep()
                 const Interval& fiv = fast_intervals[ep.tid][ep.idx];
                 for (const ActiveCompress& ac : active_list)
                 {
-                    if (ac.tid == ep.tid)
-                    {
-                        continue;
-                    }
+                    // Same-thread pairs included: they are the violation judged below.
                     const uint64_t ov_start = std::max(fiv.start, ac.start);
                     const uint64_t ov_end   = std::min(fiv.end, ac.end);
                     if (ov_start < ov_end)

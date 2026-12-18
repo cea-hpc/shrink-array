@@ -18,6 +18,10 @@ that does not carry a `raw-read: <why>` comment, on the line itself or on the
 line just above (a run of consecutive raw reads shares one). The marker is the
 review: a new raw read has to state which of the cases above it is in.
 
+A read is recognised by the name of the pointer (_PTR below, the names the
+library gives a loaded values pointer) or by values_load() itself: one through a
+pointer of another name is not seen. Give a new one a name of that list.
+
 Usage: scripts/check_raw_reads.py [repo root]   (exit 1 when a line is unmarked)
 """
 
@@ -35,7 +39,7 @@ PATTERNS = [
     re.compile(r"\bload_at<[^>]*>\(\s*(?:vals|values_load)\b"),
 ]
 MARKER = "raw-read:"
-COMMENT = re.compile(r"^\s*(?://|\*|/\*)")
+BLOCK_COMMENT = re.compile(r"/\*.*?(?:\*/|$)")
 
 
 def scan(root: pathlib.Path):
@@ -47,11 +51,16 @@ def scan(root: pathlib.Path):
     for path in files:
         lines = path.read_text(encoding="utf-8").splitlines()
         covered_prev = False  # the line just above is a raw read with a reason
+        in_comment = False    # inside a /* */ opened on an earlier line
         for i, line in enumerate(lines):
-            if COMMENT.match(line):
-                covered_prev = False
-                continue
-            code = line.split("//", 1)[0]
+            code = line
+            if in_comment:
+                _, closed, code = code.partition("*/")
+                in_comment = not closed
+            code = BLOCK_COMMENT.sub(lambda m: m.group(0) if not m.group(0).endswith("*/") else " ",
+                                     code.split("//", 1)[0])
+            if "/*" in code:          # opened here, closed further down
+                code, in_comment = code.split("/*", 1)[0], True
             if not any(p.search(code) for p in PATTERNS):
                 covered_prev = False
                 continue
@@ -63,12 +72,15 @@ def scan(root: pathlib.Path):
             else:
                 unmarked.append(f"{path.relative_to(root)}:{i + 1}: {line.strip()}")
                 covered_prev = False
-    return unmarked, marked
+    return unmarked, marked, len(files)
 
 
 def main() -> int:
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent)
-    unmarked, marked = scan(root)
+    unmarked, marked, n_files = scan(root)
+    if not n_files:
+        print(f"check_raw_reads: no source file under {root}/chunk: not the repository's root?")
+        return 1
     if unmarked:
         print(f"check_raw_reads: {len(unmarked)} raw read(s) of a chunk buffer without a `{MARKER}` reason:")
         for entry in unmarked:

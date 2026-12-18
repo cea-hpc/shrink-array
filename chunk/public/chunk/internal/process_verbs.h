@@ -22,9 +22,9 @@
  * @file process_verbs.h
  * @brief The process-wide verbs an array reaches without the manager headers.
  *
- * Declared here, once, because two facades need them and cannot include each
- * other: zero_chunk.h (where the definitions' file, chunk_std.cpp, gets them)
- * and array_chunk_base.h (whose shrink_to_fit() calls the first one).
+ * Declared here, apart from the manager headers: array_chunk_base.h (whose
+ * shrink_to_fit() calls it) includes it, and so does its definition's file,
+ * chunk_std.cpp.
  */
 namespace shrink_array
 {

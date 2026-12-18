@@ -26,6 +26,7 @@
 
 #include "chunk/zero_array.h"          // shrink_array::zero::Array
 #include "chunk/zero_or_value_array.h" // shrink_array::zero_or_value::Array
+#include "baseline_vector.h"           // shrink_array::BaselineVector
 #include "Dispatch.h"                  // Dispatch (extern dispatch)
 
 extern Dispatch dispatch;
@@ -77,9 +78,10 @@ struct MatZeroOrValueArray : public MatArrayBase<T>, public shrink_array::zero_o
     }
 };
 
-/// @brief An array of a "vector" material: a plain std::vector.
+/// @brief An array of a "vector" material: a std::vector zeroed in parallel, each page first
+///        touched by the thread of the static loops that works on it.
 template <typename T>
-struct MatVectorArray : public MatArrayBase<T>, public std::vector<T>
+struct MatVectorArray : public MatArrayBase<T>, public shrink_array::BaselineVector<T>
 {
     /// @brief @p mesh_size elements, all zero.
     void create(int mesh_size)

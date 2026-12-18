@@ -29,7 +29,8 @@
 //
 // The variant macros (CHUNK_VARIANT_ZERO*) MUST be defined identically
 // on every TU of a given executable target. In practice they are defined
-// PUBLIC on the chunk_vN library target so nothing else has to worry.
+// PUBLIC on the chunk_<variant>_<size> library target so nothing else has to
+// worry.
 
 // BZip2 support: on by default. Define -DNO_BZIP2 at build time to disable.
 #if !defined(BZIP2) && !defined(NO_BZIP2)
@@ -78,7 +79,7 @@
 #include "chunk/internal/singleton.h"               // Singleton (the bench TUs)
 #include "chunk/internal/global_stats_chunk_list.h" // GlobalStatsChunkList (shrink_bench.cpp)
 
-#include "bench_par.h" // bench_par::region, BENCH_FOR_* (the phases' regions and loops)
+#include "bench_par.h" // bench_par::region, Team, for_static_vec / for_static_sum (the phases' regions and loops)
 
 #if (defined CHUNK_VARIANT_ZERO || defined CHUNK_VARIANT_ZERO_OR_VALUE || defined CHUNK_VARIANT_ZERO_ANY)
     #define SHRINK_ARRAY
@@ -115,15 +116,9 @@
 // the check-mode checksums stay comparable with a shrink build's.
 //
 // BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR is the same worksharing loop with no
-// `simd` in either build: for the loops that store into array_bool. In the
-// baseline that is a std::vector<bool>, a bit-packed proxy store LLVM cannot
-// vectorise -- and, in the big outlined region the bench's phases are, one
-// such loop under `simd` also leaves the std::complex copy-assignments of
-// its sibling loops as out-of-line calls, so those fail too. The clause
-// bought nothing there but a -Wpass-failed per loop; the auto-vectoriser
-// still runs on these loops exactly as before. Keep `simd` on the loops that
-// do vectorise (the compute kernel, the plain fills) so that the warning
-// keeps meaning something for them.
+// `simd` in either build. No phase uses the BENCH_OMP_FOR_* macros any more:
+// the loops are Team's calls, and bench_par::for_static_vec() below makes the
+// same simd / no-simd split.
 #define BENCH_PRAGMA_STR(x) _Pragma(#x)
 #define BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR _Pragma("omp for schedule(static) nowait")
 #define BENCH_OMP_FOR_STATIC_NOWAIT_RED_SCALAR(...) BENCH_PRAGMA_STR(omp for schedule(static) nowait reduction(+ : __VA_ARGS__))
@@ -253,7 +248,7 @@ namespace chunk_config = shrink_array::chunk_config;
 #elifdef CHUNK_VARIANT_ZERO_OR_VALUE
     #include "chunk/zero_or_value_array.h" // zero_or_value::Array (the zero_or_value variant)
 #elifdef CHUNK_VARIANT_ZERO_ANY
-    #include "chunk/zero_or_value_array.h" // zero_or_value::Array (array_bool, see bench_array.h)
+    #include "chunk/zero_or_value_array.h" // zero_or_value::Array
     #include "chunk/zero_any_array.h"      // zero_any::Array (the zero_any variant)
 #else
     #include <vector> // std::vector (the baseline build)

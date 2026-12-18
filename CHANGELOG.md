@@ -37,7 +37,7 @@ under Changed; the behaviour of the arrays behind a view keeps the policy above.
 |---|---|---|
 | **MAJOR** | a change that can break a correct consumer: a public name, target, option or variable removed or renamed with no compatibility path, a changed contract | removing `zero_one_value::Array::set_second_value`; dropping `chunk::chunk_zero` |
 | **MINOR** | an addition, or a change with a compatibility path (the old name kept, deprecated) | new targets installed; a user option renamed with the old spelling still accepted |
-| **PATCH** | a fix that changes no interface | a race fixed; a wrong value in a trace |
+| **PATCH** | a fix that changes no interface and no layout of a type of the headers | a race fixed; a wrong value in a trace |
 
 The installed package declares `SameMajorVersion` compatibility: `find_package(shrink_array 1.2)`
 accepts any 1.x at or above 1.2. A deprecated name stays for at least one MINOR release and is
@@ -47,10 +47,19 @@ removed only by the next MAJOR.
 (it may break) and PATCH covers additions and fixes; the package then declares
 `SameMinorVersion`: `find_package(shrink_array 0.3)` accepts 0.3.x only.
 
+**Binary compatibility**: most of the engine is in the headers and is inlined into the program, so
+a change of layout of one of their types (a member added, an alignment changed) breaks a program
+compiled with the previous headers even when no name changes. Such a change takes a MINOR release
+before 1.0 (a MAJOR from 1.0), never a PATCH: the soname changes with it (`lib*.so.0.MINOR`). The
+library also checks the release itself: a program compiled with the headers of one release does
+not link against another, and a shared library replaced under it stops the program at its first
+array (`chunk/internal/link_check.h`, `undefined symbol ... shrink_array_version<0, 4, 1>`).
+
 **fast_allocators** follows the same rules for its own interface. The chunk library pins the
 exact fast_allocators version it was built with (`CHUNK_FAST_ALLOCATORS_VERSION` in
 `chunk/CMakeLists.txt`, checked at configure time): bumping fast_allocators means bumping that
-pin too, and at least the PATCH of chunk.
+pin too, and chunk's version with it: a new MAJOR of fast_allocators takes a MINOR of chunk before
+1.0 (a MAJOR from 1.0), any other bump at least its PATCH.
 
 **Releasing**: run the stress campaign of [contributing.md](docs/contributing.md) (section 2) on a
 Grace and a Turin node, move the entries of *Unreleased* under the new version and date, set the
@@ -106,6 +115,108 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- The chunk variant libraries and fast_allocators are compiled as position-independent code
+  (`POSITION_INDEPENDENT_CODE ON`): an installed `.a` can now be linked into a shared object of the
+  user's (a plugin, a Python extension). On Turin (gcc 15.2, shrink_bench int64, `zero@dyn` and
+  `zero_any@1024`, 64 and 320 threads) the cost is 0 to 2.2 %, below the 4.5 % between two orders of
+  the same runs.
+
+- `CHUNK_VALIDATION_UNITY_BATCH` is 16 by default (was 0: every harness of a group in one unity
+  translation unit). Building the validation harnesses (Turin, gcc 16.1, `-j32`): 194 s to 161 s,
+  +4 % CPU, the compiler's memory peak 5.4 GB to 3.9 GB. A build directory configured before keeps
+  its cached value.
+
+- shrink_bench: the fast-math targets (`shrink_bench_<backend>_vector_perf`, `_vector_int64_perf`)
+  refuse `--mode check`. The reference they wrote differs from the strict results in the last bits
+  (`-funsafe-math-optimizations`), the differences grow over the iterations, and the check builds
+  failed on some element past 1e-10, depending on the seed: "not equal" on two values that print
+  the same, a library defect in appearance. `shrink_bench_<backend>_vector_check` writes the
+  reference, for the int64 targets too; new `shrink_bench_<backend>_vector_int64_check`
+  (`SHRINK_BENCH_INT64=ON`), strict, for an array past 2^31 - 1 elements (`--multiply`).
+
+- A program compiled with another value than its library of a macro that sets a layout, a table
+  shared by every file or the allocation (`CHUNK_DIRTY_WORD_ALIGN`, `CHUNK_READ_RECLAIM_SLOTS`,
+  `CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`, `CHUNK_SECOND_VALUE_MAX_IDS`,
+  `CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`, `CHUNK_MOTIF_SEGMENT_BYTES`,
+  `FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_SIMD_SZ`), or with ThreadSanitizer or
+  AddressSanitizer when the library was not (or the reverse), no longer links: the undefined symbol
+  names the setting and the program's value (`link_check.h`). It compiled before, and went wrong in
+  silence. The defaults of these macros are in `internal/abi_settings.h` of chunk and of
+  fast_allocators (audit D2).
+
+- A program compiled with the headers of one release no longer links against the library of
+  another (`undefined symbol ... shrink_array_version<0, 4, 1>`, `fast_allocators_version<...>`),
+  and a shared library replaced under it by another release of the same soname stops the program
+  at its first array instead of running with the old layouts inlined. The versioning policy above
+  now says that a change of layout takes a MINOR release before 1.0, and a new MAJOR of
+  fast_allocators a MINOR of chunk: 0.4.1 had taken fast_allocators from 2.5.0 to 3.0.0 under the
+  same `.so.0.4` (audit D3).
+
+- `-Werror=conditionally-supported` is no longer given to the programs that use an installed
+  library: it applies to their whole files and refused there the `dlsym` idiom (a cast between
+  function and object pointers) as well as an element passed to `printf`. The library's own builds
+  keep it; a program that wants `std::printf("%f", a[i])` refused by GCC adds it (`docs/api.md`)
+  (audit D4).
+
+- Installation and configuration (audit D6): the exported targets files are installed with the
+  `chunk-devel` / `fast_allocators-devel` components of the config files that include them (a
+  per-component install missed them); the exported include directory is `CMAKE_INSTALL_INCLUDEDIR`,
+  not a hard-coded `include`; `CHUNK_DEFAULT_SIZE` is empty by default and worked out at every
+  configure, so it follows `CHUNK_STATIC_SIZES` when the list changes (a value no longer in the list
+  is reported and replaced by the first size); nvc++ gets `-Kieee`, which a test of the compiler
+  identifier `PGI` (`NVHPC` since CMake 3.20) never gave it.
+
+- A Clang build no longer appends `-stdlib=libstdc++` after a `-stdlib=` already in
+  `CMAKE_CXX_FLAGS`: under `add_subdirectory` / FetchContent, a parent project built with libc++
+  had the library compiled against libstdc++. AppleClang is left to its own libc++ (audit A8 of
+  the build findings).
+
+- Maintenance scripts on a shared machine (audit D9): `scripts/coverity_submit.sh` no longer
+  runs a `cov-build` found under a predictable `/tmp/$USER` path (the tool goes to
+  `${XDG_CACHE_HOME:-~/.cache}/coverity`, the build tree to the repository's `build-cov`, and a
+  `/tmp` path given for either must belong to the user, writable by them alone, with no link on
+  the way), and gives the Coverity token to curl on its standard input instead of its command
+  line, as `.github/workflows/coverity.yml` now does too. `scripts/diag_alloc.sh` writes its
+  logs in its build tree instead of fixed names in `/tmp` (no collision between users, and the
+  race count no longer reads an earlier run's logs), and is executable.
+
+- The nightly coverage job installs gcovr and its dependencies with `--require-hashes` from
+  `.github/gcovr-requirements.txt`, which Dependabot now keeps up to date, as it does the actions
+  (audit D8, the rest).
+
+- Documentation (audit E4, E5): `docs/api.md` presents `ValueIdentity<T>` and
+  `CHUNK_VALUE_IDENTITY`, already public in `docs/getting_started.md` and `scripts/public_api.txt`;
+  `docs/design.md` sends the phase contract to `chunk/phases.h` and `docs/api.md` §6, and
+  `docs/threading_backends.md` is cited as the plan of the `threads` branch, not as the contract.
+
+- Removed: three compilation macros that no build, test or script ever set.
+  `SHRINK_AGGRESSIVE_INLINE` (`__attribute__((flatten))` on the element accessors);
+  `CHUNK_TUNING_LEVEL`, whose levels 1 and 2 changed zero_or_value's compression thresholds
+  (level 3, the default, is kept, as zero_any's levels were); `FAST_ALLOC_ALIGN`, which sent the
+  allocator's fallback blocks through the 32-byte aligned allocation (nothing relies on that
+  alignment; the value buffers and the bucket ladder are aligned without it).
+
+- The build no longer holds paths of the CEA machines: CMake takes the defaults of
+  `CHUNK_GCC_TOOLCHAIN_DIR`, `CHUNK_INTEL_ICPX_GLOB` and `ARMPL_ROOT` from the environment variables
+  of the same names (`ARMPL_DIR` for the last one, as Arm's module sets it), empty when unset.
+  `scripts/site_env.sh`, which the build scripts source, sets them on the CEA site, so
+  `compile_all.sh` builds as before; a hand-made configure there needs `source scripts/site_env.sh`
+  first, or the options on the command line (audit C3).
+
+- Removed: the array-new and array-delete operators of the chunk classes, with their header and
+  harness, left from the raw chunk arrays of 2025. Nothing called them: the arrays build their
+  chunk list from a team (`parallel_storage_init.h`).
+
+- A growing `resize()` copies the descriptors of the kept chunks from a team when they take 2 MiB
+  or more, outside a region: `std::vector` copied them on the calling thread, and so placed their
+  pages on one NUMA node. Growing a `zero_any` array of 4.2 million chunks by 1/8, laptop:
+  33-41 ms to 21-25 ms at 8 threads, 35 ms to 28 ms at 20. `bulk_write_team_validation`.
+
+- `simple_array_vector`, `access_cost_pattern` and the vector materials of `multi_mat` use
+  `shrink_bench`'s `BaselineVector`, moved to `examples/common/`: a `std::vector` zeroed in
+  parallel. Their plain `std::vector` was zeroed by one thread, all its pages on that thread's
+  NUMA node. Their vector times do not compare with earlier runs.
+
 - The repository starts at 0.3.0 (2026-12-11): its history was cut there, the tags and releases
   0.1.0 to 0.2.1 are gone, and every commit identifier changed, those of the tags `v0.3.0`,
   `v0.4.0` and `v0.4.1` included (their sources are the same). The Spack recipe pins the new
@@ -151,6 +262,76 @@ the tag's checksum to the recipe.
   no longer compressed. `signed_zero_validation`'s `Vec3` has no specialisation any more.
 
 ### Fixed
+
+- `zero_or_value` and `zero_any`: a compound write that leaves the element as it is (`+= 0`,
+  `-= 0`, `|= 0`, `&= ~0`, `>>= k` on 0) no longer materialises a chunk folded to a constant. The
+  write gave the chunk a buffer and, old value equal to new, neither the marking nor the counters
+  queued it: it kept the buffer until a `compress()`. Such a write is now skipped, as zero already
+  did for its first value. `mark_path_validation` scenario E checks it on every variant.
+
+- fast_allocators: an out-of-memory in `SlabArena::deallocate()` or `recycle_batch()` (both
+  `noexcept`) is reported (`FAST_ALLOC_FATAL`) instead of ending the process through
+  `std::terminate` with no message; a new slab no longer leaks its header when its block cannot be
+  allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
+  while another read the configuration raced on it.
+
+- `pattern::Array`: a read of a motif chunk could return `motif[j]` plus a constant's second value,
+  a value the chunk never held. The pointer came back to the reader's motif through a constant:
+  a writer materialised the chunk, a pass made it constant, a writer materialised it again, and a
+  second pass, on another thread inside the region, switched it back to the same motif while the
+  first pass was still in its grace period. The reader's re-check then passed. A pass inside a
+  region that compresses to a motif now waits for the readers in flight first, once per batch.
+  The GenMC model `formal/motif_offset.c` checks the two-pass case (`TWO_PASSES`, mutation
+  `MUT_NO_MOTIF_WAIT`); `docs/algo_pattern.md` section 6 described the ABA as harmless.
+
+- `parallel_phase([] {})` ends the phase again in the OMPT builds (clang with libomp). At -O2 and
+  above, LLVM's OpenMPOpt deleted the region because it had no side effect, so there was no
+  `parallel_end` callback and no phase end: the chunks zeroed by serial writes stayed materialised.
+  The team body now has a compiler fence, which emits no instruction. In `rechunk_validation`, the
+  serial pass of `max-size` now ends the phase that its writes opened. This fixes the 9 `dyn`
+  failures (`pool_accounting_validation_*_dyn_*`, `rechunk_validation_*_dyn_max-size`) seen with
+  clang 22 and 23.
+- The README and `docs/getting_started.md` say that a build of the repository is tuned for the machine
+  that compiles it, and how to install for others (`-DCHUNK_NATIVE_TUNING=OFF`).
+- The source checks cover what they say (audit D10): license headers on the `.c`, `.cu`, YAML, TOML and
+  suppression files and the scripts without a suffix; raw reads on a line that starts with `*`; a root
+  without sources is an error.
+- CI (audit D8): `check_doxygen` runs on the C++20 branches, a `ctest` selection that matches no test
+  fails, and Spack, the apt.llvm.org key and `clang-format` are checked against known values.
+
+- Examples: `vectorisation_demo` read elements other threads were still initialising (the
+  calculations index through a shuffled permutation, after `nowait` loops): a barrier now follows
+  the initialisation, and every loop shares the interval out the same way (`schedule(static)`).
+  `vectorisation_demo` and `simple_array` mark their phases without OMPT (libgomp): their
+  regions write chunk arrays.
+
+- `pattern::Array`, check builds (Debug, `CHUNK_CHECK_OPTIM`): the motifs are read-only once
+  registered, so a raw store through a motif's address faults instead of changing every chunk with
+  that motif. `docs/api.md` says what `a(i) = v` without `alloc_chunk()` does in each build. Release
+  builds are unchanged.
+
+- Campaign scripts (audit F). `--pool`: a job killed outright is recognised after 15 minutes
+  (`CHUNK_POOL_DEAD`), where the others waited up to 6 hours for its reference, and the units it
+  had claimed are named at the end; a pool is kept 30 days after its last use, not 7 after its start.
+  `multi_launch_stress.py`: a run is killed after `--run-timeout` (6 h by default), and a run that
+  hangs or cannot start stops the campaign with an error. `bench_and_test.py --rerun-failed` no
+  longer hangs on the test it replays, refuses a list another user owns or can write (it holds
+  commands), and exits 3, not 0, when failures remain that cannot be replayed. Its summary compares
+  the compression-only configurations to their base configuration's `vector`, memory guard included.
+  `thread_speedup.py` reads `OMP_PROC_BIND=true` as `close`.
+
+- `shrink_gui` (audit F). A run waiting for another one no longer gives up when `squeue` fails to
+  answer. A run whose `meta.json` cannot be read is listed as such, instead of no list at all. A call
+  without an answer is given up (3 minutes, 30 for those that change or move something), where the
+  table stayed frozen. A submission of N jobs refused on the way offers to stop those already
+  accepted. The site file's templates are checked as they will be used (lone brace, `{x!r}`). A
+  failed fetch no longer stops those after it.
+
+- `bench_and_test.py` keeps its timings when it is stopped from outside (`scancel`, `ccc_mdel`, the
+  job's time limit, shrink_gui's stop): they were only written at the end of the campaign.
+  `bench_summary.csv` is rewritten after each measured point, so a `SIGKILL` loses the current one
+  only; `SIGTERM` now ends the run as Ctrl+C does (partial summary, "end" event, `--pool` stopped,
+  the ctest tree killed), with exit code 143.
 
 - `zero_any::Array<long double>` built with Clang: a write into a uniform chunk could crash
   (SIGSEGV). The marking filter read the read-only first-value buffer through a 16-byte atomic
@@ -1339,7 +1520,7 @@ fast_allocators is 2.5.0.
 - Documentation brought back in line with the sources, in both languages.
   `docs/algo_pattern_fr.md` §5 lacked the paragraph on the OMPT pass
   (`Chunk::compress_to_motif()`). `docs/developer_settings.md` lists the CMake options it
-  missed (`SHRINK_BENCH_INT64_SIZES`, `CHUNK_VALIDATION_UNITY_BATCH`, `GCC_TOOLCHAIN_DIR`,
+  missed (`SHRINK_BENCH_INT64_SIZES`, `CHUNK_VALIDATION_UNITY_BATCH`, `CHUNK_GCC_TOOLCHAIN_DIR`,
   `USE_MOLD`, `CHUNK_VEC_REPORT`, `GETTING_STARTED_LIB`, `BOOL_ARRAYS_LIB`) and, in a new §8,
   the variables the tools and the harnesses read (`CHUNK_BUILD_ROOT`, `CHUNK_BENCH_EVENTS`,
   `CHUNK_POOL_REF_WAIT`, `CHUNK_POOL_POLL`, `CATCH_CRASH_EXE`, `CLANG_FORMAT`, `FK_SECONDS`,
@@ -1489,8 +1670,8 @@ fast_allocators is 2.5.0.
   kept there. The advisor now counts them (`ChunkSizeEstimate::motif`, new, appended; `mat`
   no longer includes them; `mem_bytes` adds one entry per distinct motif) and forecasts them
   at the other sizes from the motif pointers and offsets. `pattern_validation` gains S.
-- CI: the `check_*` step ran 8 of the 10 `scripts/check_*.py`; `check_public_api` (the frozen
-  interface) and `check_inline_bodies` ran under ctest only. Both are in the loop.
+- CI: the source-check step ran 8 of the 10 check scripts of `scripts/`; `check_public_api`
+  (the frozen interface) and `check_inline_bodies` ran under ctest only. Both are in the loop.
 - `README.md` and `README_fr.md` gave the version as 0.1.
 - `check_doxygen.py` run by hand with no Doxygen installed ended on a
   `FileNotFoundError` traceback: it says Doxygen is not found and exits 77 (skipped).

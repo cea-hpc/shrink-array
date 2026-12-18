@@ -174,12 +174,14 @@ class TypeState final : public virtual TypeStateInterface,
     /// @brief Recompute the candidate-list length that triggers a compression pass.
     static void compute_size_max_number_of_chunk_to_check_compress();
 
-    /// @brief Add @p count to the running total of chunks created (statistics).
+    /// @brief Add @p count to the running total of live chunks (the base of the
+    ///        compression threshold and the reuse budget).
     static void inc_total_chunk_create(int count) noexcept
     {
         total_chunk_create += count;
     }
-    /// @brief Subtract @p count from the running total of chunks created (statistics).
+    /// @brief Subtract @p count from the running total of live chunks (the base of
+    ///        the compression threshold and the reuse budget).
     static void dec_total_chunk_create(int count) noexcept
     {
         total_chunk_create -= count;
@@ -195,7 +197,7 @@ class TypeState final : public virtual TypeStateInterface,
     ///        (sequential, from rebuild_storage once chunk_count is known): its
     ///        allocator set at (key, size), its per-rank reuse lists, and their
     ///        budget chunk_count / (factor_div x threads).
-    /// @note Dynamic OpenMP fast-alloc builds only; a no-op elsewhere.
+    /// @note Dynamic threaded fast-alloc builds only; a no-op elsewhere.
     /// @return true when the keyed set, lists and budget exist; false otherwise
     ///         (no slab budget yet, or no dynamic registry) -- the caller must
     ///         then stay on key 0.

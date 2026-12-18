@@ -24,9 +24,9 @@
 ///
 ///  - no compound operators: a struct has no +=, so an update reads the
 ///    element, builds the new one and assigns it;
-///  - no `simd` on the std::vector baseline's loops (the _SCALAR macros): a
-///    store of a 24-byte struct is not what LLVM vectorises, and asking for
-///    it only drew a -Wpass-failed per loop (see bench_prelude.h);
+///  - no `simd` on the std::vector baseline's loops (Team::for_static, not
+///    for_static_vec): a store of a 24-byte struct is not what LLVM
+///    vectorises, and asking for it only drew a -Wpass-failed per loop;
 ///  - the reduction is on a double built from the members, since a struct
 ///    is not a reduction type.
 
@@ -135,8 +135,7 @@ void bench_phase_struct_compute(BenchArrays&            bench_arr,
 
     // Round-robin, chunk-aligned blocks (bench_sched_for): the writer's cost
     // depends on the index, and both loops must share the schedule.
-    const BenchSched sched = bench_sched_for(start0, end0);
-    // Named by the pragma macros only: unused in a serial build.
+    const BenchSched           sched      = bench_sched_for(start0, end0);
     [[maybe_unused]] const Int sched_blk  = sched.blk;
     const Int                  sched_base = sched.base;
 

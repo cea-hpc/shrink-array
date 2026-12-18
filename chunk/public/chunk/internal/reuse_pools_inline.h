@@ -259,8 +259,8 @@ std::size_t ReusePools<ChunkT, T>::release_parked_buffers([[maybe_unused]] std::
                     std::size_t kept = keep_per_thread;
                     for (std::size_t i = keep_per_thread; i < lst.size(); ++i)
                     {
-                        T*   block = lst[i];
-                        auto slab  = geometry.slab_of(block);
+                        T* const block = lst[i];
+                        auto     slab  = geometry.slab_of(block);
                         if (slab && slab->owner)
                         {
                             CHUNK_FREEPATH_INC(freed);
@@ -640,7 +640,7 @@ void ReusePools<ChunkT, T>::drain_sort_rank(std::vector<PerThreadFreeList>& per_
     std::size_t kept = 0;
     for (std::size_t i = 0; i < lst.size(); ++i)
     {
-        T*          block = lst[i];
+        T* const    block = lst[i];
         const auto* slab  = geometry->slab_of(block);
         if (slab && slab->owner && slab->owner_rank >= 0 && slab->owner_rank < n_thr)
         {
@@ -686,8 +686,8 @@ void ReusePools<ChunkT, T>::drain_free_rank(int           n_thr,
         {
             CHUNK_FREEPATH_INC(freed);
             CHUNK_LEDGER_DISCARD(block, "rechunk_to.drain_reuse.owner");
-            auto* slab  = geometry->slab_of(block);
-            auto* owner = static_cast<Alloc*>(slab->owner);
+            auto* const slab  = geometry->slab_of(block);
+            auto* const owner = static_cast<Alloc*>(slab->owner);
             owner->free_elem_pow2(block, slab);
         }
         cell.clear();

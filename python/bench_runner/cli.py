@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Command line and the campaign itself (bench_and_test.py calls main())."""
 import os
+import signal
 import sys
 import time
 import argparse
@@ -22,7 +23,7 @@ from .phases.stl import run_stl_phase
 from .plan import Plan, drop_absent_configs, reduce_matrix, resolve_ldpath, resolve_run_parameters
 from .progress import RunCounter
 from .report import flush_summary
-from .runs import _failed_cases_path, run_rerun_failed
+from .runs import _failed_cases_path, _open_cases, run_rerun_failed
 from .settings import (
     DEFAULT_BASELINE, DEFAULT_CONFIGS, DEFAULT_SEQ_OMP_DIVISOR, DEFAULT_SEQ_OMP_ITER_MAX,
     DEFAULT_SEQ_OMP_SEED, DEFAULT_SEQ_OMP_SIZES, DEFAULT_SEQ_OMP_THREADS,
@@ -150,7 +151,7 @@ def build_parser():
                              "module is not loaded (libc++.so.1 not found), or for the "
                              "gcc lib64 (libstdc++ GLIBCXX_* not found). Not needed once "
                              "the binaries carry a proper RPATH. "
-                             "e.g. /ccc/products/llvm-20.1.8/system__cuda--12.4/default/lib")
+                             "e.g. /opt/llvm-20/lib")
     parser.add_argument("--auto-libpath", action="store_true",
                         help="Derive the lib/ dir automatically from `command -v clang++` "
                              "(replaces <bin> with <lib>). Load the llvm module first.")
@@ -272,7 +273,10 @@ def build_parser():
                         help="Replay ONLY the runs that failed in a previous run, recorded in "
                              "<output-dir>/failed_cases.jsonl (or FILE), and skip every phase. "
                              "Rewrites the list with what still fails (previous one kept as "
-                             "failed_cases.prev.jsonl). Exit code 1 if any case still fails.")
+                             "failed_cases.prev.jsonl). Exit code 1 if any case still fails, 3 if the "
+                             "only ones left cannot be replayed (a full run clears them). The file "
+                             "holds commands, run as they are: one that belongs to, or can be written "
+                             "by, another user is refused.")
     parser.add_argument("--rerun-repeat", type=int, default=1,
                         help="With --rerun-failed: re-run each failed case up to N times, "
                              "stopping at its first failure (for intermittent failures).")
@@ -467,10 +471,26 @@ def setup_outputs(args):
         pass
     # Same for the replay list of --rerun-failed.
     try:
-        open(_failed_cases_path(args.errors_log), "w").close()
+        _open_cases(_failed_cases_path(args.errors_log), "w").close()
     except OSError:
         pass
     print(f"📂 Output directory: {out_dir}")
+
+
+class Terminated(KeyboardInterrupt):
+    """SIGTERM: scancel / ccc_mdel, the job's time limit, shrink_gui's stop. A
+    KeyboardInterrupt, so that all that cleans up after Ctrl+C (the ctest tree
+    killed, the phase closed as interrupted) does after it too."""
+
+
+def _raise_on_sigterm():
+    """Turn the first SIGTERM into Terminated. The next ones are ignored, the
+    partial results being written (timeout(1) sends two: to its child, then to
+    its group) -- by a function, not SIG_IGN, which the children would inherit."""
+    def _first(_sig, _frame):
+        signal.signal(signal.SIGTERM, lambda _s, _f: None)
+        raise Terminated
+    signal.signal(signal.SIGTERM, _first)
 
 
 def main():
@@ -495,7 +515,10 @@ def main():
     interrupted = False
     stopped_by = None       # --pool: another job stopped the pool (its "<job>: <why>")
 
+    terminated = False
+
     try:
+        _raise_on_sigterm()
         # --- Phase 0b: validation harnesses (ctest) ----------------------
         # First on purpose: quick, and a failure here reads better than the
         # same fault surfacing as a bench crash three phases later.
@@ -555,9 +578,11 @@ def main():
         with events.phase("fuzz", errors):
             run_fuzz_phase(args, extra_ldpath, errors)
 
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as e:
         interrupted = True
-        print("\n\n⛔ User interrupt — writing partial results...")
+        terminated = isinstance(e, Terminated)
+        print("\n\n⛔ " + ("Stopped from outside (SIGTERM: job cancelled, or its time limit)" if terminated
+                          else "User interrupt") + " — writing partial results...")
         # --pool: this job's units left half done, an oracle it was making
         # never finished: the others stop at their next claim rather than
         # wait for it (a failed CASE stops nothing: recorded, and the job
@@ -585,7 +610,7 @@ def main():
                 summary_csv=args.summary_csv, errors_log=args.errors_log,
                 **({"stopped_by": stopped_by} if stopped_by else {}))
     # Stopped by another job of the pool: 1, its share of the campaign not done.
-    sys.exit(1 if errors or stopped_by else (130 if interrupted else 0))
+    sys.exit(1 if errors or stopped_by else (143 if terminated else 130 if interrupted else 0))
 
 
 if __name__ == "__main__":

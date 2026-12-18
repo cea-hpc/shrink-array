@@ -31,6 +31,7 @@ set(ALLOCATORS_PUBLIC_HEADERS
 
 # The implementation the two facades pull in: installed with them, not API.
 set(ALLOCATORS_INTERNAL_HEADERS
+  public/fast_allocators/internal/abi_settings.h
   public/fast_allocators/internal/alloc_config.h
   public/fast_allocators/internal/append_text.h
   public/fast_allocators/internal/fatal.h
@@ -65,9 +66,11 @@ target_sources(fast_allocators PRIVATE
   ${ALLOCATORS_INTERNAL_HEADERS}
 )
 
+# PIC: the installed .a can be linked into a user's shared object.
 set_target_properties(fast_allocators PROPERTIES
   VERSION ${ALLOCATORS_VERSION}
   SOVERSION ${ALLOCATORS_MAJOR_VERSION}
+  POSITION_INDEPENDENT_CODE ON
 )
 
 # C++23, required, as for the whole library. The -std flag directly when this
@@ -75,10 +78,12 @@ set_target_properties(fast_allocators PROPERTIES
 # with a newer compiler, e.g. IntelLLVM 2026.0 with CMake 3.20). Kept inline
 # (not a shared root-level helper) so this file still configures when built
 # standalone via its own project().
+# PUBLIC: the installed headers need C++23 too, so a consumer of
+# fast_allocators::fast_allocators alone gets it.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC" OR NOT "cxx_std_23" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
-  target_compile_options(fast_allocators PRIVATE -std=gnu++23)
+  target_compile_options(fast_allocators PUBLIC -std=gnu++23)
 else()
-  target_compile_features(fast_allocators PRIVATE cxx_std_23)
+  target_compile_features(fast_allocators PUBLIC cxx_std_23)
 endif()
 
 # --- fast_allocators/build_options.h -------------------------------------
@@ -123,10 +128,12 @@ set(FAST_ALLOC_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 configure_file(public/fast_allocators/build_options.h.in
   ${FAST_ALLOC_GENERATED_INCLUDE_DIR}/fast_allocators/build_options.h @ONLY)
 
+# CMAKE_INSTALL_INCLUDEDIR: the INSTALL_INTERFACE below names it.
+include(GNUInstallDirs)
 target_include_directories(fast_allocators
   PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/public>
   $<BUILD_INTERFACE:${FAST_ALLOC_GENERATED_INCLUDE_DIR}>
-  $<INSTALL_INTERFACE:include>)
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 if (ALLOCATORS_OMP)
   target_link_libraries(fast_allocators PUBLIC OpenMP::OpenMP_CXX)
@@ -176,9 +183,11 @@ write_basic_package_version_file(fast_allocators-config-version.cmake
   VERSION ${ALLOCATORS_VERSION}
   COMPATIBILITY SameMajorVersion)
 
+# In the component of the config file that includes it (per-component installs).
 install(EXPORT fast_allocators-targets
   NAMESPACE fast_allocators::
-  DESTINATION ${CMAKE_INSTALL_LIBDIR}/fast_allocators/cmake)
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/fast_allocators/cmake
+  COMPONENT fast_allocators-devel)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/fast_allocators-config.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/fast_allocators-config-version.cmake

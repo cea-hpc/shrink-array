@@ -61,6 +61,7 @@ Les options utiles à l'utilisateur :
 | `CHUNK_THREADS` | vide | backend de threads de la bibliothèque : `openmp`, `std` (des workers `std::jthread` à elle, sans OpenMP) ou `serial` ; vide : `openmp` avec `CHUNK_OPENMP=ON`, `serial` sinon. Renseigné, il fixe `CHUNK_OPENMP` en conséquence |
 | `CHUNK_STATIC_SIZES` | `auto` | les tailles de chunk fixées à la compilation, une bibliothèque par taille et par variante ; `auto` : `256;1024`, mais `256` seule dans un build Debug ou sanitizer de ce projet (pas d'un projet qui l'inclut) |
 | `CHUNK_BUILD_DYN` | `ON` | construire aussi les bibliothèques dont la taille de chunk est choisie à l'exécution, et peut changer (`_dyn`) |
+| `CHUNK_NATIVE_TUNING` | `ON` | optimiser pour la machine qui compile (`-march=native`). `OFF` pour installer à destination d'autres processeurs : vos propres options s'appliquent. `OFF` par défaut dans un projet qui inclut celui-ci |
 | `CHUNK_STD_ALLOC` | `OFF` | allouer les tampons des chunks avec l'allocateur standard plutôt qu'avec `fast_allocators`, fourni avec la bibliothèque (utile sous AddressSanitizer) |
 
 La première compilation construit aussi les exemples et le banc, ce qui prend un moment. Pour
@@ -435,8 +436,8 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   change ensuite. Dans du code venu d'un `std::vector`, remplacer `auto` par le type de
   l'élément. Tous les builds refusent de compiler l'utilisation d'un tel `v`, avec un message explicite.
 - **Convertir un élément avant de le transmettre.** `std::printf("%f", arr[i])` passerait le
-  proxy, pas la valeur : refusé (GCC par `-Werror=conditionally-supported`, que pose la
-  bibliothèque ; clang toujours). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` et une
+  proxy, pas la valeur : clang le refuse, GCC l'accepte et affiche n'importe quoi (ajouter
+  `-Werror=conditionally-supported` aux options de GCC pour qu'il le refuse). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` et une
   fonction générique qui prend `arr[i]` par valeur sont refusés aussi. Écrire `double(arr[i])`,
   ou `T(arr[i])`.
 - **Pas de `T&` sur un élément.** `arr[i].x = 1` ne compile pas : lire l'élément, le modifier,

@@ -98,14 +98,12 @@
 #include <vector>      // std::vector
 
 #include "chunk/config.h"                              // build_config::threaded
+#include "chunk/internal/abi_settings.h"               // CHUNK_READ_RECLAIM_SLOTS
 #include "chunk/internal/chunk_size_policy.h"          // t_active_chunk_size / t_alloc_key, restored per released block
 #include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE
 #include "chunk/internal/def_force_inline.h"           // CHUNK_FORCE_INLINE (retry_after, retry, fold)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::heavy_barrier / asymmetric_active
 
-#ifndef CHUNK_READ_RECLAIM_SLOTS
-    #define CHUNK_READ_RECLAIM_SLOTS 1024
-#endif
 
 namespace shrink_array::read_reclaim
 {
@@ -366,6 +364,17 @@ struct Deferred
 /// @brief Non-null while a scoped pass runs on this thread: free_block_to_pool
 ///        appends here instead of releasing.
 inline thread_local std::vector<Deferred>* t_batch = nullptr;
+
+/// @brief Does a scoped pass run on this thread (a PassScope is open): may other
+///        threads be reading the chunks it compresses?
+[[nodiscard]] inline bool in_pass_scope() noexcept
+{
+    if constexpr (enabled)
+    {
+        return t_batch != nullptr;
+    }
+    return false;
+}
 
 /**
  * @brief Scope of a compression pass that may run while other threads read.

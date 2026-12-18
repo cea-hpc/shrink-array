@@ -60,7 +60,7 @@
 //                 geometry with its values.
 //
 // --size N (CHUNK_DYNAMIC builds): `mixed` starts at geometry N and re-chunks
-// to 2N, where `past-int-max` then runs. With a size that is not a power of
+// to 2N (to N/2 from N = 1024 on), where `past-int-max` then runs. With a size that is not a power of
 // two (the ctest _np2 runs 384, so 384 -> 768), chunk_of / offset_of take the
 // magic-number division rather than the shift, on both sides of 2^31 too.
 //
@@ -75,7 +75,7 @@
 #include "chunk/internal/chunk_traits.h"      // forward decls + default IntType = int
 #include "chunk/zero_array.h"                 // zero::Array
 #include "chunk/runtime.h"                    // Runtime::register_chunk_size, init
-#include "chunk/internal/zero_chunk.h"        // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"        // release_chunk_pools
 #include "chunk/config.h"                     // chunk_config::use_zero*, build_config::chunk_dynamic
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_MAX_THREADS
 #include "chunk/internal/chunk_size_policy.h" // set_active_chunk_size, set_thread_chunk_size
@@ -532,7 +532,7 @@ int run(int argc, char** argv)
     Runtime::init(true);
 
     // --size N (CHUNK_DYNAMIC): start at geometry N instead of the build's.
-    // `mixed` re-chunks to 2N and leaves it active for `past-int-max`: from a
+    // `mixed` re-chunks to 2N (to N/2 from N = 1024 on) and leaves it active for `past-int-max`: from a
     // size that is not a power of two (384), both run on chunk_of /
     // offset_of's magic-number division (384, then 768 past 2^31).
     if (argc > 2 && std::string_view(argv[1]) == "--size")

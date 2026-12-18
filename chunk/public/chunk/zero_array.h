@@ -133,7 +133,8 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using Hooks::rechunk_swap_identity;
 
     // make_block_compression() comes from FastBlockSupport (a no-op outside
-    // fast-block compression). Re-exported so resize() can call it unqualified.
+    // fast-block compression), re-exported as part of the array's public surface
+    // (resize() uses drain_candidates()).
     using FastBlockSupport<Array>::make_block_compression;
 
     /**

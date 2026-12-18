@@ -171,16 +171,16 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
      *
      * @details Chunk-level rebuild: each new chunk is rebuilt from the old
      *          chunks its span covers, in parallel over the new chunks (schedule
-     *          guided,16) and, for zero with the fast allocator
-     *          under OpenMP, in slices with a drain between them
-     *          (16). A span whose sources are all at the first value stays
-     *          compressed; a zero_any span whose sources are all the same second
-     *          constant gets that constant installed without a buffer; the others
-     *          are read from *this at OLD and filled through copy_range() at NEW,
-     *          then folded back at once when every source was a constant (zero_or_value,
-     *          zero_any). zero releases each source chunk as soon as it has been
-     *          transcribed. Runs at a quiescent serial point: rechunk_to() has flushed the
-     *          deferred ops.
+     *          guided,16) and, with the fast allocator in a threaded build, in
+     *          slices with a drain between them (up to 16; one for BitArray). A span
+     *          whose sources are all at the first value stays compressed; a zero_any
+     *          span whose sources are all the same second constant gets that constant
+     *          installed without a buffer; the others are read from *this at OLD and
+     *          filled through copy_range() at NEW, then folded back at once when every
+     *          source was a constant (zero_or_value, zero_any). In a threaded build
+     *          every variant but BitArray releases each source chunk as soon as it has
+     *          been transcribed. Runs at a quiescent serial point: rechunk_to() has
+     *          flushed the deferred ops.
      *
      * @param tmp the fresh array at the NEW geometry, to be filled
      * @param old_size chunk size of *this (the read side)

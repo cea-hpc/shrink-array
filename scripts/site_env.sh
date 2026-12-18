@@ -23,6 +23,13 @@
 #                                   built from source (CHUNK_LOCAL_GCC_DIR,
 #                                   also the gnu compiler), else empty (the
 #                                   compilers' own default)
+#   CHUNK_INTEL_ICPX_GLOB   where CMake looks for an icpx whose libm (libimf)
+#                           to link when icpx is not loaded:
+#                             cea   /ccc/products/icx-*/system/default/*/bin/icpx
+#                             local empty
+#   ARMPL_ROOT              the ArmPL of the fast-math examples, on aarch64:
+#                             cea   the armpl-25.07 install, when present
+#                             local empty (CMake then takes ARMPL_DIR)
 #   CHUNK_HAVE_MODULES      true when Environment Modules is available
 #   TBBROOT                 a oneTBB for the std builds' TBB bench, when one is
 #                           found (kept if already set): CHUNK_TBB_DIR, else
@@ -65,6 +72,15 @@ if [ "$CHUNK_SITE" = cea ]; then
     # environment did not set CCCWORKDIR.
     : "${CHUNK_BUILD_ROOT:=${CCCWORKDIR:?site_env.sh: CCCWORKDIR unset, set CHUNK_BUILD_ROOT}/shrink-array}"
     : "${CHUNK_GCC_TOOLCHAIN_DIR:=/ccc/products/gcc-15.2.0/system/default}"
+    # CMake's defaults for these come from the environment (CMakeLists.txt,
+    # examples/CMakeLists.txt): the repository names no path of the site.
+    : "${CHUNK_INTEL_ICPX_GLOB:=/ccc/products/icx-*/system/default/*/bin/icpx}"
+    export CHUNK_INTEL_ICPX_GLOB
+    _chunk_site_armpl=/ccc/products2/armpl-25.07/Rhel_9__aarch64/gcc--12.3.0__cuda--12.4/default
+    if [ -z "${ARMPL_ROOT:-}" ] && [ "$(uname -m)" = aarch64 ] && [ -d "$_chunk_site_armpl" ]; then
+        export ARMPL_ROOT=$_chunk_site_armpl
+    fi
+    unset _chunk_site_armpl
 else
     # A machine of the TGCC environment off the CEA network (CCCWORKDIR set,
     # no /ccc/products/gcc-15.2.0) keeps its trees in the work area, as cea

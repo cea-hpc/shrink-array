@@ -79,6 +79,8 @@
  * @see type_state_registry.cpp for the definitions.
  */
 
+#include <atomic> // std::atomic_signal_fence (parallel_phase_impl under OMPT)
+
 #include "chunk/config.h"             // build_config::needs_explicit_phases
 #include "chunk/internal/pmp_chunk.h" // pmp::team (parallel_phase_impl's region)
 
@@ -208,6 +210,17 @@ void parallel_phase_impl(int num_threads, Body&& body)
         if constexpr (build_config::needs_explicit_phases)
         {
             begin_parallel_phase();
+        }
+        else
+        {
+            // Under OMPT the phase ends in the region's parallel_end callback.
+            // A region with no side effect -- parallel_phase([] {}), the idiom
+            // that closes a phase opened by serial writes -- is DELETED by
+            // LLVM's OpenMPOpt at -O2 and up (deleteParallelRegions): no
+            // fork, no callback, no phase end, and the chunks those writes
+            // zeroed stay materialised. The fence is a side effect the pass
+            // keeps; it emits no instruction.
+            std::atomic_signal_fence(std::memory_order_seq_cst);
         }
         body();
     };

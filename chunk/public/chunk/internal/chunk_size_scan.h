@@ -303,7 +303,7 @@ class ChunkSizeScan
 
     /// @brief Does the window [@p a0, @p a1) hold one value (in @p val)?
     ///        Read from the chunks it overlaps; @p runs are those of chunk
-    ///        @p chunk_idx, whose first element is @p x0.
+    ///        @p chunk_idx (first element chunk_idx * chunk_sz_).
     [[nodiscard]] bool window_value(int64_t a0, int64_t a1, int64_t chunk_idx, const ValueRuns& runs, T& val) const;
 
     /// @brief The part [@p p0, @p p1) of chunk @p cc: one value (in @p part)?

@@ -773,7 +773,7 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      * @param index global element index (unchecked)
      * @return the element value, after the read gate has been honoured
      */
-    CHUNK_FLATTEN T operator()(this const Derived& self, IndexType index) noexcept;
+    T operator()(this const Derived& self, IndexType index) noexcept;
 
     /**
      * @brief Raw reference access: arr(i) = value.
@@ -782,7 +782,7 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      * @warning Bypasses the write proxy: valid only where the chunk is known to
      *          be materialised. Prefer operator[] otherwise.
      */
-    CHUNK_FLATTEN T& operator()(this Derived& self, IndexType index) noexcept;
+    T& operator()(this Derived& self, IndexType index) noexcept;
 
     /**
      * @brief alloc_chunk() allocates in THIS array's geometry and allocator
@@ -808,15 +808,13 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      * @details Force-inlined (CHUNK_FORCE_INLINE on the definition, in
      *          array_chunk_base_inline.h): GCC otherwise leaves it out-of-line,
      *          where it costs a large share of a many-thread profile.
-     *          CHUNK_FORCE_INLINE is plain `inline` in debug and for nvc++; CHUNK_FLATTEN (opt-in,
-     *          -DSHRINK_AGGRESSIVE_INLINE, never nvc++) pulls the whole read path in.
+     *          CHUNK_FORCE_INLINE is plain `inline` in debug and for nvc++.
      *
      * @param index global element index; the caller guarantees 0 <= index < size()
      *              (the precondition, checked where contracts are enforced)
      * @return the element VALUE (see the member-typedef note on const_reference)
      */
-    CHUNK_FLATTEN T operator[](this const Derived& self, IndexType index) noexcept
-        pre(index >= 0 && index < self.m_size_);
+    T operator[](this const Derived& self, IndexType index) noexcept pre(index >= 0 && index < self.m_size_);
 
     /**
      * @brief Unchecked write access: THE write entry of the container.
@@ -835,8 +833,7 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      *          the same kind of proxy. The ElementRef wrapper makes a use of
      *          `auto v = a[i];` fail to compile (internal/element_ref.h).
      */
-    CHUNK_FLATTEN reference operator[](this Derived& self, IndexType index) noexcept
-        pre(index >= 0 && index < self.m_size_);
+    reference operator[](this Derived& self, IndexType index) noexcept pre(index >= 0 && index < self.m_size_);
 
     /**
      * @brief The write proxy of element @p index, in every build: operator[]'s
@@ -845,8 +842,7 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      * @param index global element index; the caller guarantees 0 <= index < size()
      * @return the write proxy for that element, armed as operator[]'s
      */
-    CHUNK_FLATTEN ProxyType element_proxy(this Derived& self, IndexType index) noexcept
-        pre(index >= 0 && index < self.m_size_);
+    ProxyType element_proxy(this Derived& self, IndexType index) noexcept pre(index >= 0 && index < self.m_size_);
 
   protected:
     // The core's members, named here so this class and the derived arrays use

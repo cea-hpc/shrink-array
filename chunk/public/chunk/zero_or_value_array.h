@@ -55,7 +55,7 @@ namespace zero_or_value
  *
  *          The second value lives in the shared registry
  *          zero_or_value::Proxy<T>::array_registry, keyed by the array's ADDRESS, with the
- *          array_id: hence the destructor's two erases and rechunk_to()'s six
+ *          array_id: hence the destructor's erase and rechunk_to()'s six
  *          hooks (zero_any has three).
  *
  *          Booleans, two containers, chosen by type (docs/variants.md, section 2):
@@ -191,7 +191,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     Array(std::initializer_list<T> il) : Array(il.begin(), il.end()) {}
 
     /**
-     * @brief Release the array's storage, then drop both registry entries.
+     * @brief Release the array's storage, then drop its registry entry (array_registry).
      *
      * @details clear() first: it still needs get_array_id(registry_key()) and a
      *          valid array_info pointer.
@@ -299,7 +299,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
   public:
     /**
      * @brief Release all storage and report end-of-life statistics.
-     * @details clear_core() plus the pre-drain compression stats.
+     * @details invalidate_proxies(), then clear_core() (which prints the compression stats when exit_census_ is set).
      * @see clear_core
      */
     void clear() post(this->empty())
@@ -376,7 +376,8 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
     /**
      * @brief Storage teardown shared by clear() and rechunk_to().
-     * @details clear() without the pre-drain compression stats.
+     * @details clear()'s teardown without invalidate_proxies(); the stats are printed only when exit_census_ is set
+     *          (not for a re-chunk's old storage).
      * @warning Parks buffers by THIS array's geometry, not the ambient thread
      *          size (another array's mid-rechunk). Drops this array's candidates
      *          by array_id, so no zero_or_value::Chunk* of a dead array survives in the store.

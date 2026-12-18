@@ -22,7 +22,7 @@
  *
  * @details Three channels, read once at the start of each re-chunk:
  *          - CHUNK_LOG=rechunk=debug: the per-phase wall time of rechunk_to()
- *            (RechunkPhaseTrace), the split of the zero refill's slice regions
+ *            (RechunkPhaseTrace), the split of the refill's slice regions
  *            (SliceProbe, summed in RechunkSliceTimes) and the rebuild schedule;
  *          - CHUNK_LOG=rechunk=trace: the RSS after each slice;
  *          - CHUNK_LOG=memory=debug: exact RSS at the phase boundaries, the
@@ -64,7 +64,7 @@ namespace shrink_array::internal
     return logging::enabled(logging::Channel::memory, logging::Level::debug);
 }
 
-/// @brief CHUNK_LOG=rechunk=trace: one RSS line per slice of the zero refill,
+/// @brief CHUNK_LOG=rechunk=trace: one RSS line per slice of the refill,
 ///        a level above the timings (the per-slice lines would bury their
 ///        summary). Shows the peak's SHAPE: a saw-tooth means the drains return
 ///        memory, a monotonic climb that they return nothing.
@@ -90,7 +90,7 @@ namespace shrink_array::internal
 }
 
 /**
- * @brief Where the zero refill's slices spend their time, summed over the
+ * @brief Where the refill's slices spend their time, summed over the
  *        slices of the re-chunk in progress (ms).
  *
  * @details Filled under rechunk_trace_on() only, by the master between or

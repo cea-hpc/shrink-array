@@ -446,7 +446,13 @@ class LaunchForm:
                 "(oracles, résumé).\n\nSoumettre quand même ?") != QMessageBox.Yes:
             return
         cmd = command if command is not None else self.command()
+        # The whole submission from the form as it is now: the check below takes a
+        # while, and the form can be edited meanwhile.
+        ready = self.prepare(prog, pkey, mode, qname, cmd, extra, rerun_of)
+        if ready is None:
+            return
         spec = PROGRAMS[prog]
+        host = self.remote.host_fn()
         if command is None and spec.get("scan") == "argparse" and spec.get("validate", True):
             # The script's own parsing on the cluster first: a bad option
             # (or one of its checks) refuses here, not in the job's log.
@@ -464,16 +470,21 @@ class LaunchForm:
                     return
                 if r.get("skipped"):
                     self.info(f"options non vérifiées ({r['skipped']}) : soumis quand même")
-                self.submit(prog, pkey, mode, qname, cmd, extra, rerun_of)
+                if self.remote.host_fn() != host:
+                    self.error("machine changée pendant la vérification des options : rien soumis")
+                    return
+                self.submit(*ready)
 
             blob = base64.b64encode(json.dumps(argv).encode()).decode()
             self.info(f"vérification des options de {prog}…")
             self.remote.helper("validate", [self.repo.text().strip(), spec["script"], blob], checked)
             return
-        self.submit(prog, pkey, mode, qname, cmd, extra, rerun_of)
+        self.submit(*ready)
 
-    def submit(self, prog, pkey, mode, qname, cmd, extra, rerun_of):
-        """The second half of launch(): the run directory, its scripts, the job."""
+    def prepare(self, prog, pkey, mode, qname, cmd, extra, rerun_of):
+        """What submit() needs, read from the form: the runs directory, the jobs
+        (run id, specification), the first one's command, how many nodes, the
+        QoS's note; None when the form is refused."""
         after = self.after_spec()
         delay_s = self.delay.value() if self.delay_on.isChecked() else 0
         check = self.build_check()
@@ -481,7 +492,7 @@ class LaunchForm:
         nodes = self.nodes_wanted()
         if nodes > 1 and re.search(r"(^|\s)%s(=|\s|$)" % re.escape(self.pool_opt()), cmd):
             self.error(f"{self.pool_opt()} est ajouté par le champ « Nœuds » : retirez-le de la commande")
-            return
+            return None
         if nodes > 1 and self.one_job():
             # One batch job of N nodes, a task per node (node.sh), each running
             # the command plus --pool=<rid> in <rid>/n<K>: the same sharing,
@@ -500,12 +511,18 @@ class LaunchForm:
         specs = [(job_rid, self.job_spec(prog, pkey, mode, qname, job_cmd, extra, rerun_of, after, delay_s,
                                          check, job_meta))
                  for job_rid, job_cmd, job_meta in jobs]
+        note = self.serial_note(qname) if len(jobs) > 1 else None
+        return self.runs_dir.text().strip(), specs, jobs[0][1], nodes, note
+
+    def submit(self, runs_dir, specs, command, nodes, note):
+        """The second half of launch(): the run directories, their scripts, the jobs."""
         submitted, answers = [], []
 
         def next_job(r=False):
             if r is None:          # refused: the status bar says why
                 if len(submitted) > 1:
                     self.refresh(select=submitted[0])
+                    self.stop_partial(submitted[:-1], nodes)
                 return
             if r:
                 answers.append(r)
@@ -513,9 +530,8 @@ class LaunchForm:
                 job_rid, spec = specs.pop(0)
                 submitted.append(job_rid)
                 blob = base64.b64encode(json.dumps(spec).encode()).decode()
-                self.remote.helper("launch", [self.runs_dir.text().strip(), job_rid, blob], next_job)
+                self.remote.helper("launch", [runs_dir, job_rid, blob], next_job)
                 return
-            note = self.serial_note(qname) if len(submitted) > 1 else None
             self.info(f"soumis : {len(submitted)} jobs, un nœud chacun" + (f" — {note}" if note else "")
                       if len(submitted) > 1 else
                       f"soumis : job {r['jobid']} de {nodes} nœuds" if "jobid" in r and nodes > 1 else
@@ -526,7 +542,7 @@ class LaunchForm:
             # job's own log (run.sh's "[gui] command:" line) only starts with
             # the job, on the node.
             first = answers[0]
-            head = [f"[gui] run {first['run_dir']}", f"[gui] commande : {jobs[0][1]}"]
+            head = [f"[gui] run {first['run_dir']}", f"[gui] commande : {command}"]
             if first.get("launched"):
                 head.append(f"[gui] soumission : {first['launched']}")
             if first.get("submit_out"):
@@ -535,6 +551,30 @@ class LaunchForm:
             self.refresh(select=submitted[0])
 
         next_job()
+
+    def stop_partial(self, rids, nodes):
+        """Only @p rids of the @p nodes jobs were accepted: they would do the
+        whole campaign in the time of their share. Offer to stop them."""
+        why = self.last_error
+        if ask(self, "Soumission incomplète",
+               f"{len(rids)} job(s) soumis sur {nodes}, le suivant est refusé. Ceux-là feraient toute la campagne "
+               "dans la durée prévue pour leur part.\n\nLes arrêter ?") != QMessageBox.Yes:
+            return
+        todo, failed = list(rids), []
+
+        def stop_next(_r=None):
+            if todo:
+                rid = todo.pop(0)
+                self.remote.helper("stop", [self.runs_dir.text().strip(), rid, self.batch_arg()],
+                                   lambda r: (failed.append(rid) if r is None else None, stop_next()))
+                return
+            if failed:
+                self.error(f"soumission incomplète, à arrêter à la main : {', '.join(failed)}")
+            else:
+                self.error(f"soumission incomplète, {len(rids)} job(s) arrêté(s) : {why}")
+            QTimer.singleShot(2000, self.refresh)
+
+        stop_next()
 
     def job_spec(self, prog, pkey, mode, qname, cmd, extra, rerun_of, after, delay_s, check, job_meta):
         """What remote_helper's launch needs for one job; @p job_meta: what the

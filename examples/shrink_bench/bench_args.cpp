@@ -190,7 +190,19 @@ BenchArgs parse_bench_args(int argc, char* argv[])
                 }
                 else if (mode == "check")
                 {
+#ifdef BENCH_FAST_MATH
+                    // A fast-math binary (chunk_enable_fast_math: the vector *_perf
+                    // targets) writes a reference that differs from the strict
+                    // results in the last bits; over the iterations the differences
+                    // pass the check's 1e-10 on some element, depending on the seed.
+                    std::println(stderr, "error: --mode check on a fast-math binary (-funsafe-math-optimizations):\n"
+                                         "       its reference files would not match the check builds.\n"
+                                         "       Write the reference with shrink_bench_<backend>_vector_check, or\n"
+                                         "       _vector_int64_check past 2^31 - 1 elements.");
+                    std::exit(1);
+#else
                     set_bench_mode(BenchMode::check);
+#endif
                 }
                 else
                 {

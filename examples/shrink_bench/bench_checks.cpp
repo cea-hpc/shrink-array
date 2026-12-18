@@ -166,6 +166,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
                     calculate_checksum_0(team, vec_point_ch.vec, vec_point_ch.checksum_thr);
                     calculate_checksum_0(team, vec_cell_ch.vec, vec_cell_ch.checksum_thr);
                     calculate_checksum_0(team, vec_mask_ch.vec, vec_mask_ch.checksum_thr);
+                    calculate_checksum_0(team, vec_conn_ch.vec, vec_conn_ch.checksum_thr);
                 });
 
             for (Int thr = 0; thr < CHUNK_PMP_MAX_THREADS; ++thr)

@@ -82,7 +82,7 @@ struct TypeStateDynInterface<false>
 /**
  * @brief The allocator / free-list half of the manager interface.
  *
- * @details The two modes offer DIFFERENT surfaces (OpenMP: per-thread allocators,
+ * @details The two modes offer DIFFERENT surfaces (threaded: per-thread allocators,
  *          reuse lists, deferred ops; serial: one allocator), hence two
  *          specializations rather than one set with no-ops.
  *
@@ -91,7 +91,7 @@ struct TypeStateDynInterface<false>
 template <bool Threaded = build_config::threaded>
 struct TypeStateParallelInterface; // primary left undefined: only the 2 specializations exist
 
-/// @brief OpenMP builds: per-thread allocators, reuse lists and deferred ops.
+/// @brief Threaded builds: per-thread allocators, reuse lists and deferred ops.
 template <>
 struct TypeStateParallelInterface<true>
 {
@@ -138,8 +138,8 @@ struct TypeStateParallelInterface<true>
     // --- teardown of the reuse lists, in phases (see type_state_policies_inline.h) ---
     // TypeStateRegistry::clear_reuse_list() drives them: prepare() outside
     // the region, then inside ONE region and separated by barriers: screen()
-    // per bucket, sort() per bucket, dedup() per address slice, thr() per
-    // bucket. Every per-bucket call is independent of the others in its phase,
+    // per bucket, sort() per bucket, dedup() per address slice, clear_reuse_list()
+    // (free) per bucket. Every per-bucket call is independent of the others in its phase,
     // so a thread may take several buckets (team smaller than the count).
 
     /// @brief Size the teardown buckets. Sequential, before the region.
@@ -234,7 +234,7 @@ struct TypeStateInterface : public virtual TypeStateDynInterface<>, public virtu
     ///@}
 
     /// @brief Bytes parked in this manager's reuse pools (printed with CHUNK_STATS).
-    /// @details Every build: the reuse pools are not OpenMP-only.
+    /// @details Every build: the reuse pools are not threaded-only.
     [[nodiscard]] virtual std::size_t reuse_pool_bytes_int() const = 0;
     /// @brief Return the pools' excess; see TypeState::trim_reuse_pools.
     virtual std::size_t trim_reuse_pools_int(std::size_t keep_per_thread) = 0;
@@ -242,7 +242,7 @@ struct TypeStateInterface : public virtual TypeStateDynInterface<>, public virtu
     ///        TypeState::print_reuse_pool_breakdown.
     virtual void print_reuse_pool_breakdown_int(const char* label) const = 0;
 
-    // The build-dependent halves live in the three interface policies above.
+    // The build-dependent halves live in the two interface policies above.
 };
 
 } // namespace shrink_array

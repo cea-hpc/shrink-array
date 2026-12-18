@@ -253,16 +253,16 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      * @brief Open a compression window: the compressor's side of the Dekker
      *        handshake against writers and flushers.
      *
-     * @details In order: enter hard_inflight_ (the compressor is parked, which
-     *          steers writers away from its marked chunks); give up at once if a
-     *          flush is in progress; dekker::heavy_barrier(); wait, bounded by
-     *          CHUNK_COMPRESS_MAX_YIELDS, until no writer flag points to a
-     *          marked chunk (any writer at all without the per-chunk marks);
-     *          enter stealing_inflight_ (the compressor may now CAS-steal
-     *          buffers); look at the flushers again and back off if one
-     *          announced itself meanwhile -- the look that pairs with
-     *          announce_flush(). Every give-up undoes its counters and returns
-     *          false: the candidates stay queued, nothing is lost.
+     * @details In order: enter hard_inflight_ (the compressor is parked; its
+     *          per-chunk marks steer writers away from its marked chunks); give
+     *          up at once if a flush is in progress; dekker::heavy_barrier();
+     *          wait, bounded by CHUNK_COMPRESS_MAX_YIELDS, until no writer flag
+     *          points to a marked chunk; enter stealing_inflight_ (the
+     *          compressor may now CAS-steal buffers); look at the flushers
+     *          again and back off if one announced itself meanwhile -- the look
+     *          that pairs with announce_flush(). Every give-up undoes its
+     *          counters and returns false: the candidates stay queued, nothing
+     *          is lost.
      *          docs/synchronisation_dekker_fr.md §5.3 explains each step.
      *
      * @tparam ProxyT proxy whose WriteCompressSyncPolicy is consulted for the
@@ -421,11 +421,9 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /**
      * @brief Hot write-path gate: must this write keep off @p chunk?
      * @param chunk The chunk about to be written.
-     * @return with the per-chunk marks, true if a compressor's pass has this
-     *         chunk marked; without them, if any hard compression is in
-     *         flight, parked or stealing
-     * @note With the marks: one acquire load on the chunk's header line --
-     *       the line `values` was just loaded from -- and nothing global.
+     * @return true if a compressor's pass has this chunk marked
+     * @note One acquire load on the chunk's header line -- the line `values`
+     *       was just loaded from -- and nothing global.
      *       The compressor's window waits only for the writers whose flag
      *       points to a marked chunk (any_thread_writing_on_marked), so the
      *       others need no steering. The handshake needs no stronger order
@@ -447,7 +445,7 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      * @tparam F callable to run inside the driver bracket
      * @param fn the driver body, typically perform_compression()
      * @details No counter of drivers in flight: nothing would read it (the
-     *          write-path gate reads hard_inflight_ or the chunk's mark), and
+     *          write-path gate reads the chunk's mark), and
      *          nothing may wait on one (see hard_inflight_'s deadlock
      *          invariant). NO heavy barrier here either: the exclusion a driver
      *          needs comes from start(), inside fn, with its own announce.
@@ -524,10 +522,9 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      *
      * What is waited for: a parked compressor (microseconds -- the window
      * opens as soon as the writers in flight finish, and this thread is not
-     * one of them) or, with the marks, the compressor's pass reaching this
-     * chunk (it unmarks each chunk as it goes, a chunk at the end of a long
-     * list waits the longest). Without the marks it is the whole pass, scan
-     * included: a few hundred microseconds to a millisecond.
+     * one of them) or the compressor's pass reaching this chunk (it unmarks
+     * each chunk as it goes, a chunk at the end of a long list waits the
+     * longest).
      *
      * Why wait rather than defer: a deferred write costs an enqueue, a replay
      * and the op's memory until the flush (a few % of wall time, more peak RSS).
@@ -700,10 +697,9 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
 
     // ─── Unified compression state ───────────────────────────────────────
 
-    /// Compressors between start() and finish(), parked ones included. The
-    /// write-path gate reads it (must_defer_write, without the per-chunk
-    /// marks): a parked compressor steers new writers away, which is what
-    /// opens its "no writer" window.
+    /// Compressors between start() and finish(), parked ones included.
+    /// finish() uses it to find the last compressor out; no write gate reads
+    /// it (writers are kept off by the per-chunk marks, must_defer_write()).
     ///
     /// @warning DEADLOCK INVARIANT. Code that must let a flush-draining slow
     ///          path proceed (create_value(), the flush drain loops) waits on
@@ -716,9 +712,10 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /// @warning SIGNED on purpose -- part of the contract, do not make it
     ///          unsigned. Some give-up interleavings decrement twice (start()'s
     ///          yield-to-flush and bounded-wait paths, plus finish(), which
-    ///          handles `remaining < 0` explicitly). A transient -1 keeps the
-    ///          gate predicate (load > 0) false; unsigned, it wraps to ~4e9 and
-    ///          the gate never opens again.
+    ///          handles a negative remaining count explicitly). A transient -1
+    ///          is not 0, so finish() skips the last-one-out work. Unsigned, it
+    ///          reads as ~4e9: any `load > 0` test (the gate of the removed
+    ///          SHRINK_SMALL_CHUNK build was one) would stay true for good.
     ///
     /// @note Every access is seq_cst: required by the Dekker pairing with
     ///       WriteCompressSyncPolicy's flushing/writing flags in start() and in
@@ -735,10 +732,11 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     ///
     /// @details Parked vs stealing, two states, two counters. hard_inflight_
     ///          counts every compressor between start() and finish(),
-    ///          INCLUDING one parked in start()'s bounded any_thread_writing()
-    ///          wait. The write-path gate must see parked compressors -- that
-    ///          opens the "no writer" window and gives compressors priority --
-    ///          but create_value() and the flush drains must NOT wait on them.
+    ///          INCLUDING one parked in start()'s bounded
+    ///          any_thread_writing_on_marked() wait. The marks steer writers
+    ///          away from the chunks a parked compressor will scan -- that opens
+    ///          its "no writer" window and gives compressors priority -- but
+    ///          create_value() and the flush drains must NOT wait on them.
     ///
     /// @warning Keep the two counters; both ways of merging them fail.
     ///          Waiting on hard_inflight_ from under a writer flag livelocks
@@ -769,10 +767,11 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
 
     /// Per-rank pending-op counts, the mechanism that makes cross-thread ops
     /// visible to a reader running on a different rank than the writer.
-    /// @details Incremented at enqueue BEFORE the map insert is published, and
-    ///          decremented at flush AFTER the op is drained. A reader sums the
-    ///          shards: zero means no chunk anywhere has a pending op, so the
-    ///          sync can early-out without scanning.
+    /// @details Incremented at enqueue AFTER the map insert (the release
+    ///          increment publishes it), and decremented at flush AFTER the op
+    ///          is drained. A reader sums the shards: zero means no chunk
+    ///          anywhere has a pending op, so the sync can early-out without
+    ///          scanning.
     static inline constinit internal::Immortal<std::vector<PaddedPendingCounter>> pending_ops_shard_storage_{};
     static std::vector<PaddedPendingCounter>& pending_ops_shard; // defined below the class (nvc++)
 };
