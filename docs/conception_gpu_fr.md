@@ -210,6 +210,12 @@ matérialisé : 0,82× et 1,08× une écriture plate). Les règles de
 prendre en compte `+=` et les autres opérateurs composés, qui lisent avant d'écrire : même
 cas, avec `v` calculée à partir de `d.constant` ou `buf[pos]`.
 
+> **Tel que construit :** 6.1 et 6.2 décrivent le premier protocole du prototype. L'écriture de
+> la bibliothèque n'a plus ni acquire ni release (section 10) : un tampon est publié vide et
+> marqué frais, chaque écrivain marque ce qu'il écrit, et la constante va là où rien n'a été
+> écrit, après le kernel (gpu_assign_fr.md ; gpu_journal.md, « Relaxed publication on the
+> MI300A »).
+
 ### 6.2 La matérialisation
 
 1. **Agrégation par warp.** Les lanes du warp dont le chunk est le même (en pratique tous :
@@ -687,21 +693,39 @@ fait grandir l'arène), la boucle de struct, mask, conn 694 et 672 ms contre 687
 
 ## 10. Modèle mémoire et règles de code device
 
-- **Aucune attente** inter-threads dans un kernel : ni spin, ni attente bornée. Un CAS perdu
-  se résout par lecture du gagnant, jamais par réessai.
-- Les seuls atomiques : `atomicAdd` (bump, append-buffer, compteurs), `atomicCAS` sur
-  `d.buf`, `atomicExch` de tête de pile, un `atomicOr` du bit « touché ». Tous de **portée
-  device** (`cuda::atomic_ref<…, cuda::thread_scope_device>` ; `__hip_atomic_*` avec
-  `__HIP_MEMORY_SCOPE_AGENT`).
-- Un seul ordonnancement non relaxed : `release` sur la publication du tampon pré-rempli,
-  `acquire` sur sa lecture par le perdant. Tout le reste est `relaxed`, et les frontières de
-  phase sont des `fence` d'hôte (`cudaDeviceSynchronize` / stream sync / `Kokkos::fence()`).
-- Sous Kokkos, où les atomiques sont *relaxed*, la paire release/acquire est remplacée par
-  `Kokkos::memory_fence()` avant le CAS et après la lecture du gagnant ; c'est le seul endroit
-  où le backend Kokkos et le backend natif diffèrent.
-- Pas de `std::atomic`, pas de `thread_local`, pas d'exception, pas d'allocation dans le
-  code device. Le code device est en-tête seulement (`__host__ __device__` /
-  `KOKKOS_INLINE_FUNCTION`), C++20, sans module.
+- **Des atomiques relaxed seulement, à la portée device.** Tous les atomiques du code device
+  passent par `chunk/device/atomics.h` : `fetch_add` (bump, append-buffer, compteurs ; 32 et
+  64 bits), `fetch_max` (la fin de la partie utilisée d'une arène), `fetch_and` / `fetch_or`
+  (les bitmaps de l'arène, la bitmap `written` d'un tampon), `cas_ptr` / `cas` (la réservation
+  et la publication sur `d.buf`), `exchange_ptr`, et les lectures `load_ptr` / `load`. En CUDA
+  ce sont `atomicAdd` et les autres, relaxed, et `ld.relaxed.gpu` ; en HIP `__hip_atomic_*`
+  avec `__ATOMIC_RELAXED` et `__HIP_MEMORY_SCOPE_AGENT`.
+- **Ni acquire, ni release, ni fence dans un kernel.** Sur le MI300A, un acquire à la portée
+  de l'agent invalide le L2 d'un XCD et un release le réécrit : avec eux, une matérialisation
+  coûtait 15× à 600× une écriture plate ; sans eux, autant qu'avant sur le GH200
+  (gpu_journal.md, « Relaxed publication on the MI300A »). Le relaxed suffit parce qu'aucun
+  thread ne lit ce qu'un autre écrit dans le même kernel : un tampon est publié vide, marqué
+  frais ; chaque écrivain écrit ses propres éléments et pose leurs bits dans la bitmap
+  `written` du tampon ; après le kernel, la constante va là où aucun bit n'est posé
+  (`settle_fresh`, gpu_assign_fr.md). Les phases sont ordonnées par l'hôte : frontières de
+  kernel et attentes (`cudaDeviceSynchronize`, `hipDeviceSynchronize`).
+- **Une seule attente, bornée.** `Writer::assign` réserve un chunk compressé par un CAS d'une
+  marque « occupé » dans `d.buf` ; une lane qui trouve la marque la relit avec une pause
+  (`__nanosleep`, `__builtin_amdgcn_s_sleep`), jusqu'à `claim_spin_max` (2^16) relectures, puis
+  abandonne et envoie son écriture dans l'append-buffer, que `finish()` rejoue (compteur
+  `claim_spin`). Ce que couvre la borne : deux `assign()` sur des chemins divergents d'un même
+  wavefront AMD, qui n'a pas d'ordonnancement indépendant des threads (6.2). Cela coûte un
+  rejeu, jamais un interblocage. Rien d'autre dans un kernel n'attend un autre thread.
+- **Les façades n'ajoutent qu'un ordre côté hôte.** `kokkos::Array` et `arcane::Array` lancent
+  les mêmes kernels que le `device::Array` natif : `Kokkos::fence()` avant les kernels de la
+  bibliothèque d'un côté, la barrière de la file avant et une synchronisation device après de
+  l'autre (12.3). Les atomiques de Kokkos ne servent pas.
+- **Le côté hôte.** En mode hybride (`Memory::shared`, section 11), l'écrivain hôte et
+  `DeviceArena::take_host` s'ordonnent par `std::atomic_ref` (acquire, acq_rel) : des threads
+  hôtes, entre les kernels.
+- Pas de `std::atomic`, pas de `thread_local`, pas d'exception, pas d'allocation dans le code
+  device. Le code device est en-tête seulement (`CHUNK_HD`, c'est-à-dire
+  `__host__ __device__`), C++20, sans module.
 - La phase d'écriture est modélisée pour GenMC (`formal/device_claim.c`, section 11 de
   formal_models_fr.md) : la réservation de `Writer::assign`, sa publication relaxed, un
   `Writer::write` d'une partie du même chunk, les attentes abandonnées, l'arène épuisée,
@@ -757,55 +781,65 @@ fait grandir l'arène), la boucle de struct, mask, conn 694 et 672 ms contre 687
 
 ### 12.1 Langages
 
-- **CUDA** : NVIDIA seulement. **HIP** : AMD, et NVIDIA par délégation à nvcc ; API quasi
-  1:1 avec CUDA. **Kokkos** : bibliothèque C++ de portabilité (pas un langage), backends CUDA,
-  HIP, SYCL, OpenMP, Serial ; atomiques *relaxed* ; n'expose pas les intrinsèques de warp
-  (`__match_any_sync`, `__ballot`) de façon portable, mais les laisse accessibles dans des
-  îlots `#if defined(KOKKOS_ENABLE_CUDA)` / `KOKKOS_ENABLE_HIP`.
-- **Décision proposée** : le cœur (sections 5 à 7) est écrit une fois en **C++ device
-  commun** -- un petit en-tête d'abstraction `chunk/device/intrinsics.h` qui mappe une
-  dizaine de primitives (atomiques à portée, ballot/match/shuffle, fence, `all_sync`) sur
-  CUDA et sur HIP, à la manière de ce que fait `fast_allocators` pour les plateformes CPU.
-  Le **prototype est en HIP** (compile pour AMD et NVIDIA) ou en CUDA, au choix de la machine
-  disponible. **Kokkos est une façade** livrée en plus (`chunk/device/kokkos_adaptor.h`,
-  comme `tbb_adaptor.h`) : un équivalent de `Kokkos::View` dont `operator()` est le proxy de la
-  section 6, et un `parallel_for` qui marque les phases. Cette façade est ce qu'utilisent
-  les codes Kokkos ; les codes CUDA/HIP natifs utilisent les en-têtes natifs.
-- Compilateurs : nvcc ≥ 12 (C++20 ; pas C++23, pas de modules ; lent sur le CRTP lourd) ;
-  hipcc/clang (C++20 et 23). La branche `cpp26` n'est pas une base GPU ; la cible C++20 des
-  applications est la bonne. **(À trancher)** : clang comme compilateur CUDA unique, qui
-  évite nvcc et ses limites, au prix d'une prise en charge de CUDA en retard d'une version.
-- CMake : une option `CHUNK_DEVICE=none|cuda|hip` (et `CHUNK_DEVICE_KOKKOS=ON` pour la
-  façade), des cibles `shrink_array::zero_any_device_256`, … ; Spack : une variante `device`.
+- **CUDA** : NVIDIA. **HIP** : AMD. **Kokkos** : bibliothèque C++ de portabilité (pas un
+  langage), backends CUDA, HIP, SYCL, OpenMP et Serial ; n'expose pas les intrinsèques de warp
+  de façon portable.
+- **Tel que construit :** le cœur (sections 5 à 7) est écrit une fois en C++ device commun,
+  CUDA et HIP derrière quelques en-têtes, comme `fast_allocators` couvre les plateformes CPU :
+  `backend.h` (le runtime : allocation, copie, remplissage, attente ; `CHUNK_DEVICE_HIP` sous
+  HIP), `atomics.h` (section 10), `warp.h` (lane, lanes actives, ballot, shuffle, regroupement
+  par clé ; 32 lanes en CUDA, 64 en HIP). Le prototype (`gpu/proto`) a été écrit en CUDA, puis
+  en HIP. Deux **façades** viennent par-dessus, pour les codes qui les utilisent :
+  `kokkos_adaptor.h` (`KokkosArray`) et `arcane_adaptor.h` (`ArcaneArray`), qui partagent
+  `facade.h` (12.3) ; les codes CUDA/HIP natifs utilisent directement `device::Array`
+  (`DeviceArray`).
+- Compilateurs : nvcc ≥ 12 (C++20 ; pas C++23, pas de modules) est le compilateur CUDA ;
+  clang `-x cuda` est aussi pris en charge (`backend.h`) et compilé par la CI avec clang 18
+  (`device.yml`), la sortie de secours si nvcc bloque. HIP : le clang de ROCm (hipcc). La
+  branche `cpp26` n'est pas une base GPU ; la cible est le C++20 des applications.
+- CMake : la cible `chunk_device` (alias `shrink_array::device`), une cible d'interface qui
+  porte le chemin des en-têtes. Les validations device : `CHUNK_DEVICE_CORE_CHECK=ON`, dans le
+  langage `CHUNK_DEVICE_LANGUAGE=CUDA|HIP` ; les exemples des façades : `CHUNK_DEVICE_KOKKOS=ON`
+  (Kokkos téléchargé, `CHUNK_KOKKOS_ARCH`), `CHUNK_DEVICE_ARCANE=ON` (un Arcane installé).
+  Spack : pas encore de variante device.
 
-### 12.2 Esquisse d'API
+### 12.2 L'API
+
+Le tableau natif, dans une unité de traduction CUDA ou HIP
+(`examples/validation/device_api_validation.cu`) :
 
 ```cpp
 namespace sa = shrink_array;
 
-sa::zero_any::DeviceArray<double> a(n, {.chunk = 256, .arena_chunks = n / 256 / 10});
+sa::zero_any::DeviceArray<double> a(n);   // n éléments à 0.0 ; S = 1024 (DeviceArray<T, S>)
 
-// phase d'écriture : un kernel utilisateur, ou le parallel_for de la bibliothèque (qui
-// aligne ses blocs sur les chunks et obtient le vote avant matérialisation, 7.3)
-sa::device::parallel_for(0, n, [=] __device__ (long i) { a(i) = field(i); });
+// Une phase d'écriture : la boucle alignée sur les chunks, a(i) = f(i), un bloc par chunk (7.3),
+// finish compris.
+a.parallel_for_chunks(0, n, f);
 
-a.finalize();        // fence ; drapeau d'échec d'arène ? → compress, grow, rejouer l'append-buffer
-                     // puis compress() : vote par bloc, compaction, tampons rendus
+// Ou les kernels de l'appelant à travers un Writer, puis finish().
+write_kernel<<<blocks, threads>>>(a.writer(), ...);   // w.assign(i, v) : n'importe quel indice
+a.finish();                       // l'append-buffer rejoué, les tampons frais réglés
 
-// phase de lecture : n'importe quel kernel, aucune barrière
-reduce_kernel<<<…>>>(a.view(), out);
+a.compress();                     // entre les phases : les chunks uniformes rendent leur tampon
 
-a.stats();           // % de chunks matérialisés, arène, échecs
-auto h = a.to_host();                 // zero_any::Array<double> CPU, sans décompression
-sa::zero_any::DeviceArray<double> b = sa::device::from_host(h);
+read_kernel<<<blocks, threads>>>(a.view(), out);       // v(i) : tout kernel, jusqu'au writer() suivant
+
+a.materialised();  a.stats();     // chunks avec tampon ; leur pourcentage
+std::vector<double> h = a.to_host();                   // les éléments, décompressés
+
+// Hôte <-> device sans décompresser (même S) : les tampons matérialisés et les constantes.
+sa::zero_any::DeviceArray<double> b(sa::export_array(host_array));   // ArrayState
+sa::import_array(host_array, b.image().state);
 ```
 
-`a.view()` est un objet trivialement copiable (descripteurs, décalage, masque, compteurs)
-passé par valeur aux kernels ; le proxy d'écriture ne contient que `view`, `nc`, `pos`.
-`finalize()` est l'équivalent de `finalize_parallel_phase()` et de `shrink_to_fit()` réunis.
-Un kernel d'écriture lancé sans `finalize()` avant un kernel de lecture viole l'invariant de
-la section 3 : c'est le seul piège d'usage, et il est documenté comme la règle des threads
-l'est côté CPU (`docs/getting_started_fr.md` §5).
+`a.view()` est trivialement copiable (descripteurs, décalage, masque) et passé par valeur aux
+kernels ; `a.writer()` aussi, repris à chaque phase. Entre `writer()` et `finish()`, aucun
+kernel ne lit le tableau : un kernel de lecture lancé avant `finish()` viole l'invariant de la
+section 3, le seul piège d'usage, documenté comme la règle des threads l'est côté CPU
+(`docs/getting_started_fr.md` §5). La façade Kokkos nomme les phases `write()` /
+`end_write()` et `read()` (`examples/kokkos/kokkos_getting_started.cu`) ; `DynArray`
+(`DeviceDynArray`) choisit S à l'exécution (`rechunk_to()`).
 
 ### 12.3 Ce que les deux façades partagent
 

@@ -201,6 +201,15 @@ the tag's checksum to the recipe.
   runs on the gpu branch too (push and pull requests), whose shared headers had no host CI
   before the merge into develop.
 
+- Docs: `docs/gpu_design.md` and `docs/conception_gpu_fr.md` sections 10 and 12 described the first design,
+  not the code. Section 10 now says what the device code does: relaxed atomics only, through
+  `atomics.h` (no acquire, release or fence in a kernel, and why), the one bounded wait of
+  `Writer::assign`'s claim, facades that add host fences only. Section 12: the decisions taken
+  (`backend.h`, `atomics.h`, `warp.h`; nvcc, with clang `-x cuda` supported), the real CMake
+  target and options, no Spack variant yet, and the real API in place of the sketch. A note in
+  6.1 sends the prototype's acquire/release protocol to section 10. `CHUNK_DEVICE_LANGUAGE`'s
+  help no longer says HIP builds one validation only.
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the

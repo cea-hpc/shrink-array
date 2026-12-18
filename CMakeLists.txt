@@ -150,7 +150,7 @@ message(STATUS "Threading backend: ${CHUNK_THREADS_BACKEND}")
 # build.
 option(CHUNK_WITH_TBB "Build the TBB adaptor's validation (needs oneTBB; the library does not link it)" OFF)
 option(CHUNK_DEVICE_CORE_CHECK "Build the device validations (device_core_validation, device_arena_validation; needs a CUDA or HIP compiler)" OFF)
-set(CHUNK_DEVICE_LANGUAGE "CUDA" CACHE STRING "Language of the device validations: CUDA (NVIDIA) or HIP (AMD; device_arena_validation only so far)")
+set(CHUNK_DEVICE_LANGUAGE "CUDA" CACHE STRING "Language of the device validations: CUDA (NVIDIA) or HIP (AMD; device_core_validation is CUDA only)")
 set_property(CACHE CHUNK_DEVICE_LANGUAGE PROPERTY STRINGS CUDA HIP)
 # The Kokkos facade (chunk/device/kokkos_adaptor.h): Kokkos fetched (examples/kokkos), built
 # for CHUNK_DEVICE_LANGUAGE with CHUNK_KOKKOS_ARCH, its validation and its benchmark.
