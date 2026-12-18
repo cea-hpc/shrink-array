@@ -262,6 +262,11 @@ the tag's checksum to the recipe.
   allocated. The log's file stream (`CHUNK_LOG_FILE`) is published atomically: a thread logging
   while another read the configuration raced on it.
 
+- `docs/getting_started.md` (+ `_fr`): the phase example shows the `if constexpr
+  (needs_explicit_phases)` that the text referred to as "as above", and `getting_started_ompt` is
+  said to refuse an OpenMP library without OMPT, not every library without it (a serial build
+  compiles it).
+
 - Serial builds (counter mode): `fill_range()`, `copy_range()` and the bit-packed bulk store tried
   one constant on an array's partial last chunk. There the counters also count the tail past
   `size()`, so both constants may look full; the element check refused the first and the chunk
