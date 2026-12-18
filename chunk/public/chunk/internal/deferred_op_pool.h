@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <array>       // std::array (PoolBlock)
 #include <cassert>     // assert
 #include <cstddef>     // std::byte, std::size_t
 #include <cstdint>     // std::uintptr_t (the block probe)
@@ -327,9 +328,9 @@ class FastAllocatorConcrete : public FastAllocatorBase
     }
 
   private:
-    // Aliasing check (POOL_LEDGER): identity of this (type,thread) pool -- the
-    // byte-slab address under fast-alloc, else the free-list address. Two element
-    // types share it iff -fipa-icf folded their allocator()/free_list().
+    // Aliasing check (POOL_LEDGER): identity of this (size, arena, thread) pool --
+    // the byte-slab address under fast-alloc, else the free-list address. An op
+    // and a ctx pool share it iff -fipa-icf folded their allocator()/free_list().
     [[nodiscard]] const void* slab_addr() const noexcept override;
 
     /**
@@ -363,7 +364,7 @@ class FastAllocatorConcrete : public FastAllocatorBase
      * @brief Target slab size of the op / ctx pools, in bytes: the build's
      *        deferred_pool_granularity (64 KiB), or CHUNK_DEFERRED_POOL_KB KiB.
      * @details Read once. The knob is for measuring: the pools are per thread,
-     *          per element type and per op/ctx variant, and op slabs are never
+     *          per object size and per op/ctx arena (PoolBlock), and op slabs are never
      *          returned, so the slab size trades allocator traffic against
      *          resident memory -- the more so under transparent huge pages
      *          (`always`), where a fresh 2 MiB-aligned slab can fault a whole
@@ -427,6 +428,24 @@ struct arena_of_tag<CtxTag>
 };
 
 /**
+ * @brief The block type a pool is keyed on: one per (object size, arena), so
+ *        every type of that size shares one pool, whatever the order types come in.
+ * @details The registry hands one allocator to every type of a size. Keyed on the
+ *          first type a thread used, the pool changed with the order: after a
+ *          reset() (every phase end) the thread's first op of that size could be
+ *          of another type, which bound a new pool, and the blocks parked in the
+ *          old one (its free list, and those other threads handed back to it) sat
+ *          unused while the thread cut a new slab. The arena is part of the key:
+ *          op and ctx pools of one size stay distinct types, which -fipa-icf
+ *          cannot fold (DeferredByteAllocSlot).
+ */
+template <std::size_t Size, fast_alloc::ArenaKind Arena>
+struct PoolBlock
+{
+    std::array<std::byte, Size> bytes; ///< the storage: sizeof(PoolBlock) == Size
+};
+
+/**
  * @brief One thread's cached answer of AllocatorRegistry<Tag>::get_or_create<T>().
  * @details T-tagged storage, as DeferredByteAllocSlot: the get_or_create<T>()
  *          bodies of two same-sized types stay distinct, so -fipa-icf cannot
@@ -447,7 +466,7 @@ class AllocatorRegistry
 {
   public:
     /// @brief This thread's allocator for objects of sizeof(T) bytes, created on first request.
-    /// @tparam T Object type; allocators are shared between types of the same size.
+    /// @tparam T Object type; every type of a size shares one pool (PoolBlock).
     /// @return The allocator whose block_size is sizeof(T).
     template <typename T>
     static FastAllocatorBase* get_or_create();

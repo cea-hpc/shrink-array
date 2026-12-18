@@ -31,6 +31,7 @@ La matrice complète (GNU, LLVM, oneAPI, AOCC, NVHPC, sanitizers, statistiques, 
 | `--exec=<glob>` | ne construire que certains exécutables dans chaque configuration |
 | `--fresh-cache` | après une modification d'un `CMakeLists.txt` ou d'une option, pour qu'aucune valeur périmée du cache ne soit utilisée |
 | `--jobs=<n>` | moins de configurations à la fois quand le nœud manque de mémoire (`CHUNK_MEM_PER_JOB_MB` fixe la mémoire par compilateur) |
+| `--tmp[=<dir>]` | sur un nœud dont les sources et les builds sont sur NFS ou Lustre (GH200 : compilateurs en attente des disques) : sources et builds dans `<dir>` (`/tmp/shrink-array-$USER` par défaut), sans ccache, les logs recopiés |
 | `--with-ledger` | ajoute le build Debug avec le registre des blocs (ledger) (`CHUNK_FORCE_LEDGER=ON`), pour le travail sur les allocateurs |
 
 ## 2. Tests

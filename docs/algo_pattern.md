@@ -90,13 +90,15 @@ path of every element.
   index is rebuilt and the probation table cleared. A segment left without a motif goes back to
   the region: its pages to the system, the segment to the next size that needs one. One
   surviving motif keeps its whole segment, and nothing is given back without a call.
+  `reclaim_motifs()`, the motifs alone, is refused inside a parallel region and counted
+  (`MotifStats::refused_parallel`), as the constants' reclaim is.
 
 ## 4. When a chunk becomes a compression candidate
 
 The only signal is the writes, and a connectivity is written once, often in order. To
 `zero_any`'s criteria `pattern` adds the **completion rule**: a write of a chunk's **first or last
 element** queues it (`pattern::Proxy::is_completion_write()`, in the fast pre-check and in the
-predicate). The scan says whether the chunk is really a motif; one queued too early is examined
+predicate); on an array's partial last chunk, the last element below `size()`. The scan says whether the chunk is really a motif; one queued too early is examined
 again at the next write of those positions. The rule also catches the uniform chunks
 `zero_any`'s marking misses (a last write landing on an element whose old value was neither
 constant). Known limit: a chunk filled in a random order, its first and last elements before

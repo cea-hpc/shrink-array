@@ -266,10 +266,12 @@ la fin des régions. Sans OMPT (libgomp de GCC), c'est le programme qui le fait 
 ```cpp
 #pragma omp parallel
 {
-    shrink_array::begin_parallel_phase();     // chaque thread, avant son premier accès
+    if constexpr (sa::build_config::needs_explicit_phases)
+        sa::begin_parallel_phase();           // chaque thread, avant son premier accès
     // ... boucles omp for sur les tableaux ...
 }
-shrink_array::finalize_parallel_phase();      // une fois, après la région
+if constexpr (sa::build_config::needs_explicit_phases)
+    sa::finalize_parallel_phase();            // une fois, après la région
 ```
 
 Si on les oublie, les valeurs ne sont jamais fausses sans message. Tant qu'aucune écriture
@@ -282,9 +284,9 @@ ces contrôles, une taille d'équipe qui change d'une région à l'autre appliqu
 différée déjà libérée (finalize oublié) ou laissait des valeurs fausses (les deux oubliés). Les
 écritures différées sont rares : un run peut passer sans en faire et s'arrêter sur une entrée
 ou un nombre de threads plus grands. Lancer le programme une fois dans un build de contrôle
-(Debug, `CHUNK_CHECK_OPTIM`), ou utiliser `parallel_phase()` ci-dessous. Placer ces appels sous
-`if constexpr (sa::build_config::needs_explicit_phases)`, comme ci-dessus, permet de garder un seul source
-pour les deux runtimes.
+(Debug, `CHUNK_CHECK_OPTIM`), ou utiliser `parallel_phase()` ci-dessous. Le
+`if constexpr (sa::build_config::needs_explicit_phases)` garde un seul source pour les deux
+runtimes : sous OMPT les appels disparaissent, les callbacks du runtime les font.
 
 `shrink_array::parallel_phase()` écrit la région et les deux appels à votre place, et les omet
 sous OMPT :
@@ -305,8 +307,10 @@ Avec OMPT, on peut aussi n'écrire aucune phase : de simples boucles `#pragma om
 le même code que sur un `std::vector`.
 [`examples/getting_started/getting_started_ompt.cpp`](../examples/getting_started/getting_started_ompt.cpp)
 est le programme du §4 écrit ainsi : une même fonction remplit un `std::vector<double>` et un
-`zero_any::Array<double>`, et le programme vérifie qu'ils se relisent à l'identique. Il refuse de
-compiler contre une bibliothèque sans OMPT ; son test tourne avec `CHUNK_REQUIRE_OMPT=1`.
+`zero_any::Array<double>`, et le programme vérifie qu'ils se relisent à l'identique. CMake ne le
+construit que contre une bibliothèque qui a l'outil OMPT, et son source refuse de compiler contre
+une bibliothèque OpenMP sans lui (un build série le compile : les pragmas sont alors ignorés) ;
+son test tourne avec `CHUNK_REQUIRE_OMPT=1`.
 
 **Les points séquentiels.** Tout ce qui reconstruit le stockage d'un tableau est un point
 séquentiel : `resize()`, `reserve()`, `push_back()` au-delà de la capacité, `clear()`,
@@ -442,6 +446,13 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   compilent pas : écrire `=`, `&=`, `|=` ou `^=`.
 - **`zero_or_value` ne compresse qu'à sa seconde valeur déclarée.** Sans `set_second_value()`, un
   tableau `zero_or_value` ne compresse qu'à zéro.
+- **Pas de `fork()` sans `exec`.** Un fils créé par `fork()` après que le père a créé son premier
+  tableau ne doit pas utiliser la bibliothèque : il n'a qu'un thread, et un verrou qu'un autre
+  thread du père tenait à cet instant (allocateur, log) reste pris, si bien que sa première
+  allocation ou ligne de log peut bloquer pour de bon ; avec le backend std, sa première équipe
+  attend des workers qui n'existent plus. `fork()` suivi d'un `exec` (`system()`, `popen()`,
+  `posix_spawn()`) ne pose pas de problème. Avec le `multiprocessing` de Python, prendre la méthode
+  de démarrage `spawn` ou `forkserver`.
 - **Mesurer la mémoire avec le bon outil.** `VmRSS` est en retard à plusieurs threads : voir
   [mesures_performance_fr.md](mesures_performance_fr.md).
 

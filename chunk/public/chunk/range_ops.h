@@ -242,11 +242,13 @@ template <typename Arr, typename ChunkClass>
         using T         = Arr::value_type;
         auto proxy      = arr.element_proxy(static_cast<IndexType>(c_begin));
         // counter_says_full(): a partial last chunk folds on its elements below size().
-        const bool first = proxy.counter_says_full(ch.get_n_first_value());
-        if (const bool second =
-                !first && proxy.counter_says_full(ch.get_n_second_value()) &&
-                !same_value(static_cast<T>(arr.second_value()), static_cast<T>(ChunkClass::first_value));
-            !first && !second)
+        // There the counters also count the tail, which keeps the old constant: BOTH
+        // may say full, and manage_full_*() confirms on the elements below size(). A
+        // refused first constant must not hide the second.
+        const bool first  = proxy.counter_says_full(ch.get_n_first_value());
+        const bool second = proxy.counter_says_full(ch.get_n_second_value()) &&
+                            !same_value(static_cast<T>(arr.second_value()), static_cast<T>(ChunkClass::first_value));
+        if (!first && !second)
         {
             return false;
         }
@@ -262,15 +264,16 @@ template <typename Arr, typename ChunkClass>
             shrink_array::set_thread_chunk_size(chunk_sz);
             shrink_array::set_thread_alloc_key(proxy.alloc_key());
         }
+        const T* const before = ch.values_load(); // a fold moves the pointer to a constant
         if (first)
         {
             proxy.manage_full_first_value();
         }
-        else
+        if (second && ch.values_load() == before)
         {
             proxy.manage_full_second_value();
         }
-        return true;
+        return ch.values_load() != before;
     }
     else if constexpr (track_zeros_v<Arr>)
     {
@@ -662,16 +665,20 @@ void packed_chunk_store(Arr&         arr,
         // no pass to queue for -- so do what that last write would have done.
         // The counters count the whole buffer; the fold test is the element path's,
         // counter_says_full(), which folds a partial last chunk on its bits below size().
+        // There both counts may say full (the tail keeps the old constant), and
+        // manage_full_*() confirms on the bits below size(): a refused one must not hide
+        // the other.
         const auto ones   = static_cast<CounterValueT>(bits::count_ones(words, chunk_sz));
         const auto zeroes = static_cast<CounterValueT>(static_cast<CounterValueT>(chunk_sz) - ones);
         ch.set_n_val_eq_first_value(zeroes);
         ch.set_n_val_eq_second_value(ones);
-        auto proxy = arr.element_proxy(static_cast<IndexType>(c_begin));
+        auto       proxy  = arr.element_proxy(static_cast<IndexType>(c_begin));
+        const auto before = ch.values_load(); // a fold moves the pointer to a constant
         if (proxy.counter_says_full(ones))
         {
             proxy.manage_full_second_value();
         }
-        else if (proxy.counter_says_full(zeroes))
+        if (ch.values_load() == before && proxy.counter_says_full(zeroes))
         {
             proxy.manage_full_first_value();
         }

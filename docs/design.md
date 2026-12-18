@@ -470,6 +470,10 @@ the phase contract in force is that of [chunk/phases.h](../chunk/public/chunk/ph
   - *motifs shorter than a chunk* (a stride that does not divide the chunk size, an offset that
     grows inside the chunk) are not covered: `chunk[j] = P[j mod s] + (j div s) * step` would be
     a second kind of motif, to be measured on real connectivities first.
+- **No `fork()` handling**: no pthread_atfork handler takes the allocator and log locks or
+  resets the std team pool, so a child forked after the first array must not use the library
+  (`fork()` then `exec` is fine; [getting_started.md](getting_started.md) §6). Handling it would
+  mean about ten locks taken in a fixed order around the fork, and a pool rebuilt in the child.
 - **The models** cover small configurations (a few writers or readers, one chunk, one pass): they
   are not a proof for any number of threads.
 

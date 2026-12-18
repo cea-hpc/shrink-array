@@ -220,6 +220,24 @@ struct ZeroAnyFamily<pattern::Chunk<T>> : std::true_type
 template <typename ChunkT>
 inline constexpr bool is_zero_any_family_v = ZeroAnyFamily<ChunkT>::value;
 
+/// @brief Is @p ChunkT a zero::Chunk? Dispatch on the type, never on
+///        chunk_config::use_zero: a build may contain several variants.
+template <typename ChunkT>
+inline constexpr bool is_zero_chunk_v = false;
+
+/// @brief zero::Chunk<T>.
+template <typename T>
+inline constexpr bool is_zero_chunk_v<zero::Chunk<T>> = true;
+
+/// @brief Is @p ChunkT a zero_or_value::Chunk? As is_zero_chunk_v: the type, not
+///        chunk_config::use_zero_or_value.
+template <typename ChunkT>
+inline constexpr bool is_zero_or_value_chunk_v = false;
+
+/// @brief zero_or_value::Chunk<T>.
+template <typename T>
+inline constexpr bool is_zero_or_value_chunk_v<zero_or_value::Chunk<T>> = true;
+
 // ============================================================================
 // 5. THE MOTIF STATE
 // ============================================================================
