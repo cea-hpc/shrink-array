@@ -3,9 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Every SonarQube Cloud issue of a branch, in one JSON or CSV file.
 
-The analysis is .github/workflows/sonar.yml's (project phil12692_shrink-array
-until cea-hpc_shrink-array exists);
-this fetches its issues through the Web API (api/issues/search), page after
+The analysis is .github/workflows/sonar.yml's; this fetches its issues through the Web API (api/issues/search), page after
 page, with the rule names, and writes them sorted by file and line. A summary
 by severity and by rule goes to stderr.
 
@@ -18,8 +16,8 @@ Usage: scripts/sonar_export.py [--branch develop] [--format json|csv]
               under "hotspots" (CSV: as rows of type SECURITY_HOTSPOT)
   -o FILE     where to write (default: stdout)
   --project   the project key (default: $SONAR_PROJECT_KEY, else
-              phil12692_shrink-array, the analysed one until cea-hpc's
-              organisation imports the project)
+              sonar.projectKey of sonar-project.properties, as the
+              workflow's default)
 
 Environment:
   SONAR_TOKEN  a user token (sonarcloud.io, My Account, Security). The project
@@ -43,7 +41,21 @@ import subprocess
 import sys
 import urllib.parse
 
-DEFAULT_PROJECT = os.environ.get("SONAR_PROJECT_KEY") or "phil12692_shrink-array"
+def properties_project_key():
+    """sonar.projectKey of the repository's sonar-project.properties, or None."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sonar-project.properties")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                key, sep, value = line.partition("=")
+                if sep and key.strip() == "sonar.projectKey":
+                    return value.strip()
+    except OSError:
+        pass
+    return None
+
+
+DEFAULT_PROJECT = os.environ.get("SONAR_PROJECT_KEY") or properties_project_key()
 PAGE_SIZE = 500
 API_LIMIT = 10000
 
@@ -151,7 +163,7 @@ def all_hotspots(host, project, branch):
 
 
 def file_of(component):
-    """phil12692_shrink-array:chunk/x.h -> chunk/x.h"""
+    """<project key>:chunk/x.h -> chunk/x.h"""
     return component.split(":", 1)[1] if ":" in component else component
 
 
