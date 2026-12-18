@@ -81,8 +81,8 @@ void SizeClassLadder::clear_free_batch(int thr_rank)
 {
     for (int k = 0; k < free_batch().n_batched[thr_rank]; ++k)
     {
-        const int szl  = free_batch().batched_sizes[thr_rank][k];
-        void*     ptrl = free_batch().batched_blocks[thr_rank][k];
+        const int   szl  = free_batch().batched_sizes[thr_rank][k];
+        void* const ptrl = free_batch().batched_blocks[thr_rank][k];
         free_block_with_int(szl, ptrl);
     }
 }

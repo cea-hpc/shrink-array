@@ -678,7 +678,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
             // behind the large-operand operator='s `const U&`.
             using CtxType = ArithmeticAffectationContext<T, std::remove_cvref_t<U>, ChunkType, Derived>;
 
-            auto* ctx = pool_new_ctx<CtxType>(static_cast<Derived&>(*this), value, ptr_on_array_);
+            auto* const ctx = pool_new_ctx<CtxType>(static_cast<Derived&>(*this), value, ptr_on_array_);
 
             auto lbd_equal_asynch = [ctx] // the operand lives in the context: no second copy in the closure
             {
@@ -708,7 +708,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
                         }
                     }
 
-                    T* values_before = chunk.values_load();
+                    T* const values_before = chunk.values_load();
 
                     // Pre-store guard: ensure values_before is a heap buffer.
                     if (chunk.is_constant_ptr(values_before)) [[unlikely]]
@@ -891,7 +891,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_
 
         const InT<T> v_old = Base::read_values_async(ctx);
 
-        T* values_before = ctx->chunk.values_load();
+        T* const values_before = ctx->chunk.values_load();
 
         if (ctx->chunk.is_constant_ptr(values_before)) [[unlikely]]
         {
@@ -1238,7 +1238,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
         // by the post-store test.
         const InT<T> v_old = Base::read_values_async(ctx);
 
-        T* values_before = ctx->chunk.values_load();
+        T* const values_before = ctx->chunk.values_load();
 
         if (ctx->chunk.is_constant_ptr(values_before)) [[unlikely]]
         {

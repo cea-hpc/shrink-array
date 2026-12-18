@@ -123,7 +123,7 @@ template <typename T>
 [[nodiscard]] T* svcalloc_align(std::size_t count) noexcept
 {
     assert(count != 0);
-    void* ptr = fast_alloc::detail::aligned_or_die("svcalloc_align", count, sizeof(T));
+    void* const ptr = fast_alloc::detail::aligned_or_die("svcalloc_align", count, sizeof(T));
     std::memset(ptr, 0, count * sizeof(T)); // count * sizeof(T) checked by aligned_or_die
     return static_cast<T*>(ptr);
 }
@@ -141,7 +141,7 @@ template <typename T>
 [[nodiscard]] T* svalloc(std::size_t count) noexcept
 {
     assert(count != 0);
-    void* ptr = std::malloc(fast_alloc::checked_bytes("svalloc", count, sizeof(T)));
+    void* const ptr = std::malloc(fast_alloc::checked_bytes("svalloc", count, sizeof(T)));
     fast_alloc::detail::check_malloc(ptr, "svalloc", count, sizeof(T));
     return static_cast<T*>(ptr);
 }
@@ -153,7 +153,7 @@ template <typename T>
 {
     assert(count != 0);
     (void)fast_alloc::checked_bytes("svcalloc", count, sizeof(T)); // the overflow message, before calloc's null
-    void* ptr = std::calloc(count, sizeof(T));
+    void* const ptr = std::calloc(count, sizeof(T));
     fast_alloc::detail::check_malloc(ptr, "svcalloc", count, sizeof(T));
     return static_cast<T*>(ptr);
 }

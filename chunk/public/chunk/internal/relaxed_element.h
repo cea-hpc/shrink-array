@@ -235,7 +235,8 @@ void store_parts_relaxed(T* ptr, const T& value) noexcept
     }
     else if constexpr (is_std_complex<T>::value)
     {
-        auto* part = reinterpret_cast<typename T::value_type*>(ptr); // NOSONAR(cpp:S3630) see load_parts_relaxed()
+        auto* const part =
+            reinterpret_cast<typename T::value_type*>(ptr); // NOSONAR(cpp:S3630) see load_parts_relaxed()
         store_element_relaxed(part, value.real());
         store_element_relaxed(part + 1, value.imag());
     }

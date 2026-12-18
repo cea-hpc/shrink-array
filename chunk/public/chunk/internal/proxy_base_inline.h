@@ -804,7 +804,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
 {
     // This const guards the proxy, not the array: enqueueing marks the array's
     // dirty bitset now, the write itself replays at the phase end.
-    auto* arr = const_cast<ArrayChunkForT<ChunkT>*>(ptr_on_array_); // NOSONAR(cpp:S859)
+    auto* const arr = const_cast<ArrayChunkForT<ChunkT>*>(ptr_on_array_); // NOSONAR(cpp:S859)
     arr->mark_chunk_dirty(ctx->chunk_index);
     inc_chunk_gate_deferred<ChunkT>();
 
@@ -817,8 +817,8 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
     // This rank now holds a write of that array: its teardown must drain it.
     internal::ArrayUsers<ChunkT>::note(ctx->array_id, thr_rank);
 
-    using OpType = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
-    auto* op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);
+    using OpType       = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
+    auto* const op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);
 
     chunk_.to_be_queued_for_deferred_processing(thr_rank, ctx->elem_offset, op_ptr);
     CompressionManagerType::record_enqueue_deferred(thr_rank, ctx->chunk);
@@ -854,7 +854,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(const U& operand, O
         std::conditional_t<is_simple_proxy<ProxyType>::value, ArithmeticOperationProxyContext<T, Op, OperandT>,
                            ArithmeticOperationContext<T, Op, ChunkT, ProxyType, OperandT>>;
 
-    auto* ctx = pool_new_ctx<CtxType>(derived(), static_cast<OperandT>(operand), operation, ptr_on_array_);
+    auto* const ctx = pool_new_ctx<CtxType>(derived(), static_cast<OperandT>(operand), operation, ptr_on_array_);
 
     auto op_async = [ctx, body = std::forward<AsyncBody>(async_body)]() mutable
     {
@@ -1316,11 +1316,11 @@ void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(SyncOp sync_op, [[ma
         {
             using ProxyType = std::remove_reference_t<decltype(derived())>;
 
-            using CtxType = std::conditional_t<is_simple_proxy<ProxyType>::value,
-                                               ArithmeticProxyContext<T>,              // Proxy<T>
-                                               ArithmeticContext<T, ChunkT, ProxyType> // the second-value proxies
-                                               >;
-            auto* ctx     = pool_new_ctx<CtxType>(derived(), ptr_on_array_);
+            using CtxType   = std::conditional_t<is_simple_proxy<ProxyType>::value,
+                                                 ArithmeticProxyContext<T>,              // Proxy<T>
+                                                 ArithmeticContext<T, ChunkT, ProxyType> // the second-value proxies
+                                                 >;
+            auto* const ctx = pool_new_ctx<CtxType>(derived(), ptr_on_array_);
 
             // Rebuild a fresh proxy at replay time.
             auto write_body = [ctx, op = std::move(async_op)]() mutable // async_op: by value

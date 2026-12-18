@@ -127,7 +127,7 @@ void zero::Chunk<T>::compress_sweep_rank(int thr)
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
     for (auto& tup : chunk_t)
     {
-        auto* chunk_p = std::get<0>(tup);
+        auto* const chunk_p = std::get<0>(tup);
         if constexpr (build_config::chunk_dynamic)
         {
             shrink_array::set_thread_chunk_size(std::get<3>(tup).count());
@@ -328,7 +328,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
     for (const auto& tup : compressible_chunks)
     {
-        auto* chunk_ptr = std::get<0>(tup);
+        auto* const chunk_ptr = std::get<0>(tup);
 
         if constexpr (build_config::chunk_dynamic)
         {
@@ -392,7 +392,7 @@ void zero::Chunk<T>::block_clear([[maybe_unused]] int thr_rank)
 template <typename T, typename Derived, bool Enabled>
 void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant(int thr_rank)
 {
-    T* old = try_mark_const_and_get_old();
+    T* const old = try_mark_const_and_get_old();
     if (old)
     {
         if constexpr (chunk_config::stats)
@@ -504,7 +504,7 @@ void zero::ChunkThreadPolicy<T, Derived, false>::release_buffer(bool count_relea
 template <typename T, typename Derived, bool Enabled>
 T* zero::ChunkThreadPolicy<T, Derived, Enabled>::try_mark_const_and_get_old()
 {
-    T* old = Base::values_load();
+    T* const old = Base::values_load();
     if (old == Base::first_value_ptr()) [[unlikely]]
     {
         return nullptr;
@@ -550,7 +550,7 @@ zero::Chunk<T>& zero::Chunk<T>::operator=(const Chunk<T>& other)
 
     if constexpr (build_config::threaded)
     {
-        T* loaded_value = other.values_.load();
+        T* const loaded_value = other.values_.load();
         values_.store(loaded_value);
     }
     else

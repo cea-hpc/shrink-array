@@ -148,7 +148,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_deferred(int thr)
     // Do not test emptiness here: flush_chunk_all_ranks erases from this set under the
     // rank-thr shard, so an unlocked .empty() is a data race. Checked under the lock below.
 
-    auto* arr = ChunkT::get_deferred_ops();
+    auto* const arr = ChunkT::get_deferred_ops();
     if (arr == nullptr)
     {
         return false;
@@ -342,7 +342,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_deferred(int thr)
 template <typename T, typename ChunkT, bool Enabled>
 bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(ChunkT* chunk, bool self_only) noexcept
 {
-    auto* arr = ChunkT::get_deferred_ops();
+    auto* const arr = ChunkT::get_deferred_ops();
     if (arr == nullptr)
     {
         return false;
@@ -496,7 +496,7 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::erase_own_rank_op(int  
                                                                            ChunkT* chunk,
                                                                            int     elem_offset) noexcept
 {
-    auto* arr = ChunkT::get_deferred_ops();
+    auto* const arr = ChunkT::get_deferred_ops();
     if (arr == nullptr)
     {
         return;
@@ -518,7 +518,7 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::erase_own_rank_op(int  
     {
         return;
     }
-    auto* op_map = ops_map_ptr.get();
+    auto* const op_map = ops_map_ptr.get();
 
     const auto it_op = op_map->find(elem_offset);
     if (it_op == op_map->end())

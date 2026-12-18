@@ -702,7 +702,7 @@ void sl_delete_all(Node* block, Node* block_full, Node* const* block_empty, int 
     {
         while (list != nullptr)
         {
-            Node* next = list->next;
+            Node* const next = list->next;
             delete list;
             list = next;
         }
@@ -1447,7 +1447,7 @@ class TCTypeAllocatorEBC
      */
     void free_elem(const void* ptr)
     {
-        auto* slab = SlabType::addr_to_block(ptr);
+        auto* const slab = SlabType::addr_to_block(ptr);
 
         const int elem = slab->num_block(ptr);
 
@@ -1462,7 +1462,7 @@ class TCTypeAllocatorEBC
      */
     void free_elem_pow2(const void* ptr) noexcept
     {
-        auto* slab = SlabType::addr_to_block(ptr);
+        auto* const slab = SlabType::addr_to_block(ptr);
 
         const int elem = slab->num_block_pow2(ptr);
 

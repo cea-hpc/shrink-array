@@ -262,8 +262,8 @@ inline void manual_end() noexcept
 {
     chunk_level0_release(); // level 0 too: the next phase may be another host thread's (pmp_chunk.h)
     // Every rank handed out so far (serial builds: 1), a seq_cst load of the registry's high-water mark.
-    const int bound   = CHUNK_PMP_RANK_BOUND;
-    auto*     holders = rank_holders();
+    const int   bound   = CHUNK_PMP_RANK_BOUND;
+    auto* const holders = rank_holders();
     for (int r = 0; r < bound; ++r)
     {
         holders[r].store(nullptr, std::memory_order_relaxed);

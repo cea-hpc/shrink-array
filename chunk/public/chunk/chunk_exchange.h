@@ -268,9 +268,9 @@ template <ExchangeableArray Arr>
         // second-value slot, type table, values pointer), minus the buffer:
         // array_chunk_rechunk_refill_inline.h, Refill::install_second_value(). bool registers
         // nothing: its one second value is a shared block of true.
-        const int  array_id = arr.array_id_;
-        const auto psv      = ProxyType::BaseSpec::get_array_second_value(array_id, static_cast<int>(index));
-        ConstSlot* ptc      = &ProxyType::const_slots[array_id][index];
+        const int        array_id = arr.array_id_;
+        const auto       psv      = ProxyType::BaseSpec::get_array_second_value(array_id, static_cast<int>(index));
+        ConstSlot* const ptc      = &ProxyType::const_slots[array_id][index];
         if (!ProxyType::allows_second_value(array_id, state.value))
         {
             // Outside the array's CompressOnly list: as elements, the chunk materialised.

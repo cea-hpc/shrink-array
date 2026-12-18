@@ -885,7 +885,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Initialize the current chunk's memory block
     void init_block() noexcept
     {
-        T* val = values_load();
+        T* const val = values_load();
         init_block(val);
     }
 
@@ -905,7 +905,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @param thr_rank Calling thread's rank; forwarded to free_values(T*, int).
     void free_values([[maybe_unused]] int thr_rank = 0)
     {
-        T* ptr = values_load();
+        T* const ptr = values_load();
         free_values(ptr, thr_rank);
     }
 

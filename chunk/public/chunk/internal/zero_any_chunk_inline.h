@@ -264,7 +264,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         const int chunk_index = std::get<1>(tup);
         const int array_id    = std::get<2>(tup);
 
-        auto* chunk_ptr = std::get<0>(tup);
+        auto* const chunk_ptr = std::get<0>(tup);
 
         // Per-chunk geometry pin -- see this function's header comment.
         if constexpr (build_config::chunk_dynamic)
@@ -272,7 +272,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             shrink_array::set_thread_chunk_size(std::get<3>(tup).count());
         }
 
-        ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+        ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
         // Long form in both modes: thr is 0 with OpenMP off.
         const SecondValueRef<T> second_value_slot = ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
@@ -294,7 +294,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         {
             if (!same_value(second_v, T{}))
             {
-                ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+                ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
                 // find_or_set records the second value in the chunk's slot and returns the
                 // shared array; compress_to_constant installs it as `values` (the CAS).
@@ -328,7 +328,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             // shared array of true needs no registering: compress_to_constant() takes it
             // from Holder::find_second_value_ptr().
 
-            ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+            ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
             const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
@@ -457,7 +457,7 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
         {
             const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
-            ConstSlot* const_slot = &ProxyType::const_slots[array_id][chunk_index];
+            ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
             if (compact1)
             {
                 compress_to_constant(0, const_slot, second_value_slot, thr_rank);
@@ -848,7 +848,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
             }
         };
 
-        T* values_loc = Base::allocate_chunk_internal(thr_rank, init_func);
+        T* const values_loc = Base::allocate_chunk_internal(thr_rank, init_func);
 
         Base::apply_cas_or_reclaim(values_loc, thr_rank, [this, seen, need_set_second_value](T* new_ptr)
                                    { return this->compare_and_swap(new_ptr, seen, need_set_second_value); });
@@ -884,7 +884,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bool ne
             std::fill_n(ptr, shrink_array::alloc_chunk_count(), need_set_second_value);
         };
 
-        T* values_loc = Base::allocate_chunk_internal(thr_rank, init_func);
+        T* const values_loc = Base::allocate_chunk_internal(thr_rank, init_func);
 
         Base::apply_cas_or_reclaim(values_loc, thr_rank,
                                    [this, need_set_second_value](bool* const_ptr)
@@ -1139,14 +1139,14 @@ template <typename T, typename Derived>
 [[nodiscard]] T* zero_any::ChunkConcurrentOps<T, Derived>::try_mark_const_and_get_old(int const_index,
                                                                                       T*  second_ptr) noexcept
 {
-    T* old = base()->values_load();
+    T* const old = base()->values_load();
     if (old == Base::first_value_ptr() || Holder::is_second_value_ptr(old))
     {
         return nullptr;
     }
 
-    T* new_ptr  = (const_index == 0) ? Base::first_value_ptr() : second_ptr;
-    T* expected = old;
+    T* const new_ptr  = (const_index == 0) ? Base::first_value_ptr() : second_ptr;
+    T*       expected = old;
 
     if constexpr (chunk_config::ring_log_debug)
     {
@@ -1316,7 +1316,7 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  co
     }
     if constexpr (is_not_bool)
     {
-        T* registered_ptr = Holder::find_second_value_ptr(second_value_slot.get());
+        T* const registered_ptr = Holder::find_second_value_ptr(second_value_slot.get());
         if constexpr (build_config::any_check)
         {
             if (registered_ptr == nullptr)

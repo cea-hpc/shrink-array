@@ -534,10 +534,10 @@ bool RechunkSupport<Derived, true>::Refill::install_second_value([[maybe_unused]
             // auto: SecondValueRef is not declared in every TU that
             // instantiates this file (zero_or_value_array.cpp), and the name
             // would be looked up even in a discarded branch.
-            const auto value = static_cast<T>(std::as_const(src_)[span.base]);
-            auto&      nch   = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
-            const auto psv   = ProxyType::BaseSpec::get_array_second_value(tmp_.array_id_, new_chunk);
-            ConstSlot* ptc   = &ProxyType::const_slots[tmp_.array_id_][new_chunk];
+            const auto       value = static_cast<T>(std::as_const(src_)[span.base]);
+            auto&            nch   = tmp_.chunk_list_[static_cast<std::size_t>(new_chunk)];
+            const auto       psv   = ProxyType::BaseSpec::get_array_second_value(tmp_.array_id_, new_chunk);
+            ConstSlot* const ptc   = &ProxyType::const_slots[tmp_.array_id_][new_chunk];
             // The sources hold the value, so it is registered and found, never refused; were
             // it refused (no identifier left, or outside tmp's CompressOnly list, which is
             // the source's), the span would be filled as elements.

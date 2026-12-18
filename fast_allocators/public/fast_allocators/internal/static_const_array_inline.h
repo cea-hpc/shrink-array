@@ -298,7 +298,7 @@ void* FixedSizeAllocator<ElemT>::alloc_block()
     }
     else
     {
-        void* ptr = get_block_alloc(static_cast<unsigned int>(sizeof(ElemT)));
+        void* const ptr = get_block_alloc(static_cast<unsigned int>(sizeof(ElemT)));
 
         if (ptr == nullptr)
         {

@@ -59,7 +59,7 @@ void SecondValueChunkBase<T, Derived>::block_clear_common(int                  c
         }
 
         // 2. The CAS installs the constant pointer AND returns the old heap pointer.
-        T* old = derived().try_mark_const_and_get_old(const_index, second_ptr);
+        T* const old = derived().try_mark_const_and_get_old(const_index, second_ptr);
         if (!old)
         {
             // CAS failed: another thread has already compressed this chunk.
@@ -74,7 +74,7 @@ void SecondValueChunkBase<T, Derived>::block_clear_common(int                  c
     else
     {
         // Only the thread that wins the atomic transition frees; the others return.
-        T* old = derived().try_mark_const_and_get_old(const_index, index_opt);
+        T* const old = derived().try_mark_const_and_get_old(const_index, index_opt);
         if (old)
         {
             Base::free_block_to_pool(thr_rank, old);

@@ -639,9 +639,9 @@ class GlobalVecHolder
      */
     static Segment<T>* append_segment(Segment<T>* last)
     {
-        auto* new_seg = new Segment<T>();
-        last->next    = new_seg;
-        tail          = new_seg; // keep the cached tail in sync (under insert_mutex)
+        auto* const new_seg = new Segment<T>();
+        last->next          = new_seg;
+        tail                = new_seg; // keep the cached tail in sync (under insert_mutex)
         return new_seg;
     }
 

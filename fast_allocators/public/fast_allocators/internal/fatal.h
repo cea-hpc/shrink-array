@@ -72,7 +72,7 @@ inline void print_backtrace() noexcept
     constexpr int                 max_frames = 100;
     std::array<void*, max_frames> buffer{};
     const int                     nptrs   = ::backtrace(buffer.data(), max_frames);
-    char**                        symbols = ::backtrace_symbols(buffer.data(), nptrs);
+    char** const                  symbols = ::backtrace_symbols(buffer.data(), nptrs);
     if (symbols == nullptr)
     {
         return; // backtrace_symbols could not allocate

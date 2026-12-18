@@ -382,7 +382,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
 
     for (auto& tup : vec_tuple)
     {
-        auto* chunk_t = std::get<0>(tup);
+        auto* const chunk_t = std::get<0>(tup);
         if (chunk_t)
         {
             const int chunk_index = std::get<1>(tup);
@@ -865,7 +865,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_impl(
     [[maybe_unused]] int  second_index,
     [[maybe_unused]] bool need_set_second_value) noexcept
 {
-    T* values_loc = Base::allocate_chunk_internal(thr_rank, std::forward<InitFn>(init_func));
+    T* const values_loc = Base::allocate_chunk_internal(thr_rank, std::forward<InitFn>(init_func));
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
@@ -1209,7 +1209,7 @@ template <typename T>
     {
         // PROT_NONE and not committed: only the blocks carved below are backed. The previous
         // reservation keeps its blocks (chunks hold their addresses): never unmapped.
-        void* raw =
+        void* const raw =
             mmap(nullptr, per_reservation * stride, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (raw == MAP_FAILED) [[unlikely]]
         {
@@ -1337,7 +1337,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap(T*   v
         // One CAS against the precise expected pointer (see zero_any::Chunk::compare_and_swap): two
         // CAS combined with && could succeed on the wrong side after a first_value <-> second_value
         // race, installing a buffer whose init does not match the observed state.
-        T* expected = expected_second_value ? BaseSpec::second_value_ptr(second_index) : Base::first_value_ptr();
+        T* const expected = expected_second_value ? BaseSpec::second_value_ptr(second_index) : Base::first_value_ptr();
         return Base::compare_and_swap_gen(values_loc, expected);
     }
     else
@@ -1354,7 +1354,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap_bool(T
 {
     if constexpr (is_bool)
     {
-        T* expected = expected_second_value ? BaseSpec::second_value_ptr() : Base::first_value_ptr();
+        T* const expected = expected_second_value ? BaseSpec::second_value_ptr() : Base::first_value_ptr();
         return Base::compare_and_swap_gen(values_loc, expected);
     }
     else
@@ -1407,7 +1407,7 @@ zero_or_value::Chunk<T>& zero_or_value::Chunk<T>::operator=(const Chunk<T>& othe
 
     if constexpr (build_config::threaded)
     {
-        T* loaded_value = other.values.load();
+        T* const loaded_value = other.values.load();
         values_.store(loaded_value);
     }
     else
@@ -1667,7 +1667,7 @@ void zero_or_value::Chunk<T>::values_store(T* ptr) noexcept
 template <typename T>
 [[nodiscard]] T* zero_or_value::Chunk<T>::try_mark_const_and_get_old(int const_index, int second_index)
 {
-    T* old = Base::values_load();
+    T* const old = Base::values_load();
     if constexpr (is_bool)
     {
         if (old == Base::first_value_ptr() || BaseSpec::is_second_value(old)) [[unlikely]]

@@ -100,7 +100,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush(bool in_paralle
         // Defensive drain, every build: log leftovers (enqueued but never drained by
         // flush_deferred), then execute them and clear the maps. Do not just destroy the
         // maps: the writes they hold would be dropped silently.
-        auto* arr = storage.get();
+        auto* const arr = storage.get();
         if (arr)
         {
             const int max_thr = CHUNK_PMP_RANK_BOUND;

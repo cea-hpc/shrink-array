@@ -740,7 +740,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
                         // The size read here, not captured: stats builds only use it.
                         add_chunk_released<ChunkType>(1, chunk_buffer_bytes<ChunkType, T>(this->size_policy_.size()));
                     }
-                    T* values_loc = chunk_list_[j].values_;
+                    T* const values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");
                     lbf.push_back(values_loc);
                     // Neutralise, as clear_core(): the buffer belongs to the
