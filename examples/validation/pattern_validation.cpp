@@ -143,7 +143,7 @@
 #include "chunk/range_ops.h"             // fill_range (M), copy_range, copy_range_mt, transform_ranges_mt (U)
 #include "chunk/chunk_size_advisor.h"    // ChunkSizeAdvisor (R, S)
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero_any, build_config::needs_explicit_phases
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/phases.h"                // finalize_parallel_phase
@@ -1042,7 +1042,6 @@ static void advisor_motif_forecast(const char* tname, long nch)
     }
 }
 
-/// @brief H (see the file comment): the registry shared with zero_any.
 /// @brief T (see the file comment): install_motif() on a full motif region. Takes
 ///        every segment of MotifRegion<T>: T must be a type no other case uses. Then V,
 ///        the reclaim that gives them back.
@@ -1195,6 +1194,7 @@ static void raw_store_stopped(const char* self)
     }
 }
 
+/// @brief H (see the file comment): the registry shared with zero_any.
 static void shared_registry(long nch)
 {
     using Za       = zero_any::Array<int, long>;

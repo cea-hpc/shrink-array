@@ -336,8 +336,9 @@ one, on a team of the backend. `phases.h` states the contract.
    - a region is `bench_par::region(body)`, `body(Team& t)` on a team of
      `pmp::team` (OpenMP: a `#pragma omp parallel` calling the body);
    - a loop is a header macro, `BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e)`
-     and its schedules (`_STATIC`, `_BLOCK` for `schedule(static,
-     sched_blk)`, `_ROUND_ROBIN` for `schedule(static, 1)`), then the body.
+     and its schedules (`BENCH_FOR_BLOCK_NOWAIT_SCALAR` for `schedule(static,
+     sched_blk)`, `BENCH_FOR_ROUND_ROBIN_NOWAIT` for `schedule(static, 1)`),
+     then the body.
      OpenMP: the pragma the loop had, unchanged, and
      `for (Int i = (b); i < (e); ++i)` -- the worksharing the compiler sees is
      the same orphaned `omp for`. Std and serial: the calling thread's share,

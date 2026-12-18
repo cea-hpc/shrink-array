@@ -23,8 +23,8 @@
 // CHECK_OPTIM): a write proxy used after its array rebuilt its storage stops
 // with an invariant failure instead of reading or writing released chunks.
 //
-// A proxy holds references into the array's chunks (README, "The write
-// proxy"). `auto v = a[i];` keeps one -- where std::vector's auto copies --
+// A proxy holds references into the array's chunks (docs/api.md, section 4,
+// "The write proxy"). `auto v = a[i];` keeps one -- where std::vector's auto copies --
 // and every operation that rebuilds the storage leaves it dangling: resize,
 // reserve, shrink_to_fit, clear, assign, swap, a copy or move assignment, a
 // re-chunk. The array counts those rebuilds (storage_generation_), operator[]
@@ -46,7 +46,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // build_config::chunk_dynamic, any_check
 #include "chunk/print.h"                 // shrink_array::println
 

@@ -95,7 +95,7 @@ class MultiMatAlgo
     }
 
     // The concrete array behind material `mat` of a MultiArray: the one the
-    // container names (vec_dir / vec_chunk), so a MultiArray of presence
+    // container names (VecDir / VecChunk), so a MultiArray of presence
     // fractions hands out its MatZeroOrValueArray the same way a field hands out its
     // MatZeroArray.
 

@@ -132,7 +132,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero_or_value*, build_config::use_openmp
 #include "chunk/internal/test_hooks.h"   // test_hooks::read_delay_* / pass_delay_*
 #include "chunk/internal/read_reclaim.h" // read_reclaim::optimistic_retries
@@ -154,8 +154,8 @@ static_assert(build_config::use_openmp, "read_reclaim_validation needs an OpenMP
 using Arr   = Array<double>;
 using Index = Arr::IndexType;
 
-// Victims per writer: twice the largest in-region trigger floor (zero_or_value:
-// 2000), so a single sweep crosses it on every variant.
+// Victims per writer: well above the largest in-region trigger floor (zero_or_value /
+// zero_any: 500), so a single sweep crosses it on every variant.
 constexpr long n_victims   = 4096;
 constexpr long n_polluters = 512;
 constexpr long per_writer  = n_victims + n_polluters;

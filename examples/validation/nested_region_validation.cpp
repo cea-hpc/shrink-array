@@ -23,7 +23,7 @@
 // nested parallel region.
 //
 // The library indexes its per-thread structures (candidate lists, deferred-op
-// queues) with a rank cached in thread-local storage (__fast_omp_rank): the
+// queues) with a rank cached in thread-local storage (g_fast_omp_rank, internal/pmp_chunk.h): the
 // thread's rank in the active team (omp_get_ancestor_thread_num when nested),
 // cleared at the end of each implicit task. Caching omp_get_thread_num() --
 // the rank in the INNERMOST team -- would bring a thread of the outer team
@@ -80,7 +80,7 @@
 #include "chunk/print.h"                 // shrink_array::println
 #include "chunk/internal/test_hooks.h"   // force_defer_every, forced_deferrals (C, D)
 
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h" // release_chunk_pools
 #include "validation_harness.h"        // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h"        // Array, variant_name, begin_phase / end_phase
 

@@ -85,7 +85,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/internal/pmp_chunk.h"    // pmp::*, CHUNK_PMP_* (THREAD_CAPACITY: the registry), get_thr_rank_fast
 #include "chunk/threads.h"               // shrink_array::thread_rank (each piece's rank, against the registry's)
 #include "chunk/tbb_adaptor.h"           // shrink_array::tbb::parallel_for, phase_body, use_tbb_for_library_teams
@@ -514,7 +514,6 @@ int nested(const char* label, long N, int phases, const Scenario<T>& sc)
     return fails == 0 ? 0 : 1;
 }
 
-/// A body that throws: the exception reaches the caller, the phase is closed.
 /// @brief A call leaves nothing for a later pass: chunks written varied, then put back to T{}
 ///        by a second call, are folded when it returns -- on the serial backend too, where
 ///        finalize_parallel_phase() drains the zero_any family's backlog (audit B7).
@@ -539,6 +538,7 @@ int folded_by_the_call(const char* label, const Scenario<T>& sc)
     return left == 0 ? 0 : 1;
 }
 
+/// A body that throws: the exception reaches the caller, the phase is closed.
 template <typename T>
 int throwing_body(const char* label, long N, const Scenario<T>& sc)
 {
