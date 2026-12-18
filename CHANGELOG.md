@@ -135,6 +135,19 @@ the tag's checksum to the recipe.
   keep it; a program that wants `std::printf("%f", a[i])` refused by GCC adds it (`docs/api.md`)
   (audit D4).
 
+- Installation and configuration (audit D6): the exported targets files are installed with the
+  `chunk-devel` / `fast_allocators-devel` components of the config files that include them (a
+  per-component install missed them); the exported include directory is `CMAKE_INSTALL_INCLUDEDIR`,
+  not a hard-coded `include`; `CHUNK_DEFAULT_SIZE` is empty by default and worked out at every
+  configure, so it follows `CHUNK_STATIC_SIZES` when the list changes (a value no longer in the list
+  is reported and replaced by the first size); nvc++ gets `-Kieee`, which a test of the compiler
+  identifier `PGI` (`NVHPC` since CMake 3.20) never gave it.
+
+- A Clang build no longer appends `-stdlib=libstdc++` after a `-stdlib=` already in
+  `CMAKE_CXX_FLAGS`: under `add_subdirectory` / FetchContent, a parent project built with libc++
+  had the library compiled against libstdc++. AppleClang is left to its own libc++ (audit A8 of
+  the build findings).
+
 - Removed: three compilation macros that no build, test or script ever set.
   `SHRINK_AGGRESSIVE_INLINE` (`__attribute__((flatten))` on the element accessors);
   `CHUNK_TUNING_LEVEL`, whose levels 1 and 2 changed zero_or_value's compression thresholds

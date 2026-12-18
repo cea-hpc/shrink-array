@@ -20,6 +20,10 @@ set(CHUNK_PATCH_VERSION ${shrink_array_VERSION_PATCH})
 set(CHUNK_VERSION
         ${CHUNK_MAJOR_VERSION}.${CHUNK_MINOR_VERSION}.${CHUNK_PATCH_VERSION})
 
+# CMAKE_INSTALL_INCLUDEDIR / LIBDIR: before the targets, whose INSTALL_INTERFACE
+# names the include directory.
+include(GNUInstallDirs)
+
 if (CHUNK_OMP)
   find_package(OpenMP REQUIRED)
 endif ()
@@ -645,7 +649,7 @@ function(chunk_add_variant target_name variant_define size is_dyn)
           PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/public>
           $<BUILD_INTERFACE:${CHUNK_GENERATED_INCLUDE_DIR}>
           $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/third_party>
-          $<INSTALL_INTERFACE:include>)
+          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
   # The soname says what find_package() says (_chunk_compatibility below): at
   # 0.x a MINOR release may break, so 0.3 and 0.4 must not share
@@ -710,9 +714,26 @@ endforeach()
 # the failure only shows up at compile time — hence these explicit wrappers.
 # INTERFACE wrappers (not ALIASes) so usage requirements propagate reliably
 # across directory scopes.
+# The first of CHUNK_STATIC_SIZES unless the user names another. The cache
+# keeps the user's choice only, empty by default, and the size is worked out at
+# every configure: it follows CHUNK_STATIC_SIZES when the list changes instead
+# of going stale. A value no longer in the list (a cache of an older
+# configuration) is reported and replaced by the first size.
 list(GET CHUNK_STATIC_SIZES 0 _chunk_first_size)
-set(CHUNK_DEFAULT_SIZE ${_chunk_first_size} CACHE STRING
-    "Static size bound to the bare chunk_<variant> targets.")
+set(CHUNK_DEFAULT_SIZE "" CACHE STRING
+    "Static size bound to the bare chunk_<variant> targets (empty: the first of CHUNK_STATIC_SIZES)")
+if (CHUNK_DEFAULT_SIZE STREQUAL "")
+  set(_chunk_default_size ${_chunk_first_size})
+elseif (NOT CHUNK_DEFAULT_SIZE IN_LIST CHUNK_STATIC_SIZES)
+  message(WARNING "CHUNK_DEFAULT_SIZE=${CHUNK_DEFAULT_SIZE} is not in CHUNK_STATIC_SIZES=${CHUNK_STATIC_SIZES}: "
+                  "${_chunk_first_size} is used (empty it to follow the first size)")
+  set(_chunk_default_size ${_chunk_first_size})
+else()
+  set(_chunk_default_size ${CHUNK_DEFAULT_SIZE})
+endif()
+# The worked-out size, for this directory and for the examples (a sibling).
+set(CHUNK_DEFAULT_SIZE ${_chunk_default_size})
+set(CHUNK_DEFAULT_SIZE ${_chunk_default_size} PARENT_SCOPE)
 message(STATUS "CHUNK_DEFAULT_SIZE = ${CHUNK_DEFAULT_SIZE} (bare chunk_<variant> targets)")
 
 foreach(_vname IN LISTS _chunk_variant_names)
@@ -859,7 +880,10 @@ write_basic_package_version_file(
         VERSION ${CHUNK_VERSION}
         COMPATIBILITY ${_chunk_compatibility})
 
-install(EXPORT chunk-targets NAMESPACE chunk:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/chunk/cmake)
+# In the component of the config file that includes it: a per-component install
+# (cmake --install --component chunk-devel, CPack) gets both.
+install(EXPORT chunk-targets NAMESPACE chunk:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/chunk/cmake
+        COMPONENT chunk-devel)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/chunk-config.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/chunk-config-version.cmake

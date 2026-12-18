@@ -232,11 +232,14 @@ endif()
 # The flags of one C++ compiler are for C++ only: the C targets (formal/) build
 # with the system cc when only CXX is set (compile_all.sh: CXX=icpx, nvc++...),
 # and GCC rejects -fp-model=precise, -tp=host, -xHost...
-if(CMAKE_CXX_COMPILER_ID MATCHES "PGI")
+# nvc++ is NVHPC since CMake 3.20 (PGI was never matched: no -Kieee, non-IEEE
+# floating point in the checksum comparisons).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Kieee>)
 endif()
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+# Clang itself: not AppleClang, whose only standard library is libc++.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
 
     # OFF: the standard library is the one the compiler picks by itself
     # (libstdc++ on Linux). ON asked for a libc++ most installations of Clang
@@ -259,7 +262,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             set(_chunk_default_gcc_toolchain "")
         endif()
         set(CHUNK_GCC_TOOLCHAIN_DIR "${_chunk_default_gcc_toolchain}" CACHE PATH "Path to GCC toolchain (empty: the driver's default)")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libstdc++")
+        # A -stdlib= already in CMAKE_CXX_FLAGS is the caller's (a parent project's,
+        # under add_subdirectory / FetchContent): it stays the only one. A second
+        # one after it would win, and compile the library against another standard
+        # library than the program's own files.
+        if(NOT CMAKE_CXX_FLAGS MATCHES "-stdlib=")
+            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libstdc++")
+        endif()
         if(CMAKE_CXX_FLAGS MATCHES "--gcc-toolchain=")
             # The caller's own, in CMAKE_CXX_FLAGS: a second one after it
             # would win.

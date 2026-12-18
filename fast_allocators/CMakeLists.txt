@@ -123,10 +123,12 @@ set(FAST_ALLOC_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 configure_file(public/fast_allocators/build_options.h.in
   ${FAST_ALLOC_GENERATED_INCLUDE_DIR}/fast_allocators/build_options.h @ONLY)
 
+# CMAKE_INSTALL_INCLUDEDIR: the INSTALL_INTERFACE below names it.
+include(GNUInstallDirs)
 target_include_directories(fast_allocators
   PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/public>
   $<BUILD_INTERFACE:${FAST_ALLOC_GENERATED_INCLUDE_DIR}>
-  $<INSTALL_INTERFACE:include>)
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 if (ALLOCATORS_OMP)
   target_link_libraries(fast_allocators PUBLIC OpenMP::OpenMP_CXX)
@@ -176,9 +178,11 @@ write_basic_package_version_file(fast_allocators-config-version.cmake
   VERSION ${ALLOCATORS_VERSION}
   COMPATIBILITY SameMajorVersion)
 
+# In the component of the config file that includes it (per-component installs).
 install(EXPORT fast_allocators-targets
   NAMESPACE fast_allocators::
-  DESTINATION ${CMAKE_INSTALL_LIBDIR}/fast_allocators/cmake)
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/fast_allocators/cmake
+  COMPONENT fast_allocators-devel)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/fast_allocators-config.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/fast_allocators-config-version.cmake
