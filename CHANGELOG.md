@@ -193,6 +193,14 @@ the tag's checksum to the recipe.
   out uniform and stayed materialised (3 of 4 tiles of a 40 x 40 view filled whole); it fills that
   padding too, as on the host. `kokkos_mdspan_validation`, "edge tiles, empty views".
 
+- CI: `device.yml` builds every device and Kokkos validation the configure registers (`ctest -N`,
+  as `device_check.sh`), not a hand list that had fallen behind: 10 of the 17 device validations
+  and `kokkos_mdspan_validation` were never compiled. The Kokkos examples that are no tests
+  (`kokkos_mdspan_tiles`, `kokkos_steps_bench`, `kokkos_getting_started`) are named too. The
+  Arcane facade stays out, said in the workflow: no image has Arcane with CUDA or HIP. `ci.yml`
+  runs on the gpu branch too (push and pull requests), whose shared headers had no host CI
+  before the merge into develop.
+
 - GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
   `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
   (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the

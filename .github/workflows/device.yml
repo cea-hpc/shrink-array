@@ -17,9 +17,20 @@
 # that nvcc and the newer clangs take (block_write.h), and every
 # file including array.h failed.
 #
-# Every device target is named on the command line: a target the configure
-# left out (device_convert_validation when the GCC installations differ)
-# fails the build instead of passing unseen.
+# The validations built are every test the configure registered under the
+# names device_*_validation* and kokkos_*validation (ctest -N, as
+# scripts/device_check.sh): a new one is compiled here with nothing to add.
+# The matrix's targets come on top and are named on the command line: the
+# benches and the Kokkos examples that are no tests, and the validations
+# that must be there -- a target the configure left out
+# (device_convert_validation when the GCC installations differ) fails the
+# build instead of passing unseen. clang 18 keeps a list of its own
+# (all_validations false): the targets that include array.h, without Kokkos.
+#
+# Not built here: the Arcane facade (chunk/device/arcane_adaptor.h,
+# examples/arcane), which needs an installed Arcane built with CUDA or HIP,
+# an image no registry offers; its examples are built and run by hand on the
+# GH200 and the MI300A.
 
 name: Device
 
@@ -59,11 +70,13 @@ jobs:
               '-DCMAKE_CUDA_ARCHITECTURES=75;90'
               -DCHUNK_KOKKOS_ARCH=HOPPER90
               -DCHUNK_DEVICE_KOKKOS=ON
+            all_validations: true
             targets: >-
               device_core_validation device_arena_validation device_write_validation
               device_assign_validation device_convert_validation device_bench
               device_memory_validation_zero_any device_memory_validation_zero
-              kokkos_validation kokkos_shrink_bench
+              kokkos_validation kokkos_mdspan_validation kokkos_mdspan_tiles
+              kokkos_shrink_bench kokkos_steps_bench kokkos_getting_started
           # ROCm 7.2.4 without its libraries (rocm-dev: the compiler and the HIP
           # runtime, 1.1 GB against 6.9 for -complete); gfx942 (MI300A).
           # device_core_validation is CUDA only (CUDA runtime calls).
@@ -77,11 +90,13 @@ jobs:
               -DCMAKE_HIP_FLAGS=--gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/14
               -DCHUNK_KOKKOS_ARCH=AMD_GFX942_APU
               -DCHUNK_DEVICE_KOKKOS=ON
+            all_validations: true
             targets: >-
               device_arena_validation device_write_validation
               device_assign_validation device_convert_validation device_bench
               device_memory_validation_zero_any device_memory_validation_zero
-              kokkos_validation kokkos_shrink_bench
+              kokkos_validation kokkos_mdspan_validation kokkos_mdspan_tiles
+              kokkos_shrink_bench kokkos_steps_bench kokkos_getting_started
           # clang 18 as the CUDA compiler: the oldest clang the nightly keeps
           # (oldest-compilers), on a CUDA 12 toolkit (clang 18 knows up to 12.3
           # and takes 12.6 with a warning; CUDA 13 dropped what its CMake
@@ -98,6 +113,7 @@ jobs:
               '-DCMAKE_CUDA_ARCHITECTURES=75;90'
               '-DCMAKE_CUDA_FLAGS=-Wno-unknown-cuda-version --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13'
               -DCHUNK_DEVICE_KOKKOS=OFF
+            all_validations: false
             targets: >-
               device_core_validation device_arena_validation device_write_validation
               device_assign_validation device_api_validation device_range_validation
@@ -138,7 +154,23 @@ jobs:
           -DCHUNK_DEVICE_LANGUAGE=${{ matrix.lang }}
           ${{ matrix.cmake_args }}
       - name: Build the device targets
-        run: cmake --build build --target ${{ matrix.targets }}
+        env:
+          ALL_VALIDATIONS: ${{ matrix.all_validations }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          found=""
+          if [ "$ALL_VALIDATIONS" = true ]; then
+            # Every device and Kokkos validation registered (the test is named after its executable).
+            found=$(ctest --test-dir build -N -R '^(device_.*_validation.*|kokkos_(.*_)?validation)$' |
+                    sed -n 's/^ *Test *#[0-9]*: *//p')
+            if [ -z "$found" ]; then
+              echo "::error::no device_*_validation test registered (CHUNK_DEVICE_LANGUAGE not taken?)"
+              exit 1
+            fi
+          fi
+          targets=$(printf '%s\n' $found $TARGETS | sort -u | tr '\n' ' ')
+          echo "$(echo $targets | wc -w) targets: $targets"
+          cmake --build build --target $targets
       # The stage-0 prototype (gpu/proto, docs/gpu_design.md section 13), a project of its own
       # that the design documents cite: compiled so that it stays buildable. CUDA only; its HIP
       # build (-DPROTO_HIP=ON) is not checked here. The library's CHUNK_* arguments go unused.
