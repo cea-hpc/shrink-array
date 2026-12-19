@@ -88,14 +88,15 @@
 #include <atomic>      // std::atomic_ref (take_host)
 #include <cstddef>     // std::size_t
 #include <cstdlib>     // std::getenv (CHUNK_VM_ARENA)
+#include <cstring>     // std::memcpy, std::memset (a host phase's growth)
 #include <numeric>     // std::iota
 #include <stdexcept>   // std::runtime_error
 #include <type_traits> // std::is_trivially_copyable_v
 #include <utility>     // std::move
 #include <vector>      // std::vector
 
-#include "chunk/device/atomics.h"       // fetch_add, fetch_and, fetch_or, fetch_max, load
-#include "chunk/device/backend.h"       // allocate, release, zero, copy, synchronize, VmRange
+#include "chunk/device/atomics.h" // fetch_add, fetch_and, fetch_or, fetch_max, load
+#include "chunk/device/backend.h" // allocate, release, zero, copy, synchronize, concurrent_managed_access, VmRange
 #include "chunk/internal/host_device.h" // CHUNK_HD
 
 namespace shrink_array::device
@@ -293,8 +294,10 @@ class DeviceArena
     }
 
     /// @brief A new arena of @p more buffers, tried first by take(); in a virtual range, @p more
-    ///        buffers at least mapped at its end (rounded up to the granule). Between phases only.
-    void grow(unsigned long long more);
+    ///        buffers at least mapped at its end (rounded up to the granule). Between phases, or in
+    ///        a host phase with @p host_phase true: the device idle, no take_host() meanwhile,
+    ///        other host threads on the descriptors and buffers.
+    void grow(unsigned long long more, bool host_phase = false);
 
     /// @brief Whether the first arena is a virtual range that grows in place (see the
     ///        constructor). Once it is full, arenas follow it: arenas() > 1. False once a first
@@ -390,8 +393,9 @@ class DeviceArena
     /// @brief release_free() of the one arena of a virtual range: its newest pieces.
     unsigned long long release_in_place(unsigned long long keep, unsigned long long* in_use_after);
 
-    /// @brief The free stack able to hold @p entries (the old ones kept at their offsets).
-    void fit_stack(unsigned long long entries);
+    /// @brief The free stack able to hold @p entries (the old ones kept at their offsets), copied
+    ///        by the host if @p by_host.
+    void fit_stack(unsigned long long entries, bool by_host = false);
 
     VmRange vm_; ///< the first arena's addresses, if in_place()
 #if defined(CHUNK_EXP_ARENA_STATS)
@@ -864,6 +868,32 @@ namespace detail
     return v;
 }
 
+/// @brief zero(), by the host if @p by_host (managed memory, the device idle).
+template <typename U>
+void zero_by(U* p, std::size_t n, bool by_host)
+{
+    static_assert(std::is_trivially_copyable_v<U>);
+    if (by_host)
+    {
+        std::memset(static_cast<void*>(p), 0, n * sizeof(U));
+        return;
+    }
+    zero(p, n);
+}
+
+/// @brief copy(), by the host if @p by_host (both sides host readable, the device idle).
+template <typename U>
+void copy_by(U* dst, const U* src, std::size_t n, bool by_host)
+{
+    static_assert(std::is_trivially_copyable_v<U>);
+    if (by_host)
+    {
+        std::memcpy(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(U));
+        return;
+    }
+    copy(dst, src, n);
+}
+
 } // namespace detail
 
 /// @details The range reserves twice @p max_buffers: an array holds more than a buffer per chunk
@@ -907,8 +937,11 @@ DeviceArena<T, S>::~DeviceArena() = default;
 
 /// @details The free stack grows with the arenas: the old segments are copied at the same
 ///          offsets (they may hold buffers given back), the new arena's segment follows.
+///          In a host phase on a GPU without concurrent managed access the host zeroes and copies
+///          the new blocks itself: a device memset or copy of one managed block takes every
+///          managed page away from the host, and the threads writing elsewhere fault.
 template <typename T, unsigned int S>
-void DeviceArena<T, S>::grow(unsigned long long more)
+void DeviceArena<T, S>::grow(unsigned long long more, bool host_phase)
 {
     if (more == 0)
     {
@@ -922,6 +955,7 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     {
         throw std::runtime_error("shrink_array::device::DeviceArena::grow: more than max_arenas arenas");
     }
+    const bool by_host = host_phase && where_ == Memory::shared && !concurrent_managed_access();
     // The four lists grow together or not at all: room first, so that no push_back below throws
     // once the memory is allocated; the owners give it back if a step throws.
     bases_.reserve(bases_.size() + 1);
@@ -931,10 +965,11 @@ void DeviceArena<T, S>::grow(unsigned long long more)
     DeviceBuffer<T> base(static_cast<std::size_t>(more) * S, where_);
     if (zero_fill_)
     {
-        zero(base.get(), static_cast<std::size_t>(more) * S); // stream-ordered before any kernel that takes
+        // stream-ordered before any kernel that takes
+        detail::zero_by(base.get(), static_cast<std::size_t>(more) * S, by_host);
     }
     DeviceBuffer<Shard> shards(n_shards, where_);
-    zero(shards.get(), n_shards);
+    detail::zero_by(shards.get(), n_shards, by_host);
     // 32 words: the avail mask (n_shards bits) alone on its 128-byte line
     std::vector<unsigned> mask(32, 0U);
     for (int s = 0; s < n_shards; ++s)
@@ -945,16 +980,16 @@ void DeviceArena<T, S>::grow(unsigned long long more)
         }
     }
     DeviceBuffer<unsigned> avail(mask.size(), where_);
-    copy(avail.get(), mask.data(), mask.size());
-    fit_stack(total_ + more);
+    detail::copy_by(avail.get(), mask.data(), mask.size(), by_host);
+    fit_stack(total_ + more, by_host);
     descs_.push_back(ArenaDesc<T, S>{base.get(), more, total_, shards.get(), avail.get()});
     bases_.push_back(std::move(base));
     shards_.push_back(std::move(shards));
     masks_.push_back(std::move(avail));
     total_ += more;
-    copy(d_descs_.get(), descs_.data(), descs_.size());
+    detail::copy_by(d_descs_.get(), descs_.data(), descs_.size(), by_host);
     ref_.n_arenas = static_cast<int>(descs_.size());
-    if (where_ == Memory::shared)
+    if (where_ == Memory::shared && !by_host)
     {
         // A host phase grows then takes at once (Array::host_take): take_host() reads the new
         // shards and the free stack fit_stack() copied on the host. The memsets and the
@@ -968,7 +1003,7 @@ void DeviceArena<T, S>::grow(unsigned long long more)
 }
 
 template <typename T, unsigned int S>
-void DeviceArena<T, S>::fit_stack(unsigned long long entries)
+void DeviceArena<T, S>::fit_stack(unsigned long long entries, bool by_host)
 {
     if (entries <= stack_cap_)
     {
@@ -977,7 +1012,7 @@ void DeviceArena<T, S>::fit_stack(unsigned long long entries)
     DeviceBuffer<T*> stack(static_cast<std::size_t>(entries), where_);
     if (free_stack_.get() != nullptr)
     {
-        copy(stack.get(), free_stack_.get(), static_cast<std::size_t>(total_));
+        detail::copy_by(stack.get(), free_stack_.get(), static_cast<std::size_t>(total_), by_host);
     }
     free_stack_     = std::move(stack);
     ref_.free_stack = free_stack_.get();

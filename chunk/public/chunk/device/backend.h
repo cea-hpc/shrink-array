@@ -92,6 +92,12 @@ enum class Memory
 ///        (DirectManagedMemAccessFromHost: the GH200 through NVLink-C2C).
 [[nodiscard]] inline bool host_direct_managed_access() noexcept;
 
+/// @brief Whether the host may touch managed memory while the device works on some
+///        (ConcurrentManagedAccess). Without it -- WSL, Windows, the older GPUs -- a memset or a
+///        copy of ANY managed block makes every managed page fault (SIGSEGV) on the host until
+///        the device is idle. false when the driver does not say.
+[[nodiscard]] inline bool concurrent_managed_access() noexcept;
+
 /// @brief @p n objects of @p T in @p where memory (uninitialised); nullptr for n == 0. release()
 ///        frees both.
 template <typename T>
@@ -384,6 +390,22 @@ inline bool host_direct_managed_access() noexcept
     (void)cudaGetLastError();
 #endif
     return direct != 0;
+}
+
+inline bool concurrent_managed_access() noexcept
+{
+    int dev        = 0;
+    int concurrent = 0;
+#if defined(CHUNK_DEVICE_HIP)
+    (void)hipGetDevice(&dev);
+    (void)hipDeviceGetAttribute(&concurrent, hipDeviceAttributeConcurrentManagedAccess, dev);
+    (void)hipGetLastError();
+#else
+    (void)cudaGetDevice(&dev);
+    (void)cudaDeviceGetAttribute(&concurrent, cudaDevAttrConcurrentManagedAccess, dev);
+    (void)cudaGetLastError();
+#endif
+    return concurrent != 0;
 }
 
 template <typename T>

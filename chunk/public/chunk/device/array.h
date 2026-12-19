@@ -946,7 +946,7 @@ class Array
     [[nodiscard]] unsigned long long count_compressed(const std::vector<std::int64_t>& chunks);
     void                             note_transient(unsigned long long transient);
     void                             fit_lost_list();
-    void                             grow_arena(unsigned long long more);
+    void                             grow_arena(unsigned long long more, bool host_phase = false);
     void                             settle();
     void                             settle_listed(unsigned long long count);
     void                             reclaim_lost();
@@ -1525,9 +1525,10 @@ void Array<T, S, V>::reclaim_lost()
 ///          twice the arenas (max_arenas 64). An eighth at a time from a small arena reaches
 ///          them all the same (a host phase from one buffer: at 9755 chunks), so the arena
 ///          doubles in the last quarter of the slots, up to a buffer per chunk: sixteen
-///          doublings, past any memory. Between phases, or under host_grow_.
+///          doublings, past any memory. Between phases, or under host_grow_ with
+///          @p host_phase true (DeviceArena::grow).
 template <typename T, unsigned int S, Variant V>
-void Array<T, S, V>::grow_arena(unsigned long long more)
+void Array<T, S, V>::grow_arena(unsigned long long more, bool host_phase)
 {
     const unsigned long long held = arena_.buffers();
     unsigned long long       step = held / 8;
@@ -1538,7 +1539,7 @@ void Array<T, S, V>::grow_arena(unsigned long long more)
         const unsigned long long twice   = missing < held ? missing : held;
         step                             = twice > step ? twice : step;
     }
-    arena_.grow(more > step ? more : step);
+    arena_.grow(more > step ? more : step, host_phase);
     fit_lost_list();
 }
 
@@ -2515,7 +2516,7 @@ template <typename T, unsigned int S, Variant V>
     {
         return buf; // another thread grew it
     }
-    grow_arena(arena_.buffers() / 8 + 1);
+    grow_arena(arena_.buffers() / 8 + 1, true);
     return arena_.take_host(c);
 }
 

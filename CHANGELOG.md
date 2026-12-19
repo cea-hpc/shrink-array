@@ -1106,6 +1106,12 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
 
 ### Fixed
 
+- The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
+  under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
+  `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during
+  which the whole managed memory is out of the host's reach. The host does that work itself there
+  (`concurrent_managed_access()` in `chunk/device/backend.h`); nothing changes on the other
+  machines. `device_hybrid_validation` crashed at every run there, and passes.
 - The GPU arrays when a device allocation fails (`cudaMalloc`, `hipMalloc`, `cudaMallocHost`
   throw `std::runtime_error` through `allocate()`): the constructor of `device::Array` left the
   blocks allocated before the failing one, `set_table_capacity()` (`resize()`, `reserve()`,

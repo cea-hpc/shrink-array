@@ -730,7 +730,10 @@ arena), the loop of struct, mask, conn 694 and 672 ms against 687 and 683 under 
   in-flight compression are not the device format; the host side is the device array's.
   `device_hybrid_validation` (four host threads entering each compressed chunk together),
   `device_hybrid_bench` (GPU and host phases in turn, shared against device memory and copies).
-- **Discrete GPUs:** `Memory::shared` works there, its pages migrating. On a discrete NVIDIA GPU
+- **Discrete GPUs:** `Memory::shared` works there, its pages migrating. Without concurrent managed
+  access (`concurrent_managed_access()` false: WSL, Windows), a device memset or copy of one
+  managed block makes every managed page fault on the host: an arena that grows in a host phase is
+  zeroed and copied by the host there, and no kernel of any array runs during a host phase. On a discrete NVIDIA GPU
   that costs little (RTX A1000: a hybrid pass 0.41x the copies'). On a discrete AMD GPU (MI250)
   it does not scale: the driver serves the host threads' faults one at a time, and 1 GiB under
   64 host threads did not finish in 10 minutes. `Memory::device` is the mode there, and

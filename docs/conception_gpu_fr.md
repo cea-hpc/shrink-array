@@ -768,7 +768,11 @@ fait grandir l'arène), la boucle de struct, mask, conn 694 et 672 ms contre 687
   format device ; le côté hôte est celui du tableau device. `device_hybrid_validation` (quatre
   threads hôte qui entrent ensemble dans chaque chunk compressé), `device_hybrid_bench` (phases GPU
   et hôte en alternance, mémoire partagée contre mémoire device et copies).
-- **GPU discrets :** `Memory::shared` y fonctionne, ses pages migrant. Sur un GPU NVIDIA discret
+- **GPU discrets :** `Memory::shared` y fonctionne, ses pages migrant. Sans accès managé concurrent
+  (`concurrent_managed_access()` faux : WSL, Windows), un memset ou une copie device d'un seul bloc
+  managé rend toute la mémoire managée inaccessible à l'hôte : une arène qui grandit pendant une
+  phase hôte y est mise à zéro et copiée par l'hôte, et aucun kernel d'aucun tableau ne tourne
+  pendant une phase hôte. Sur un GPU NVIDIA discret
   cela coûte peu (RTX A1000 : une passe hybride à 0,41x celle des copies). Sur un GPU AMD discret
   (MI250) cela ne passe pas à l'échelle : le driver sert les fautes des threads hôte une par une,
   et 1 Gio sous 64 threads hôte n'a pas fini en 10 minutes. Le mode y est `Memory::device`, et
