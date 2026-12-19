@@ -36,6 +36,8 @@
 
 #include <type_traits> // std::is_same_v, std::is_trivially_copyable_v
 
+#include "chunk/internal/host_device.h" // CHUNK_HD: device::Array<Bit> (chunk/device/packed.h)
+
 namespace shrink_array
 {
 
@@ -45,9 +47,9 @@ class Bit
   public:
     constexpr Bit() noexcept = default;
     /// @brief Implicit conversion from bool.
-    constexpr Bit(bool value) noexcept : v_(value) {} // NOLINT(google-explicit-constructor): a Bit IS a bool
+    CHUNK_HD constexpr Bit(bool value) noexcept : v_(value) {} // NOLINT(google-explicit-constructor): a Bit IS a bool
     /// @brief Implicit conversion to bool: the stored value.
-    constexpr operator bool() const noexcept // NOLINT(google-explicit-constructor)
+    CHUNK_HD constexpr operator bool() const noexcept // NOLINT(google-explicit-constructor)
     {
         return v_;
     }

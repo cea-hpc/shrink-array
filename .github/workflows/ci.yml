@@ -17,15 +17,18 @@
 # and x86 cannot see them fail. The long builds -- the other sanitizers, the
 # OpenMP _dyn build, clang, the oldest compilers, the Spack recipe, the
 # AArch64 ThreadSanitizer and _dyn builds -- belong to nightly.yml, not here.
-# GenMC itself is in neither: formal/run_genmc.sh, by hand.
+# GenMC itself is in neither: formal/run_genmc.sh, by hand. The gpu branch
+# runs it too (its device compilation: device.yml): it changes headers the
+# host build shares (same_value.h, chunk_state.h, array.h), which are tested
+# here before gpu is merged into develop.
 
 name: CI
 
 on:
   push:
-    branches: [main, develop, cpp23, cpp26]
+    branches: [main, develop, cpp23, cpp26, gpu]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, gpu]
   workflow_dispatch:
 
 # A new push to a branch cancels the run still going on it.

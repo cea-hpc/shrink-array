@@ -21,9 +21,16 @@ Over chunk/, fast_allocators/ and examples/:
   template type parameter (`ChunkT`, not `CHUNK_T`). Standard-library shapes
   keep their spelling: the member types of the std protocols (value_type,
   iterator, ...), the traits and tags (is_..., has_...,
-  ..._t, ..._tag, rebind).
+  ..._t, ..._tag, rebind). So do the md:: names of chunk/device/kokkos_mdspan.h
+  and chunk/device/kokkos_mdspan_tile_ops.h, which follow std::mdspan's: the
+  layout and accessor policies and their protocol members (layout_tiled,
+  mapping, accessor, offset_policy), and the public types used beside them
+  (STD_STYLE_API).
 - No identifier of the implementation's reserved `__` form, but the
   compiler's and the runtime's (__builtin_..., __cxa_..., __kmp_..., __gcov_...).
+- The CUDA and HIP runtimes keep their spelling (chunk/device/): __device__,
+  __global__, __shared__, __syncthreads, __hip_atomic_..., cudaMalloc,
+  hipError_t, atomicAdd, threadIdx, blockDim...
 
 What a line cannot show -- the `_` that ends a private or protected data
 member, a parameter's case -- clang-tidy's readability-identifier-naming
@@ -62,7 +69,11 @@ TYPE_DEF = re.compile(r"\b(?:class|struct|union)\s+([A-Za-z_]\w*)\s*(?:final\b\s
 TEMPLATE_PARAM = re.compile(r"\b(?:typename|class)\s+([A-Z][A-Z_]*[A-Z_][A-Z0-9_]*)\b")  # T, T2, A0 pass
 RESERVED = re.compile(r"(?<![\w])(__[a-z]\w*)")
 RESERVED_OK = re.compile(r"__(cpp_|has_|attribute__|builtin_|int128|asm__|volatile__|cxa_|sanitizer_|alloc_token_|"
-                         r"kmp_|lsan_|asan_|tsan_|msan_|ubsan_|gcov_|forceinline|declspec|restrict|typeof|extension__)")
+                         r"kmp_|lsan_|asan_|tsan_|msan_|ubsan_|gcov_|forceinline|declspec|restrict|typeof|extension__|"
+                         r"device__|global__|host__|shared__|launch_bounds__|hip_|syncthreads|syncwarp|threadfence|shfl|"
+                         r"ballot|activemask|nanosleep|popc|ffs|lane_id)")
+# The CUDA / HIP runtime's names (chunk/device/), camelCase by their vendors.
+GPU_RUNTIME = re.compile(r"(cuda|hip)[A-Z]\w*|atomic[A-Z]\w*|(thread|block)Idx|(block|grid)Dim")
 ENUM_HEAD = re.compile(r"\benum\b(?:\s+(?:class|struct))?(?:\s+\w+)?\s*(?::\s*[\w:]+\s*)?(\{|$)")
 ENUMERATOR = re.compile(r"(?:^|[{,])\s*([A-Za-z_]\w*)\s*(?==|,|\}|$)")
 
@@ -73,6 +84,18 @@ STD_TYPE_NAMES = {
     "iterator_category", "iterator_concept", "element_type", "allocator_type", "key_type",
     "mapped_type", "other", "type", "is_always_equal", "is_transparent", "rebind", "hash",
     "formatter", "get_base", "modulo",
+}
+
+
+# The public md:: types, spelt as std::mdspan spells its own (std::layout_right,
+# std::default_accessor): a view written against Kokkos::mdspan reads the same
+# with them. Their detail:: helpers are PascalCase as everywhere else.
+STD_STYLE_API = {
+    "chunk/public/chunk/device/kokkos_mdspan.h": {"handle", "accessor", "offset_policy", "layout_tiled", "mapping",
+                                                  "sub_extents",
+                                                  # std::mdspan's protocol member types, then md's own *_type
+                                                  "index_type", "extents_type", "rank_type", "data_handle_type",
+                                                  "layout_type", "view_type", "tiled_view_type"},
 }
 
 
@@ -122,6 +145,7 @@ def code_lines(path: pathlib.Path):
 
 def check(path: pathlib.Path, root: pathlib.Path):
     rel = path.relative_to(root)
+    std_style = STD_STYLE_API.get(rel.as_posix(), set())
     bad = []
     in_enum = False
     enum_pending = False
@@ -162,19 +186,21 @@ def check(path: pathlib.Path, root: pathlib.Path):
                 in_enum = False
 
         for m in CAMEL.finditer(code):
+            if GPU_RUNTIME.fullmatch(m.group(1)):
+                continue
             bad.append(f"{where}: `{m.group(1)}` is camelCase, not snake_case")
         for m in SNAKE_WITH_CAPITAL.finditer(code):
-            if not CAMEL.fullmatch(m.group(1)):
+            if not CAMEL.fullmatch(m.group(1)) and not GPU_RUNTIME.fullmatch(m.group(1)):
                 bad.append(f"{where}: `{m.group(1)}` has a capital inside a snake_case name")
 
         for m in ALIAS.finditer(code):
             name = m.group(1)
-            if not PASCAL.match(name) and not std_shaped(name):
+            if not PASCAL.match(name) and not std_shaped(name) and name not in std_style:
                 bad.append(f"{where}: type alias `{name}` is not PascalCase")
         if "template" not in code and "friend" not in code:
             for m in TYPE_DEF.finditer(code):
                 name = m.group(1)
-                if not PASCAL.match(name) and not std_shaped(name):
+                if not PASCAL.match(name) and not std_shaped(name) and name not in std_style:
                     bad.append(f"{where}: type `{name}` is not PascalCase")
         if "template" in code:
             for m in TEMPLATE_PARAM.finditer(code):

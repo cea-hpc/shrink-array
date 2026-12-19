@@ -609,3 +609,83 @@ Coût : une période de grâce par passe en région qui compresse au moins un ch
 
 - Dartagnan sur les trois mêmes fichiers, sous le modèle AArch64 officiel : la dernière limite
   ci-dessus tombe pour la machine que vise la bibliothèque.
+
+## 11. La phase d'écriture du device (`formal/device_claim.c`)
+
+Le backend GPU (branche `gpu`, [conception_gpu_fr.md](conception_gpu_fr.md) 6.2 à 6.4,
+[gpu_assign_fr.md](gpu_assign_fr.md) 3.3 à 3.5) écrit avec des atomiques relaxed seulement, tous à
+la portée device. Sa note de conception tenait d'abord le device hors de `formal/` : un rôle par
+kernel plus un CAS de publication, un argument d'un paragraphe. Les replis ont ensuite poussé
+autour de ce CAS -- la réservation de `Writer::assign`, son attente bornée, l'append-buffer, la
+case de réserve et la liste des tampons perdus de `Writer::write`, les plages en échec réécrites
+par `finish(f)`, la bitmap `written` et le rejeu qui saute ce qu'une écriture directe a marqué --
+et l'argument ne tient plus en un paragraphe. Le modèle les vérifie sous RC11 : avec une seule
+portée et ni acquire ni release, les modèles de PTX et de HSA se ramènent, pour ces accès, aux
+atomiques relaxed de C11.
+
+**Le modèle.** Un chunk, compressé au début de la phase. NASSIGN threads (2 ou 3) appellent
+chacun `assign()` sur son propre élément ; un bloc de `Writer::write`, réduit à son thread 0,
+écrit un autre élément (une partie du chunk). Les écrivains touchent des éléments distincts :
+deux écritures d'un même élément dans un kernel sont une course de l'appelant. Après les
+jointures -- la frontière du kernel -- l'hôte exécute un `finish()` réduit : le rejeu de
+l'append-buffer (le dernier append de chaque élément, sauté là où le bit de l'élément est posé,
+l'arène agrandie d'abord), le règlement, les plages en échec réécrites avec la même valeur, la
+case de réserve et la liste des tampons perdus rendues. La correspondance avec la source est la
+table en tête du fichier. Les propriétés :
+
+- P1, aucune écriture perdue : chaque élément lit sa dernière écriture, sauf autant que le
+  débordement de l'append-buffer en a comptées (l'exception que lève `finish()`), qui lisent
+  leur valeur d'avant la phase ;
+- P2, chaque tampon donné par l'arène est en exactement un endroit : le chunk, la case de
+  réserve, la liste des perdus, ou rendu ;
+- P3, aucune course sur un accès ordinaire ; P4, avec `--check-liveness`, toute attente non
+  bornée se termine.
+
+| cas | attendu | verdict | exécutions |
+|---|---|---|---|
+| 2 assign ; 3 assign (arène de 1, attente non bornée, vivacité) | passe | passe | 16 ; 288 |
+| 2 assign, arène 0 : toutes les écritures en append | passe | passe | 48 |
+| 2 assign, constante de zéro octet (tampon zeroed) | passe | passe | 8 |
+| 1 assign + plage ; 2 assign + plage (arène de 1 : le perdant du CAS se gare) ; arène de 2 | passe | passe | 14 ; 1 264 ; 280 |
+| 2 assign + plage, arène 0 : `fail()` et appends | passe | passe | 8 096 |
+| 2 assign + plage, zeroed | passe | passe | 1 168 |
+| attentes abandonnées tout de suite (`SPIN_MAX=1`) : 2 assign + plage ; 3 assign | passe | passe | 1 872 ; 624 |
+| append-buffer d'une entrée, arène 0 : 2 assign ; 2 assign + plage | passe | passe | 48 ; 4 048 |
+| le thread 0 écrit une valeur, puis la constante : arène 0 ; arène 1, attente abandonnée ; + plage, arène 0 ; + plage, zeroed, attente abandonnée | passe | passe | 216 ; 34 ; 104 816 ; 16 447 |
+| deux kernels (1 assign + plage, puis assign + plage) : arène 0 ; arène 1 (vivacité) ; arène 1, attente abandonnée ; zeroed, arène 0 | passe | passe | 576 ; 104 ; 130 ; 576 |
+| `MUT_CLAIM_LOSS_AS_WIN` : une réservation perdue publie quand même | échoue | violation de sûreté (une écriture perdue) | 4 |
+| `MUT_SPAN_IGNORES_BUSY` : `Writer::write` trouve une réservation après son CAS et n'écrit nulle part | échoue | violation de sûreté (une écriture perdue) | 4 |
+| `MUT_NO_PARK` : le perdant du CAS de `Writer::write` lâche son tampon | échoue | violation de sûreté (un tampon nulle part) | 4 |
+| `MUT_NO_WRITTEN_BIT` : `assign()` dans un tampon frais ne pose pas de bit | échoue | violation de sûreté (le règlement écrit par-dessus) | -- |
+| `MUT_REPLAY_IGNORES_BITS` : le rejeu écrit par-dessus une écriture directe plus récente | échoue | violation de sûreté | 7 |
+| `MUT_NO_APP_CHECK` : la constante abandonnée sur un chunk qui a fait des appends -- les sommes de contrôle fausses de `kokkos_shrink_bench` sur la MI300A | échoue | violation de sûreté | -- |
+| `MUT_OVERFLOW_THROWS_EARLY` : `finish()` lève au débordement avant de rejouer -- `replay_appends()` avant la correction de décembre 2026 | échoue | violation de sûreté (un append stocké jamais rejoué) | -- |
+| `MUT_SPAN_VOTE_IGNORES_APP` (deux kernels, arène 0) : la constante supprimée par le vote sur un chunk qui a fait des appends -- avant 95975e2f5 | échoue | violation de sûreté (P1 : l'ancienne valeur rejouée) | -- |
+| `MUT_NO_KEEP_LATE` (deux kernels, arène 0) : la plage en échec écrite en dernier -- avant 0287b63ec | échoue | violation de sûreté (P1 : l'`assign()` suivant perdu) | -- |
+
+GenMC 0.20 construit contre LLVM 19 (conteneur Ubuntu 24.04, 18 décembre 2026 ; la table
+précédente venait d'un build contre LLVM 21.1, qui donnait de faux verdicts sur d'autres
+modèles) : les 140 verdicts de `run_genmc.sh`, tous modèles, tous conformes. Les exécutions ont
+crû avec le modèle (les notes du chunk et le chargement du vote font deux accès relaxed de plus
+par écriture). Aucun constat : dans ces bornes, la réservation, la publication relaxed, les
+replis et les phases de deux kernels ne perdent ni écriture ni tampon. Deux leçons de l'écriture
+du modèle lui-même : une attente écrite `while (x == BUSY) x = load(...)` a été explorée comme
+une boucle non bornée (le chargement dans la condition est la forme que GenMC prend pour une
+attente), et une boucle de reprise de CAS qui sort sur une borne a été signalée comme violation
+de vivacité (la prise dans l'arène est un `fetch_add` dans le modèle). L'exécution native du cas
+à deux kernels est un test à part (`formal_native_device_claim_two_kernels`, ctest -L formal).
+
+Ce que le modèle ne voit pas, au-delà des limites de la section 9 :
+
+- **SIMT.** Une lane est un thread ici. L'exécution en lockstep -- la raison des attentes
+  bornées : une réservation tenue par une lane de la wavefront même de l'attente ne peut pas
+  progresser pendant que celle-ci boucle -- et l'agrégation HIP par wavefront
+  (`materialise_grouped`, `mark_written`) ne sont pas modélisées ; le chemin CUDA, une lane à la
+  fois, l'est.
+- **Portées et caches.** Tous les atomiques sont à la portée device, comme dans la source. Un
+  chargement ordinaire que le L1 non cohérent pourrait servir périmé n'apparaît que comme une
+  course sur un accès ordinaire.
+- **L'arène** est un compteur de tampons numérotés de zéro octet, pas la prise de
+  `DeviceArena` ; la liste des tampons frais est laissée de côté (l'hôte règle le seul chunk) ;
+  `fold_whole` aussi (un bloc qui écrit tout le chunk recouvre tout autre écrivain de ce chunk :
+  hors contrat).
