@@ -266,8 +266,10 @@ module llvm n'a pas de runtime OpenMP) ; sur ARM, `CHUNK_ACFL_ROOT=<préfixe>` p
 `CHUNK_TBB_TSAN_DIR` est le oneTBB construit avec TSan du build std TSan.
 
 `compile_all_gnu.sh` accepte en plus `--no-ipa-icf` (`CHUNK_NO_IPA_ICF=ON`). La mémoire de
-compilation par job se règle par `CHUNK_MEM_PER_JOB_MB` (3 072 Mo par défaut, le double pour
-les builds sous sanitizer).
+compilation par job se règle par `CHUNK_MEM_PER_JOB_MB` (3 072 Mo par défaut), et pour les
+builds sous sanitizer par `CHUNK_MEM_PER_JOB_MB_SANITIZER` (le double) et
+`CHUNK_MEM_PER_JOB_MB_TSAN` (1,5 fois, ceux sous ThreadSanitizer : gcc 16 monte à 4,1 Go sous
+TSan, 5,4 Go sous ASan et UBSan, sur le plus lourd des fichiers unity de shrink_bench).
 
 Les jobs de compilation des configurations construites en même temps viennent d'un seul budget,
 les cœurs ou ce que la mémoire permet. Avec ninja 1.13 ou plus récent (le ninja avec lequel le
@@ -275,8 +277,10 @@ répertoire de build est configuré, son `CMAKE_MAKE_PROGRAM`), les scripts le p
 jobserver GNU make : une configuration qui se termine laisse ses cœurs à celles qui tournent
 encore, et la dernière finit sur tout le nœud. Les builds sous sanitizer en font partie aussi :
 quand la mémoire limite le run, chacun de leurs jobs de compilation pèse
-`CHUNK_MEM_PER_JOB_MB_SANITIZER / CHUNK_MEM_PER_JOB_MB` jetons, et `scripts/jobserver_broker.sh`
-donne à leur ninja un pool à lui, dont chaque jeton en coûte autant à celui du run. Avec un
+`CHUNK_MEM_PER_JOB_MB_SANITIZER / CHUNK_MEM_PER_JOB_MB` jetons (`CHUNK_MEM_PER_JOB_MB_TSAN` sous ThreadSanitizer),
+arrondi au quart de jeton supérieur (3/2 jetons pour 4 608 Mo contre 3 072), et
+`scripts/jobserver_broker.sh` donne à leur ninja un pool à lui, dont chaque jeton en coûte autant
+à celui du run (3 du run pour 2 des siens à 3/2). Avec un
 ninja plus ancien, chaque configuration
 garde la part reçue à son lancement (`cœurs / --jobs`), et les dernières finissent seules sur
 cette part. Les scripts prennent le ninja le plus récent du `PATH` qui tourne sur le nœud, avant
