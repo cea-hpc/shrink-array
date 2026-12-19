@@ -1505,7 +1505,7 @@ on inti. The tables of [variants.md](variants.md) section 5 come from these.
 The loop of the five arrays per variant and regime (median ms of the reps, their spread), and
 the phases (shrink ms, x flat; the flat `compress()` is a no-op, hence its ratios):
 
-#### small windows, zero
+### small windows, zero
 
 | machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
 |---|---|---|---|---|---|---|---|
@@ -1529,7 +1529,7 @@ Phases, shrink ms (x flat):
 | compress() | 248.9 (49731.85x) | 265.5 (47141.83x) | 668.7 (124564.27x) | 177.8 (1690.82x) | 275.6 (1501.27x) | 173.0 (4295.70x) | 286.3 (5941.28x) |
 | total | 3563.9 (1.15x) | 3212.9 (1.21x) | 2706.2 (1.58x) | 1079.2 (1.43x) | 1604.2 (1.42x) | 1721.9 (1.39x) | 2715.4 (1.55x) |
 
-#### small windows, zero_or_value
+### small windows, zero_or_value
 
 | machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
 |---|---|---|---|---|---|---|---|
@@ -1553,7 +1553,7 @@ Phases, shrink ms (x flat):
 | compress() | 232.1 (46244.24x) | 243.2 (38577.22x) | 1263.7 (232213.07x) | 103.3 (982.23x) | 158.1 (861.11x) | 121.0 (3004.51x) | 212.8 (4415.91x) |
 | total | 3512.3 (1.17x) | 3168.7 (1.25x) | 3264.2 (1.91x) | 1047.5 (1.39x) | 1548.5 (1.37x) | 1755.2 (1.41x) | 2785.4 (1.59x) |
 
-#### small windows, zero_any
+### small windows, zero_any
 
 | machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
 |---|---|---|---|---|---|---|---|
@@ -1577,7 +1577,7 @@ Phases, shrink ms (x flat):
 | compress() | 15.2 (2999.16x) | 28.4 (4779.85x) | 53.6 (7138.28x) | 94.0 (894.03x) | 142.4 (775.73x) | 92.2 (2290.94x) | 198.8 (4124.77x) |
 | total | 2961.6 (1.20x) | 3080.3 (1.17x) | 2065.0 (1.31x) | 1050.7 (1.39x) | 1561.6 (1.38x) | 1732.4 (1.40x) | 2785.7 (1.59x) |
 
-#### large windows, zero
+### large windows, zero
 
 | machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
 |---|---|---|---|---|---|---|---|
@@ -1601,7 +1601,7 @@ Phases, shrink ms (x flat):
 | compress() | 41.0 (60682.78x) | 72.3 (115855.39x) | 156.1 (285790.53x) | 21.1 (2000.95x) | 33.1 (1855.71x) | 23.8 (5942.62x) | 36.0 (7317.26x) |
 | total | 3556.8 (1.47x) | 9227.2 (1.50x) | 13108.2 (1.46x) | 646.3 (1.21x) | 1197.0 (1.19x) | 1288.3 (1.29x) | 1815.6 (1.25x) |
 
-#### large windows, zero_or_value
+### large windows, zero_or_value
 
 | machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
 |---|---|---|---|---|---|---|---|
@@ -1625,7 +1625,7 @@ Phases, shrink ms (x flat):
 | compress() | 45.1 (69867.02x) | 81.1 (45289.23x) | 170.9 (316302.46x) | 16.9 (1608.50x) | 30.5 (1711.51x) | 35.1 (8771.38x) | 41.9 (8508.79x) |
 | total | 3615.3 (1.48x) | 9307.6 (1.50x) | 11058.2 (1.44x) | 684.9 (1.29x) | 1359.5 (1.35x) | 1378.2 (1.38x) | 1863.7 (1.29x) |
 
-#### large windows, zero_any
+### large windows, zero_any
 
 | machine | flat loop | shrink loop | shrink / flat | memory, % of flat | flat vs Turin | shrink vs Turin | runs |
 |---|---|---|---|---|---|---|---|

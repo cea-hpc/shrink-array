@@ -358,6 +358,9 @@ class DeviceArena
      *          arena: release_free(@p keep, @p in_use_after).
      * @tparam Desc a chunk descriptor with a `buf` member, a buffer of the arena or not
      * @param descs        @p n_descs descriptors, on the device
+     * @param n_descs      their number
+     * @param keep         the free buffers left at least
+     * @param in_use_after if not null, receives the buffers in use, as release_free()
      * @return the buffers given back
      */
     template <typename Desc>
