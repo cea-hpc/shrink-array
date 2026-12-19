@@ -392,6 +392,17 @@ set_source_files_properties(validation_driver.cpp PROPERTIES SKIP_UNITY_BUILD_IN
 # path on purpose, the one it checks.
 set_source_files_properties(mixed_operand_compound_validation.cpp deferred_path_validation.cpp PROPERTIES
                             COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-Wno-deprecated-declarations>")
+# tbb_validation under ThreadSanitizer: oneTBB's partitioner templates are
+# instantiated in this file, and gcc inlined a split's task construction
+# (new_object<start_for>, start_for's constructor) into start_for::execute on
+# AArch64. The report then names execute() alone, which tsan_tbb.supp cannot
+# suppress: the body under test runs below execute() too. Not inlined, the
+# construction keeps its own frames and the file's rules match them. Out of
+# the unity batches as well, like the files above.
+if (CHUNK_SANITIZER STREQUAL "thread")
+  set_source_files_properties(tbb_validation.cpp PROPERTIES
+                              COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-fno-inline>")
+endif()
 
 # The `stress` tests: OFF by default, out of `ctest` and of the CI. The ordinary
 # tests run at 1, 4 or 8 threads; the paths a big machine takes -- a compression

@@ -21,6 +21,10 @@ race:tbb::detail::d1::start_for*::start_for
 # named only "start_for", and the one above it is the allocation,
 # new_object<tbb::detail::d1::start_for<...>> (seen in CI, 2026-11-23).
 race:new_object<tbb::detail::d1::start_for
+# Both need frames of their own: gcc also inlined new_object into
+# start_for::execute (seen in CI, 2026-12-19), leaving execute() alone, which
+# no rule may name (the body runs below it). tbb_validation.cpp is compiled
+# with -fno-inline under ThreadSanitizer (examples/validation/CMakeLists.txt).
 
 # The wait tree (partitioner.h): the caller's wait_node and each split's
 # tree_node are built by one thread and folded (fold_tree) by the last child
