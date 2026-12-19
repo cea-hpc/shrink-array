@@ -643,8 +643,7 @@ void ArrayChunkBase<Derived>::swap(Derived& other) noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T&
-ArrayChunkBase<Derived>::operator()(IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T& ArrayChunkBase<Derived>::operator()(IndexType index) noexcept
 {
     const int   chunk_index = chunk_index_of(index);
     const int   elem_offset = offset_in_chunk(index);
@@ -667,8 +666,7 @@ ArrayChunkBase<Derived>::operator()(IndexType index) noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
 {
     const int   chunk_index = chunk_index_of(index);
     const int   elem_offset = offset_in_chunk(index);
@@ -687,8 +685,7 @@ ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
 {
     const int chunk_index = chunk_index_of(index);
     const int elem_offset = offset_in_chunk(index);
@@ -713,8 +710,7 @@ ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::reference
-ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
 {
     if constexpr (build_config::strict_element_ref)
     {
@@ -727,8 +723,7 @@ ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType
-ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
 {
     const int chunk_index = chunk_index_of(index);
     auto&     chunk_t     = chunk_list_[chunk_index];

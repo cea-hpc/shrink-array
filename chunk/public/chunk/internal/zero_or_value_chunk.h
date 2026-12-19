@@ -441,17 +441,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      */
     template <bool IsBoolCas, typename InitFn>
     void create_value_impl(int thr_rank, InitFn&& init_func, int second_index, bool need_set_second_value) noexcept;
-
-    /*!
-     * \brief Compress this chunk to its second constant at index `second_index`
-     *        (OpenMP/deferred-queue algorithm). Non-bool.
-     * \param second_index Index of the second constant to compress to.
-     * \param thr_rank Calling thread's rank.
-     */
-    void clear(int second_index, int thr_rank)
-    {
-        Base::clear_impl(second_index, thr_rank);
-    }
 };
 
 /**
@@ -821,7 +810,7 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
     using ArrayInfo = SecondValueInfo<T>;
 
     /// @name No-op counterparts of the true specialization's queries and passes
-    ///       (same pattern as ChunkFastCompPolicy<T, Derived, false>)
+    ///       (same pattern as zero::ChunkFastCompPolicy<T, Derived, false>, zero_chunk.h)
     /// @{
     static bool has_queued(T /*second_value*/, int /*max_thr*/)
     {
@@ -865,7 +854,8 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
 };
 
 /*!
- * \brief Block compression class (power of 2) 2 values automatic detection
+ * \brief zero_or_value chunk: compressed to the first value or to its array's second value,
+ *        or materialised.
  */
 template <typename T>
 // no move operations on purpose -- a move falls back to
@@ -927,10 +917,11 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     ///          names derived().get_manager() in every build (unreachable serially but
     ///          must compile).
     ///
-    ///          An `inline static` member, NOT a function-local static: the lazy guard's
+    ///          An `inline static` LazyImmortal, NOT a function-local static: the lazy guard's
     ///          first init can happen from compress() inside an OpenMP region and
-    ///          deadlock threads on __cxa_guard_acquire. An inline static is built during
-    ///          static init, before any thread. The manager ctor is trivial.
+    ///          deadlock threads on __cxa_guard_acquire. Its storage is constant-initialised,
+    ///          and the Manager is built at the first access under LazyImmortal's own mutex
+    ///          (immortal.h).
     static auto& get_manager() noexcept
     {
         return *s_manager_;
@@ -1066,12 +1057,12 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     static_assert(
         std::is_same_v<ArrayInfo,
                        typename ChunkFastCompPolicy<T, Chunk<T>, chunk_config::use_fast_block_compression>::ArrayInfo>,
-        "zero_or_value::Chunk::array_info_t must be the policies' array_info_t");
+        "zero_or_value::Chunk::ArrayInfo must be the policies' ArrayInfo");
 
     // --- where the rest of zero_or_value lives ----------------------------------
     // Materialisation and clearing (create_value*, clear*, block_clear) are on
     // zero_or_value::ChunkThreadPolicy, one specialisation per mode; the queue-driven compression
-    // (compress*, fill_list*, compress_queued*) is on
+    // (compress*, classify_*candidate*, compress_queued*, compress_rank_queue*) is on
     // zero_or_value::ChunkFastCompPolicy<T, zero_or_value::Chunk, true>, next to make_block_compression.
 
   private:

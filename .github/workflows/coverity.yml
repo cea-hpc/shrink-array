@@ -66,7 +66,8 @@ jobs:
         if: steps.token.outputs.ok == 'true'
         id: tool
         run: |
-          md5=$(curl -sSf --data-urlencode "token=$COVERITY_TOKEN" -d project=cea-hpc/shrink-array -d md5=1 \
+          # The token on curl's standard input (token@-), not on its command line.
+          md5=$(printf %s "$COVERITY_TOKEN" | curl -sSf --data-urlencode token@- -d project=cea-hpc/shrink-array -d md5=1 \
                 https://scan.coverity.com/download/linux64)
           echo "md5=$md5" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -78,7 +79,7 @@ jobs:
       - name: Download the Coverity tool
         if: steps.token.outputs.ok == 'true' && steps.cache.outputs.cache-hit != 'true'
         run: |
-          curl -sSf -o "$RUNNER_TEMP/cov.tgz" --data-urlencode "token=$COVERITY_TOKEN" \
+          printf %s "$COVERITY_TOKEN" | curl -sSf -o "$RUNNER_TEMP/cov.tgz" --data-urlencode token@- \
                -d project=cea-hpc/shrink-array https://scan.coverity.com/download/linux64
           mkdir -p "$RUNNER_TEMP/cov-analysis"
           tar xzf "$RUNNER_TEMP/cov.tgz" -C "$RUNNER_TEMP/cov-analysis" --strip-components=1

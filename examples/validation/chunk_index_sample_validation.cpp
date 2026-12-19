@@ -27,9 +27,10 @@
 //   4. the element index in the array's index type: past INT_MAX with a
 //      64-bit one.
 //
-// Its one caller is a teardown message at compress=info, which the tests
-// never enable: the nightly's coverage report had it at 0 %. Exit status 0
-// when every check passes.
+// Its callers are the residual reports of the compression passes (zero,
+// zero_or_value, zero_any; compress=info, or zero's verbose compress()), which
+// the tests rarely enable: the nightly's coverage report had it at 0 %. Exit
+// status 0 when every check passes.
 
 #include <array>       // std::array
 #include <cstddef>     // std::size_t

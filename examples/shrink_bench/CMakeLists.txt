@@ -178,7 +178,7 @@ endfunction()
 #
 # Naming: shrink_bench_<backend>_<variant>_int64_<declination>, e.g.
 # shrink_bench_omp_zero_int64_1024, shrink_bench_omp_zero_any_int64_dyn, and the
-# baseline shrink_bench_omp_vector_int64_perf.
+# baselines shrink_bench_omp_vector_int64_perf and _vector_int64_check.
 #
 # OFF by default: this directory is already the bulk of the build. Turn it on
 # with -DSHRINK_BENCH_INT64=ON -- the compile scripts do so on the release
@@ -188,7 +188,8 @@ endfunction()
 # way, both live side by side.
 #
 # NOT registered with ctest: these are perf instruments first. --mode check
-# works on them, against the data_array* files of the 32-bit vector_check of the
+# works on them, against the data_array* files of vector_check (32-bit) or
+# vector_int64_check (past 2^31 - 1 elements) of the
 # same configuration (element values, independent of Int);
 # python/bench_and_test.py runs a few such checks.
 # ============================================================================
@@ -321,8 +322,10 @@ endif()
 # either change the baseline's numerics in check mode, or lose fast-math in perf
 # mode and inflate every speedup this bench has ever reported. Two targets is the
 # cheap, honest answer -- it is 2 of 26, and it is what keeps the measurement
-# comparable to past campaigns.
-# shrink_bench_<backend>_vector_check / _perf (and _vector_int64_perf below).
+# comparable to past campaigns. The perf targets refuse --mode check
+# (BENCH_FAST_MATH, set by chunk_enable_fast_math): a reference written with
+# fast-math fails the check builds on some element, depending on the seed.
+# shrink_bench_<backend>_vector_check / _perf (and _vector_int64_check / _perf below).
 set(_sa2_vector_check ${_sa2_prefix}_vector_check)
 set(_sa2_vector_perf  ${_sa2_prefix}_vector_perf)
 add_executable(${_sa2_vector_check} ${SHRINK_BENCH_SOURCES} ${SHRINK_BENCH_HEADERS})
@@ -333,10 +336,13 @@ sa2_setup_target(${_sa2_vector_check})
 sa2_setup_target(${_sa2_vector_perf})
 chunk_enable_fast_math(${_sa2_vector_perf})
 
-# The std::vector baseline gets an int64 target too: a 64-bit shrink run is
-# only worth a number next to the baseline built the same way. Only the perf
-# one -- the check target has no 64-bit meaning (no reference files).
+# The std::vector baseline gets int64 targets too: a 64-bit shrink run is
+# only worth a number next to the baseline built the same way (perf), and the
+# reference of an array past 2^31 - 1 elements (--multiply), which the 32-bit
+# vector_check cannot index, comes from the int64 check target (strict, like
+# vector_check: the int64 shrink targets check against it).
 sa2_add_int64_target(${_sa2_prefix}_vector_int64_perf chunk_vector)
+sa2_add_int64_target(${_sa2_prefix}_vector_int64_check chunk_vector)
 if (SHRINK_BENCH_INT64)
   chunk_enable_fast_math(${_sa2_prefix}_vector_int64_perf)
 endif()
@@ -348,6 +354,9 @@ endif()
 # where it does mean a loop that should vectorise no longer does.
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(${_sa2_vector_check} PRIVATE -Wno-pass-failed)
+  if (SHRINK_BENCH_INT64)
+    target_compile_options(${_sa2_prefix}_vector_int64_check PRIVATE -Wno-pass-failed)
+  endif()
 endif()
 
 # --- std_alloc (optional): mirror the declination scheme on the zero_any path ---

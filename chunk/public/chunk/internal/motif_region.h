@@ -22,7 +22,7 @@
  *        virtual range (docs/algo_pattern.md, sections 3 and 6).
  */
 
-#include <sys/mman.h> // mmap, MAP_NORESERVE
+#include <sys/mman.h> // mmap, mprotect, MAP_NORESERVE
 
 #include <array>   // std::array (the probation table, the segments)
 #include <atomic>  // std::atomic (the range bounds, the index, the probation counters)
@@ -34,6 +34,7 @@
 #include <vector>  // std::vector (free identifiers, live flags, entries, size classes, generations)
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
+#include "chunk/internal/abi_settings.h"         // CHUNK_MOTIF_REGION_BYTES, CHUNK_MOTIF_SEGMENT_BYTES
 #include "chunk/internal/immortal.h"             // Immortal: statics safe for global arrays
 
 namespace shrink_array::pattern
@@ -45,14 +46,15 @@ namespace shrink_array::pattern
  */
 struct MotifStats
 {
-    std::size_t entries    = 0; ///< Motifs registered now.
-    std::size_t registered = 0; ///< Registrations since the start (reused identifiers included).
-    std::size_t first_seen = 0; ///< Admissions refused: a motif's first sighting (probation).
-    std::size_t reclaims   = 0; ///< reclaim_unmarked() calls that ran.
-    std::size_t freed      = 0; ///< Motifs those calls freed.
-    std::size_t full       = 0; ///< Registrations refused: no segment left for the entry's size.
-    std::size_t sizes      = 0; ///< Entry sizes (chunk sizes) the region holds segments for.
-    std::size_t segments   = 0; ///< Segments handed out now.
+    std::size_t entries          = 0; ///< Motifs registered now.
+    std::size_t registered       = 0; ///< Registrations since the start (reused identifiers included).
+    std::size_t first_seen       = 0; ///< Admissions refused: a motif's first sighting (probation).
+    std::size_t reclaims         = 0; ///< reclaim_unmarked() calls that ran.
+    std::size_t freed            = 0; ///< Motifs those calls freed.
+    std::size_t full             = 0; ///< Registrations refused: no segment left for the entry's size.
+    std::size_t sizes            = 0; ///< Entry sizes (chunk sizes) the region holds segments for.
+    std::size_t segments         = 0; ///< Segments handed out now.
+    std::size_t refused_parallel = 0; ///< pattern::Array::reclaim_motifs() calls refused: inside a parallel region.
 };
 
 /**
@@ -68,7 +70,7 @@ struct MotifStats
  *          generations until the next reclaim, so a lock-free reader never holds
  *          a freed table (the technique of zero_any's GlobalVecHolder).
  *
- *          Admission (section 7): registering every distinct motif would make
+ *          Admission (section 3): registering every distinct motif would make
  *          random data cost more. find_or_admit() registers a motif the SECOND
  *          time it is seen, BY ANOTHER CHUNK; the first sighting only records,
  *          at its hash in a probation table of 64 Ki entries of 16 bits, 8 more
@@ -82,7 +84,7 @@ struct MotifStats
  *          early, and two chunks sharing a tag delay an admission: a missed or
  *          a useless entry at worst, never a wrong value.
  *
- *          Reclaim (section 7): at a sequential point, the caller marks the
+ *          Reclaim (section 3): at a sequential point, the caller marks the
  *          identifiers its chunks still point at (pattern::Array's
  *          reclaim_second_values() walks its arrays); reclaim_unmarked() frees
  *          the others, which later registrations reuse, rebuilds the index from
@@ -103,6 +105,13 @@ struct MotifStats
  *          segment left for a size, a registration is refused (MotifStats::full):
  *          the chunk stays materialised, a missed saving, never a wrong value.
  *
+ *          In a check build (build_config::any_check) the range is read-only but for
+ *          the copy of an entry being registered: a raw store through the values
+ *          pointer of a motif chunk faults there, instead of changing the motif of
+ *          every chunk that points at it. (a(i) = v without alloc_chunk() is stopped
+ *          before that, by operator()'s own check.) A release build maps it writable
+ *          and checks nothing.
+ *
  *          A motif chunk's offset is not here: it lives in the chunk's
  *          second-value slot (ProxySpec's table).
  *
@@ -112,15 +121,9 @@ template <typename T>
 class MotifRegion
 {
   public:
-#ifndef CHUNK_MOTIF_REGION_BYTES
-    #define CHUNK_MOTIF_REGION_BYTES (std::size_t{1} << 30U)
-#endif
     /// @brief Size of the reservation: CHUNK_MOTIF_REGION_BYTES (1 GiB by default).
     static constexpr std::size_t region_bytes = CHUNK_MOTIF_REGION_BYTES;
 
-#ifndef CHUNK_MOTIF_SEGMENT_BYTES
-    #define CHUNK_MOTIF_SEGMENT_BYTES (std::size_t{1} << 26U)
-#endif
     /// @brief Size of a segment, the unit a chunk size owns: CHUNK_MOTIF_SEGMENT_BYTES (64 MiB).
     static constexpr std::size_t segment_bytes = CHUNK_MOTIF_SEGMENT_BYTES;
 
@@ -235,8 +238,15 @@ class MotifRegion
     [[nodiscard]] static MotifStats stats() noexcept
     {
         constexpr auto rx = std::memory_order_relaxed;
-        return MotifStats{entries_.load(rx), registered_.load(rx), first_seen_.load(rx), reclaims_.load(rx),
-                          freed_.load(rx),   full_.load(rx),       sizes_.load(rx),      segments_used_.load(rx)};
+        return MotifStats{entries_.load(rx),  registered_.load(rx),    first_seen_.load(rx),
+                          reclaims_.load(rx), freed_.load(rx),         full_.load(rx),
+                          sizes_.load(rx),    segments_used_.load(rx), refused_parallel_.load(rx)};
+    }
+
+    /// @brief Count a reclaim refused inside a parallel region (MotifStats::refused_parallel).
+    static void note_refused_parallel() noexcept
+    {
+        refused_parallel_.fetch_add(1, std::memory_order_relaxed);
     }
 
   private:
@@ -281,6 +291,11 @@ class MotifRegion
 
     /// @brief Reserve the range. Under #mutex_.
     static void reserve();
+
+    /// @brief Check builds: the pages of the @p bytes at @p entry opened for the copy
+    ///        (@p writable), or closed after it. Under #mutex_. Readers of the entries on
+    ///        the same pages are not disturbed: the pages stay readable.
+    static void protect(T* entry, std::size_t bytes, bool writable);
 
     /// @brief A free entry of @p count elements: a reclaimed identifier of that size
     ///        first, else carved from its open segment or a new one; null if none is
@@ -335,15 +350,16 @@ class MotifRegion
     static inline std::atomic<std::byte*>  begin_{nullptr};   ///< Start of the reservation; null before the first.
     static inline std::atomic<std::size_t> next_id_{1};       ///< The next identifier carved.
     static inline std::atomic<std::size_t> segments_used_{0}; ///< Segments handed out. Written under #mutex_.
-    static inline constinit std::array<Segment, segment_count> segments_{};     ///< The segments.
-    static inline std::atomic<IndexTable*>                     index_{nullptr}; ///< The current index generation.
-    static inline std::atomic<std::size_t>                     entries_{0};     ///< Live entries.
-    static inline std::atomic<std::size_t>                     registered_{0};  ///< MotifStats::registered.
-    static inline std::atomic<std::size_t>                     first_seen_{0};  ///< MotifStats::first_seen.
-    static inline std::atomic<std::size_t>                     reclaims_{0};    ///< MotifStats::reclaims.
-    static inline std::atomic<std::size_t>                     freed_{0};       ///< MotifStats::freed.
-    static inline std::atomic<std::size_t>                     full_{0};        ///< MotifStats::full.
-    static inline std::atomic<std::size_t>                     sizes_{0};       ///< MotifStats::sizes.
+    static inline constinit std::array<Segment, segment_count> segments_{};          ///< The segments.
+    static inline std::atomic<IndexTable*>                     index_{nullptr};      ///< The current index generation.
+    static inline std::atomic<std::size_t>                     entries_{0};          ///< Live entries.
+    static inline std::atomic<std::size_t>                     registered_{0};       ///< MotifStats::registered.
+    static inline std::atomic<std::size_t>                     first_seen_{0};       ///< MotifStats::first_seen.
+    static inline std::atomic<std::size_t>                     reclaims_{0};         ///< MotifStats::reclaims.
+    static inline std::atomic<std::size_t>                     freed_{0};            ///< MotifStats::freed.
+    static inline std::atomic<std::size_t>                     full_{0};             ///< MotifStats::full.
+    static inline std::atomic<std::size_t>                     sizes_{0};            ///< MotifStats::sizes.
+    static inline std::atomic<std::size_t>                     refused_parallel_{0}; ///< MotifStats::refused_parallel.
     static inline std::array<std::atomic<std::uint16_t>, std::size_t{1} << probation_bits>
         probation_{}; ///< First sightings.
     static inline constinit internal::Immortal<std::vector<std::uint8_t>>

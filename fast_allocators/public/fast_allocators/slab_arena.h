@@ -415,10 +415,6 @@ bool advise_one_slab(Slab* slab) noexcept
  *          such slabs only is not advised again. Without this, every sweep
  *          between phases re-advised every slab still empty since the last one.
  *
- *          The floor is the sweep's, not each instance's: each rank holds only
- *          ~1/ranks of the abandoned set, and a per-instance floor would drop
- *          whole ranks -- holes in the runs the batching is there to merge.
- *
  * @warning Two preconditions, neither checkable here, held from the first
  *          add() until flush() returns. Every collected slab is empty as a
  *          FACT, not just by what n_live says. And no alloc() from any of them
@@ -586,6 +582,11 @@ class SlabArena
      */
     void recycle_batch(void* const* blocks, std::size_t count, std::size_t size, int rank) noexcept;
 
+  private:
+    /// @brief recycle_batch() under #mtx_; may throw std::bad_alloc, which recycle_batch() reports.
+    void recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank);
+
+  public:
     /**
      * @brief Give back the pages of every recycled slab nobody took and that
      *        was not advised yet: one madvise per run of adjacent slabs.
@@ -601,8 +602,8 @@ class SlabArena
      *          are dropped. Whole slabs, last page included: nothing of a free
      *          slab is read before its next owner rewrites it
      *          (TCSlab::alloc_block writes the back-pointer).
-     * @pre Meant for a quiescent point (the re-chunk calls it between slices,
-     *      for the previous boundary's surplus, and after the last one).
+     * @pre Meant for a quiescent point (TypeStateRegistry::trim_reuse_pools()
+     *      calls it, keep_bytes 0).
      * @warning With CHUNK_RECLAIM_THREADS > 1 the advice runs from a team opened
      *          under the arena's lock: a caller with an OMPT tool registered
      *          suspends its callbacks around the call, or the team's
@@ -631,7 +632,7 @@ class SlabArena
     [[nodiscard]] std::size_t mapped_bytes() const noexcept;
 
     /**
-     * @brief Print one line of arena accounting on stderr.
+     * @brief Write one line of arena accounting to the log (CHUNK_LOG_ALWAYS, channel arena).
      * @param when Free-text label for the moment of the call.
      *
      * @details The four numbers answer different questions:

@@ -16,6 +16,64 @@ BUILD_FLAGS=""
 # Site layer: paths, compilers, Environment Modules or not (site_env.sh).
 source "$(dirname "${BASH_SOURCE[0]}")/site_env.sh"
 
+# ── --tmp[=DIR]: sources and build trees on a node-local disk ────────────────
+# On a node whose sources sit on NFS and build trees on Lustre, the compilers
+# wait on the file systems (GH200: CPU 38 % busy and 59 % idle, 65 compilers
+# waiting for pages in folio_wait_bit_common), while /tmp is a tmpfs of 239 GB. --tmp copies the sources (the tracked files and the untracked,
+# not ignored ones, as they are in the working tree, mtimes kept) to
+# DIR/src, builds in DIR/build, without ccache (see --no-ccache), then copies
+# the logs back to the usual $CHUNK_BUILD_ROOT/logs. DIR: ${TMPDIR:-/tmp}/
+# shrink-array-$USER by default; a later --tmp run in the same DIR rebuilds
+# only what changed. The trees stay in DIR (a tmpfs takes memory: remove DIR
+# when done). A full run needs about 170 GB on x86 (CHUNK_TMP_MIN_GB, default
+# 200: less free in DIR is refused, 0 skips the check).
+_tmp_dir=""
+_tmp_args=()
+for _a in "$@"; do
+    case $_a in
+        --tmp)   _tmp_dir="${TMPDIR:-/tmp}/shrink-array-${USER:-$(id -un)}" ;;
+        --tmp=*) _tmp_dir="${_a#*=}"; [ -n "$_tmp_dir" ] || { echo "ERROR: --tmp= (expected a directory)" >&2; exit 2; } ;;
+        *)       _tmp_args+=("$_a") ;;
+    esac
+done
+if [ -n "$_tmp_dir" ] && [ -z "${CHUNK_TMP_COPY:-}" ]; then
+    _persist_root="$CHUNK_BUILD_ROOT"
+    mkdir -p "$_tmp_dir" || exit 2
+    _tmp_dir="$(cd "$_tmp_dir" && pwd)"
+    case "$_tmp_dir/" in
+        "$CHUNK_SRC_DIR"/*) echo "ERROR: --tmp=$_tmp_dir is inside the sources ($CHUNK_SRC_DIR)" >&2; exit 2 ;;
+    esac
+    _free_gb=$(( $(df -Pk "$_tmp_dir" | awk 'NR == 2 { print $4 }') / 1048576 ))
+    _used_kb=$(du -sk "$_tmp_dir/build" 2>/dev/null | cut -f1)
+    _used_gb=$(( ${_used_kb:-0} / 1048576 ))
+    if [ "${CHUNK_TMP_MIN_GB:-200}" -gt 0 ] && [ $(( _free_gb + _used_gb )) -lt "${CHUNK_TMP_MIN_GB:-200}" ]; then
+        echo "ERROR: --tmp: $_free_gb GB free in $_tmp_dir (+ $_used_gb GB of earlier builds), less than CHUNK_TMP_MIN_GB=${CHUNK_TMP_MIN_GB:-200}" >&2
+        echo "       (a full run takes about 170 GB on x86; --target=<glob> builds fewer, CHUNK_TMP_MIN_GB=0 skips the check)" >&2
+        exit 2
+    fi
+    echo "[INFO] --tmp: sources → $_tmp_dir/src, builds → $_tmp_dir/build ($_free_gb GB free), no ccache, logs back to $_persist_root/logs"
+    # A fresh copy each run, so that a file deleted in the sources is gone; tar
+    # keeps the mtimes, so ninja rebuilds only what changed since the last run.
+    rm -rf "$_tmp_dir/src" && mkdir -p "$_tmp_dir/src" || exit 2
+    if ! git -C "$CHUNK_SRC_DIR" ls-files -z --cached --others --exclude-standard \
+        | (cd "$CHUNK_SRC_DIR" && tar --null --ignore-failed-read -T - -cf - 2>/dev/null) \
+        | tar -xf - -C "$_tmp_dir/src"; then
+        echo "ERROR: --tmp: copying $CHUNK_SRC_DIR to $_tmp_dir/src failed" >&2
+        exit 2
+    fi
+    # The copy has no .git: the build stamp says git=none, so name the commit here.
+    echo "[INFO] --tmp: sources at $(git -C "$CHUNK_SRC_DIR" describe --always --dirty --abbrev=10 2>/dev/null || echo '?')"
+    CHUNK_TMP_COPY=1 CHUNK_SRC_DIR="$_tmp_dir/src" CHUNK_BUILD_ROOT="$_tmp_dir/build" CHUNK_CCACHE=off \
+        bash "$_tmp_dir/src/scripts/compile_all.sh" "${_tmp_args[@]}"
+    _rc=$?
+    if [ -d "$_tmp_dir/build/logs" ]; then
+        mkdir -p "$_persist_root/logs" && cp -a "$_tmp_dir/build/logs/." "$_persist_root/logs/" \
+            && echo "[INFO] --tmp: logs copied to $_persist_root/logs"
+    fi
+    exit "$_rc"
+fi
+unset _a _tmp_args
+
 # Unload/reload the main build tools
 module unload cmake 2>/dev/null || true
 module unload ninja 2>/dev/null || true
@@ -141,6 +199,15 @@ Usage: $0 [--dryrun] [--build] [--debug-only]
 
   --dryrun      Print the commands instead of running them.
   --build       Skip the cmake configure step (rebuild only).
+  --tmp[=DIR]   Copy the sources to DIR/src and build in DIR/build, a
+                node-local disk (default \${TMPDIR:-/tmp}/shrink-array-\$USER),
+                without ccache; the logs come back to \$CHUNK_BUILD_ROOT/logs.
+                For nodes whose sources and build trees are on NFS or Lustre
+                (GH200: compilers waiting on pages, CPU 60 % idle). Needs
+                CHUNK_TMP_MIN_GB (default 200) GB free in DIR.
+  --no-ccache   Configure every build with CHUNK_USE_CCACHE=OFF (also
+                CHUNK_CCACHE=off): for runs where ccache only misses (a full
+                compile_all: 97 % misses on GH200, a 100 GB cache in cleanup).
   --fresh-cache Remove each selected build dir's CMakeCache.txt before
                 configuring, so every option is re-read from CMakeLists.txt
                 instead of a value cached by an earlier configure. Use it
@@ -276,6 +343,8 @@ for arg in "$@"; do
             FRESH_CACHE=true
             shift
             ;;
+        --tmp|--tmp=*)   shift ;;  # handled at the top (re-run from the copy)
+        --no-ccache)     export CHUNK_CCACHE=off; shift ;;
         --debug-only)
             DEBUG_ONLY=true
             shift

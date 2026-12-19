@@ -57,12 +57,11 @@ using ActiveArray = std::conditional_t<
                        std::conditional_t<chunk_config::use_zero, zero::Array<T, Int>, BaselineVector<T>>>>;
 
 
-// Runtime chunk size for CHUNK_DYNAMIC builds. Seeded into g_active_chunk_size
-// before init (below), so every array constructed afterwards adopts this
-// geometry by default. Ignored in static builds (geometry fixed by static_chunk_size).
-// A power of two or a multiple of 64 in [Runtime::size_min, Runtime::size_max]; 512
-// differs from the usual compile-time static_chunk_size (64) so a dynamic run visibly
-// exercises a new geometry.
+// Runtime chunk size for CHUNK_DYNAMIC builds, seeded into g_active_chunk_size
+// by bench_init_library() before init, so every array constructed afterwards
+// adopts this geometry by default. Ignored in static builds (geometry fixed by
+// static_chunk_size). A power of two or a multiple of 64 in [Runtime::size_min,
+// Runtime::size_max].
 #ifndef DYN_CHUNK_SIZE
     // Deliberately sub-optimal starting geometry for dynamic builds: 64 is small,
     // so a run visibly exercises the re-chunk path (the advisor grows it). Override
@@ -146,8 +145,9 @@ using BenchBoolArray =
 using BenchBoolBitsArray =
     std::conditional_t<chunk_config::use_zero_or_value, shrink_array::BitArray<Int>, BenchBoolArray>;
 
-/// @brief Distinct levels array_quant may take, hence the distinct second values
-///        it registers.
+/// @brief Resolution of array_quant's levels: up to 2 * bench_double_bands + 1 of
+///        them (round(sin(.) * bands) / bands), hence of the distinct second
+///        values it registers.
 ///
 /// @details Exercises the registry at a scale the other arrays never reach:
 ///          they each declare one second value, while a quantised field gives
@@ -360,13 +360,13 @@ struct BenchArrays
     Array<unsigned char>& array_char;
     Array<long>&          array_long;
     Array<unsigned long>& array_ulong;
-    Array<double>&        array_quant; ///< quantised: up to bench_double_bands distinct second values
+    Array<double>&        array_quant; ///< quantised: up to 2 * bench_double_bands + 1 distinct second values
     Array<double>&        array_temp;  ///< a temperature field with known constants (CompressOnly in zero_any)
     Array<Point3>&        array_point; ///< an aggregate element: three doubles (bench_struct.h)
-    Array<Cell>&          array_cell;  ///< an aggregate element: an Int and a float
+    Array<Cell>&          array_cell;  ///< an aggregate element: a std::int32_t and a float
     BenchMaskArray&
         array_mask; ///< mask_scale * sz bools (--mask_scale, default 1/32): masks and flags (bench_phase_mask.cpp)
-    BenchConnArray& array_conn; ///< a mesh connectivity, about sz ints, whole rows (bench_phase_conn.cpp)
+    BenchConnArray& array_conn; ///< a mesh connectivity (bench_phase_conn.cpp): about conn_scale * sz ints, whole rows
 
     Int sz       = 0; ///< element count of the double arrays (others are sz, 2*sz or sz/2)
     Int interval = 0; ///< the workload's stride, get_size_interval()

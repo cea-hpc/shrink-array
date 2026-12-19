@@ -25,7 +25,7 @@
  *          they do not own:
  *            - zero_any::Proxy::may_become_uniform(), the marking filter: element 0 or
  *              1, and n-1 or n-2;
- *            - fill_range_mt's may_be_uniform(): 0, n/2 and n-1 (n: the chunk's
+ *            - fill_range_mt's may_be_uniform_relaxed(): 0, n/2 and n-1 (n: the chunk's
  *              elements below size(), S but on an array's partial last chunk).
  *          Both only take a hint from the value, but plain accesses there are
  *          still a data race (undefined behaviour). Both sides therefore go
@@ -235,7 +235,8 @@ void store_parts_relaxed(T* ptr, const T& value) noexcept
     }
     else if constexpr (is_std_complex<T>::value)
     {
-        auto* part = reinterpret_cast<typename T::value_type*>(ptr); // NOSONAR(cpp:S3630) see load_parts_relaxed()
+        auto* const part =
+            reinterpret_cast<typename T::value_type*>(ptr); // NOSONAR(cpp:S3630) see load_parts_relaxed()
         store_element_relaxed(part, value.real());
         store_element_relaxed(part + 1, value.imag());
     }

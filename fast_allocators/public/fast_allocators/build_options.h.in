@@ -28,6 +28,11 @@
 #define FAST_ALLOC_OPT_STD_THREADS                @FAST_ALLOC_OPT_STD_THREADS@
 #define FAST_ALLOC_OPT_DEBUG               @FAST_ALLOC_OPT_DEBUG@
 #define FAST_ALLOC_OPT_CHECK_LISTS         @FAST_ALLOC_OPT_CHECK_LISTS@
+// The library's version: chunk/internal/link_check.h refuses a program compiled with the
+// headers of another.
+#define FAST_ALLOC_OPT_VERSION_MAJOR       @ALLOCATORS_MAJOR_VERSION@
+#define FAST_ALLOC_OPT_VERSION_MINOR       @ALLOCATORS_MINOR_VERSION@
+#define FAST_ALLOC_OPT_VERSION_PATCH       @ALLOCATORS_PATCH_VERSION@
 // clang-format on
 
 #if FAST_ALLOC_OPT_OPENMP && !defined(_OPENMP)

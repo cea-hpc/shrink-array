@@ -486,13 +486,13 @@ inline bool configure_thread_rank_registry(int capacity) noexcept
             cap = static_cast<int>(std::thread::hardware_concurrency());
             if constexpr (backend == BackendKind::std_threads)
             {
-                // As chunk's chunk_thread_capacity(), which configures it first when
-                // the chunk library is there: the team size, the hardware threads,
-                // CHUNK_THREAD_CAPACITY, the largest.
+                // Close to chunk's chunk_thread_capacity(), which configures it first
+                // when the chunk library is there: the team size, the hardware threads,
+                // CHUNK_THREAD_CAPACITY, the largest (chunk also applies a floor of 256).
                 cap = std::max({cap, std_backend::nthreads_var(), std_backend::env_threads("CHUNK_THREAD_CAPACITY")});
             }
         }
-        auto* built = new RankRegistry(cap); // NOLINT(cppcoreguidelines-owning-memory): immortal
+        auto* const built = new RankRegistry(cap); // NOLINT(cppcoreguidelines-owning-memory): immortal
         detail::g_registry_built.store(true, std::memory_order_release);
         return built;
     }();

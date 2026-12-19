@@ -17,7 +17,7 @@
 /**
  * @file access_cost.cpp
  * @brief The cost of an element access, against a std::vector, in the SAME
- *        binary: the time per element of six access patterns on a
+ *        binary: the time per element of eight access patterns on a
  *        std::vector<double> and on the linked variant's Array<double>.
  *
  * @details One binary per variant (access_cost_<variant>_<size>); each times
@@ -81,13 +81,13 @@
  *          otherwise). The elements are checked against the vector after the
  *          writes when --verify is given.
  *
- *          Memory: the vector (8 n_elems bytes), the array (about the same at its
- *          largest), the random indices (4 n_elems bytes), and the constant vectors
- *          of read-constant and read-second (8 n_elems bytes each): about 36
- *          bytes per element. The default n_elems is max(2^27, threads x 2^20),
+ *          Memory: the vector, write-fresh's vector and the constant vectors of
+ *          read-constant and read-second (8 n_elems bytes each), the array (about
+ *          the same at its largest), the random indices (4 n_elems bytes): about
+ *          44 bytes per element. The default n_elems is max(2^27, threads x 2^20),
  *          at least 2^20 elements per thread so that a case lasts long enough
- *          to time at a high thread count: 2^27 (about 4.5 GB) up to 128
- *          threads, about 3.0e8 (11 GB) at 288.
+ *          to time at a high thread count: 2^27 (about 5.5 GB) up to 128
+ *          threads, about 3.0e8 (13 GB) at 288.
  *
  *          Usage: access_cost [--n n_elems] [--reps R] [--min_time S] [--csv] [--verify]
  */

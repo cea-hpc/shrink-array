@@ -22,7 +22,8 @@
 #include <cstdlib> // std::getenv (aggressive_compression)
 #include <atomic>  // g_ompt_suspended
 
-#include "chunk/build_options.h" // CHUNK_OPT_*: the options the library was built with (generated)
+#include "chunk/build_options.h"         // CHUNK_OPT_*: the options the library was built with (generated)
+#include "chunk/internal/abi_settings.h" // CHUNK_DIRTY_WORD_ALIGN, CHUNK_TSAN_BUILD: shared with the library (link_check.h)
 
 #if CHUNK_OPT_DO_CHECK
     #include <complex> // std::complex (the global_check_nan declarations)
@@ -86,7 +87,7 @@ inline constexpr std::int64_t deferred_drain_threshold = CHUNK_OPT_DEFERRED_DRAI
 // when a compressor holds the chunk at the instant of a write). N > 0 sends one write in N
 // of every thread down that path, alternating the two exits: check #1 (no writer flag
 // raised) and check #2 (flag raised then dropped). A CHUNK_FORCE_DEFER_EVERY=7 build must
-// pass the file cross-check bit for bit. 0 (default) compiles it out; ignored without OpenMP.
+// pass the file cross-check bit for bit. 0 (default) compiles it out; ignored in a serial build.
 inline constexpr unsigned force_defer_every = threaded ? CHUNK_OPT_FORCE_DEFER_EVERY : 0u;
 
 inline constexpr bool use_fast_alloc = CHUNK_OPT_FAST_ALLOC != 0;
@@ -157,14 +158,9 @@ inline constexpr bool second_value_indexed = CHUNK_OPT_SECOND_VALUE_INDEXED != 0
 ///    bitset: 4.2 MB per array instead of 8.4 MB.
 ///  - elsewhere (x86): 128. Lines are 64 bytes, but Intel's L2 spatial
 ///    prefetcher fetches them by 128-byte pairs.
-/// -DCHUNK_DIRTY_WORD_ALIGN=N overrides it (e.g. 256 on A64FX).
-#ifdef CHUNK_DIRTY_WORD_ALIGN
+/// -DCHUNK_DIRTY_WORD_ALIGN=N overrides it (e.g. 256 on A64FX), for the library and the
+/// program alike (internal/abi_settings.h; link_check.h refuses a difference).
 inline constexpr std::size_t dirty_word_align = CHUNK_DIRTY_WORD_ALIGN;
-#elif defined(__aarch64__)
-inline constexpr std::size_t dirty_word_align = 64;
-#else
-inline constexpr std::size_t dirty_word_align = 128;
-#endif
 static_assert(dirty_word_align >= sizeof(std::uint64_t) && std::has_single_bit(dirty_word_align),
               "dirty_word_align: a power of two, at least one 64-bit word");
 
@@ -276,7 +272,7 @@ inline constexpr int no_second_value_index = -1;
  * (MT-bug detection): a validation mode, not a production one.
  *
  * CHUNK_AGGRESSIVE_COMPRESSION=1 (or 0) in the environment sets it for the run; the
- * CMake option HAVE_AGGRESSIVE_COMPRESSION only changes its default. It used to be a
+ * CMake option CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT only changes its default. It used to be a
  * compile-time switch, hence builds of their own: every site that reads it is a
  * phase boundary, a teardown or a check-build audit, never a per-element path, so
  * the run-time test costs nothing measurable.
@@ -308,8 +304,8 @@ inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMP
  *
  * A writer is kept off a chunk only while a compressor has it marked, and the compressor's
  * writer window (CompressionManager::start()) waits only for writers whose flag points to a
- * marked chunk -- nothing global on the write path. In a serial build neither field exists, and
- * the write gate is hard_inflight_, which a single thread never contends.
+ * marked chunk -- nothing global on the write path. In a serial build neither field exists and
+ * there is no write gate: a single thread never writes while it compresses.
  *
  * An 8-byte chunk with these gates is not achievable cleanly: a count cannot be bit-packed
  * into the `values` pointer, and an external per-array counter needs a chunk*->index lookup on
@@ -318,21 +314,10 @@ inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMP
  */
 inline constexpr bool use_chunk_steal_mark = build_config::threaded;
 
-/**
- * @brief Tuning Levels:
- * Level 1: Small buffers, aggressive flushing/compression (Debug/Race detection)
- * Level 2: Standard production settings
- * Level 3: Large buffers, minimal management overhead (Max performance)
- */
-#ifndef CHUNK_TUNING_LEVEL
-    #define CHUNK_TUNING_LEVEL 3 // default: level 3
-#endif
-
-/// CHUNK_TUNING_LEVEL (1, 2 or 3, default 3) as a constexpr; selects zero_or_value::ChunkDef's thresholds.
-inline constexpr int tuning_level = CHUNK_TUNING_LEVEL;
 // Debug ring log: two independent switches (CMake options).
 //   CHUNK_RING_LOG_DEBUG -> ALL events, hot path included. Heavy: can mask timing bugs.
-//   CHUNK_RING_LOG_OP    -> ONLY the 4 op-lifecycle events (ALLOC/ENQUEUE/FREE/FLUSH_ONE).
+//   CHUNK_RING_LOG_OP    -> ONLY the op and value-buffer lifecycle events (OP_ALLOC/FREE/FLUSH_ONE,
+//                           VALUE_ALLOC/FREE).
 // CHUNK_RING_LOG_ANY (either flag) compiles the buffer in ring_log_debug.cpp/.h.
 #if CHUNK_OPT_RING_LOG_DEBUG || CHUNK_OPT_RING_LOG_OP
     #define CHUNK_RING_LOG_ANY
@@ -345,20 +330,14 @@ inline constexpr bool ring_log_debug = CHUNK_OPT_RING_LOG_DEBUG != 0;
 inline constexpr bool ring_log_op_only = CHUNK_OPT_RING_LOG_OP != 0;
 
 /**
- * @brief Block compression with deferred writes: true under OpenMP, the only mode that
- * needs them. The primary compression-mode flag; the two aliases below derive from it.
+ * @brief Block compression with deferred writes: true in a threaded build (any backend but
+ * serial), the only mode that needs them. The primary compression-mode flag; the two aliases below derive from it.
  */
 inline constexpr bool use_fast_block_compression = threaded;
 
-// A ThreadSanitizer build, whichever compiler spells it. TSan does not model
-// membarrier(), so such a build keeps the symmetric handshake below.
-#ifdef __SANITIZE_THREAD__
-    #define CHUNK_TSAN_BUILD 1
-#elif defined(__has_feature)
-    #if __has_feature(thread_sanitizer)
-        #define CHUNK_TSAN_BUILD 1
-    #endif
-#endif
+// A ThreadSanitizer build (CHUNK_TSAN_BUILD, detected in internal/abi_settings.h). TSan does
+// not model membarrier(), so such a build keeps the symmetric handshake below; the library
+// and the program must agree on it (link_check.h).
 /// True in a ThreadSanitizer build (detected above): selects the symmetric handshake TSan can model.
 #ifdef CHUNK_TSAN_BUILD
 inline constexpr bool tsan_build = true;
@@ -366,19 +345,6 @@ inline constexpr bool tsan_build = true;
 inline constexpr bool tsan_build = false;
 #endif
 
-/**
- * @brief Optimistic pure reads (read_reclaim.h): a read announces nothing; it re-checks
- *        the reclaim epoch after its loads and reads again if a pass began meanwhile.
- * @details CHUNK_OPTIMISTIC_READS (default ON), and only where the argument holds:
- *          - x86-64 or AArch64: the re-check is ordered after the element load by an
- *            address dependency, which the hardware honours and C++ does not
- *            (formal/optimistic_read.c: correct under ARMv8 and TSO, not under RC11 / IMM);
- *          - the fast allocator: a released value buffer stays mapped
- *            (value_slab_reserve), so a read that loses the race returns garbage the
- *            re-check discards, never a fault;
- *          - no ThreadSanitizer: the losing read is a data race, which TSan reports.
- *          Elsewhere every pure read announces itself (a store and a fence each).
- */
 /**
  * @brief The emptied-slab reserve every value allocator is initialised with
  *        (TCSlabPool::init): negative, so a value slab is never unmapped while the
@@ -393,6 +359,19 @@ inline constexpr bool tsan_build = false;
 inline constexpr int value_slab_reserve = -1;
 static_assert(value_slab_reserve < 0, "optimistic_reads and the op pool need value slabs that are never unmapped");
 
+/**
+ * @brief Optimistic pure reads (read_reclaim.h): a read announces nothing; it re-checks
+ *        the reclaim epoch after its loads and reads again if a pass began meanwhile.
+ * @details CHUNK_OPTIMISTIC_READS (default ON), and only where the argument holds:
+ *          - x86-64 or AArch64: the re-check is ordered after the element load by an
+ *            address dependency, which the hardware honours and C++ does not
+ *            (formal/optimistic_read.c: correct under ARMv8 and TSO, not under RC11 / IMM);
+ *          - the fast allocator: a released value buffer stays mapped
+ *            (value_slab_reserve), so a read that loses the race returns garbage the
+ *            re-check discards, never a fault;
+ *          - no ThreadSanitizer: the losing read is a data race, which TSan reports.
+ *          Elsewhere every pure read announces itself (a store and a fence each).
+ */
 #if CHUNK_OPT_OPTIMISTIC_READS && CHUNK_OPT_FAST_ALLOC && (defined(__x86_64__) || defined(__aarch64__)) && \
     !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool optimistic_reads = true;
@@ -458,9 +437,9 @@ inline constexpr bool optimistic_int_load = optimistic_reads;
  *          The read gate (pending_any(), an acquire) still precedes it.
  *          Not C++: the standard's dependency ordering is memory_order_consume, which
  *          compilers implement as acquire. The dependency is kept by hiding the loaded value
- *          from the compiler (internal::hide_value) so that it cannot be replaced by a value
- *          it compared equal to. Off under TSan (which does not model it) and on other
- *          architectures (x86: the acquire is a plain load already).
+ *          from the compiler (an empty asm, ChunkBase::values_load_for_read) so that it cannot
+ *          be replaced by a value it compared equal to. Off under TSan (which does not model
+ *          it) and on other architectures (x86: the acquire is a plain load already).
  *          Measurement first: access_cost with and without it, on Grace.
  */
 #if defined(CHUNK_READ_DEP_ORDER) && CHUNK_READ_DEP_ORDER && defined(__aarch64__) && !defined(CHUNK_TSAN_BUILD)
@@ -644,14 +623,14 @@ class CheckNaN<true>
 
 } // namespace shrink_array::chunk_config
 // Rechunk rebuild suppresses the OMPT parallel-end finalize. The rebuild
-// (array_chunk_base.h) drives the deferred write path inside its OWN parallel region; its
-// on_parallel_end would flush + compress MID-REBUILD, before every new chunk is consistently
-// written (corrupting grow regions spanning several old chunks). rechunk_to flushes
-// afterwards at a quiescent point.
+// (Refill::run, array_chunk_rechunk_refill_inline.h) drives the deferred write path inside
+// its OWN parallel region; its on_parallel_end would flush + compress MID-REBUILD, before
+// every new chunk is consistently written (corrupting grow regions spanning several old
+// chunks). rechunk_to flushes afterwards at a quiescent point.
 // WRITTEN by the master only, outside any region (release). READ by the OMPT callbacks
-// (acquire): on_parallel_end on the master, on_sync_region on EVERY team thread. The fork and
+// (acquire): on_parallel_end on the master, on_barrier_end on EVERY team thread. The fork and
 // closing barrier order the reads inside the region; the one that could cross the master's
-// `false` (a worker leaving the closing barrier) is filtered by on_sync_region's early
+// `false` (a worker leaving the closing barrier) is filtered by on_barrier_end's early
 // return. Atomic so correctness does not rest on that guard.
 namespace shrink_array
 {

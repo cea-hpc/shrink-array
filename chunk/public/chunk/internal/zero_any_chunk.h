@@ -60,11 +60,11 @@ class TypeState;
 namespace zero_any
 {
 
-// ─── Concurrent (OMP) chunk operations extracted from zero_any ──────────────
-// CRTP policy base with the lock-free CAS operations of OpenMP builds only: zero_any inherits it
-// through the OpenMP specialisation of zero_any::ChunkThreadPolicy, so in a serial build the methods do not
+// ─── Concurrent (threaded) chunk operations extracted from zero_any ─────────
+// CRTP policy base with the lock-free CAS operations of threaded builds only: zero_any inherits it
+// through the threaded specialisation of zero_any::ChunkThreadPolicy, so in a serial build the methods do not
 // exist. Reaches zero_any's bases via self() (Base = SecondValueChunkBase, Holder = SecondValueRegistry).
-/// @brief zero_any's lock-free CAS operations on `values` (OpenMP builds only).
+/// @brief zero_any's lock-free CAS operations on `values` (threaded builds only).
 template <typename T, typename Derived>
 class ChunkConcurrentOps
 {
@@ -206,13 +206,13 @@ class ChunkStateQueries
 };
 
 /**
- * @brief zero_any's OpenMP-only surface: per-thread materialisation and clearing.
+ * @brief zero_any's threaded-only surface: per-thread materialisation and clearing.
  *
  * @details A serial build has no thread ranks, no CAS window and no in-flight
  *          compression to wait out, so it materialises and clears a chunk
  *          differently; each specialisation below declares exactly the verbs
  *          its mode has -- the technique of ChunkThreadPolicy / zero_or_value::ChunkThreadPolicy.
- *          The OpenMP specialisation also carries the CAS operations
+ *          The threaded specialisation also carries the CAS operations
  *          (zero_any::ChunkConcurrentOps).
  *
  *          Sits between zero_any and SecondValueChunkBase in the inheritance chain.
@@ -260,17 +260,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
     void create_value_bool(bool need_set_second_value)
     {
         create_value_bool(need_set_second_value, get_thr_rank_fast());
-    }
-
-    /*!
-     * \brief Compress this chunk back to a constant, if it is materialised.
-     * \param const_slot     Slot of the per-chunk type table to update.
-     * \param second_value_slot The chunk's second-value slot.
-     * \param thr_rank         Rank whose pool receives the released buffer.
-     */
-    void clear(ConstSlot* const_slot, SecondValueRef<T> second_value_slot, int thr_rank)
-    {
-        Base::clear_impl(std::nullopt, thr_rank, const_slot, second_value_slot);
     }
 
     /*!
@@ -362,9 +351,9 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
     void create_value_bool(bool need_set_second_value);
 
     /*!
-     * \brief The full type-2 clear (find_or_set path), so the sequential
-     *        compression can register a second_value exactly like the OpenMP path.
-     *        thr_rank is 0 with OpenMP off.
+     * \brief The full type-2 clear (find_or_register_second_value() path), so the sequential
+     *        compression can register a second_value exactly like the threaded path.
+     *        thr_rank is 0 in a serial build.
      */
     void compress_to_constant(int               const_index,
                               ConstSlot*        const_slot,
@@ -376,7 +365,7 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
     /// @brief Compress to the FIRST constant and forget the second value, if materialised.
     void clear(ConstSlot* const_slot, SecondValueRef<T> second_value_slot);
 
-    /// @brief Unconditional twin of clear(char*, T*): no written() test.
+    /// @brief Unconditional twin of clear(ConstSlot*, SecondValueRef<T>): no written() test.
     void compress_to_first(ConstSlot* const_slot, SecondValueRef<T> second_value_slot);
 
     /// @brief Release the buffer outright (no rank pool) and point at a constant.
@@ -426,11 +415,10 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     using Holder = SecondValueRegistry<T>;
 
-    // block_clear / compress_to_constant / clear / create_value* live on
+    // block_clear / compress_to_constant / create_value* live on
     // zero_any::ChunkThreadPolicy, one specialisation per mode (see above). Both declare
     // these names; the in-class bodies below call them unqualified.
     using ThreadPolicy::block_clear;
-    using ThreadPolicy::clear;
     using ThreadPolicy::compress_to_constant;
     using ThreadPolicy::create_value;
     using ThreadPolicy::create_value_bool;
@@ -529,7 +517,7 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     /// @brief alloc_chunk(), per-thread variant.
     /// @param second_value_slot The second value to fill from.
-    /// @param thr_rank Calling thread's rank (OpenMP builds; ignored in serial
+    /// @param thr_rank Calling thread's rank (threaded builds; ignored in serial
     ///        builds).
     void alloc_chunk(SecondValueRef<T> second_value_slot, [[maybe_unused]] int thr_rank);
 

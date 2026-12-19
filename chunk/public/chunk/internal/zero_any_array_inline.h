@@ -129,8 +129,8 @@ void zero_any::ArrayImpl<Derived>::print_compression_stats(std::ostream& os) con
         return;
     }
 
-    // Do not classify from const_slots alone: it is written only at
-    // construction and never reset on materialisation, so a MATERIALISED chunk
+    // Do not classify from const_slots alone: it records the last compression
+    // and is never reset on materialisation, so a MATERIALISED chunk
     // would be counted as compressed. written() tests the LIVE state
     // (values_load() != first_value && is_not_second_value()); const_slots is
     // trusted only for chunks that are NOT written.
@@ -362,11 +362,8 @@ void zero_any::ArrayImpl<Derived>::clear_core()
 
     if constexpr (chunk_config::not_use_compression_with_ompt)
     {
-        // Skip this terminal sweep in aggressive mode (compression is left to the
-        // in-loop perform_compression -> make_block_compression path): there,
-        // compress()'s compress_to_constant calls are compiled out, so the sweep would
-        // only scan every chunk's values without compressing anything -- a cost
-        // that dominates the profile.
+        // Skip this terminal sweep in aggressive mode (a run-time switch: compression
+        // is left to the in-loop perform_compression -> make_block_compression path).
         if (!chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
         {
             const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
@@ -611,9 +608,8 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
         pmp::nowait);
 
     // ── What this reports, and what it does NOT assert ───────────────────────
-    // compress_int() only SCANS; it never compresses (unlike zero::Array's, whose
-    // non-embedded branch does the clear itself). It reports the residual:
-    // blocks constant right now and still materialised.
+    // compress_int() only SCANS; it never compresses (as zero::Array's). It
+    // reports the residual: blocks constant right now and still materialised.
     //
     // Do not treat that residual as an invariant violation: compression is
     // incremental (a write only QUEUES its chunk; make_block_compression / the
@@ -740,7 +736,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
                         // The size read here, not captured: stats builds only use it.
                         add_chunk_released<ChunkType>(1, chunk_buffer_bytes<ChunkType, T>(this->size_policy_.size()));
                     }
-                    T* values_loc = chunk_list_[j].values_;
+                    T* const values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");
                     lbf.push_back(values_loc);
                     // Neutralise, as clear_core(): the buffer belongs to the
@@ -902,7 +898,7 @@ template <typename Derived>
 }
 
 template <typename Derived>
-inline void zero_any::ArrayImpl<Derived>::acquire_second_value_registry()
+void zero_any::ArrayImpl<Derived>::acquire_second_value_registry()
 {
     if (!holds_second_value_registry_)
     {

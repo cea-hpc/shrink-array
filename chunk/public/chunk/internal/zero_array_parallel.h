@@ -43,9 +43,9 @@ namespace shrink_array::zero
  * @tparam Enabled defaulted to chunk_config::use_fast_block_compression; never
  *         pass it explicitly outside of tests.
  *
- * @details zero's copy of zero_or_value::FastBlockSupport (zero_or_value_array_parallel.h). The only
- *          call site (zero::Array::resize) guards with the same constexpr and
- *          so still names a declared member in every mode.
+ * @details zero's copy of zero_or_value::FastBlockSupport (zero_or_value_array_parallel.h). Its
+ *          call sites (zero::Array::resize and zero::Array::compress) guard with the same
+ *          constexpr, and so still name a declared member in every mode.
  */
 template <typename Derived, bool Enabled = chunk_config::use_fast_block_compression>
 class FastBlockSupport;

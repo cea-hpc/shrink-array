@@ -51,7 +51,7 @@
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/range_ops.h"             // fill_range, copy_range, fill_range_mt, copy_range_mt
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero_or_value*, use_compression_with_counter
 #include "chunk/print.h"                 // shrink_array::println
 

@@ -66,7 +66,7 @@
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/range_ops.h"             // fill_range, fill_range_mt
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/value_identity.h"        // ValueIdentity, CHUNK_VALUE_IDENTITY (the public header)
 #include "chunk/internal/same_value.h"   // same_value
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS

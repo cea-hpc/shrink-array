@@ -54,16 +54,7 @@
 
 #include <cstddef> // std::size_t
 
-#ifdef __has_feature
-    #if __has_feature(address_sanitizer)
-        #define FAST_ALLOC_SLAB_META_GLOBAL 1
-    #endif
-#elif defined(__SANITIZE_ADDRESS__)
-    #define FAST_ALLOC_SLAB_META_GLOBAL 1
-#endif
-#ifndef FAST_ALLOC_SLAB_META_GLOBAL
-    #define FAST_ALLOC_SLAB_META_GLOBAL 0
-#endif
+#include "fast_allocators/internal/abi_settings.h" // FAST_ALLOC_SLAB_META_GLOBAL (AddressSanitizer)
 
 namespace fast_alloc::slab_meta
 {

@@ -40,7 +40,7 @@
  *          come with type_state_registry.h, which each variant's _inline.h
  *          includes after its class.
  *
- * @see type_state.h for the TypeStateInterface interface this class dispatches
+ * @see type_state_interface.h for the TypeStateInterface interface this class dispatches
  *      through, and phases.h for the phase transitions that drive it.
  */
 
@@ -68,7 +68,7 @@ class TypeState; // type_state.h; named by fill_type_state, complete where it is
 //
 // The bodies stay in type_state_registry.cpp, whose explicit instantiation names
 // exactly one specialisation of each policy: the other is never type-checked,
-// which lets the OpenMP bodies call manager virtuals a serial build does not
+// which lets the threaded bodies call manager virtuals a serial build does not
 // declare.
 //
 // Each body reaches the registry with an inline static_cast, not a self()
@@ -85,7 +85,7 @@ class TypeState; // type_state.h; named by fill_type_state, complete where it is
 template <typename Derived, bool Enabled = build_config::threaded>
 class TypeStateRegistryParallelInterface; // primary left undefined: only the 2 specializations exist
 
-/// @brief OpenMP builds: per-thread allocators, per-thread free lists, and a
+/// @brief Threaded builds: per-thread allocators, per-thread free lists, and a
 ///        deferred-write queue to drain.
 template <typename Derived>
 class TypeStateRegistryParallelInterface<Derived, true>
@@ -143,7 +143,8 @@ class TypeStateRegistryParallelInterface<Derived, true>
     /// Resizes every manager's per-thread free-block lists to the current thread count.
     void resize_all_reuse_lists() const;
 
-    /// Allocates the first block of each per-thread allocator (no-op in std-alloc builds).
+    /// Creates every manager's array of per-thread chunk allocators (no-op in std-alloc
+    /// builds); no slab is taken here.
     void alloc_chunk_allocator_thr() const;
 };
 
@@ -336,7 +337,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      *          nothing about what is still held when a run ends; this does (the
      *          pools can hold most of the resident memory).
      *
-     * @note Declared in every build, not in the OpenMP policy: the reuse pools
+     * @note Declared in every build, not in the threaded policy: the reuse pools
      *       exist in every build, and so does the CHUNK_STATS block of
      *       runtime.cpp that prints them.
      */
@@ -468,8 +469,9 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
     static inline bool registered_ = false;
 
     /// Set by Runtime::init(): the registry accepts managers only
-    /// once the block size (and the stats) exist. An array constructed before
-    /// that aborts with a message naming the call.
+    /// once the block size (and the stats) exist. ensure_manager() runs
+    /// ensure_ready() first, so reaching register_manager() unready is a
+    /// library bug (invariant failure).
     bool ready_      = false;
     int  block_size_ = 0;
 

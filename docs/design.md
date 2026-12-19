@@ -398,7 +398,9 @@ backends implement it:
 
 The decision was to keep two threaded backends in the library and to adapt TBB on top of the std
 backend rather than add a TBB backend: a TBB program links TBB, the library does not depend on it.
-[threading_backends.md](threading_backends.md) records the steps and the phase contract.
+[threading_backends.md](threading_backends.md) records the steps, as the plan of the branch;
+the phase contract in force is that of [chunk/phases.h](../chunk/public/chunk/phases.h) and
+[api.md](api.md) §6.
 
 ## 11. Process-wide state and lifetime
 
@@ -468,6 +470,10 @@ backend rather than add a TBB backend: a TBB program links TBB, the library does
   - *motifs shorter than a chunk* (a stride that does not divide the chunk size, an offset that
     grows inside the chunk) are not covered: `chunk[j] = P[j mod s] + (j div s) * step` would be
     a second kind of motif, to be measured on real connectivities first.
+- **No `fork()` handling**: no pthread_atfork handler takes the allocator and log locks or
+  resets the std team pool, so a child forked after the first array must not use the library
+  (`fork()` then `exec` is fine; [getting_started.md](getting_started.md) §6). Handling it would
+  mean about ten locks taken in a fixed order around the fork, and a pool rebuilt in the child.
 - **The models** cover small configurations (a few writers or readers, one chunk, one pass): they
   are not a proof for any number of threads.
 
@@ -483,7 +489,8 @@ backend rather than add a TBB backend: a TBB program links TBB, the library does
 | the handshakes, their proofs, the rules for changing them | [synchronisation_dekker.md](synchronisation_dekker.md) |
 | the model checking of the handshakes | [formal_models.md](formal_models.md) |
 | dynamic geometry and rechunk | [adaptive_rechunk.md](adaptive_rechunk.md) |
-| the threading backends and the phase contract | [threading_backends.md](threading_backends.md) |
+| the phase contract | [chunk/phases.h](../chunk/public/chunk/phases.h), [api.md](api.md) §6 |
+| the threading backends' history (the plan of the `threads` branch) | [threading_backends.md](threading_backends.md) |
 | the GPU design | [gpu_design.md](gpu_design.md) |
 | settings, developer switches | [environment_variables.md](environment_variables.md), [developer_settings.md](developer_settings.md) |
 | measuring memory and time | [performance_measurement.md](performance_measurement.md) |

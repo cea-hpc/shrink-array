@@ -116,13 +116,18 @@ run ok    "source, second constant"                          --check-liveness --
 run ok    "source, 3 reads"                                  --check-liveness -- -DNREADS=3 $M4
 run ok    "source, 2 readers x 2 reads"                      --check-liveness -- -DNREADERS=2 -DNREADS=2 $M4
 run ok    "source, 3 readers"                                --check-liveness -- -DNREADERS=3 $M4
+run ok    "source, two passes (ABA through a constant)"      --check-liveness -- -DTWO_PASSES $M4
+run ok    "source, two passes, 2 readers"                    --check-liveness -- -DTWO_PASSES -DNREADERS=2 $M4
 echo "-- mutations: each must be refused --"
-run error "MUT_SLOT_LOAD_RELAXED (the re-check needs acquire)" -- -DMUT_SLOT_LOAD_RELAXED $M4
-run error "MUT_SLOT_STORE_RELAXED (the pass's store must be release)" -- -DMUT_SLOT_STORE_RELAXED $M4
+# On a constant target: towards a motif, the pass's first wait covers them too.
+run error "MUT_SLOT_LOAD_RELAXED (the re-check needs acquire)" -- -DMUT_SLOT_LOAD_RELAXED -DTARGET_SECOND_VALUE $M4
+run error "MUT_SLOT_STORE_RELAXED (the pass's store must be release)" -- -DMUT_SLOT_STORE_RELAXED -DTARGET_SECOND_VALUE $M4
+run error "MUT_SLOT_LOAD_RELAXED, two passes"                -- -DMUT_SLOT_LOAD_RELAXED -DTWO_PASSES $M4
 run error "MUT_CAS_BEFORE_SLOT (algo_pattern.md section 6: the slot first)" -- -DMUT_CAS_BEFORE_SLOT $M4
+run error "MUT_NO_MOTIF_WAIT (two passes: the motif pass waits first)" -- -DTWO_PASSES -DMUT_NO_MOTIF_WAIT $M4
 run error "MUT_NO_GRACE (calibration)"                       -- -DMUT_NO_GRACE $M4
 echo "-- the behaviours the model changed in the source (F5) --"
-run error "MUT_NO_RECHECK, another motif (F5, before)"       -- -DMUT_NO_RECHECK $M4
+run ok    "MUT_NO_RECHECK, another motif: the wait covers it" -- -DMUT_NO_RECHECK $M4
 run error "MUT_NO_RECHECK, first constant (F5, before)"      -- -DMUT_NO_RECHECK -DTARGET_FIRST_VALUE $M4
 run error "MUT_NO_RECHECK, second constant (F5, before)"     -- -DMUT_NO_RECHECK -DTARGET_SECOND_VALUE $M4
 run ok    "MUT_NO_RECHECK, the same motif: harmless"         -- -DMUT_NO_RECHECK -DTARGET_SAME_MOTIF $M4

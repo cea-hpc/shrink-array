@@ -159,7 +159,8 @@ template <ExchangeableArray Arr>
  * @param index the chunk, below arr.chunk_count()
  * @param state what the chunk is to hold
  * @return false, and nothing done, when the chunk is not at the first value
- *         (written and not compressed back since).
+ *         (written and not compressed back since). A chunk wholly past
+ *         arr.size() holds no element: true, and nothing done.
  */
 template <ExchangeableArray Arr>
 [[nodiscard]] bool import_chunk(Arr& arr, std::size_t index, const ChunkState<typename Arr::value_type>& state)
@@ -177,7 +178,14 @@ template <ExchangeableArray Arr>
     const auto        chunk_sz = static_cast<std::size_t>(arr.chunk_size());
     const auto        size     = static_cast<std::size_t>(arr.size());
     const std::size_t begin    = index * chunk_sz;
-    const std::size_t end      = begin + chunk_sz < size ? begin + chunk_sz : size;
+    if (begin >= size)
+    {
+        // A chunk wholly past size() (reserve()'s, or a fresh array's spare last
+        // chunk): no element to give a state, and end - begin below would wrap. It
+        // stays at the first value, as a later resize() expects it.
+        return true;
+    }
+    const std::size_t end = begin + chunk_sz < size ? begin + chunk_sz : size;
 
     if constexpr (build_config::chunk_dynamic)
     {
@@ -231,13 +239,13 @@ template <ExchangeableArray Arr>
     // second_value
     if constexpr (is_zero_any_family_v<ChunkType>)
     {
-        // What a type-2 compression commits (find_or_set on the chunk's
+        // What a type-2 compression commits (find_or_register_second_value on the chunk's
         // second-value slot, type table, values pointer), minus the buffer:
         // array_chunk_rechunk_refill_inline.h, Refill::install_second_value(). bool registers
         // nothing: its one second value is a shared block of true.
-        const int  array_id = arr.array_id_;
-        const auto psv      = ProxyType::BaseSpec::get_array_second_value(array_id, static_cast<int>(index));
-        ConstSlot* ptc      = &ProxyType::const_slots[array_id][index];
+        const int        array_id = arr.array_id_;
+        const auto       psv      = ProxyType::BaseSpec::get_array_second_value(array_id, static_cast<int>(index));
+        ConstSlot* const ptc      = &ProxyType::const_slots[array_id][index];
         if (!ProxyType::allows_second_value(array_id, state.value))
         {
             // Outside the array's CompressOnly list: as elements, the chunk materialised.

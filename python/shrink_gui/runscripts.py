@@ -12,7 +12,7 @@ from shrink_gui.config import NEWEST_PY
 
 def shq(v):
     """Quote for bash when needed, keeping $VAR expansion (a default such as
-    /ccc/work/.../$USER/... is meant to expand on the cluster)."""
+    $WORKDIR/$USER/... is meant to expand on the cluster)."""
     if re.fullmatch(r"[A-Za-z0-9_./:,+@%=-]+", str(v)):
         return str(v)
     return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`") + '"'

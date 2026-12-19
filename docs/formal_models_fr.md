@@ -237,7 +237,11 @@ vers une constante. Le modèle a un chunk de deux éléments au motif A plus 10 
 comme `element_at(offset, slot)` ; un écrivain qui matérialise le chunk depuis son motif et écrit
 les deux éléments ; une passe qui compresse le tampon vers sa CIBLE -- un autre motif, le même
 motif (le pointeur revient : un ABA), la première ou la seconde constante -- par l'écriture de la
-case puis le CAS, puis attend la période de grâce et recycle le tampon. L'écrivain et la passe ne
+case puis le CAS, puis attend la période de grâce et recycle le tampon ; une passe vers un motif
+attend d'abord les lecteurs. `TWO_PASSES` ajoute un second cycle (section 8.9) : la première passe
+rend le chunk égal à la seconde constante, l'écrivain le rematérialise et laisse le motif A plus
+20, et une seconde passe, sur son propre thread, le remet sur A pendant que la première est
+peut-être encore dans sa période de grâce. L'écrivain et la passe ne
 travaillent jamais en même temps sur le chunk : c'est le protocole 1, supposé acquis (la passe
 attend la marque de l'écrivain). La propriété : un lecteur rend une valeur que l'élément 1 a tenue
 à un moment, et n'accède jamais à la case en course avec une écriture non atomique ; les sections
@@ -248,20 +252,23 @@ de lecture et la libération du tampon sont vérifiées comme en section 6.
 | `values`, `slot` | `internal/chunk_base.h` `ChunkBase::values_` ; la `SecondValueRef<T>::slot` du chunk |
 | `read_element()` | `internal/chunk_base_inline.h` `element_at_unguarded(offset, slot)`, `read_block()`, `read_block_or_constant()` ; `internal/proxy_base_inline.h` `read_values_at()` ; `pattern_chunk.h` `Chunk::motif_offset()` |
 | `writer()` | `internal/zero_any_chunk_inline.h` `create_value()`, la branche motif |
-| `pass()`, un motif | `internal/pattern_chunk_inline.h` `block_clear_motif()` |
+| `pass()`, un motif | `internal/pattern_chunk_inline.h` `block_clear_motif()` ; sa première `wait_for_readers()` : `compress_motif_candidates()`, `compress_to_motif()` (dans un `PassScope`) |
 | `pass()`, une constante | `internal/second_value_chunk_base_inline.h` `block_clear_common()` (`reset_release()`) ; `internal/zero_any_chunk_inline.h` `find_or_register_second_value_release()` |
 
 | cas | attendu | verdict | exécutions |
 |---|---|---|---|
-| source : un autre motif ; le même motif ; première constante ; seconde constante | passe | passe | 23 chacun |
-| source, 3 lectures ; 2 lecteurs × 2 lectures ; 3 lecteurs | passe | passe | 287 ; 10 201 ; 12 167 |
-| `MUT_NO_RECHECK` : le lecteur tel que l'étape 2 l'a laissé -- **F5**, un autre motif ; première constante ; seconde constante | échoue | **violation de sûreté** (une valeur que le chunk n'a jamais tenue) | 2 |
+| source : un autre motif ; le même motif ; première constante ; seconde constante | passe | passe | 15 ; 15 ; 23 ; 23 |
+| source, 3 lectures ; 2 lecteurs × 2 lectures ; 3 lecteurs | passe | passe | 506 ; 12 544 ; 3 375 |
+| source, `TWO_PASSES` ; avec 2 lecteurs | passe | passe | 121 ; 14 285 |
+| `MUT_NO_RECHECK` : le lecteur tel que l'étape 2 l'a laissé -- **F5**, première constante ; seconde constante | échoue | **violation de sûreté** (une valeur que le chunk n'a jamais tenue) | 2 |
+| `MUT_NO_RECHECK`, un autre motif (la première exécution de F5) : l'attente de la passe motif le couvre désormais | passe | passe | 11 |
 | `MUT_NO_RECHECK`, le même motif : la case tient alors l'offset du nouvel état | passe | passe | 11 |
 | `MUT_SLOT_STORE_PLAIN` : l'écriture de la passe comme `reset()` et `set_from_array()` de `zero_any` -- **F5** | échoue | **course non atomique** | -- |
-| `MUT_SLOT_LOAD_RELAXED` : la relecture avec une lecture relaxed de la case | échoue | violation de sûreté | 17 |
-| `MUT_SLOT_STORE_RELAXED` : l'écriture de la case par la passe en relaxed | échoue | violation de sûreté | 17 |
+| `MUT_SLOT_LOAD_RELAXED` : la relecture avec une lecture relaxed de la case ; seconde constante ; `TWO_PASSES` | échoue | violation de sûreté | 17 ; 85 |
+| `MUT_SLOT_STORE_RELAXED` : l'écriture de la case par la passe en relaxed ; seconde constante | échoue | violation de sûreté | 17 |
 | `MUT_CAS_BEFORE_SLOT` : le pointeur basculé avant la réécriture de la case | échoue | violation de sûreté | 6 |
-| `MUT_NO_GRACE` : le tampon libéré sans période de grâce (calibration) | échoue | accès à une mémoire libérée | 1 |
+| `MUT_NO_MOTIF_WAIT`, `TWO_PASSES` : la passe motif sans sa première attente -- **F8** | échoue | **violation de sûreté** (5 + 30 = 35) | 111 |
+| `MUT_NO_GRACE` : le tampon libéré sans période de grâce (calibration) | échoue | accès à une mémoire libérée | 4 |
 
 Les mêmes verdicts sous IMM. L'argument de la note de conception contre ce danger ne tenait pas
 (section 8.6) : le modèle l'a trouvé en deux exécutions, et le source a été corrigé avant que la
@@ -397,8 +404,9 @@ l'offset est celui de l'état que les deux lectures encadrent, et la valeur est
 l'écriture de `block_clear_motif()`, déjà release) ; elles s'apparient à la lecture acquire du
 lecteur et portent ce que la passe a vu du tampon matérialisé, si bien qu'un lecteur qui voit la
 nouvelle case ne peut plus revoir l'ancien pointeur de motif (`MUT_SLOT_LOAD_RELAXED`,
-`MUT_SLOT_STORE_RELAXED`). L'ABA -- la passe qui recompresse vers le même motif -- est sans danger,
-avec ou sans relecture : le pointeur et la case décrivent alors ensemble le nouvel état. La case
+`MUT_SLOT_STORE_RELAXED`). L'ABA direct -- la passe qui recompresse vers le même motif -- est sans
+danger, avec ou sans relecture : le pointeur et la case décrivent alors ensemble le nouvel état.
+Un ABA qui passe par un autre état ne l'est pas : section 8.9. La case
 d'abord, le pointeur ensuite (section 6 de la note) reste indispensable (`MUT_CAS_BEFORE_SLOT`).
 
 Coût : sur le chemin de lecture d'un chunk motif seulement, une lecture acquire au lieu d'une
@@ -542,6 +550,39 @@ valeur (les clauses « discover » et « leave ») : une écriture de l'une des 
 mise en file sans lui. Une barrière sur son « non » serait payée par chaque écriture de données
 variées ; il est laissé tel quel.
 
+### 8.9 F8 : le pointeur de motif pouvait revenir en passant par une constante (corrigé)
+
+Trouvé à la lecture du source (l'audit de develop, 2026-12-18), puis modélisé. La relecture de la
+section 8.6 suppose qu'un pointeur vu deux fois signifie un seul état. Ce n'est pas vrai quand le
+chunk passe par un autre état et revient entre les deux lectures du lecteur :
+
+1. le lecteur lit le motif A (offset 10 dans la case) ;
+2. un écrivain matérialise le chunk et l'écrit ;
+3. la passe X le compresse vers une constante, la case à sa seconde valeur 30 (release), puis le
+   pointeur ; elle libère son claim, et n'attend les lecteurs que dans le destructeur de
+   `PassScope` ;
+4. le lecteur lit la case : 30 ;
+5. un écrivain matérialise la constante et laisse A plus 20 ;
+6. la passe Y, sur un autre thread, écrit 20 dans la case et remet le pointeur sur A ;
+7. le lecteur relit le pointeur : A. La relecture passe, et la lecture rend `A[1] + 30` = 35, là
+   où le chunk a tenu 15, 30, puis 25.
+
+Un lecteur optimiste n'est pas à l'abri non plus : sa relecture de l'époque peut précéder
+l'incrément de X, qui attend le destructeur de X, alors que le CAS de Y est déjà visible.
+
+La passe unique du modèle ne pouvait pas le voir ; `TWO_PASSES` ajoute le second écrivain et la
+seconde passe (section 7), et sans le correctif (`MUT_NO_MOTIF_WAIT`) le vérificateur trouve le
+35. Le correctif : une passe dans une région (`PassScope`) qui compresse vers un motif attend
+d'abord les lecteurs en cours -- une fois par lot dans `compress_motif_candidates()`, par chunk
+dans `compress_to_motif()`. Tout candidat est alors matérialisé et tenu par la passe : un lecteur
+qui a lu plus tôt le motif d'un candidat a fini avant que le pointeur puisse y revenir, et un
+lecteur optimiste voit l'époque que l'attente incrémente. Une passe entre régions n'a aucun
+lecteur à côté et n'attend pas. Avec l'attente, la relecture reste indispensable pour les passes
+vers une constante : les mutations sur l'ordre de la case de la section 7 tournent désormais sur
+cette cible.
+
+Coût : une période de grâce par passe en région qui compresse au moins un chunk vers un motif.
+
 ## 9. Limites
 
 - **Fidélité.** Le modèle est une réduction écrite à la main depuis le source : une ligne que le
@@ -550,9 +591,10 @@ variées ; il est laissé tel quel.
   un modèle qui ne prouve rien.
 - **Bornes.** Jusqu'à 5 écrivains (protocole 1 ; 3 pour le protocole 2, chacun avec son flush ;
   3 lecteurs et 3 lectures chacun pour le protocole 3 ; 3 lecteurs, ou 2 lecteurs de 2 lectures,
-  et une matérialisation puis une compression pour le protocole 4), un chunk, une passe, une écriture chacun
-  (5 écrivains avec matérialisation : 9 637 exécutions, 7 s). Un bug qui demande deux
-  passes ou un chunk recyclé deux fois est hors champ.
+  et une matérialisation puis une compression pour le protocole 4, ou deux cycles avec
+  `TWO_PASSES`), un chunk, une passe, une écriture chacun (5 écrivains avec matérialisation :
+  9 637 exécutions, 7 s). Hormis `TWO_PASSES` du protocole 4, un bug qui demande deux passes ou un
+  chunk recyclé deux fois est hors champ.
 - **`membarrier()`.** Aucun modèle mémoire de langage ne l'a. Le vérificateur vérifie la forme
   symétrique ; l'asymétrique repose sur la section 4.2 et sur le contrat de `membarrier(2)`. GenMC
   traite aussi `atomic_signal_fence()` comme une barrière de thread, donc la barrière de

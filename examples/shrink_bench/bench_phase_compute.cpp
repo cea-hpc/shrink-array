@@ -100,14 +100,14 @@ void bench_phase_compute(BenchArrays&            bench_arr,
 
     // The accumulators are SHARED in the region; each loop that adds to them
     // adds a per-thread partial into them atomically at the end of the thread's
-    // own portion (BENCH_FOR_*_RED_SCALAR and BENCH_RED, bench_par.h; the
-    // four-accumulator loop by hand). A partial of a nowait loop is in at the
+    // own portion (bench_par::for_static_sum / for_static_chunks_sum, bench_par.h;
+    // the four-accumulator loop by hand). A partial of a nowait loop is in at the
     // end of the thread's portion; the value is whole after the region's
     // barrier, which is where it is read.
     // Block size and aligned start of the [start0, end0) loops' schedule
     // (bench_sched_for, bench_prelude.h). Computed once, before the region:
     // every thread must see the same values, or the same-thread guarantee is
-    // void. The pragma macros name sched_blk.
+    // void. sched_blk is passed to every for_static_chunks() call.
     const BenchSched sched      = bench_sched_for(start0, end0);
     const Int        sched_blk  = sched.blk;
     const Int        sched_base = sched.base;
@@ -123,9 +123,8 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             // nowait on this loop and the next: they write DISJOINT ranges
             // ([begin, start0) here, [end0, end0 + 256) below) that nothing in this
             // region reads back, so a thread done with its slice may go on. The
-            // three loops after them stay barriered: the [start0, end0) loop
-            // writes what the reduction loops then read, and the last one
-            // rewrites the tail its own p = 0 pass produced.
+            // loops after them are nowait too: same bounds and schedule, so a
+            // thread reads back only what it wrote (see below).
             // array_complex peeled out of the loop below. std::complex<double> is an
             // interleaved {re, im} pair, so a store over consecutive i needs
             // stride-2 interleaving, which the vectoriser will not build from a
@@ -239,11 +238,8 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                 bench_par::nowait);
             bench_par::lap(team, "head arrays"); // BENCH_RANK_TIMING: per-loop split
 
-            // No barrier plus flush of the deferred writes (finalize_barrier_phase)
-            // after either nowait loop: that is exactly what the OMPT build does at
-            // an implicit barrier -- and a nowait loop has none.
-            // Both builds now flush these two loops' writes at the next loop's
-            // barrier, which is before anything reads them.
+            // No barrier and no flush after either nowait loop: nothing in this
+            // region reads what they write; the region's end flushes them.
             //
             // Scalar: 256 elements, and interpolation() carries early exits
             // ("cannot vectorize early exit loop with more than one early exit").

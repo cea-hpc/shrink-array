@@ -38,13 +38,14 @@ What the tracked sources name:
    `if (CHUNK_STD_ALLOC)` install lists every fast_allocators header reached,
    transitively, from chunk/public outside the `#if CHUNK_OPT_FAST_ALLOC` /
    `#if !CHUNK_OPT_STD_ALLOC` blocks. A header missing from that list breaks
-   every consumer of such an install, and no CI job builds one.
+   every consumer of such an install.
 A named file that exists but is untracked is an error (`git add` it); one that
 exists nowhere is an error too, unless a tracked `<name>.in` generates it (a
 CMake *-config-version.cmake is generated; words inside a CMake string are not
 paths).
 
-Usage: scripts/check_tracked.py [repo root]   (exit 1 on a problem)
+Usage: scripts/check_tracked.py [repo root]   (exit 1 on a problem; 77, which ctest
+reports as "Skipped", outside a git checkout: an archive has no list to check)
 """
 
 import pathlib
@@ -57,7 +58,7 @@ PY_REL_FROM = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\s+(.+?)\s*(?:#.*)?$
 PY_ABS_FROM = re.compile(r"^\s*from\s+([A-Za-z_]\w*(?:\.\w+)*)\s+import\s+(.+?)\s*(?:#.*)?$")
 PY_IMPORT = re.compile(r"^\s*import\s+([A-Za-z_][\w.]*(?:\s+as\s+\w+)?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s+as\s+\w+)?)*)\s*(?:#.*)?$")
 CMAKE_PATH = re.compile(r'(?:\$\{(?:PROJECT_SOURCE_DIR|CMAKE_SOURCE_DIR|CMAKE_CURRENT_SOURCE_DIR)\}/)?'
-                        r'[A-Za-z0-9_./-]+\.(?:h|hpp|cpp|c|py|cmake|in)\b')
+                        r'[A-Za-z0-9_./-]+\.(?:h|hpp|cpp|cu|c|py|sh|cmake|supp|in)\b')
 MD_LINK = re.compile(r"\]\(([^)#\s:]+)(?:#[^)]*)?\)")
 CMAKE_HARNESS = re.compile(r"^\s*(?:set\(_rt_harnesses|set\(_rt_dyn_harnesses|list\(APPEND _group)\s+([^)]*)\)?")
 CMAKE_MODELS = re.compile(r"^\s*set\(_formal_models\s+([^)]*)\)?")
@@ -115,8 +116,8 @@ def main():
     try:
         tracked = git_files(root, "--cached")
     except (OSError, subprocess.CalledProcessError):
-        print("check_tracked: not a git checkout, nothing to check")
-        return 0
+        print("check_tracked: skipped, not a git checkout")
+        return 77
     deleted = git_files(root, "--deleted")
     tracked -= deleted
     untracked = git_files(root, "--others", "--exclude-standard")

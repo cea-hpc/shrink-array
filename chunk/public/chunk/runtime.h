@@ -196,7 +196,8 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
      *
      * @details The build checks CHUNK_SIZE with a static_assert; this helper is
      *          for a size obtained at run time (command line, config file).
-     *          The bounds are size_min / size_max.
+     *          The bounds are 1 and const_buffer_size (chunk_size_error());
+     *          size_min / size_max are not applied here.
      *
      * @param chunk_size the candidate size
      * @return true if it can be a chunk size

@@ -34,6 +34,13 @@ All names are in namespace `shrink_array`, `build_config` and `chunk_config` inc
 that of the linked library (`shrink_array::zero_any`, ...); `chunk_config::use_zero`,
 `chunk_config::use_zero_or_value` and `chunk_config::use_zero_any` tell which, at compile time.
 
+An element reads back the bits written: values compare with `same_value()`, bit by bit for
+`float`, `double`, `std::complex` and `std::array` (`-0.0` is not `+0.0`), with `==` for the
+members of an aggregate. `ValueIdentity<T>` (`chunk/value_identity.h`) is the customisation
+point that changes this for a type: specialise it, or write `CHUNK_VALUE_IDENTITY(Point3, x, y,
+z);` after the type, every member in order, to keep the sign of a zero member
+([getting started](getting_started.md)).
+
 ## 3. Container operations
 
 What a `std::vector` has, with the differences that matter. **(S)** marks a sequential point:
@@ -47,7 +54,7 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | read | `operator[](i) const`, `at(i) const`, `front()`, `back()`, `operator()(i) const` | return a `T` |
 | write | `operator[](i)`, `at(i)` | return a write proxy (§4) |
 | raw reference | `operator()(i)` (non-const) | a `T&` into the buffer: **only on a materialised chunk**, bypasses the library |
-| preallocate | `alloc_chunk(i)`, `alloc_chunk(i, rank)` | materialises the chunk holding element `i` if it is compressed, keeping what it reads (`T{}`, or the second value it was compressed to); the loop that follows can then store through `operator()(i)`. Callable from a parallel region, each thread on chunks of its own (`rank`: the calling thread's, its buffer pool) |
+| preallocate | `alloc_chunk(i)`, `alloc_chunk(i, rank)` | materialises the chunk holding element `i` if it is compressed, keeping what it reads (`T{}`, or the second value it was compressed to); the loop that follows can then store through `operator()(i)`. Without this call, `a(i) = v` on a compressed chunk is outside the contract: check builds (Debug, `CHUNK_CHECK_OPTIM`) stop there; in a release build it faults, except on a motif chunk of `pattern::Array`, where it silently changes every chunk with the same motif. Callable from a parallel region, each thread on chunks of its own (`rank`: the calling thread's, its buffer pool) |
 | grow, shrink **(S)** | `resize(n)`, `reserve(n)`, `clear()`, `shrink_to_fit()` | `shrink_to_fit()` also folds every chunk that became constant; a negative `n` (here and in the constructor) throws `std::length_error`, as `std::vector` |
 | append | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** only when it needs a new chunk |
 | replace **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
@@ -112,7 +119,7 @@ Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an 
 | `a[i] += v;` `-=` `*=` `/=` `%=` `&=` `|=` `^=` `<<=` `>>=` | compound operations, for the types that have them; return a proxy |
 | `++a[i]`, `--a[i]` | return a proxy; `a[i]++` returns the old value as a `T` |
 | `a[i] == v`, `a[i] != v` | compare the current value; other comparisons go through the conversion to `T` |
-| `std::printf("%f", a[i])` | refused: `...` would get the proxy, not the value (GCC: `-Werror=conditionally-supported`, set by the library; clang: always). Write `double(a[i])` |
+| `std::printf("%f", a[i])` | `...` would get the proxy, not the value: clang refuses it; GCC accepts it and prints garbage, unless the program adds `-Werror=conditionally-supported` (the library's own builds do; it is not exported, as it also refuses a `dlsym` cast). Write `double(a[i])` |
 
 `auto x = a[i];` keeps the proxy, which follows the element. A proxy must not outlive the
 array's storage: every **(S)** operation invalidates it. In every build,

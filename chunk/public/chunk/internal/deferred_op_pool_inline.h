@@ -112,7 +112,7 @@ void* FastAllocatorConcrete<T, Arena>::allocate_raw()
         {
             for (void* node = allocator().take_remote(); node != nullptr;)
             {
-                void* next = ByteAlloc::next_remote(node);
+                void* const next = ByteAlloc::next_remote(node);
                 fl.push_back(static_cast<T*>(node));
                 node = next;
             }
@@ -120,7 +120,7 @@ void* FastAllocatorConcrete<T, Arena>::allocate_raw()
     }
     if (!fl.empty())
     {
-        T* block = fl.back();
+        T* const block = fl.back();
         fl.pop_back();
         // Check-build guard: a firing here blames the free-list (a corrupt
         // recycled pointer), not the slab.
@@ -133,7 +133,7 @@ void* FastAllocatorConcrete<T, Arena>::allocate_raw()
 
     if constexpr (build_config::use_fast_alloc)
     {
-        std::byte* raw = allocator().alloc();
+        std::byte* const raw = allocator().alloc();
         // Check-build guard: a firing here blames TCTypeAllocator itself
         // (corrupt block/bump state).
         if constexpr (build_config::any_check)
@@ -309,8 +309,12 @@ FastAllocatorBase* AllocatorRegistry<Tag>::find_or_create()
         }
     }
 
-    auto               ptr = std::make_unique<FastAllocatorConcrete<T, arena_of_tag<Tag>::value>>();
-    FastAllocatorBase* raw = ptr.get();
+    // Keyed on the size, not on T: the same pool whichever type of that size comes first.
+    constexpr auto arena = arena_of_tag<Tag>::value;
+    using Block          = PoolBlock<sizeof(T), arena>;
+    static_assert(sizeof(Block) == sizeof(T));
+    auto                     ptr = std::make_unique<FastAllocatorConcrete<Block, arena>>();
+    FastAllocatorBase* const raw = ptr.get();
     allocators.push_back(std::move(ptr));
     return raw;
 }

@@ -26,6 +26,7 @@
 #include <functional> // std::less
 #include <limits>     // std::numeric_limits (the slab size bound)
 #include <mutex>      // std::scoped_lock
+#include <new>        // std::bad_alloc (the noexcept deallocate / recycle_batch)
 #include <utility>    // std::cmp_less
 #include <vector>     // std::vector
 
@@ -52,8 +53,7 @@ void EmptySlabSweep<Slab>::add(Slab* slab) noexcept
     catch (...)
     {
         // Out of memory for the batch: advise this one on its own rather
-        // than leave it resident (the floor is not consulted: it cannot
-        // be, the sweep's size is unknown yet).
+        // than leave it resident.
         detail::advise_one_slab(slab);
     }
 }
@@ -283,7 +283,7 @@ inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int
     // Reuse a same-size slab from this arena's free-list if available.
     if (const auto it = free_lists_.find(size); it != free_lists_.end() && !it->second.empty())
     {
-        void* block = it->second.back();
+        void* const block = it->second.back();
         it->second.pop_back();
         // Impossible by construction (a free-list slab was removed from live_).
         if (live_.contains(fast_alloc::address_bits(block)))
@@ -346,7 +346,16 @@ inline void SlabArena::deallocate(void* block, std::size_t size) noexcept
     bytes_live_ -= given;
     ++dealloc_calls_;
     dealloc_bytes_ += given;
-    free_lists_[given].push_back(block);
+    try
+    {
+        free_lists_[given].push_back(block);
+    }
+    catch (const std::bad_alloc&)
+    {
+        // noexcept: std::terminate, with no word of why. Reported instead, as
+        // every other out-of-memory of the arenas.
+        FAST_ALLOC_FATAL("arena {}: out of memory growing the free list of {}-byte slabs", name_, given);
+    }
 }
 
 inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std::size_t size, int rank) noexcept
@@ -356,8 +365,21 @@ inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std
         return;
     }
     const std::scoped_lock lk(mtx_);
-    auto&                  lists    = recycled_[size];
-    const auto             rank_idx = static_cast<std::size_t>(rank < 0 ? 0 : rank);
+    try
+    {
+        recycle_batch_locked(blocks, count, size, rank);
+    }
+    catch (const std::bad_alloc&)
+    {
+        // noexcept, as deallocate(): reported rather than std::terminate.
+        FAST_ALLOC_FATAL("arena {}: out of memory growing the recycled lists of {}-byte slabs", name_, size);
+    }
+}
+
+inline void SlabArena::recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank)
+{
+    auto&      lists    = recycled_[size];
+    const auto rank_idx = static_cast<std::size_t>(rank < 0 ? 0 : rank);
     if (lists.by_rank.size() <= rank_idx)
     {
         lists.by_rank.resize(rank_idx + 1);
@@ -625,7 +647,7 @@ inline void SlabArena::grow(std::size_t min_bytes)
         want = align_up(min_bytes, static_cast<std::size_t>(1) << 21U); // round to 2 MiB
     }
 
-    void* base = ::mmap(nullptr, want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void* const base = ::mmap(nullptr, want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED)
     {
         const int err = errno;

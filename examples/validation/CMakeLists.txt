@@ -56,7 +56,8 @@
 #                           it -- with no compress() call: what a perf build
 #                           keeps. Plain-then-constant, second-constant
 #                           round trips, and an array with no declared second
-#                           value, per variant.
+#                           value, compound writes that change nothing,
+#                           per variant.
 #   stale_proxy_validation  check builds: a write proxy used after its array
 #                           rebuilt its storage (resize, reserve, clear,
 #                           assign, swap, assignments, shrink_to_fit, a
@@ -263,7 +264,11 @@ endfunction()
 # ...), so `ctest -R` and python/bench_and_test.py see no difference.
 # CHUNK_VALIDATION_UNITY=OFF goes back to one executable per harness, named as
 # before -- the one to debug a harness alone. CHUNK_VALIDATION_UNITY_BATCH caps
-# the harnesses per unity TU (0: all of a group in one).
+# the harnesses per unity TU (0: all of a group in one). 16 by default: with all
+# of a group in one TU, the build waited for its largest (190 s), and each
+# compiler took up to 5.4 GB; with 16, Turin, gcc 16.1, -j32: 194 -> 161 s wall,
+# +4 % CPU, 3.9 GB peak. 8 or 4 pay only with hundreds of jobs (-j300: 134 s,
+# 130 s) and cost 10 to 18 % more CPU (the shared headers compiled once more per TU).
 #
 # deferred_path_validation and read_reclaim_validation are grouped too: their
 # test hooks (forced deferrals, read and pass delays: chunk/internal/
@@ -274,7 +279,7 @@ endfunction()
 # (fill_range_mt_v1v2, bit_words, blk_allocator, slab_geometry). RECHUNK_TRACE_POOL, a trace, applies to the whole group of
 # rechunk_validation.
 option(CHUNK_VALIDATION_UNITY "One unity-built executable per variant and geometry for the validation harnesses" ON)
-set(CHUNK_VALIDATION_UNITY_BATCH "0" CACHE STRING "Harnesses per unity translation unit (0: all of a group)")
+set(CHUNK_VALIDATION_UNITY_BATCH "16" CACHE STRING "Harnesses per unity translation unit (0: all of a group)")
 
 set(_rt_variant_names   zero       zero_or_value      zero_any)
 set(_rt_variant_libbase chunk_zero    chunk_zero_or_value    chunk_zero_any)
@@ -365,6 +370,17 @@ set_source_files_properties(validation_driver.cpp PROPERTIES SKIP_UNITY_BUILD_IN
 # path on purpose, the one it checks.
 set_source_files_properties(mixed_operand_compound_validation.cpp deferred_path_validation.cpp PROPERTIES
                             COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-Wno-deprecated-declarations>")
+# tbb_validation under ThreadSanitizer: oneTBB's partitioner templates are
+# instantiated in this file, and gcc inlined a split's task construction
+# (new_object<start_for>, start_for's constructor) into start_for::execute on
+# AArch64. The report then names execute() alone, which tsan_tbb.supp cannot
+# suppress: the body under test runs below execute() too. Not inlined, the
+# construction keeps its own frames and the file's rules match them. Out of
+# the unity batches as well, like the files above.
+if (CHUNK_SANITIZER STREQUAL "thread")
+  set_source_files_properties(tbb_validation.cpp PROPERTIES
+                              COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-fno-inline>")
+endif()
 
 # The `stress` tests: OFF by default, out of `ctest` and of the CI. The ordinary
 # tests run at 1, 4 or 8 threads; the paths a big machine takes -- a compression

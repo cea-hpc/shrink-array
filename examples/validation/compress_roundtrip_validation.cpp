@@ -31,8 +31,8 @@
 //   then overwritten with a run pattern -- runs of the first constant (0), runs
 //   of a second constant, runs of varied values -- so that a compression pass
 //   has both kinds of constant block to collapse and materialised blocks to
-//   leave alone. compress() is then driven from inside a parallel region, one
-//   array per thread, the way the bench does it. A quarter of each array is
+//   leave alone. compress() is then called from inside a parallel region, by
+//   one thread (omp single). A quarter of each array is
 //   rewritten afterwards, which re-materialises blocks the pass had just
 //   compressed. Every element is then compared against the expected value.
 //
@@ -85,7 +85,6 @@
 #include "chunk/internal/env_parse.h"    // env_number / arg_number (checked, not atoi)
 #include "chunk/print.h"                 // shrink_array::println
 
-// Defined by every executable of the library (the fast allocator reads it).
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
 
@@ -169,7 +168,7 @@ static int round_trip(const char* label, long count, const Scenario<T>& sc, bool
     }
     end_phase();
 
-    // The pass, driven the way the bench drives it: from inside a region.
+    // The pass, from inside a region, by one thread.
 #pragma omp parallel
     {
         begin_phase();

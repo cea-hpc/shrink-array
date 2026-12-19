@@ -52,6 +52,11 @@
 //      read-back of every element. The first 0 written over a materialised
 //      chunk of such an array must find its candidate list.
 //
+//   D  the second constant everywhere, then `+= 0.0` everywhere; the first,
+//      then `-= 0.0`: compound writes that change nothing. They must leave
+//      the chunks folded (a no-op write materialised a zero_or_value chunk,
+//      and old == new never queued it back).
+//
 //   What is expected depends on the variant: zero has no second
 //   constant, so its runs of 1.0 or 7.0 stay materialised; zero_any picks a
 //   second value per chunk, so its runs of 7.0 compress even with nothing
@@ -73,13 +78,12 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero*
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/phases.h"                // begin_parallel_phase / finalize_parallel_phase
 #include "chunk/print.h"                 // shrink_array::println
 
-// Defined by every executable of the library (the fast allocator reads it).
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
 
@@ -249,6 +253,23 @@ int run(int /*argc*/, char** /*argv*/)
         }
         arr_c.clear();
         other.clear();
+    }
+
+    // D: compound writes that leave every element as it is, on chunks folded
+    // to either constant: nothing to write, so nothing may be materialised.
+    // zero_or_value materialised them and, old == new, never queued them.
+    {
+        Array<double> arr_d(count);
+        maybe_set_second_value(arr_d, 1.0);
+        phase(arr_d, count, [&](int i) { arr_d[i] = 1.0; });
+        fails += check("D", "second", arr_d, Kind::declared);
+        phase(arr_d, count, [&](int i) { arr_d[i] += 0.0; });
+        fails += check("D", "second+=0", arr_d, Kind::declared);
+        phase(arr_d, count, [&](int i) { arr_d[i] = 0.0; });
+        fails += check("D", "first", arr_d, Kind::first);
+        phase(arr_d, count, [&](int i) { arr_d[i] -= 0.0; });
+        fails += check("D", "first-=0", arr_d, Kind::first);
+        arr_d.clear();
     }
 
     // The library's own teardown, as in the other harnesses.

@@ -148,6 +148,15 @@ dans [variables_environnement_fr.md](variables_environnement_fr.md) §3.
 | `CHUNK_TEST_PASS_DELAY_EVERY=<n>`, `CHUNK_TEST_PASS_DELAY_US=<µs>` | crochet de test : délai (200 µs) dans une passe de compression sur N |
 | `CHUNK_GCOV_DUMP` | builds de couverture (`--coverage`) : le rapport fatal écrit les compteurs gcov avant `abort()`, pour que les chemins des tests de mort soient comptés ; posée par le job de couverture du nightly |
 
+Les macros qui fixent une disposition, une table partagée par tous les fichiers ou l'allocation
+doivent avoir la même valeur dans la bibliothèque et dans le programme : `CHUNK_DIRTY_WORD_ALIGN`,
+`CHUNK_READ_RECLAIM_SLOTS`, `CHUNK_STATS_MAX_THR`, `CHUNK_SECOND_VALUE_REGION_BYTES`,
+`CHUNK_SECOND_VALUE_MAX_IDS`, `CHUNK_SECOND_VALUE_LOOKUP_LOG2`, `CHUNK_MOTIF_REGION_BYTES`,
+`CHUNK_MOTIF_SEGMENT_BYTES`, `FAST_ALLOC_STD_ALLOC`, `FAST_ALLOC_SIMD_SZ`, ainsi
+que ThreadSanitizer ou AddressSanitizer. Un programme construit autrement ne se lie pas, et le
+symbole manquant nomme le réglage (`chunk/internal/link_check.h`). Leurs valeurs par défaut sont
+dans `internal/abi_settings.h` de chunk et de fast_allocators.
+
 Les seuils des passes de compression de `zero_any` sont des constantes de `zero_any_chunk_def.h`
 (les niveaux 1 à 3 de l'ancienne `CHUNK2A_COMPRESS_LEVEL` n'ont jamais été construits ni testés).
 
@@ -170,7 +179,7 @@ Les options de [variables_environnement_fr.md](variables_environnement_fr.md) §
 | `SHRINK_BENCH_UNITY` | `ON` | chaque exécutable `shrink_bench` compilé en une seule unité (unity build, 3,5 à 4 fois moins de compilation) ; `OFF` pour comparer des temps avec des campagnes antérieures, l'inlining entre fichiers du banc pouvant les changer ; `SHRINK_BENCH_UNITY_BATCH` fichiers par unité (0 = tous) |
 | `CHUNK_DEBUG_INFO` | `auto` | informations de débogage des builds optimisés : `full` (`-g`), `lines` (`-g1` : noms de fonctions et tables de lignes, assez pour perf et les backtraces gdb, pas pour les variables locales), `none` ; `auto` : `full` avec `CHUNK_CHECK_OPTIM` sans sanitizer, ou avec le sanitizer `token` ; `lines` sinon, sanitizers address, thread et undefined compris, avec ou sans `CHUNK_CHECK_OPTIM` (leurs rapports n'ont besoin que des tables de lignes). Le code machine est le même ; `lines` compile 20 à 27 % plus vite avec 40 % de mémoire de pointe en moins. Les builds Debug ont toujours `-g` |
 | `CHUNK_VALIDATION_UNITY` | `ON` | les tests de validation regroupés en un exécutable par variante et géométrie (unity build) ; `OFF` : un exécutable par test |
-| `CHUNK_VALIDATION_UNITY_BATCH` | 0 | avec `CHUNK_VALIDATION_UNITY` : nombre de tests par unité de compilation d'un tel exécutable ; 0 : tous ceux d'un groupe dans une seule unité. Une petite valeur (3) baisse le pic mémoire du compilateur sur une machine qui en a peu |
+| `CHUNK_VALIDATION_UNITY_BATCH` | 16 | avec `CHUNK_VALIDATION_UNITY` : nombre de tests par unité de compilation d'un tel exécutable ; 0 : tous ceux d'un groupe dans une seule unité (la plus longue fixe alors la durée du build, environ 190 s avec gcc 16). Une valeur plus petite (3) baisse encore le pic mémoire du compilateur sur une machine qui en a peu |
 | `CHUNK_BUILD_VALIDATION` | selon le build | compiler les tests de `examples/validation`, et avec eux les crochets de test (`CHUNK_TEST_HOOKS`) ; par défaut `ON` en Debug, avec `CHUNK_CHECK_OPTIM` ou un sanitizer, `OFF` ailleurs (non mis en cache : suit la configuration courante) |
 | `FAST_ALLOC_CHECK_LISTS` | `OFF` | niveau de debug renforcé des listes de slabs : en Debug, vérification complète de la liste à chaque insertion et retrait (lent) ; un Debug ordinaire garde les vérifications légères |
 | `CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT` | `OFF` | défaut de la compression « agressive », un réglage d'exécution : `CHUNK_AGGRESSIVE_COMPRESSION=1` (ou `0`) la fixe pour un lancement. La passe entre deux phases est sautée, et toute la compression se fait pendant les régions parallèles, à des instants imprévisibles. Plus lent, mais sollicite les chemins concurrents : un mode de validation, qui n'a plus besoin d'un build à lui |
@@ -193,8 +202,8 @@ Les options de [variables_environnement_fr.md](variables_environnement_fr.md) §
 | `CHUNK_HEAVY_JOB_POOL` | vide | pool de jobs Ninja pour les exécutables compilés en une unité (limite la mémoire de compilation) |
 | `CHUNK_X86_MARCH` | `native` | GCC, Clang sur x86-64 : `-march=` des builds optimisés ; un niveau fixe donne un binaire indépendant de la machine (`x86-64-v3` dans le job ASan du nightly, `native` y plante sur Zen 5) |
 | `CHUNK_NATIVE_TUNING` | ON (OFF dans un projet qui intègre la bibliothèque : add_subdirectory, FetchContent) | OFF : aucune option de cible venant du projet (`-march=`/`-mcpu=native`, `-tp=host`, `-xHost`) : la cible est celle de l'appelant. La recette Spack le met à OFF, pour que le `target=` de la spec soit celui compilé ; l'option du projet passait après celle du wrapper et l'emportait |
-| `CHUNK_USE_LIBCXX` | `OFF` | builds Clang : `ON` pour libc++ (`-stdlib=libc++`) au lieu de la bibliothèque standard par défaut du compilateur, libstdc++ sous Linux |
-| `CHUNK_GCC_TOOLCHAIN_DIR` | selon la machine | builds Clang : l'installation de GCC dont clang prend la libstdc++ et le runtime (`--gcc-toolchain=`) ; vide : le choix du driver. Un chemin sans `lib/gcc` (pas d'installation de GCC) est ignoré, avec un avertissement ; la variable l'est aussi quand `CMAKE_CXX_FLAGS` contient déjà un `--gcc-toolchain=` |
+| `CHUNK_USE_LIBCXX` | `OFF` | builds Clang : `ON` pour libc++ (`-stdlib=libc++`) au lieu de la bibliothèque standard par défaut du compilateur, libstdc++ sous Linux. Un `-stdlib=` déjà présent dans `CMAKE_CXX_FLAGS` (celui d'un projet parent, sous `add_subdirectory` / FetchContent) est gardé tel quel. Pas pour AppleClang |
+| `CHUNK_GCC_TOOLCHAIN_DIR` | `$CHUNK_GCC_TOOLCHAIN_DIR` (posée par `scripts/site_env.sh`), sinon vide | builds Clang : l'installation de GCC dont clang prend la libstdc++ et le runtime (`--gcc-toolchain=`) ; vide : le choix du driver. Un chemin sans `lib/gcc` (pas d'installation de GCC) est ignoré, avec un avertissement ; la variable l'est aussi quand `CMAKE_CXX_FLAGS` contient déjà un `--gcc-toolchain=` |
 | `CHUNK_USE_CCACHE` | `AUTO` | compiler à travers ccache (>= 4.8) : `AUTO` (s'il est trouvé, dans le `PATH` ou avec `-DCCACHE_EXECUTABLE=...`), `ON` (une erreur sinon), `OFF`. Le cache est séparé par CPU de l'hôte, donc les objets `-march=native` ne passent pas d'un nœud à l'autre ; un `CMAKE_CXX_COMPILER_LAUNCHER` déjà donné est conservé |
 | `CHUNK_COMPILE_PIPE` | `OFF` | passer `-pipe` à gcc / clang : l'assembleur reçoit le code assembleur par un tube au lieu d'un fichier dans `TMPDIR`. Pour les nœuds de calcul dont `/tmp` est un tmpfs compté dans la mémoire du job, où l'assembleur peut mourir d'un SIGBUS sur le fichier d'une grosse unité ; `scripts/compile_all_gnu.sh` l'active |
 | `CHUNK_PGO`, `CHUNK_PGO_DIR` | `OFF`, `<répertoire de build>/pgo-profile` | optimisation guidée par profil du code C++, deux passes dans le même répertoire de build : `GENERATE` instrumente (GCC, Clang, IntelLLVM), les exécutables lancés écrivent leurs profils dans `CHUNK_PGO_DIR`, `USE` recompile avec eux (Clang : fusionnés par `llvm-profdata` à la configuration). `compile_all.sh --pgo=generate|use` le règle |
@@ -230,6 +239,8 @@ transmettant les options communes. `--help` donne la liste complète.
 | `--target=<glob>` | seulement les configurations dont le nom correspond (`omp-llvm`, ou un motif du shell entre apostrophes) ; un motif qui ne correspond à rien est une erreur |
 | `--exec=<glob>` | seulement les cibles Ninja correspondantes dans chaque build (`shrink_bench_omp_zero_256`, ou un motif du shell entre apostrophes : ``'shrink_bench_*_zero_256'`` la prend quel que soit le backend) |
 | `--jobs=<n>` | nombre de configurations compilées en même temps (4 par défaut) ; le budget de cœurs est partagé entre elles (par un jobserver avec ninja 1.13 ou plus, voir plus bas) |
+| `--tmp[=<dir>]` | copier les sources (fichiers suivis et non suivis, pas les ignorés) dans `<dir>/src` et compiler dans `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` par défaut), sans ccache ; les logs sont recopiés dans `$CHUNK_BUILD_ROOT/logs`. Refusé avec moins de `CHUNK_TMP_MIN_GB` Go libres (200 par défaut, 0 : pas de contrôle) ; un run complet prend environ 170 Go sur x86. Un tmpfs prend de la mémoire : supprimer `<dir>` à la fin |
+| `--no-ccache` | configurer chaque build avec `CHUNK_USE_CCACHE=OFF` (`CHUNK_CCACHE=off` fait de même) : un run complet rate presque toujours le cache |
 | `--lto` | optimisation à l'édition de liens (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`) sur les builds optimisés, pas sur les Debug, sanitizer ni nvhpc ; transmis à `compile_all_gnu.sh`. Le réglage reste dans le cache de chaque répertoire de build : donner à un run LTO son propre `CHUNK_BUILD_ROOT` pour garder les builds sans LTO à comparer |
 | `--pgo=<passe>` | optimisation guidée par profil en deux passes sur les mêmes répertoires de build (les builds optimisés, comme `--lto`) : `generate` les instrumente ; lancer leurs exécutables (un run de shrink_bench avec `--iter_max 200` suffit, un run instrumenté est plusieurs fois plus lent en parallèle), qui écrivent les profils dans `<répertoire de build>/pgo-profile` ; `use` recompile avec eux (`CHUNK_PGO`). Donner aussi à ces runs leur propre `CHUNK_BUILD_ROOT` |
 | `--no-hardening` | sans `CHUNK_GLIBCXX_ASSERTIONS` ni `CHUNK_UBSAN` sur les builds Debug et sanitizer |
@@ -255,8 +266,10 @@ module llvm n'a pas de runtime OpenMP) ; sur ARM, `CHUNK_ACFL_ROOT=<préfixe>` p
 `CHUNK_TBB_TSAN_DIR` est le oneTBB construit avec TSan du build std TSan.
 
 `compile_all_gnu.sh` accepte en plus `--no-ipa-icf` (`CHUNK_NO_IPA_ICF=ON`). La mémoire de
-compilation par job se règle par `CHUNK_MEM_PER_JOB_MB` (3 072 Mo par défaut, le double pour
-les builds sous sanitizer).
+compilation par job se règle par `CHUNK_MEM_PER_JOB_MB` (3 072 Mo par défaut), et pour les
+builds sous sanitizer par `CHUNK_MEM_PER_JOB_MB_SANITIZER` (le double) et
+`CHUNK_MEM_PER_JOB_MB_TSAN` (1,5 fois, ceux sous ThreadSanitizer : gcc 16 monte à 4,1 Go sous
+TSan, 5,4 Go sous ASan et UBSan, sur le plus lourd des fichiers unity de shrink_bench).
 
 Les jobs de compilation des configurations construites en même temps viennent d'un seul budget,
 les cœurs ou ce que la mémoire permet. Avec ninja 1.13 ou plus récent (le ninja avec lequel le
@@ -264,8 +277,10 @@ répertoire de build est configuré, son `CMAKE_MAKE_PROGRAM`), les scripts le p
 jobserver GNU make : une configuration qui se termine laisse ses cœurs à celles qui tournent
 encore, et la dernière finit sur tout le nœud. Les builds sous sanitizer en font partie aussi :
 quand la mémoire limite le run, chacun de leurs jobs de compilation pèse
-`CHUNK_MEM_PER_JOB_MB_SANITIZER / CHUNK_MEM_PER_JOB_MB` jetons, et `scripts/jobserver_broker.sh`
-donne à leur ninja un pool à lui, dont chaque jeton en coûte autant à celui du run. Avec un
+`CHUNK_MEM_PER_JOB_MB_SANITIZER / CHUNK_MEM_PER_JOB_MB` jetons (`CHUNK_MEM_PER_JOB_MB_TSAN` sous ThreadSanitizer),
+arrondi au quart de jeton supérieur (3/2 jetons pour 4 608 Mo contre 3 072), et
+`scripts/jobserver_broker.sh` donne à leur ninja un pool à lui, dont chaque jeton en coûte autant
+à celui du run (3 du run pour 2 des siens à 3/2). Avec un
 ninja plus ancien, chaque configuration
 garde la part reçue à son lancement (`cœurs / --jobs`), et les dernières finissent seules sur
 cette part. Les scripts prennent le ninja le plus récent du `PATH` qui tourne sur le nœud, avant
@@ -296,6 +311,7 @@ Lues par les outils Python, les scripts de vérification et quelques tests, pas 
 | `CHUNK_BUILD_ROOT` | répertoire courant | où sont les répertoires `cmake-build-<cible>` : défaut de `--build-root` dans `bench_and_test.py`, `multi_launch_stress.py` et `thread_speedup.py` ; `compile_all.sh` y met ses builds, `scripts/site_env.sh` la fixe selon le site. `shrink_gui` l'exporte dans les scripts qu'il soumet |
 | `CHUNK_BENCH_EVENTS` | non défini | fichier où les campagnes ajoutent leurs événements, un enregistrement JSON par ligne (défaut de `--events-file`) ; `shrink_gui` le positionne et suit le fichier |
 | `CHUNK_POOL_REF_WAIT` | 21 600 | campagnes `--pool` : secondes pendant lesquelles un job attend la référence qu'un autre job génère, avant de sauter ce qui en dépend |
+| `CHUNK_POOL_DEAD` | 900 | campagnes `--pool` : secondes sans signe de vie (un par minute) au bout desquelles un job est tenu pour mort, et sa référence n'est plus attendue |
 | `CHUNK_POOL_POLL` | 2 | campagnes `--pool` : secondes entre deux regards sur ce que les autres jobs ont fait |
 | `CATCH_CRASH_EXE` | non défini | défaut de `--exe` dans `python/catch_crash.py` |
 | `CLANG_FORMAT` | non défini | le binaire clang-format que lance `scripts/check_format.py`, avant `clang-format-23` et `clang-format` du PATH (la version 23 est exigée). `ctest` le positionne sur celui que CMake a trouvé |

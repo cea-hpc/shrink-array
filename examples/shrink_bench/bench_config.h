@@ -24,10 +24,9 @@
 #include <limits>    // std::numeric_limits
 #include <string>    // std::string
 
-// Bench-mode configuration. Defines whether we run in --check or --perf mode
-// and the derived sizing / frequency constants. All functions are constexpr
-// (or fall back to plain functions if INPUT_DATA is set, in which case the
-// sizes become runtime-configurable via std::cin).
+// Bench-mode configuration: the mode (--mode check / perf, set once at startup)
+// and the sizing / frequency values derived from it, as plain inline functions
+// read after set_bench_mode().
 
 #include <cstdlib> // std::getenv
 
@@ -98,9 +97,9 @@ inline constexpr bool have_zstd = false;
 // In a NON-template, `if constexpr` still type-checks AND odr-uses the
 // discarded branch. It may replace a directive only when BOTH branches name
 // entities that exist and LINK in every configuration. That is a question of
-// fact, checkable: type_state_registry.h declares print_all_reuse_pool_breakdown
-// unguarded and `nm` finds it in libchunk_vector.a, so bench_teardown.cpp's
-// guard could go; fast_allocators' report_all_arenas is not even on the
+// fact, checkable: zero_chunk.h declares clear_all_reuse_lists and
+// delete_chunk_allocator unguarded and `nm` finds them in libchunk_vector.a, so
+// bench_teardown.cpp's guard could go; fast_allocators' report_all_arenas is not even on the
 // std-alloc include path, so type_state_registry.cpp's cannot.
 //
 // In a TEMPLATE it is different, and this is the exception that retired eleven
@@ -123,7 +122,7 @@ inline constexpr bool have_zstd = false;
 // Five shapes that stay #ifdef whatever you do, because no `if constexpr` can
 // select them:
 //   1. an #include                     (BZIP2 -> <bzlib.h>)
-//   2. a type                          (the four array_bool declarations)
+//   2. a type                          (rarely: std::conditional_t covers most, as bench_array.h's BenchBoolArray)
 //   3. a `using namespace`             (shrink_bench.cpp)
 //   4. a member only one variant has   (chunk_base.h's pending_ops_)
 //   5. the DEFINITION of an object whose TYPE is itself conditional --

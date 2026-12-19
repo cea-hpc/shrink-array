@@ -117,7 +117,7 @@ void park_live_chunks(pmp::Team&   team,
     auto& lbf = Chunk::Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, chunk_size);
     for (Chunk* chunk : live)
     {
-        T* values = chunk->values_;
+        T* const values = chunk->values_;
         if constexpr (fill == ParkedBuffer::zero_filled)
         {
             std::uninitialized_fill_n(values, chunk_size, T{});

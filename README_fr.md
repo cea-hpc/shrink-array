@@ -372,6 +372,11 @@ ctest --test-dir build
 cmake --install build
 ```
 
+Un build du dépôt lui-même est optimisé pour la machine qui compile (`-march=native`) : sur un
+processeur plus ancien, il s'arrête sur une instruction illégale. Pour installer à destination
+d'autres machines, les nœuds de calcul d'un cluster par exemple, ajoutez
+`-DCHUNK_NATIVE_TUNING=OFF`, avec votre propre `-march=` dans `CMAKE_CXX_FLAGS` si besoin.
+
 Puis, dans votre projet :
 
 ```cmake

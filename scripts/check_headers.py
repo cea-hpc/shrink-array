@@ -5,7 +5,7 @@
 SPDX lines for the scripts and build files, the upstream license for the
 vendored headers.
 
-C++ files of chunk/, fast_allocators/ and examples/:
+C and C++ files (*.h, *.hpp, *.cpp, *.c, *.cu, *.h.in), outside third_party/:
 
 1. Line 1 starts the Apache 2.0 block below, word for word, followed by a
    single blank line, with the years as
@@ -15,8 +15,9 @@ C++ files of chunk/, fast_allocators/ and examples/:
 2. That block appears once, and no IDE stamp (`// Created by <user> on <date>`)
    is left in the file.
 
-Scripts and build files (*.py, *.sh, *.cmake, *.cmake.in, CMakeLists.txt,
-outside third_party/):
+Scripts, build and configuration files (*.py, *.sh, *.cmake, *.cmake.in,
+CMakeLists.txt, *.yml, *.yaml, *.toml, *.supp, *.imp, *.properties, Doxyfile, and
+any file that starts with `#!`), outside third_party/:
 
 3. Right after the `#!` line and a `coding:` line, if any, the two lines
        
@@ -47,8 +48,7 @@ import re
 import subprocess
 import sys
 
-DIRS = ("chunk", "fast_allocators", "examples")
-SUFFIXES = (".h", ".hpp", ".cpp")
+SUFFIXES = (".h", ".hpp", ".cpp", ".c", ".cu")
 THIS_YEAR = datetime.date.today().year
 
 LICENSE_BODY = """ *
@@ -75,8 +75,8 @@ OLD_SPDX = re.compile(r"// Copyright[^\n]*CEA[^\n]*\n// SPDX-License-Identifier:
 STAMP = re.compile(r"(?://[ \t]*\n)?// Created by \S+ on \d+/\d+/(\d+)\.?[ \t]*\n(?://[ \t]*\n)?")
 YEAR = re.compile(r"Copyright (\d{4})")
 
-SCRIPT_NAMES = ("CMakeLists.txt",)
-SCRIPT_SUFFIXES = (".py", ".sh", ".cmake")
+SCRIPT_NAMES = ("CMakeLists.txt", "Doxyfile")
+SCRIPT_SUFFIXES = (".py", ".sh", ".cmake", ".yml", ".yaml", ".toml", ".supp", ".imp", ".properties")
 SCRIPT_PROLOGUE = re.compile(r"(#![^\n]*\n)?(#[^\n]*coding[:=][^\n]*\n)?")
 SCRIPT_HEADER = re.compile(r"# Copyright (\d{4})(?:-(\d{4}))? CEA \(www\.cea\.fr\)\n"
                            r"# SPDX-License-Identifier: Apache-2\.0\n")
@@ -109,6 +109,11 @@ def all_files(root: pathlib.Path):
     return sorted(f for f in found if f.is_file())
 
 
+def starts_with_shebang(f: pathlib.Path):
+    with open(f, "rb") as fh:
+        return fh.read(2) == b"#!"
+
+
 def families(root: pathlib.Path):
     """(C++ files, scripts and build files, vendored headers)."""
     cpp, scripts, vendor = [], [], []
@@ -119,10 +124,10 @@ def families(root: pathlib.Path):
                 vendor.append(f)
         elif rel.startswith("third_party/"):
             continue
-        elif f.suffix in SUFFIXES:
-            if rel.split("/", 1)[0] in DIRS:
-                cpp.append(f)
-        elif f.name in SCRIPT_NAMES or f.suffix in SCRIPT_SUFFIXES or f.name.endswith(".cmake.in"):
+        elif f.suffix in SUFFIXES or f.name.endswith(".h.in"):
+            cpp.append(f)
+        elif (f.name in SCRIPT_NAMES or f.suffix in SCRIPT_SUFFIXES or f.name.endswith(".cmake.in")
+              or starts_with_shebang(f)):
             scripts.append(f)
     return cpp, scripts, vendor
 
@@ -275,6 +280,9 @@ def main() -> int:
     n_fixed = 0
     last_commit = commit_years(root)
     cpp, scripts, vendor = families(root)
+    if not cpp or not scripts:
+        print(f"check_headers: no source file under {root}: not the repository's root?")
+        return 1
     for group, check_fn, fix_fn in ((cpp, check, fixed), (scripts, check_script, fixed_script),
                                     (vendor, check_vendor, fixed_vendor)):
         for f in group:

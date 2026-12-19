@@ -74,8 +74,8 @@
  *    (build_config::threaded); the queue-driven compression is on
  *    zero_or_value::ChunkFastCompPolicy<..., true>.
  *  - **Geometry comes from the queued entry, never from the ambient size.**
- *    Every candidate tuple carries the chunk count of its owning array
- *    (field `<3>`), because the thread consuming the entry may have a different
+ *    Every candidate tuple carries the chunk size (element count) of its owning
+ *    array (field `<3>`, a ChunkElems), because the thread consuming the entry may have a different
  *    ambient size — after a rechunk, scanning at the ambient size overruns a
  *    buffer allocated at another geometry.
  *
@@ -325,7 +325,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
  * indexes the candidate map and in which compress overload each chunk gets, so
  * those are the two things the caller supplies. Null chunk pointers are batch
  * sentinels and are skipped; each live entry is compressed at the geometry it
- * carries. The list is emptied afterwards and re-reserved to a tenth of its size.
+ * carries. The list is emptied afterwards (clear(): its capacity is kept for the next pass).
  *
  * ORDER -- compress FIRST, clear the "already queued" flag SECOND.
  *
@@ -338,10 +338,10 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
  * throughout, so every concurrent write loses the CAS until the chunk reaches
  * its final state.
  *
- * Today the drain has no concurrent writers (on_parallel_end() puts an
- * `omp barrier` in front of it; the zero_or_value::Array call sites are gated on
- * !CHUNK_PMP_IN_PARALLEL_REGION), so either order works; this one stays
- * correct if that precondition slips, as on zero_any.
+ * Today the drain has no concurrent writers (on_parallel_end() runs once the
+ * team has joined, after the region's implicit barrier; the zero_or_value::Array
+ * call sites are gated on !CHUNK_PMP_IN_PARALLEL_REGION), so either order
+ * works; this one stays correct if that precondition slips, as on zero_any.
  *
  * @tparam CompressFn callable `(ChunkType*, ChunkElems n_elems)`.
  * @param thr_rank     Rank whose list is drained.
@@ -382,7 +382,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
 
     for (auto& tup : vec_tuple)
     {
-        auto* chunk_t = std::get<0>(tup);
+        auto* const chunk_t = std::get<0>(tup);
         if (chunk_t)
         {
             const int chunk_index = std::get<1>(tup);
@@ -865,7 +865,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_impl(
     [[maybe_unused]] int  second_index,
     [[maybe_unused]] bool need_set_second_value) noexcept
 {
-    T* values_loc = Base::allocate_chunk_internal(thr_rank, std::forward<InitFn>(init_func));
+    T* const values_loc = Base::allocate_chunk_internal(thr_rank, std::forward<InitFn>(init_func));
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
@@ -1160,7 +1160,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
 // each zero_or_value::ChunkThreadPolicy specialisation.
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkSpec<T>
+// zero_or_value::ChunkSpec<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -1209,7 +1209,7 @@ template <typename T>
     {
         // PROT_NONE and not committed: only the blocks carved below are backed. The previous
         // reservation keeps its blocks (chunks hold their addresses): never unmapped.
-        void* raw =
+        void* const raw =
             mmap(nullptr, per_reservation * stride, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (raw == MAP_FAILED) [[unlikely]]
         {
@@ -1270,7 +1270,7 @@ void zero_or_value::ChunkSpec<T>::init_block_2nd_value(T* values_loc)
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkThreadPolicy<T, Derived, Enabled>
+// zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
@@ -1303,7 +1303,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bo
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkFastCompPolicy<T, Derived, Enabled>
+// zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
@@ -1337,7 +1337,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap(T*   v
         // One CAS against the precise expected pointer (see zero_any::Chunk::compare_and_swap): two
         // CAS combined with && could succeed on the wrong side after a first_value <-> second_value
         // race, installing a buffer whose init does not match the observed state.
-        T* expected = expected_second_value ? BaseSpec::second_value_ptr(second_index) : Base::first_value_ptr();
+        T* const expected = expected_second_value ? BaseSpec::second_value_ptr(second_index) : Base::first_value_ptr();
         return Base::compare_and_swap_gen(values_loc, expected);
     }
     else
@@ -1354,7 +1354,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap_bool(T
 {
     if constexpr (is_bool)
     {
-        T* expected = expected_second_value ? BaseSpec::second_value_ptr() : Base::first_value_ptr();
+        T* const expected = expected_second_value ? BaseSpec::second_value_ptr() : Base::first_value_ptr();
         return Base::compare_and_swap_gen(values_loc, expected);
     }
     else
@@ -1378,7 +1378,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::candidates_of_thread(in
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Chunk<T>
+// zero_or_value::Chunk<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -1407,7 +1407,7 @@ zero_or_value::Chunk<T>& zero_or_value::Chunk<T>::operator=(const Chunk<T>& othe
 
     if constexpr (build_config::threaded)
     {
-        T* loaded_value = other.values.load();
+        T* const loaded_value = other.values.load();
         values_.store(loaded_value);
     }
     else
@@ -1667,7 +1667,7 @@ void zero_or_value::Chunk<T>::values_store(T* ptr) noexcept
 template <typename T>
 [[nodiscard]] T* zero_or_value::Chunk<T>::try_mark_const_and_get_old(int const_index, int second_index)
 {
-    T* old = Base::values_load();
+    T* const old = Base::values_load();
     if constexpr (is_bool)
     {
         if (old == Base::first_value_ptr() || BaseSpec::is_second_value(old)) [[unlikely]]

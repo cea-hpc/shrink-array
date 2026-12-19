@@ -15,7 +15,7 @@
  */
 
 // ============================================================================
-// SEQUENTIAL re-chunk validation harness (path C, non-OMP) -- v3.
+// Re-chunk validation harness: each case serially, then in parallel regions (--mode).
 // Variant-agnostic: tests zero / zero_or_value / zero_any depending on the
 // compile-time macro (CHUNK_VARIANT_ZERO*), like shrink_bench.cpp.
 // ============================================================================
@@ -30,13 +30,12 @@
 // chunk_zero_dyn). No std::vector fallback: re-chunk is specific to the chunked
 // variants, hence the static_assert.
 //
-// zero_or_value CONTRACT: the compression-candidate list is indexed by
-// second_value (zero_or_value_candidates_map_thr[thr][second_value]),
-// populated ONLY by set_second_value. A second_value must therefore be
-// declared BEFORE writing, otherwise candidates_of_thread
-// asserts (vec == nullptr). This is what the bench does via
-// maybe_set_second_value; we reproduce it here for every case. zero_any / zero
-// don't need this (no-op).
+// zero_or_value: the compression-candidate lists are indexed by second value
+// (zero_or_value_candidates_map_thr[thr][second_value]). create() installs the
+// T{} key's lists (register_no_second_value_key, threaded builds) and
+// set_second_value() installs its value's lists. Each case declares a second
+// value present in its data, as the bench does through maybe_set_second_value,
+// so the second-value compression is exercised. zero_any / zero: no-op.
 //
 // Compile NON-OMP (or OMP), dyn, check. Exit 0 = every invariant holds.
 //
@@ -74,7 +73,7 @@
 
 using namespace shrink_array;
 
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h" // release_chunk_pools
 #include "validation_harness.h"        // run() is called by validation_driver.cpp
 #include "validation_variant.h"        // Array, variant_name
 
@@ -90,14 +89,12 @@ namespace
 // otherwise the application must, which is what shrink_bench.cpp does around
 // each of its parallel phases.
 //
-// This file opens no parallel region, so under OpenMP it must drain the
-// backlog itself: otherwise every all-zero chunk stays materialised, and
-// compress_int() -- which in embedded-compression mode only DIAGNOSES, it does
-// not compress -- reports them round after round ("Should not have compress
-// (0) values"); values stay correct, but no compression is exercised past the
-// first round. No-op in serial builds
-// (finalize_parallel_phase is `if constexpr (use_openmp)`) and skipped under
-// OMPT, which already drains.
+// The serial passes open no parallel region, so the backlog is drained here,
+// after each pass (and after each parallel pass, as shrink_bench.cpp does):
+// otherwise the all-zero chunks stay materialised until compress_int() finds
+// and folds them, and the incremental compression goes untested past the first
+// round. A serial build's finalize_parallel_phase() drains the zero_any
+// family's backlog too; skipped under OMPT, whose callbacks already drain.
 void drain_compression_backlog()
 {
     if constexpr (build_config::needs_explicit_phases)
@@ -180,8 +177,8 @@ static_assert(chunk_config::use_zero || chunk_config::use_zero_or_value || chunk
               "rechunk_validation must be built with CHUNK_VARIANT_ZERO, _ZERO_OR_VALUE or _ZERO_ANY "
               "(re-chunk is chunk-only; no std::vector fallback here)");
 
-// set_second_value only exists on zero_or_value / zero_any: no-op elsewhere. REQUIRED
-// on zero_or_value before any write (see the contract at the top of the file); also
+// set_second_value only exists on zero_or_value / zero_any: no-op elsewhere. It
+// installs the value's candidate lists on zero_or_value (see the top of the file) and
 // exercises the second-value path (second_value preservation + second_value_buffers
 // queue on growth, for zero_or_value).
 template <typename Arr, typename Val>
@@ -196,7 +193,7 @@ void maybe_set_second_value(Arr& arr, const Val& value)
 
 // sv_value: the value declared as second_value. Choosing a value present in
 // the data makes second-value compression actually kick in (a stronger test); any
-// value is enough to satisfy the zero_or_value contract (populate the map).
+// value installs its candidate lists on zero_or_value.
 template <typename T>
 int check_invariance(const char* label,
                      long        count,
@@ -217,7 +214,7 @@ int check_invariance(const char* label,
     }
 
     Array<T> arr(count);
-    maybe_set_second_value(arr, sv_value); // no-op on zero; required on zero_or_value
+    maybe_set_second_value(arr, sv_value); // no-op on zero; on zero_or_value, the value the chunks compress to
 
     fprintf(stderr, "[%s/%s] arr built: chunk_size=%u (g_active should be 512)\n", variant_name(), label,
             arr.chunk_size());
@@ -715,6 +712,16 @@ int check_max_size(const char* label)
                            }
                        });
         drain_compression_backlog();
+        // OMPT: the phase ends at a region's end, and the serial pass opens none --
+        // the check's written_chunk_count() would count before its own region's end
+        // compresses. An empty phase closes the one these writes opened.
+        if constexpr (build_config::threaded && !build_config::needs_explicit_phases)
+        {
+            if (!g_parallel)
+            {
+                shrink_array::parallel_phase([] {});
+            }
+        }
         if constexpr (!build_config::threaded)
         {
             shrink_array::finalize_parallel_phase(); // serial zero_any: its queue
@@ -1000,9 +1007,9 @@ static int run_body(int argc, char** argv)
 
     const long count = 1000000;
     // Each case declares a second_value present in its data (value -> second value
-    // compression actually kicks in). On zero_or_value this is REQUIRED; on zero_any / zero
-    // it is a no-op. The first three start at 64 (the scale case grows it to
-    // the target, as the perf bench does), the others at 512.
+    // compression actually kicks in); on zero_any / zero it is a no-op. The scale case
+    // starts at 64 and grows to the target, as the perf bench does; each case's start
+    // size is the second field below.
     const std::vector<Case> cases = {
         // Coexistence first: it is the cheapest and the one the bench actually hits.
         {"coexistence", 64, [] { return check_coexistence<double>("coexistence-64-and-256", 200000L, 256u, 3); }},
@@ -1065,14 +1072,6 @@ static int run_body(int argc, char** argv)
         {"max-size", 64, [] { return check_max_size("max-size"); }},
         {"multiple-of-64-chain", 256, [] { return check_multiple_of_64_chain("multiple-of-64-chain"); }},
         {"index-split", 256, [] { return check_index_split("index-split"); }},
-        // The zero refill's SLICED path (fast-alloc OpenMP builds): it slices
-        // only from 8192 new chunks on (n_new / 4096 slices, up to 16), which
-        // no case above reaches. Every slice boundary drains the old geometry's
-        // parked blocks and recycles the slabs they empty into the next slice's
-        // allocations (always, since CHUNK_RECHUNK_RECYCLE is gone): stale buffers that must come
-        // back zero-filled where the data is zero, and exact elsewhere. Mostly
-        // distinct values (no constant chunk to fold) with zero spans; grown
-        // (4 slices) and shrunk (8 slices), then rewritten and recompressed.
         // bool, one byte per element: the refill's bulk read (memcpy per source
         // chunk, zero_any's shared array of true filled as a constant). Runs of
         // false, runs of true and varied spans; grown, shrunk, and to a size the
@@ -1097,6 +1096,14 @@ static int run_body(int argc, char** argv)
              return check_invariance<bool>("bool-sliced-64-to-256", 4L << 20, 256, bool_runs, /*sv_value=*/true,
                                            /*post_rounds=*/2);
          }},
+        // The zero refill's SLICED path (fast-alloc OpenMP builds): it slices
+        // only from 8192 new chunks on (n_new / 4096 slices, up to 16), as
+        // bool-sliced above does. Every slice boundary drains the old geometry's
+        // parked blocks and recycles the slabs they empty into the next slice's
+        // allocations (always, since CHUNK_RECHUNK_RECYCLE is gone): stale buffers that must come
+        // back zero-filled where the data is zero, and exact elsewhere. Mostly
+        // distinct values (no constant chunk to fold) with zero spans; grown
+        // (4 slices) and shrunk (8 slices), then rewritten and recompressed.
         {"sliced-grow", 64,
          []
          {

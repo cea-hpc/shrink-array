@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake ccc_msub: runs the batch script in the background, in its own session
 # (the job id is that session's leader pid), output to its "#MSUB -o" file.
 # '#MSUB -E "..."' is honoured as Slurm would: --dependency=afterok|afterany:J[:J2...]

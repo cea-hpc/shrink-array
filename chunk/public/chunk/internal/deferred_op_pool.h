@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <array>       // std::array (PoolBlock)
 #include <cassert>     // assert
 #include <cstddef>     // std::byte, std::size_t
 #include <cstdint>     // std::uintptr_t (the block probe)
@@ -327,9 +328,9 @@ class FastAllocatorConcrete : public FastAllocatorBase
     }
 
   private:
-    // Aliasing check (POOL_LEDGER): identity of this (type,thread) pool -- the
-    // byte-slab address under fast-alloc, else the free-list address. Two element
-    // types share it iff -fipa-icf folded their allocator()/free_list().
+    // Aliasing check (POOL_LEDGER): identity of this (size, arena, thread) pool --
+    // the byte-slab address under fast-alloc, else the free-list address. An op
+    // and a ctx pool share it iff -fipa-icf folded their allocator()/free_list().
     [[nodiscard]] const void* slab_addr() const noexcept override;
 
     /**
@@ -363,7 +364,7 @@ class FastAllocatorConcrete : public FastAllocatorBase
      * @brief Target slab size of the op / ctx pools, in bytes: the build's
      *        deferred_pool_granularity (64 KiB), or CHUNK_DEFERRED_POOL_KB KiB.
      * @details Read once. The knob is for measuring: the pools are per thread,
-     *          per element type and per op/ctx variant, and op slabs are never
+     *          per object size and per op/ctx arena (PoolBlock), and op slabs are never
      *          returned, so the slab size trades allocator traffic against
      *          resident memory -- the more so under transparent huge pages
      *          (`always`), where a fresh 2 MiB-aligned slab can fault a whole
@@ -427,6 +428,24 @@ struct arena_of_tag<CtxTag>
 };
 
 /**
+ * @brief The block type a pool is keyed on: one per (object size, arena), so
+ *        every type of that size shares one pool, whatever the order types come in.
+ * @details The registry hands one allocator to every type of a size. Keyed on the
+ *          first type a thread used, the pool changed with the order: after a
+ *          reset() (every phase end) the thread's first op of that size could be
+ *          of another type, which bound a new pool, and the blocks parked in the
+ *          old one (its free list, and those other threads handed back to it) sat
+ *          unused while the thread cut a new slab. The arena is part of the key:
+ *          op and ctx pools of one size stay distinct types, which -fipa-icf
+ *          cannot fold (DeferredByteAllocSlot).
+ */
+template <std::size_t Size, fast_alloc::ArenaKind Arena>
+struct PoolBlock
+{
+    std::array<std::byte, Size> bytes; ///< the storage: sizeof(PoolBlock) == Size
+};
+
+/**
  * @brief One thread's cached answer of AllocatorRegistry<Tag>::get_or_create<T>().
  * @details T-tagged storage, as DeferredByteAllocSlot: the get_or_create<T>()
  *          bodies of two same-sized types stay distinct, so -fipa-icf cannot
@@ -447,7 +466,7 @@ class AllocatorRegistry
 {
   public:
     /// @brief This thread's allocator for objects of sizeof(T) bytes, created on first request.
-    /// @tparam T Object type; allocators are shared between types of the same size.
+    /// @tparam T Object type; every type of a size shares one pool (PoolBlock).
     /// @return The allocator whose block_size is sizeof(T).
     template <typename T>
     static FastAllocatorBase* get_or_create();
@@ -514,8 +533,8 @@ void chunk_align_probe([[maybe_unused]] const char* site, [[maybe_unused]] void*
 template <typename T, typename... Args>
 [[nodiscard]] T* pool_new_op(Args&&... args)
 {
-    FastAllocatorBase* alloc = OpRegistry::get_or_create<T>();
-    void*              mem   = alloc->allocate_raw();
+    FastAllocatorBase* const alloc = OpRegistry::get_or_create<T>();
+    void* const              mem   = alloc->allocate_raw();
     assert(mem && "OpRegistry allocator returned null");
     chunk_align_probe<T>("op", mem);
     // Check builds: the block must not be live as a ctx or an op already.
@@ -524,7 +543,7 @@ template <typename T, typename... Args>
         // slab_addr() is virtual: not called at all when the ledger is off.
         pool_ledger::on_op_alloc(mem, sizeof(T), alloc->slab_addr());
     }
-    T* constructed = std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...);
+    T* const constructed = std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...);
     // Debug ring log AFTER construct_at, so OP_ALLOC marks a fully-built op
     // (vptr written).
     if constexpr (chunk_config::ring_log_debug || chunk_config::ring_log_op_only)
@@ -540,8 +559,8 @@ template <typename T, typename... Args>
 template <typename T, typename... Args>
 [[nodiscard]] T* pool_new_ctx(Args&&... args)
 {
-    FastAllocatorBase* alloc = CtxRegistry::get_or_create<T>();
-    void*              mem   = alloc->allocate_raw();
+    FastAllocatorBase* const alloc = CtxRegistry::get_or_create<T>();
+    void* const              mem   = alloc->allocate_raw();
     assert(mem && "CtxRegistry allocator returned null");
     chunk_align_probe<T>("ctx", mem);
     if constexpr (pool_ledger::pool_ledger_enabled)
@@ -568,7 +587,7 @@ void free_op(T* op)
         ring_log_op(get_tid(), EventCode::op_free, 0, static_cast<const void*>(op));
     }
     pool_ledger::on_op_free(static_cast<void*>(op));
-    FastAllocatorBase* alloc = OpRegistry::get_or_create<T>();
+    FastAllocatorBase* const alloc = OpRegistry::get_or_create<T>();
     alloc->recycle(static_cast<void*>(op));
 }
 
@@ -578,7 +597,7 @@ template <typename T>
 void free_ctx(T* context)
 {
     pool_ledger::on_ctx_free(static_cast<void*>(context));
-    FastAllocatorBase* alloc = CtxRegistry::get_or_create<T>();
+    FastAllocatorBase* const alloc = CtxRegistry::get_or_create<T>();
     alloc->recycle(static_cast<void*>(context));
 }
 
@@ -604,10 +623,10 @@ inline void reset_ctx_allocators()
  *    thread_local, independent of descriptor lifetime. Destroying
  *    descriptors releases nothing; blocks live for program lifetime.
  *
- * DO NOT make descriptors own their pools without first fixing cross-thread
- * free_list references (destroy_after_flush's defensive drain recycles other
- * threads' blocks into the draining thread's free_list): this call would become
- * a deferred use-after-free.
+ * DO NOT make descriptors own their pools: a block may still be referenced from
+ * another thread (destroy_after_flush's defensive drain hands other threads'
+ * blocks back to their owners' remote lists, recycle()), and their slabs must
+ * outlive that: this call would become a deferred use-after-free.
  */
 inline void reset_all()
 {

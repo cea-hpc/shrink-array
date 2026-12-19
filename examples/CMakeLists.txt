@@ -18,8 +18,15 @@
 # Not for a check target: the vector cos differs from the scalar one in the
 # last ulp, and check mode compares a std::vector run with a shrink run whose
 # loops are scalar by construction.
-set(ARMPL_ROOT "/ccc/products2/armpl-25.07/Rhel_9__aarch64/gcc--12.3.0__cuda--12.4/default"
-    CACHE PATH "ArmPL install root (lib/libamath.so + include/)")
+# The default comes from the environment: ARMPL_ROOT (scripts/site_env.sh sets
+# the site's), else ARMPL_DIR, which Arm's own module sets.
+if(DEFINED ENV{ARMPL_ROOT})
+    set(_chunk_default_armpl "$ENV{ARMPL_ROOT}")
+else()
+    set(_chunk_default_armpl "$ENV{ARMPL_DIR}")
+endif()
+set(ARMPL_ROOT "${_chunk_default_armpl}"
+    CACHE PATH "ArmPL install root (lib/libamath.so + include/; default: $ARMPL_ROOT, else $ARMPL_DIR)")
 
 # The per-loop "why not vectorised" report of the fast-math targets (see the
 # end of chunk_enable_fast_math). Off by default: gcc's -fopt-info-vec-missed
@@ -107,6 +114,11 @@ int main()
 
     target_compile_options(${target} PRIVATE ${_fm})
     target_link_libraries(${target} PRIVATE m)
+    # For shrink_bench: a fast-math binary refuses --mode check. Its results
+    # differ in the last bits from the strict ones, the differences grow over
+    # the iterations, and a reference written by it fails the check builds
+    # (strict) past 1e-10 on some element, depending on the seed.
+    target_compile_definitions(${target} PRIVATE BENCH_FAST_MATH=1)
 endfunction()
 
 # The thread counts the tests run at. A serial build has one thread whatever

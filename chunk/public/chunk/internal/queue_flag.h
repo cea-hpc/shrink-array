@@ -158,7 +158,7 @@ inline void hand_back(std::atomic<char>& flag) noexcept
  *        the variants do not store it with the same memory order (zero_proxy.h).
  */
 template <typename List, typename FlagOf, typename Reset>
-inline void release_candidates(List& list, int sz, FlagOf flag_of, Reset reset)
+void release_candidates(List& list, int sz, FlagOf flag_of, Reset reset)
 {
     List requeued;
 

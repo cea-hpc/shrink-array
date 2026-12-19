@@ -98,7 +98,8 @@ namespace shrink_array
 //
 // The copy is INTENTIONAL. Do NOT turn these into `const T&`: that
 // reintroduces the aliasing hazard. `const T v_old`, `v_new`, `current`,
-// `second_v` in the Proxy inline files and chunk*_std_inline.h are all
+// `second_v` in the Proxy inline files and the chunk inline files
+// (zero_or_value_chunk_inline.h, zero_any_chunk_inline.h) are all
 // intentional snapshots.
 //
 // ─── ANTI-PATTERN: `const T x = expr; return x;` ─────────────────────────────

@@ -53,7 +53,7 @@
 //
 //   Plus: push_back(a(i)) and resize(n, a(i)) past the capacity on Point3,
 //   a type passed by reference -- the value must be read before resize()
-//   (zero and zero_any: zero_or_value has no a(i) on a non-bool element).
+//   (zero and zero_any; zero_or_value is not exercised here).
 //
 // WHAT IT DOES NOT COVER
 //
@@ -71,7 +71,7 @@
 
 #include "chunk/internal/chunk_traits.h"      // forward decls + default IntType = int
 #include "chunk/runtime.h"                    // Runtime::init, register_chunk_size
-#include "chunk/internal/zero_chunk.h"        // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"        // release_chunk_pools
 #include "chunk/internal/chunk_size_policy.h" // active_chunk_size, set_active_chunk_size, set_thread_chunk_size
 #include "chunk/config.h"                     // chunk_config::use_zero_or_value*, build_config::chunk_dynamic
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_MAX_THREADS
@@ -368,8 +368,7 @@ int run(int argc, char** argv)
     // chunk rewritten to the second value, a candidate), and the write of the
     // new element re-use it, filled with the first constant, before the value
     // was read. Under ASan with the standard allocator, a use-after-free.
-    // zero_or_value has no a(i) on a non-bool element (its written() needs the
-    // second-value index): nothing to alias there.
+    // zero_or_value is skipped here.
     if constexpr (!chunk_config::use_zero_or_value)
     {
         int           bad = 0;

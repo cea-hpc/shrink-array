@@ -58,8 +58,6 @@
 
 using namespace shrink_array;
 
-/// @brief Required by fast_allocators (one definition per executable).
-
 using std::vector;
 
 /// @brief The storage of every material, read by the containers.

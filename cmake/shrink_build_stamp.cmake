@@ -24,7 +24,7 @@
 # (the CI times it apart from the tests).
 #
 # `check`: builds them (check_build), then runs
-# `ctest -L validation --output-on-failure -j ${CHUNK_CHECK_JOBS}`, less the
+# `ctest -L validation --no-tests=error --output-on-failure -j ${CHUNK_CHECK_JOBS}`, less the
 # tests matching CHUNK_CHECK_EXCLUDE (ctest -E) when set. A bare `ctest`
 # rebuilds nothing: a binary older than its source is tested as is.
 #
@@ -147,7 +147,7 @@ function(shrink_add_check_target)
   endif()
   add_custom_target(check
     COMMAND ${CMAKE_COMMAND} -E cat "${PROJECT_BINARY_DIR}/build_stamp.txt"
-    COMMAND ${CMAKE_CTEST_COMMAND} -L validation --output-on-failure -j ${CHUNK_CHECK_JOBS} ${_exclude}
+    COMMAND ${CMAKE_CTEST_COMMAND} -L validation --no-tests=error --output-on-failure -j ${CHUNK_CHECK_JOBS} ${_exclude}
     WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
     COMMENT "Build the validation executables, then ctest -L validation"
     USES_TERMINAL

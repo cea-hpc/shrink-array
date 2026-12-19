@@ -192,10 +192,10 @@ static void run_prealloc_checks(Int count)
 // ── zero_any CompressOnly: the list of second values a chunk may take ────────
 //
 // zero_any builds, --mode check (the ctest shrink_bench_*_zero_any_check_*):
-// one small array, built with CompressOnly{1.0, -1.0}, chunk j written whole
-// at a cycle of values in and out of the list. A chunk at T{} or at a listed
-// value compresses, a chunk at another value stays materialised, every
-// element reads back. Eight chunks of its own: no load on the run, no
+// one small array, built with CompressOnly{1.0, -1.0}, chunk j written whole,
+// by one thread, at a cycle of values in and out of the list. A chunk at T{}
+// or at a listed value compresses, a chunk at another value stays
+// materialised, every element reads back. Eight chunks of its own: no load on the run, no
 // change to the workload or its reference files.
 
 #ifdef CHUNK_VARIANT_ZERO_ANY
@@ -213,9 +213,14 @@ static void run_compress_only_check()
         [&]([[maybe_unused]] bench_par::Team& team)
         {
             begin_parallel_phase_g();
-            team.for_static<Int>(
-                0, n_chunk * step, [&](const Int i) __attribute__((always_inline)) { arr[i] = value_of(i); },
-                bench_par::nowait);
+            // One thread per chunk (blocks of a chunk): with many threads on a
+            // chunk, two final writes landing together may both miss the
+            // uniformity hint (may_become_uniform(): a chunk left materialised,
+            // never a wrong value), and the count below failed at 144 and 288
+            // threads, 5 of 8 compressed. What it checks is the list.
+            team.for_static_chunks<Int>(
+                0, n_chunk * step, bench_par::block(step),
+                [&](const Int i) __attribute__((always_inline)) { arr[i] = value_of(i); }, bench_par::nowait);
             finalize_parallel_phase_only_flush_g();
         });
     finalize_parallel_phase_after_flush_g();
@@ -836,8 +841,8 @@ try
 
     // Random abort injection (TEST_CAPTUR_BUG). The draws sit inside the
     // `if constexpr`, so a normal build never touches std::random_device -- the
-    // statement is compiled, never executed, and r stays -1, which the test at
-    // the injection site below rejects.
+    // statement is compiled, never executed, and injection stays -1, which the
+    // test at the injection site below rejects.
     Int injection  = -1;
     Int cycle_alea = -1;
     if constexpr (test_captur_bug)
@@ -850,12 +855,11 @@ try
         cycle_alea = dist1(rng0);
     }
 
-    // ── Chunk-size advisor (STEP 0: observation only, dyn+zero_any builds) ──
-    // Every --advisor_period iterations (0 = disabled),
-    // estimate each representative array's memory across candidate chunk
-    // sizes and print the table + the analysis cost. Runs at this SERIAL
-    // point of the loop (quiescent enough for observation; states may still
-    // include not-yet-drained deferred ops). No mutation whatsoever.
+    // ── Chunk-size advisor and re-chunk decider (dynamic builds, every variant) ──
+    // Every --advisor_period iterations (0 = disabled), RechunkDecider::consider()
+    // runs the advisor on each advised array and re-chunks it when the policy
+    // says so (--rechunk_dry_run: log only). Runs at this SERIAL point of the
+    // loop.
     // Period derived from the run length, not fixed. An absolute default is
     // wrong at both ends: at 500 the first move lands at iteration 1000 and a
     // 300-iteration run never re-chunks at all; at 50 a 2000-iteration run
@@ -871,10 +875,10 @@ try
     // --advisor_period overrides; 0 disables.
     const Int advisor_period =
         bench_args.advisor_period >= 0 ? bench_args.advisor_period : std::max<Int>(10, iter_max / 20);
-    // Phase-3A decider (dry-run): persists across ticks, keyed by array address.
+    // The decider: persists across ticks, keyed by array address.
     // `advisor_call` increments once per advisor_tick so cooldown/stability count
     // in ticks, not iterations. Policy defaults: 3 stable ticks, 8 MB deadband,
-    // 5-tick cooldown, dry_run=true (never mutates).
+    // 5-tick cooldown; the bench turns dry_run off unless --rechunk_dry_run.
     // The library owns the whole decision: RechunkDecider::consider() runs the
     // advisor on the array, applies the memory + hysteresis policy, and re-chunks
     // it when worthwhile. dry_run=false makes it act (rechunk is now parallel and
@@ -1201,8 +1205,9 @@ try
             const Int beg_s = std::max<Int>(start0 / 2, 0);
             const Int end_s = std::min(beg_s + (interval / 4), sz);
             // NOT static_chunk_size: in dynamic builds that is the compile-time
-            // default (64), while arrays run at chunk_dyn_size (512) — grain
-            // would be 16, i.e. 32 tasks per 512-chunk instead of the 4
+            // default, while the arrays run at the runtime geometry
+            // (chunk_dyn_size, then whatever the advisor re-chunked them to) --
+            // a grain from the wrong size would not give the 4 tasks per chunk
             // documented above.
             [[maybe_unused]] const Int grain = std::max<Int>(1, static_cast<Int>(active_chunk_size()) / 4);
 
@@ -1229,12 +1234,6 @@ try
             const auto r0 = static_cast<std::size_t>(std::max<Int>(start0 / 4, 0)) + 3;
             const auto r1 = std::min(r0 + 1029, static_cast<std::size_t>(sz));
 
-            // DO NOT strip the  below: this file's `using
-            // namespace shrink_array` is itself under #ifdef SHRINK_ARRAY, so it
-            // is absent from the std::vector baseline build, where
-            // assume_drained would then be invisible (ADL does not apply to a
-            // variable). An IDE inspection already erased them once, silently
-            // breaking that variant.
             // Constant fills, one per outcome on a chunked array: the second
             // value (a fully covered chunk goes constant outright on zero_any),
             // the first value (its buffer is released), a plain value
@@ -1266,7 +1265,7 @@ try
         // (d) fill_range_mt -- the bulk range API from EVERY thread at once:
         //     one write session per chunk span (pending ops, compressor wait,
         //     Dekker announce, raw stores, queue). 64-element blocks dealt
-        //     round-robin, so each chunk is shared by several threads; eight
+        //     round-robin, so each chunk is shared by several threads; nine
         //     arrays, every constant outcome plus a plain value alternating
         //     between blocks. Larger than (c) -- interval/2 elements, from
         //     start0/3, unaligned -- since it is parallel and ~8x cheaper per
@@ -1341,9 +1340,9 @@ try
         if constexpr (need_compression)
         {
             // to activate to check compression embededd
-            // The `omp parallel` below is what needs the guard: without
-            // OpenMP the pragma is ignored and force_compression() would run
-            // once on the master instead of once per thread.
+            // The region below runs force_compression() once per thread; the
+            // guard keeps it to the OpenMP builds with an OMPT tool, the only
+            // ones where it has work to do.
             if constexpr (chunk_config::use_fast_block_compression && chunk_config::has_ompt &&
                           build_config::use_openmp)
             {

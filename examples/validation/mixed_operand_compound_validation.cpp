@@ -39,7 +39,7 @@
 #include <utility>     // std::as_const, std::forward
 
 #include "chunk/runtime.h"             // Runtime::init
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h" // release_chunk_pools
 #include "chunk/config.h"              // build_config::use_openmp
 #include "chunk/print.h"               // shrink_array::println
 #include "chunk/internal/test_hooks.h" // force_defer_every, force_defer_compiled

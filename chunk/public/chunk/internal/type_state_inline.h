@@ -121,7 +121,7 @@ bool TypeState<ChunkT, T>::sweep_mops_up([[maybe_unused]] bool apply) const
 
 /**
  * @brief Release this type's allocation blocks.
- * @note Serial builds only. Under OpenMP the per-thread allocators own the
+ * @note Serial builds only. In threaded builds the per-thread allocators own the
  *       blocks and are torn down through their own path, so the body is empty
  *       there.
  */

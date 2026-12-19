@@ -488,13 +488,13 @@ def test_rerun_command():
     from shrink_gui.config import PROGRAMS
     from shrink_gui.runscripts import rerun_command
     spec = PROGRAMS["bench_and_test.py"]["rerun"]
-    cmd = 'python3 bench_and_test.py --mode fast --output-dir "/ccc/work/$USER/b" --no-full-log'
+    cmd = 'python3 bench_and_test.py --mode fast --output-dir "/scratch/$USER/b" --no-full-log'
     once = rerun_command(cmd, spec, 3, "run_logs/rerun-1")
-    assert once == ('python3 bench_and_test.py --mode fast --output-dir "/ccc/work/$USER/b" '
+    assert once == ('python3 bench_and_test.py --mode fast --output-dir "/scratch/$USER/b" '
                     "--rerun-failed --rerun-repeat 3 --full-log-dir run_logs/rerun-1")
     # a replay of a replay: the options are replaced, not repeated
     assert rerun_command(once, spec, 1, "run_logs/rerun-2").endswith(
-        '"/ccc/work/$USER/b" --rerun-failed --rerun-repeat 1 --full-log-dir run_logs/rerun-2')
+        '"/scratch/$USER/b" --rerun-failed --rerun-repeat 1 --full-log-dir run_logs/rerun-2')
     assert rerun_command("", spec, 1, "d") == "--rerun-failed --rerun-repeat 1 --full-log-dir d"
 
 

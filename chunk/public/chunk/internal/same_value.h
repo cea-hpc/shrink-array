@@ -35,20 +35,22 @@
  *             and reads back bit for bit). Same cost as the floating-point
  *             compare, vectorised as an integer one.
  *           - long double (and any other floating-point type): == and the same
- *             sign bit. The x87 format has padding bytes, so no bit_cast; a NaN
- *             is never the same as anything (as before: never compressed).
+ *             sign bit; two NaNs are the same value when their sign and value
+ *             bytes match (internal::nan_order(), padding ignored). The x87
+ *             format has padding bytes, so no bit_cast.
  *           - std::complex<F>, std::array<E, N>: part by part, element by element.
  *           - anything else: operator==. An aggregate of floating-point members
  *             with a defaulted operator== compares them with ==, so it keeps
  *             losing the sign of a zero member; specialise ValueIdentity<T> for
  *             it (see below) to make it exact.
  *
- *          ValueIdentityLess<T> is the strict weak order that agrees with it,
- *          for the containers keyed by value (value_less.h).
+ *          ValueLess<T> (value_less.h), built on identity_less() /
+ *          internal::identity_order(), is the strict weak order that agrees
+ *          with it, for the containers keyed by value.
  */
 
 #include <array>       // std::array
-#include <cmath>       // std::signbit
+#include <cmath>       // std::signbit, std::isnan
 #include <complex>     // std::complex
 #include <concepts>    // std::convertible_to (internal::has_identity_less)
 #include <cstddef>     // std::size_t
@@ -249,9 +251,11 @@ CHUNK_HD inline bool ValueIdentity<T>::same(const T& a, const T& b) noexcept
     }
     else if constexpr (std::is_floating_point_v<T>)
     {
-        if (a != a || b != b) // a NaN: the same as another NaN of the same sign and payload (a == b never holds)
+        const bool a_nan = std::isnan(a);
+        const bool b_nan = std::isnan(b);
+        if (a_nan || b_nan) // a NaN: the same as another NaN of the same sign and payload (a == b never holds)
         {
-            return a != a && b != b && internal::nan_order(a, b) == 0;
+            return a_nan && b_nan && internal::nan_order(a, b) == 0;
         }
         return a == b && std::signbit(a) == std::signbit(b);
     }
@@ -464,9 +468,11 @@ template <typename T>
     {
         // NaNs last, ordered among themselves: with a < b alone a NaN is equivalent to every key,
         // which is no strict weak order (a map keyed with it finds the wrong entry).
-        if (a != a || b != b)
+        const bool a_nan = std::isnan(a);
+        const bool b_nan = std::isnan(b);
+        if (a_nan || b_nan)
         {
-            return b != b && (a == a || internal::nan_order(a, b) < 0);
+            return b_nan && (!a_nan || internal::nan_order(a, b) < 0);
         }
         return a < b || (a == b && std::signbit(a) && !std::signbit(b));
     }

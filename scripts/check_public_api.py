@@ -12,8 +12,10 @@ Two checks, against the tree:
 2. Names: every name of a section is still reachable from its header: its last
    component (`Array` for zero::Array, `init` for
    Runtime::init) is a word of the header or of a header it
-   includes from chunk/ or fast_allocators/, directly or not. A public name
-   removed or renamed fails. The check does not compile anything: a name that
+   includes from chunk/ or fast_allocators/, directly or not, comments and
+   strings left out. A public name removed or renamed fails, unless the word
+   is still used for something else there: `init`, `size` or `compress` hardly
+   can fail, a distinctive name does. The check does not compile anything: a name that
    moved to another header it includes still passes, which is what a program
    sees too.
 
@@ -44,6 +46,7 @@ INTERNAL_CLIENTS = (
     "examples/multi_mat/",                        # in_parallel_region, print_info_chunk: not public yet
 )
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+NOT_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
 INCLUDE_DIRS = ("chunk/public", "fast_allocators/public")
 
 
@@ -90,7 +93,7 @@ def reachable_words(root, header, cache):
             continue
         if p not in cache:
             text = p.read_text(encoding="utf-8", errors="replace")
-            cache[p] = (set(WORD.findall(text)), INCLUDE.findall(text))
+            cache[p] = (set(WORD.findall(NOT_CODE.sub(" ", text))), INCLUDE.findall(text))
         w, incs = cache[p]
         words |= w
         todo += incs
