@@ -263,18 +263,21 @@ an acfl module). oneTBB for the std builds' TBB targets: `TBBROOT`, `CHUNK_TBB_D
 oneTBB built with TSan of the std TSan build.
 
 `compile_all_gnu.sh` also accepts `--no-ipa-icf` (`CHUNK_NO_IPA_ICF=ON`). The compilation
-memory per job is set by `CHUNK_MEM_PER_JOB_MB` (3,072 MB by default, twice that for
-sanitizer builds).
+memory per job is set by `CHUNK_MEM_PER_JOB_MB` (3,072 MB by default), and for the sanitizer
+builds by `CHUNK_MEM_PER_JOB_MB_SANITIZER` (twice that) and `CHUNK_MEM_PER_JOB_MB_TSAN` (1.5
+times, the ThreadSanitizer ones: gcc 16 peaks at 4.1 GB under TSan, 5.4 GB under ASan and UBSan,
+on the heaviest shrink_bench unity file).
 
 The compile jobs of the configurations built at the same time come from one budget, the cores
 or what the memory holds. With ninja 1.13 or later (the ninja a build dir is configured with,
 its `CMAKE_MAKE_PROGRAM`), the scripts share it through a GNU make jobserver: a configuration
 that ends leaves its cores to the ones still running, and the last one finishes on the whole
 node. The sanitizer builds take part too: when the memory is what limits the run, their compile
-jobs weigh `CHUNK_MEM_PER_JOB_MB_SANITIZER / CHUNK_MEM_PER_JOB_MB` tokens each, and
-`scripts/jobserver_broker.sh` gives their ninja a pool of its own, one token of it for that many
-of the run's. With an older ninja each configuration keeps the share it was given at its start
-(`cores / --jobs`), and the last ones finish on that share alone. The scripts take the newest
+jobs weigh `CHUNK_MEM_PER_JOB_MB_SANITIZER / CHUNK_MEM_PER_JOB_MB` tokens each (`CHUNK_MEM_PER_JOB_MB_TSAN` for
+ThreadSanitizer), rounded up to a quarter of a token (3/2 tokens for 4,608 MB against 3,072),
+and `scripts/jobserver_broker.sh` gives their ninja a pool of its own, one token of it for that
+many of the run's (3 of the run's for 2 of its own at 3/2). With an older ninja each
+configuration keeps the share it was given at its start (`cores / --jobs`), and the last ones finish on that share alone. The scripts take the newest
 ninja of `PATH` that runs on the node, ahead of the module's (a `~/.local/bin/ninja` 1.13 rather
 than the module's 1.11), and when it is 1.13 or later they set `CHUNK_NINJA` to it.
 `CHUNK_NINJA=<ninja>` configures the build dirs with that ninja (each dir that changes ninja

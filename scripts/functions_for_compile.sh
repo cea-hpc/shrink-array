@@ -729,10 +729,15 @@ __cgroup_quota() {
 # old 2 GB default under-budgeted every build. Sanitizer builds get their own
 # budget, CHUNK_MEM_PER_JOB_MB_SANITIZER (default twice the above): ASan+UBSan
 # peaks higher (~3.6 GB on the same TU) and gcc 15 / shrink_bench.cpp higher
-# still -- those were the builds OOM-killed at --jobs=1. Raise either if a build
-# still gets killed ("Killed signal terminated program cc1plus").
+# still -- those were the builds OOM-killed at --jobs=1; gcc 16.2, RelWithDebInfo:
+# 5.4 GB on shrink_bench_omp_zero_any_dyn's unity TU. ThreadSanitizer builds
+# (a *thread-sanitizer* name) get CHUNK_MEM_PER_JOB_MB_TSAN, default 1.5 times
+# CHUNK_MEM_PER_JOB_MB: 4.1 GB on that TU, 3.3 GB on the validation unity
+# TUs (same measure), so 6 GB left a third of their memory idle. Raise any of
+# them if a build still gets killed ("Killed signal terminated program cc1plus").
 CHUNK_MEM_PER_JOB_MB="${CHUNK_MEM_PER_JOB_MB:-3072}"
 CHUNK_MEM_PER_JOB_MB_SANITIZER="${CHUNK_MEM_PER_JOB_MB_SANITIZER:-$(( 2 * CHUNK_MEM_PER_JOB_MB ))}"
+CHUNK_MEM_PER_JOB_MB_TSAN="${CHUNK_MEM_PER_JOB_MB_TSAN:-$(( 3 * CHUNK_MEM_PER_JOB_MB / 2 ))}"
 
 # Memory left under the tightest cgroup limit of this process, in MB; empty when
 # no limit applies (or none can be read). /proc/meminfo describes the whole
@@ -870,6 +875,7 @@ if [ -z "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ] || [ "${CHUNK_PAR_DERIVED:-}" = 1 ];
     __narrow_slots_to_budget "$CHUNK_MEM_PER_JOB_MB"
     CMAKE_BUILD_PARALLEL_LEVEL="$(__jobs_for_budget "$CHUNK_MEM_PER_JOB_MB")"
     CHUNK_SAN_PARALLEL_LEVEL="$(__jobs_for_budget "$CHUNK_MEM_PER_JOB_MB_SANITIZER")"
+    CHUNK_TSAN_PARALLEL_LEVEL="$(__jobs_for_budget "$CHUNK_MEM_PER_JOB_MB_TSAN")"
     if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB )) -lt "$__ncores" ]; then
         __derived="derived, limited by memory: ${__mem_mb} MB ($__mem_source) / ${CHUNK_MEM_PER_JOB_MB} MB per job"
     else
@@ -881,6 +887,7 @@ else
     __ncores="$(__usable_cores)"
     # An explicit level is respected as-is, sanitizer builds included.
     CHUNK_SAN_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL
+    CHUNK_TSAN_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL
     __derived="from the environment"
 fi
 
@@ -900,6 +907,10 @@ fi
 if [ "$CHUNK_SAN_PARALLEL_LEVEL" != "$CMAKE_BUILD_PARALLEL_LEVEL" ]; then
     printf '[JOBS] sanitizer builds: %s compile job(s) each (%s MB per job, CHUNK_MEM_PER_JOB_MB_SANITIZER)\n' \
            "$CHUNK_SAN_PARALLEL_LEVEL" "$CHUNK_MEM_PER_JOB_MB_SANITIZER"
+fi
+if [ "$CHUNK_TSAN_PARALLEL_LEVEL" != "$CMAKE_BUILD_PARALLEL_LEVEL" ]; then
+    printf '[JOBS] ThreadSanitizer builds: %s compile job(s) each (%s MB per job, CHUNK_MEM_PER_JOB_MB_TSAN)\n' \
+           "$CHUNK_TSAN_PARALLEL_LEVEL" "$CHUNK_MEM_PER_JOB_MB_TSAN"
 fi
 __quota="$(__cgroup_quota)"
 if [ -n "$__quota" ]; then
@@ -1004,6 +1015,24 @@ __js_reserve() {  # <n>
     __wait_tick_end
 }
 
+# The weight of a job of <mb> MB in tokens of <unit> MB: ceil(4 * mb / unit)
+# quarters, reduced -- "1", "2", "3/2", "5/4" (at least 1).
+__js_weight() {  # <mb> <unit>
+    local num=$(( (4 * $1 + $2 - 1) / $2 )) den=4
+    [ "$num" -le "$den" ] && { echo 1; return; }
+    while [ $(( num % 2 )) -eq 0 ] && [ "$den" -gt 1 ]; do
+        num=$(( num / 2 )) den=$(( den / 2 ))
+    done
+    if [ "$den" -eq 1 ]; then echo "$num"; else echo "$num/$den"; fi
+}
+
+# The tokens <k> jobs of weight <w> ("n" or "num/den") take: ceil(k * w).
+__js_cost() {  # <k> <w>
+    local num=${2%%/*} den=1
+    [[ $2 == */* ]] && den=${2#*/}
+    echo $(( ($1 * num + den - 1) / den ))
+}
+
 if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && [ "${DRYRUN:-false}" != true ] &&
    [ "${CHUNK_PAR_DERIVED:-}" = 1 ] && command -v mkfifo >/dev/null 2>&1; then
     __js_size=$__ncores
@@ -1016,12 +1045,18 @@ if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && 
         CHUNK_JOBSERVER_FIFO=$__js_fifo
         CHUNK_JOBSERVER_SIZE=$__js_size
         # Tokens per sanitizer job: 1 when the memory holds a sanitizer job per
-        # core, else the ratio of the two budgets (rounded up).
-        CHUNK_JOBSERVER_SAN_WEIGHT=1
+        # core, else the ratio of the two budgets, rounded up to a quarter of a
+        # token and written as a fraction (3/2 for 4608 / 3072 MB): a whole
+        # number of tokens made a 1.5 job weigh 2, a quarter of the memory idle.
+        # The ThreadSanitizer builds alike, on their own budget.
+        CHUNK_JOBSERVER_SAN_WEIGHT=1 CHUNK_JOBSERVER_TSAN_WEIGHT=1
         if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB_SANITIZER )) -lt "$__ncores" ]; then
-            CHUNK_JOBSERVER_SAN_WEIGHT=$(( (CHUNK_MEM_PER_JOB_MB_SANITIZER + CHUNK_MEM_PER_JOB_MB - 1) / CHUNK_MEM_PER_JOB_MB ))
+            CHUNK_JOBSERVER_SAN_WEIGHT=$(__js_weight "$CHUNK_MEM_PER_JOB_MB_SANITIZER" "$CHUNK_MEM_PER_JOB_MB")
         fi
-        export CHUNK_JOBSERVER_FIFO CHUNK_JOBSERVER_SIZE CHUNK_JOBSERVER_SAN_WEIGHT
+        if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB_TSAN )) -lt "$__ncores" ]; then
+            CHUNK_JOBSERVER_TSAN_WEIGHT=$(__js_weight "$CHUNK_MEM_PER_JOB_MB_TSAN" "$CHUNK_MEM_PER_JOB_MB")
+        fi
+        export CHUNK_JOBSERVER_FIFO CHUNK_JOBSERVER_SIZE CHUNK_JOBSERVER_SAN_WEIGHT CHUNK_JOBSERVER_TSAN_WEIGHT
         __js_give "$__js_size"
         __js_cleanup() {
             [ -n "${__js_fd:-}" ] && exec {__js_fd}<&-
@@ -1182,10 +1217,12 @@ launch_build() {  # <build-dir> [cmake --build extra args…]
     # (wait/kill -0 unchanged).
     #
     # Sanitizer builds run fewer compile jobs: each cc1plus needs more memory
-    # (CHUNK_MEM_PER_JOB_MB_SANITIZER). Passed through the environment of this
+    # (CHUNK_MEM_PER_JOB_MB_SANITIZER, CHUNK_MEM_PER_JOB_MB_TSAN for TSan). Passed through the environment of this
     # one cmake --build, so the other builds keep CMAKE_BUILD_PARALLEL_LEVEL.
     local _par=$CMAKE_BUILD_PARALLEL_LEVEL _weight=1
     case "$name" in
+        *thread-sanitizer*) _par=${CHUNK_TSAN_PARALLEL_LEVEL:-$CMAKE_BUILD_PARALLEL_LEVEL}
+                            _weight=${CHUNK_JOBSERVER_TSAN_WEIGHT:-1} ;;
         *sanitizer*) _par=${CHUNK_SAN_PARALLEL_LEVEL:-$CMAKE_BUILD_PARALLEL_LEVEL}
                      _weight=${CHUNK_JOBSERVER_SAN_WEIGHT:-1} ;;
     esac
@@ -1196,7 +1233,7 @@ launch_build() {  # <build-dir> [cmake --build extra args…]
     local _par_env=(CMAKE_BUILD_PARALLEL_LEVEL="$_par") _how="$_par compile jobs" _broker=()
     if [ -p "${CHUNK_JOBSERVER_FIFO:-}" ]; then
         local _want
-        if [ "$_weight" -eq 1 ] && __js_client "$dir"; then
+        if [ "$_weight" = 1 ] && __js_client "$dir"; then
             _want=1
             _par_env=(-u CMAKE_BUILD_PARALLEL_LEVEL
                       MAKEFLAGS="-j$CHUNK_JOBSERVER_SIZE --jobserver-auth=fifo:$CHUNK_JOBSERVER_FIFO")
@@ -1204,15 +1241,19 @@ launch_build() {  # <build-dir> [cmake --build extra args…]
         elif __js_client "$dir"; then
             # Jobs that weigh <weight> tokens: jobserver_broker.sh gives ninja
             # a pool of its own, one token of it per <weight> of the run's,
-            # and <weight> tokens held for the job ninja runs without one.
-            _want=$_weight
+            # and ceil(<weight>) tokens held for the job ninja runs without one.
+            _want=$(__js_cost 1 "$_weight")
             _broker=("$CHUNK_SCRIPT_DIR/jobserver_broker.sh" "$_weight")
             _par_env=(-u CMAKE_BUILD_PARALLEL_LEVEL -u MAKEFLAGS)
-            _how="jobserver, $_weight tokens per job, up to $(( CHUNK_JOBSERVER_SIZE / _weight )) compile jobs"
+            local _max_jobs=1
+            while [ "$(__js_cost $(( _max_jobs + 1 )) "$_weight")" -le "$CHUNK_JOBSERVER_SIZE" ]; do
+                _max_jobs=$(( _max_jobs + 1 ))
+            done
+            _how="jobserver, $_weight tokens per job, up to $_max_jobs compile jobs"
         else
-            _want=$(( _par * _weight ))
+            _want=$(__js_cost "$_par" "$_weight")
             [ "$_want" -gt "$CHUNK_JOBSERVER_SIZE" ] && _want=$CHUNK_JOBSERVER_SIZE
-            [ "$_weight" -eq 1 ] && _how="$_par compile jobs, its ninja is older than 1.13: no jobserver"
+            [ "$_weight" = 1 ] && _how="$_par compile jobs, its ninja is older than 1.13: no jobserver"
         fi
         __js_reserve "$_want"
         [ -n "$JOB_SLOT_PENDING" ] && [ "$__JS_TAKEN" -gt 0 ] &&
