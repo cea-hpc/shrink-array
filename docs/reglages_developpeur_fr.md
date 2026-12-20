@@ -290,6 +290,19 @@ ce ninja (chaque répertoire qui change de ninja recompile tout une fois : les d
 relisent pas le `.ninja_log` l'une de l'autre) ; donné à la main, il l'emporte
 (`CHUNK_NINJA=<le ninja du module>` garde l'ancien). `CHUNK_JOBSERVER=off` garde les parts fixes.
 
+Ces budgets sont le pire cas de chaque sorte de build, et la plupart des fichiers demandent bien
+moins. Quand la mémoire limite le run, `scripts/memory_gate.py` admet les compilateurs selon la
+mémoire réellement libre : chacun prend un jeton quel que soit son build, tourne si son pic attendu
+tient dans la mémoire libre avec ce que ceux qui tournent ont encore à prendre, et sinon attend
+arrêté (`SIGSTOP`) qu'il y ait la place. Le pic attendu est celui mesuré à la dernière compilation
+du même objet (`.compile_peaks.json` à la racine des builds), ou dans un build de mêmes
+compilateur, type et sanitizer, ou pour une autre variante de la même cible ; un fichier dont on ne
+sait rien coûte son budget. Le nombre de compilateurs monte donc au fil des fichiers compilés, et
+il est plus haut dès le départ aux runs suivants. Le run se termine par une ligne `[MEM]` : le
+plus grand nombre de compilateurs à la fois et la mémoire libre au plus bas.
+`CHUNK_MEM_RESERVE_MB` est ce qu'il laisse libre (5 % de la mémoire, entre 1 et 8 Go) ;
+`CHUNK_MEM_GATE=off` revient aux seuls budgets, comme sans `python3`.
+
 Le backend de threads std (`CHUNK_THREADS=std`) a ses propres builds : `std-gnu`,
 `std-gnu-check` et un build ThreadSanitizer pour `compile_all_gnu.sh`, `std-llvm`,
 `std-llvm-check` et un build ThreadSanitizer pour `compile_all.sh`. Ils allongent la

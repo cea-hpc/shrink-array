@@ -118,6 +118,11 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
+  really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
+  when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the
+  build root. `CHUNK_MEM_GATE=off` goes back to the budgets; see
+  [developer_settings.md](docs/developer_settings.md).
 - The chunk variant libraries and fast_allocators are compiled as position-independent code
   (`POSITION_INDEPENDENT_CODE ON`): an installed `.a` can now be linked into a shared object of the
   user's (a plugin, a Python extension). On Turin (gcc 15.2, shrink_bench int64, `zero@dyn` and

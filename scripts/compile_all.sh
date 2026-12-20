@@ -64,6 +64,7 @@ if [ -n "$_tmp_dir" ] && [ -z "${CHUNK_TMP_COPY:-}" ]; then
     # The copy has no .git: the build stamp says git=none, so name the commit here.
     echo "[INFO] --tmp: sources at $(git -C "$CHUNK_SRC_DIR" describe --always --dirty --abbrev=10 2>/dev/null || echo '?')"
     CHUNK_TMP_COPY=1 CHUNK_SRC_DIR="$_tmp_dir/src" CHUNK_BUILD_ROOT="$_tmp_dir/build" CHUNK_CCACHE=off \
+    CHUNK_COMPILE_PEAKS="${CHUNK_COMPILE_PEAKS:-$_persist_root/.compile_peaks.json}" \
         bash "$_tmp_dir/src/scripts/compile_all.sh" "${_tmp_args[@]}"
     _rc=$?
     if [ -d "$_tmp_dir/build/logs" ]; then
@@ -268,7 +269,10 @@ Usage: $0 [--dryrun] [--build] [--debug-only]
                    the budget is a shared jobserver instead: a build that ends
                    leaves its cores to the ones still running (CHUNK_NINJA=<a
                    ninja >= 1.13> configures with it; CHUNK_JOBSERVER=off: the
-                   fixed shares only).
+                   fixed shares only). When the memory is the limit, as many
+                   compilers run as the free memory holds, by the peaks of
+                   the previous builds (CHUNK_MEM_GATE=off: a fixed budget
+                   per compiler).
   --no-hardening   Do not add -DCHUNK_GLIBCXX_ASSERTIONS=ON to Debug/sanitizer builds,
                    nor -DCHUNK_UBSAN=ON to the address-sanitizer builds (default: added).
   --lto            Link-time optimisation (CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON)
