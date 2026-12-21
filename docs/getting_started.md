@@ -342,6 +342,7 @@ defines in front of libgomp's. The program calls nothing.
   program must agree on it. The program reads it in `chunk_config::embedded_compression`.
 - The other rules hold: one top-level team at a time, and the sequential points below.
 
+<a id="gcc-as-with-ompt"></a>
 **Without OMPT, compressing during the regions: GCC as with OMPT.** `-DCHUNK_PHASES=auto`,
 with embedded compression left on, does with GCC's libgomp what OMPT does with Clang: the regions stay
 as they are, and memory is given back while they run. `getting_started_ompt.cpp` then compiles and

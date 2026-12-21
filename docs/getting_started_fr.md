@@ -354,6 +354,7 @@ bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque
 - Les autres règles restent : une seule équipe de premier niveau à la fois, et les points
   séquentiels ci-dessous.
 
+<a id="gcc-comme-avec-ompt"></a>
 **Sans OMPT, avec la compression dans les régions : GCC comme avec OMPT.**
 `-DCHUNK_PHASES=auto`, en gardant la compression en vol, fait avec la libgomp de GCC ce que
 fait OMPT avec Clang : les régions restent telles quelles, et la mémoire est rendue pendant qu'elles
