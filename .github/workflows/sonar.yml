@@ -113,15 +113,22 @@ jobs:
       # run of this commit -- that job takes about 3 hours. It may lag the
       # analysed commit by up to a day: the lines changed since are matched as
       # they stand. Without a report (expired, never made) the analysis goes on
-      # without coverage.
+      # without coverage. Only nightly.yml's runs of develop count -- the schedule, which
+      # checks develop out, or a manual run from it: any run of any branch, a
+      # fork's pull request included, can upload an artifact of that name.
       - name: Coverage of the latest nightly
         id: coverage
         if: steps.token.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=coverage-sonarqube&per_page=10" \
-                     --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+          run_id=""
+          for id in $(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/nightly.yml/runs?per_page=30" \
+                        --jq '.workflow_runs[] | select(.event == "schedule" or (.event == "workflow_dispatch" and .head_branch == "develop")) | .id'); do
+            n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/$id/artifacts?name=coverage-sonarqube" \
+                  --jq '[.artifacts[] | select(.expired | not)] | length')
+            if [ "$n" -gt 0 ]; then run_id=$id; break; fi
+          done
           if [ -z "$run_id" ] || ! gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n coverage-sonarqube -D sonar-coverage; then
             echo "::notice::no nightly coverage report: analysis without coverage"
             echo "args=" >> "$GITHUB_OUTPUT"

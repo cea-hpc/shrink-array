@@ -283,6 +283,11 @@ the tag's checksum to the recipe.
 - `CHUNK_STATS`: the report sums every rank that worked, not the first `omp_get_max_threads()` at
   the time of the report, which left out the ranks of a larger `num_threads()`.
 - `zero_or_value`: the chunk's copy assignment, which did not compile once used, is deleted.
+- CI: the Sonar analysis takes its coverage from the nightly runs of develop only; the Python
+  tests' packages are installed with `--require-hashes`
+  (`.github/python-tests-requirements.txt`, dependencies included); the nightly
+  Spack check fails if it finds no library to look at. `formal/run_genmc.sh` accepts GenMC's own
+  verdict lines only: a model that did not compile passed for the error a mutation expects.
 - `zero_or_value` and `zero_any`: a compound write that leaves the element as it is (`+= 0`,
   `-= 0`, `|= 0`, `&= ~0`, `>>= k` on 0) no longer materialises a chunk folded to a constant. The
   write gave the chunk a buffer and, old value equal to new, neither the marking nor the counters
@@ -820,7 +825,7 @@ a MAJOR for its own interface; the chunk library pins 3.0.0.
 - `pyproject.toml`: the Python tools' dependencies, declared as extras of a distribution that
   installs no module -- `pip install ".[gui]"` (PySide6, and tomli before Python 3.11),
   `".[plot]"` (matplotlib), `".[test]"` (pytest, PySide6); the tools still run from the tree.
-  `python/constraints-ci.txt` pins the versions the CI's Python job installs (pytest 9.1.1,
+  A constraints file pins the versions the CI's Python job installs (pytest 9.1.1,
   PySide6 6.9.3), which `ci.yml` named itself before.
 - `scripts/compile_all.sh --pgo=generate|use` (and `compile_all_gnu.sh`), CMake option `CHUNK_PGO`
   (`OFF`, `GENERATE`, `USE`) and `CHUNK_PGO_DIR`: profile-guided optimisation of the C++ code, in two
