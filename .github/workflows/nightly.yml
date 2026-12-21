@@ -259,7 +259,9 @@ jobs:
         run: cmake --build build --target check
       - name: Examples (ctest -L examples)
         run: |
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
+          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
+          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # The _dyn build on x86, serial, Release-like (RelWithDebInfo): the re-chunk
@@ -363,7 +365,9 @@ jobs:
           OMP_TOOL_VERBOSE_INIT=stdout OMP_NUM_THREADS=1 "$exe" $harness 2>&1 | head -40 || true
       - name: Examples (ctest -L examples)
         run: |
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
+          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
+          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # UndefinedBehaviorSanitizer (CHUNK_SANITIZER=undefined), OpenMP: signed overflow in
@@ -548,6 +552,51 @@ jobs:
             done
           done
           exit $fail
+
+  # read_reclaim_validation under AddressSanitizer with the standard allocator
+  # (CHUNK_STD_ALLOC): a buffer a pass releases goes back to malloc, so a read
+  # that comes too late is a use-after-free ASan reports; the fast allocator
+  # keeps it mapped, and the ASan job above can miss it. Announced reads only:
+  # optimistic ones need the fast allocator (the read-delay job). The harness
+  # switches the read delay on itself, its hook being compiled into every
+  # sanitizer build. No CHUNK_CHECK_OPTIM, so that the block reads go through
+  # read_block (bulk_fast), which the ASan job above does not run.
+  read-reclaim-asan-std-alloc:
+    name: x86-64, read_reclaim, AddressSanitizer, std alloc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NIGHTLY_REF }}
+      - name: Toolchain
+        run: |
+          .github/apt_install.sh g++-14 ninja-build libbz2-dev
+          g++-14 --version
+          cmake --version
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCHUNK_OPENMP=ON
+          -DCHUNK_SANITIZER=address
+          -DCHUNK_STD_ALLOC=ON
+          -DCHUNK_STATIC_SIZES=256
+          -DCHUNK_BUILD_DYN=OFF
+          -DCHUNK_X86_MARCH=x86-64-v3
+          -DCMAKE_JOB_POOLS=heavy=1
+          -DCHUNK_HEAVY_JOB_POOL=heavy
+      - name: Build
+        run: cmake --build build --target validation_zero_256 validation_zero_or_value_256 validation_zero_any_256
+      - name: read_reclaim_validation, every mode, 3 times 20 s each
+        env:
+          READ_RECLAIM_SECONDS: 20
+        run: ctest --test-dir build -R '^read_reclaim_validation_' --repeat until-fail:3 --no-tests=error --output-on-failure
 
   # cpp26 under the sanitizers: GCC 16 in the gcc 16.2 image (ci.yml's cpp26
   # job), OpenMP, the same switches as the x86 ASan and UBSan jobs above.

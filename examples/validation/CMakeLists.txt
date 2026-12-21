@@ -19,6 +19,8 @@
 #                           done. No rechunk_to on purpose: when this one fails
 #                           the cause is in the geometry/allocation pairing and
 #                           nowhere else.
+#   compress_unqueued_validation compress() compresses the uniform chunks no write had
+#                           queued, and inside a region those its thread queued.
 #   compress_roundtrip_validation      every element reads back after a compression pass
 #                           and a partial re-materialisation, and the library
 #                           tears down cleanly -- at 1 thread and at 8, since
@@ -327,10 +329,10 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
-                        automatic_phases_validation)
+                        automatic_phases_validation compress_unqueued_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
-                        transform_ranges_validation)
+                        transform_ranges_validation compress_unqueued_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)
@@ -540,6 +542,14 @@ foreach(_geom IN LISTS _rt_geometries)
     if (NOT _geom STREQUAL "dyn")
       list(APPEND _group bystander_validation)
     endif()
+    # array_id_reuse_validation: the per-array tables grow with the arrays alive
+    # at once, not with those ever built, and an array that takes the id of a
+    # destroyed one finds nothing of it. Every variant, default static size and
+    # dyn (rechunk_to() builds and destroys a temporary), at 1 and 8 threads.
+    list(APPEND _group array_id_reuse_validation)
+    # alloc_failure_validation: resize() and the constructors when a per-chunk
+    # table cannot be allocated (test_hooks.h). Every variant, default static size and dyn.
+    list(APPEND _group alloc_failure_validation)
     # deferred_path_validation: every write path through the deferred queue,
     # forced by the test hook (test_hooks.h, switched on by the harness), at
     # 1 and 8 threads. Every variant and geometry: its replay path reads the
@@ -650,6 +660,10 @@ foreach(_geom IN LISTS _rt_geometries)
           # partitioners' bookkeeping shows up as races (tsan_tbb.supp says
           # why and what is left visible): appended to TSAN_OPTIONS, so the
           # CI's halt_on_error stays.
+          if (CMAKE_VERSION VERSION_LESS 3.22)
+            message(WARNING "${_base}: tsan_tbb.supp needs CMake 3.22 (ENVIRONMENT_MODIFICATION); without it "
+                            "ThreadSanitizer reports oneTBB's own races")
+          endif()
           validation_add_test(${_base} ${_exe} ${_h} "1;8" 65536)
           foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
             set(_t ${_base}_${_nthr}thr)
@@ -668,6 +682,9 @@ foreach(_geom IN LISTS _rt_geometries)
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
+      elseif (_h STREQUAL "alloc_failure_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "choice_guard_validation")
         validation_add_test(${_base} ${_exe} ${_h} "")
         set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)

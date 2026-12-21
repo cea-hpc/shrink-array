@@ -357,6 +357,7 @@ void bench_init_library();
  *
  * @param test_stl passed straight through to the --test_stl self-checks, which
  *        run just before the teardown proper.
+ * @return false when a self-check failed (the teardown is done all the same).
  *
  * @details The ORDER inside is load-bearing, which is why it is one function
  *          rather than a handful of calls main() could reorder by accident:
@@ -366,4 +367,4 @@ void bench_init_library();
  *            3. the compression check, and last the library's own pool
  *               release.
  */
-void bench_teardown(BenchArrays& bench_arr, bool test_stl);
+[[nodiscard]] bool bench_teardown(BenchArrays& bench_arr, bool test_stl);

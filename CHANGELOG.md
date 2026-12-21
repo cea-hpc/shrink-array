@@ -145,10 +145,28 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
+  each time an array is built, resized or destroyed. With 10,000 live `zero_or_value` arrays a
+  `resize()` took 28.7 us, now 1.1. No change with a few arrays; `zero_any` had such a map.
+- `compress()` of `zero::Array` and `zero_any::Array` does what `zero_or_value::Array`'s does: the queued
+  chunks, then the constant chunks no write had queued, which its scan of the array used to find and
+  leave (`zero_any`'s compressed nothing at all but with `CHUNK_PHASES=between`). Inside a region it no
+  longer scans; `zero_any`'s takes there the chunks the calling thread queued.
 - `push_back()` / `emplace_back()` past the capacity double it, as `std::vector`'s, instead of adding
   one chunk: without `reserve()` the cost was quadratic (64 M zeros in `zero_any@256`: 13.6 s, now
   0.22 s). The spare chunks hold no buffer, only their descriptor and table slots; `capacity()` can
   now be twice `size()`.
+- `shrink_bench`: the ctest checks (`shrink_bench_<backend>_<variant>_check_<size>`) are registered
+  with `CHUNK_BUILD_DYN=OFF` too. They run the static sizes, but a build without the `_dyn`
+  libraries had none, without a word. A plain `ctest` there now runs them (about 22 GB of
+  reference files, deleted at the end); `ctest -L validation` does not.
+- Nightly: `read_reclaim_validation` under ASan with the standard allocator, where a late read is a
+  use-after-free ASan sees.
+- The number of an array (`array_id`) goes back to the free ones when it is destroyed
+  (`chunk/internal/array_ids.h`), and the next array of its type takes it. The per-array tables are
+  as long as the largest number of arrays alive at once; they grew with every array ever built
+  (constructions, copies, moves, the temporary of `rechunk_to()`), and kept 28 bytes each for `zero`
+  and `zero_or_value`, 92 for `zero_any`. New harness `array_id_reuse_validation`.
 - `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
   really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
   when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the
@@ -298,6 +316,28 @@ the tag's checksum to the recipe.
   128 threads, finalize 2.2-2.4 s to 1.5-1.6 s.
 
 ### Fixed
+
+- `resize()`, `reserve()` and `push_back()` past the capacity, when memory runs out: the array keeps
+  its elements, size and capacity, and `std::bad_alloc` can be caught. The size and the chunk count
+  were changed before the allocations: the array's destructor then read past its chunk list and
+  crashed. A constructor that throws no longer leaves a dead array registered. New harness
+  `alloc_failure_validation`.
+- `compile_all.sh --tmp` refuses a directory that is a link, belongs to another user or is
+  writable by others: it runs scripts from it, under a name anyone can guess in `/tmp`.
+- CI: a GCC build with `CHUNK_PHASES=auto` on every push; `getting_started_ompt` runs wherever it
+  is built. Three ThreadSanitizer suppression files that nothing used are removed.
+- Documentation: what happens when memory runs out, `RechunkPolicy::dry_run` on by default, the
+  bzip2 headers the benchmark needs.
+- Test oracles that could not fail. The fuzz phase of `bench_and_test.py` looked for the
+  checksum of its two runs in stderr, where it never is: it compares them now, and a run without
+  one is an error. `shrink_bench --test_stl` exits with code 1 when a check fails. After a checksum
+  miss, `shrink_bench --mode check` compared magnitudes: a lost negation passed.
+  `differential_validation` took any refusal of `import_array()` for a pass, and
+  `no_init_release_validation` a release that gave no memory back.
+- `finalize_parallel_phase_after_flush()`: writes deferred after
+  `finalize_parallel_phase_only_flush()`, against its contract, are applied by the ordinary drain.
+  The walk of its own it had left them counted as pending: a check build stopped later, at the
+  array's destruction ("counter drift"). The log now says what the program did.
 
 - A compression pass reads the bound of its scan of the writer flags after its barrier, not before: a
   thread writing for the first time with a rank above every rank seen could be left out of the scan

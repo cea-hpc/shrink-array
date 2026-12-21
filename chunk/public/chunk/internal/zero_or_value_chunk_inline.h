@@ -147,6 +147,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
 }
 
 /**
+/**
  * @brief Scans one chunk and compresses it in place if it is constant.
  *
  * Single-chunk counterpart of the make_block_compression() sweep. A run equal to

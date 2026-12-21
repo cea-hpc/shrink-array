@@ -66,52 +66,43 @@ namespace shrink_array
 template <typename Derived>
 void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
 {
-    if (sz)
+    if (!sz)
     {
-        if (this->size_policy_.size())
-        {
-            chunk_count_ = this->chunks_for(sz);
-        }
-        else if (sz && !this->size_policy_.size())
-        {
-            CHUNK_INVARIANT_FAILED("create({} elements): the chunk size is 0 (no geometry set)", sz);
-        }
-
-        if (chunk_count_)
-        {
-            Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_max_parked_buffers();
-            Manager::compute_size_max_number_of_chunk_to_check_compress();
-
-            acquire_second_value_registry();
-            this->acquire_chunk_list(static_cast<std::size_t>(chunk_count_));
-
-            this->alloc_dirty_bitset(chunk_count_);
-
-            // old=0: full (re)build of the metadata tables. Correct because every
-            // entry is reinitialised just below, BEFORE any refill, so no proxy
-            // holds a cached second_value_slot into a table being reallocated.
-            ProxyType::resize_chunk_tables(array_id_, 0, chunk_count_);
-            this->assign_alloc_key(); // own slabs if large enough (see alloc_key_)
-
-            // Per-chunk init: every iteration writes slot i of tables sized just
-            // above and nothing else, so it parallelises as is (a serial loop is
-            // a visible master-only cost on large arrays). Same pattern as
-            // zero_or_value::Array::rebuild_storage; serial inside a region (the caller
-            // need not be the whole team) and below the one threshold,
-            // parallel_storage_init::parallel_init_min_chunks.
-            const auto init_chunk = [&](int chunk_index)
-            {
-                ProxyType::Base::set_candidate_flag(array_id_, chunk_index, 0);
-                ProxyType::const_slots[array_id_][chunk_index] = ConstSlot::first;
-                ProxyType::BaseSpec::set(array_id_, chunk_index, T{});
-                this->construct_chunk(chunk_index).init_after_constructor();
-            };
-            parallel_storage_init::for_each_chunk(chunk_count_, init_chunk);
-        }
+        return;
     }
+    if (!this->size_policy_.size())
+    {
+        CHUNK_INVARIANT_FAILED("create({} elements): the chunk size is 0 (no geometry set)", sz);
+    }
+    // Every entry of the tables is initialised just below, BEFORE any refill, so no
+    // proxy holds a cached second_value_slot into a table being reallocated.
+    this->resize_storage(sz, [this](int old_count, int count) { size_chunk_tables(old_count, count); });
 
-    this->set_element_count(sz);
+    // Per-chunk init: every iteration writes slot i of tables sized just
+    // above and nothing else, so it parallelises as is (a serial loop is
+    // a visible master-only cost on large arrays). Same pattern as
+    // zero_or_value::Array::rebuild_storage; serial inside a region (the caller
+    // need not be the whole team) and below the one threshold,
+    // parallel_storage_init::parallel_init_min_chunks.
+    parallel_storage_init::for_each_chunk(chunk_count_, [this](int chunk_index) { init_new_chunk(chunk_index); });
+}
+
+template <typename Derived>
+void zero_any::ArrayImpl<Derived>::size_chunk_tables(int old_chunk_count, int chunk_count)
+{
+    ProxyType::resize_chunk_tables(array_id_, old_chunk_count, chunk_count);
+    // Last: taken only by an array that gets its chunks, clear_core() gives it back with them.
+    acquire_second_value_registry();
+}
+
+template <typename Derived>
+void zero_any::ArrayImpl<Derived>::init_new_chunk(int chunk_index)
+{
+    ProxyType::Base::set_candidate_flag(array_id_, chunk_index, 0);
+    ProxyType::const_slots[array_id_][chunk_index] = ConstSlot::first;
+    // T{}: the struct elements have no conversion from 0
+    ProxyType::BaseSpec::set(array_id_, chunk_index, T{});
+    this->construct_chunk(chunk_index).init_after_constructor();
 }
 
 /// @brief Log the demangled name of T and @p n_second_values (channel compress, level info).
@@ -276,7 +267,7 @@ void zero_any::ArrayImpl<Derived>::destroy_storage()
     // The CompressOnly list goes with the array, not with clear(): resize() and
     // assign() keep it.
     ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)].reset();
-    ProxyType::array_registry->erase(this->registry_key());
+    this->retire_identity();
     // rechunk=debug, tmp teardown only (armed by rechunk_to): free chunk_list_'s
     // buffer here rather than with the member, so that the split can time it.
     // The array is being destroyed: the same release, a few instructions earlier.
@@ -567,6 +558,10 @@ void zero_any::ArrayImpl<Derived>::clear_core()
 template <typename Derived>
 void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
 {
+    if (!fast_alloc::logging::enabled(fast_alloc::logging::Channel::compress, fast_alloc::logging::Level::info))
+    {
+        return; // a report nobody asked for
+    }
     // Pin the ambient size to THIS array's geometry: the frees below route on
     // thread_chunk_size(), not on the buffer (see clear_core()); left to the
     // array the thread last served, a re-chunked array's buffers would go to
@@ -611,7 +606,7 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
         pmp::nowait);
 
     // ── What this reports, and what it does NOT assert ───────────────────────
-    // compress_int() only SCANS; it never compresses (as zero::Array's). It
+    // compress_int() only SCANS; compress_unqueued() is what compresses. It
     // reports the residual: blocks constant right now and still materialised.
     //
     // Do not treat that residual as an invariant violation: compression is
@@ -643,6 +638,61 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
 }
 
 template <typename Derived>
+void zero_any::ArrayImpl<Derived>::compress()
+{
+    if (CHUNK_PMP_IN_PARALLEL_REGION)
+    {
+        // Without embedded compression nothing protects the other threads' reads and writes
+        // from a pass: the candidates stay queued for the next compress_all().
+        if constexpr (chunk_config::embedded_compression)
+        {
+            drain_calling_rank_candidates();
+        }
+        return;
+    }
+    if constexpr (!chunk_config::embedded_compression)
+    {
+        compress_all(); // every array's list, by a team: nothing drained them since the last call
+    }
+    else
+    {
+        drain_candidates();
+    }
+    pmp::team(pmp::Options{}, [&](pmp::Team& team) { compress_unqueued(team); });
+}
+
+template <typename Derived>
+void zero_any::ArrayImpl<Derived>::compress_unqueued(pmp::Team& team)
+{
+    const unsigned int chunk_sz = this->chunk_size();
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(chunk_sz); // the releases route on it (see clear_core())
+    }
+    const int rank     = get_thr_rank_fast();
+    long      n_folded = 0;
+    team.for_static<int>(
+        0, chunk_count_,
+        [&](int j)
+        {
+            auto& chunk = chunk_list_[j];
+            // Still queued: its pass will take it, and would release it twice.
+            if (!chunk.written() || ProxyType::candidate_flag_row(array_id_)[j].load(std::memory_order_acquire) != 0)
+            {
+                return;
+            }
+            chunk.compress(rank, j, array_id_, /*apply=*/true, ChunkElems{chunk_sz, this->scan_elems(j)});
+            n_folded += chunk.written() ? 0 : 1;
+        },
+        pmp::nowait);
+    if (n_folded != 0)
+    {
+        CHUNK_LOG(info, compress, "Array<{}, {}>: {} uniform chunk(s) that no write had queued, compressed",
+                  type_name<T>(), type_name<IntType>(), n_folded);
+    }
+}
+
+template <typename Derived>
 void zero_any::ArrayImpl<Derived>::make_block_compression()
 {
     if (!block_pass_refused_in_region())
@@ -668,6 +718,18 @@ void zero_any::ArrayImpl<Derived>::drain_candidates()
     {
         ChunkType::make_block_compression(thr, nullptr);
     }
+}
+
+template <typename Derived>
+void zero_any::ArrayImpl<Derived>::drain_calling_rank_candidates()
+{
+    const int own = CHUNK_PMP_THREAD_RANK;
+    internal::with_own_candidates_only(Manager::get_zero_any_candidates(own), array_id_,
+                                       [own]
+                                       {
+                                           const read_reclaim::PassScope pass_scope;
+                                           ChunkType::make_block_compression(own, nullptr);
+                                       });
 }
 
 template <typename Derived>
@@ -763,34 +825,16 @@ void zero_any::ArrayImpl<Derived>::resize(IntType newsz)
     this->check_length(newsz, "resize");
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     this->invalidate_proxies();
-    const auto& registry = *ProxyType::array_registry;
-
-    const int     array_id        = registry.get_array_id(this->registry_key());
-    const int     old_chunk_count = chunk_count_;
     const IntType old_size        = this->m_size_; // the stale-tail reset at the end
-
-    SecondValueBase::resize_common(newsz);
-    if (chunk_count_ > 0)
-    {
-        acquire_second_value_registry(); // an array built empty gets its chunks here
-    }
-
-    ProxyType::resize_chunk_tables(array_id, old_chunk_count, chunk_count_);
+    const int     old_chunk_count = SecondValueBase::resize_common(newsz, [this](int old_count, int count)
+                                                                   { size_chunk_tables(old_count, count); });
 
     // The new chunks [old_chunk_count, chunk_count) and their table slots: a team of
     // its own outside a region, the calling thread inside one. Never an
     // orphaned `omp for`: inside a region it would construct only 1/N of a
-    // thread's own array. Each iteration writes slot i of tables sized above.
+    // thread's own array.
     parallel_storage_init::for_each_chunk(chunk_count_ - old_chunk_count,
-                                          [this, old_chunk_count, array_id](int k)
-                                          {
-                                              const int chunk_index = old_chunk_count + k;
-                                              this->construct_chunk(chunk_index).init_after_constructor();
-                                              ProxyType::Base::set_candidate_flag(array_id, chunk_index, 0);
-                                              ProxyType::const_slots[array_id][chunk_index] = ConstSlot::first;
-                                              // T{}: the struct elements have no conversion from 0
-                                              ProxyType::BaseSpec::set(array_id, chunk_index, T{});
-                                          });
+                                          [this, old_chunk_count](int k) { init_new_chunk(old_chunk_count + k); });
 
     // The regrown range [old_size, newsz) reads T{}, as std::vector's.
     this->reset_regrown_tail(old_size, newsz, old_chunk_count);

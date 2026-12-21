@@ -342,7 +342,7 @@ class FastAllocatorConcrete : public FastAllocatorBase
      * @brief Recycles a raw memory block back into the per-thread free list.
      *
      * CROSS-THREAD SAFETY: a block may reach recycle() on a thread other than
-     * the one that allocated it (destroy_after_flush()'s defensive drain runs
+     * the one that allocated it (destroy_after_flush()'s late drain runs
      * another thread's ops here; see TypeState::destroy_after_flush and
      * reset_all). A foreign block pushed on THIS thread's free_list would outlive
      * its owner's thread_local TCTypeAllocator, which munmap()s its slabs: a later
@@ -624,7 +624,7 @@ inline void reset_ctx_allocators()
  *    descriptors releases nothing; blocks live for program lifetime.
  *
  * DO NOT make descriptors own their pools: a block may still be referenced from
- * another thread (destroy_after_flush's defensive drain hands other threads'
+ * another thread (destroy_after_flush's late drain hands other threads'
  * blocks back to their owners' remote lists, recycle()), and their slabs must
  * outlive that: this call would become a deferred use-after-free.
  */

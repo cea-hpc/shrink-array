@@ -775,14 +775,8 @@ void read_check_binary_file(Int                idx,
             {
                 if (!ok2 && value_check != zero)
                 {
-                    if constexpr (is_complex)
-                    {
-                        ratio = std::fabs((std::norm(value) - std::norm(value_check)) / std::norm(value_check));
-                    }
-                    else
-                    {
-                        ratio = std::fabs((abs(value) - abs(value_check)) / abs(value_check));
-                    }
+                    // Of the difference, not of the magnitudes: a lost negation must not pass.
+                    ratio     = std::abs(value - value_check) / std::abs(value_check);
                     ratio_max = std::max(ratio, ratio_max);
                     ok3       = ratio < 1.e-10;
                 }
@@ -792,7 +786,7 @@ void read_check_binary_file(Int                idx,
             {
                 if (!ok2 && value_check != zero)
                 {
-                    ratio = std::fabs((abs(value) - abs(value_check)) / abs(value_check));
+                    ratio = std::abs(value - value_check) / std::abs(value_check);
 
                     ratio_max = std::max(ratio, ratio_max);
                     ok3       = ratio < 1.e-6;

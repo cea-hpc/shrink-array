@@ -83,12 +83,9 @@ void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
  * @param in_parallel True when called from inside a parallel region, where the
  *        destruction has to be serialised with `omp single`.
  *
- * @note It first walks the maps for ops that were enqueued but never drained,
- *       in EVERY build. It does not abort on them: it reports (an error of
- *       the log's channel drain, the first 16 times), then applies and clears them. Skipping the walk would
- *       destroy the maps with the ops in them: a write lost without a word,
- *       its block never recycled.
- *       The walk is one empty() test per rank when nothing is left.
+ * @note It first applies the ops still queued, in EVERY build, and reports them (an error of
+ *       the log's channel drain, the first 16 times): destroying the maps with the ops in them
+ *       would lose the writes without a word. One sum of the pending counters when nothing is left.
  */
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush(bool in_parallel)
@@ -96,65 +93,29 @@ void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush(bool in_paralle
     using Storage = DeferredOpsStorage<typename ChunkT<T>::PerThreadMap>;
     auto& storage = Storage::instance();
 
+    using CM = CompressionManager<T, ChunkT<T>>;
+
+    // Ops queued after the last flush: a write made between finalize_parallel_phase_only_flush()
+    // and the end of the region, against its contract. Applied by the ordinary drain, not by a
+    // walk of the maps here: it lowers the pending counters (left raised, they stop a check build
+    // at the array's destruction and cost every later phase its passes), and its replay guard keeps
+    // write_body() from queueing into the map it drains. Every rank from this thread, outside any
+    // region: under OMPT a region here would fire the parallel_end callback.
+    if (storage.get() != nullptr && CM::any_pending_ops()) [[unlikely]]
     {
-        // Defensive drain, every build: log leftovers (enqueued but never drained by
-        // flush_deferred), then execute them and clear the maps. Do not just destroy the
-        // maps: the writes they hold would be dropped silently.
-        auto* const arr = storage.get();
-        if (arr)
+        for (int rank = 0; rank < CHUNK_PMP_RANK_BOUND; ++rank)
         {
-            const int max_thr = CHUNK_PMP_RANK_BOUND;
-
-            // Drain arr[rank] fully. op_ptr->destroy() recycles the op block into the
-            // thread_local free_list of the thread that RUNS this lambda, so run it on
-            // the thread owning the rank: the block recycles locally instead of being
-            // dropped as foreign. Draining on the owner is the only way to keep it local.
-            const auto drain_index = [&](int rank)
+            if (const auto left = CM::pending_ops_rank(rank); left != 0)
             {
-                if (rank < 0 || rank >= max_thr || arr[rank].empty())
-                {
-                    return;
-                }
-
-                // Should never happen: report, capped.
                 CHUNK_LOG_FIRST_N(16, error, drain,
-                                  "destroy_after_flush: thr={} has {} chunks with deferred ops (draining defensively)",
-                                  rank, arr[rank].size());
-
-                for (auto& [chunk_ptr, ops_map_ptr] : arr[rank])
-                {
-                    if (!ops_map_ptr)
-                    {
-                        continue;
-                    }
-                    for (auto& [elem_offset, op_ptr] : *ops_map_ptr)
-                    {
-                        op_ptr->write_body();
-                        op_ptr->destroy();
-                    }
-                    ops_map_ptr->clear();
-                }
-                arr[rank].clear();
-            };
-
-            if constexpr (chunk_config::not_use_compression_with_ompt)
-            {
-                // Route-to-owner drain. destroy_after_flush(false) is only called from serial context
-                // (finalize_parallel_phase_after_flush runs after the parallel region closes), so this
-                // region does not nest. Each thread drains only its own index (disjoint, race-free) and
-                // recycles into its own pool. Compiled out under OMPT: opening a region would fire the
-                // parallel_end compression callback, which must not run from a teardown drain.
-                pmp::team(pmp::Options{}, [&](pmp::Team& /*team*/) { drain_index(CHUNK_PMP_THREAD_RANK); });
-            }
-
-            // Serial mop-up: the OMPT build (no region above) and any index the team did
-            // not cover. Foreign blocks may be dropped here: a bounded, safe fallback.
-            for (int t = 0; t < max_thr; ++t)
-            {
-                drain_index(t);
+                                  "rank {} wrote after the phase's last flush: {} deferred op(s) applied late. No "
+                                  "write between finalize_parallel_phase_only_flush() and the end of the region",
+                                  rank, left);
+                (void)CM::flush_deferred(rank);
             }
         }
     }
+
     using ArrayType = ArrayChunkForT<ChunkT<T>>;
 
     if (in_parallel)

@@ -148,6 +148,7 @@ ALLOWED = {
     # renamed TypeStateRegistry (CHANGELOG.md, Unreleased, Changed)
     "AllTypeChunk", "AllTypeChunkParallelInterface", "AllTypeChunkDynInterface", "all_type_chunk.h",
     "all_type_chunk_decl.h", "all_type_chunk_inline.h", "all_type_chunk.cpp", "chunk/private/all_type_chunk.cpp",
+    "CHUNK_RECHUNK_REUSE_LIST",  # removed (CHANGELOG.md, Unreleased, Removed)
     "chunk/debug.h", "debug.h",  # removed, nothing included it (CHANGELOG.md, Unreleased)
     "python/run_test.py", "run_test.py",  # removed, it ran a test that no longer exists (CHANGELOG.md, Unreleased)
     "chunk/internal/print.h",  # now chunk/print.h, public (CHANGELOG.md, Unreleased)

@@ -23,10 +23,10 @@
 #include <type_traits> // std::is_convertible_v
 #include <vector>      // std::vector
 
-#include "chunk/internal/pointer_map_linear.h" // linear scan shared with zero_or_value::PointerMap
-#include "chunk/config.h"                      // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
-#include "chunk/internal/array_chunk_for.h"    // ArrayKey (the registry keys)
-#include "chunk/internal/chunk_size_policy.h"  // set_thread_chunk_size, set_thread_alloc_key
+#include "chunk/internal/pointer_map_base.h"  // the hash map shared with zero_or_value::PointerMap
+#include "chunk/config.h"                     // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
+#include "chunk/internal/array_chunk_for.h"   // ArrayKey (the registry keys)
+#include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, set_thread_alloc_key
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment, IsCleanCompoundOp, ElementAddable, ElementModulable
 #include "chunk/internal/in_t.h"                        // InT<T>
 #include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
@@ -57,7 +57,7 @@ namespace zero
  * @tparam T Element type this registry is keyed on.
  */
 template <typename T>
-class PointerMap : public PointerMapLinear<int, std::vector<std::pair<ArrayKey<Chunk<T>>, int>>>
+class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, int>
 {
   public:
     /// @brief The key: the array's identity.
@@ -71,7 +71,7 @@ class PointerMap : public PointerMapLinear<int, std::vector<std::pair<ArrayKey<C
     void insert(Key key, int array_id)
     {
         const internal::RegistryWriteLock registry_lock(internal::registry_mutex());
-        vec_.emplace_back(key, array_id);
+        entries_.insert_or_assign(key, array_id);
     }
 
     /**
@@ -95,16 +95,11 @@ class PointerMap : public PointerMapLinear<int, std::vector<std::pair<ArrayKey<C
     }
 
     // erase(), swap_entries(), exists(), size() and for_each_key() come from
-    // PointerMapLinear.
+    // PointerMapBase.
 
   private:
-    /// What a key maps to: its table number.
-    using ArrayInfo = int;
-
-    // Storage: a std::vector (zero_or_value::PointerMap uses a std::deque, see there).
-    using Linear = PointerMapLinear<ArrayInfo, std::vector<std::pair<Key, ArrayInfo>>>;
     /// Brings the base's storage back into this class's scope (dependent base).
-    using Linear::vec_;
+    using PointerMapBase<ArrayKey<Chunk<T>>, int>::entries_;
 };
 
 /**

@@ -27,6 +27,8 @@
  * @param test_stl the --test_stl flag; false makes this a no-op, exactly as
  *        the two `if (test_stl)` guards did when these sections were inline
  *        in main().
+ * @return true when every check passed (or @p test_stl is false); main()
+ *         turns false into exit code 1.
  *
  * @details Split out of shrink_bench.cpp for COMPILE TIME, not for tidiness.
  *          These ~215 lines instantiate a wide slice of the STL surface
@@ -42,4 +44,4 @@
  *          than reading main()'s workload state, which is what made them the
  *          first section that could leave.
  */
-void run_stl_self_checks(bool test_stl);
+[[nodiscard]] bool run_stl_self_checks(bool test_stl);

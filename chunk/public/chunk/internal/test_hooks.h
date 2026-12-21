@@ -20,7 +20,7 @@
  * @file test_hooks.h
  * @brief TEST HOOKS: widen the windows the validation harnesses are about.
  *
- * @details Four hooks, each a run-time value that is 0 -- off -- until a
+ * @details Five hooks, each a run-time value that is 0 -- off -- until a
  *          harness, or validation_driver.cpp from the environment (the
  *          `stress` tests), sets it:
  *          - force_defer_every: one write in N of every thread takes the
@@ -35,7 +35,9 @@
  *          - start_giveup_every: one compression start() in N of every
  *            thread gives up as if its writer window never opened -- the
  *            branch a busy machine takes past CHUNK_COMPRESS_MAX_YIELDS, which
- *            a run at 8 threads hardly ever reaches.
+ *            a run at 8 threads hardly ever reaches;
+ *          - fail_alloc_in: the N-th allocation of a per-chunk table from now
+ *            fails, once (alloc_failure_validation).
  *
  *          They are COMPILED in only where the harnesses are built
  *          (CHUNK_TEST_HOOKS, defined for the whole tree by the top-level
@@ -204,6 +206,26 @@ inline bool forced_start_giveup() noexcept
             forced_start_giveups.fetch_add(1, std::memory_order_relaxed);
             return true;
         }
+    }
+    return false;
+}
+
+// ── Allocation failure ───────────────────────────────────────────────────────
+
+/// @brief The allocation-failure hook is compiled in.
+inline constexpr bool fail_alloc_compiled = compiled;
+
+/// @brief The N-th allocation of a per-chunk table (NoInitAllocator) from now
+///        fails, and the count goes back to 0 (off).
+inline std::atomic<unsigned> fail_alloc_in{0};
+
+/// @brief Must this allocation fail? Always false when the hook is not compiled in.
+inline bool forced_alloc_failure() noexcept
+{
+    if constexpr (fail_alloc_compiled)
+    {
+        return fail_alloc_in.load(std::memory_order_relaxed) != 0 &&
+               fail_alloc_in.fetch_sub(1, std::memory_order_relaxed) == 1;
     }
     return false;
 }

@@ -175,7 +175,6 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     using SecondValueBase::motif_offset_slot; // has_motif_state_v members: the advisor reads a motif chunk's offset
     using SecondValueBase::resize;
 
-    using Base::array_count;
     using Base::array_id_;
     using Base::size_policy_;
 
@@ -331,8 +330,19 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      */
     void clear();
 
-    /// @brief Run a compression pass over this array's chunks, shared over
-    ///        @p team (the one compress() opens, or the caller's region).
+    /**
+     * @brief Compress now every chunk that is uniform: the queued ones, then, outside a
+     *        parallel region, those found by a scan of the whole array.
+     * @details The scan takes the chunks no write queued (two threads completing a uniform
+     *          chunk together on its first and last elements). Inside a region (each thread on
+     *          an array of its own), the chunks of this array that the calling thread queued,
+     *          and no scan; nothing in a build without compression inside the regions
+     *          (config.h). compress_all() is the pass without the scan, on every array.
+     */
+    void compress();
+
+    /// @brief The report of `CHUNK_LOG=compress=info`: this array's chunks constant and still
+    ///        materialised, scanned by every thread of @p team. Compresses nothing.
     void compress_int(pmp::Team& team);
 
     /// @brief compress_int() on the calling thread's current team
@@ -441,19 +451,26 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     ///        (internal/own_candidates.h).
     void drain_own_candidates();
 
+    /// @brief compress()'s drain inside a region: this array's candidates in the calling
+    ///        thread's list only, shared array or not -- several threads may be there at once,
+    ///        each on its own array (as zero::Array's).
+    void drain_calling_rank_candidates();
+
+    /// @brief compress()'s scan, outside a region: every thread of @p team compresses the
+    ///        uniform chunks of its share that no write had queued.
+    /// @pre The candidate lists were drained; no thread reads or writes the array.
+    void compress_unqueued(pmp::Team& team);
+
     /**
      * @brief Claim this array's identity before its storage is built.
-     * @details Called by create() through ArrayChunkBase: registers the address and takes
-     *          the next free array_id.
-     * @post array_id is valid and the array is discoverable by address.
+     * @details Called by create() through ArrayChunkBase: registers the address.
+     * @param array_id The id taken for this array.
+     * @post array_id_ is valid and the array is discoverable by address.
      */
-    void pre_create_hook()
+    void pre_create_hook(int array_id)
     {
-        auto& registry = *ProxyType::array_registry;
-
-        registry.insert(this->registry_key(), array_count);
-        array_id_ = array_count;
-        ++array_count;
+        array_id_ = array_id;
+        ProxyType::array_registry->insert(this->registry_key(), array_id);
     }
 
     /**
@@ -466,6 +483,13 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @param sz element count to allocate for
      */
     void rebuild_storage(IntType sz);
+
+    /// @brief Size this array's per-chunk tables from @p old_chunk_count to @p chunk_count
+    ///        chunks, and take the second-value registry's reference.
+    void size_chunk_tables(int old_chunk_count, int chunk_count);
+
+    /// @brief Construct chunk @p chunk_index, at the first value, and its table slots.
+    void init_new_chunk(int chunk_index);
 
     /**
      * @brief Second value registered for the chunk holding element @p index.
