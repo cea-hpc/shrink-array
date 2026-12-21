@@ -211,7 +211,10 @@ several regions, `zero_any` at 32 threads:
 |---|---|---|---|---|
 | peak with `between`, GB | 45.2 | 19.0 | 13.0 | 13.0 |
 
-It stops falling at 13 GB, against 5 GB or less for the other two modes.
+What remains is two other regions of the benchmark, not split here: the fill of the struct arrays
+(8 GB written at once), then a reset that rewrites 167 million elements of most arrays in one region.
+In `between` the peak follows what the largest region writes, about 60 to 90 bytes per element here;
+the length of that reset is random, and other seeds gave 11 to 45 GB. `manual` stayed at 5 GB or less.
 
 ## 3. Recipes
 

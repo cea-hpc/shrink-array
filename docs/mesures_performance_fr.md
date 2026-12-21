@@ -217,7 +217,11 @@ même remplissage en plusieurs régions, `zero_any` à 32 threads :
 |---|---|---|---|---|
 | pic avec `between`, Go | 45,2 | 19,0 | 13,0 | 13,0 |
 
-Il ne descend plus sous 13 Go, contre 5 Go ou moins pour les deux autres modes.
+Le reste vient de deux autres régions du banc, non découpées ici : le remplissage des tableaux de
+structures (8 Go écrits d'un coup), puis une remise à zéro qui réécrit 167 millions d'éléments de la
+plupart des tableaux en une région. En `between`, le pic suit ce qu'écrit la plus grande région, ici 60
+à 90 octets par élément environ ; la longueur de cette remise à zéro est aléatoire, et d'autres graines
+ont donné de 11 à 45 Go. `manual` est resté à 5 Go ou moins.
 
 ## 3. Recettes
 
