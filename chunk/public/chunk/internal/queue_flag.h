@@ -157,6 +157,27 @@ inline void hand_back(std::atomic<char>& flag) noexcept
  *        protocol (serial build, null chunk). A callable and not one function:
  *        the variants do not store it with the same memory order (zero_proxy.h).
  */
+inline bool keep_written = false; ///< without write_marking, TypeStateRegistry's pass: a chunk left with its
+                                  ///< buffer stays listed. Set and read outside any writing.
+
+/// @brief Must the pass leave @p chunk listed (keep_written, and it has a buffer)?
+template <typename ChunkT>
+[[nodiscard]] bool stays_listed(const ChunkT* chunk) noexcept
+{
+    if constexpr (chunk_config::write_marking)
+    {
+        return false;
+    }
+    else if constexpr (requires { chunk->owns_live_buffer(); })
+    {
+        return keep_written && chunk != nullptr && chunk->owns_live_buffer(); // zero_or_value
+    }
+    else
+    {
+        return keep_written && chunk != nullptr && chunk->written();
+    }
+}
+
 template <typename List, typename FlagOf, typename Reset>
 void release_candidates(List& list, int sz, FlagOf flag_of, Reset reset)
 {
@@ -192,7 +213,12 @@ void release_candidates(List& list, int sz, FlagOf flag_of, Reset reset)
         }
         if (chunk_index >= 0)
         {
-            if (build_config::threaded && chunk != nullptr)
+            if (stays_listed(chunk))
+            {
+                flag_of(array_id, chunk_index).store(queued, std::memory_order_relaxed);
+                requeued.push_back(tup);
+            }
+            else if (build_config::threaded && chunk != nullptr)
             {
                 if (release(flag_of(array_id, chunk_index)))
                 {

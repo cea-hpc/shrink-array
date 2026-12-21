@@ -168,6 +168,10 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(I
                                                                                InT<T> new_value,
                                                                                InT<T> expected_in_memory) const
 {
+    if constexpr (!chunk_config::write_marking)
+    {
+        return;
+    }
     if (should_mark_for_compression(old_value, new_value) || !same_value(read_values(), expected_in_memory))
         [[unlikely]]
     {
@@ -181,6 +185,10 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(I
                                                                                InT<T>   expected_in_memory,
                                                                                const T* vals) const
 {
+    if constexpr (!chunk_config::write_marking)
+    {
+        return;
+    }
     // Same test; the race check reads the element again, not the pointer.
     if (should_mark_for_compression(old_value, new_value) || !same_value(read_values_at(vals), expected_in_memory))
         [[unlikely]]

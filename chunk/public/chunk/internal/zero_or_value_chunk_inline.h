@@ -379,6 +379,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
     // the OMPT drain leaves the thread as it found it. Same pin as
     // make_block_compression_impl() and zero_any::Chunk<T>::make_block_compression().
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
+    std::size_t                         kept     = 0;
 
     for (auto& tup : vec_tuple)
     {
@@ -395,6 +396,11 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
 
             compress_one(chunk_t, std::get<3>(tup).at(chunk_index));
 
+            if (queue_flag::stays_listed(chunk_t))
+            {
+                vec_tuple[kept++] = tup;
+                continue;
+            }
             // AFTER the compression, never before -- see the ORDER note above.
             Proxy<T>::clear_candidate_flag(array_id, chunk_index);
         }
@@ -407,7 +413,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
 
     // clear() keeps the capacity: the list is already reserved for the next
     // pass, at the size this one reached.
-    vec_tuple.clear();
+    vec_tuple.erase(vec_tuple.begin() + static_cast<std::ptrdiff_t>(kept), vec_tuple.end());
 }
 
 /**

@@ -466,7 +466,28 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         // announce, nothing to wait for, nothing deferred. The body queues the chunk it
         // may have made uniform; compress_all() drains the queues, between the regions.
         lbd_info();
-        std::forward<WriteCallable>(write_body)();
+        if constexpr (chunk_config::write_marking)
+        {
+            std::forward<WriteCallable>(write_body)();
+        }
+        else
+        {
+            // Listed when it gets its buffer, by whichever writer sees it first (the flag lets
+            // one push), and until the pass takes the buffer back.
+            const auto* const before = chunk_.values_load();
+            std::forward<WriteCallable>(write_body)();
+            if (chunk_.values_load() != before) [[unlikely]]
+            {
+                if constexpr (requires { derived().rank_has_candidate_list(); })
+                {
+                    if (!derived().rank_has_candidate_list())
+                    {
+                        return false; // zero_or_value, no second value declared
+                    }
+                }
+                derived().queue_as_candidate();
+            }
+        }
         return false;
     }
     else if constexpr (chunk_config::use_fast_block_compression)

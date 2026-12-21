@@ -125,6 +125,7 @@ void zero::Chunk<T>::compress_sweep_rank(int thr)
     // which after a re-chunk may be another array's: a 64-buffer parked in the 128 list
     // is later handed out as a 128-buffer. zero_or_value and zero_any pin the same way.
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
+    std::size_t                         kept     = 0;
     for (auto& tup : chunk_t)
     {
         auto* const chunk_p = std::get<0>(tup);
@@ -139,6 +140,11 @@ void zero::Chunk<T>::compress_sweep_rank(int thr)
         // again (compression stalls). Reset it TOGETHER with the list clear below: one
         // without the other lets a write re-append the chunk and make_block_compression
         // double-clears it (see zero_any::Chunk<T>::compress_rank_queue).
+        if (queue_flag::stays_listed(chunk_p))
+        {
+            chunk_t[kept++] = tup; // still has its buffer: stays listed, its flag up
+            continue;
+        }
         Proxy<T>::clear_candidate_flag(std::get<2>(tup), std::get<1>(tup));
     }
 
@@ -146,8 +152,8 @@ void zero::Chunk<T>::compress_sweep_rank(int thr)
     {
         shrink_array::set_thread_chunk_size(saved_sz);
     }
-    // clear() keeps the capacity for the next pass.
-    chunk_t.clear();
+    // Keeps the capacity for the next pass.
+    chunk_t.erase(chunk_t.begin() + static_cast<std::ptrdiff_t>(kept), chunk_t.end());
 }
 
 template <typename T>

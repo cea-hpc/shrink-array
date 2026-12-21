@@ -26,6 +26,7 @@
 #include <malloc.h> // malloc_trim, mallopt
 
 #include "chunk/config.h"                       // build_config::threaded / use_openmp, chunk_config
+#include "chunk/internal/queue_flag.h"          // queue_flag::keep_written
 #include "chunk/internal/singleton.h"           // Singleton
 #include "chunk/internal/type_state.h"          // TypeStateInterface, TypeStateParallelImpl
 #include "chunk/internal/type_state_registry.h" // the declarations defined here
@@ -388,7 +389,8 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
     }
 
     chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
-    int team = 0;
+    queue_flag::keep_written = !chunk_config::write_marking;
+    int team                 = 0;
 
     pmp::team(pmp::Options{},
               [&](pmp::Team& /*team*/)
@@ -414,6 +416,7 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
             }
         }
     }
+    queue_flag::keep_written = false;
     chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
 }
 

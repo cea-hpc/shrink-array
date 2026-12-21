@@ -110,6 +110,13 @@ void region_end()
     if (due)
     {
         compress_all();
+        if constexpr (!chunk_config::write_marking)
+        {
+            // The pass scanned every chunk that has a buffer, uniform or not, and the lists keep
+            // the others: it is spaced out by its own cost, to 5 % of the run at most.
+            const auto done = Clock::now();
+            next_look       = done + std::min<Clock::duration>(20 * (done - after), std::chrono::seconds(1));
+        }
     }
 }
 

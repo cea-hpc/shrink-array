@@ -99,6 +99,7 @@ option(CHUNK_EMBEDDED_COMPRESSION "Compress during the parallel regions (OFF: on
 if (NOT CHUNK_EMBEDDED_COMPRESSION)
   message(STATUS "CHUNK_EMBEDDED_COMPRESSION=OFF → no compression inside the parallel regions")
 endif()
+option(CHUNK_WRITE_MARKING "Without embedded compression: writes queue the chunks they may have made uniform (OFF, prototype: a pass scans every chunk with a buffer)" ON)
 # With GCC's libgomp, which has no OMPT, the library then compresses at the end of the
 # program's regions: private/gomp_region_end.cpp defines libgomp's GOMP_parallel in front of
 # the runtime's. OFF: only at compress_all().
@@ -185,6 +186,7 @@ _chunk_opt(CHUNK_OPT_SECOND_VALUE_INDEXED CHUNK_SECOND_VALUE_INDEXED)
 _chunk_opt(CHUNK_OPT_AGGRESSIVE_COMPRESSION CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
 _chunk_opt(CHUNK_OPT_EMBEDDED_COMPRESSION CHUNK_EMBEDDED_COMPRESSION)
 _chunk_opt(CHUNK_OPT_COMPRESS_AT_REGION_END CHUNK_REGION_END_HOOK)
+_chunk_opt(CHUNK_OPT_WRITE_MARKING CHUNK_WRITE_MARKING)
 _chunk_opt(CHUNK_OPT_POOL_NO_REUSE CHUNK_POOL_NO_REUSE)
 _chunk_opt(CHUNK_OPT_OPTIMISTIC_READS CHUNK_OPTIMISTIC_READS)
 _chunk_opt(CHUNK_OPT_ALIGN_CHECK CHUNK_ALIGN_CHECK)

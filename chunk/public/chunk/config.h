@@ -276,6 +276,16 @@ inline constexpr int no_second_value_index = -1;
 inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0 || !build_config::threaded;
 
 /**
+ * @brief Does a write test whether its chunk may have become uniform, and queue it?
+ *        CMake: CHUNK_WRITE_MARKING (ON); always true with embedded_compression.
+ * @details false (prototype): a chunk is listed once, when it gets its buffer
+ *          (ProxyBase::write_with_optional_lock_impl), and stays listed as long as it has one
+ *          (queue_flag::release_candidates): a write tests nothing, a pass scans every chunk
+ *          that has a buffer.
+ */
+inline constexpr bool write_marking = CHUNK_OPT_WRITE_MARKING != 0 || embedded_compression;
+
+/**
  * @brief The library sees the end of the program's OpenMP regions without OMPT, and compresses
  *        there (chunk/private/gomp_region_end.cpp). CMake: CHUNK_COMPRESS_AT_REGION_END (ON),
  *        in effect with GCC's libgomp in a build without embedded_compression.
