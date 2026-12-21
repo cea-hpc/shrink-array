@@ -19,7 +19,9 @@
 // Out-of-line template method bodies for ArrayChunkBase<Derived>. Included at the
 // end of array_chunk_base.h (after the class), so every TU that uses the class
 // sees the definitions. Kept separate to keep array_chunk_base.h to declarations.
+#include <algorithm>   // std::min, std::max (push_back)
 #include <iterator>    // std::forward_iterator, std::distance (assign)
+#include <limits>      // std::numeric_limits (push_back)
 #include <stdexcept>   // std::out_of_range (at()), std::length_error (check_length)
 #include <string>      // std::string (check_length's message)
 #include <type_traits> // std::is_signed_v (check_length)
@@ -461,7 +463,16 @@ void ArrayChunkBase<Derived>::push_back(InT<T> val)
     // that resize()'s compression pass can release -- and the write below
     // re-use, filled with the constant, before val is read.
     const T value = val;
-    derived().resize(m_size_ + 1);
+    // The capacity doubles: a resize() to one more chunk each time drains the
+    // candidate lists and recopies the dirty bitset once per chunk appended. The
+    // spare chunks hold no buffer, only their descriptor and table slots.
+    // Bounded by the index type and by the int chunk numbers (chunks_for()).
+    constexpr auto  max_index = static_cast<size_type>(std::numeric_limits<IndexType>::max());
+    const size_type max_count = std::min(max_index, static_cast<size_type>(std::numeric_limits<int>::max() - 1) *
+                                                        static_cast<size_type>(chunk_size()));
+    const size_type needed    = static_cast<size_type>(m_size_) + 1;
+    reserve(static_cast<IndexType>(std::max(needed, std::min(2 * capacity(), max_count))));
+    set_element_count(m_size_ + 1);
     (*this)[m_size_ - 1] = value;
 }
 

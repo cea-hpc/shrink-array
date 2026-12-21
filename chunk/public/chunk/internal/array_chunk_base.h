@@ -447,8 +447,9 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     //
     // resize() to n allocates n / chunk_size + 1 chunks (the last is never full):
     // that spare room is the capacity. A push_back within it is ++m_size and one
-    // proxied write; beyond it, resize(), a sequential point (compression pass,
-    // drain of the deferred ops, tables regrown). reserve() pays that up front.
+    // proxied write; beyond it, the capacity doubles by a reserve(), a sequential
+    // point (compression pass, drain of the deferred ops, tables regrown).
+    // reserve() pays that up front.
     // Sequential context, as resize().
 
     /// @return The element count the current chunks can hold without a resize().
@@ -477,8 +478,9 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @brief Append one element, growing the container by one.
      * @param val value to store at the new last position
      * @note Within the capacity: one increment and the write proxy, so the
-     *       compression gate sees the write like any other. Beyond it:
-     *       resize(), a sequential point (see capacity()). Invalidates all
+     *       compression gate sees the write like any other. Beyond it: a
+     *       reserve() of twice the capacity, as std::vector's, a sequential point
+     *       (see capacity()). The spare chunks hold no buffer. Invalidates all
      *       iterators.
      */
     void push_back(InT<T> val);

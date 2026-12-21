@@ -145,6 +145,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `push_back()` / `emplace_back()` past the capacity double it, as `std::vector`'s, instead of adding
+  one chunk: without `reserve()` the cost was quadratic (64 M zeros in `zero_any@256`: 13.6 s, now
+  0.22 s). The spare chunks hold no buffer, only their descriptor and table slots; `capacity()` can
+  now be twice `size()`.
 - `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
   really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
   when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the
