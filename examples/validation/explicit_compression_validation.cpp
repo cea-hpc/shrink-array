@@ -87,8 +87,9 @@ int value(int round, int index)
 /// One bare region: @p arr and @p ref written with round @p round's values.
 void write_round(Array<int>& arr, std::vector<int>& ref, int round)
 {
-    const int team  = 2 + (round * 5) % 7;  // 2 to 8 threads
-    const int sched = 1 << (4 + round % 5); // below a chunk: several threads share one
+    [[maybe_unused]] const int team  = 2 + (round * 5) % 7;  // 2 to 8 threads
+    [[maybe_unused]] const int sched = 1 << (4 + round % 5); // below a chunk: several threads share one
+
 #pragma omp parallel for num_threads(team) schedule(static, sched)
     for (int i = 0; i < n_items; ++i)
     {
