@@ -40,10 +40,13 @@
 //      Under libomp the league and those regions all begin at level 0 (they
 //      were counted as several top-level teams, and stopped the program).
 //   D. re-runs itself with `--league`: a league of two teams writing at once,
-//      which must stop as B does (skipped if the runtime makes one team only).
+//      which must stop as B does. Skipped where the runtime makes one team only
+//      or runs them in turn, as libgomp does on the host: allowed, as A.
 // In a serial build there are no teams: A and C run single-threaded, B and D are skipped.
 // ============================================================================
 
+#include <atomic> // std::atomic (D: the teams that arrived)
+#include <chrono> // std::chrono::steady_clock (D: a bounded wait)
 #include <cstdio> // std::fflush, stdout
 #include <latch>  // std::latch (B: the two teams held open together)
 #include <string> // std::string, std::to_string
@@ -127,19 +130,38 @@ static long check(const Array<int>& arr, int rounds, int who)
 /// D, the child: a league of two teams, each writing its own array, held open together.
 [[maybe_unused]] static int run_league(Array<int>& arr, Array<int>& other, int rounds)
 {
-    int teams = 1;
+    bool together = false;
 #ifdef _OPENMP
+    // The first team there waits for the other, 5 s at most, then closes the
+    // count (-1): teams run in turn would wait for ever on the latch.
+    std::atomic<int>  arrived{0};
     std::latch        hold(2);
-    #pragma omp teams num_teams(2) shared(arr, other, hold, teams)
+    #pragma omp teams num_teams(2) shared(arr, other, hold, arrived, together)
     {
-        const bool two = omp_get_num_teams() == 2;
-        const int  who = omp_get_team_num();
-        if (who == 0)
+        const int  who    = omp_get_team_num();
+        int        before = 0;
+        const bool first  = arrived.compare_exchange_strong(before, 1);
+        bool       both   = false;
+        if (first)
         {
-            teams = omp_get_num_teams();
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (arrived.load() == 1 && std::chrono::steady_clock::now() < end)
+            {
+                std::this_thread::yield();
+            }
+            int alone = 1;
+            both      = !arrived.compare_exchange_strong(alone, -1);
         }
-        if (two)
+        else
         {
+            both = before == 1 && arrived.compare_exchange_strong(before, 2);
+        }
+        if (both)
+        {
+            if (who == 0)
+            {
+                together = true;
+            }
             phases(who == 0 ? arr : other, who, rounds, &hold);
         }
     }
@@ -148,8 +170,8 @@ static long check(const Array<int>& arr, int rounds, int who)
     (void)other;
     (void)rounds;
 #endif
-    println("[league] {}", teams < 2 ? "ONE TEAM ONLY" : "two teams ran at once without an invariant failure");
-    return teams < 2 ? 0 : 1;
+    println("[league] {}", together ? "two teams ran at once without an invariant failure" : "NOT AT ONCE");
+    return together ? 1 : 0;
 }
 
 /// Re-runs this executable with @p mode (--concurrent, --league) and checks
@@ -160,9 +182,9 @@ static long check(const Array<int>& arr, int rounds, int who)
     const validation::ProcessResult child = validation::run_self(self, {mode});
     const std::string&              out   = child.output;
 
-    if (out.find("ONE TEAM ONLY") != std::string::npos)
+    if (out.find("NOT AT ONCE") != std::string::npos)
     {
-        println("[{}] the runtime makes one team only: skipped", mode);
+        println("[{}] the runtime does not run two teams at once: skipped", mode);
         return 0;
     }
     const bool stopped = child.stopped();
