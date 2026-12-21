@@ -330,8 +330,19 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      */
     void clear();
 
-    /// @brief Run a compression pass over this array's chunks, shared over
-    ///        @p team (the one compress() opens, or the caller's region).
+    /**
+     * @brief Compress now every chunk that is uniform: the queued ones, then, outside a
+     *        parallel region, those found by a scan of the whole array.
+     * @details The scan takes the chunks no write queued (two threads completing a uniform
+     *          chunk together on its first and last elements). Inside a region (each thread on
+     *          an array of its own), the chunks of this array that the calling thread queued,
+     *          and no scan; nothing in a build without compression inside the regions
+     *          (config.h). compress_all() is the pass without the scan, on every array.
+     */
+    void compress();
+
+    /// @brief The report of `CHUNK_LOG=compress=info`: this array's chunks constant and still
+    ///        materialised, scanned by every thread of @p team. Compresses nothing.
     void compress_int(pmp::Team& team);
 
     /// @brief compress_int() on the calling thread's current team
@@ -439,6 +450,16 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     ///        team waiting). The other arrays' candidates stay queued, untouched
     ///        (internal/own_candidates.h).
     void drain_own_candidates();
+
+    /// @brief compress()'s drain inside a region: this array's candidates in the calling
+    ///        thread's list only, shared array or not -- several threads may be there at once,
+    ///        each on its own array (as zero::Array's).
+    void drain_calling_rank_candidates();
+
+    /// @brief compress()'s scan, outside a region: every thread of @p team compresses the
+    ///        uniform chunks of its share that no write had queued.
+    /// @pre The candidate lists were drained; no thread reads or writes the array.
+    void compress_unqueued(pmp::Team& team);
 
     /**
      * @brief Claim this array's identity before its storage is built.

@@ -19,6 +19,8 @@
 #                           done. No rechunk_to on purpose: when this one fails
 #                           the cause is in the geometry/allocation pairing and
 #                           nowhere else.
+#   compress_unqueued_validation compress() compresses the uniform chunks no write had
+#                           queued, and inside a region those its thread queued.
 #   compress_roundtrip_validation      every element reads back after a compression pass
 #                           and a partial re-materialisation, and the library
 #                           tears down cleanly -- at 1 thread and at 8, since
@@ -327,10 +329,10 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
-                        automatic_phases_validation)
+                        automatic_phases_validation compress_unqueued_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
-                        transform_ranges_validation)
+                        transform_ranges_validation compress_unqueued_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)

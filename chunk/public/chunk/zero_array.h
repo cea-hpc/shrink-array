@@ -89,6 +89,11 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     ///        by array_id.
     void clear_core();
 
+    /// @brief compress()'s scan, outside a region: every thread of @p team compresses the
+    ///        constant chunks of its share that no write had queued.
+    /// @pre The candidate lists were drained; no thread reads or writes the array.
+    void compress_unqueued(pmp::Team& team, bool verbose);
+
     /// @brief Per-array compression stats + "would zero_or_value have helped?" probe.
     /// Plain Chunk compresses a block only when it is constant to first_value;
     /// this reports the compression ratio (vs a plain std::vector) and scans the
@@ -274,8 +279,9 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     /// @brief Release the storage and report this array's end-of-life stats.
     void clear();
 
-    /// @brief The compression pass proper, run by every thread of @p team
-    ///        (the one compress() opens, or the caller's region).
+    /// @brief The report behind compress(verbose) inside a region, shared over @p team: the
+    ///        chunks constant at the first value and still materialised. Compresses nothing;
+    ///        nothing at all without @p verbose.
     void compress_int(pmp::Team& team, bool verbose);
 
     /// @brief compress_int() on the calling thread's current team
@@ -286,7 +292,12 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
         compress_int(team, verbose);
     }
 
-    /// @brief Compress every chunk that is constant at the first value now.
+    /// @brief Compress now every chunk that is constant at the first value: the queued ones,
+    ///        then, outside a parallel region, those found by a scan of the whole array.
+    /// @details Inside a region (each thread on an array of its own), the chunks of this array
+    ///          that the calling thread queued, and no scan. compress_all() is the pass without
+    ///          the scan, on every array.
+    /// @param verbose report what the queues had missed, on stderr
     void compress(bool verbose = false);
 
     /// @brief Read-only access to the underlying chunk list.

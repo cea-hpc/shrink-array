@@ -261,6 +261,10 @@ void zero::Array<T, IntType>::clear_core()
 template <ArrayChunkElement T, typename IntType>
 void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
 {
+    if (!verbose)
+    {
+        return; // a report nobody asked for
+    }
     // Pin the ambient size to THIS array's geometry (see clear_core()).
     if constexpr (build_config::chunk_dynamic)
     {
@@ -299,14 +303,13 @@ void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
     const auto n = static_cast<int>(ll.size());
 
     // ── What this reports, and what it does NOT assert ───────────────────────
-    // After the drain compress() makes, compress_int() SCANS for the residual: chunks constant at zero
-    // and still materialised. NOT an invariant violation: compression is
-    // incremental (a write only QUEUES its chunk), so a chunk written by another thread
-    // inside a region, or queued meanwhile, waits for the next pass. Its SIZE and TREND matter: a handful is normal,
-    // a large or growing count means the incremental path is not keeping up.
-    // Written when the caller asks (`verbose`: a report, whatever CHUNK_LOG
-    // says), one line per thread (its share of the chunks).
-    if (n != 0 && verbose)
+    // The chunks constant at zero and still materialised. NOT an invariant violation:
+    // compression is incremental (a write only QUEUES its chunk), so a chunk written by
+    // another thread inside a region, or queued meanwhile, waits for the next pass. Its SIZE
+    // and TREND matter: a handful is normal, a large or growing count means the incremental
+    // path is not keeping up. One line per thread (its share of the chunks), whatever
+    // CHUNK_LOG says: the caller asked.
+    if (n != 0)
     {
         std::array<char, 256> sample{};
         CHUNK_LOG_ALWAYS(
@@ -315,6 +318,56 @@ void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
             "compression pass): {}",
             type_name<T>(), type_name<IntType>(), n,
             internal::chunk_index_sample(sample, ll, static_cast<IntType>(this->size_policy_.size())));
+    }
+}
+
+template <ArrayChunkElement T, typename IntType>
+void zero::Array<T, IntType>::compress_unqueued(pmp::Team& team, bool verbose)
+{
+    const auto chunk_sz = static_cast<unsigned int>(this->size_policy_.size());
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(chunk_sz); // the releases route on it (see clear_core())
+    }
+    [[maybe_unused]] const int rank     = get_thr_rank_fast();
+    long                       n_folded = 0;
+    team.for_static<int>(
+        0, chunk_count_,
+        [&](int j)
+        {
+            auto& chunk = chunk_list_[j];
+            if (!chunk.written())
+            {
+                return;
+            }
+            if constexpr (chunk_config::use_fast_block_compression)
+            {
+                // Still queued: its pass will take it, and would release it twice.
+                if (Proxy<T>::candidate_flag_row(this->array_id_)[j].load(std::memory_order_acquire) != 0)
+                {
+                    return;
+                }
+            }
+            if constexpr (build_config::threaded)
+            {
+                chunk.compress(rank, chunk_sz);
+            }
+            else if (chunk.is_constant_to(T{}, chunk_sz))
+            {
+                if constexpr (chunk_config::stats)
+                {
+                    inc_chunk_compress_attempt<Chunk<T>>();
+                }
+                chunk.compress_and_release();
+            }
+            n_folded += chunk.written() ? 0 : 1;
+        },
+        pmp::nowait);
+    if (n_folded != 0 && verbose)
+    {
+        CHUNK_LOG_ALWAYS(compress,
+                         "zero::Array<{}, {}>: {} chunk(s) constant at zero that no write had queued, compressed",
+                         type_name<T>(), type_name<IntType>(), n_folded);
     }
 }
 
@@ -458,10 +511,8 @@ void zero::Array<T, IntType>::compress(bool verbose)
         return;
     }
 
-    // The pass itself first (documented as a full compression pass): fold the queued candidates,
-    // so that a chunk constant only because its fold is still QUEUED is neither reported nor
-    // left materialised. Here, by the calling thread alone, NOT inside the team compress_int()
-    // runs on: every thread of a team would drain every rank's list at once, and corrupt them.
+    // The queued candidates first. Here, by the calling thread alone, NOT inside the team
+    // compress_unqueued() runs on: every thread of a team would drain every rank's list at once, and corrupt them.
     // Outside a region drain_candidates() runs every rank's list. Inside one, the calling
     // thread's list only, this array's candidates (drain_calling_rank_candidates()): several
     // threads may call compress() at once, each on its own shared array (multi_mat), and
@@ -485,14 +536,13 @@ void zero::Array<T, IntType>::compress(bool verbose)
 
     if (in_parr)
     {
-        // Inside the caller's region: other threads may be reading, so
-        // the buffers released wait for a grace period (read_reclaim.h).
-        const read_reclaim::PassScope pass_scope;
-        compress_int(verbose);
+        compress_int(verbose); // the report alone: another thread may be writing the array
     }
     else
     {
-        pmp::team(pmp::Options{}, [&](pmp::Team& team) { compress_int(team, verbose); });
+        // Then every chunk the queues missed: a constant chunk no write marked would stay
+        // materialised until a write touches it again.
+        pmp::team(pmp::Options{}, [&](pmp::Team& team) { compress_unqueued(team, verbose); });
     }
 }
 
