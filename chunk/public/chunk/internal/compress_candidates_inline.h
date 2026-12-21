@@ -274,7 +274,7 @@ void CompressCandidates<ChunkT, T>::list_materialised([[maybe_unused]] int thr, 
                 {
                     return;
                 }
-                if constexpr (IsZeroOrValue<ChunkT, T> && is_not_bool)
+                if constexpr (IsZeroOrValue<ChunkT, T>)
                 {
                     if (std::cmp_greater_equal(thr, zero_or_value_candidates_map_thr.size()))
                     {
@@ -285,13 +285,6 @@ void CompressCandidates<ChunkT, T>::list_materialised([[maybe_unused]] int thr, 
                     if (it != by_value.end() && it->second != nullptr) // none: no second value declared
                     {
                         take(arr, it->second.get());
-                    }
-                }
-                else if constexpr (IsZeroOrValue<ChunkT, T>)
-                {
-                    if (auto* const list = list_of(&zero_or_value_candidates_thr))
-                    {
-                        take(arr, list);
                     }
                 }
                 else if constexpr (IsZeroAnyFamily<ChunkT, T>)
