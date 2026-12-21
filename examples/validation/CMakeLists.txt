@@ -92,6 +92,11 @@
 #                           builds); the correct uses -- by hand,
 #                           parallel_phase(), the split pair, a nested begin
 #                           -- run and read back right. Each case in a child.
+#   explicit_compression_validation builds with CHUNK_EMBEDDED_COMPRESSION=OFF: bare
+#                           parallel regions, no phase call, the team changing;
+#                           values right, nothing compressed before
+#                           compress_all() / compress(), every uniform chunk
+#                           after. Skipped (77) elsewhere.
 #   region_storage_validation an array created, grown (with and without a
 #                           value), shrunk and regrown by ONE thread inside a
 #                           parallel region (`omp single`, `omp masked`)
@@ -315,7 +320,7 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         region_storage_validation compound_ops_validation bulk_write_team_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
-                        differential_validation transform_ranges_validation)
+                        differential_validation transform_ranges_validation explicit_compression_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
                         transform_ranges_validation)

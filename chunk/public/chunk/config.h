@@ -259,7 +259,19 @@ inline constexpr bool use_second_value = use_zero_or_value || use_zero_any; ///<
 inline constexpr int no_second_value_index = -1;
 
 // --- Compression Engine Logic ---
-// Compression is always the embedded, incremental one.
+
+/**
+ * @brief Compression passes run inside the parallel regions too (CMake: CHUNK_EMBEDDED_COMPRESSION, ON).
+ *
+ * @details false, for a program whose OpenMP runtime has no OMPT (GCC's libgomp) and whose
+ *          regions cannot be edited: a write still queues the chunk it made uniform, but never
+ *          starts a pass. A write is deferred only while a pass runs, so none is, and a bare
+ *          `#pragma omp parallel` needs no begin_parallel_phase() / finalize_parallel_phase().
+ *          The program compresses itself, outside any region: compress_all() (phases.h), or an
+ *          array's compress(). Between two calls the memory only grows. Threaded builds only:
+ *          a serial build defers nothing and compresses as it writes.
+ */
+inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0 || !build_config::threaded;
 
 /**
  * @brief Aggressive compression mode: a RUN-TIME switch, read once.

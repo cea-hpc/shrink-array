@@ -369,8 +369,10 @@ void zero_any::ArrayImpl<Derived>::clear_core()
             const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
 
             // Not for a work array torn down in a region: that pass walks every
-            // rank's list, of every type.
-            if (!own_rank && type_registry.has_candidates())
+            // rank's list, of every type. Nor without embedded compression: it
+            // empties the other arrays' lists uncompressed, and compress_all()
+            // is what they wait for.
+            if (chunk_config::embedded_compression && !own_rank && type_registry.has_candidates())
             {
                 type_registry.run_compress_pass(false);
             }

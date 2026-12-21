@@ -117,6 +117,16 @@ extern void begin_parallel_phase();
 extern void finalize_parallel_phase();
 
 /**
+ * @brief Compress every queued chunk of every array, from **outside** any parallel region,
+ *        while no thread writes. Does nothing inside a region.
+ *
+ * What a program calls regularly (once per time step) in a build without compression inside
+ * the regions (`chunk_config::embedded_compression` false); the only call it needs. The same
+ * as finalize_parallel_phase(), which it is in every build.
+ */
+extern void compress_all();
+
+/**
  * @brief First half of the split phase-end, called from **inside** the parallel region.
  *
  * Meets the team on its barrier (pmp::current_team().barrier(): the `omp for`

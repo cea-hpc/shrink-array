@@ -26,6 +26,7 @@
 #include "chunk/internal/chunk_stats.h"                 // inc_chunk_* (CHUNK_STATS)
 #include "chunk/internal/chunk_stats_printer.h"         // print_formatted_chunk_stats
 #include "chunk/internal/type_state.h"                  // per-size free lists, candidate filter
+#include "chunk/phases.h"                               // compress_all
 #include "chunk/internal/pmp_chunk.h"                   // CHUNK_PMP_*, pmp::parallel_sum
 #include "chunk/internal/pool_ledger.h"                 // CHUNK_LEDGER_PARK / DISCARD
 #include "chunk/internal/type_name.h"                   // type_name<T>
@@ -508,6 +509,10 @@ void zero::Array<T, IntType>::compress(bool verbose)
         if (in_parr)
         {
             this->drain_calling_rank_candidates();
+        }
+        else if constexpr (!chunk_config::embedded_compression)
+        {
+            compress_all(); // every array's list, by a team: nothing drained them since the last call
         }
         else
         {

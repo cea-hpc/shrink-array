@@ -1,0 +1,208 @@
+/*
+ * Copyright 2026 CEA (www.cea.fr)
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// ============================================================================
+// Builds without compression inside the parallel regions
+// (CHUNK_EMBEDDED_COMPRESSION=OFF, chunk_config::embedded_compression false).
+// ============================================================================
+//
+// The use they exist for: a large OpenMP code under libgomp (no OMPT), whose
+// `#pragma omp parallel for` regions cannot be edited. Every region here is bare: no
+// begin_parallel_phase(), no finalize_parallel_phase(). The team's size and the schedule change
+// from one region to the next, which is what makes a forgotten phase call
+// give wrong values in a default build (phase_protocol_validation).
+//
+//   values    after each region, every element reads back what a std::vector does;
+//   no pass   the regions compress nothing: no chunk's buffer is given back
+//             before the program asks;
+//   compress  compress_all(), then an array's own compress(), give back the
+//             buffer of every uniform chunk, and of those only;
+//   teardown  an array destroyed between two regions leaves the chunks the
+//             others have queued queued.
+//
+// Skipped (77) in the default builds. `--anyway` runs it there: it must fail.
+// ============================================================================
+
+#include <cstring> // std::strcmp
+#include <utility> // std::as_const
+#include <vector>  // std::vector, the reference
+
+#include "chunk/config.h"  // chunk_config::embedded_compression
+#include "chunk/phases.h"  // compress_all
+#include "chunk/runtime.h" // Runtime::init
+#include "chunk/print.h"   // shrink_array::println
+
+#include "validation_harness.h" // run() is called by validation_driver.cpp
+#include "validation_variant.h" // Array, variant_name, maybe_set_second_value
+
+namespace validation::explicit_compression_validation
+{
+
+using namespace shrink_array;
+
+namespace
+{
+
+constexpr int n_items  = 1 << 21;
+constexpr int n_rounds = 12;
+constexpr int run_len  = 4096; // a whole number of chunks at every geometry built
+constexpr int second   = 7;
+
+/// Round r's value of element i: a third of the runs at 0, a third at the
+/// second value, the rest varied; the runs move from round to round.
+int value(int round, int index)
+{
+    switch ((index / run_len + round) % 3)
+    {
+        case 0:
+            return 0;
+        case 1:
+            return second;
+        default:
+            return (index % 5) + round + 100;
+    }
+}
+
+/// One bare region: @p arr and @p ref written with round @p round's values.
+void write_round(Array<int>& arr, std::vector<int>& ref, int round)
+{
+    const int team  = 2 + (round * 5) % 7;  // 2 to 8 threads
+    const int sched = 1 << (4 + round % 5); // below a chunk: several threads share one
+#pragma omp parallel for num_threads(team) schedule(static, sched)
+    for (int i = 0; i < n_items; ++i)
+    {
+        arr[i]                           = value(round, i);
+        ref[static_cast<std::size_t>(i)] = value(round, i);
+    }
+}
+
+/// Elements that do not read back as the reference does.
+long wrong(const Array<int>& arr, const std::vector<int>& ref)
+{
+    long bad = 0;
+#pragma omp parallel for reduction(+ : bad)
+    for (int i = 0; i < n_items; ++i)
+    {
+        bad += (arr[i] != ref[static_cast<std::size_t>(i)]) ? 1 : 0;
+    }
+    return bad;
+}
+
+/// Chunks holding a buffer.
+template <typename Arr>
+long materialised(const Arr& arr)
+{
+    long      count    = 0;
+    const int chunk_sz = static_cast<int>(arr.chunk_size());
+    for (int c = 0; c < n_items / chunk_sz; ++c)
+    {
+        const auto& chunk = arr.chunk_ref(static_cast<std::size_t>(c));
+        if constexpr (requires { chunk.owns_live_buffer(); })
+        {
+            count += chunk.owns_live_buffer() ? 1 : 0; // zero_or_value: written() asks for a second-value index
+        }
+        else
+        {
+            count += chunk.written() ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+/// Chunks round @p round leaves non-uniform (zero has no second value: it keeps those too).
+long expected_materialised(int round, int chunk_sz)
+{
+    long count = 0;
+    for (int i = 0; i < n_items; i += chunk_sz)
+    {
+        const int val = value(round, i);
+        count += (val == 0 || (val == second && !chunk_config::use_zero)) ? 0 : 1;
+    }
+    return count;
+}
+
+int check(const char* what, int round, long got, long want)
+{
+    if (got == want)
+    {
+        return 0;
+    }
+    println("  round {}: {}: {}, expected {}   <-- FAIL", round, what, got, want);
+    return 1;
+}
+
+} // namespace
+
+int run(int argc, char** argv)
+{
+    const bool anyway = argc > 1 && std::strcmp(argv[1], "--anyway") == 0;
+    if (chunk_config::embedded_compression && !anyway)
+    {
+        println("explicit_compression_validation: skipped (CHUNK_EMBEDDED_COMPRESSION=OFF builds only)");
+        return 77;
+    }
+    Runtime::init(true);
+    println("=== explicit_compression_validation [variant = {}] ===", variant_name());
+
+    Array<int>       arr(n_items);
+    Array<int>       other(n_items);
+    std::vector<int> ref(static_cast<std::size_t>(n_items), 0);
+    std::vector<int> ref_other(static_cast<std::size_t>(n_items), 0);
+    maybe_set_second_value(arr, second);
+    maybe_set_second_value(other, second);
+    const int chunk_sz = static_cast<int>(arr.chunk_size());
+
+    int  fails = 0;
+    long held  = 0;
+    for (int r = 0; r < n_rounds; ++r)
+    {
+        write_round(arr, ref, r);
+        write_round(other, ref_other, r + 1);
+        fails += check("wrong elements after a bare region", r, wrong(arr, ref) + wrong(other, ref_other), 0);
+
+        const long now = materialised(arr);
+        fails += check("chunks compressed inside a region", r, now < held ? held - now : 0, 0);
+        held = now;
+
+        if (r % 3 == 1)
+        {
+            // Destroyed with chunks of its own queued, and those of the two others.
+            Array<int>       temp(n_items);
+            std::vector<int> ref_temp(static_cast<std::size_t>(n_items), 0);
+            write_round(temp, ref_temp, r);
+        }
+        if (r % 3 != 0) // else: two rounds before the next call
+        {
+            if (r % 2 == 0)
+            {
+                compress_all();
+            }
+            else
+            {
+                arr.compress();
+                other.compress();
+            }
+            held = materialised(arr);
+            fails += check("chunks materialised after the pass", r, held, expected_materialised(r, chunk_sz));
+            fails += check("the other array's", r, materialised(other), expected_materialised(r + 1, chunk_sz));
+            fails += check("wrong elements after the pass", r, wrong(arr, ref) + wrong(other, ref_other), 0);
+        }
+    }
+    println("{}", fails ? "explicit_compression_validation: FAILED" : "explicit_compression_validation: OK");
+    return fails ? 1 : 0;
+}
+
+} // namespace validation::explicit_compression_validation

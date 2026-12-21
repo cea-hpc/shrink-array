@@ -302,6 +302,11 @@ void finalize_parallel_phase()
     }
 }
 
+void compress_all()
+{
+    finalize_parallel_phase();
+}
+
 bool finalize_barrier_phase()
 {
     // use_openmp: a shape of the phase contract only OpenMP has (phases.h).

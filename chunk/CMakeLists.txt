@@ -91,6 +91,15 @@ if (CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
   message(STATUS "CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT=ON → aggressive scheduling by default (CHUNK_AGGRESSIVE_COMPRESSION=0 turns it off)")
 endif()
 
+# --- Compression inside the parallel regions ------------------------------
+# OFF: no compression pass runs while a region writes, so no write is ever
+# deferred and the program needs no phase call (libgomp has no OMPT): it calls
+# compress() / compress_all() between regions. chunk_config::embedded_compression.
+option(CHUNK_EMBEDDED_COMPRESSION "Compress during the parallel regions (OFF: only at compress() / compress_all())" ON)
+if (NOT CHUNK_EMBEDDED_COMPRESSION)
+  message(STATUS "CHUNK_EMBEDDED_COMPRESSION=OFF → no compression inside the parallel regions: the program calls compress_all()")
+endif()
+
 # --- Read-side deferred-op sync -----------------------------------------
 # Permanent: pending ops are synchronised at the read entry points, not
 # flushed by the write operators (see the read-side visibility note in
@@ -163,6 +172,7 @@ _chunk_opt(CHUNK_OPT_STATS CHUNK_STATS)
 _chunk_opt(CHUNK_OPT_MM_PROTECT CHUNK_MM_PROTECT)
 _chunk_opt(CHUNK_OPT_SECOND_VALUE_INDEXED CHUNK_SECOND_VALUE_INDEXED)
 _chunk_opt(CHUNK_OPT_AGGRESSIVE_COMPRESSION CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
+_chunk_opt(CHUNK_OPT_EMBEDDED_COMPRESSION CHUNK_EMBEDDED_COMPRESSION)
 _chunk_opt(CHUNK_OPT_POOL_NO_REUSE CHUNK_POOL_NO_REUSE)
 _chunk_opt(CHUNK_OPT_OPTIMISTIC_READS CHUNK_OPTIMISTIC_READS)
 _chunk_opt(CHUNK_OPT_ALIGN_CHECK CHUNK_ALIGN_CHECK)
