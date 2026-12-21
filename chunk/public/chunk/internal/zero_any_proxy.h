@@ -220,7 +220,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
         return array_second_value[static_cast<std::size_t>(array_id)];
     }
 
-    /// @brief How many rows there are: one per array_id ever handed out. A
+    /// @brief How many rows there are: one per array_id, taken or free. A
     ///        released row is empty (clear()).
     [[nodiscard]] static std::size_t second_value_row_count() noexcept
     {

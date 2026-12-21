@@ -28,6 +28,7 @@
 #include <type_traits> // std::remove_reference_t
 
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
+#include "chunk/internal/array_ids.h"                   // ArrayIds: the array_id taken
 #include "chunk/internal/array_users.h"                 // ArrayUsers: a row per array
 #include "chunk/internal/in_t.h"                        // InT<T>: the element snapshots
 #include "chunk/zero_or_value_array.h"                  // zero_or_value::Array, the class these bodies belong to
@@ -106,9 +107,8 @@ void zero_or_value::Array<T, IntType>::create(IntType sz)
 
     auto& registry = *Proxy<T>::array_registry;
 
-    registry.insert_only_array_id(this->registry_key(), array_count);
-    ++array_count;
-    internal::ArrayUsers<ChunkType>::resize(array_count);
+    registry.insert_only_array_id(this->registry_key(), internal::ArrayIds<ChunkType>::take());
+    internal::ArrayUsers<ChunkType>::resize(internal::ArrayIds<ChunkType>::count());
 
     // Registry entry written: refresh the mirror the write proxies are armed
     // with (see zero_or_value::Array::array_info).
@@ -116,7 +116,7 @@ void zero_or_value::Array<T, IntType>::create(IntType sz)
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        Proxy<T>::resize_chunk_tables(array_count);
+        Proxy<T>::resize_chunk_tables(internal::ArrayIds<ChunkType>::count());
         register_no_second_value_key();
     }
 
@@ -154,8 +154,8 @@ void zero_or_value::Array<T, IntType>::create(IntType sz)
 template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::rebuild_storage(IntType sz)
 {
-    // Already registered: array_id is the registry value, not array_count-1 (only
-    // valid right after create()'s ++array_count).
+    // Already registered: array_id is the registry's value (array_id_ is not
+    // set in this variant).
     const int array_id = Proxy<T>::array_registry->get_array_id(this->registry_key());
 
     if (sz)
@@ -1195,7 +1195,7 @@ zero_or_value::Array<T, IntType>::~Array()
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     clear();
-    Proxy<T>::array_registry->erase(this->registry_key());
+    this->retire_identity();
     // No erase from array_info_map_: its records belong to the second values
     // (copies, not this array's member), and another array may declare ours.
     // rechunk=debug, tmp teardown only (armed by rechunk_to): free chunk_list_'s

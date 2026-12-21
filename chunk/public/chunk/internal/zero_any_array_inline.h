@@ -276,7 +276,7 @@ void zero_any::ArrayImpl<Derived>::destroy_storage()
     // The CompressOnly list goes with the array, not with clear(): resize() and
     // assign() keep it.
     ProxyType::compress_only_filters[static_cast<std::size_t>(array_id_)].reset();
-    ProxyType::array_registry->erase(this->registry_key());
+    this->retire_identity();
     // rechunk=debug, tmp teardown only (armed by rechunk_to): free chunk_list_'s
     // buffer here rather than with the member, so that the split can time it.
     // The array is being destroyed: the same release, a few instructions earlier.

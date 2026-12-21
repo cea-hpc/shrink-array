@@ -820,7 +820,6 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     // The core's members, named here so this class and the derived arrays use
     // them unqualified (the core is a dependent base).
     using Core::alloc_key_;
-    using Core::array_count;
     using Core::array_id_;
     using Core::assign_alloc_key;
     using Core::chunk_count_;
@@ -898,6 +897,16 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *          for this array's identity.
      */
     void create_common();
+
+    /**
+     * @brief The destructors' last step on the shared state: drop the registry
+     *        entry and give the array_id back (array_ids.h).
+     * @details The entry first: a later array at this address must not inherit
+     *          it (the lookups take the first match). The id is the registry's,
+     *          not array_id_: zero_or_value::Array never sets that member.
+     * @pre clear() has run, and the caller holds the cold-path lock.
+     */
+    void retire_identity() noexcept;
 
     /**
      * @brief Claim this array's identity and build its storage for @p sz

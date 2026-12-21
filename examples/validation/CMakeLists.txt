@@ -540,6 +540,11 @@ foreach(_geom IN LISTS _rt_geometries)
     if (NOT _geom STREQUAL "dyn")
       list(APPEND _group bystander_validation)
     endif()
+    # array_id_reuse_validation: the per-array tables grow with the arrays alive
+    # at once, not with those ever built, and an array that takes the id of a
+    # destroyed one finds nothing of it. Every variant, default static size and
+    # dyn (rechunk_to() builds and destroys a temporary), at 1 and 8 threads.
+    list(APPEND _group array_id_reuse_validation)
     # deferred_path_validation: every write path through the deferred queue,
     # forced by the test hook (test_hooks.h, switched on by the harness), at
     # 1 and 8 threads. Every variant and geometry: its replay path reads the
