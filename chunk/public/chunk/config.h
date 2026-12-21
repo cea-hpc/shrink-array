@@ -329,10 +329,9 @@ inline constexpr bool concurrent_passes = build_config::threaded && embedded_com
  * (MT-bug detection): a validation mode, not a production one.
  *
  * CHUNK_AGGRESSIVE_COMPRESSION=1 (or 0) in the environment sets it for the run; the
- * CMake option CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT only changes its default. It used to be a
- * compile-time switch, hence builds of their own: every site that reads it is a
- * phase boundary, a teardown or a check-build audit, never a per-element path, so
- * the run-time test costs nothing measurable.
+ * CMake option CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT only changes its default. A run-time
+ * switch costs nothing measurable: every site that reads it is a phase boundary, a
+ * teardown or a check-build audit, never a per-element path.
  */
 inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMPRESSION != 0;
 

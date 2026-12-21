@@ -66,9 +66,8 @@ namespace shrink_array::internal
 ///        dynamic,64 on Grace, and large dynamic chunks are much slower on
 ///        small re-chunks; on Milan (64 threads) guided,16, static and
 ///        dynamic,64 are within 1% for zero and zero_any, static is 7.6%
-///        slower for zero_or_value. Fixed: the former CHUNK_RECHUNK_SCHEDULE
-///        is gone. A serial build ignores it (chunk_pmp_set_schedule() is then
-///        a no-op).
+///        slower for zero_or_value. A serial build ignores it
+///        (chunk_pmp_set_schedule() is then a no-op).
 struct RebuildSchedule
 {
     ChunkPmpSchedule     schedule{.kind = ChunkPmpSched::sched_guided, .chunk = 16}; ///< the loop's schedule

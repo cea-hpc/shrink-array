@@ -139,8 +139,7 @@ int RechunkSupport<Derived, true>::Refill::slice_count() const noexcept
         // nothing). Measured on Milan (zero_dyn, recycled slabs kept, five
         // runs each): at 64 threads 32, 64 and 128 slices are 1.3%, 5.2%
         // and 6.5% slower, 8 is 1.8% faster but +0.5% of memory; at 32
-        // threads all are within 0.7%, 64 excepted (+1.7%). Fixed: the
-        // former CHUNK_RECHUNK_SLICES is gone.
+        // threads all are within 0.7%, 64 excepted (+1.7%).
         // Not worth slicing an array too small to empty a slab per slice.
         return std::min(16, std::max(1, n_new_ / 4096));
     }
@@ -218,8 +217,7 @@ void RechunkSupport<Derived, true>::Refill::run()
     // them first, so the next writes and the next re-chunk reuse their
     // pages instead of faulting fresh ones. Measured on Milan (zero_dyn,
     // 64 threads): 11% faster than advising them away, for +0.1% of
-    // memory at the end of the run. (The former CHUNK_RECHUNK_KEEP_RECYCLED
-    // and _MB chose between the two.)
+    // memory at the end of the run.
     g_in_rechunk_rebuild.store(false, std::memory_order_release);
     chunk_pmp_set_schedule(caller_schedule); // the caller's, untouched
     if (trace_mem_on_)                       // a serial count inside the refill phase
@@ -336,8 +334,8 @@ void RechunkSupport<Derived, true>::Refill::slice_boundary(pmp::Team& team)
     // own back first (NUMA). The set and the safety argument are the final
     // sweep's (rechunk_to()): the old storage's set, a quiescent point, a slab
     // found empty is empty. The trace books the recycling as "collect".
-    // Always on: without it (the former CHUNK_RECHUNK_RECYCLE=0, a madvise
-    // sweep per boundary) zero_dyn ran 29% slower on Milan.
+    // Always on: the alternative, a madvise sweep per boundary, made
+    // zero_dyn 29% slower on Milan.
     team.single(
         [&]
         {
