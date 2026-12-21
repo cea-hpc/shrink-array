@@ -18,7 +18,6 @@
 
 #include <cstddef>  // std::size_t
 #include <iostream> // std::cout
-#include <utility>  // std::cmp_not_equal
 
 #include "chunk/config.h"                       // build_config::threaded, chunk_dynamic
 #include "chunk/internal/chunk_size_config.h"   // static_chunk_size, static_chunk_shift, static_chunk_mask
@@ -26,7 +25,6 @@
 #include "chunk/internal/pow2.h"                // log2int
 #include "chunk/internal/singleton.h"           // Singleton
 #include "chunk/internal/type_state_registry.h" // TypeStateRegistry
-#include "chunk/log.h"                          // CHUNK_LOG (the static build's ignored setters)
 #include "chunk/internal/pool_release.h"        // release_chunk_pools, shutdown_runtime: the shutdown
 
 namespace shrink_array
@@ -47,10 +45,9 @@ namespace shrink_array
  *          The geometry accessors are compatibility shims: the chunk size is a
  *          compile-time constant (see chunk_size_config.h) so that `i >>
  *          static_chunk_shift` and `i & static_chunk_mask` fold into immediate
- *          shifts/masks on the hot path. The setters change nothing (they warn
- *          on a mismatch); the getters return the constants. Dynamic builds
- *          (CHUNK_DYNAMIC) add a separate, per-array runtime geometry on top;
- *          see Runtime::register_chunk_size() and
+ *          shifts/masks on the hot path; the getters return the constants.
+ *          Dynamic builds (CHUNK_DYNAMIC) add a separate, per-array runtime
+ *          geometry on top; see Runtime::register_chunk_size() and
  *          shrink_array::active_chunk_size().
  *
  * @note Everything here is a sequential-context operation: call it before the
@@ -358,26 +355,6 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
 
   private:
     /**
-     * @brief No-op compatibility shim for the former runtime chunk-size setter.
-     *
-     * @details static_chunk_size is a compile-time constant. Warns when asked for a size
-     *          the binary was not built with, rather than ignoring it silently.
-     *
-     * @param value the chunk size the caller wanted; only compared, never applied
-     * @warning To actually change the geometry, rebuild with `-DCHUNK_SIZE=<value>`
-     *          (a power of two or a multiple of 64).
-     */
-    static void set_chunk_size(int value)
-    {
-        if (std::cmp_not_equal(value, static_chunk_size))
-        {
-            CHUNK_LOG(warn, general,
-                      "set_chunk_size({}) ignored; built with CHUNK_SIZE={} (rebuild with -DCHUNK_SIZE={})", value,
-                      static_chunk_size, value);
-        }
-    }
-
-    /**
      * @brief Number of elements per chunk, as fixed at build time.
      * @return shrink_array::static_chunk_size (CHUNK_SIZE, default 64)
      * @note In a CHUNK_DYNAMIC build an individual array may have been re-chunked
@@ -387,40 +364,6 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
     static constexpr unsigned int get_chunk_size() noexcept
     {
         return static_chunk_size;
-    }
-
-    /**
-     * @brief No-op compatibility shim: the shift is derived from CHUNK_SIZE.
-     *
-     * @details Kept so existing call sites keep compiling; the value is
-     *          log2(static_chunk_size), computed at compile time.
-     *
-     * @param value the shift the caller wanted; only compared, never applied
-     * @warning Warns when asked for a shift the binary was not built with, as
-     *          set_chunk_size() does.
-     */
-    static void set_chunk_shift(unsigned int value)
-    {
-        if (value != static_chunk_shift)
-        {
-            CHUNK_LOG(warn, general, "set_chunk_shift({}) ignored; built with CHUNK_SIZE={} (shift {})", value,
-                      static_chunk_size, static_chunk_shift);
-        }
-    }
-
-    /**
-     * @brief No-op compatibility shim: the mask is derived from CHUNK_SIZE.
-     *
-     * @param value the mask the caller wanted; only compared, never applied
-     * @warning Warns rather than ignoring silently. @see set_chunk_shift
-     */
-    static void set_modulo_chunk(int value)
-    {
-        if (std::cmp_not_equal(value, static_chunk_mask))
-        {
-            CHUNK_LOG(warn, general, "set_modulo_chunk({}) ignored; built with CHUNK_SIZE={} (mask {})", value,
-                      static_chunk_size, static_chunk_mask);
-        }
     }
 
     /**

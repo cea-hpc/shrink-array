@@ -317,6 +317,14 @@ the tag's checksum to the recipe.
   (`--multiply 3`), and its compute time from 15.9-16.3 s to 12.2-12.4 s (std: 8.6-8.8 s); at
   128 threads, finalize 2.2-2.4 s to 1.5-1.6 s.
 
+### Removed
+
+- `Runtime`'s private no-op geometry setters, `set_chunk_size()`, `set_chunk_shift()` and
+  `set_modulo_chunk()`, kept "so existing call sites keep compiling" after the chunk size became a
+  compile-time constant: private since the interface freeze, no call site in the tree could reach
+  them. An array's own `set_chunk_size()` (an empty array's geometry) is another method, untouched.
+  Not an interface change: the names were not public.
+
 ### Fixed
 
 - `rechunk_to()` given up for lack of memory (`std::bad_alloc`), threaded builds: the chunks that
