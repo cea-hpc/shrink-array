@@ -715,14 +715,16 @@ template <typename T>
 bool op_exchange(Run<T>& run)
 {
     run.trace.emplace_back("export_array(a), import_array into a third array");
+    // Refused only when a fresh array has another chunk size (dyn, after a re-chunk of a).
+    // Before the export: destroying this temporary runs a compression pass, which releases
+    // the buffers of a that an export points into.
+    const bool same_geometry = Array<T>(run.a.size()).chunk_size() == run.a.chunk_size();
     const auto state = export_array(run.a);
     Array<T>   imported(0);
     if (run.with_second)
     {
         maybe_set_second_value(imported, run.second);
     }
-    // Refused only when a fresh array has another chunk size (dyn, after a re-chunk of a).
-    const bool same_geometry = Array<T>(run.a.size()).chunk_size() == state.chunk_size;
     if (import_array(imported, state) != same_geometry)
     {
         report(run, std::format("import_array {} a state of chunk size {}", same_geometry ? "refused" : "accepted",
