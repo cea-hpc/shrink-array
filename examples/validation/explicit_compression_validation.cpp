@@ -40,6 +40,7 @@
 // Skipped (77) in the default builds. `--anyway` runs it there: it must fail.
 // ============================================================================
 
+#include <atomic>  // std::atomic
 #include <chrono>  // std::chrono::milliseconds
 #include <cstdlib> // setenv
 #include <cstring> // std::strcmp
@@ -141,13 +142,16 @@ long expected_materialised(int round, int chunk_sz)
     return count;
 }
 
-/// An empty region of the program: a phase end for what the last look at the lists skipped
-/// (gomp_region_end.cpp spaces its looks out, by 10 ms at most).
+/// A region of the program that writes no array: a phase end for what the last look at the
+/// lists skipped (gomp_region_end.cpp spaces its looks out, by 10 ms at most). The count keeps
+/// the region: GCC removes one whose body is empty, and no end is seen.
 void idle_region()
 {
+    static std::atomic<unsigned int> ranks{0};
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
 #pragma omp parallel
     {
+        ranks.fetch_add(1U, std::memory_order_relaxed);
     }
 }
 
@@ -193,6 +197,15 @@ int run_auto()
     {
         write_round(arr, ref, r);
         idle_region();
+        if constexpr (!chunk_config::write_marking)
+        {
+            // The passes scan every chunk that has a buffer and are spaced out by 20 times
+            // their duration, 1 s at most.
+            for (int k = 0; k < 80 && materialised(arr) > expected_materialised(r, chunk_sz); ++k)
+            {
+                idle_region();
+            }
+        }
         fails += check_materialised("chunks materialised after a bare region", r, materialised(arr),
                                     expected_materialised(r, chunk_sz));
         fails += check("wrong elements", r, wrong(arr, ref), 0);
