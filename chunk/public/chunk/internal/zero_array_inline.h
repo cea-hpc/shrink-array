@@ -263,7 +263,7 @@ void zero::Array<T, IntType>::clear_core()
 
     // The candidate flags (one byte per chunk): released now that the purge
     // at the top has run and the chunks are gone -- a re-chunk's old storage
-    // dies under its own array_id, which nothing reuses.
+    // dies under its own array_id, and the next array may take it.
     Proxy<T>::release_chunk_tables(this->array_id_);
     probe.mark(internal::TeardownStep::tables);
 }
@@ -461,11 +461,8 @@ zero::Array<T, IntType>::~Array()
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     clear();
-    // Drop our (this -> array_id) registry entry so a later array at this
-    // address does not inherit our stale array_id via zero::PointerMap's
-    // first-match lookup (required for rechunk_to's tmp). Must run AFTER
-    // clear(), which still needs get_array_id(registry_key()).
-    Proxy<T>::array_registry->erase(this->registry_key());
+    // After clear(), which still needs get_array_id(registry_key()).
+    this->retire_identity();
     // rechunk=debug, tmp teardown only (armed by rechunk_to): free chunk_list_'s
     // buffer here rather than with the member, so that the split can time it
     // (as zero_any::ArrayImpl::destroy_storage()). The same release, a few

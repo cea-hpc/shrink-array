@@ -155,6 +155,11 @@ the tag's checksum to the recipe.
   reference files, deleted at the end); `ctest -L validation` does not.
 - Nightly: `read_reclaim_validation` under ASan with the standard allocator, where a late read is a
   use-after-free ASan sees.
+- The number of an array (`array_id`) goes back to the free ones when it is destroyed
+  (`chunk/internal/array_ids.h`), and the next array of its type takes it. The per-array tables are
+  as long as the largest number of arrays alive at once; they grew with every array ever built
+  (constructions, copies, moves, the temporary of `rechunk_to()`), and kept 28 bytes each for `zero`
+  and `zero_or_value`, 92 for `zero_any`. New harness `array_id_reuse_validation`.
 
 - `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
   really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job

@@ -33,6 +33,7 @@
 #include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport -- threaded-only mixin
 #include "chunk/internal/array_chunk_rechunk_hooks.h"   // RechunkHooks — CHUNK_DYNAMIC-only mixin
 #include "chunk/internal/array_chunk_base.h"            // for ArrayChunkBase
+#include "chunk/internal/array_ids.h"                   // ArrayIds (pre_create_hook)
 #include "chunk/internal/concept_array_chunk_element.h" // for ArrayChunkElement
 #include "chunk/config.h"                               // for threaded, g_in_rechunk_rebuild
 #include "chunk/internal/pmp_chunk.h"             // CHUNK_PMP_IN_PARALLEL_REGION (reclaim_second_values), pmp::Team
@@ -175,7 +176,6 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     using SecondValueBase::motif_offset_slot; // has_motif_state_v members: the advisor reads a motif chunk's offset
     using SecondValueBase::resize;
 
-    using Base::array_count;
     using Base::array_id_;
     using Base::size_policy_;
 
@@ -443,17 +443,16 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
     /**
      * @brief Claim this array's identity before its storage is built.
-     * @details Called by create() through ArrayChunkBase: registers the address and takes
-     *          the next free array_id.
+     * @details Called by create() through ArrayChunkBase: takes a free array_id and
+     *          registers the address.
      * @post array_id is valid and the array is discoverable by address.
      */
     void pre_create_hook()
     {
         auto& registry = *ProxyType::array_registry;
 
-        registry.insert(this->registry_key(), array_count);
-        array_id_ = array_count;
-        ++array_count;
+        array_id_ = internal::ArrayIds<ChunkType>::take();
+        registry.insert(this->registry_key(), array_id_);
     }
 
     /**

@@ -33,9 +33,8 @@
  *          static_cast from the void* back to ArrayChunkCore is well-defined.
  *          The index-typed part (m_size, the element API) stays in ArrayChunkBase.
  *
- *          The per-T counters array_count (source of array_id) and next_alloc_key_ live
- *          here too: they must be shared by `<T, int>` and `<T, long>` arrays, or
- *          two arrays of one process get the same array_id.
+ *          The per-T counter next_alloc_key_ lives here too: it must be shared by
+ *          `<T, int>` and `<T, long>` arrays, as the array_ids are (array_ids.h).
  *
  * @see array_chunk_base.h, which derives from it
  * @see array_chunk_for.h, which maps a chunk type to it for the proxies
@@ -412,10 +411,6 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     int array_id_{0}; ///< Identity of this array in the per-type registries.
     /// This object's number (instance_serial()): never exchanged, never copied.
     internal::InstanceSerial instance_serial_{};
-    /// @brief Number of arrays of this element type created so far (source of
-    ///        array_id), all index types together: array_id indexes the per-T
-    ///        tables of the proxies.
-    static inline int array_count{0};
     /// @brief Slab-affinity key: 0 = the rank's shared allocator pool; otherwise
     ///        this array's own allocator set (rank x size), so re-chunking or
     ///        destroying it empties whole slabs. Assigned by assign_alloc_key()

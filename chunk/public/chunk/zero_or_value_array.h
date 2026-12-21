@@ -104,7 +104,6 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
     using SecondValueBase::chunk_list_;
 
-    using Base::array_count;
     using Base::size_policy_;
     using SecondValueBase::chunk_count_;
     using SecondValueBase::m_size_;

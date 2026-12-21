@@ -26,6 +26,7 @@
 #include "chunk/internal/zero_chunk.h"          // Chunk<T>
 #include "chunk/internal/read_reclaim.h"        // read_reclaim::PassScope (perform_compression / compress in a region)
 #include "chunk/internal/array_chunk_base.h"    // ArrayChunkBase
+#include "chunk/internal/array_ids.h"           // ArrayIds (pre_create_hook)
 #include "chunk/internal/zero_array_parallel.h" // FastBlockSupport -- fast-block-only mixin
 #include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport
 #include "chunk/internal/array_chunk_rechunk_hooks.h"   // RechunkHooks — CHUNK_DYNAMIC-only mixin
@@ -65,18 +66,15 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using Hooks    = RechunkHooks<Array>;
 
     /// @brief Claim this array's identity before its storage is built:
-    ///        register its address and take the next free array_id, which
+    ///        take a free array_id and register its address, which
     ///        every per-array metadata table is then indexed by. Called by
     ///        create() through ArrayChunkBase.
     void pre_create_hook()
     {
         auto& registry = *Proxy<T>::array_registry;
 
-        registry.insert(this->registry_key(), Base::array_count);
-
-        this->array_id_ = Base::array_count;
-
-        ++array_count;
+        this->array_id_ = internal::ArrayIds<ChunkType>::take();
+        registry.insert(this->registry_key(), this->array_id_);
     }
 
     /// @brief Storage (re)allocation at the current active geometry, WITHOUT
@@ -115,7 +113,6 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using ProxyType   = Base::ProxyType;   ///< Proxy<T>, the write proxy of the non-const accessors.
     using value_type  = T;                 ///< Stored element type.
 
-    using Base::array_count;
     using Base::chunk_count_;
     using Base::chunk_list_;
     using Base::m_size_;

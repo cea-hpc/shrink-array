@@ -40,6 +40,7 @@
 #include "chunk/phases.h"                     // parallel_phase -- write_range_by_chunks
 #include "chunk/internal/parallel_storage_init.h" // use_own_team -- write_range_by_chunks
 #include "chunk/internal/cold_path_lock.h"        // ColdPathLock: construction, teardown, resize
+#include "chunk/internal/array_ids.h"             // ArrayIds: the array_id taken and given back
 #include "chunk/internal/array_users.h"           // ArrayUsers: a row per array
 #include "chunk/log.h"                            // CHUNK_LOG (set_chunk_size refusal)
 #include "chunk/internal/chunk_stats.h"           // inc_chunk_dirty_gate (sync_chunk, CHUNK_STATS)
@@ -83,12 +84,26 @@ void ArrayChunkBase<Derived>::create_common()
     chunk_config::CheckNaN<chunk_config::do_check>::update(true);
 
     derived().pre_create_hook();
-    internal::ArrayUsers<ChunkType>::resize(array_count);
+    internal::ArrayUsers<ChunkType>::resize(internal::ArrayIds<ChunkType>::count());
 
     // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
     // its array_* containers (array_second_value, ...) even without OpenMP; for
     // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
-    ProxyType::resize_chunk_tables(array_count);
+    ProxyType::resize_chunk_tables(internal::ArrayIds<ChunkType>::count());
+}
+
+template <typename Derived>
+void ArrayChunkBase<Derived>::retire_identity() noexcept
+{
+    auto&     registry = *ProxyType::array_registry;
+    const int array_id = registry.get_array_id(this->registry_key());
+    registry.erase(this->registry_key());
+    if (array_id < 0) [[unlikely]]
+    {
+        return; // not registered: no id to give back
+    }
+    internal::ArrayUsers<ChunkType>::forget(array_id);
+    internal::ArrayIds<ChunkType>::give_back(array_id);
 }
 
 template <typename Derived>
