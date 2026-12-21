@@ -494,6 +494,12 @@ template <ArrayChunkElement T, typename IntType>
 void zero::Array<T, IntType>::compress(bool verbose)
 {
     const bool in_parr = CHUNK_PMP_IN_PARALLEL_REGION;
+    if (!chunk_config::embedded_compression && in_parr)
+    {
+        // Nothing protects the other threads' reads and writes from a pass in such a build:
+        // the candidates stay queued for the next compress_all().
+        return;
+    }
 
     // The pass itself first (documented as a full compression pass): fold the queued candidates,
     // so that a chunk constant only because its fold is still QUEUED is neither reported nor

@@ -1003,9 +1003,13 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::record_enqueue_deferred
 
 template <typename T, typename ChunkT, bool Enabled>
 [[nodiscard]] inline bool
-CompressionManagerThreadPolicy<T, ChunkT, Enabled>::must_defer_write(const ChunkT& chunk) noexcept
+CompressionManagerThreadPolicy<T, ChunkT, Enabled>::must_defer_write([[maybe_unused]] const ChunkT& chunk) noexcept
 {
-    if constexpr (chunk_config::use_chunk_steal_mark)
+    if constexpr (!chunk_config::concurrent_passes)
+    {
+        return false; // the marks are only the candidates' claims, between the regions
+    }
+    else if constexpr (chunk_config::use_chunk_steal_mark)
     {
         // Acquire, paired with steal_mark()'s release: a writer that sees
         // the mark clear here is ordered before the claim, and one that

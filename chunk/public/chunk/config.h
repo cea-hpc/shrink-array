@@ -274,6 +274,18 @@ inline constexpr int no_second_value_index = -1;
 inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0 || !build_config::threaded;
 
 /**
+ * @brief A compression pass may run next to the program's reads and writes: a threaded build
+ *        with embedded_compression.
+ *
+ * @details Everything that protects an access from such a pass hangs on it: the writers'
+ *          handshake and the deferred writes (ProxyBase::write_with_optional_lock_impl), the
+ *          read gate (DeferredReadGate, ArrayChunkBase::sync_chunk) and the read sections
+ *          (read_reclaim.h). false: a write stores and queues its chunk, a read loads. What
+ *          the threads owe each other stays: a chunk is materialised by a CAS.
+ */
+inline constexpr bool concurrent_passes = build_config::threaded && embedded_compression;
+
+/**
  * @brief Aggressive compression mode: a RUN-TIME switch, read once.
  *
  * false (default): the deferred sweep runs at end-of-parallel-phase boundaries via

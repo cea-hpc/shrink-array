@@ -460,7 +460,16 @@ template <typename WriteCallable, typename LbdInfo>
 ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&          write_body,
                                                              [[maybe_unused]] LbdInfo lbd_info) noexcept
 {
-    if constexpr (chunk_config::use_fast_block_compression)
+    if constexpr (chunk_config::use_fast_block_compression && !chunk_config::concurrent_passes)
+    {
+        // No pass runs next to a write (config.h, embedded_compression): nothing to
+        // announce, nothing to wait for, nothing deferred. The body queues the chunk it
+        // may have made uniform; compress_all() drains the queues, between the regions.
+        lbd_info();
+        std::forward<WriteCallable>(write_body)();
+        return false;
+    }
+    else if constexpr (chunk_config::use_fast_block_compression)
     {
         lbd_info(); // common initialization required for fast-path
 

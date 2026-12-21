@@ -121,7 +121,7 @@ using fast_alloc::TCTypeAllocator;
 // some builds only, and a discarded branch would still phase-1-look-up a
 // missing member. Each specialization names ONLY the members of its config.
 //
-//   None    (serial, !threaded)               : nothing can be pending -> no-op
+//   None    (serial, or no embedded compression): nothing can be pending -> no-op
 //   precise (threaded + per-chunk pending_ops_): precise pending_ops_ load
 // ============================================================================
 enum class DeferReadGate : std::uint8_t
@@ -131,7 +131,7 @@ enum class DeferReadGate : std::uint8_t
 };
 
 inline constexpr DeferReadGate defer_read_gate_mode =
-    build_config::threaded ? DeferReadGate::precise : DeferReadGate::none;
+    chunk_config::concurrent_passes ? DeferReadGate::precise : DeferReadGate::none;
 
 template <typename Derived, DeferReadGate Mode = defer_read_gate_mode>
 class DeferredReadGate; // primary left undefined: only the 2 specializations exist

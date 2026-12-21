@@ -1214,7 +1214,10 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     Mgr::wait_out_compressor(ch);
                 }
 
-                Policy::announce_write(thr, &ch);                                                           // 3.
+                if constexpr (chunk_config::concurrent_passes)
+                {
+                    Policy::announce_write(thr, &ch); // 3.
+                }
                 if (!Mgr::must_defer_write(ch) && !ch.pending_any() && materialised(arr, ch, second_index)) // 4.
                 {
                     T* const dst = ch.values_load(); // 5.
@@ -1299,7 +1302,10 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     }
                     done = true;
                 }
-                Policy::end_write(thr); // 6.
+                if constexpr (chunk_config::concurrent_passes)
+                {
+                    Policy::end_write(thr); // 6.
+                }
             }
 
             if (!done)

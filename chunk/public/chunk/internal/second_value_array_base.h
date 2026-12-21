@@ -90,9 +90,16 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
 
     /// @brief Compress every compressible chunk now, by every thread of the
     ///        team compress_int() runs on (the caller's region, or one opened
-    ///        here when called outside any).
+    ///        here when called outside any). Without embedded compression
+    ///        (config.h): nothing inside a region; outside, compress_all() first.
     void compress()
     {
+        if (!chunk_config::embedded_compression && CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            // Nothing protects the other threads' reads and writes from a pass in such a build:
+            // the candidates stay queued for the next compress_all().
+            return;
+        }
         if (CHUNK_PMP_IN_PARALLEL_REGION)
         {
             // Inside the caller's region: other threads may be reading, so
