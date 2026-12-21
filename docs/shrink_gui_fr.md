@@ -378,8 +378,8 @@ pip install ".[test]"   # pytest et PySide6, depuis la racine du dépôt
 cd python && python3 -m pytest shrink_gui/tests -q
 ```
 
-La CI les lance aux versions que fixe `python/constraints-ci.txt`
-(`pip install -c python/constraints-ci.txt ".[test]"`). Les tests tournent sans écran (`QT_QPA_PLATFORM=offscreen`) contre un faux calculateur local :
+La CI les lance aux versions que fixe `.github/python-tests-requirements.txt`
+(`pip install --require-hashes -r .github/python-tests-requirements.txt`). Les tests tournent sans écran (`QT_QPA_PLATFORM=offscreen`) contre un faux calculateur local :
 de faux `ssh`, `ccc_msub`, `squeue`, `ccc_mdel`, `ccc_mprun`, `ccc_mqinfo` et `ccc_mpinfo` (`tests/fakes`), avec
 le fichier de site d'inti quel que soit le contenu de `~/.config` ; `test_site.py` fait aussi
 tourner un site Slurm standard (faux `sbatch` et `scancel`).

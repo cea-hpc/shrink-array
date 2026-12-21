@@ -42,6 +42,9 @@ apply_*.py
 # behind when build_rep is the source tree.
 .build-slots.*/
 
+# The compilers' measured peaks (scripts/memory_gate.py), in the build root.
+.compile_peaks*
+
 # Editor / patch fossils (backups and one-shot fix scripts): never part of the tree.
 *.bak*
 *.sa

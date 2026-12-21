@@ -74,6 +74,33 @@ the tag's checksum to the recipe.
   standard library only, for nvcc and hipcc), included by `chunk/zero_any_array.h` as before.
   New harness `device_compress_only_validation`. An addition: MINOR.
 
+- `CHUNK_PHASES` (CMake: `manual` by default, `auto`, `between`), for an OpenMP program compiled with
+  GCC, whose libgomp has no OMPT, and whose regions cannot be edited: a bare `#pragma omp parallel`
+  then needs no phase call. The library sees the regions by defining libgomp's entry points in front
+  of it (`chunk/private/gomp_region_end.cpp`); a program whose regions it would not see is stopped
+  (`auto`) or warned (`between`).
+  - `auto`: compression during the regions, as OMPT allows with Clang, by the same code
+    (`chunk/private/region_events.h`). `getting_started_ompt` then builds and runs with GCC. New
+    harness `automatic_phases_validation`.
+  - `between`: compression at the end of the regions only; accesses carry nothing to guard against a
+    concurrent pass, and a region holds what it fills uncompressed until it ends. Without libgomp the
+    program calls the new `compress_all()` (`chunk/phases.h`). New harness
+    `explicit_compression_validation`.
+  An addition: MINOR.
+
+- `compile_all_gnu.sh`: configuration `omp-gnu-region-end` (`CHUNK_PHASES=between`: no
+  phase call, the library compresses at the end of the regions). Three executables only,
+  `shrink_bench_omp_zero_any_256` and the two `vector` ones, its reference and its baseline: about
+  80 s on a Turin node. `compile_with_cmake` takes the targets to build after the compiler.
+  `bench_and_test.py` checks and times it by default, `zero_any@256` alone.
+- `compile_all_gnu.sh`: configuration `omp-gnu-automatic-phases` (`CHUNK_PHASES=auto`),
+  `zero_any` and `zero_or_value` in 256 with the two `vector` ones. `multi_launch_stress.py --builds`
+  runs the binaries such a partly built configuration has, instead of skipping it.
+- `shrink_bench`: the initial fill is one parallel region where compression runs inside the regions
+  (the case it is made for), and four where it waits for their end
+  (`CHUNK_PHASES=between`), so that each step's buffers are given back before the next.
+  Peak of `zero_any@256`, `--mode perf`, without embedded compression: 45 GB -> 26 GB.
+
 - `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on
   GH200) and the builds run there without ccache; the logs are copied back to
   `$CHUNK_BUILD_ROOT/logs`. On GH200 a run from the NFS home into Lustre kept the CPU 59 % idle:
@@ -126,6 +153,11 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
+  really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
+  when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the
+  build root. `CHUNK_MEM_GATE=off` goes back to the budgets; see
+  [developer_settings.md](docs/developer_settings.md).
 - The chunk variant libraries and fast_allocators are compiled as position-independent code
   (`POSITION_INDEPENDENT_CODE ON`): an installed `.a` can now be linked into a shared object of the
   user's (a plugin, a Python extension). On Turin (gcc 15.2, shrink_bench int64, `zero@dyn` and
@@ -368,6 +400,31 @@ the tag's checksum to the recipe.
   afresh (`instance_serial()` of the `DynArray`s); new `forget(key)` and `tracked()`.
   `device_rechunk_validation`, "address reuse".
 
+- std backend (`CHUNK_THREADS=std`): a wake-up could be lost and a team stay asleep for ever at a
+  barrier, a team start or a team end. The notify of libstdc++ (gcc 16) reads its count of
+  sleeping threads with a plain load, which could go before the write it announces. A fence now
+  separates them. Seen with `CHUNK_PMP_SPIN_US=0`; the default 1 ms spin made it rare, not
+  impossible. New ctest `team_sync_validation_storm`.
+- `shrink_array::tbb::parallel_for(first, last, step, f)`: the number of iterations is computed in
+  `std::size_t`. Near the end of the index type (`0` to `SIZE_MAX` by 2, `0` to `INT_MAX` by 2) it
+  overflowed, and the loop ran no index at all, without a word.
+- OMPT builds (clang with libomp): a host `#pragma omp teams` of one team, with parallel regions
+  inside, no longer stops the program for "top-level OpenMP teams at once": libomp begins the
+  league and those regions at level 0, and each was counted as a team. A league of several teams
+  is still refused once an array exists. `concurrent_teams_validation` C and D.
+- `zero_any`: two equal values of an aggregate with padding and no `CHUNK_VALUE_IDENTITY` hashed
+  apart when their padding differed, and each took a second-value identifier. The padding is
+  cleared before the hash, where the compiler can (`__builtin_clear_padding`: GCC 11, Clang 23).
+- `CHUNK_THREAD_CAPACITY` at 65536 or more is ignored with a warning (channel `env`), as the std
+  backend already did for its rank registry: a typo ended in a `bad_alloc` with no message.
+- `CHUNK_STATS`: the report sums every rank that worked, not the first `omp_get_max_threads()` at
+  the time of the report, which left out the ranks of a larger `num_threads()`.
+- `zero_or_value`: the chunk's copy assignment, which did not compile once used, is deleted.
+- CI: the Sonar analysis takes its coverage from the nightly runs of develop only; the Python
+  tests' packages are installed with `--require-hashes`
+  (`.github/python-tests-requirements.txt`, dependencies included); the nightly
+  Spack check fails if it finds no library to look at. `formal/run_genmc.sh` accepts GenMC's own
+  verdict lines only: a model that did not compile passed for the error a mutation expects.
 - `zero_or_value` and `zero_any`: a compound write that leaves the element as it is (`+= 0`,
   `-= 0`, `|= 0`, `&= ~0`, `>>= k` on 0) no longer materialises a chunk folded to a constant. The
   write gave the chunk a buffer and, old value equal to new, neither the marking nor the counters
@@ -1153,7 +1210,7 @@ a MAJOR for its own interface; the chunk library pins 3.0.0.
 - `pyproject.toml`: the Python tools' dependencies, declared as extras of a distribution that
   installs no module -- `pip install ".[gui]"` (PySide6, and tomli before Python 3.11),
   `".[plot]"` (matplotlib), `".[test]"` (pytest, PySide6); the tools still run from the tree.
-  `python/constraints-ci.txt` pins the versions the CI's Python job installs (pytest 9.1.1,
+  A constraints file pins the versions the CI's Python job installs (pytest 9.1.1,
   PySide6 6.9.3), which `ci.yml` named itself before.
 - `scripts/compile_all.sh --pgo=generate|use` (and `compile_all_gnu.sh`), CMake option `CHUNK_PGO`
   (`OFF`, `GENERATE`, `USE`) and `CHUNK_PGO_DIR`: profile-guided optimisation of the C++ code, in two

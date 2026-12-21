@@ -200,7 +200,7 @@ uint64_t calculate_checksum(const V& vec)
 
     constexpr T zero{}; // T{}, not 0: the struct element types have no conversion from Int
 
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
 
     // `omp parallel for schedule(static) reduction(+ : ...)` with OpenMP.
     checksum = shrink_array::pmp::parallel_sum<uint64_t, 1>(Int{0}, nn, shrink_array::pmp::Options{},
@@ -215,7 +215,7 @@ uint64_t calculate_checksum(const V& vec)
                                                                 }
                                                             })[0];
 
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
 
     // Return the bitwise complement.
     return ~checksum;

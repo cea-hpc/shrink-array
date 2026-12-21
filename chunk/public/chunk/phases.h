@@ -51,6 +51,9 @@
  *    tool and calls them from the runtime callbacks -- the automatic
  *    implementation of the contract for OpenMP applications; the application
  *    code has nothing to do (see `build_config::has_ompt`);
+ *  - `CHUNK_OPT_AUTOMATIC_PHASES` (GCC's libgomp): gomp_region_end.cpp calls
+ *    them at the regions and barriers, by interposition: the same for the
+ *    application, which may still make the calls;
  *  - otherwise the application calls them explicitly around its parallel
  *    regions (see the `*_g()` wrappers of examples/shrink_bench, guarded by
  *    `build_config::needs_explicit_phases` so exactly one of the two paths is active),
@@ -117,6 +120,18 @@ extern void begin_parallel_phase();
 extern void finalize_parallel_phase();
 
 /**
+ * @brief Compress every queued chunk of every array, from **outside** any parallel region,
+ *        while no thread writes. Does nothing inside a region.
+ *
+ * In a build without compression inside the regions (`chunk_config::embedded_compression`
+ * false), the only call a program may need: regularly, once per time step for instance, where
+ * nothing compresses at the end of its regions (`chunk_config::compress_at_region_end` false);
+ * otherwise only to compress at once what is still queued. The same as
+ * finalize_parallel_phase(), in every build.
+ */
+extern void compress_all();
+
+/**
  * @brief First half of the split phase-end, called from **inside** the parallel region.
  *
  * Meets the team on its barrier (pmp::current_team().barrier(): the `omp for`
@@ -174,6 +189,11 @@ extern bool finalize_barrier_phase();
  * examples/multi_mat/manage_ompt.cpp) has no definition, and the call is skipped.
  */
 __attribute__((weak)) extern void check_ompt_tool_loaded();
+
+/// @brief Once per process: warn if the end of the program's regions is not seen (another
+///        object's GOMP_parallel comes first), so that only compress_all() compresses.
+///        Defined and called where chunk_config::compress_at_region_end holds.
+extern void check_region_end_hook();
 
 /**
  * @brief A parallel region with the phase protocol already in place:

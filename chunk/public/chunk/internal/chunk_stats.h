@@ -35,6 +35,7 @@
  */
 
 // All of these serve the CHUNK_STATS half of the file only.
+#include <algorithm>   // std::min (reduce_chunk_stats)
 #include <array>       // std::array
 #include <chrono>      // g_chunk_stats_t0, the rates Runtime::chunk_stats() prints
 #include <map>         // std::map
@@ -42,7 +43,7 @@
 #include <concepts>    // ChunkStatsZeroComparable
 #include <string_view> // chunk_variant_name
 
-#include "chunk/internal/pmp_chunk.h"    // get_thr_rank_fast / CHUNK_PMP_MAX_THREADS
+#include "chunk/internal/pmp_chunk.h"    // get_thr_rank_fast / CHUNK_PMP_RANK_BOUND
 #include "chunk/config.h"                // build_config::chunk_dynamic
 #include "chunk/internal/abi_settings.h" // CHUNK_STATS_MAX_THR
 #include "chunk/internal/same_value.h"   // same_value
@@ -499,7 +500,9 @@ void record_chunk_size_at_exit(unsigned int size) noexcept
 inline ChunkStatsThr reduce_chunk_stats(int variant) noexcept
 {
     ChunkStatsThr acc{};
-    const int     nthr = CHUNK_PMP_MAX_THREADS < CHUNK_STATS_MAX_THR ? CHUNK_PMP_MAX_THREADS : CHUNK_STATS_MAX_THR;
+    // Every rank seen, not omp_get_max_threads() now: a larger num_threads(), or an
+    // omp_set_num_threads() since, would leave ranks out of the sum.
+    const int nthr = std::min<int>(CHUNK_PMP_RANK_BOUND, CHUNK_STATS_MAX_THR);
     for (int t = 0; t < nthr; ++t)
     {
         const ChunkStatsThr& slot = g_chunk_stats[variant][t];

@@ -98,8 +98,9 @@ jobs:
       - name: Dependencies
         run: |
           .github/apt_install.sh libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
-          # pyproject.toml's test extra, at the versions python/constraints-ci.txt pins.
-          python -m pip install -q --only-binary :all: -c python/constraints-ci.txt ".[test]"
+          # pyproject.toml's test extra, every package by the content of its wheel. Not
+          # ".[test]": it installs no module, and would fetch setuptools unpinned to build itself.
+          python -m pip install -q --only-binary :all: --require-hashes -r .github/python-tests-requirements.txt
       - name: pytest
         env:
           QT_QPA_PLATFORM: offscreen

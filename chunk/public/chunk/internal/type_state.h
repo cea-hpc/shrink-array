@@ -94,6 +94,11 @@ class TypeState final : public virtual TypeStateInterface,
     {
         return Candidates::have_candidates(n_thr);
     }
+    /// @brief CompressCandidates::count_candidates().
+    [[nodiscard]] std::size_t queued_candidates(int n_thr) const override
+    {
+        return Candidates::count_candidates(n_thr);
+    }
     /// @brief CompressCandidates::compress_pass().
     void run_compress_pass(bool apply) override
     {

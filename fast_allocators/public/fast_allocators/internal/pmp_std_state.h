@@ -263,6 +263,35 @@ struct Settings
     return budget;
 }
 
+/// @brief Wake the threads that sleep on @p word (std::atomic::wait()), just
+///        written by the caller: every one, or one (@p all false).
+/// @details The fence keeps the caller's write before the notify's look at the
+///          count of waiters. libstdc++ (gcc 16) reads that count with a plain
+///          load and makes no system call when it is 0: after a release store
+///          the load could go first, miss a thread about to sleep on the old
+///          value, and leave it asleep for ever (seen on a Zen 5 node: eight
+///          threads in one SpinBarrier with CHUNK_PMP_SPIN_US=0).
+template <typename T>
+void wake_waiters(std::atomic<T>& word, bool all = true) noexcept
+{
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11
+    #pragma GCC diagnostic push
+    #pragma GCC diagnostic ignored "-Wtsan" // not modelled by TSan, which needs no order from it here
+#endif
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 11
+    #pragma GCC diagnostic pop
+#endif
+    if (all)
+    {
+        word.notify_all();
+    }
+    else
+    {
+        word.notify_one();
+    }
+}
+
 /// @brief A hint to the core that the thread spins (x86 pause, AArch64 yield).
 inline void cpu_relax() noexcept
 {

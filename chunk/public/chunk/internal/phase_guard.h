@@ -111,7 +111,7 @@ inline void next_phase() noexcept
 /// @brief The protocol is manual in this build (a threaded build without OMPT:
 ///        OpenMP, or the std backend): the generations are kept and the finalize
 ///        check runs, in every build type.
-inline constexpr bool tracked = build_config::threaded && build_config::needs_explicit_phases;
+inline constexpr bool tracked = build_config::threaded && build_config::phases_by_call;
 
 
 /// @brief begin_parallel_phase(): fail if the calling thread already began in
@@ -135,7 +135,8 @@ inline void check_begin() noexcept
         {
             return;
         }
-        if (level == 1 && !in_app && armed()) [[unlikely]]
+        // With automatic_phases the region has begun it already: the program may still make the call.
+        if (!build_config::automatic_phases && level == 1 && !in_app && armed()) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED(
                 "[PHASE PROTOCOL] begin_parallel_phase() twice in the same phase on thread {}: the region before "

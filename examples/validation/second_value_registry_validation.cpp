@@ -54,6 +54,7 @@
  *               double, so a hash through double piles them up;
  *            H  the same on an aggregate of two integers that declares no
  *               identity: no padding, hashed byte by byte.
+ *            I  equal aggregates whose padding differs hash alike.
  *
  *          Every value is also read back after each phase.
  *
@@ -66,6 +67,7 @@
 
 #include <complex> // std::complex
 #include <cstdint> // std::int64_t
+#include <cstring> // std::memset
 #include <format>  // std::format
 #include <limits>  // std::numeric_limits
 #include <string>  // std::string, std::to_string, std::getline
@@ -97,6 +99,14 @@ struct PlainPair
     std::int64_t first;
     std::int64_t second;
     bool         operator==(const PlainPair&) const = default;
+};
+
+/// Four bytes of padding after `first`, no CHUNK_VALUE_IDENTITY.
+struct PaddedPair
+{
+    std::int32_t first;
+    double       second;
+    bool         operator==(const PaddedPair&) const = default;
 };
 
 namespace validation::second_value_registry_validation
@@ -279,6 +289,33 @@ static void check_distinct(const char* phase, const char* what, Make make)
     }
 }
 
+/// @brief I: one value whose padding holds @p fill.
+static PaddedPair padded_with(int fill)
+{
+    PaddedPair p;
+    std::memset(static_cast<void*>(&p), fill, sizeof(p));
+    p.first  = 7;
+    p.second = 2.5;
+    return p;
+}
+
+/// @brief I: equal values hash alike whatever their padding, else each takes an identifier.
+static void check_padding()
+{
+    const PaddedPair a  = padded_with(0x00);
+    const PaddedPair b  = padded_with(0xff);
+    const bool       ok = !shrink_array::internal::hash_clears_padding ||
+                          shrink_array::internal::value_hash_bits(a) == shrink_array::internal::value_hash_bits(b);
+    println("I  equal aggregates, different padding             {}{}",
+            shrink_array::internal::hash_clears_padding ? (ok ? "same hash" : "hashes DIFFER")
+                                                        : "not checked (no __builtin_clear_padding)",
+            ok ? "" : "  <-- WRONG");
+    if (!ok)
+    {
+        ++fails;
+    }
+}
+
 int run(int argc, char** argv)
 {
     if (argc > 1 && std::string(argv[1]) == "--id-limit")
@@ -351,6 +388,7 @@ int run(int argc, char** argv)
     check_distinct<long double>("G", "long doubles, the same once a double",
                                 [](int k) { return 1.0L + static_cast<long double>(k) * ld_epsilon; });
     check_distinct<PlainPair>("H", "aggregates without a declared identity", [](int k) { return PlainPair{1, k}; });
+    check_padding();
 
     println("=== {} ===", fails ? "SECOND_VALUE_REGISTRY FAILED" : "SECOND_VALUE_REGISTRY OK");
     return fails ? 1 : 0;

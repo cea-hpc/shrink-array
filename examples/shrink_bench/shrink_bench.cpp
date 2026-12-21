@@ -59,6 +59,7 @@
 #include "chunk/rechunk_decider.h"         // re-chunk decisions (acts in dyn builds only)
 #include "chunk/internal/env_parse.h"      // env_number / arg_number (checked, not atoi)
 #include "chunk/log.h"                     // CHUNK_LOG, logging::enabled (the second-value report at compress=info)
+#include "chunk/phases.h"                  // compress_all (run_compress_only_check)
 
 using namespace shrink_array;
 
@@ -227,6 +228,10 @@ static void run_compress_only_check()
     if constexpr (!build_config::use_openmp)
     {
         Arr::make_block_compression(); // serial: no between-region pass
+    }
+    else if constexpr (shrink_array::chunk_config::compress_at_region_end)
+    {
+        shrink_array::compress_all(); // eight chunks: too few for the pass at the region's end
     }
 
     long fails      = 0;

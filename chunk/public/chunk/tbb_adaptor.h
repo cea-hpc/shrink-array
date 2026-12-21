@@ -95,6 +95,7 @@
 #include <type_traits> // std::is_same_v
 #include <utility>     // std::forward
 
+#include <cstddef> // std::size_t (the iteration numbers)
 #include <cstdint> // std::uint64_t (the launcher's argument)
 #include <atomic>  // std::atomic (the arena named for the library's teams)
 #include <mutex>   // std::once_flag, std::call_once (installing the launcher)
@@ -137,7 +138,8 @@ struct PhaseEnd
 };
 
 /// @brief The body of the index forms: iteration numbers [r.begin(), r.end())
-///        of the loop first, first + step, ... < last.
+///        of the loop first, first + step, ... < last. The numbers are std::size_t: there can
+///        be more of them than Index holds (an int loop from INT_MIN to INT_MAX).
 template <typename Index, typename Function>
 struct IndexBody
 {
@@ -145,20 +147,38 @@ struct IndexBody
     Index           step;
     const Function& f;
 
-    void operator()(const oneapi::tbb::blocked_range<Index>& r) const
+    void operator()(const oneapi::tbb::blocked_range<std::size_t>& r) const
     {
-        for (Index k = r.begin(); k != r.end(); ++k)
+        run(r.begin(), r.end());
+    }
+
+    /// @brief f on the iterations [@p begin, @p end), not empty. The index steps as an Index, and
+    ///        not past the last one: first + k * step in std::size_t would hide a contiguous walk
+    ///        from the vectoriser, and a step past the last index can overflow.
+    void run(std::size_t begin, std::size_t end) const
+    {
+        auto i = static_cast<Index>(static_cast<std::size_t>(first) + (begin * static_cast<std::size_t>(step)));
+        for (std::size_t left = end - begin;;)
         {
-            f(static_cast<Index>(first + (k * step)));
+            f(static_cast<Index>(i));
+            if (--left == 0)
+            {
+                break;
+            }
+            i = static_cast<Index>(i + step);
         }
     }
 };
 
-/// @brief Iterations of first, first + step, ... < last (0 when empty).
+/// @brief Iterations of first, first + step, ... < last (0 when empty). In std::size_t, modulo
+///        2^64: last - first, or adding step - 1 to it, overflows an Index.
 template <std::integral Index>
-[[nodiscard]] Index iterations(Index first, Index last, Index step) noexcept
+[[nodiscard]] constexpr std::size_t iterations(Index first, Index last, Index step) noexcept
 {
-    return last > first ? static_cast<Index>(((last - first) + (step - 1)) / step) : Index(0);
+    return last > first ? ((static_cast<std::size_t>(last) - static_cast<std::size_t>(first) - 1) /
+                           static_cast<std::size_t>(step)) +
+                              1
+                        : 0;
 }
 
 /// @brief The arena use_tbb_for_library_teams(arena) named for the library's
@@ -377,7 +397,7 @@ void parallel_for(Index first, Index last, Index step, const Function& f, Extra&
     {
         throw std::invalid_argument("shrink_array::tbb::parallel_for: step must be positive"); // as TBB
     }
-    const Index n = internal::iterations(first, last, step);
+    const std::size_t n = internal::iterations(first, last, step);
     if constexpr (pmp::backend == pmp::BackendKind::serial)
     {
         if (n == 0)
@@ -385,10 +405,7 @@ void parallel_for(Index first, Index last, Index step, const Function& f, Extra&
             return; // no index, no phase, as the other backends
         }
         const internal::PhaseEnd end; // as the range form
-        for (Index k = 0; k < n; ++k)
-        {
-            f(static_cast<Index>(first + (k * step)));
-        }
+        internal::IndexBody<Index, Function>{.first = first, .step = step, .f = f}.run(0, n);
         ((void)extra, ...);
     }
     else
@@ -400,7 +417,7 @@ void parallel_for(Index first, Index last, Index step, const Function& f, Extra&
         // Qualified: unqualified, argument-dependent lookup would also find
         // oneapi::tbb::parallel_for (blocked_range is TBB's), which wins the
         // overload resolution -- and the phase would neither begin nor end.
-        shrink_array::tbb::parallel_for(oneapi::tbb::blocked_range<Index>(Index(0), n),
+        shrink_array::tbb::parallel_for(oneapi::tbb::blocked_range<std::size_t>(0, n),
                                         internal::IndexBody<Index, Function>{.first = first, .step = step, .f = f},
                                         std::forward<Extra>(extra)...);
     }

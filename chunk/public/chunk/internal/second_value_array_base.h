@@ -25,6 +25,7 @@
 #include "chunk/internal/parallel_storage_init.h" // resize_unfilled (chunk_list_)
 #include "chunk/internal/pmp_chunk.h"             // CHUNK_PMP_IN_PARALLEL_REGION, pmp::team
 #include "chunk/internal/read_reclaim.h" // read_reclaim::PassScope (perform_compression / compress in a region)
+#include "chunk/phases.h"                // compress_all
 
 namespace shrink_array
 {
@@ -89,9 +90,16 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
 
     /// @brief Compress every compressible chunk now, by every thread of the
     ///        team compress_int() runs on (the caller's region, or one opened
-    ///        here when called outside any).
+    ///        here when called outside any). Without embedded compression
+    ///        (config.h): nothing inside a region; outside, compress_all() first.
     void compress()
     {
+        if (!chunk_config::embedded_compression && CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            // Nothing protects the other threads' reads and writes from a pass in such a build:
+            // the candidates stay queued for the next compress_all().
+            return;
+        }
         if (CHUNK_PMP_IN_PARALLEL_REGION)
         {
             // Inside the caller's region: other threads may be reading, so
@@ -101,6 +109,12 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         }
         else
         {
+            // No phase end drains the candidates in such a build, and zero_any's
+            // compress_int() only reports: the pass is here.
+            if constexpr (!chunk_config::embedded_compression)
+            {
+                compress_all();
+            }
             pmp::team(pmp::Options{}, [&](pmp::Team& team) { derived().compress_int(team); });
         }
     }

@@ -92,6 +92,17 @@
 #                           builds); the correct uses -- by hand,
 #                           parallel_phase(), the split pair, a nested begin
 #                           -- run and read back right. Each case in a child.
+#   explicit_compression_validation builds with CHUNK_PHASES=between: bare
+#                           parallel regions, no phase call, the team changing;
+#                           values right, nothing compressed before
+#                           compress_all() / compress(), every uniform chunk
+#                           after; `auto`: folded at the regions' ends, without a
+#                           call. Skipped (77) elsewhere.
+#   automatic_phases_validation embedded compression, bare regions of every form,
+#                           each kind of barrier: the other ranks' writes read
+#                           back right after it. The builds that make the phase
+#                           calls themselves (OMPT, CHUNK_PHASES=auto);
+#                           skipped (77) elsewhere.
 #   region_storage_validation an array created, grown (with and without a
 #                           value), shrunk and regrown by ONE thread inside a
 #                           parallel region (`omp single`, `omp masked`)
@@ -315,7 +326,8 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         region_storage_validation compound_ops_validation bulk_write_team_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
-                        differential_validation transform_ranges_validation)
+                        differential_validation transform_ranges_validation explicit_compression_validation
+                        automatic_phases_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
                         transform_ranges_validation)
@@ -665,6 +677,18 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "phase_protocol_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
+      elseif (_h STREQUAL "explicit_compression_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "${CHUNK_TEST_THREADS}")
+        validation_add_test(${_base}_auto ${_exe} ${_h} "8" auto)
+        set_property(TEST ${_base}_auto_8thr PROPERTY SKIP_RETURN_CODE 77)
+        foreach (_t IN LISTS CHUNK_TEST_THREADS)
+          set_property(TEST ${_base}_${_t}thr PROPERTY SKIP_RETURN_CODE 77)
+        endforeach()
+      elseif (_h STREQUAL "automatic_phases_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "${CHUNK_TEST_THREADS}")
+        foreach (_t IN LISTS CHUNK_TEST_THREADS)
+          set_property(TEST ${_base}_${_t}thr PROPERTY SKIP_RETURN_CODE 77)
+        endforeach()
       elseif (_h STREQUAL "read_reclaim_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         validation_add_test(${_base}_bulk ${_exe} ${_h} "8" bulk)
@@ -998,7 +1022,10 @@ add_test(NAME flat_address_set_validation COMMAND flat_address_set_validation)
 set_property(TEST flat_address_set_validation PROPERTY LABELS validation)
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   add_test(NAME team_sync_validation_nospin COMMAND team_sync_validation)
-  set_tests_properties(team_sync_validation_nospin PROPERTIES LABELS validation ENVIRONMENT "CHUNK_PMP_SPIN_US=0")
+  set_tests_properties(team_sync_validation_nospin PROPERTIES LABELS validation TIMEOUT 300 ENVIRONMENT "CHUNK_PMP_SPIN_US=0")
+  # A lost wake-up leaves the team asleep for ever: the time limit is the check.
+  add_test(NAME team_sync_validation_storm COMMAND team_sync_validation --storm)
+  set_tests_properties(team_sync_validation_storm PROPERTIES LABELS validation TIMEOUT 120 ENVIRONMENT "CHUNK_PMP_SPIN_US=0")
 endif()
 
 # --- blk_allocator_validation: fast_allocators' public size-dispatching front

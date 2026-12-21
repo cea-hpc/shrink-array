@@ -33,6 +33,10 @@ Two ways to name the binaries:
     <arch> is the machine (aarch64, x86_64): the build root is shared by
     both, so are the session directories.
 
+    A configuration compile_all.sh builds a few binaries of only
+    (omp-gnu-region-end, omp-gnu-automatic-phases: CONFIG_ONLY_VARIANTS,
+    bench_runner/settings.py) runs those, where --exec and --size are not given.
+
   --regen-ref regenerates the reference before the runs, with the vector
   (std::vector) check binary: in the current directory in the historical
   mode, in every build's binary directory under --builds -- each build's
@@ -279,7 +283,8 @@ parser.add_argument(
     default=None,
     metavar="{zero,zero_or_value,zero_any,tbb_zero,tbb_zero_or_value,tbb_zero_any,all}[,...]",
     help="Variant(s) to run, comma-separated or 'all' (the six). Default: zero_or_value "
-         "and tbb_zero_or_value unless --all_exec is given. tbb_<variant>: the TBB bench "
+         "and tbb_zero_or_value unless --all_exec is given, or what a partly built "
+         "configuration has (omp-gnu-region-end...). tbb_<variant>: the TBB bench "
          "(shrink_bench_tbb_<variant>_<size>, std-backend builds made with "
          "CHUNK_WITH_TBB); a build without it is skipped for those, silently "
          "unless the variant is named here."
@@ -519,16 +524,21 @@ def _select_in_build(build_root, config):
     """--builds mode: bench_and_test.py's resolve_exe knows every layout a
     build directory may have (flat, examples/shrink_bench, the $arch level of
     the cluster), so the selection is the same wherever this runs."""
+    from bench_runner.settings import built_selection
+    # A configuration built with a few binaries only: those, not the defaults
+    # (zero_or_value in dyn), which it does not have. --exec / --size still narrow it.
+    pairs = built_selection(config, args.exec, args.size)
+    if pairs is None:
+        pairs = [(v, sz) for v in variants for sz in sizes]
     found, missing = [], []
-    for v in variants:
-        for sz in sizes:
-            exe = resolve_exe(build_root, config, f"{v}@{sz}", "check")
-            if exe:
-                found.append(exe)
-            elif v in _TBB_VARIANTS and not _tbb_named:
-                _tbb_absent.append(_shown(config, f"{v}_{sz}"))
-            else:
-                missing.append(_shown(config, f"{v}_{sz}"))
+    for v, sz in pairs:
+        exe = resolve_exe(build_root, config, f"{v}@{sz}", "check")
+        if exe:
+            found.append(exe)
+        elif v in _TBB_VARIANTS and not _tbb_named:
+            _tbb_absent.append(_shown(config, f"{v}_{sz}"))
+        else:
+            missing.append(_shown(config, f"{v}_{sz}"))
     return found, missing
 
 

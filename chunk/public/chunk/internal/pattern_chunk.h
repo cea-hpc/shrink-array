@@ -165,7 +165,7 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
     /// @brief How many motif candidates this thread's pass holds (classify_rank_candidates()).
     [[nodiscard]] static std::size_t motif_candidate_count() noexcept
     {
-        return motif_candidates_.size();
+        return motif_candidates().size();
     }
 
     /**
@@ -199,8 +199,20 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
     ///        and MotifRegion::find_or_admit() of classify_motif() and compress_to_motif().
     [[nodiscard]] std::pair<const T*, T> find_motif(ChunkElems size);
 
-    static inline thread_local std::vector<MotifCandidate> motif_candidates_; ///< This thread's pass's motif hits.
-    static inline thread_local std::vector<T>              motif_scratch_;    ///< The scan's normalised motif.
+    // Function-local, not static inline members: with those, GCC 16 may define their
+    // __tls_guard twice in a unit ("redefinition of 'bool __tls_guard'").
+    /// @brief This thread's pass's motif hits.
+    static std::vector<MotifCandidate>& motif_candidates() noexcept
+    {
+        thread_local std::vector<MotifCandidate> hits;
+        return hits;
+    }
+    /// @brief The scan's normalised motif.
+    static std::vector<T>& motif_scratch() noexcept
+    {
+        thread_local std::vector<T> scratch;
+        return scratch;
+    }
 };
 
 } // namespace shrink_array::pattern

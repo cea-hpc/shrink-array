@@ -22,6 +22,7 @@
 #include <algorithm> // std::min, std::max (drain_own_candidates)
 #include <cstddef>   // std::size_t
 
+#include "chunk/phases.h"                                      // compress_all
 #include "chunk/internal/zero_array_parallel.h"                // FastBlockSupport, the class these bodies belong to
 #include "chunk/internal/array_chunk_parallel_common_inline.h" // flush_pending_deferred_ops
 #include "chunk/internal/pmp_chunk.h"                          // CHUNK_PMP_* (make_block_compression)
@@ -39,7 +40,14 @@ void zero::FastBlockSupport<Derived, true>::make_block_compression()
 {
     if (!block_pass_refused_in_region())
     {
-        drain_candidates();
+        if constexpr (!chunk_config::write_marking)
+        {
+            compress_all(); // the lists are empty between the passes
+        }
+        else
+        {
+            drain_candidates();
+        }
     }
 }
 

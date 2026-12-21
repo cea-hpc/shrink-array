@@ -142,6 +142,35 @@ namespace detail
 {
     return sched.chunk > 0 ? sched.chunk : 1;
 }
+
+/// @brief How many teams of the library the calling thread has opened and not left.
+inline thread_local int t_library_teams = 0;
+
+/// @brief A team of the library, as opposed to a region of the program: the scope of each
+///        function below that opens one, on the thread that opens it.
+class LibraryTeam
+{
+  public:
+    LibraryTeam() noexcept
+    {
+        ++t_library_teams;
+    }
+    ~LibraryTeam()
+    {
+        --t_library_teams;
+    }
+    // A scope: neither copied nor moved.
+    LibraryTeam(const LibraryTeam&)            = delete;
+    LibraryTeam& operator=(const LibraryTeam&) = delete;
+    LibraryTeam(LibraryTeam&&)                 = delete;
+    LibraryTeam& operator=(LibraryTeam&&)      = delete;
+};
+
+/// @brief Is the calling thread inside a function that opened a team of the library?
+[[nodiscard]] inline bool in_library_team() noexcept
+{
+    return t_library_teams > 0;
+}
 } // namespace detail
 } // namespace fast_alloc::pmp
 
@@ -167,6 +196,9 @@ namespace fast_alloc::pmp
 template <typename Index, typename Body>
 void parallel_for(Index first, Index last, [[maybe_unused]] const Options& opt, Body&& body)
 {
+    #ifdef _OPENMP
+    const detail::LibraryTeam library_team;
+    #endif
     static_assert(std::is_integral_v<Index>, "the loop index is an integer");
     #ifdef _OPENMP
     const bool on    = opt.use_team;
@@ -222,6 +254,9 @@ void parallel_for_local(Index                           first,
                         MakeLocal&&                     make_local,
                         Body&&                          body)
 {
+    #ifdef _OPENMP
+    const detail::LibraryTeam library_team;
+    #endif
     static_assert(std::is_integral_v<Index>, "the loop index is an integer");
     #ifdef _OPENMP
     const bool      on    = opt.use_team;
@@ -283,6 +318,9 @@ void parallel_for_local(Index                           first,
 template <typename T, std::size_t N, typename Index, typename Body>
 [[nodiscard]] std::array<T, N> parallel_sum(Index first, Index last, [[maybe_unused]] const Options& opt, Body&& body)
 {
+    #ifdef _OPENMP
+    const detail::LibraryTeam library_team;
+    #endif
     static_assert(std::is_integral_v<Index>, "the loop index is an integer");
     static_assert(std::is_arithmetic_v<T> && N > 0, "N arithmetic counters");
     T acc[N] = {}; // NOLINT(cppcoreguidelines-avoid-c-arrays): an OpenMP array-section reduction
@@ -491,6 +529,9 @@ template <typename Body>
 void team(const Options& opt, Body&& body)
 {
     #ifdef _OPENMP
+    const detail::LibraryTeam library_team;
+    #endif
+    #ifdef _OPENMP
     const bool on = opt.use_team;
     const int  nt = detail::team_size(opt);
         #pragma omp parallel if (on) num_threads(nt)
@@ -515,6 +556,9 @@ void team(const Options& opt, Body&& body)
 template <typename T, std::size_t N, typename Body>
 [[nodiscard]] std::array<T, N> team_sum(const Options& opt, Body&& body)
 {
+    #ifdef _OPENMP
+    const detail::LibraryTeam library_team;
+    #endif
     static_assert(std::is_arithmetic_v<T> && N > 0, "N arithmetic counters");
     T acc[N] = {}; // NOLINT(cppcoreguidelines-avoid-c-arrays): an OpenMP array-section reduction
     #ifdef _OPENMP
@@ -548,6 +592,9 @@ template <typename T, std::size_t N, typename Body>
 template <typename Body>
 [[nodiscard]] bool team_any(const Options& opt, Body&& body)
 {
+    #ifdef _OPENMP
+    const detail::LibraryTeam library_team;
+    #endif
     bool flag = false;
     #ifdef _OPENMP
     const bool on = opt.use_team;

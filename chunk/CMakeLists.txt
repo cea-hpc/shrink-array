@@ -91,6 +91,42 @@ if (CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
   message(STATUS "CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT=ON → aggressive scheduling by default (CHUNK_AGGRESSIVE_COMPRESSION=0 turns it off)")
 endif()
 
+# --- Phases: who marks them, and when the library compresses ---------------
+# One option, three ways (docs/getting_started.md, section 5):
+#   manual   compression during the regions; the program makes the phase calls, except where
+#            the runtime has OMPT (Clang, oneAPI), which makes them;
+#   auto     the same, and the calls are the library's with GCC's libgomp too:
+#            private/gomp_region_end.cpp defines libgomp's entry points in front of the runtime's;
+#   between  no compression during a region, so no write is ever deferred and no phase call is
+#            needed: with libgomp a pass at the regions' ends, by the same means; elsewhere at
+#            compress_all(). chunk_config::embedded_compression is then false.
+set(CHUNK_PHASES "manual" CACHE STRING
+    "Phases of the parallel regions: manual (calls in the program, or OMPT), auto (made by the library, GCC's libgomp included), between (no compression during a region)")
+set_property(CACHE CHUNK_PHASES PROPERTY STRINGS manual auto between)
+if (NOT CHUNK_PHASES MATCHES "^(manual|auto|between)$")
+  message(FATAL_ERROR "CHUNK_PHASES=${CHUNK_PHASES}: manual, auto or between")
+endif()
+set(_libgomp OFF)
+if (CHUNK_OMP AND NOT CHUNK_HAVE_OMPT AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_libgomp ON)
+endif()
+set(CHUNK_EMBEDDED ON)
+set(CHUNK_REGION_END_HOOK OFF)
+set(CHUNK_AUTOMATIC_PHASES_HOOK OFF)
+if (CHUNK_PHASES STREQUAL "between")
+  set(CHUNK_EMBEDDED OFF)
+  set(CHUNK_REGION_END_HOOK ${_libgomp})
+elseif (CHUNK_PHASES STREQUAL "auto" AND CHUNK_OMP AND NOT CHUNK_HAVE_OMPT)
+  if (NOT _libgomp)
+    message(FATAL_ERROR "CHUNK_PHASES=auto needs GCC's libgomp on Linux, or an OpenMP runtime with OMPT")
+  endif()
+  set(CHUNK_AUTOMATIC_PHASES_HOOK ON)
+endif()
+set(CHUNK_AUTOMATIC_PHASES_HOOK ${CHUNK_AUTOMATIC_PHASES_HOOK} PARENT_SCOPE) # examples/getting_started
+message(STATUS "CHUNK_PHASES = ${CHUNK_PHASES}")
+# Prototype, with CHUNK_PHASES=between only.
+option(CHUNK_WRITE_MARKING "Writes queue the chunks they may have made uniform (OFF, prototype: a pass scans every chunk with a buffer)" ON)
+
 # --- Read-side deferred-op sync -----------------------------------------
 # Permanent: pending ops are synchronised at the read entry points, not
 # flushed by the write operators (see the read-side visibility note in
@@ -163,6 +199,10 @@ _chunk_opt(CHUNK_OPT_STATS CHUNK_STATS)
 _chunk_opt(CHUNK_OPT_MM_PROTECT CHUNK_MM_PROTECT)
 _chunk_opt(CHUNK_OPT_SECOND_VALUE_INDEXED CHUNK_SECOND_VALUE_INDEXED)
 _chunk_opt(CHUNK_OPT_AGGRESSIVE_COMPRESSION CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
+_chunk_opt(CHUNK_OPT_EMBEDDED_COMPRESSION CHUNK_EMBEDDED)
+_chunk_opt(CHUNK_OPT_COMPRESS_AT_REGION_END CHUNK_REGION_END_HOOK)
+_chunk_opt(CHUNK_OPT_WRITE_MARKING CHUNK_WRITE_MARKING)
+_chunk_opt(CHUNK_OPT_AUTOMATIC_PHASES CHUNK_AUTOMATIC_PHASES_HOOK)
 _chunk_opt(CHUNK_OPT_POOL_NO_REUSE CHUNK_POOL_NO_REUSE)
 _chunk_opt(CHUNK_OPT_OPTIMISTIC_READS CHUNK_OPTIMISTIC_READS)
 _chunk_opt(CHUNK_OPT_ALIGN_CHECK CHUNK_ALIGN_CHECK)
@@ -542,6 +582,7 @@ set(CHUNK_SOURCES
         private/runtime.cpp
         private/chunk_std.cpp
         private/manage_ompt.cpp
+        private/region_events.h
         private/ring_log_debug.cpp
         private/link_check.cpp
 )
@@ -586,6 +627,10 @@ function(chunk_add_variant target_name variant_define size is_dyn)
   set(_variant_sources ${CHUNK_SOURCES})
   if ("NO_OMPT_TOOL" IN_LIST ARGN)
     list(REMOVE_ITEM _variant_sources private/manage_ompt.cpp)
+  endif()
+  if (CHUNK_REGION_END_HOOK OR CHUNK_AUTOMATIC_PHASES_HOOK)
+    list(APPEND _variant_sources private/gomp_region_end.cpp)
+    target_link_libraries(${target_name} PUBLIC ${CMAKE_DL_LIBS}) # dlsym, dladdr: a library of its own before glibc 2.34
   endif()
   target_sources(${target_name} PRIVATE
           ${_variant_sources}

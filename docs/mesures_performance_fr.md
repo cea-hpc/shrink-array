@@ -174,6 +174,55 @@ environnement au chargement) : une mesure de passage à l'échelle passe donc
 prix : chaque thread qui attend garde son cœur occupé -- une exécution qui
 partage ses cœurs (une compilation à côté) veut `passive`.
 
+### 2.6 Ce que coûte chaque `CHUNK_PHASES` avec GCC
+
+`shrink_bench --mode perf`, chunks de 256, Turin (2 x 160 cœurs Zen 5), GCC 16.1, threads fixés au
+plus près, `OMP_WAIT_POLICY=active` ; décembre 2026, médianes de 3 à 6 passages. Les modes sont ceux
+de [getting_started_fr.md](getting_started_fr.md), section 5.
+
+Mémoire, en Go, à 32 threads : le pic du programme entier (`ru_maxrss`), puis la mémoire résidente
+après le remplissage initial et à la fin.
+
+| variante | mode | pic | après le remplissage | à la fin |
+|---|---|---|---|---|
+| `zero_any` | `manual` | 5,1 | 2,2 | 5,0 |
+| | `auto` | 5,1 | 2,2 | 5,1 |
+| | `between` | **45,1** | 3,0 | 5,8 |
+| `zero_or_value` | `manual` | 23,3 | 18,5 | 22,8 |
+| | `auto` | 23,3 | 18,5 | 22,8 |
+| | `between` | **43,9** | 19,6 | 24,3 |
+| `zero` | `manual` | 49,4 | 42,6 | 48,2 |
+| | `auto` | 49,4 | 42,6 | 48,1 |
+| | `between` | 49,5 | 42,6 | 48,2 |
+
+Temps, en secondes : la boucle de calcul, puis le programme entier.
+
+| variante | mode | calcul, 32 threads | entier, 32 | calcul, 160 threads | entier, 160 |
+|---|---|---|---|---|---|
+| `zero_any` | `manual` | 16,2 | 21,4 | 5,9 | 7,8 |
+| | `auto` | 16,0 | 21,1 | 6,1 | 8,1 |
+| | `between` | 13,1 | 19,2 | 5,2 | 10,0 |
+| `zero_or_value` | `manual` | 15,6 | 21,9 | 5,9 | 10,0 |
+| | `auto` | 15,6 | 22,0 | 5,8 | 10,0 |
+| | `between` | 12,0 | 20,5 | 4,6 | 19,1 |
+| `zero` | `manual` | 12,4 | 18,1 | 4,6 | 8,2 |
+| | `auto` | 12,5 | 18,1 | 4,6 | 7,9 |
+| | `between` | 9,0 | 13,6 | 3,6 | 7,2 |
+
+`auto` coûte ce que coûte `manual`. `between` calcule plus vite, mais le banc remplit tous les
+tableaux dans UNE région, qui les garde non compressés jusqu'à sa fin : c'est l'essentiel du pic. Le
+même remplissage en plusieurs régions, `zero_any` à 32 threads :
+
+| régions du remplissage | 1 | 4 | 16 | 64 |
+|---|---|---|---|---|
+| pic avec `between`, Go | 45,2 | 19,0 | 13,0 | 13,0 |
+
+Le reste vient de deux autres régions du banc, non découpées ici : le remplissage des tableaux de
+structures (8 Go écrits d'un coup), puis une remise à zéro qui réécrit 167 millions d'éléments de la
+plupart des tableaux en une région. En `between`, le pic suit ce qu'écrit la plus grande région, ici 60
+à 90 octets par élément environ ; la longueur de cette remise à zéro est aléatoire, et d'autres graines
+ont donné de 11 à 45 Go. `manual` est resté à 5 Go ou moins.
+
 ## 3. Recettes
 
 **Le coût de l'advisor sur un même binaire** (trois tours, moyennes) :
