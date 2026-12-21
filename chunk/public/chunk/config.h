@@ -543,12 +543,12 @@ struct OMPTcc<true>
     {
         if (!state)
         {
-            ::shrink_array::g_ompt_suspended.fetch_add(1, std::memory_order_relaxed);
+           g_ompt_suspended.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        int cur = ::shrink_array::g_ompt_suspended.load(std::memory_order_relaxed);
+        int cur = g_ompt_suspended.load(std::memory_order_relaxed);
         while (cur > 0 &&
-               !::shrink_array::g_ompt_suspended.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed))
+               !g_ompt_suspended.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed))
         {
             // a failed compare_exchange_weak reloaded cur: retry
         }
@@ -634,7 +634,7 @@ class CheckNaN<true>
 // return. Atomic so correctness does not rest on that guard.
 namespace shrink_array
 {
-inline std::atomic<bool> g_in_rechunk_rebuild{false};
+inline std::atomic g_in_rechunk_rebuild{false};
 
 // Monotonic count of committed rechunk_to() calls (no-op/empty/refused ones do NOT count),
 // bumped in ArrayChunkBase::rechunk_to before the rebuild. Process-wide, never reset: a
