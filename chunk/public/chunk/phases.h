@@ -51,6 +51,9 @@
  *    tool and calls them from the runtime callbacks -- the automatic
  *    implementation of the contract for OpenMP applications; the application
  *    code has nothing to do (see `build_config::has_ompt`);
+ *  - `CHUNK_OPT_AUTOMATIC_PHASES` (GCC's libgomp): gomp_region_end.cpp calls
+ *    them at the regions and barriers, by interposition: the same for the
+ *    application, which may still make the calls;
  *  - otherwise the application calls them explicitly around its parallel
  *    regions (see the `*_g()` wrappers of examples/shrink_bench, guarded by
  *    `build_config::needs_explicit_phases` so exactly one of the two paths is active),

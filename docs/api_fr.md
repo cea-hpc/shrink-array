@@ -191,7 +191,8 @@ phase, comme `fill_range`.
 ## 6. Phases OpenMP
 
 `chunk/phases.h`. Nécessaires quand `build_config::needs_explicit_phases` (pas d'outil OMPT : libgomp de
-GCC, backend std, backend séquentiel) ; sans effet avec l'outil OMPT. Dans un build séquentiel,
+GCC, backend std, backend séquentiel) ; sans effet avec l'outil OMPT, et inutiles avec la libgomp de
+GCC si la bibliothèque est construite avec `CHUNK_AUTOMATIC_PHASES=ON`, qui les fait. Dans un build séquentiel,
 `begin_parallel_phase()` ne fait rien, mais `finalize_parallel_phase()` vide la file de compression de
 `zero_any` et `pattern` : l'appeler après les écritures, sinon des chunks devenus constants restent
 matérialisés.
@@ -264,7 +265,9 @@ La politique, ses valeurs par défaut et les résultats mesurés : [rechunk_adap
 |---|---|
 | `build_config::use_openmp` | construit avec OpenMP |
 | `build_config::threaded` | la bibliothèque fait tourner des threads (`CHUNK_THREADS` `openmp` ou `std`) |
-| `build_config::has_ompt`, `build_config::needs_explicit_phases` | construit avec l'outil OMPT, ou non |
+| `build_config::has_ompt` | construit avec l'outil OMPT |
+| `build_config::automatic_phases` | la bibliothèque fait les appels de phase depuis les régions et barrières de la libgomp (`CHUNK_AUTOMATIC_PHASES`) |
+| `build_config::needs_explicit_phases` | le programme fait les appels de phase : aucun des deux ci-dessus |
 | `build_config::chunk_dynamic` | géométrie dynamique (bibliothèque `_dyn`) |
 | `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | la variante |
 | `chunk_config::use_second_value` | `zero_or_value` ou `zero_any` : les tableaux ont une seconde valeur |

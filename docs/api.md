@@ -183,7 +183,8 @@ Every variant and element type but `Bit` (BitArray). Call them after the phase, 
 ## 6. OpenMP phases
 
 `chunk/phases.h`. Needed when `build_config::needs_explicit_phases` (no OMPT tool: GCC's libgomp,
-the std backend, the serial one); no-ops with the OMPT tool. In a serial build
+the std backend, the serial one); no-ops with the OMPT tool, and not needed with GCC's libgomp in a
+library built with `CHUNK_AUTOMATIC_PHASES=ON`, which makes them. In a serial build
 `begin_parallel_phase()` does nothing, but `finalize_parallel_phase()` drains the compression
 backlog of `zero_any` and `pattern`: call it after the writes, or chunks made constant stay
 materialised.
@@ -253,7 +254,9 @@ The policy, its defaults and the measured results: [adaptive_rechunk.md](adaptiv
 |---|---|
 | `build_config::use_openmp` | built with OpenMP |
 | `build_config::threaded` | the library runs threads (`CHUNK_THREADS` `openmp` or `std`) |
-| `build_config::has_ompt`, `build_config::needs_explicit_phases` | built with the OMPT tool, or not |
+| `build_config::has_ompt` | built with the OMPT tool |
+| `build_config::automatic_phases` | the library makes the phase calls from libgomp's regions and barriers (`CHUNK_AUTOMATIC_PHASES`) |
+| `build_config::needs_explicit_phases` | the program makes the phase calls: neither of the two above |
 | `build_config::chunk_dynamic` | dynamic geometry (`_dyn` library) |
 | `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | the variant |
 | `chunk_config::use_second_value` | `zero_or_value` or `zero_any`: the arrays have a second value |

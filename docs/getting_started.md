@@ -250,6 +250,20 @@ int main()
 }
 ```
 
+**Three ways with GCC.** Clang and oneAPI have OMPT: nothing to choose. GCC's libgomp has not; the
+build of the library decides who marks the phases and when the memory is given back:
+
+| CMake options of the library | the program's regions | compression | memory during a region |
+|---|---|---|---|
+| none (default) | phase calls, or `parallel_phase()` | during the regions, and between them | given back as chunks become uniform |
+| `-DCHUNK_AUTOMATIC_PHASES=ON` | unchanged | the same, as with OMPT | the same |
+| `-DCHUNK_EMBEDDED_COMPRESSION=OFF` | unchanged | at the end of the regions only | grows until the region ends |
+
+For a large program whose regions cannot be edited, take the second one: it keeps the memory of the
+default. The third makes each access cheaper, at the price of that memory: a region that fills whole
+arrays holds them uncompressed until it ends. `rechunk_to()` works in the three, outside any region
+as always. Each is described below.
+
 **Phases, without OMPT.** When a writer meets a compression in progress on its chunk, the
 library **defers** its write and replays it later. It also compresses between parallel regions.
 With OMPT (Clang, oneAPI builds) the OpenMP runtime tells the library where regions begin and
@@ -303,7 +317,7 @@ only against a library with the OMPT tool, and its source refuses to compile aga
 library without it (a serial build compiles it: the pragmas are then ignored); its test runs with
 `CHUNK_REQUIRE_OMPT=1`.
 
-**Without OMPT and without touching the regions.** A large program compiled with GCC may have
+**Without OMPT, compressing between the regions only.** A large program compiled with GCC may have
 hundreds of `#pragma omp parallel` regions that cannot be edited. Build the library with
 `-DCHUNK_EMBEDDED_COMPRESSION=OFF`: no compression runs inside a region any more, so the regions
 stay as they are, with no phase call. With GCC's libgomp the library compresses by itself at the
@@ -333,8 +347,9 @@ are, and memory is given back while they run. The library defines libgomp's entr
 regions and the barriers in front of the runtime's, and makes the phase calls there. A deferred
 write would replay late, with wrong values, in a region it did not see: a program whose
 `GOMP_parallel` comes from another library is therefore stopped at its first array. The program
-makes no phase call of its own; `build_config::needs_explicit_phases` is false. One top-level team
-at a time, as with OMPT, whether or not the second one uses the arrays.
+needs no phase call of its own; `build_config::needs_explicit_phases` is false. One top-level team
+at a time, as with OMPT, whether or not the second one uses the arrays. A program that already makes the phase calls may keep
+them.
 
 **Sequential points.** Everything that rebuilds an array's storage is a sequential point:
 `resize()`, `reserve()`, `push_back()` beyond the capacity, `clear()`, `assign()`, `swap()`,

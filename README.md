@@ -43,8 +43,8 @@ The loops of a code written for `std::vector` stay as they are; only the array t
      a[i] = field(i);
 ```
 
-(The bare `#pragma omp parallel for` needs an OMPT build; with GCC's `libgomp`, open the
-region with `parallel_phase()`, see [A first program, parallel and multi-threaded](#a-first-program-parallel-and-multi-threaded).)
+(The bare `#pragma omp parallel for` needs an OMPT build, or, with GCC's `libgomp`, a library built with
+`CHUNK_AUTOMATIC_PHASES=ON`; otherwise open the region with `parallel_phase()`, see [A first program, parallel and multi-threaded](#a-first-program-parallel-and-multi-threaded).)
 
 ![Process memory of the reference benchmark: std::vector 125.9 GB, zero 40.2 GB, zero_or_value 17.3 GB, zero_any 7.26 GB](docs/images/memory_bench.png)
 
@@ -412,7 +412,8 @@ The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   Use the arrays from OpenMP threads; a team larger than both 256 threads and the core count needs
   `CHUNK_THREAD_CAPACITY` set before the first array;
   without OMPT (GCC's `libgomp`), open the regions with `parallel_phase()`, or, if they cannot be
-  edited, build with `CHUNK_EMBEDDED_COMPRESSION=OFF`.
+  edited, build with `CHUNK_AUTOMATIC_PHASES=ON`
+  ([getting_started.md](docs/getting_started.md), section 5, compares the options).
 - **One per process**: the library's state -- type registries, allocators, per-thread
   structures, the phase -- is the process's, shared by every part of the program that uses it:
   one top-level team writing arrays at a time (nested regions are fine), the shutdown calls made once

@@ -257,6 +257,21 @@ int main()
 }
 ```
 
+**Trois façons de faire avec GCC.** Clang et oneAPI ont OMPT : rien à choisir. La libgomp de GCC ne
+l'a pas ; la construction de la bibliothèque décide qui marque les phases et quand la mémoire est
+rendue :
+
+| options CMake de la bibliothèque | les régions du programme | compression | mémoire pendant une région |
+|---|---|---|---|
+| aucune (par défaut) | appels de phase, ou `parallel_phase()` | dans les régions, et entre elles | rendue dès que des chunks deviennent uniformes |
+| `-DCHUNK_AUTOMATIC_PHASES=ON` | inchangées | la même, comme avec OMPT | la même |
+| `-DCHUNK_EMBEDDED_COMPRESSION=OFF` | inchangées | à la fin des régions seulement | augmente jusqu'à la fin de la région |
+
+Pour un grand code dont on ne peut pas modifier les régions, prendre la deuxième : elle garde la
+mémoire du mode par défaut. La troisième rend chaque accès moins cher, au prix de cette mémoire : une
+région qui remplit des tableaux entiers les garde non compressés jusqu'à sa fin. `rechunk_to()`
+marche dans les trois, hors de toute région comme toujours. Chacune est décrite ci-dessous.
+
 **Les phases, sans OMPT.** Quand un écrivain rencontre une compression en cours sur son chunk,
 la bibliothèque **diffère** son écriture et l'applique plus tard. Elle compresse aussi entre les
 régions parallèles. Avec OMPT (builds Clang, oneAPI), le runtime OpenMP lui signale le début et
@@ -311,7 +326,7 @@ construit que contre une bibliothèque qui a l'outil OMPT, et son source refuse 
 une bibliothèque OpenMP sans lui (un build série le compile : les pragmas sont alors ignorés) ;
 son test tourne avec `CHUNK_REQUIRE_OMPT=1`.
 
-**Sans OMPT et sans toucher aux régions.** Un grand code compilé avec GCC peut avoir des
+**Sans OMPT, en ne compressant qu'entre les régions.** Un grand code compilé avec GCC peut avoir des
 centaines de régions `#pragma omp parallel` qu'on ne peut pas modifier. Construire alors la
 bibliothèque avec `-DCHUNK_EMBEDDED_COMPRESSION=OFF` : plus aucune compression n'a lieu dans une
 région, et les régions restent telles quelles, sans appel de phase. Avec la libgomp de GCC, la
@@ -343,9 +358,10 @@ telles quelles, et la mémoire est rendue pendant qu'elles tournent. La biblioth
 celles de la libgomp les entrées des régions et des barrières, et y fait les appels de phase. Dans
 une région qu'elle ne verrait pas, une écriture différée serait rejouée trop tard, avec des valeurs
 fausses : un programme dont le `GOMP_parallel` vient d'une autre bibliothèque est donc arrêté à son
-premier tableau. Le programme ne fait lui-même aucun appel de phase ;
+premier tableau. Le programme n'a aucun appel de phase à faire ;
 `build_config::needs_explicit_phases` est faux. Une seule équipe de premier niveau à la fois, comme
-avec OMPT, que la seconde utilise les tableaux ou non.
+avec OMPT, que la seconde utilise les tableaux ou non. Un programme qui fait déjà les appels de phase
+peut les garder.
 
 **Les points séquentiels.** Tout ce qui reconstruit le stockage d'un tableau est un point
 séquentiel : `resize()`, `reserve()`, `push_back()` au-delà de la capacité, `clear()`,
