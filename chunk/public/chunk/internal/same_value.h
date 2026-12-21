@@ -295,7 +295,8 @@ namespace internal
 ///        `static std::uint64_t hash(const T&)` (CHUNK_VALUE_IDENTITY writes it: its members,
 ///        folded): that one. A type without padding nor floating-point member (integers, enums,
 ///        aggregates of them): every byte. Anything else (an aggregate with one, or with padding,
-///        and no hash()): the first 8 bytes.
+///        and no hash()): the first 8 bytes, the padding among them cleared where the compiler can
+///        (hash_clears_padding).
 template <typename T>
 inline std::uint64_t value_hash_bits(const T& value) noexcept;
 
@@ -330,6 +331,20 @@ template <std::size_t Bytes, typename T>
     }
     return acc;
 }
+
+// GCC 11, Clang 23 have it; without it, two equal values whose padding differs hash apart, and
+// the second takes an identifier of its own (CHUNK_VALUE_IDENTITY avoids it with any compiler).
+#if defined(__has_builtin)
+    #if __has_builtin(__builtin_clear_padding)
+        #define CHUNK_HAS_CLEAR_PADDING 1
+    #endif
+#endif
+#ifndef CHUNK_HAS_CLEAR_PADDING
+    #define CHUNK_HAS_CLEAR_PADDING 0
+#endif
+
+/// @brief Whether value_hash_bits() leaves the padding of an aggregate without hash() out.
+inline constexpr bool hash_clears_padding = CHUNK_HAS_CLEAR_PADDING != 0;
 
 template <typename T>
 inline std::uint64_t value_hash_bits(const T& value) noexcept
@@ -366,7 +381,13 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
     else
     {
         std::uint64_t bits = 0;
+#if CHUNK_HAS_CLEAR_PADDING
+        T copy = value;
+        __builtin_clear_padding(&copy); // operator== does not see the padding: nor must the hash
+        std::memcpy(&bits, &copy, sizeof(T) < sizeof(bits) ? sizeof(T) : sizeof(bits));
+#else
         std::memcpy(&bits, &value, sizeof(T) < sizeof(bits) ? sizeof(T) : sizeof(bits));
+#endif
         return bits;
     }
 }

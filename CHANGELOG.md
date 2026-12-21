@@ -268,6 +268,21 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `shrink_array::tbb::parallel_for(first, last, step, f)`: the number of iterations is computed in
+  `std::size_t`. Near the end of the index type (`0` to `SIZE_MAX` by 2, `0` to `INT_MAX` by 2) it
+  overflowed, and the loop ran no index at all, without a word.
+- OMPT builds (clang with libomp): a host `#pragma omp teams` of one team, with parallel regions
+  inside, no longer stops the program for "top-level OpenMP teams at once": libomp begins the
+  league and those regions at level 0, and each was counted as a team. A league of several teams
+  is still refused once an array exists. `concurrent_teams_validation` C and D.
+- `zero_any`: two equal values of an aggregate with padding and no `CHUNK_VALUE_IDENTITY` hashed
+  apart when their padding differed, and each took a second-value identifier. The padding is
+  cleared before the hash, where the compiler can (`__builtin_clear_padding`: GCC 11, Clang 23).
+- `CHUNK_THREAD_CAPACITY` at 65536 or more is ignored with a warning (channel `env`), as the std
+  backend already did for its rank registry: a typo ended in a `bad_alloc` with no message.
+- `CHUNK_STATS`: the report sums every rank that worked, not the first `omp_get_max_threads()` at
+  the time of the report, which left out the ranks of a larger `num_threads()`.
+- `zero_or_value`: the chunk's copy assignment, which did not compile once used, is deleted.
 - `zero_or_value` and `zero_any`: a compound write that leaves the element as it is (`+= 0`,
   `-= 0`, `|= 0`, `&= ~0`, `>>= k` on 0) no longer materialises a chunk folded to a constant. The
   write gave the chunk a buffer and, old value equal to new, neither the marking nor the counters

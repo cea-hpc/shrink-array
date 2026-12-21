@@ -258,6 +258,9 @@ void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*
 /// @brief Marks, in a region's tool data, a region counted as top-level.
 constexpr std::uint64_t outer_region_tag = 0x5348524bU; // "SHRK"
 
+/// @brief The top-level regions the calling thread has open: more than one in a host `teams`.
+thread_local int t_outer_depth = 0;
+
 /**
  * @brief `ompt_callback_parallel_begin`: a team is about to start.
  *
@@ -266,7 +269,17 @@ constexpr std::uint64_t outer_region_tag = 0x5348524bU; // "SHRK"
  * another host thread while the first runs, stops the program. Counted whatever
  * the suspension (the library's own regions start at serial points, when no
  * other top-level region runs), tagged in the region's tool data so that
- * on_parallel_end uncounts exactly those. Pre-reserving the candidate lists
+ * on_parallel_end uncounts exactly those.
+ *
+ * A host `teams` region is not a level: the league, the region libomp opens for
+ * each team and the `parallel` regions inside it all begin at level 0, on the
+ * team's initial thread, which is the encountering thread for team 0. Only a
+ * thread's outermost one is counted, so that a league of one team runs; the
+ * second team of a larger league, on another thread, is refused as any second
+ * top-level team. All are tagged: the end of a `parallel` inside the league is
+ * a phase boundary like another.
+ *
+ * Pre-reserving the candidate lists
  * here would be useless: the passes empty them with clear(), which keeps their
  * capacity.
  */
@@ -275,7 +288,10 @@ void on_parallel_begin(ompt_data_t*, const ompt_frame_t*, ompt_data_t* parallel_
     if (parallel_data != nullptr && omp_get_level() == 0)
     {
         parallel_data->value = outer_region_tag;
-        shrink_array::phase_guard::teams::outer_team_begin();
+        if (t_outer_depth++ == 0)
+        {
+            shrink_array::phase_guard::teams::outer_team_begin();
+        }
     }
 }
 
@@ -370,7 +386,10 @@ void on_parallel_end(ompt_data_t* parallel_data, ompt_data_t*, int, const void*)
     if (top_level)
     {
         parallel_data->value = 0;
-        shrink_array::phase_guard::teams::outer_team_end();
+        if (--t_outer_depth == 0) // a region ends on the thread that began it
+        {
+            shrink_array::phase_guard::teams::outer_team_end();
+        }
     }
     if (shrink_array::g_ompt_suspended.load(std::memory_order_relaxed) != 0)
     {

@@ -107,6 +107,7 @@ struct ChunkPmpSchedule
 
     #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
     #include "chunk/internal/env_parse.h"       // CHUNK_THREAD_CAPACITY
+    #include "chunk/log.h"                      // CHUNK_LOG
 
 namespace shrink_array
 {
@@ -134,12 +135,25 @@ namespace shrink_array
  */
 inline constexpr int capacity_floor = 256;
 
+/// @brief CHUNK_THREAD_CAPACITY at or past this is a typo, ignored with a warning: at about 1 KiB
+///        per rank and per type, it would end in a bad_alloc with no message. The std backend's
+///        own reading of the variable has the same bound (std_backend::env_threads()).
+inline constexpr int capacity_limit = 65536;
+
 [[nodiscard]] inline int chunk_thread_capacity() noexcept
 {
     static const int capacity = []
     {
         int cap = std::max({::fast_alloc::pmp::max_threads(), ::fast_alloc::pmp::num_procs(), capacity_floor});
-        cap     = std::max(cap, shrink_array::env_number<int>("CHUNK_THREAD_CAPACITY", 0));
+        if (const int requested = shrink_array::env_number<int>("CHUNK_THREAD_CAPACITY", 0); requested < capacity_limit)
+        {
+            cap = std::max(cap, requested);
+        }
+        else
+        {
+            CHUNK_LOG(warn, env, "CHUNK_THREAD_CAPACITY={} is not below {}: ignored, the default ({}) is kept",
+                      requested, capacity_limit, cap);
+        }
         if constexpr (::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads)
         {
             // false when the registry already exists (the allocator asked a rank
