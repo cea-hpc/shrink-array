@@ -39,7 +39,6 @@
 
 #include <compare>     // std::strong_ordering (const_iterator's operator<=>)
 #include <cstddef>     // std::size_t (size_type)
-#include <limits>      // std::numeric_limits (chunks_for's INT_MAX bound)
 #include <utility>     // std::swap, std::as_const, std::cmp_greater_equal
 #include <iterator>    // std::reverse_iterator, iterator tags — const_iterator, input_iterator (assign)
 #include <type_traits> // std::conditional_t
