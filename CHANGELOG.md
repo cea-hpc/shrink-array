@@ -299,6 +299,10 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- A compression pass reads the bound of its scan of the writer flags after its barrier, not before: a
+  thread writing for the first time with a rank above every rank seen could be left out of the scan
+  while missing the chunk's mark, and its write be lost. Found by an audit, never observed; shown in
+  the C++ memory model by `formal/rank_bound.c`.
 - std backend (`CHUNK_THREADS=std`): a wake-up could be lost and a team stay asleep for ever at a
   barrier, a team start or a team end. The notify of libstdc++ (gcc 16) reads its count of
   sleeping threads with a plain load, which could go before the write it announces. A fence now
