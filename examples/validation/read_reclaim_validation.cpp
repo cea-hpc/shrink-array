@@ -458,6 +458,11 @@ int run_remark(int team, double seconds)
 
 int run(int argc, char** argv)
 {
+    if constexpr (!chunk_config::concurrent_passes)
+    {
+        println("[{}/read-reclaim] SKIP: no pass runs inside a region (CHUNK_PHASES=between)", variant_name());
+        return 77;
+    }
     Runtime::init(true);
 
     // The test hooks this harness widens its windows with (test_hooks.h), on

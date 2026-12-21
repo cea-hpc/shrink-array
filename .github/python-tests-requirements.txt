@@ -1,0 +1,25 @@
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
+# What the CI's Python job runs with (ci.yml), installed with --require-hashes: pyproject.toml's
+# test extra, dependencies included, by the content of the wheels. pyproject.toml says what is
+# needed, this file which release was tested; raise a pin here, not in the workflow. The wheels
+# are those of CPython 3.12 on x86-64 Linux (glibc 2.28 and later). Dependabot (dependabot.yml,
+# pip in /.github) proposes the next releases, hashes included.
+pytest==9.1.1 \
+    --hash=sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c
+iniconfig==2.3.1 \
+    --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+pluggy==1.7.0 \
+    --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
+pygments==2.21.0 \
+    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
+pyside6==6.9.3 \
+    --hash=sha256:6485aebec8eba4e55d1ec1cebe68ca1413589880cc8ccd8a49acae852ec6cfb3
+pyside6-essentials==6.9.3 \
+    --hash=sha256:c70d5544e892b201a677b615156fab6a0fef865e7fc287f55a0eae00a682e83f
+pyside6-addons==6.9.3 \
+    --hash=sha256:68932327e1c33d729d79b2b94242f97b77601efe0427e757cd3fd588939ea479
+shiboken6==6.9.3 \
+    --hash=sha256:f3f5337a3a8fc660ba1462265bd9a2bdda9588f8d90fbc3d5ac4ce3134c11e59

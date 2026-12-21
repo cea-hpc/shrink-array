@@ -1035,15 +1035,75 @@ __js_cost() {  # <k> <w>
     echo $(( ($1 * num + den - 1) / den ))
 }
 
+# ─── Memory gate: as many compilers as the free memory really holds ─────────
+# The budgets above are the worst case of each kind of build, and most files
+# need a third of it: an ASan and a TSan build ran 5 compilers on 24 cores with
+# 27 GB free of 40. When the memory is what limits the run, every job weighs
+# one token instead, and scripts/memory_gate.py decides which of the compilers
+# may run: those whose expected peak, measured when the same object was last
+# compiled (.compile_peaks.json in the build root, or CHUNK_COMPILE_PEAKS) or
+# else the budget, fits in the memory free at that moment. The others wait
+# stopped (SIGSTOP), at about 100 MB each. It adds tokens to the pool, up to
+# one per core, as long as none waits.
+#
+# CHUNK_MEM_GATE=off, no python3 (>= 3.6) or no /proc: the budgets only.
+# CHUNK_MEM_RESERVE_MB: what it leaves free (5 % of the memory, 1 to 8 GB).
+# It is no child of ours: cancel_all and wait_all wait for our children.
+__MEM_GATE="${CHUNK_SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}/memory_gate.py"
+__mem_gate_ok() {
+    [ "${CHUNK_MEM_GATE:-on}" != off ] && command -v python3 >/dev/null 2>&1 &&
+        python3 -I "$__MEM_GATE" --check >/dev/null 2>&1
+}
+__mem_gate_start() {  # <tokens in the pool> <tokens at most>
+    local log
+    log=$(mktemp "${TMPDIR:-/tmp}/chunk-memory-gate.XXXXXX") || return 1
+    CHUNK_MEM_GATE_ID="$__HOST.$$"
+    export CHUNK_MEM_GATE_ID
+    # Started again if it is killed: it finds the stopped compilers in /proc.
+    # The pid is the loop's, which hands the TERM on.
+    __MEM_GATE_PID=$(
+        CHUNK_MEM_PER_JOB_MB=$CHUNK_MEM_PER_JOB_MB CHUNK_MEM_PER_JOB_MB_SANITIZER=$CHUNK_MEM_PER_JOB_MB_SANITIZER \
+        CHUNK_MEM_PER_JOB_MB_TSAN=$CHUNK_MEM_PER_JOB_MB_TSAN \
+            bash -c 'trap "kill \$c 2>/dev/null; wait \$c; exit" TERM; trap "" INT HUP
+                     while :; do "$@" & c=$!; wait $c && break; sleep 1; done' memory-gate \
+            python3 -I "$__MEM_GATE" --id "$CHUNK_MEM_GATE_ID" --root "$$" --reserve "${CHUNK_MEM_RESERVE_MB:-0}" \
+            --pool "$__js_fifo" --size "$1" --most "$2" \
+            --history "${CHUNK_COMPILE_PEAKS:-${CHUNK_BUILD_ROOT:-.}/.compile_peaks.json}" </dev/null >"$log" 2>&1 &
+        echo $!
+    )
+    __MEM_GATE_LOG=$log
+    return 0
+}
+# End the gate, which continues every stopped compiler first; its summary line.
+__mem_gate_stop() {
+    [ -n "${__MEM_GATE_PID:-}" ] || return 0
+    local n=0
+    kill -TERM "$__MEM_GATE_PID" 2>/dev/null
+    while kill -0 "$__MEM_GATE_PID" 2>/dev/null && [ "$n" -lt 50 ]; do
+        sleep 0.1
+        n=$(( n + 1 ))
+    done
+    __MEM_GATE_PID=""
+    cat "$__MEM_GATE_LOG" 2>/dev/null
+    rm -f "$__MEM_GATE_LOG"
+}
+
 if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && [ "${DRYRUN:-false}" != true ] &&
    [ "${CHUNK_PAR_DERIVED:-}" = 1 ] && command -v mkfifo >/dev/null 2>&1; then
     __js_size=$__ncores
     if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB )) -lt "$__js_size" ]; then
         __js_size=$(( __mem_mb / CHUNK_MEM_PER_JOB_MB ))
     fi
+    # The memory limits the run (its sanitizer builds at least): the gate, and
+    # up to a token per core.
+    __js_most=$__js_size __js_gate=no
+    if [ -n "$__mem_mb" ] && [ "$__ncores" -ge 2 ] &&
+       [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB_SANITIZER )) -lt "$__ncores" ] && __mem_gate_ok; then
+        __js_gate=yes __js_most=$__ncores
+    fi
     __js_fifo="${TMPDIR:-/tmp}/chunk-jobserver.$__HOST.$$"
     rm -f "$__js_fifo"
-    if [ "$__js_size" -ge 2 ] && mkfifo -m 600 "$__js_fifo" 2>/dev/null && exec {__js_fd}<>"$__js_fifo"; then
+    if [ "$__js_most" -ge 2 ] && mkfifo -m 600 "$__js_fifo" 2>/dev/null && exec {__js_fd}<>"$__js_fifo"; then
         CHUNK_JOBSERVER_FIFO=$__js_fifo
         CHUNK_JOBSERVER_SIZE=$__js_size
         # Tokens per sanitizer job: 1 when the memory holds a sanitizer job per
@@ -1058,11 +1118,20 @@ if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && 
         if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB_TSAN )) -lt "$__ncores" ]; then
             CHUNK_JOBSERVER_TSAN_WEIGHT=$(__js_weight "$CHUNK_MEM_PER_JOB_MB_TSAN" "$CHUNK_MEM_PER_JOB_MB")
         fi
+        if [ "$__js_gate" = yes ]; then
+            if __mem_gate_start "$__js_size" "$__js_most"; then
+                __add_exit_trap __mem_gate_stop
+                CHUNK_JOBSERVER_SIZE=$__js_most
+                CHUNK_JOBSERVER_SAN_WEIGHT=1 CHUNK_JOBSERVER_TSAN_WEIGHT=1
+                printf '[JOBS] memory gate: up to %s compile job(s) instead of %s, as many as the free memory holds (CHUNK_MEM_GATE=off: the budgets above)\n' \
+                       "$__js_most" "$__js_size"
+            fi
+        fi
         export CHUNK_JOBSERVER_FIFO CHUNK_JOBSERVER_SIZE CHUNK_JOBSERVER_SAN_WEIGHT CHUNK_JOBSERVER_TSAN_WEIGHT
         __js_give "$__js_size"
         __js_cleanup() {
             [ -n "${__js_fd:-}" ] && exec {__js_fd}<&-
-            rm -f "$CHUNK_JOBSERVER_FIFO"
+            rm -f "$CHUNK_JOBSERVER_FIFO" "$CHUNK_JOBSERVER_FIFO.added"
         }
         __add_exit_trap __js_cleanup
         printf '[JOBS] jobserver: %s compile job(s) shared by the builds (ninja >= 1.13), a build that ends leaves its cores to the others\n' \
@@ -1070,7 +1139,7 @@ if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && 
     else
         rm -f "$__js_fifo"
     fi
-    unset __js_size __js_fifo
+    unset __js_size __js_fifo __js_most __js_gate
 fi
 unset __ncores __derived __quota __mem_mb __mem_source __narrowed_from __capped_from
 
@@ -1299,6 +1368,7 @@ cancel_all() {
         kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
         __slot_release "${JOB_SLOT[$pid]:-}"
     done
+    __mem_gate_stop    # a stopped compiler ends on no signal but KILL
     wait 2>/dev/null   # reap before returning (no zombie orphans)
     echo "[INT] builds stopped (logs kept in $LOG_DIR)"
     exit 130
@@ -1776,6 +1846,12 @@ compile_with_cmake() {
     # Optional 4th argument; defaults to the caller-exported CXX (the old
     # code passed CXX="" to cmake when $4 was absent).
     local compiler=${4:-$CXX}
+    # Further arguments: the only targets to build here (default: all). --exec
+    # replaces them: the names it is given are looked up in every build.
+    local _only=() _t
+    if [ -z "${CHUNK_BUILD_EXEC:-}" ]; then
+        for _t in "${@:5}"; do _only+=(--target "$_t"); done
+    fi
 
     local __name=${build_dir#"$build_root"/}; __name=${__name%%/*}; __name=${__name#cmake-build-}
     if ! __target_wants "$__name"; then
@@ -1801,7 +1877,7 @@ compile_with_cmake() {
             maybe_wipe_cache "$build_dir"
             echo "CXX=${compiler} cmake -S \"$CHUNK_SRC_DIR\" -B \"$build_dir\" $cmake_args -G Ninja"
         fi
-        launch_build "$build_dir"
+        launch_build "$build_dir" "${_only[@]}"
         return 0
     fi
 
@@ -1815,5 +1891,5 @@ compile_with_cmake() {
         fi
     fi
 
-    launch_build "$build_dir"
+    launch_build "$build_dir" "${_only[@]}"
 }

@@ -886,7 +886,7 @@ CHUNK_FORCE_INLINE void ArrayChunkBase<Derived>::sync_chunk(this const Derived& 
                                                             int                 chunk_index,
                                                             int                 offset) noexcept
 {
-    if constexpr (build_config::threaded)
+    if constexpr (chunk_config::concurrent_passes)
     {
         // Coarse pre-filter: the deferred-enqueue path marks this bit with
         // the CHUNK index (proxy_base_inline.h), so a clear bit means no

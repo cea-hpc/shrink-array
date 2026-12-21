@@ -70,7 +70,8 @@
 
 #include <algorithm> // std::max, std::min
 #include <atomic>    // std::atomic
-#include <climits>   // INT_MAX (past_int_max)
+#include <climits>   // INT_MIN, INT_MAX, SCHAR_MIN, SCHAR_MAX (past_int_max, index_extremes)
+#include <cstdint>   // SIZE_MAX (index_extremes)
 #include <map>       // std::map (thread -> rank)
 #include <mutex>     // std::mutex, std::scoped_lock
 #include <stdexcept> // std::runtime_error (the throwing body), std::invalid_argument (step 0)
@@ -612,6 +613,33 @@ int throwing_body(const char* label, long N, const Scenario<T>& sc)
     return fails == 0 ? 0 : 1;
 }
 
+// The count of the index form, where last - first or step - 1 added to it overflows the index:
+// it wrapped to 0 (no index run, silently) or went through a signed overflow.
+static_assert(shrink_array::tbb::internal::iterations<std::size_t>(0, SIZE_MAX, 2) == (SIZE_MAX / 2) + 1);
+static_assert(shrink_array::tbb::internal::iterations<int>(0, INT_MAX, 2) == (INT_MAX / 2) + 1UL);
+static_assert(shrink_array::tbb::internal::iterations<int>(INT_MIN, INT_MAX, 1) == UINT_MAX);
+static_assert(shrink_array::tbb::internal::iterations<signed char>(SCHAR_MIN, SCHAR_MAX, 1) == UCHAR_MAX);
+static_assert(shrink_array::tbb::internal::iterations<int>(3, 3, 1) == 0);
+static_assert(shrink_array::tbb::internal::iterations<int>(5, 3, 1) == 0);
+
+/// @brief The index form up to the ends of its index type: every index once, none other.
+template <typename Index>
+int index_extremes(const char* label, Index first, Index last, Index step, const std::vector<Index>& expect)
+{
+    std::mutex         guard;
+    std::vector<Index> seen;
+    shrink_array::tbb::parallel_for(first, last, step,
+                                    [&](Index i)
+                                    {
+                                        const std::scoped_lock lock(guard);
+                                        seen.push_back(i);
+                                    });
+    std::ranges::sort(seen);
+    const bool ok = seen == expect;
+    println("[{}/index-extremes] {}: {} indices{}", variant_name(), label, seen.size(), ok ? "" : "  <-- WRONG");
+    return ok ? 0 : 1;
+}
+
 /// @brief 64-bit indices through the adaptor: an Array<char, long> past
 ///        INT_MAX, written by the index form (a step landing on both sides of
 ///        2^31) and by the range form (a blocked_range<long> straddling 2^31),
@@ -802,6 +830,11 @@ int run(int argc, char** argv)
             fails += folded_by_the_call<double>("double", sd);
             fails += folded_by_the_call<int>("int", si);
             fails += folded_by_the_call<bool>("bool", sb);
+            fails += index_extremes<int>("int, the whole range", INT_MIN, INT_MAX, 1 << 30,
+                                         {INT_MIN, -(1 << 30), 0, 1 << 30});
+            fails += index_extremes<std::size_t>("size_t, the whole range", 0, SIZE_MAX, (SIZE_MAX / 2) + 1,
+                                                 {0, (SIZE_MAX / 2) + 1});
+            fails += index_extremes<int>("int, a step of INT_MAX", 0, 10, INT_MAX, {0});
             fails += library_teams(nt, 2000);
             if constexpr (chunk_config::tsan_build)
             {

@@ -87,8 +87,8 @@ struct alignas(64) DynSlot
  *          counter reset, so it may enter the next barrier at once. A thread
  *          reads the generation BEFORE it counts itself in: the generation
  *          cannot move before every thread, this one included, has counted.
- *          The notify costs nothing when nobody sleeps (libstdc++ counts the
- *          waiters). Replaces std::barrier<>, whose libstdc++ implementation
+ *          The notify costs a fence when nobody sleeps (wake_waiters();
+ *          libstdc++ counts the waiters). Replaces std::barrier<>, whose libstdc++ implementation
  *          sleeps almost at once: a futex wake-up cascade per barrier, ~0.4 ms
  *          at 160 threads.
  */

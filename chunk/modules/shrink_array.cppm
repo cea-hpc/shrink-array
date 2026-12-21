@@ -187,6 +187,7 @@ export namespace shrink_array
 // itself (chunk/internal/phase_hooks.h).
 using shrink_array::begin_parallel_phase;
 using shrink_array::finalize_barrier_phase;
+using shrink_array::compress_all;
 using shrink_array::finalize_parallel_phase;
 using shrink_array::finalize_parallel_phase_after_flush;
 using shrink_array::finalize_parallel_phase_only_flush;

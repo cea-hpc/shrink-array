@@ -50,6 +50,7 @@
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, make_filled: the candidate-flag rows
 #include "chunk/internal/same_value.h"                  // same_value
 #include "chunk/internal/chunk_size_policy.h"           // ChunkElems (candidate_elems)
+#include "chunk/internal/queue_flag.h"                  // queue_flag::try_queue (try_queue_chunk)
 
 namespace shrink_array
 {
@@ -245,6 +246,15 @@ class ProxyBaseFastCompPolicy
         {
             RowT{}.swap(candidate_flags[static_cast<std::size_t>(array_id)]);
         }
+    }
+
+    /// @brief Raise a chunk's queue flag, for a pass that lists the chunk itself
+    ///        (CompressCandidates::list_materialised()).
+    /// @return false when it was up: the chunk is in a list already.
+    [[nodiscard]] static bool try_queue_chunk(int array_id, int chunk_index) noexcept
+    {
+        return queue_flag::try_queue(
+            candidate_flags[static_cast<std::size_t>(array_id)][static_cast<std::size_t>(chunk_index)]);
     }
 
     /// @brief Write @p value at the offset @p ctx recorded, on the replay path.

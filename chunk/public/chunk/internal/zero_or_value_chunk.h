@@ -957,13 +957,8 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
      */
     Chunk(const Chunk& other);
 
-    /**
-     * @brief Copy assignment: copies the values pointer (shallow) AND the counters.
-     * @param other Chunk to copy from.
-     * @return *this.
-     * @see Chunk(const Chunk&) for why the counters must follow `values`.
-     */
-    Chunk<T>& operator=(const Chunk<T>& other);
+    /// @brief No assignment: the copy is shallow, two chunks would own one buffer.
+    Chunk<T>& operator=(const Chunk<T>& other) = delete;
 
     /*!
      * \brief Point this chunk's values at the shared first-constant buffer

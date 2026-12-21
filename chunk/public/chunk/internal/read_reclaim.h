@@ -109,7 +109,7 @@ namespace shrink_array::read_reclaim
 {
 
 /// @brief The protocol is compiled in: OpenMP builds only.
-inline constexpr bool enabled = build_config::threaded;
+inline constexpr bool enabled = chunk_config::concurrent_passes;
 
 /// @brief Pure reads are optimistic (see the file comment): they announce nothing.
 inline constexpr bool optimistic = enabled && chunk_config::optimistic_reads;

@@ -56,15 +56,22 @@ else()
 endif()
 
 # getting_started_ompt.cpp: the same program with plain `omp parallel for`
-# loops, no parallel_phase(), checked against a std::vector. Only with the
-# OMPT tool (Clang, oneAPI): the runtime marks the phases. Its source refuses to
-# compile without it (static_assert), and its test stops on a runtime that did
-# not load the tool (CHUNK_REQUIRE_OMPT=1) instead of passing without phases.
-# Headers only: the module is built with GCC 16, which has no OMPT.
+# loops, no parallel_phase(), checked against a std::vector. Only with a library
+# that sees the regions: the OMPT tool (Clang, oneAPI), or GCC's libgomp with
+# CHUNK_PHASES=auto. Its source refuses to compile elsewhere (static_assert),
+# and its test stops on a runtime that did not load the OMPT tool
+# (CHUNK_REQUIRE_OMPT=1) instead of passing without phases.
+# Headers only: its test is OpenMP's, the module's is getting_started.
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(_gs_ompt "${shrink_array_OMPT}")
+  if (shrink_array_AUTOMATIC_PHASES)
+    set(_gs_ompt ON)
+  endif()
 else()
   set(_gs_ompt "${CHUNK_HAVE_OMPT}")
+  if (CHUNK_AUTOMATIC_PHASES_HOOK)
+    set(_gs_ompt ON)
+  endif()
 endif()
 if (_gs_ompt)
   add_executable(getting_started_ompt getting_started_ompt.cpp)
@@ -74,7 +81,7 @@ if (_gs_ompt)
     set_property(TEST getting_started_ompt PROPERTY ENVIRONMENT "CHUNK_REQUIRE_OMPT=1;OMP_NUM_THREADS=8")
   endif()
 else()
-  message(STATUS "getting_started_ompt: not built (no OMPT tool: Clang or oneAPI, CHUNK_OPENMP=ON)")
+  message(STATUS "getting_started_ompt: not built (needs Clang or oneAPI with OMPT, or GCC with CHUNK_PHASES=auto)")
 endif()
 
 if (NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

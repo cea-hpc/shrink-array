@@ -34,6 +34,7 @@
 #include <ratio>         // std::milli
 #include <unordered_set> // std::unordered_set
 
+#include "chunk/internal/phase_hooks.h"                 // compress_all
 #include "chunk/zero_any_array.h"                       // zero_any::ArrayImpl, the class these bodies belong to
 #include "chunk/internal/type_state_registry.h"         // TypeStateRegistry::ensure_manager
 #include "chunk/internal/chunk_size_predictor.h"        // report_size_prediction
@@ -367,8 +368,10 @@ void zero_any::ArrayImpl<Derived>::clear_core()
             const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
 
             // Not for a work array torn down in a region: that pass walks every
-            // rank's list, of every type.
-            if (!own_rank && type_registry.has_candidates())
+            // rank's list, of every type. Nor without embedded compression: it
+            // empties the other arrays' lists uncompressed, and compress_all()
+            // is what they wait for.
+            if (chunk_config::embedded_compression && !own_rank && type_registry.has_candidates())
             {
                 type_registry.run_compress_pass(false);
             }
@@ -635,7 +638,14 @@ void zero_any::ArrayImpl<Derived>::make_block_compression()
 {
     if (!block_pass_refused_in_region())
     {
-        drain_candidates();
+        if constexpr (!chunk_config::write_marking)
+        {
+            compress_all(); // the lists are empty between the passes
+        }
+        else
+        {
+            drain_candidates();
+        }
     }
 }
 

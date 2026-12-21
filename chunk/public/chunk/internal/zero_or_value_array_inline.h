@@ -640,7 +640,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
             // (an inactive region of one thread included), where the other
             // ranks may still be writing.
             const bool in_region = CHUNK_PMP_IN_PARALLEL_REGION || CHUNK_PMP_LEVEL > 0;
-            if (!own_rank && !in_region && type_registry.has_candidates())
+            if (chunk_config::embedded_compression && !own_rank && !in_region && type_registry.has_candidates())
             {
                 type_registry.run_compress_pass(true);
             }

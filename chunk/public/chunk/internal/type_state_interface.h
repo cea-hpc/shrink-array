@@ -213,6 +213,8 @@ struct TypeStateInterface : public virtual TypeStateDynInterface<>, public virtu
     virtual void force_compress_all() const = 0;
     /// @brief Does any of the @p n_thr per-rank candidate lists hold a chunk?
     [[nodiscard]] virtual bool has_candidates(int n_thr) const = 0;
+    /// @brief Chunks in the first @p n_thr per-rank candidate lists; no thread writing.
+    [[nodiscard]] virtual std::size_t queued_candidates(int n_thr) const = 0;
     /// @brief Drain this type's compression-candidate backlog.
     /// @param apply true: compress the candidates found constant; false: walk
     ///        the lists without compressing (see TypeStateRegistry's).

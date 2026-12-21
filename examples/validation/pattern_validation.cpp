@@ -591,7 +591,16 @@ static void motif_state(const char* tname, long nch)
             e       = static_cast<T>(e + 5);
         }
         expect_same("L  compound += on motif chunks", arr2, ref2);
-        expect_eq("L  motif chunks materialised", materialised(arr2, 1), n_motif2);
+        if constexpr (shrink_array::chunk_config::write_marking)
+        {
+            expect_eq("L  motif chunks materialised", materialised(arr2, 1), n_motif2);
+        }
+        else
+        {
+            // The += gave every chunk the same new motif. The pass scans them all, not only
+            // those a write queued: all but the first sightings are on it.
+            expect_true("L  the new motif shared", materialised(arr2, 1) < n_motif2);
+        }
     }
     // L, by *=, /= and %=: apply_atomic_op(), not arithmetic_assign(). It took a
     // motif chunk for materialised and stored into the shared motif, which every
@@ -836,7 +845,9 @@ static void motif_compression(const char* tname, long nch)
     expect_same("M  written in order", arr, ref);
     const long nm = motif_chunks(arr, nch);
     println("  {:<44} {} of {}", "M  motif chunks", nm, nch);
-    expect_true("M  every chunk but the first sightings", nm >= nch - first_sightings && nm <= nch - 1);
+    // Without write_marking a second pass scans the first sighting again, and compresses it.
+    const long at_most = shrink_array::chunk_config::write_marking ? nch - 1 : nch;
+    expect_true("M  every chunk but the first sightings", nm >= nch - first_sightings && nm <= at_most);
     expect_eq("M  motifs registered", static_cast<long>(Region::stats().registered - before.registered), 1);
     {
         std::vector<T> out(static_cast<std::size_t>(n));
@@ -857,7 +868,14 @@ static void motif_compression(const char* tname, long nch)
         }
         write_some(arr, writes);
         expect_same("N  one write in every other chunk", arr, ref);
-        expect_eq("N  motif chunks left", motif_chunks(arr, nch), nm - hit);
+        if constexpr (shrink_array::chunk_config::write_marking)
+        {
+            expect_eq("N  motif chunks left", motif_chunks(arr, nch), nm - hit);
+        }
+        else
+        {
+            expect_true("N  motif chunks left, or on the new motif", motif_chunks(arr, nch) >= nm - hit); // as L
+        }
     }
 
     // O: random chunks: no motif is admitted (each is a first sighting).
@@ -891,7 +909,8 @@ static void motif_compression(const char* tname, long nch)
         write_range(arr, ref, 0, n);
         expect_same("P  the connectivity again", arr, ref);
         const long nm2 = motif_chunks(arr, nch);
-        expect_true("P  compressed again", nm2 >= nch - first_sightings && nm2 <= nch - 1);
+        println("  {:<44} {} of {}", "P  motif chunks again", nm2, nch);
+        expect_true("P  compressed again", nm2 >= nch - first_sightings && nm2 <= at_most);
     }
 
     // Q (dynamic geometry): the connectivity rechunked to twice, half, four times and

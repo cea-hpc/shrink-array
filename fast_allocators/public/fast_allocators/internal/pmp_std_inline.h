@@ -38,7 +38,7 @@ inline void pmp::std_backend::SpinBarrier::arrive_and_wait() noexcept
     {
         count_.store(n_, std::memory_order_relaxed);
         gen_.store(gen + 1U, std::memory_order_release);
-        gen_.notify_all();
+        wake_waiters(gen_);
         return;
     }
     if (spin_until(n_, [&]() noexcept { return gen_.load(std::memory_order_acquire) != gen; }))
@@ -111,7 +111,7 @@ bool pmp::std_backend::Pool::try_run(int n, Job& job)
     pending_.store(n - 1, std::memory_order_relaxed);
     const std::uint64_t gen = (word_.load(std::memory_order_relaxed) >> 16) + 1;
     word_.store((gen << 16) | static_cast<std::uint64_t>(n), std::memory_order_release);
-    word_.notify_all();
+    wake_waiters(word_);
     call(0);
     // Spin first (spin_budget_ns): the team's last worker is usually done
     // within microseconds of rank 0, and a futex wake-up costs more.
@@ -157,7 +157,7 @@ bool pmp::std_backend::Pool::try_run_launched(int n, TeamLauncher launch, Run& r
     arg_        = &job;
     pending_.store(joined, std::memory_order_relaxed);
     go_.store(gen, std::memory_order_release);
-    go_.notify_all();
+    wake_waiters(go_);
     call(0);
     if (spin_until(joined + 1, [this]() noexcept { return pending_.load(std::memory_order_acquire) == 0; }))
     {
@@ -195,7 +195,7 @@ inline void pmp::std_backend::Pool::join_task(std::uint64_t gen) noexcept
     p.call(rank);
     if (p.pending_.fetch_sub(1, std::memory_order_acq_rel) == 1)
     {
-        p.pending_.notify_one();
+        wake_waiters(p.pending_, false);
     }
 }
 
@@ -229,7 +229,7 @@ inline void pmp::std_backend::Pool::worker_loop(int rank, std::uint64_t seen) no
             call(rank);
             if (pending_.fetch_sub(1, std::memory_order_acq_rel) == 1)
             {
-                pending_.notify_one();
+                wake_waiters(pending_, false);
             }
         }
     }

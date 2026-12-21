@@ -39,6 +39,10 @@ void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_core(this co
                                                                          bool                passes_pre_check,
                                                                          Args&&... compression_args)
 {
+    if constexpr (!chunk_config::write_marking)
+    {
+        return;
+    }
     // Check if transition is valid for compression OR if memory changed unexpectedly (Race)
     // passes_pre_check (Is Valid) guards the entire check for performance.
     if (passes_pre_check &&
@@ -71,6 +75,10 @@ void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_before_store
                                                                                  InT<T>              first_value,
                                                                                  const T*            vals)
 {
+    if constexpr (!chunk_config::write_marking)
+    {
+        return;
+    }
     // passes_pre_check false makes the whole test a no-op: skip the read of the old
     // value too, which mark_for_compression_core() would not look at.
     if (!self.passes_mark_pre_check(new_value, first_value, second_val))
