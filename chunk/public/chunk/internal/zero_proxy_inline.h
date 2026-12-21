@@ -828,16 +828,13 @@ template <typename T>
 [[nodiscard]] int zero::PointerMap<T>::get_array_id(Key key) const noexcept
 {
     const internal::RegistryReadLock registry_lock(internal::registry_mutex());
-    for (const auto& [entry_key, arr] : vec_)
+    if (const int* const array_id = this->find_payload(key))
     {
-        if (entry_key == key)
-        {
-            return arr;
-        }
+        return *array_id;
     }
 
-    CHUNK_INVARIANT_FAILED("[zero::PointerMap get_array_id] key NOT FOUND: this={} size={} key={}", this, vec_.size(),
-                           key);
+    CHUNK_INVARIANT_FAILED("[zero::PointerMap get_array_id] key NOT FOUND: this={} size={} key={}", this,
+                           entries_.size(), key);
 }
 
 // ---------------------------------------------------------------------------
