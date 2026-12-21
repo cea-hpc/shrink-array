@@ -322,9 +322,10 @@ le même code que sur un `std::vector`.
 [`examples/getting_started/getting_started_ompt.cpp`](../examples/getting_started/getting_started_ompt.cpp)
 est le programme du §4 écrit ainsi : une même fonction remplit un `std::vector<double>` et un
 `zero_any::Array<double>`, et le programme vérifie qu'ils se relisent à l'identique. CMake ne le
-construit que contre une bibliothèque qui a l'outil OMPT, et son source refuse de compiler contre
-une bibliothèque OpenMP sans lui (un build série le compile : les pragmas sont alors ignorés) ;
-son test tourne avec `CHUNK_REQUIRE_OMPT=1`.
+construit que contre une bibliothèque qui voit les régions : avec l'outil OMPT ou, avec GCC,
+construite avec `-DCHUNK_AUTOMATIC_PHASES=ON` (plus bas). Son source refuse de compiler contre une
+autre bibliothèque OpenMP (un build série le compile : les pragmas sont alors ignorés) ; son test
+tourne avec `CHUNK_REQUIRE_OMPT=1`.
 
 **Sans OMPT, en ne compressant qu'entre les régions.** Un grand code compilé avec GCC peut avoir des
 centaines de régions `#pragma omp parallel` qu'on ne peut pas modifier. Construire alors la
@@ -352,16 +353,32 @@ bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque
 - Les autres règles restent : une seule équipe de premier niveau à la fois, et les points
   séquentiels ci-dessous.
 
-**Sans OMPT, avec la compression dans les régions.** `-DCHUNK_AUTOMATIC_PHASES=ON`, en gardant la
-compression en vol, fait avec la libgomp de GCC ce que fait OMPT avec Clang : les régions restent
-telles quelles, et la mémoire est rendue pendant qu'elles tournent. La bibliothèque définit devant
-celles de la libgomp les entrées des régions et des barrières, et y fait les appels de phase. Dans
-une région qu'elle ne verrait pas, une écriture différée serait rejouée trop tard, avec des valeurs
-fausses : un programme dont le `GOMP_parallel` vient d'une autre bibliothèque est donc arrêté à son
-premier tableau. Le programme n'a aucun appel de phase à faire ;
-`build_config::needs_explicit_phases` est faux. Une seule équipe de premier niveau à la fois, comme
-avec OMPT, que la seconde utilise les tableaux ou non. Un programme qui fait déjà les appels de phase
-peut les garder.
+**Sans OMPT, avec la compression dans les régions : GCC comme avec OMPT.**
+`-DCHUNK_AUTOMATIC_PHASES=ON`, en gardant la compression en vol, fait avec la libgomp de GCC ce que
+fait OMPT avec Clang : les régions restent telles quelles, et la mémoire est rendue pendant qu'elles
+tournent. `getting_started_ompt.cpp` compile et tourne alors avec GCC, sans modification. La
+bibliothèque définit devant celles de la libgomp les entrées des régions et des barrières, et y fait
+les appels de phase. Le programme n'a aucun appel de phase à faire
+(`build_config::needs_explicit_phases` est faux), et peut garder ceux qu'il a.
+
+OMPT est une interface standard, ceci n'en est pas une. Ce sur quoi cela repose, et ce qui arrive
+quand cela manque :
+
+- **Les noms des points d'entrée de la libgomp**, que GCC peut changer ou compléter. Une nouvelle
+  forme de région ne serait pas vue : une écriture différée y arrête le programme, dans tous les
+  builds, avec un message. Une nouvelle forme de barrière ne serait pas vue non plus, et cela **sans
+  message** : un thread pourrait lire, après cette barrière, la valeur d'avant l'écriture d'un autre.
+  Après un changement de GCC, lancer `automatic_phases_validation`, qui passe par les formes courantes
+  de région et de barrière.
+- **Le `GOMP_parallel` de la bibliothèque trouvé en premier.** Si une autre bibliothèque le définit
+  aussi (un profileur, une surcouche d'OpenMP), le programme est arrêté à son premier tableau. Une
+  libgomp liée statiquement est refusée aussi.
+- **GCC pour toute région qui utilise les tableaux.** Du code compilé par Clang ou Intel entre dans
+  ses régions par un autre runtime, que la bibliothèque ne voit pas.
+- **Une seule équipe de premier niveau à la fois**, comme avec OMPT, que la seconde utilise les
+  tableaux ou non.
+
+Là où Clang ou oneAPI est possible, préférer OMPT.
 
 **Les points séquentiels.** Tout ce qui reconstruit le stockage d'un tableau est un point
 séquentiel : `resize()`, `reserve()`, `push_back()` au-delà de la capacité, `clear()`,

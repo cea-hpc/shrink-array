@@ -16,8 +16,8 @@
 
 /**
  * @file automatic_phases_validation.cpp
- * @brief Embedded compression with no phase call in the program: every form of parallel region,
- *        every barrier, against a std::vector.
+ * @brief Embedded compression with no phase call in the program: the common forms of parallel
+ *        region and barrier, against a std::vector.
  *
  * @details The library makes the phase calls itself, from the OMPT callbacks or by interposing
  *          libgomp's entry points (gomp_region_end.cpp, CHUNK_AUTOMATIC_PHASES). Each case
@@ -231,6 +231,114 @@ const std::vector<Case>& cases()
                  }
              }
              return 0L;
+         }},
+        {"single copyprivate",
+         [](Array<int>& arr, int r)
+         {
+             long bad = 0;
+#pragma omp parallel reduction(+ : bad)
+             {
+#pragma omp for schedule(static, 13) nowait
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r, i);
+                 }
+#pragma omp barrier
+#pragma omp for schedule(static, 29) nowait
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r + 1, i);
+                 }
+                 int seen = 0;
+#pragma omp single copyprivate(seen)
+                 {
+                     seen = 1;
+                 }
+                 bad += seen == 1 ? 0 : 1;
+#pragma omp barrier
+                 bad += wrong_inside(arr, r + 1);
+             }
+             return bad;
+         }},
+        {"cancellable barrier and loop",
+         [](Array<int>& arr, int r)
+         {
+             long bad = 0;
+#pragma omp parallel reduction(+ : bad)
+             {
+#pragma omp for schedule(static, 13) nowait
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r, i);
+                 }
+#pragma omp cancel parallel if (r < 0)
+#pragma omp barrier
+                 bad += wrong_inside(arr, r);
+#pragma omp barrier
+#pragma omp for schedule(static, 29)
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r + 1, i);
+                 }
+                 bad += wrong_inside(arr, r + 1);
+             }
+             return bad;
+         }},
+        {"reduction of tasks",
+         [](Array<int>& arr, int r)
+         {
+             long bad = 0;
+             int  sum = 0; // shared: a reduction variable of the loop
+#pragma omp parallel reduction(+ : bad)
+             {
+#pragma omp for schedule(static, 13) reduction(task, + : sum)
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r, i);
+                     sum += 0;
+                 }
+                 bad += wrong_inside(arr, r);
+#pragma omp barrier
+#pragma omp for schedule(static, 29)
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r + 1, i);
+                 }
+             }
+             return bad + sum;
+         }},
+        {"taskgroup, taskwait depend",
+         [](Array<int>& arr, int r)
+         {
+             long bad = 0;
+#pragma omp parallel reduction(+ : bad)
+             {
+#pragma omp single
+                 {
+#pragma omp taskgroup
+                     for (int part = 0; part < 16; ++part)
+                     {
+#pragma omp task     firstprivate(part) shared(arr)
+                         for (int i = part; i < n_items; i += 16)
+                         {
+                             arr[i] = value(r, i);
+                         }
+                     }
+                     bad += wrong_inside(arr, r);
+                     int token = 0;
+#pragma omp task     depend(out : token) shared(arr, token)
+                     {
+                         for (int i = 0; i < n_items; ++i)
+                         {
+                             arr[i] = value(r + 1, i);
+                         }
+                         token = 1;
+                     }
+#pragma omp taskwait depend(in : token)
+                     bad += wrong_inside(arr, r + 1);
+                 }
+             }
+             return bad;
          }},
         {"a nested region inside",
          [](Array<int>& arr, int r)

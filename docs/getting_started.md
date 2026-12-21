@@ -313,8 +313,9 @@ code as on a `std::vector`.
 [`examples/getting_started/getting_started_ompt.cpp`](../examples/getting_started/getting_started_ompt.cpp)
 is the program of §4 written that way: one function fills a `std::vector<double>` and a
 `zero_any::Array<double>`, and the program checks that they read back the same. CMake builds it
-only against a library with the OMPT tool, and its source refuses to compile against an OpenMP
-library without it (a serial build compiles it: the pragmas are then ignored); its test runs with
+only against a library that sees the regions: with the OMPT tool, or, with GCC, built with
+`-DCHUNK_AUTOMATIC_PHASES=ON` (below). Its source refuses to compile against another OpenMP library
+(a serial build compiles it: the pragmas are then ignored); its test runs with
 `CHUNK_REQUIRE_OMPT=1`.
 
 **Without OMPT, compressing between the regions only.** A large program compiled with GCC may have
@@ -341,15 +342,28 @@ defines in front of libgomp's. The program calls nothing.
   program must agree on it. The program reads it in `chunk_config::embedded_compression`.
 - The other rules hold: one top-level team at a time, and the sequential points below.
 
-**Without OMPT, compressing during the regions.** `-DCHUNK_AUTOMATIC_PHASES=ON`, with embedded
-compression left on, does with GCC's libgomp what OMPT does with Clang: the regions stay as they
-are, and memory is given back while they run. The library defines libgomp's entry points for the
-regions and the barriers in front of the runtime's, and makes the phase calls there. A deferred
-write would replay late, with wrong values, in a region it did not see: a program whose
-`GOMP_parallel` comes from another library is therefore stopped at its first array. The program
-needs no phase call of its own; `build_config::needs_explicit_phases` is false. One top-level team
-at a time, as with OMPT, whether or not the second one uses the arrays. A program that already makes the phase calls may keep
-them.
+**Without OMPT, compressing during the regions: GCC as with OMPT.** `-DCHUNK_AUTOMATIC_PHASES=ON`,
+with embedded compression left on, does with GCC's libgomp what OMPT does with Clang: the regions stay
+as they are, and memory is given back while they run. `getting_started_ompt.cpp` then compiles and
+runs with GCC, unchanged. The library defines libgomp's entry points for the regions and the barriers
+in front of the runtime's, and makes the phase calls there. The program needs no phase call of its own
+(`build_config::needs_explicit_phases` is false), and may keep those it has.
+
+OMPT is a standard interface; this is not. What it rests on, and what happens when it fails:
+
+- **The names of libgomp's entry points**, which GCC may change or add to. A new form of region would
+  not be seen: a write deferred there stops the program, in every build, with a message. A new form of
+  barrier would not be seen either, and that has **no message**: a thread may then read, after that
+  barrier, the value from before another thread's write. After a change of GCC, run
+  `automatic_phases_validation`, which crosses the common forms of region and
+  barrier.
+- **The library's `GOMP_parallel` found first.** If another library defines it too (a profiler, an
+  OpenMP shim), the program is stopped at its first array. libgomp linked statically is refused too.
+- **GCC for every region that uses the arrays.** Code compiled by Clang or Intel enters its regions
+  through another runtime, which the library does not see.
+- **One top-level team at a time**, as with OMPT, whether or not the second one uses the arrays.
+
+Where Clang or oneAPI is possible, prefer OMPT.
 
 **Sequential points.** Everything that rebuilds an array's storage is a sequential point:
 `resize()`, `reserve()`, `push_back()` beyond the capacity, `clear()`, `assign()`, `swap()`,

@@ -30,8 +30,10 @@ unset(_shrink_array_name)
 #   shrink_array_OPENMP        built with OpenMP (consumers are compiled with it too)
 #   shrink_array_THREADS       the threading backend: openmp, std or serial
 #   shrink_array_OMPT          built with the OMPT tool (no phase brackets needed)
+#   shrink_array_AUTOMATIC_PHASES  the same with GCC's libgomp (CHUNK_AUTOMATIC_PHASES)
 #   shrink_array_STD_ALLOC     chunk buffers from the standard allocator
-foreach(_shrink_array_var IN ITEMS STATIC_SIZES DEFAULT_SIZE HAS_DYN OPENMP THREADS OMPT STD_ALLOC)
+foreach(_shrink_array_var IN ITEMS STATIC_SIZES DEFAULT_SIZE HAS_DYN OPENMP THREADS OMPT AUTOMATIC_PHASES
+                             STD_ALLOC)
   set(shrink_array_${_shrink_array_var} "${chunk_${_shrink_array_var}}")
 endforeach()
 unset(_shrink_array_var)

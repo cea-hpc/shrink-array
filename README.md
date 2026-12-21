@@ -140,9 +140,11 @@ fill(a, n);                          // the same loop: no parallel_phase(), no p
 ```
 
 [examples/getting_started/getting_started_ompt.cpp](examples/getting_started/getting_started_ompt.cpp)
-is that program, which then compares the two arrays element by element. It needs an OMPT
-build: it does not compile against a library built with GCC's libgomp, where the phases would
-never be marked.
+is that program, which then compares the two arrays element by element. It runs with
+**Clang or oneAPI** (OMPT), and with **GCC** if the library is built with `CHUNK_AUTOMATIC_PHASES=ON`:
+libgomp has no OMPT, so the library then puts itself in front of libgomp's entry points, which carries
+[some risks](docs/getting_started.md). Against any other OpenMP build it does not compile: the
+phases would never be marked.
 
 **With TBB: `shrink_array::tbb::parallel_for`.** Built with the std backend
 (`-DCHUNK_THREADS=std`, Spack `threads=std`), the library takes writes from TBB's threads.

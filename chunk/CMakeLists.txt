@@ -120,6 +120,7 @@ if (CHUNK_AUTOMATIC_PHASES AND CHUNK_EMBEDDED_COMPRESSION AND CHUNK_OMP AND NOT 
     message(FATAL_ERROR "CHUNK_AUTOMATIC_PHASES needs GCC's libgomp on Linux, or an OpenMP runtime with OMPT")
   endif()
   set(CHUNK_AUTOMATIC_PHASES_HOOK ON)
+  set(CHUNK_AUTOMATIC_PHASES_HOOK ON PARENT_SCOPE) # examples/getting_started
   message(STATUS "CHUNK_AUTOMATIC_PHASES → phase calls from libgomp's regions and barriers")
 endif()
 

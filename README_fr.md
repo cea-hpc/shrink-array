@@ -45,8 +45,8 @@ change :
      a[i] = field(i);
 ```
 
-(Le `#pragma omp parallel for` seul demande un build OMPT ; avec le `libgomp` de GCC,
-ouvrez la région avec `parallel_phase()`, voir [Un premier programme, parallèle et multi-thread](#un-premier-programme-parallèle-et-multi-thread).)
+(Le `#pragma omp parallel for` seul demande un build OMPT ou, avec le `libgomp` de GCC, une bibliothèque
+construite avec `CHUNK_AUTOMATIC_PHASES=ON` ; sinon, ouvrez la région avec `parallel_phase()`, voir [Un premier programme, parallèle et multi-thread](#un-premier-programme-parallèle-et-multi-thread).)
 
 ![Mémoire du process au banc de référence : std::vector 125,9 Go, zero 40,2 Go, zero_or_value 17,3 Go, zero_any 7,26 Go](docs/images/memory_bench_fr.png)
 
@@ -142,9 +142,11 @@ fill(a, n);                          // la même boucle : ni parallel_phase(), n
 ```
 
 [examples/getting_started/getting_started_ompt.cpp](examples/getting_started/getting_started_ompt.cpp)
-est ce programme, qui compare ensuite les deux tableaux élément par élément. Il demande un build
-OMPT : il ne compile pas contre une bibliothèque construite avec la libgomp de GCC, où les phases
-ne seraient jamais marquées.
+est ce programme, qui compare ensuite les deux tableaux élément par élément. Il tourne avec
+**Clang ou oneAPI** (OMPT), et avec **GCC** si la bibliothèque est construite avec
+`CHUNK_AUTOMATIC_PHASES=ON` : la libgomp n'a pas OMPT, la bibliothèque se place donc devant ses
+points d'entrée, ce qui comporte [quelques risques](docs/getting_started_fr.md). Contre tout autre
+build OpenMP il ne compile pas : les phases ne seraient jamais marquées.
 
 **Avec TBB : `shrink_array::tbb::parallel_for`.** Construite avec le backend std
 (`-DCHUNK_THREADS=std`, Spack `threads=std`), la bibliothèque accepte les écritures des threads
@@ -423,7 +425,9 @@ Les options CMake (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   est un point séquentiel. Utiliser les tableaux depuis des threads OpenMP ; une équipe de plus
   de 256 threads et de plus que les cœurs demande `CHUNK_THREAD_CAPACITY` fixé avant le premier
   tableau ; sans OMPT (le `libgomp` de GCC), ouvrir les
-  régions par `parallel_phase()`.
+  régions par `parallel_phase()` ou, si on ne peut pas les modifier, construire la bibliothèque avec
+  `CHUNK_AUTOMATIC_PHASES=ON` ([getting_started_fr.md](docs/getting_started_fr.md), section 5,
+  compare les options).
 - **Un seul état par processus** : l'état de la bibliothèque -- registres de types, allocateurs,
   structures par thread, la phase -- est celui du processus, partagé par toutes les parties du
   programme qui l'utilisent : une seule équipe de premier niveau qui écrit des tableaux à la fois
