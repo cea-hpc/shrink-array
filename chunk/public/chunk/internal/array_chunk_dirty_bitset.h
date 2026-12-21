@@ -147,21 +147,6 @@ class DirtyBitsetSupport<Derived, true>
 
   protected:
     /**
-     * @brief Allocate a fresh, all-clear bitset for @p chunk_count chunks.
-     * @param chunk_count number of chunks the owning array now has
-     * @note Drops whatever bits were set: the creation / full-resize paths call
-     *       this exactly where the chunk list itself is rebuilt.
-     */
-    void alloc_dirty_bitset(int chunk_count)
-    {
-        n_words_ = words_for(chunk_count);
-        // + 1: the "some bit was set" flag (any_marked_word), after the bits.
-        // Built whole (atomic words are not movable), all clear, by a team for
-        // a large array.
-        bitset_ = parallel_storage_init::make_filled<PaddedDirtyWord>(static_cast<std::size_t>(n_words_) + 1);
-    }
-
-    /**
      * @brief Reallocates and copies the dirty bitset during resize.
      * @param old_chunk_count chunk count the current bitset was sized for
      * @param new_chunk_count chunk count to size the new bitset for
@@ -260,10 +245,6 @@ class DirtyBitsetSupport<Derived, false>
   protected:
     /// @name No-op verbs (no bitset in this mode)
     /// @{
-    static void alloc_dirty_bitset(int /*chunk_count*/) noexcept
-    {
-        // no bitset in this mode: nothing to mark, size or clear
-    }
     static void reallocate_dirty_bitset(int /*old_chunk_count*/, int /*new_chunk_count*/) noexcept
     {
         // no bitset in this mode: nothing to mark, size or clear

@@ -22,6 +22,7 @@
 #include <algorithm>   // std::min, std::max (push_back)
 #include <iterator>    // std::forward_iterator, std::distance (assign)
 #include <limits>      // std::numeric_limits (push_back)
+#include <new>         // std::bad_alloc (resize_storage)
 #include <stdexcept>   // std::out_of_range (at()), std::length_error (check_length)
 #include <string>      // std::string (check_length's message)
 #include <type_traits> // std::is_signed_v (check_length)
@@ -72,8 +73,15 @@ void ArrayChunkBase<Derived>::create(IndexType sz)
     TypeStateRegistry::ensure_manager<ManagerType>();
 
     create_common();
-
-    derived().rebuild_storage(sz);
+    try
+    {
+        derived().rebuild_storage(sz);
+    }
+    catch (...)
+    {
+        undo_construction();
+        throw;
+    }
 }
 
 template <typename Derived>
@@ -83,13 +91,78 @@ void ArrayChunkBase<Derived>::create_common()
 
     chunk_config::CheckNaN<chunk_config::do_check>::update(true);
 
-    derived().pre_create_hook();
-    internal::ArrayUsers<ChunkType>::resize(internal::ArrayIds<ChunkType>::count());
+    const int array_id = internal::ArrayIds<ChunkType>::take();
+    try
+    {
+        internal::ArrayUsers<ChunkType>::resize(internal::ArrayIds<ChunkType>::count());
 
-    // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
-    // its array_* containers (array_second_value, ...) even without OpenMP; for
-    // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
-    ProxyType::resize_chunk_tables(internal::ArrayIds<ChunkType>::count());
+        // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
+        // its array_* containers (array_second_value, ...) even without OpenMP; for
+        // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
+        ProxyType::resize_chunk_tables(internal::ArrayIds<ChunkType>::count());
+        derived().pre_create_hook(array_id);
+    }
+    catch (...)
+    {
+        internal::ArrayIds<ChunkType>::give_back(array_id);
+        throw;
+    }
+}
+
+template <typename Derived>
+void ArrayChunkBase<Derived>::undo_construction() noexcept
+{
+    derived().clear();
+    if constexpr (!is_zero_any_family_v<ChunkType>) // zero_any's clear() did it
+    {
+        ProxyType::release_chunk_tables(ProxyType::array_registry->get_array_id(this->registry_key()));
+    }
+    retire_identity();
+}
+
+template <typename Derived>
+template <typename SizeTables>
+int ArrayChunkBase<Derived>::resize_storage(IndexType count, SizeTables&& size_tables)
+{
+    const int old_chunk_count = chunk_count_;
+    const int new_chunk_count = chunks_for(count);
+
+    if (new_chunk_count >= old_chunk_count)
+    {
+        this->await_chunk_readers();
+        parallel_storage_init::resize_unfilled(chunk_list_, static_cast<std::size_t>(new_chunk_count));
+        this->reallocate_dirty_bitset(old_chunk_count, new_chunk_count);
+        // An array built empty (the default) only becomes worth its own slabs here.
+        this->assign_alloc_key(new_chunk_count);
+        size_tables(old_chunk_count, new_chunk_count);
+
+        // Nothing throws from here on.
+        chunk_count_ = new_chunk_count;
+        set_element_count(count);
+    }
+    else
+    {
+        chunk_count_ = new_chunk_count;
+        set_element_count(count);
+        // Release the dropped chunks' buffers NOW (~Chunk() releases nothing, and the
+        // teardown loops stop at chunk_count_). The caller's pass left none of them queued.
+        derived().release_chunk_range(new_chunk_count, old_chunk_count);
+        this->await_chunk_readers();
+        chunk_list_.resize(static_cast<std::size_t>(new_chunk_count));
+        try
+        {
+            this->reallocate_dirty_bitset(old_chunk_count, new_chunk_count);
+            size_tables(old_chunk_count, new_chunk_count);
+        }
+        catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): the longer tables serve
+        {
+        }
+    }
+    // The compression threshold and the reuse budget follow the chunks alive.
+    ManagerType::inc_total_chunk_create(new_chunk_count - old_chunk_count);
+    ManagerType::compute_max_parked_buffers();
+    ManagerType::compute_size_max_number_of_chunk_to_check_compress();
+    return old_chunk_count;
 }
 
 template <typename Derived>

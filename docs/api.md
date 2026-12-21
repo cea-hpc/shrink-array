@@ -110,8 +110,9 @@ Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an 
 `std::out_of_range`, a negative size `std::length_error`; the array is unchanged. **Running out of
 memory is fatal**: a write to a compressed chunk may need a buffer, and when the system refuses
 one the program stops with a message, whatever the thread, with no exception to catch.
-`resize()` and the constructors may throw `std::bad_alloc` for the array's own tables; the array
-is then in an unspecified state: end the program, do not go on with it.
+`resize()`, `reserve()`, `push_back()` and the constructors throw `std::bad_alloc` when the array's
+own per-chunk tables cannot be allocated; the array then keeps its elements, its size and its
+capacity. Shrinking does not throw.
 
 ## 4. The write proxy
 

@@ -146,7 +146,6 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
 
     // Re-export the mixin verbs so the container's own surface is unchanged for
     // callers (and for the derived arrays, which use them unqualified).
-    using Core::alloc_dirty_bitset;
     using Core::clear_all_dirty_bitsets;
     using Core::clear_dirty_bitset;
     using Core::is_chunk_dirty;
@@ -894,11 +893,37 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
 
     /**
      * @brief Creation steps common to every variant, run from the derived constructors.
-     * @details Resets the chunk counter, re-arms the NaN checker, calls the
-     *          variant's pre_create_hook() and sizes the proxy's per-array tables
-     *          for this array's identity.
+     *
+     * @details Resets the chunk counter, re-arms the NaN checker, takes an array_id,
+     *          sizes the per-array tables for it, then has the variant register it
+     *          (pre_create_hook()). An exception leaves nothing registered.
      */
     void create_common();
+
+    /**
+     * @brief What the destructor does, for a constructor that throws once the
+     *        array is registered: no destructor runs then, and the registry
+     *        would keep the address of a dead array.
+     */
+    void undo_construction() noexcept;
+
+    /**
+     * @brief Give the array @p count elements' worth of chunks: the part of the
+     *        constructors and of resize() the variants share.
+     *
+     * @details Growing, every allocation comes first and the array changes last:
+     *          std::bad_alloc leaves its elements, size and capacity as they were
+     *          (tables longer than its chunk count, which nothing reads past it).
+     *          Shrinking does not fail: a table that cannot be reallocated
+     *          shorter is kept.
+     *
+     * @param count       The new element count.
+     * @param size_tables Called with (old, new) chunk counts: sizes the variant's
+     *                    per-chunk tables, and takes what else a first chunk needs.
+     * @return The old chunk count. The caller constructs the chunks from there on.
+     */
+    template <typename SizeTables>
+    int resize_storage(IndexType count, SizeTables&& size_tables);
 
     /**
      * @brief The destructors' last step on the shared state: drop the registry

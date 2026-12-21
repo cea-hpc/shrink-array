@@ -22,10 +22,9 @@
 #include "chunk/config.h"                    // build_config::not_threaded, chunk_config::use_fast_block_compression
 #include "chunk/internal/chunk_traits.h"     // is_zero_any_family_v
 #include "chunk/internal/in_t.h"             // InT<T>
-#include "chunk/internal/parallel_storage_init.h" // resize_unfilled (chunk_list_)
-#include "chunk/internal/pmp_chunk.h"             // CHUNK_PMP_IN_PARALLEL_REGION, pmp::team
-#include "chunk/internal/read_reclaim.h" // read_reclaim::PassScope (perform_compression / compress in a region)
-#include "chunk/phases.h"                // compress_all
+#include "chunk/internal/pmp_chunk.h"        // CHUNK_PMP_IN_PARALLEL_REGION, pmp::team
+#include "chunk/internal/read_reclaim.h"     // read_reclaim::PassScope (perform_compression / compress in a region)
+#include "chunk/phases.h"                    // compress_all
 
 namespace shrink_array
 {
@@ -120,11 +119,13 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
     }
 
   protected:
-    /// @brief The part of resize() both second-value variants share: compress the
-    ///        pending candidates, drain the deferred ops, then grow or shrink
-    ///        chunk_list_ (with its dirty bitset and the manager's counters).
-    ///        The variant's resize() materialises or seeds the new chunks.
-    void resize_common(IndexType newsz)
+    /// @brief The part of resize() both second-value variants share: drain the
+    ///        deferred ops, compress the pending candidates, then
+    ///        ArrayChunkBase::resize_storage() with @p size_tables. The variant's
+    ///        resize() materialises or seeds the new chunks.
+    /// @return The old chunk count.
+    template <typename SizeTables>
+    int resize_common(IndexType newsz, SizeTables&& size_tables)
     {
         // Drain deferred ops on the CURRENT chunks while chunk_count, chunk_list_ and the dirty
         // bitset still have the OLD size (after chunk_count grows, is_chunk_dirty(j) would read
@@ -157,41 +158,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
             }
         }
 
-        const int old_chunk_count = chunk_count_;
-        this->set_element_count(newsz);
-        chunk_count_ = this->chunks_for(newsz);
-
-        if (chunk_count_ < old_chunk_count)
-        {
-            // Shrink: release the chunks past the new end NOW (same release as clear_core()).
-            // Do not return early keeping them: teardown loops stop at chunk_count, so their
-            // buffers would leak. The pass above left none of them referenced.
-            derived().release_chunk_range(chunk_count_, old_chunk_count);
-            this->await_chunk_readers();
-            chunk_list_.resize(static_cast<std::size_t>(chunk_count_));
-            Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
-
-            // Fewer chunks alive: so is the count the compression threshold and reuse budget use.
-            ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-            ManagerType::compute_max_parked_buffers();
-            ManagerType::compute_size_max_number_of_chunk_to_check_compress();
-            return;
-        }
-        if (chunk_count_ == old_chunk_count)
-        {
-            return;
-        }
-
-        this->await_chunk_readers();
-        parallel_storage_init::resize_unfilled(chunk_list_, static_cast<std::size_t>(chunk_count_));
-        Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
-
-        ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-        ManagerType::compute_max_parked_buffers();
-        ManagerType::compute_size_max_number_of_chunk_to_check_compress();
-        // An array built empty (the default) only becomes worth its own slabs
-        // here; idempotent for one that already has a key.
-        this->assign_alloc_key();
+        return this->resize_storage(newsz, size_tables);
     }
 };
 

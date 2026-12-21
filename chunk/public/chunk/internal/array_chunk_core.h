@@ -103,8 +103,8 @@ struct RechunkStorageScope
 // chunk_list_'s allocator is NoInitAllocator (parallel_storage_init.h): resize() only
 // reserves, and the init loops construct each chunk (ArrayChunkCore::construct_chunk) on
 // the thread that initialises it -- first touch and NUMA placement there, not a serial
-// value-init sweep on the calling thread. The resize sites and their init loops:
-// zero::Array*::create (through acquire_chunk_list) and zero::Array*::resize.
+// value-init sweep on the calling thread. The resize site: ArrayChunkBase::resize_storage();
+// the init loops: rebuild_storage() and resize() of each variant.
 
 namespace internal
 {
@@ -339,22 +339,9 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 
     /// @brief Give this array its own allocator set if it is worth a slab per
     ///        rank; registers allocators, reuse lists and their budget with the
-    ///        manager. Call from rebuild_storage() once chunk_count is known
-    ///        (sequential). Idempotent for an array that already has a key.
-    void assign_alloc_key();
-
-    /**
-     * @brief Size chunk_list_ to @p count chunks (reserve only: see construct_chunk()).
-     *
-     * @details Always a buffer of its own: a re-chunk's new storage no longer takes
-     *          the buffer the previous re-chunk's old storage left. That spare (the
-     *          former CHUNK_RECHUNK_REUSE_LIST) outlived the re-chunk, one per chunk
-     *          type, and a coarsening -- which needs a SMALLER list -- took a buffer
-     *          up to four times too large and kept it resident whole: the old
-     *          geometry's chunk_list_ never came back.
-     * @param count the chunk count
-     */
-    void acquire_chunk_list(std::size_t count);
+    ///        manager (sequential). Idempotent for an array that already has a key.
+    /// @param chunk_count The chunk count the array is about to have.
+    void assign_alloc_key(int chunk_count);
 
     /**
      * @brief Construct chunk @p index of chunk_list_ in place, value-initialised.

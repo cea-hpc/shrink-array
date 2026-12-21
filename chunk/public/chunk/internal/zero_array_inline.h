@@ -49,40 +49,30 @@ namespace shrink_array
 template <ArrayChunkElement T, typename IntType>
 void zero::Array<T, IntType>::rebuild_storage(IntType sz)
 {
-    if (sz)
+    if (!sz)
     {
-        if (this->size_policy_.size())
-        {
-            chunk_count_ = this->chunks_for(sz);
-            Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_max_parked_buffers();
-            Manager::compute_size_max_number_of_chunk_to_check_compress();
-
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                Proxy<T>::resize_chunk_tables(this->array_id_, chunk_count_);
-            }
-        }
-        else if (sz && !this->size_policy_.size())
-        {
-            CHUNK_INVARIANT_FAILED("create({} elements): the chunk size is 0 (no geometry set)", sz);
-        }
-
-        if (chunk_count_)
-        {
-            this->acquire_chunk_list(static_cast<std::size_t>(chunk_count_));
-            this->alloc_dirty_bitset(chunk_count_);
-            this->assign_alloc_key(); // own slabs if large enough (see alloc_key_)
-
-            // A team of its own outside a region; the calling thread inside one
-            // (an orphaned `omp for` would initialise 1/N of an array created by
-            // each thread, and hang one created under `omp single`).
-            parallel_storage_init::for_each_chunk(chunk_count_,
-                                                  [this](int i) { this->construct_chunk(i).init_values_const_val(); });
-        }
+        return;
     }
+    if (!this->size_policy_.size())
+    {
+        CHUNK_INVARIANT_FAILED("create({} elements): the chunk size is 0 (no geometry set)", sz);
+    }
+    this->resize_storage(sz, [this](int /*old_count*/, int count) { size_chunk_tables(count); });
 
-    this->set_element_count(sz);
+    // A team of its own outside a region; the calling thread inside one
+    // (an orphaned `omp for` would initialise 1/N of an array created by
+    // each thread, and hang one created under `omp single`).
+    parallel_storage_init::for_each_chunk(chunk_count_,
+                                          [this](int i) { this->construct_chunk(i).init_values_const_val(); });
+}
+
+template <ArrayChunkElement T, typename IntType>
+void zero::Array<T, IntType>::size_chunk_tables(int chunk_count)
+{
+    if constexpr (chunk_config::use_fast_block_compression)
+    {
+        Proxy<T>::resize_chunk_tables(this->array_id_, chunk_count);
+    }
 }
 
 template <ArrayChunkElement T, typename IntType>
@@ -408,39 +398,9 @@ void zero::Array<T, IntType>::resize(IntType newsz)
         this->drain_candidates(); // not make_block_compression(): resize() may run in a region
     }
 
-    const auto& registry = *Proxy<T>::array_registry;
-
-    const int array_id = registry.get_array_id(this->registry_key());
-
     const IntType old_size = m_size_; // the stale-tail reset at the end
-
-    this->set_element_count(newsz);
-
-    const int old_chunk_count = chunk_count_;
-
-    chunk_count_ = this->chunks_for(newsz);
-
-    // Shrink: ~Chunk() releases nothing, so release the dropped chunks' buffers
-    // first (the pass above emptied the candidate lists).
-    if (chunk_count_ < old_chunk_count)
-    {
-        release_chunk_range(chunk_count_, old_chunk_count);
-    }
-
-    this->await_chunk_readers();
-    parallel_storage_init::resize_unfilled(chunk_list_, static_cast<std::size_t>(chunk_count_));
-    Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
-
-    if constexpr (chunk_config::use_fast_block_compression)
-    {
-        Proxy<T>::resize_chunk_tables(array_id, chunk_count_);
-    }
-    Manager::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-    Manager::compute_max_parked_buffers();
-    Manager::compute_size_max_number_of_chunk_to_check_compress();
-    // An array built empty (the default) only becomes worth its own slabs
-    // here; idempotent for one that already has a key.
-    this->assign_alloc_key();
+    const int     old_chunk_count =
+        this->resize_storage(newsz, [this](int /*old_count*/, int count) { size_chunk_tables(count); });
 
     // The new chunks [old_chunk_count, chunk_count): a team of its own outside a
     // region, the calling thread inside one -- never an orphaned `omp for`

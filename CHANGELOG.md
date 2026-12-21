@@ -145,6 +145,9 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
+  each time an array is built, resized or destroyed. With 10,000 live `zero_or_value` arrays a
+  `resize()` took 28.7 us, now 1.1. No change with a few arrays; `zero_any` had such a map.
 - `push_back()` / `emplace_back()` past the capacity double it, as `std::vector`'s, instead of adding
   one chunk: without `reserve()` the cost was quadratic (64 M zeros in `zero_any@256`: 13.6 s, now
   0.22 s). The spare chunks hold no buffer, only their descriptor and table slots; `capacity()` can
@@ -160,7 +163,6 @@ the tag's checksum to the recipe.
   as long as the largest number of arrays alive at once; they grew with every array ever built
   (constructions, copies, moves, the temporary of `rechunk_to()`), and kept 28 bytes each for `zero`
   and `zero_or_value`, 92 for `zero_any`. New harness `array_id_reuse_validation`.
-
 - `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
   really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
   when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the
@@ -311,6 +313,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `resize()`, `reserve()` and `push_back()` past the capacity, when memory runs out: the array keeps
+  its elements, size and capacity, and `std::bad_alloc` can be caught. The size and the chunk count
+  were changed before the allocations: the array's destructor then read past its chunk list and
+  crashed. A constructor that throws no longer leaves a dead array registered. New harness
+  `alloc_failure_validation`.
 - `compile_all.sh --tmp` refuses a directory that is a link, belongs to another user or is
   writable by others: it runs scripts from it, under a name anyone can guess in `/tmp`.
 - CI: a GCC build with `CHUNK_PHASES=auto` on every push; `getting_started_ompt` runs wherever it

@@ -26,7 +26,6 @@
 #include "chunk/internal/zero_chunk.h"          // Chunk<T>
 #include "chunk/internal/read_reclaim.h"        // read_reclaim::PassScope (perform_compression / compress in a region)
 #include "chunk/internal/array_chunk_base.h"    // ArrayChunkBase
-#include "chunk/internal/array_ids.h"           // ArrayIds (pre_create_hook)
 #include "chunk/internal/zero_array_parallel.h" // FastBlockSupport -- fast-block-only mixin
 #include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport
 #include "chunk/internal/array_chunk_rechunk_hooks.h"   // RechunkHooks — CHUNK_DYNAMIC-only mixin
@@ -66,15 +65,13 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using Hooks    = RechunkHooks<Array>;
 
     /// @brief Claim this array's identity before its storage is built:
-    ///        take a free array_id and register its address, which
+    ///        register its address under @p array_id, which
     ///        every per-array metadata table is then indexed by. Called by
     ///        create() through ArrayChunkBase.
-    void pre_create_hook()
+    void pre_create_hook(int array_id)
     {
-        auto& registry = *Proxy<T>::array_registry;
-
-        this->array_id_ = internal::ArrayIds<ChunkType>::take();
-        registry.insert(this->registry_key(), this->array_id_);
+        this->array_id_ = array_id;
+        Proxy<T>::array_registry->insert(this->registry_key(), array_id);
     }
 
     /// @brief Storage (re)allocation at the current active geometry, WITHOUT
@@ -82,6 +79,9 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     ///        rechunk_to().
     /// @param sz element count to allocate for
     void rebuild_storage(IntType sz);
+
+    /// @brief Size this array's per-chunk tables (the candidate flags) for @p chunk_count chunks.
+    void size_chunk_tables(int chunk_count);
 
     /// @brief Storage teardown shared by clear() and rechunk_to(): everything
     ///        clear() does except the pre-drain stats. Parks buffers by THIS

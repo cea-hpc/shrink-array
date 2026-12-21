@@ -719,7 +719,7 @@ bool op_exchange(Run<T>& run)
     // Before the export: destroying this temporary runs a compression pass, which releases
     // the buffers of a that an export points into.
     const bool same_geometry = Array<T>(run.a.size()).chunk_size() == run.a.chunk_size();
-    const auto state = export_array(run.a);
+    const auto state         = export_array(run.a);
     Array<T>   imported(0);
     if (run.with_second)
     {

@@ -356,6 +356,19 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      */
     void create(IntType sz);
 
+    /// @brief create() once the array is registered: its geometry, second value and storage.
+    void build(IntType sz);
+
+    /// @brief Claim this array's identity: register its address under @p array_id
+    ///        (create_common()).
+    void pre_create_hook(int array_id)
+    {
+        Proxy<T>::array_registry->insert_only_array_id(this->registry_key(), array_id);
+        // Registry entry written: refresh the mirror the write proxies are armed
+        // with (see zero_or_value::Array::array_info).
+        sync_registry_mirror();
+    }
+
     /**
      * @brief (Re)allocate storage at the current active geometry.
      * @details create()'s allocation WITHOUT its registration side effects;
@@ -364,6 +377,9 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      * @param sz element count to allocate for
      */
     void rebuild_storage(IntType sz);
+
+    /// @brief Size this array's per-chunk tables (the candidate flags) for @p chunk_count chunks.
+    void size_chunk_tables(int chunk_count);
 
     /// @brief CRTP hook: the metadata the base needs for any element.
     /// @return this array's shared second-value tuple (element index unused,

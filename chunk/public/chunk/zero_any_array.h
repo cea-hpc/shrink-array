@@ -33,7 +33,6 @@
 #include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport -- threaded-only mixin
 #include "chunk/internal/array_chunk_rechunk_hooks.h"   // RechunkHooks — CHUNK_DYNAMIC-only mixin
 #include "chunk/internal/array_chunk_base.h"            // for ArrayChunkBase
-#include "chunk/internal/array_ids.h"                   // ArrayIds (pre_create_hook)
 #include "chunk/internal/concept_array_chunk_element.h" // for ArrayChunkElement
 #include "chunk/config.h"                               // for threaded, g_in_rechunk_rebuild
 #include "chunk/internal/pmp_chunk.h"             // CHUNK_PMP_IN_PARALLEL_REGION (reclaim_second_values), pmp::Team
@@ -443,16 +442,14 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
     /**
      * @brief Claim this array's identity before its storage is built.
-     * @details Called by create() through ArrayChunkBase: takes a free array_id and
-     *          registers the address.
-     * @post array_id is valid and the array is discoverable by address.
+     * @details Called by create() through ArrayChunkBase: registers the address.
+     * @param array_id The id taken for this array.
+     * @post array_id_ is valid and the array is discoverable by address.
      */
-    void pre_create_hook()
+    void pre_create_hook(int array_id)
     {
-        auto& registry = *ProxyType::array_registry;
-
-        array_id_ = internal::ArrayIds<ChunkType>::take();
-        registry.insert(this->registry_key(), array_id_);
+        array_id_ = array_id;
+        ProxyType::array_registry->insert(this->registry_key(), array_id);
     }
 
     /**
@@ -465,6 +462,13 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @param sz element count to allocate for
      */
     void rebuild_storage(IntType sz);
+
+    /// @brief Size this array's per-chunk tables from @p old_chunk_count to @p chunk_count
+    ///        chunks, and take the second-value registry's reference.
+    void size_chunk_tables(int old_chunk_count, int chunk_count);
+
+    /// @brief Construct chunk @p chunk_index, at the first value, and its table slots.
+    void init_new_chunk(int chunk_index);
 
     /**
      * @brief Second value registered for the chunk holding element @p index.

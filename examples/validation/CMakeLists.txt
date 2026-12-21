@@ -545,6 +545,9 @@ foreach(_geom IN LISTS _rt_geometries)
     # destroyed one finds nothing of it. Every variant, default static size and
     # dyn (rechunk_to() builds and destroys a temporary), at 1 and 8 threads.
     list(APPEND _group array_id_reuse_validation)
+    # alloc_failure_validation: resize() and the constructors when a per-chunk
+    # table cannot be allocated (test_hooks.h). Every variant, default static size and dyn.
+    list(APPEND _group alloc_failure_validation)
     # deferred_path_validation: every write path through the deferred queue,
     # forced by the test hook (test_hooks.h, switched on by the harness), at
     # 1 and 8 threads. Every variant and geometry: its replay path reads the
@@ -677,6 +680,9 @@ foreach(_geom IN LISTS _rt_geometries)
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
+      elseif (_h STREQUAL "alloc_failure_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "choice_guard_validation")
         validation_add_test(${_base} ${_exe} ${_h} "")
         set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)

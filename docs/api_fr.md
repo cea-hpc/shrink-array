@@ -114,8 +114,9 @@ Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un t
 `std::out_of_range`, une taille négative `std::length_error` ; le tableau est inchangé. **Manquer
 de mémoire est fatal** : une écriture dans un chunk compressé peut demander un buffer, et quand le
 système le refuse le programme s'arrête avec un message, quel que soit le thread, sans exception à
-attraper. `resize()` et les constructeurs peuvent lever `std::bad_alloc` pour les tables du
-tableau ; il est alors dans un état non spécifié : terminez le programme, ne continuez pas avec lui.
+attraper. `resize()`, `reserve()`, `push_back()` et les constructeurs lèvent `std::bad_alloc` quand
+les tables par chunk du tableau ne peuvent pas être allouées ; il garde alors ses éléments, sa taille
+et sa capacité. Réduire un tableau ne lève pas d'exception.
 
 ## 4. Le proxy d'écriture
 
