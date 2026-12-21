@@ -85,6 +85,10 @@ the tag's checksum to the recipe.
   `shrink_bench_omp_zero_any_256` and the two `vector` ones, its reference and its baseline: about
   80 s on a Turin node. `compile_with_cmake` takes the targets to build after the compiler.
   `bench_and_test.py` checks and times it by default, `zero_any@256` alone.
+- `shrink_bench`: the initial fill is one parallel region where compression runs inside the regions
+  (the case it is made for), and four where it waits for their end
+  (`CHUNK_EMBEDDED_COMPRESSION=OFF`), so that each step's buffers are given back before the next.
+  Peak of `zero_any@256`, `--mode perf`, without embedded compression: 45 GB -> 26 GB.
 
 - `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on
   GH200) and the builds run there without ccache; the logs are copied back to
