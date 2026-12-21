@@ -38,7 +38,7 @@
  *          Without the pass, a region costs two thread-local reads and a clock read more.
  */
 
-#include <algorithm>     // std::max
+#include <algorithm>     // std::max, std::min
 #include <atomic>        // std::atomic (phase_guard::teams::arrays_exist)
 #include <bit>           // std::bit_cast (dlsym's result)
 #include <chrono>        // std::chrono::steady_clock (the look at the lists, spaced out)
@@ -91,7 +91,9 @@ void region_end()
     }
 
     // Counting reads one list header per rank and type, lines the writers own. A look is
-    // followed by 50 times its cost without one: 2 % at most of a program of tiny regions.
+    // followed by 50 times its cost without one: 2 % of a program of tiny regions. 10 ms at
+    // most: a main thread preempted during a look would measure the preemption, and put the
+    // next look off by seconds.
     // Main thread only: plain statics.
     using Clock = std::chrono::steady_clock;
     static Clock::time_point next_look{};
@@ -104,7 +106,7 @@ void region_end()
     const std::size_t enough = 4 * static_cast<std::size_t>(std::max(1, CHUNK_PMP_MAX_THREADS));
     const bool        due    = Singleton<TypeStateRegistry>::get_ref().queued_candidates() >= enough;
     const auto        after  = Clock::now();
-    next_look                = after + 50 * (after - before);
+    next_look                = after + std::min<Clock::duration>(50 * (after - before), std::chrono::milliseconds(10));
     if (due)
     {
         compress_all();
