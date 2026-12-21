@@ -247,3 +247,29 @@ def test_another_run_is_left_alone(run):
     time.sleep(0.4)
     assert "T" not in [run.state(p) for p in procs]
     assert [p.wait(timeout=20) for p in procs] == [0, 0]
+
+
+def test_a_stop_that_lands_after_the_admission_is_undone(monkeypatch, tmp_path):
+    # Stopped in the middle of its exec, a compiler is seen running at the next step, admitted
+    # without a SIGCONT, and only then stops: a GH200 run waited for ever for five of them.
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        os.kill(child.pid, signal.SIGSTOP)
+        os.waitpid(child.pid, os.WUNTRACED)
+        state, start, _ = mg.parse_stat(mg.read("/proc/%d/stat" % child.pid))
+        assert state == "T"
+        gate = mg.Gate("me", mg.History(str(tmp_path / "peaks.json")), 1000)
+        gate.first = False
+        compiler = dict(job(child.pid, admitted=True), start=start, stopped=True, mine=True,
+                        build="omp-gnu", object="a.o", path="a.o")
+        gate.jobs = {(str(child.pid), start): compiler}
+        monkeypatch.setattr(gate, "scan", lambda: None)    # as the scan above found it
+        monkeypatch.setattr(mg, "mem_available_mb", lambda: 100000.0)
+        gate.step()
+        end = time.time() + 5
+        while mg.parse_stat(mg.read("/proc/%d/stat" % child.pid))[0] == "T" and time.time() < end:
+            time.sleep(0.01)
+        assert mg.parse_stat(mg.read("/proc/%d/stat" % child.pid))[0] != "T"
+    finally:
+        child.kill()
+        child.wait()

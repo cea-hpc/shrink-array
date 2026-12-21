@@ -448,7 +448,11 @@ class Gate:
         for pid in run:
             j = by_pid[pid]
             j["admitted"] = True
-            if j["stopped"]:
+        # Every admitted compiler seen stopped, not only those of <run>: the SIGSTOP of an
+        # earlier step takes effect once a compiler in the middle of its exec (a slow file
+        # system) gets there, which can be after it was admitted.
+        for j in mine:
+            if j["admitted"] and j["stopped"] and j["pid"] not in stop:
                 self.send(j, signal.SIGCONT)
         for pid in stop:
             j = by_pid[pid]
