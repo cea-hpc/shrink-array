@@ -51,6 +51,20 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
     const Int sz       = bench_arr.sz;
     const Int interval = bench_arr.interval;
 
+    // Under the bench's lock: the laps are printed from `single nowait` blocks, so
+    // a thread late in one can still be there when another enters the next.
+    const auto print_lap = [&](const char* label)
+    {
+        bench_par::critical(
+            [&]
+            {
+                end             = std::chrono::steady_clock::now();
+                elapsed_seconds = end - start;
+                start           = end;
+                std::cout << "\n" << label << " : " << elapsed_seconds.count() << "s\n";
+            });
+    };
+
     bench_par::region(
         [&]([[maybe_unused]] bench_par::Team& team)
         {
@@ -119,15 +133,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
             Int begin_i = sz / 2;
             Int end_i   = sz - (sz / 3);
 
-            team.single(
-                [&]
-                {
-                    end             = std::chrono::steady_clock::now();
-                    elapsed_seconds = end - start;
-                    start           = end;
-                    std::cout << "\nElapsed time init zero loops : " << elapsed_seconds.count() << "s\n";
-                },
-                bench_par::nowait);
+            team.single([&] { print_lap("Elapsed time init zero loops"); }, bench_par::nowait);
 
             team.for_static<Int>(
                 begin_i, end_i,
@@ -159,9 +165,9 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                     // (std::vector reference, 64 / 256 / 1024, dyn), so the checksums
                     // still compare; 1024 is a multiple of each of those geometries.
                     constexpr Int bench_quant_band = 1024;
+                    const Int     band             = i / bench_quant_band; // the integer division is meant
                     array_quant[i] =
-                        std::round(std::sin(static_cast<double>(i / bench_quant_band)) * bench_double_bands) /
-                        bench_double_bands;
+                        std::round(std::sin(static_cast<double>(band)) * bench_double_bands) / bench_double_bands;
                 },
                 bench_par::nowait);
 
@@ -190,15 +196,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                 },
                 bench_par::nowait);
 
-            team.single(
-                [&]
-                {
-                    end             = std::chrono::steady_clock::now();
-                    elapsed_seconds = end - start;
-                    start           = end;
-                    std::cout << "\nElapsed time init 2nd values loops : " << elapsed_seconds.count() << "s\n";
-                },
-                bench_par::nowait);
+            team.single([&] { print_lap("Elapsed time init 2nd values loops"); }, bench_par::nowait);
 
             begin_i = end_i;
             end_i   = std::min(begin_i + interval, sz);
@@ -299,15 +297,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                 },
                 bench_par::nowait);
 
-            team.single(
-                [&]
-                {
-                    end             = std::chrono::steady_clock::now();
-                    elapsed_seconds = end - start;
-                    start           = end;
-                    std::cout << "\nElapsed time other loops : " << elapsed_seconds.count() << "s\n";
-                },
-                bench_par::nowait);
+            team.single([&] { print_lap("Elapsed time other loops"); }, bench_par::nowait);
 
             finalize_parallel_phase_only_flush_g();
         });
