@@ -339,6 +339,22 @@ else
       "gnu openmp std allocator"
 fi
 
+# No compression inside the parallel regions (CHUNK_EMBEDDED_COMPRESSION=OFF):
+# with libgomp the library compresses at their end, and the bench makes no phase
+# call. The option is one of the whole library, hence a build directory; two
+# executables only, to keep the build time down (~80 s on a Turin node, against
+# some fifteen benches in omp-gnu): the zero_any bench, whose memory peak this
+# mode changes, and vector_check, which writes the reference its --mode check
+# reads:  ctest -R '^shrink_bench_omp_(vector_check|zero_any_check_256)$'
+if skip_release; then
+    echo "[debug-only] skipping gnu openmp, compression at the regions' ends"
+else
+    compile_with_cmake "$build_root/cmake-build-omp-gnu-region-end${ICF_SUFFIX}/$arch" \
+      "-DCHUNK_EMBEDDED_COMPRESSION:BOOL=OFF -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT" \
+      "gnu openmp, compression at the regions' ends" "" \
+      shrink_bench_omp_zero_any_256 shrink_bench_omp_vector_check
+fi
+
 # No -have-aggressive-compression build any more: the switch is a run-time one
 # (CHUNK_AGGRESSIVE_COMPRESSION=1, chunk/config.h); bench_and_test.py and
 # multi_launch_stress.py run cmake-build-omp-gnu with it under that name.

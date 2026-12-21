@@ -1844,6 +1844,12 @@ compile_with_cmake() {
     # Optional 4th argument; defaults to the caller-exported CXX (the old
     # code passed CXX="" to cmake when $4 was absent).
     local compiler=${4:-$CXX}
+    # Further arguments: the only targets to build here (default: all). --exec
+    # replaces them: the names it is given are looked up in every build.
+    local _only=() _t
+    if [ -z "${CHUNK_BUILD_EXEC:-}" ]; then
+        for _t in "${@:5}"; do _only+=(--target "$_t"); done
+    fi
 
     local __name=${build_dir#"$build_root"/}; __name=${__name%%/*}; __name=${__name#cmake-build-}
     if ! __target_wants "$__name"; then
@@ -1869,7 +1875,7 @@ compile_with_cmake() {
             maybe_wipe_cache "$build_dir"
             echo "CXX=${compiler} cmake -S \"$CHUNK_SRC_DIR\" -B \"$build_dir\" $cmake_args -G Ninja"
         fi
-        launch_build "$build_dir"
+        launch_build "$build_dir" "${_only[@]}"
         return 0
     fi
 
@@ -1883,5 +1889,5 @@ compile_with_cmake() {
         fi
     fi
 
-    launch_build "$build_dir"
+    launch_build "$build_dir" "${_only[@]}"
 }

@@ -80,6 +80,11 @@ the tag's checksum to the recipe.
     `explicit_compression_validation`.
   An addition: MINOR.
 
+- `compile_all_gnu.sh`: configuration `omp-gnu-region-end` (`CHUNK_EMBEDDED_COMPRESSION=OFF`: no
+  phase call, the library compresses at the end of the regions). Two executables only,
+  `shrink_bench_omp_zero_any_256` and the `vector_check` that writes its reference: about 80 s on
+  a Turin node. `compile_with_cmake` takes the targets to build after the compiler.
+
 - `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on
   GH200) and the builds run there without ccache; the logs are copied back to
   `$CHUNK_BUILD_ROOT/logs`. On GH200 a run from the NFS home into Lustre kept the CPU 59 % idle:
