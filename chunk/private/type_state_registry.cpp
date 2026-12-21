@@ -55,6 +55,12 @@ TypeStateRegistry::TypeStateRegistry()
     {
         check_ompt_tool_loaded();
     }
+    // Defined in gomp_region_end.cpp only. The call also makes the linker take that object from
+    // a static library, before a libgomp that would come first on the command line.
+    if constexpr (chunk_config::compress_at_region_end)
+    {
+        check_region_end_hook();
+    }
 }
 
 void TypeStateRegistry::ensure_ready()
@@ -409,6 +415,16 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
         }
     }
     chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
+}
+
+std::size_t TypeStateRegistry::queued_candidates() const
+{
+    std::size_t count = 0;
+    for (const auto& elm : get_list_type_chunk())
+    {
+        count += elm->queued_candidates(CHUNK_PMP_RANK_BOUND);
+    }
+    return count;
 }
 
 bool TypeStateRegistry::has_candidates() const

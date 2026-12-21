@@ -200,7 +200,7 @@ matérialisés.
 |---|---|
 | `begin_parallel_phase()` | dans une région parallèle, par chaque thread, avant son premier accès |
 | `finalize_parallel_phase()` | après la région, une fois |
-| `compress_all()` | hors de toute région, sans thread qui écrit : compresse les chunks en attente de tous les tableaux. Le seul appel nécessaire dans un build `CHUNK_EMBEDDED_COMPRESSION=OFF`, une fois par pas de temps par exemple ; ailleurs, identique à `finalize_parallel_phase()` |
+| `compress_all()` | hors de toute région, sans thread qui écrit : compresse les chunks en attente de tous les tableaux. Le seul appel utile dans un build `CHUNK_EMBEDDED_COMPRESSION=OFF`, là où la bibliothèque ne voit pas la fin des régions ; identique à `finalize_parallel_phase()` |
 | `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | la même chose, en deux : la première dans la région (elle émet une barrière), la seconde après |
 | `finalize_barrier_phase()` | dans une région, après un `omp barrier` explicite : rend les écritures d'avant visibles après |
 | `parallel_phase([n,] body)` | à la place des deux premiers : une région parallèle (`n` threads, ou ceux du runtime) qui exécute `body` sur chaque thread, avec `begin_parallel_phase()` avant et `finalize_parallel_phase()` après la région ; le partage du travail va dans `body` : `pmp::current_team().for_static(first, last, f)` avec tous les backends, ou un `omp for` dans un build OpenMP seulement (le backend std exécute `body` sur chaque rang, pragma disparu) |

@@ -79,7 +79,7 @@ force_at force_toggle force_alt
 build_config::use_openmp build_config::threaded build_config::has_ompt
 build_config::needs_explicit_phases build_config::chunk_dynamic chunk_config::use_zero
 chunk_config::use_zero_or_value chunk_config::use_zero_any chunk_config::use_second_value
-chunk_config::stats
+chunk_config::stats chunk_config::embedded_compression chunk_config::compress_at_region_end
 
 [chunk/log.h]
 logging::configure logging::set_sink

@@ -97,7 +97,18 @@ endif()
 # compress() / compress_all() between regions. chunk_config::embedded_compression.
 option(CHUNK_EMBEDDED_COMPRESSION "Compress during the parallel regions (OFF: only at compress() / compress_all())" ON)
 if (NOT CHUNK_EMBEDDED_COMPRESSION)
-  message(STATUS "CHUNK_EMBEDDED_COMPRESSION=OFF → no compression inside the parallel regions: the program calls compress_all()")
+  message(STATUS "CHUNK_EMBEDDED_COMPRESSION=OFF → no compression inside the parallel regions")
+endif()
+# With GCC's libgomp, which has no OMPT, the library then compresses at the end of the
+# program's regions: private/gomp_region_end.cpp defines libgomp's GOMP_parallel in front of
+# the runtime's. OFF: only at compress_all().
+option(CHUNK_COMPRESS_AT_REGION_END "Without embedded compression, with GCC's libgomp: compress at the end of the parallel regions" ON)
+if (CHUNK_COMPRESS_AT_REGION_END AND NOT CHUNK_EMBEDDED_COMPRESSION AND CHUNK_OMP AND NOT CHUNK_HAVE_OMPT
+    AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(CHUNK_REGION_END_HOOK ON)
+  message(STATUS "CHUNK_COMPRESS_AT_REGION_END → libgomp's regions compress at their end")
+else()
+  set(CHUNK_REGION_END_HOOK OFF)
 endif()
 
 # --- Read-side deferred-op sync -----------------------------------------
@@ -173,6 +184,7 @@ _chunk_opt(CHUNK_OPT_MM_PROTECT CHUNK_MM_PROTECT)
 _chunk_opt(CHUNK_OPT_SECOND_VALUE_INDEXED CHUNK_SECOND_VALUE_INDEXED)
 _chunk_opt(CHUNK_OPT_AGGRESSIVE_COMPRESSION CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
 _chunk_opt(CHUNK_OPT_EMBEDDED_COMPRESSION CHUNK_EMBEDDED_COMPRESSION)
+_chunk_opt(CHUNK_OPT_COMPRESS_AT_REGION_END CHUNK_REGION_END_HOOK)
 _chunk_opt(CHUNK_OPT_POOL_NO_REUSE CHUNK_POOL_NO_REUSE)
 _chunk_opt(CHUNK_OPT_OPTIMISTIC_READS CHUNK_OPTIMISTIC_READS)
 _chunk_opt(CHUNK_OPT_ALIGN_CHECK CHUNK_ALIGN_CHECK)
@@ -565,6 +577,10 @@ function(chunk_add_variant target_name variant_define size is_dyn)
   set(_variant_sources ${CHUNK_SOURCES})
   if ("NO_OMPT_TOOL" IN_LIST ARGN)
     list(REMOVE_ITEM _variant_sources private/manage_ompt.cpp)
+  endif()
+  if (CHUNK_REGION_END_HOOK)
+    list(APPEND _variant_sources private/gomp_region_end.cpp)
+    target_link_libraries(${target_name} PUBLIC ${CMAKE_DL_LIBS}) # dlsym, dladdr: a library of its own before glibc 2.34
   endif()
   target_sources(${target_name} PRIVATE
           ${_variant_sources}

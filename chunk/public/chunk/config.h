@@ -267,11 +267,20 @@ inline constexpr int no_second_value_index = -1;
  *          regions cannot be edited: a write still queues the chunk it made uniform, but never
  *          starts a pass. A write is deferred only while a pass runs, so none is, and a bare
  *          `#pragma omp parallel` needs no begin_parallel_phase() / finalize_parallel_phase().
- *          The program compresses itself, outside any region: compress_all() (phases.h), or an
- *          array's compress(). Between two calls the memory only grows. Threaded builds only:
- *          a serial build defers nothing and compresses as it writes.
+ *          The queues are drained between the regions: at the end of each one with libgomp
+ *          (compress_at_region_end) or OMPT, else by the program, outside any region:
+ *          compress_all() (phases.h), or an array's compress(). Between two drains the memory
+ *          only grows. Threaded builds only: a serial build defers nothing and compresses as
+ *          it writes.
  */
 inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0 || !build_config::threaded;
+
+/**
+ * @brief The library sees the end of the program's OpenMP regions without OMPT, and compresses
+ *        there (chunk/private/gomp_region_end.cpp). CMake: CHUNK_COMPRESS_AT_REGION_END (ON),
+ *        in effect with GCC's libgomp in a build without embedded_compression.
+ */
+inline constexpr bool compress_at_region_end = CHUNK_OPT_COMPRESS_AT_REGION_END != 0;
 
 /**
  * @brief A compression pass may run next to the program's reads and writes: a threaded build

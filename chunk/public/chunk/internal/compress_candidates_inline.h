@@ -166,6 +166,51 @@ bool CompressCandidates<ChunkT, T>::have_candidates(int n_thr)
 }
 
 /**
+ * @brief How many chunks wait in the first @p n_thr per-rank lists.
+ * @param n_thr Number of per-rank lists to count.
+ * @return The number of queued chunks; 0 in a serial build, which has no per-rank list.
+ * @pre No thread is writing: the lists' sizes are read plainly.
+ */
+template <template <typename> typename ChunkT, typename T>
+std::size_t CompressCandidates<ChunkT, T>::count_candidates([[maybe_unused]] int n_thr)
+{
+    std::size_t count = 0;
+    if constexpr (build_config::threaded)
+    {
+        const auto add = [&count, n_thr](const auto& lists)
+        {
+            const std::size_t ranks = std::min(static_cast<std::size_t>(n_thr), lists.size());
+            for (std::size_t rank = 0; rank < ranks; ++rank)
+            {
+                count += lists[rank].size();
+            }
+        };
+        if constexpr (IsZeroOrValue<ChunkT, T>)
+        {
+            const std::size_t ranks =
+                std::min(static_cast<std::size_t>(n_thr), zero_or_value_candidates_map_thr.size());
+            for (std::size_t rank = 0; rank < ranks; ++rank)
+            {
+                for (const auto& [second_value, list] : zero_or_value_candidates_map_thr[rank])
+                {
+                    count += list ? list->size() : 0;
+                }
+            }
+            add(zero_or_value_candidates_thr);
+        }
+        else if constexpr (IsZeroAnyFamily<ChunkT, T>)
+        {
+            add(zero_any_candidates_thr);
+        }
+        else
+        {
+            add(zero_candidates_thr);
+        }
+    }
+    return count;
+}
+
+/**
  * @brief Drain this type's compression-candidate backlog.
  *
  * The action whose predicate is has_candidates(). zero_or_value is

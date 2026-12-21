@@ -96,7 +96,8 @@
 #                           parallel regions, no phase call, the team changing;
 #                           values right, nothing compressed before
 #                           compress_all() / compress(), every uniform chunk
-#                           after. Skipped (77) elsewhere.
+#                           after; `auto`: folded at the regions' ends, without a
+#                           call. Skipped (77) elsewhere.
 #   region_storage_validation an array created, grown (with and without a
 #                           value), shrunk and regrown by ONE thread inside a
 #                           parallel region (`omp single`, `omp masked`)
@@ -670,6 +671,9 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "phase_protocol_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
+      elseif (_h STREQUAL "explicit_compression_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "${CHUNK_TEST_THREADS}")
+        validation_add_test(${_base}_auto ${_exe} ${_h} "8" auto)
       elseif (_h STREQUAL "read_reclaim_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         validation_add_test(${_base}_bulk ${_exe} ${_h} "8" bulk)

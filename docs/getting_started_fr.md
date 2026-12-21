@@ -314,22 +314,22 @@ son test tourne avec `CHUNK_REQUIRE_OMPT=1`.
 **Sans OMPT et sans toucher aux régions.** Un grand code compilé avec GCC peut avoir des
 centaines de régions `#pragma omp parallel` qu'on ne peut pas modifier. Construire alors la
 bibliothèque avec `-DCHUNK_EMBEDDED_COMPRESSION=OFF` : plus aucune compression n'a lieu dans une
-région, et les régions restent telles quelles, sans appel de phase. Le programme compresse quand
-il le décide, hors de toute région, par exemple une fois par pas de temps :
+région, et les régions restent telles quelles, sans appel de phase. Avec la libgomp de GCC, la
+bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque région en un appel à
+`GOMP_parallel()`, que la bibliothèque définit devant celui de libgomp. Le programme n'appelle rien.
 
-```cpp
-for (int step = 0; step < n_steps; ++step)
-{
-    compute(a, b);                 // des #pragma omp parallel for nus, autant qu'on veut
-    shrink_array::compress_all();  // chunk/phases.h : tous les tableaux
-}
-```
-
-- Entre deux appels, la mémoire ne fait qu'augmenter : un chunk devenu uniforme garde son tampon
-  jusqu'au suivant. Le pic dépend de la fréquence des appels.
+- La passe a lieu après une région de premier niveau ouverte par le thread principal du programme,
+  dès qu'assez de chunks l'attendent. `CHUNK_COMPRESS_AT_REGION_END=0` dans l'environnement la
+  coupe pour un lancement, l'option CMake du même nom pour un build.
+- Là où la bibliothèque ne voit pas la fin des régions -- libgomp liée statiquement, régions
+  ouvertes par un autre thread -- le programme compresse lui-même, hors de toute région, par
+  exemple une fois par pas de temps : `shrink_array::compress_all();` (`chunk/phases.h`, tous les
+  tableaux). Un avertissement s'affiche au premier tableau si le `GOMP_parallel` d'une autre
+  bibliothèque passe devant.
+- Pendant une région, la mémoire ne fait qu'augmenter : un chunk devenu uniforme garde son tampon
+  jusqu'à la passe suivante.
 - Hors région, `a.compress()` compresse aussi les chunks en attente de tous les tableaux. Dans une
-  région, `compress_all()` et `a.compress()` ne font rien : les chunks attendent l'appel suivant,
-  hors région.
+  région, `compress_all()` et `a.compress()` ne font rien : les chunks attendent la passe suivante.
 - Les accès sont plus rapides, surtout les écritures : il n'y a plus rien à vérifier contre une
   compression en cours ([mesures_performance_fr.md](mesures_performance_fr.md)).
 - C'est une option de construction de la bibliothèque, pas une macro du programme : les deux

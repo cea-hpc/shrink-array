@@ -71,6 +71,9 @@ class CompressCandidates
     /// @brief Does any of the @p n_thr per-rank candidate lists hold a chunk?
     ///        (TypeState::has_candidates)
     [[nodiscard]] static bool have_candidates(int n_thr);
+    /// @brief Chunks in the first @p n_thr per-rank candidate lists
+    ///        (TypeState::queued_candidates).
+    [[nodiscard]] static std::size_t count_candidates(int n_thr);
     /// @brief Drain this type's candidate backlog
     ///        (TypeState::run_compress_pass).
     static void compress_pass(bool apply);

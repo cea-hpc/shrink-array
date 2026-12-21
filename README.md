@@ -412,7 +412,7 @@ The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   Use the arrays from OpenMP threads; a team larger than both 256 threads and the core count needs
   `CHUNK_THREAD_CAPACITY` set before the first array;
   without OMPT (GCC's `libgomp`), open the regions with `parallel_phase()`, or, if they cannot be
-  edited, build with `CHUNK_EMBEDDED_COMPRESSION=OFF` and call `compress_all()` between them.
+  edited, build with `CHUNK_EMBEDDED_COMPRESSION=OFF`.
 - **One per process**: the library's state -- type registries, allocators, per-thread
   structures, the phase -- is the process's, shared by every part of the program that uses it:
   one top-level team writing arrays at a time (nested regions are fine), the shutdown calls made once

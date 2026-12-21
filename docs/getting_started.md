@@ -306,21 +306,21 @@ library without it (a serial build compiles it: the pragmas are then ignored); i
 **Without OMPT and without touching the regions.** A large program compiled with GCC may have
 hundreds of `#pragma omp parallel` regions that cannot be edited. Build the library with
 `-DCHUNK_EMBEDDED_COMPRESSION=OFF`: no compression runs inside a region any more, so the regions
-stay as they are, with no phase call. The program compresses when it chooses, outside any
-region, for instance once per time step:
+stay as they are, with no phase call. With GCC's libgomp the library compresses by itself at the
+end of the regions: GCC turns each region into a call to `GOMP_parallel()`, which the library
+defines in front of libgomp's. The program calls nothing.
 
-```cpp
-for (int step = 0; step < n_steps; ++step)
-{
-    compute(a, b);                 // bare #pragma omp parallel for, as many as you like
-    shrink_array::compress_all();  // chunk/phases.h: every array
-}
-```
-
-- Between two calls the memory only grows: a chunk that became uniform keeps its buffer until
-  the next one. The peak depends on how often you call.
+- The pass runs after an outermost region opened by the program's main thread, once enough chunks
+  wait for it. `CHUNK_COMPRESS_AT_REGION_END=0` in the environment turns it off for a run, the
+  CMake option of the same name for a build.
+- Where the library cannot see the regions' ends -- libgomp linked statically, regions opened by
+  another thread -- the program compresses itself, outside any region, for instance once per time
+  step: `shrink_array::compress_all();` (`chunk/phases.h`, every array). A warning is printed at
+  the first array if another library's `GOMP_parallel` comes first.
+- During a region the memory only grows: a chunk that became uniform keeps its buffer until the
+  next pass.
 - `a.compress()` outside a region compresses every array's queued chunks too. Inside a region,
-  `compress_all()` and `a.compress()` do nothing: the chunks wait for the next call outside.
+  `compress_all()` and `a.compress()` do nothing: the chunks wait for the next pass.
 - Accesses are faster, writes above all: nothing has to be checked against a compression in
   progress ([performance_measurement.md](performance_measurement.md)).
 - It is an option of the library's build, not a macro of the program: the library and the

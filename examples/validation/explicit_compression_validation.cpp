@@ -33,10 +33,17 @@
 //   teardown  an array destroyed between two regions leaves the chunks the
 //             others have queued queued.
 //
+// With `auto`: no call at all. The library sees the end of the regions
+// (gomp_region_end.cpp with libgomp, OMPT) and compresses there; the uniform
+// chunks must be folded after each one. Skipped (77) where it cannot.
+//
 // Skipped (77) in the default builds. `--anyway` runs it there: it must fail.
 // ============================================================================
 
+#include <chrono>  // std::chrono::milliseconds
+#include <cstdlib> // setenv
 #include <cstring> // std::strcmp
+#include <thread>  // std::thread, std::this_thread::sleep_for
 #include <utility> // std::as_const
 #include <vector>  // std::vector, the reference
 
@@ -134,6 +141,16 @@ long expected_materialised(int round, int chunk_sz)
     return count;
 }
 
+/// An empty region of the program: a phase end for what the last look at the lists skipped
+/// (gomp_region_end.cpp spaces its looks out).
+void idle_region()
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+#pragma omp parallel
+    {
+    }
+}
+
 int check(const char* what, int round, long got, long want)
 {
     if (got == want)
@@ -142,6 +159,61 @@ int check(const char* what, int round, long got, long want)
     }
     println("  round {}: {}: {}, expected {}   <-- FAIL", round, what, got, want);
     return 1;
+}
+
+/// The `auto` mode: the program never compresses.
+int run_auto()
+{
+    if constexpr (!chunk_config::compress_at_region_end && !build_config::has_ompt)
+    {
+        println("explicit_compression_validation auto: skipped (the regions' ends are not seen in this build)");
+        return 77;
+    }
+    println("=== explicit_compression_validation auto [variant = {}] ===", variant_name());
+    Array<int>       arr(n_items);
+    std::vector<int> ref(static_cast<std::size_t>(n_items), 0);
+    maybe_set_second_value(arr, second);
+    const int chunk_sz = static_cast<int>(arr.chunk_size());
+
+    int fails = 0;
+    for (int r = 0; r < n_rounds; ++r)
+    {
+        write_round(arr, ref, r);
+        idle_region();
+        fails +=
+            check("chunks materialised after a bare region", r, materialised(arr), expected_materialised(r, chunk_sz));
+        fails += check("wrong elements", r, wrong(arr, ref), 0);
+    }
+
+    // Regions of another thread, which touches no array, while this one writes outside any
+    // region: they must not compress (ThreadSanitizer, or a lost write). libgomp only: OMPT's
+    // phase end is not tied to a thread.
+    if constexpr (chunk_config::compress_at_region_end)
+    {
+        long        other_sum = 0;
+        std::thread other(
+            [&other_sum]
+            {
+                for (int k = 0; k < 200; ++k)
+                {
+#pragma omp parallel for num_threads(2) reduction(+ : other_sum)
+                    for (int i = 0; i < 1000; ++i)
+                    {
+                        other_sum += i;
+                    }
+                }
+            });
+        for (int i = 0; i < n_items; ++i)
+        {
+            arr[i]                           = value(n_rounds, i);
+            ref[static_cast<std::size_t>(i)] = value(n_rounds, i);
+        }
+        other.join();
+        fails += check("the other thread's sum", n_rounds, other_sum, 200L * 499500L);
+        fails += check("wrong elements beside another thread's regions", n_rounds, wrong(arr, ref), 0);
+    }
+    println("{}", fails ? "explicit_compression_validation auto: FAILED" : "explicit_compression_validation auto: OK");
+    return fails ? 1 : 0;
 }
 
 } // namespace
@@ -154,7 +226,16 @@ int run(int argc, char** argv)
         println("explicit_compression_validation: skipped (CHUNK_EMBEDDED_COMPRESSION=OFF builds only)");
         return 77;
     }
+    const bool automatic = argc > 1 && std::strcmp(argv[1], "auto") == 0;
+    if (!automatic)
+    {
+        ::setenv("CHUNK_COMPRESS_AT_REGION_END", "0", 1); // before the first region's end: only the calls compress
+    }
     Runtime::init(true);
+    if (automatic)
+    {
+        return run_auto();
+    }
     println("=== explicit_compression_validation [variant = {}] ===", variant_name());
 
     Array<int>       arr(n_items);
@@ -174,7 +255,10 @@ int run(int argc, char** argv)
         fails += check("wrong elements after a bare region", r, wrong(arr, ref) + wrong(other, ref_other), 0);
 
         const long now = materialised(arr);
-        fails += check("chunks compressed inside a region", r, now < held ? held - now : 0, 0);
+        if constexpr (!build_config::has_ompt) // OMPT compresses at each region's end
+        {
+            fails += check("chunks compressed without a call", r, now < held ? held - now : 0, 0);
+        }
         held = now;
 
         if (r % 3 == 1)

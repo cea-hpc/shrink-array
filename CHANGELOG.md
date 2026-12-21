@@ -68,8 +68,10 @@ the tag's checksum to the recipe.
 
 - `CHUNK_EMBEDDED_COMPRESSION=OFF` (CMake, `ON` by default; `chunk_config::embedded_compression`):
   no compression inside the parallel regions, for an OpenMP program without OMPT (GCC's libgomp)
-  whose regions cannot be edited. A bare `#pragma omp parallel` then needs no phase call; the
-  program calls the new `compress_all()` (`chunk/phases.h`) between regions. Reads and writes
+  whose regions cannot be edited. A bare `#pragma omp parallel` then needs no phase call. With
+  libgomp the library compresses at the end of the regions (`CHUNK_COMPRESS_AT_REGION_END`, `ON`:
+  it defines `GOMP_parallel()` in front of the runtime's); elsewhere the program calls the new
+  `compress_all()` (`chunk/phases.h`). Reads and writes
   carry nothing to guard against a concurrent pass, so they are faster. New harness
   `explicit_compression_validation`. An addition: MINOR.
 

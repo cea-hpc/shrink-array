@@ -120,9 +120,11 @@ extern void finalize_parallel_phase();
  * @brief Compress every queued chunk of every array, from **outside** any parallel region,
  *        while no thread writes. Does nothing inside a region.
  *
- * What a program calls regularly (once per time step) in a build without compression inside
- * the regions (`chunk_config::embedded_compression` false); the only call it needs. The same
- * as finalize_parallel_phase(), which it is in every build.
+ * In a build without compression inside the regions (`chunk_config::embedded_compression`
+ * false), the only call a program may need: regularly, once per time step for instance, where
+ * nothing compresses at the end of its regions (`chunk_config::compress_at_region_end` false);
+ * otherwise only to compress at once what is still queued. The same as
+ * finalize_parallel_phase(), in every build.
  */
 extern void compress_all();
 
@@ -184,6 +186,11 @@ extern bool finalize_barrier_phase();
  * examples/multi_mat/manage_ompt.cpp) has no definition, and the call is skipped.
  */
 __attribute__((weak)) extern void check_ompt_tool_loaded();
+
+/// @brief Once per process: warn if the end of the program's regions is not seen (another
+///        object's GOMP_parallel comes first), so that only compress_all() compresses.
+///        Defined and called where chunk_config::compress_at_region_end holds.
+extern void check_region_end_hook();
 
 /**
  * @brief A parallel region with the phase protocol already in place:
