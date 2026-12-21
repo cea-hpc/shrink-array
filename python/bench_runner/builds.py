@@ -6,7 +6,8 @@ import os
 import platform as _platform
 from pathlib import Path
 
-from .settings import (COMPRESSION_INSENSITIVE_VARIANTS, COMPRESSION_ONLY_CONFIG_MARKERS, SHRINK_VARIANTS,
+from .settings import (COMPRESSION_INSENSITIVE_VARIANTS, COMPRESSION_ONLY_CONFIG_MARKERS,
+                       CONFIG_ONLY_VARIANTS, SHRINK_VARIANTS,
                        arch_dir_name, bench_exe_names, find_bench_exe, is_tbb_variant, this_os_first,
                        virtual_base)
 from .term import dim
@@ -314,7 +315,12 @@ def skip_variant_on_config(var, config):
       elsewhere would just produce spurious MISSING warnings.
     - The tbb_* variants anywhere except a std-backend (cmake-build-std-*)
       config: the TBB bench is only built there.
+    - A variant a partly built configuration has no binary of
+      (CONFIG_ONLY_VARIANTS).
     """
+    only = CONFIG_ONLY_VARIANTS.get(config)
+    if only is not None and var not in only:
+        return True
     base = _variant_base(var)
     if base in COMPRESSION_INSENSITIVE_VARIANTS and is_compression_only_config(config):
         return True
