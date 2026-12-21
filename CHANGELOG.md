@@ -66,6 +66,8 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `CHUNK_MEM_GATE_GROWTH=<10..100>` for `compile_all.sh`'s memory gate: the share of the compilers'
+  expected memory growth that is held for them (100 % by default, unchanged).
 - `CHUNK_PHASES` (CMake: `manual` by default, `auto`, `between`), for an OpenMP program compiled with
   GCC, whose libgomp has no OMPT, and whose regions cannot be edited: a bare `#pragma omp parallel`
   then needs no phase call. The library sees the regions by defining libgomp's entry points in front

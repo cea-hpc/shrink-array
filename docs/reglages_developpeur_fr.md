@@ -302,6 +302,12 @@ il est plus haut dès le départ aux runs suivants. Le run se termine par une li
 plus grand nombre de compilateurs à la fois et la mémoire libre au plus bas.
 `CHUNK_MEM_RESERVE_MB` est ce qu'il laisse libre (5 % de la mémoire, entre 1 et 8 Go) ;
 `CHUNK_MEM_GATE=off` revient aux seuls budgets, comme sans `python3`.
+Le contrôle réserve à chaque compilateur qui tourne tout ce qu'il doit encore prendre, comme si tous
+atteignaient leur pic en même temps. `CHUNK_MEM_GATE_GROWTH=50` (en pourcentage, de 10 à 100, 100
+par défaut) en réserve la moitié : plus de compilateurs à la fois, au risque de compilateurs tués
+faute de mémoire. Sous 100, la réserve par défaut est un dixième de la mémoire, au plus 64 Go, et
+les compilateurs les plus jeunes sont arrêtés quand la mémoire libre passe sous la moitié de cette
+réserve.
 
 Le backend de threads std (`CHUNK_THREADS=std`) a ses propres builds : `std-gnu`,
 `std-gnu-check` et un build ThreadSanitizer pour `compile_all_gnu.sh`, `std-llvm`,
