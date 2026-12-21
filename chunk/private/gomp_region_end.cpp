@@ -104,16 +104,18 @@ void region_end()
     }
     // Below a few chunks per thread the team costs more than the buffers it frees.
     const std::size_t enough = 4 * static_cast<std::size_t>(std::max(1, CHUNK_PMP_MAX_THREADS));
-    const bool        due    = Singleton<TypeStateRegistry>::get_ref().queued_candidates() >= enough;
-    const auto        after  = Clock::now();
-    next_look                = after + std::min<Clock::duration>(50 * (after - before), std::chrono::milliseconds(10));
+    // Without write_marking nothing is queued to count: the pass finds its chunks itself.
+    const bool due =
+        !chunk_config::write_marking || Singleton<TypeStateRegistry>::get_ref().queued_candidates() >= enough;
+    const auto after = Clock::now();
+    next_look        = after + std::min<Clock::duration>(50 * (after - before), std::chrono::milliseconds(10));
     if (due)
     {
         compress_all();
         if constexpr (!chunk_config::write_marking)
         {
-            // The pass scanned every chunk that has a buffer, uniform or not, and the lists keep
-            // the others: it is spaced out by its own cost, to 5 % of the run at most.
+            // The pass scanned every chunk that has a buffer, uniform or not: it is spaced out by
+            // its own cost, to 5 % of the run at most.
             const auto done = Clock::now();
             next_look       = done + std::min<Clock::duration>(20 * (done - after), std::chrono::seconds(1));
         }

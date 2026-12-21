@@ -34,6 +34,7 @@
 #include <ratio>         // std::milli
 #include <unordered_set> // std::unordered_set
 
+#include "chunk/phases.h"                               // compress_all
 #include "chunk/zero_any_array.h"                       // zero_any::ArrayImpl, the class these bodies belong to
 #include "chunk/internal/type_state_registry.h"         // TypeStateRegistry::ensure_manager
 #include "chunk/internal/chunk_size_predictor.h"        // report_size_prediction
@@ -646,7 +647,14 @@ void zero_any::ArrayImpl<Derived>::make_block_compression()
 {
     if (!block_pass_refused_in_region())
     {
-        drain_candidates();
+        if constexpr (!chunk_config::write_marking)
+        {
+            compress_all(); // the lists are empty between the passes
+        }
+        else
+        {
+            drain_candidates();
+        }
     }
 }
 

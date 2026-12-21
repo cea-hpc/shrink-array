@@ -111,11 +111,11 @@ long wrong(const Array<int>& arr, const std::vector<int>& ref)
 
 /// Chunks holding a buffer.
 template <typename Arr>
-long materialised(const Arr& arr)
+long materialised(const Arr& arr, int n_elems = n_items)
 {
     long      count    = 0;
     const int chunk_sz = static_cast<int>(arr.chunk_size());
-    for (int c = 0; c < n_items / chunk_sz; ++c)
+    for (int c = 0; c < n_elems / chunk_sz; ++c)
     {
         const auto& chunk = arr.chunk_ref(static_cast<std::size_t>(c));
         if constexpr (requires { chunk.owns_live_buffer(); })
@@ -176,6 +176,59 @@ int check_materialised(const char* what, int round, long got, long want)
         return 0;
     }
     return check(what, round, got, want);
+}
+
+/// A chunk of varied data that kept its buffer through @p step, then written uniform: the next
+/// compress_all() must take the buffer back, whatever the step did to the queues.
+template <typename Step>
+int check_uniform_later(const char* what, Step step)
+{
+    constexpr int n = 1 << 16;
+    Array<int>    arr(n);
+    maybe_set_second_value(arr, second);
+    for (int i = 0; i < n; ++i)
+    {
+        arr[i] = value(1, i) + (i % 3) + 1;
+    }
+    compress_all();
+    step(arr);
+    long bad = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        bad += (std::as_const(arr)[i] != value(1, i) + (i % 3) + 1) ? 1 : 0;
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        arr[i] = 0;
+    }
+    compress_all();
+    for (int i = 0; i < n; ++i)
+    {
+        bad += (std::as_const(arr)[i] != 0) ? 1 : 0;
+    }
+    return check(what, -1, materialised(arr, n), 0) + check("wrong elements around that step", -1, bad, 0);
+}
+
+int check_uniform_later_all()
+{
+    using Arr = Array<int>;
+    return check_uniform_later("chunks left: after a pass", [](Arr&) { /* the pass before it is the step */ }) +
+           check_uniform_later("chunks left: after two passes", [](Arr&) { compress_all(); }) +
+           check_uniform_later("chunks left: after compress()", [](Arr& arr) { arr.compress(); }) +
+           check_uniform_later("chunks left: after shrink_to_fit()", [](Arr& arr) { arr.shrink_to_fit(); }) +
+           check_uniform_later("chunks left: after a resize", [](Arr& arr) { arr.resize(2 * arr.size()); }) +
+           check_uniform_later("chunks left: after a copy",
+                               [](Arr& arr)
+                               {
+                                   Arr copy(arr);
+                                   arr = copy;
+                               }) +
+           check_uniform_later("chunks left: after a move",
+                               [](Arr& arr)
+                               {
+                                   Arr moved(std::move(arr));
+                                   arr = std::move(moved);
+                               });
 }
 
 /// The `auto` mode: the program never compresses.
@@ -272,7 +325,7 @@ int run(int argc, char** argv)
     maybe_set_second_value(other, second);
     const int chunk_sz = static_cast<int>(arr.chunk_size());
 
-    int  fails = 0;
+    int  fails = check_uniform_later_all();
     long held  = 0;
     for (int r = 0; r < n_rounds; ++r)
     {

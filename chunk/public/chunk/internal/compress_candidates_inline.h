@@ -40,7 +40,7 @@
 
 #include <algorithm> // std::ranges
 #include <tuple>     // std::get
-#include <utility>   // std::pair
+#include <utility>   // std::pair, std::cmp_less
 
 #include "chunk/internal/compress_candidates.h" // the declarations these bodies belong to
 #include "chunk/config.h"                       // build_config, chunk_config
@@ -137,6 +137,14 @@ void CompressCandidates<ChunkT, T>::resize_lists()
 template <template <typename> typename ChunkT, typename T>
 bool CompressCandidates<ChunkT, T>::have_candidates(int n_thr)
 {
+    // The lists are empty between the passes: a pass fills its own (list_materialised()).
+    if constexpr (!chunk_config::write_marking)
+    {
+        bool has_array = false;
+        ChunkTraits<ChunkT<T>>::ProxyType::array_registry->for_each_key([&has_array](ArrayKey<ChunkT<T>> arr)
+                                                                        { has_array = has_array || arr != nullptr; });
+        return has_array;
+    }
     // Mirror run_compress_pass's dispatch exactly (zero_or_value is handled
     // whenever use_fast_block_compression is on, GNU included, not only under OMPT): see the
     // file header's @warning.
@@ -208,6 +216,97 @@ std::size_t CompressCandidates<ChunkT, T>::count_candidates([[maybe_unused]] int
         }
     }
     return count;
+}
+
+/**
+ * @brief The lists of a pass in a build whose writes queue nothing (write_marking false).
+ *
+ * @details Taken from the arrays themselves, so no path that gives a chunk its buffer, or
+ *          empties the lists, can leave one out. Rank @p thr takes the chunks a static schedule
+ *          over the array gives it: mostly those it wrote, and whose buffers came from its pool.
+ *
+ * @param thr   The calling thread's rank, in a team of @p n_thr.
+ * @param n_thr The team's size; a rank past it (the mop-up of the ranks) lists nothing.
+ * @pre No thread is writing, and no array is created or destroyed: a sequential point.
+ */
+template <template <typename> typename ChunkT, typename T>
+void CompressCandidates<ChunkT, T>::list_materialised([[maybe_unused]] int thr, [[maybe_unused]] int n_thr)
+{
+    if constexpr (build_config::threaded && chunk_config::use_fast_block_compression)
+    {
+        using ProxyT = ChunkTraits<ChunkT<T>>::ProxyType;
+        if (thr < 0 || thr >= n_thr)
+        {
+            return;
+        }
+        const auto list_of = [thr](const auto lists)
+        { return std::cmp_less(thr, lists->size()) ? &(*lists)[thr] : nullptr; };
+        const auto take = [thr, n_thr](ArrayKey<ChunkT<T>> arr, auto* list)
+        {
+            const int        array_id = ProxyT::array_registry->get_array_id(arr);
+            const long long  n_chunk  = arr->chunk_count();
+            const auto       first    = static_cast<int>(n_chunk * thr / n_thr);
+            const auto       last     = static_cast<int>(n_chunk * (thr + 1) / n_thr);
+            const ChunkElems elems{arr->chunk_size(), arr->size_cell()};
+            for (int j = first; j < last; ++j)
+            {
+                // The registry's key is const; the arrays it names are the program's, writable.
+                auto& chunk = const_cast<ChunkT<T>&>(arr->chunk_ref(static_cast<std::size_t>(j))); // NOSONAR(cpp:S859)
+                bool  has_buffer = false;
+                if constexpr (requires { chunk.owns_live_buffer(); })
+                {
+                    has_buffer = chunk.owns_live_buffer(); // zero_or_value
+                }
+                else
+                {
+                    has_buffer = chunk.written();
+                }
+                if (has_buffer && ProxyT::try_queue_chunk(array_id, j))
+                {
+                    push_candidate(*list, &chunk, j, array_id, elems);
+                }
+            }
+        };
+        ProxyT::array_registry->for_each_key(
+            [&](ArrayKey<ChunkT<T>> arr)
+            {
+                if (arr == nullptr)
+                {
+                    return;
+                }
+                if constexpr (IsZeroOrValue<ChunkT, T> && is_not_bool)
+                {
+                    if (std::cmp_greater_equal(thr, zero_or_value_candidates_map_thr.size()))
+                    {
+                        return;
+                    }
+                    auto&      by_value = zero_or_value_candidates_map_thr[thr];
+                    const auto it = by_value.find(ProxyT::array_registry->get_info_second_value(arr).second_value);
+                    if (it != by_value.end() && it->second != nullptr) // none: no second value declared
+                    {
+                        take(arr, it->second.get());
+                    }
+                }
+                else if constexpr (IsZeroOrValue<ChunkT, T>)
+                {
+                    if (auto* const list = list_of(&zero_or_value_candidates_thr))
+                    {
+                        take(arr, list);
+                    }
+                }
+                else if constexpr (IsZeroAnyFamily<ChunkT, T>)
+                {
+                    if (auto* const list = list_of(&zero_any_candidates_thr))
+                    {
+                        take(arr, list);
+                    }
+                }
+                else if (auto* const list = list_of(&zero_candidates_thr))
+                {
+                    take(arr, list);
+                }
+            });
+    }
 }
 
 /**

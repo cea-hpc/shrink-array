@@ -1050,11 +1050,6 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
      *          per-value lists (no OpenMP / no fast block compression).
      */
     [[nodiscard]] static bool has_candidate_list(InT<T> second_val) noexcept;
-    /// @brief has_candidate_list() for this proxy's own second value.
-    [[nodiscard]] bool rank_has_candidate_list() const noexcept
-    {
-        return has_candidate_list(second_value_);
-    }
 
     /**
      * @brief Look up the (second_value, second_index, array_id) metadata tuple

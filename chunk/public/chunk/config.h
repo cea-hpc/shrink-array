@@ -277,13 +277,13 @@ inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0
 
 /**
  * @brief Does a write test whether its chunk may have become uniform, and queue it?
- *        CMake: CHUNK_WRITE_MARKING (ON); always true with embedded_compression.
- * @details false (prototype): a chunk is listed once, when it gets its buffer
- *          (ProxyBase::write_with_optional_lock_impl), and stays listed as long as it has one
- *          (queue_flag::release_candidates): a write tests nothing, a pass scans every chunk
- *          that has a buffer.
+ *        CMake: CHUNK_WRITE_MARKING (ON); always true with embedded_compression or OMPT.
+ * @details false (prototype): a write tests and queues nothing. A pass lists the chunks that
+ *          have a buffer from the arrays themselves (CompressCandidates::list_materialised())
+ *          and scans them all, uniform or not: it costs more, so the passes at the regions'
+ *          ends are spaced out (gomp_region_end.cpp). Not with OMPT, whose pass has no spacing.
  */
-inline constexpr bool write_marking = CHUNK_OPT_WRITE_MARKING != 0 || embedded_compression;
+inline constexpr bool write_marking = CHUNK_OPT_WRITE_MARKING != 0 || embedded_compression || has_ompt;
 
 /**
  * @brief The library sees the end of the program's OpenMP regions without OMPT, and compresses

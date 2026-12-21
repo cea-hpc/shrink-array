@@ -74,6 +74,9 @@ class CompressCandidates
     /// @brief Chunks in the first @p n_thr per-rank candidate lists
     ///        (TypeState::queued_candidates).
     [[nodiscard]] static std::size_t count_candidates(int n_thr);
+    /// @brief Without write_marking (config.h), the start of a pass: rank @p thr of @p n_thr lists
+    ///        the chunks that have a buffer, in its share of every array of this type.
+    static void list_materialised(int thr, int n_thr);
     /// @brief Drain this type's candidate backlog
     ///        (TypeState::run_compress_pass).
     static void compress_pass(bool apply);
