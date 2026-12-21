@@ -268,6 +268,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- std backend (`CHUNK_THREADS=std`): a wake-up could be lost and a team stay asleep for ever at a
+  barrier, a team start or a team end. The notify of libstdc++ (gcc 16) reads its count of
+  sleeping threads with a plain load, which could go before the write it announces. A fence now
+  separates them. Seen with `CHUNK_PMP_SPIN_US=0`; the default 1 ms spin made it rare, not
+  impossible. New ctest `team_sync_validation_storm`.
 - `shrink_array::tbb::parallel_for(first, last, step, f)`: the number of iterations is computed in
   `std::size_t`. Near the end of the index type (`0` to `SIZE_MAX` by 2, `0` to `INT_MAX` by 2) it
   overflowed, and the loop ran no index at all, without a word.

@@ -36,6 +36,10 @@
 //      count): each single once, each iteration of each loop once;
 //   5. many teams in a row: each runs every rank once.
 //
+// `--storm [seconds]`: barriers in a row by a team of 8, for that time (10 s by
+// default). With CHUNK_PMP_SPIN_US=0 a wake-up lost by the barrier leaves the
+// team asleep: the ctest's time limit is the check.
+//
 // `--bench [threads]`: the cost of a barrier, of a single (wait) and of a
 // team open + close, at that team size (default: the backend's).
 //
@@ -91,6 +95,31 @@ void check_barrier(int nt)
                   }
               });
     check(size >= 1 && bad.load() == 0, "1: past a barrier, every thread has arrived", nt);
+}
+
+int storm(int seconds)
+{
+    const auto end    = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    long long  rounds = 0;
+    bool       more   = true; // written by rank 0 between two barriers, read by all after the second
+    pmp::team(pmp::Options{.num_threads = 8},
+              [&](pmp::Team& team)
+              {
+                  for (bool go = true; go;)
+                  {
+                      team.barrier();
+                      if (team.rank() == 0)
+                      {
+                          ++rounds;
+                          more = std::chrono::steady_clock::now() < end;
+                      }
+                      team.barrier();
+                      go = more;
+                      team.barrier();
+                  }
+              });
+    std::printf("team_sync_validation --storm: %lld rounds of 3 barriers in %d s\n", rounds, seconds);
+    return 0;
 }
 
 void check_single_wait(int nt)
@@ -289,6 +318,10 @@ int bench(int nt)
 
 int main(int argc, char** argv)
 {
+    if (argc > 1 && std::strcmp(argv[1], "--storm") == 0)
+    {
+        return storm(argc > 2 ? std::atoi(argv[2]) : 10);
+    }
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0)
     {
         return bench(argc > 2 ? std::atoi(argv[2]) : 0);

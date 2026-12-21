@@ -998,7 +998,10 @@ add_test(NAME flat_address_set_validation COMMAND flat_address_set_validation)
 set_property(TEST flat_address_set_validation PROPERTY LABELS validation)
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   add_test(NAME team_sync_validation_nospin COMMAND team_sync_validation)
-  set_tests_properties(team_sync_validation_nospin PROPERTIES LABELS validation ENVIRONMENT "CHUNK_PMP_SPIN_US=0")
+  set_tests_properties(team_sync_validation_nospin PROPERTIES LABELS validation TIMEOUT 300 ENVIRONMENT "CHUNK_PMP_SPIN_US=0")
+  # A lost wake-up leaves the team asleep for ever: the time limit is the check.
+  add_test(NAME team_sync_validation_storm COMMAND team_sync_validation --storm)
+  set_tests_properties(team_sync_validation_storm PROPERTIES LABELS validation TIMEOUT 120 ENVIRONMENT "CHUNK_PMP_SPIN_US=0")
 endif()
 
 # --- blk_allocator_validation: fast_allocators' public size-dispatching front
