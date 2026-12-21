@@ -145,6 +145,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `compress()` of `zero::Array` and `zero_any::Array` does what `zero_or_value::Array`'s does: the queued
+  chunks, then the constant chunks no write had queued, which its scan of the array used to find and
+  leave (`zero_any`'s compressed nothing at all but with `CHUNK_PHASES=between`). Inside a region it no
+  longer scans; `zero_any`'s takes there the chunks the calling thread queued.
 - `push_back()` / `emplace_back()` past the capacity double it, as `std::vector`'s, instead of adding
   one chunk: without `reserve()` the cost was quadratic (64 M zeros in `zero_any@256`: 13.6 s, now
   0.22 s). The spare chunks hold no buffer, only their descriptor and table slots; `capacity()` can

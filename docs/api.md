@@ -59,7 +59,7 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | append | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** only past the capacity, which then doubles |
 | replace **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
 | iterate | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | const random-access iterators, by value |
-| compress **(S)** | `compress()` | a full compression pass now (`zero::Array`, `zero_or_value::Array`). `zero_any::Array`'s compresses nothing: it reports the chunks that are constant and still materialised (`CHUNK_LOG=compress=info`); `shrink_to_fit()` is the pass there |
+| compress **(S)** | `compress()` | a full compression pass now: the queued chunks, then a scan of the whole array for the constant chunks no write had queued. Inside a parallel region (each thread on its own array): no scan, and for `zero::Array` and `zero_any::Array` the chunks that thread queued. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) takes the queued chunks of every array, without the scan |
 | free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` uses any more, so that their identifiers are reused; returns how many (`zero_any::Array`); a sequential point over **every** array of the type, see below |
 | statistics | `stats()`, `written_chunk_count()` | percentage and number of chunks holding a buffer (with `CHUNK_LOG=compress=info`, each array also logs one line when it is destroyed) |
 | geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones) |

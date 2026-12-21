@@ -567,6 +567,10 @@ void zero_any::ArrayImpl<Derived>::clear_core()
 template <typename Derived>
 void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
 {
+    if (!fast_alloc::logging::enabled(fast_alloc::logging::Channel::compress, fast_alloc::logging::Level::info))
+    {
+        return; // a report nobody asked for
+    }
     // Pin the ambient size to THIS array's geometry: the frees below route on
     // thread_chunk_size(), not on the buffer (see clear_core()); left to the
     // array the thread last served, a re-chunked array's buffers would go to
@@ -611,7 +615,7 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
         pmp::nowait);
 
     // ── What this reports, and what it does NOT assert ───────────────────────
-    // compress_int() only SCANS; it never compresses (as zero::Array's). It
+    // compress_int() only SCANS; compress_unqueued() is what compresses. It
     // reports the residual: blocks constant right now and still materialised.
     //
     // Do not treat that residual as an invariant violation: compression is
@@ -643,6 +647,61 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
 }
 
 template <typename Derived>
+void zero_any::ArrayImpl<Derived>::compress()
+{
+    if (CHUNK_PMP_IN_PARALLEL_REGION)
+    {
+        // Without embedded compression nothing protects the other threads' reads and writes
+        // from a pass: the candidates stay queued for the next compress_all().
+        if constexpr (chunk_config::embedded_compression)
+        {
+            drain_calling_rank_candidates();
+        }
+        return;
+    }
+    if constexpr (!chunk_config::embedded_compression)
+    {
+        compress_all(); // every array's list, by a team: nothing drained them since the last call
+    }
+    else
+    {
+        drain_candidates();
+    }
+    pmp::team(pmp::Options{}, [&](pmp::Team& team) { compress_unqueued(team); });
+}
+
+template <typename Derived>
+void zero_any::ArrayImpl<Derived>::compress_unqueued(pmp::Team& team)
+{
+    const unsigned int chunk_sz = this->chunk_size();
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(chunk_sz); // the releases route on it (see clear_core())
+    }
+    const int rank     = get_thr_rank_fast();
+    long      n_folded = 0;
+    team.for_static<int>(
+        0, chunk_count_,
+        [&](int j)
+        {
+            auto& chunk = chunk_list_[j];
+            // Still queued: its pass will take it, and would release it twice.
+            if (!chunk.written() || ProxyType::candidate_flag_row(array_id_)[j].load(std::memory_order_acquire) != 0)
+            {
+                return;
+            }
+            chunk.compress(rank, j, array_id_, /*apply=*/true, ChunkElems{chunk_sz, this->scan_elems(j)});
+            n_folded += chunk.written() ? 0 : 1;
+        },
+        pmp::nowait);
+    if (n_folded != 0)
+    {
+        CHUNK_LOG(info, compress, "Array<{}, {}>: {} uniform chunk(s) that no write had queued, compressed",
+                  type_name<T>(), type_name<IntType>(), n_folded);
+    }
+}
+
+template <typename Derived>
 void zero_any::ArrayImpl<Derived>::make_block_compression()
 {
     if (!block_pass_refused_in_region())
@@ -668,6 +727,18 @@ void zero_any::ArrayImpl<Derived>::drain_candidates()
     {
         ChunkType::make_block_compression(thr, nullptr);
     }
+}
+
+template <typename Derived>
+void zero_any::ArrayImpl<Derived>::drain_calling_rank_candidates()
+{
+    const int own = CHUNK_PMP_THREAD_RANK;
+    internal::with_own_candidates_only(Manager::get_zero_any_candidates(own), array_id_,
+                                       [own]
+                                       {
+                                           const read_reclaim::PassScope pass_scope;
+                                           ChunkType::make_block_compression(own, nullptr);
+                                       });
 }
 
 template <typename Derived>
