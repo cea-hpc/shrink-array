@@ -544,12 +544,11 @@ struct OMPTcc<true>
     {
         if (!state)
         {
-           g_ompt_suspended.fetch_add(1, std::memory_order_relaxed);
+            g_ompt_suspended.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         int cur = g_ompt_suspended.load(std::memory_order_relaxed);
-        while (cur > 0 &&
-               !g_ompt_suspended.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed))
+        while (cur > 0 && !g_ompt_suspended.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed))
         {
             // a failed compare_exchange_weak reloaded cur: retry
         }
