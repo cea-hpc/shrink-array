@@ -162,7 +162,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
  *
  * @warning With @p apply false the chunk is scanned and the verdict discarded.
  */
-    
+
 template <typename T, typename Derived, bool Enabled>
 template <typename SecondValueFunc, typename ClearFunc>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_impl(bool            apply,
