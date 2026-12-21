@@ -204,6 +204,12 @@ run error "SHAPE_FENCE --rc11 (reader fence alone: no writer fence)" --rc11 -- -
 run ok    "SHAPE_FENCE + PASS_RELEASE_FENCE --rc11 (the C11 seqlock)" --rc11 -- -DSHAPE_FENCE -DPASS_RELEASE_FENCE -DNELEMS=2 $M7
 run ok    "SHAPE_FENCE + PASS_RELEASE_FENCE --imm"               --imm -- -DSHAPE_FENCE -DPASS_RELEASE_FENCE -DNELEMS=2 $M7
 run error "  ... but reused by another thread --rc11 (its stores need a release too)" --rc11 -- -DSHAPE_FENCE -DPASS_RELEASE_FENCE -DRECYCLER_THREAD -DNELEMS=2 $M7
+
+M=rank_bound.c
+run ok    "the rank bound read after the barrier --rc11"      --rc11 -- $M
+run ok    "the rank bound read after the barrier --imm"       --imm -- $M
+run error "MUT_BOUND_BEFORE_BARRIER"                          --rc11 -- -DMUT_BOUND_BEFORE_BARRIER $M
+run error "MUT_NO_FENCE_COMPRESSOR (rank bound)"              --rc11 -- -DMUT_NO_FENCE_COMPRESSOR $M
 EXTRA=("${SAVED_EXTRA[@]}")
 
 exit $fail
