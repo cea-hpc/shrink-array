@@ -192,6 +192,7 @@ materialised.
 |---|---|
 | `begin_parallel_phase()` | inside a parallel region, by every thread, before its first access |
 | `finalize_parallel_phase()` | after the region, once |
+| `compress_all()` | outside any region, while no thread writes: compresses every array's queued chunks. The only call a build with `CHUNK_EMBEDDED_COMPRESSION=OFF` needs, once per time step for instance; elsewhere the same as `finalize_parallel_phase()` |
 | `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | the same, split: the first inside the region (it emits a barrier), the second after it |
 | `finalize_barrier_phase()` | inside a region, after an explicit `omp barrier`: makes the writes before it visible after it |
 | `parallel_phase([n,] body)` | instead of the first two: a parallel region (`n` threads, or the runtime's) running `body` on every thread, with `begin_parallel_phase()` before it and `finalize_parallel_phase()` after the region; the worksharing goes in `body`: `pmp::current_team().for_static(first, last, f)` on every backend, or an `omp for` in an OpenMP build only (the std backend runs `body` on every rank with the pragma gone) |

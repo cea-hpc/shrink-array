@@ -473,13 +473,8 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      *          by finish()). The load-then-store avoids dirtying the line on
      *          every write above the threshold.
      */
-    static void mark_list_dangerous_for_thread([[maybe_unused]] int thr_rank) noexcept
+    static void mark_list_dangerous_for_thread(int thr_rank) noexcept
     {
-        // The one trigger of a pass inside a region (config.h).
-        if constexpr (!chunk_config::embedded_compression)
-        {
-            return;
-        }
         auto& lists = dangerous_lists_per_thread[thr_rank].value;
         if (lists.load(std::memory_order_relaxed) == 0)
         {
@@ -497,12 +492,8 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
 
     /// @brief Is @p thr_rank's candidate list currently flagged dangerous?
     /// @param thr_rank rank to query
-    static bool is_dangerous_list([[maybe_unused]] int thr_rank) noexcept
+    static bool is_dangerous_list(int thr_rank) noexcept
     {
-        if constexpr (!chunk_config::embedded_compression)
-        {
-            return false;
-        }
         return dangerous_lists_per_thread[thr_rank].value.load(std::memory_order_relaxed) > 0;
     }
 

@@ -311,6 +311,32 @@ construit que contre une bibliothèque qui a l'outil OMPT, et son source refuse 
 une bibliothèque OpenMP sans lui (un build série le compile : les pragmas sont alors ignorés) ;
 son test tourne avec `CHUNK_REQUIRE_OMPT=1`.
 
+**Sans OMPT et sans toucher aux régions.** Un grand code compilé avec GCC peut avoir des
+centaines de régions `#pragma omp parallel` qu'on ne peut pas modifier. Construire alors la
+bibliothèque avec `-DCHUNK_EMBEDDED_COMPRESSION=OFF` : plus aucune compression n'a lieu dans une
+région, et les régions restent telles quelles, sans appel de phase. Le programme compresse quand
+il le décide, hors de toute région, par exemple une fois par pas de temps :
+
+```cpp
+for (int step = 0; step < n_steps; ++step)
+{
+    compute(a, b);                 // des #pragma omp parallel for nus, autant qu'on veut
+    shrink_array::compress_all();  // chunk/phases.h : tous les tableaux
+}
+```
+
+- Entre deux appels, la mémoire ne fait qu'augmenter : un chunk devenu uniforme garde son tampon
+  jusqu'au suivant. Le pic dépend de la fréquence des appels.
+- Hors région, `a.compress()` compresse aussi les chunks en attente de tous les tableaux. Dans une
+  région, `compress_all()` et `a.compress()` ne font rien : les chunks attendent l'appel suivant,
+  hors région.
+- Les accès sont plus rapides, surtout les écritures : il n'y a plus rien à vérifier contre une
+  compression en cours ([mesures_performance_fr.md](mesures_performance_fr.md)).
+- C'est une option de construction de la bibliothèque, pas une macro du programme : les deux
+  doivent avoir le même réglage. Le programme le lit dans `chunk_config::embedded_compression`.
+- Les autres règles restent : une seule équipe de premier niveau à la fois, et les points
+  séquentiels ci-dessous.
+
 **Les points séquentiels.** Tout ce qui reconstruit le stockage d'un tableau est un point
 séquentiel : `resize()`, `reserve()`, `push_back()` au-delà de la capacité, `clear()`,
 `assign()`, `swap()`, la construction par copie et l'affectation, `shrink_to_fit()`,

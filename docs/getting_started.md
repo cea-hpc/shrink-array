@@ -303,6 +303,30 @@ only against a library with the OMPT tool, and its source refuses to compile aga
 library without it (a serial build compiles it: the pragmas are then ignored); its test runs with
 `CHUNK_REQUIRE_OMPT=1`.
 
+**Without OMPT and without touching the regions.** A large program compiled with GCC may have
+hundreds of `#pragma omp parallel` regions that cannot be edited. Build the library with
+`-DCHUNK_EMBEDDED_COMPRESSION=OFF`: no compression runs inside a region any more, so the regions
+stay as they are, with no phase call. The program compresses when it chooses, outside any
+region, for instance once per time step:
+
+```cpp
+for (int step = 0; step < n_steps; ++step)
+{
+    compute(a, b);                 // bare #pragma omp parallel for, as many as you like
+    shrink_array::compress_all();  // chunk/phases.h: every array
+}
+```
+
+- Between two calls the memory only grows: a chunk that became uniform keeps its buffer until
+  the next one. The peak depends on how often you call.
+- `a.compress()` outside a region compresses every array's queued chunks too. Inside a region,
+  `compress_all()` and `a.compress()` do nothing: the chunks wait for the next call outside.
+- Accesses are faster, writes above all: nothing has to be checked against a compression in
+  progress ([performance_measurement.md](performance_measurement.md)).
+- It is an option of the library's build, not a macro of the program: the library and the
+  program must agree on it. The program reads it in `chunk_config::embedded_compression`.
+- The other rules hold: one top-level team at a time, and the sequential points below.
+
 **Sequential points.** Everything that rebuilds an array's storage is a sequential point:
 `resize()`, `reserve()`, `push_back()` beyond the capacity, `clear()`, `assign()`, `swap()`,
 copy construction and assignment, `shrink_to_fit()`, `compress()`, `rechunk_to()`, and, for

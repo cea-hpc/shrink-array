@@ -306,6 +306,10 @@ inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMP
 /// @brief The aggressive-compression switch of this run (see above).
 [[nodiscard]] inline bool aggressive_compression() noexcept
 {
+    if constexpr (!embedded_compression)
+    {
+        return false; // no pass inside the regions: the ones between them are the only ones
+    }
     static const bool on = []
     {
         const char* env = std::getenv("CHUNK_AGGRESSIVE_COMPRESSION");

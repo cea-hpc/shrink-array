@@ -32,6 +32,7 @@
 |---|---|---|
 | `CHUNK_OPENMP` | `OFF` | build with OpenMP |
 | `CHUNK_THREADS` | empty | threading backend of the library: `openmp`, `std` (`std::jthread` workers of its own, no OpenMP) or `serial`; empty: `openmp` with `CHUNK_OPENMP=ON`, `serial` otherwise. Set, it sets `CHUNK_OPENMP` to match |
+| `CHUNK_EMBEDDED_COMPRESSION` | `ON` | `OFF`: no compression inside the parallel regions, for an OpenMP program without OMPT (GCC) whose regions cannot be edited: they need no phase call, and the program calls `compress_all()` between regions ([getting_started.md](getting_started.md), section 5). No effect on a serial build |
 | `CHUNK_STATIC_SIZES` | `auto` | static chunk sizes built (targets `_<size>`); `auto`: `256;1024`, `256` alone in a Debug or sanitizer build |
 | `CHUNK_BUILD_DYN` | `ON` | also build a dynamic-geometry library (`_dyn`) per variant |
 | `CHUNK_VARIANTS` | `zero;zero_or_value;zero_any` | the variants built, a semicolon list; one variant builds its libraries and its examples only (the former names `chunk`, `chunk2`, `chunk2a`, `zero_one_value` are refused, with the new name in the message) |

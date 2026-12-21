@@ -66,6 +66,13 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `CHUNK_EMBEDDED_COMPRESSION=OFF` (CMake, `ON` by default; `chunk_config::embedded_compression`):
+  no compression inside the parallel regions, for an OpenMP program without OMPT (GCC's libgomp)
+  whose regions cannot be edited. A bare `#pragma omp parallel` then needs no phase call; the
+  program calls the new `compress_all()` (`chunk/phases.h`) between regions. Reads and writes
+  carry nothing to guard against a concurrent pass, so they are faster. New harness
+  `explicit_compression_validation`. An addition: MINOR.
+
 - `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on
   GH200) and the builds run there without ccache; the logs are copied back to
   `$CHUNK_BUILD_ROOT/logs`. On GH200 a run from the NFS home into Lustre kept the CPU 59 % idle:
