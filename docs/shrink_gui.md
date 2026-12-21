@@ -266,8 +266,9 @@ The equivalent command lines, without the interface, are in
 
 ## 5. Updating the cluster's repository
 
-The "Git (inti)" row is filled at every connection check. Its ahead/behind counts date from
-the last `fetch`; a `git pull` brings them up to date.
+The "Git (inti)" row is filled at every connection check, then every two minutes, after a
+`git fetch` on the cluster: a `git pull` made elsewhere (in a terminal) shows there too. The
+button that reloads the branches does it at once.
 
 - `git pull` and `git pull --rebase` run with no prompt (a password request would hang the
   ssh call), within a 5-minute limit.

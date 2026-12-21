@@ -41,6 +41,7 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
     TAB_LOG, TAB_SUMMARY, TAB_CHART, TAB_ERRORS = range(4)
     ACTIVE = ("en cours", "en attente", "démarrage")
     WATCH_MS = 30000           # connection watch period
+    FETCH_MS = 120000          # git fetch period of the "Git (inti)" row
 
     def __init__(self):
         super().__init__()
@@ -444,6 +445,10 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         self.t_watch = QTimer(self)
         self.t_watch.timeout.connect(self.watch_connection)
         self.t_watch.start(self.WATCH_MS)
+        # the ahead/behind counts and the branch list: a pull made elsewhere shows
+        self.t_fetch = QTimer(self)
+        self.t_fetch.timeout.connect(self.watch_git)
+        self.t_fetch.start(self.FETCH_MS)
         self.set_tooltips()
         self.translate_widgets()
         QTimer.singleShot(0, self.check)

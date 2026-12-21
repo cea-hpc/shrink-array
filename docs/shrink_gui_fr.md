@@ -281,8 +281,9 @@ Les lignes de commande équivalentes, sans interface, sont dans
 
 ## 5. Mettre à jour le dépôt du calculateur
 
-La ligne « Git (inti) » est remplie à chaque vérification de la connexion. Son avance et son
-retard datent du dernier `fetch` ; un `git pull` les remet à jour.
+La ligne « Git (inti) » est remplie à chaque vérification de la connexion, puis toutes les deux
+minutes, après un `git fetch` sur le calculateur : un `git pull` fait ailleurs (dans un terminal)
+y apparaît donc aussi. « Relire les branches » le fait tout de suite.
 
 - `git pull` et `git pull --rebase` tournent sans invite (pas de mot de passe demandé, qui
   bloquerait l'appel ssh), avec une limite de 5 minutes.
