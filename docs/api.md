@@ -188,7 +188,8 @@ Every variant and element type but `Bit` (BitArray). Call them after the phase, 
 ## 6. OpenMP phases
 
 `chunk/phases.h`. Needed when `build_config::needs_explicit_phases` (no OMPT tool: GCC's libgomp,
-the std backend, the serial one); no-ops with the OMPT tool. In a serial build
+the std backend, the serial one); no-ops with the OMPT tool, and not needed with GCC's libgomp in a
+library built with `CHUNK_PHASES=auto`, which makes them. In a serial build
 `begin_parallel_phase()` does nothing, but `finalize_parallel_phase()` drains the compression
 backlog of `zero_any` and `pattern`: call it after the writes, or chunks made constant stay
 materialised.
@@ -197,6 +198,7 @@ materialised.
 |---|---|
 | `begin_parallel_phase()` | inside a parallel region, by every thread, before its first access |
 | `finalize_parallel_phase()` | after the region, once |
+| `compress_all()` | outside any region, while no thread writes: compresses every array's queued chunks. The only call a build with `CHUNK_PHASES=between` may need, where the library does not see the regions' ends; the same as `finalize_parallel_phase()` |
 | `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | the same, split: the first inside the region (it emits a barrier), the second after it |
 | `finalize_barrier_phase()` | inside a region, after an explicit `omp barrier`: makes the writes before it visible after it |
 | `parallel_phase([n,] body)` | instead of the first two: a parallel region (`n` threads, or the runtime's) running `body` on every thread, with `begin_parallel_phase()` before it and `finalize_parallel_phase()` after the region; the worksharing goes in `body`: `pmp::current_team().for_static(first, last, f)` on every backend, or an `omp for` in an OpenMP build only (the std backend runs `body` on every rank with the pragma gone) |
@@ -257,7 +259,9 @@ The policy, its defaults and the measured results: [adaptive_rechunk.md](adaptiv
 |---|---|
 | `build_config::use_openmp` | built with OpenMP |
 | `build_config::threaded` | the library runs threads (`CHUNK_THREADS` `openmp` or `std`) |
-| `build_config::has_ompt`, `build_config::needs_explicit_phases` | built with the OMPT tool, or not |
+| `build_config::has_ompt` | built with the OMPT tool |
+| `build_config::automatic_phases` | the library makes the phase calls from libgomp's regions and barriers (`CHUNK_PHASES=auto`) |
+| `build_config::needs_explicit_phases` | the program makes the phase calls: neither of the two above |
 | `build_config::chunk_dynamic` | dynamic geometry (`_dyn` library) |
 | `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | the variant |
 | `chunk_config::use_second_value` | `zero_or_value` or `zero_any`: the arrays have a second value |

@@ -258,6 +258,21 @@ int main()
 }
 ```
 
+**Trois façons de faire avec GCC.** Clang et oneAPI ont OMPT : rien à choisir. La libgomp de GCC ne
+l'a pas ; la construction de la bibliothèque décide qui marque les phases et quand la mémoire est
+rendue :
+
+| option CMake de la bibliothèque | les régions du programme | compression | mémoire pendant une région |
+|---|---|---|---|
+| `-DCHUNK_PHASES=manual` (par défaut) | appels de phase, ou `parallel_phase()` | dans les régions, et entre elles | rendue dès que des chunks deviennent uniformes |
+| `-DCHUNK_PHASES=auto` | inchangées | la même, comme avec OMPT | la même |
+| `-DCHUNK_PHASES=between` | inchangées | à la fin des régions seulement | augmente jusqu'à la fin de la région |
+
+Pour un grand code dont on ne peut pas modifier les régions, prendre la deuxième : elle garde la
+mémoire du mode par défaut. La troisième rend chaque accès moins cher, au prix de cette mémoire : une
+région qui remplit des tableaux entiers les garde non compressés jusqu'à sa fin. `rechunk_to()`
+marche dans les trois, hors de toute région comme toujours. Chacune est décrite ci-dessous. Mesures : [mesures_performance_fr.md](mesures_performance_fr.md), section 2.6.
+
 **Les phases, sans OMPT.** Quand un écrivain rencontre une compression en cours sur son chunk,
 la bibliothèque **diffère** son écriture et l'applique plus tard. Elle compresse aussi entre les
 régions parallèles. Avec OMPT (builds Clang, oneAPI), le runtime OpenMP lui signale le début et
@@ -308,9 +323,63 @@ le même code que sur un `std::vector`.
 [`examples/getting_started/getting_started_ompt.cpp`](../examples/getting_started/getting_started_ompt.cpp)
 est le programme du §4 écrit ainsi : une même fonction remplit un `std::vector<double>` et un
 `zero_any::Array<double>`, et le programme vérifie qu'ils se relisent à l'identique. CMake ne le
-construit que contre une bibliothèque qui a l'outil OMPT, et son source refuse de compiler contre
-une bibliothèque OpenMP sans lui (un build série le compile : les pragmas sont alors ignorés) ;
-son test tourne avec `CHUNK_REQUIRE_OMPT=1`.
+construit que contre une bibliothèque qui voit les régions : avec l'outil OMPT ou, avec GCC,
+construite avec `-DCHUNK_PHASES=auto` (plus bas). Son source refuse de compiler contre une
+autre bibliothèque OpenMP (un build série le compile : les pragmas sont alors ignorés) ; son test
+tourne avec `CHUNK_REQUIRE_OMPT=1`.
+
+**Sans OMPT, en ne compressant qu'entre les régions.** Un grand code compilé avec GCC peut avoir des
+centaines de régions `#pragma omp parallel` qu'on ne peut pas modifier. Construire alors la
+bibliothèque avec `-DCHUNK_PHASES=between` : plus aucune compression n'a lieu dans une
+région, et les régions restent telles quelles, sans appel de phase. Avec la libgomp de GCC, la
+bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque région en un appel à
+`GOMP_parallel()`, que la bibliothèque définit devant celui de libgomp. Le programme n'appelle rien.
+
+- La passe a lieu après une région de premier niveau ouverte par le thread principal du programme,
+  dès qu'assez de chunks l'attendent. `CHUNK_COMPRESS_AT_REGION_END=0` dans l'environnement la
+  coupe pour un lancement.
+- Là où la bibliothèque ne voit pas la fin des régions -- libgomp liée statiquement, régions
+  ouvertes par un autre thread -- le programme compresse lui-même, hors de toute région, par
+  exemple une fois par pas de temps : `shrink_array::compress_all();` (`chunk/phases.h`, tous les
+  tableaux). Un avertissement s'affiche au premier tableau si le `GOMP_parallel` d'une autre
+  bibliothèque passe devant.
+- Pendant une région, la mémoire ne fait qu'augmenter : un chunk devenu uniforme garde son tampon
+  jusqu'à la passe suivante.
+- Hors région, `a.compress()` compresse aussi les chunks en attente de tous les tableaux. Dans une
+  région, `compress_all()` et `a.compress()` ne font rien : les chunks attendent la passe suivante.
+- Les accès sont plus rapides, surtout les écritures : il n'y a plus rien à vérifier contre une
+  compression en cours ([mesures_performance_fr.md](mesures_performance_fr.md)).
+- C'est une option de construction de la bibliothèque, pas une macro du programme : les deux
+  doivent avoir le même réglage. Le programme le lit dans `chunk_config::embedded_compression`.
+- Les autres règles restent : une seule équipe de premier niveau à la fois, et les points
+  séquentiels ci-dessous.
+
+**Sans OMPT, avec la compression dans les régions : GCC comme avec OMPT.**
+`-DCHUNK_PHASES=auto`, en gardant la compression en vol, fait avec la libgomp de GCC ce que
+fait OMPT avec Clang : les régions restent telles quelles, et la mémoire est rendue pendant qu'elles
+tournent. `getting_started_ompt.cpp` compile et tourne alors avec GCC, sans modification. La
+bibliothèque définit devant celles de la libgomp les entrées des régions et des barrières, et y fait
+les appels de phase. Le programme n'a aucun appel de phase à faire
+(`build_config::needs_explicit_phases` est faux), et peut garder ceux qu'il a.
+
+OMPT est une interface standard, ceci n'en est pas une. Ce sur quoi cela repose, et ce qui arrive
+quand cela manque :
+
+- **Les noms des points d'entrée de la libgomp**, que GCC peut changer ou compléter. Une nouvelle
+  forme de région ne serait pas vue : une écriture différée y arrête le programme, dans tous les
+  builds, avec un message. Une nouvelle forme de barrière ne serait pas vue non plus, et cela **sans
+  message** : un thread pourrait lire, après cette barrière, la valeur d'avant l'écriture d'un autre.
+  Après un changement de GCC, lancer `automatic_phases_validation`, qui passe par les formes courantes
+  de région et de barrière.
+- **Le `GOMP_parallel` de la bibliothèque trouvé en premier.** Si une autre bibliothèque le définit
+  aussi (un profileur, une surcouche d'OpenMP), le programme est arrêté à son premier tableau. Une
+  libgomp liée statiquement est refusée aussi.
+- **GCC pour toute région qui utilise les tableaux.** Du code compilé par Clang ou Intel entre dans
+  ses régions par un autre runtime, que la bibliothèque ne voit pas.
+- **Une seule équipe de premier niveau à la fois**, comme avec OMPT, que la seconde utilise les
+  tableaux ou non.
+
+Là où Clang ou oneAPI est possible, préférer OMPT.
 
 **Les points séquentiels.** Tout ce qui reconstruit le stockage d'un tableau est un point
 séquentiel : `resize()`, `reserve()`, `push_back()` au-delà de la capacité, `clear()`,

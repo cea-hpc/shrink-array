@@ -70,6 +70,10 @@ void TypeState<ChunkT, T>::sweep_rank([[maybe_unused]] int thr, [[maybe_unused]]
 {
     if constexpr (chunk_config::use_fast_block_compression)
     {
+        if constexpr (!chunk_config::write_marking)
+        {
+            Candidates::list_materialised(thr, CHUNK_PMP_NUM_THREADS);
+        }
         if constexpr (IsZeroOrValue<ChunkT, T>)
         {
             if constexpr (is_not_bool)

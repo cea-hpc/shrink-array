@@ -36,16 +36,17 @@ namespace shrink_array
 template <typename T>
 [[nodiscard]] std::pair<const T*, T> pattern::Chunk<T>::find_motif(ChunkElems size)
 {
-    const auto count = static_cast<std::size_t>(size.count());
-    motif_scratch_.resize(count);
-    this->read_block(0, static_cast<int>(count), motif_scratch_.data());
-    const T offset = motif_scratch_[0];
-    for (auto& elem : motif_scratch_)
+    std::vector<T>& scratch = motif_scratch();
+    const auto      count   = static_cast<std::size_t>(size.count());
+    scratch.resize(count);
+    this->read_block(0, static_cast<int>(count), scratch.data());
+    const T offset = scratch[0];
+    for (auto& elem : scratch)
     {
         elem = wrapping_sub(elem, offset);
     }
-    const std::uint64_t h = MotifRegion<T>::hash(motif_scratch_.data(), count);
-    return {MotifRegion<T>::find_or_admit(motif_scratch_.data(), count, h, MotifRegion<T>::sighting_tag(this)), offset};
+    const std::uint64_t h = MotifRegion<T>::hash(scratch.data(), count);
+    return {MotifRegion<T>::find_or_admit(scratch.data(), count, h, MotifRegion<T>::sighting_tag(this)), offset};
 }
 
 template <typename T>
@@ -53,7 +54,7 @@ void pattern::Chunk<T>::classify_motif(int chunk_index, int array_id, ChunkElems
 {
     if (const auto [motif, offset] = find_motif(size); motif != nullptr)
     {
-        motif_candidates_.emplace_back(this, motif, offset, chunk_index, array_id, size);
+        motif_candidates().emplace_back(this, motif, offset, chunk_index, array_id, size);
     }
 }
 
@@ -77,7 +78,8 @@ void pattern::Chunk<T>::compress_to_motif(int thr, int chunk_index, int array_id
 template <typename T>
 void pattern::Chunk<T>::compress_motif_candidates(int thr)
 {
-    using ProxyT = ChunkTraits<Chunk>::ProxyType;
+    auto& candidates = motif_candidates();
+    using ProxyT     = ChunkTraits<Chunk>::ProxyType;
     // A pass inside a region (PassScope): other threads may be reading. A reader may still
     // hold the motif pointer of an earlier state of a candidate, loaded before the chunk was
     // materialised; since then another pass may have rewritten the slot (a constant: its
@@ -88,11 +90,11 @@ void pattern::Chunk<T>::compress_motif_candidates(int thr)
     // for the batch: every candidate is materialised and claimed now, and a reader that loads
     // its motif pointer after this sees the slot the batch writes (docs/algo_pattern.md,
     // section 6; formal/motif_offset.c, TWO_PASSES).
-    if (!motif_candidates_.empty() && read_reclaim::in_pass_scope())
+    if (!candidates.empty() && read_reclaim::in_pass_scope())
     {
         read_reclaim::wait_for_readers();
     }
-    for (const auto& [chunk, motif, offset, chunk_index, array_id, size] : motif_candidates_)
+    for (const auto& [chunk, motif, offset, chunk_index, array_id, size] : candidates)
     {
         // Per-chunk geometry pin, as make_block_compression() for the constants: the
         // buffer goes back to the pool of ITS size (dynamic builds).
@@ -104,7 +106,7 @@ void pattern::Chunk<T>::compress_motif_candidates(int thr)
         chunk->block_clear_motif(&ProxyT::const_slots[array_id][chunk_index], slot, motif, offset, thr);
         chunk->steal_unmark();
     }
-    motif_candidates_.clear();
+    candidates.clear();
 }
 
 template <typename T>

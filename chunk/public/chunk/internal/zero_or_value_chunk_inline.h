@@ -1415,30 +1415,6 @@ zero_or_value::Chunk<T>::Chunk(const Chunk& other) : CounterPolicy(other)
 }
 
 template <typename T>
-zero_or_value::Chunk<T>& zero_or_value::Chunk<T>::operator=(const Chunk<T>& other)
-{
-    if (this == &other)
-    {
-        return *this;
-    }
-
-    // See the copy ctor: the counters must follow `values`.
-    CounterPolicy::operator=(other);
-
-    if constexpr (build_config::threaded)
-    {
-        T* const loaded_value = other.values.load();
-        values_.store(loaded_value);
-    }
-    else
-    {
-        values_ = other.values;
-    }
-
-    return *this;
-}
-
-template <typename T>
 void zero_or_value::Chunk<T>::init_after_constructor()
 {
     if constexpr (is_not_bool)

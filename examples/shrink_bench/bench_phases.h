@@ -34,7 +34,7 @@
 #include "bench_par.h"   // bench_par::region_ends_phase
 
 // Guarded inline wrappers around the OMPT phase transitions. Semantics are
-// strictly identical to the manual `if constexpr (build_config::needs_explicit_phases)
+// strictly identical to the manual `if constexpr (needs_phase_calls)
 // { ... }` blocks they replace: the `if constexpr` is evaluated at compile
 // time, so under `has_ompt` the body is elided and the call becomes a no-op
 // that the optimizer folds away. `inline` at namespace scope, so every TU
@@ -42,9 +42,13 @@
 //
 // The TBB bench (bench_par::region_ends_phase): bench_par::region() begins and
 // ends the phase itself, as OMPT does; the wrappers are no-ops there too.
+/// The build whose library compresses at the regions' ends needs no call.
+inline constexpr bool needs_phase_calls =
+    build_config::needs_explicit_phases && !shrink_array::chunk_config::compress_at_region_end;
+
 inline void begin_parallel_phase_g()
 {
-    if constexpr (build_config::needs_explicit_phases && !bench_par::region_ends_phase)
+    if constexpr (needs_phase_calls && !bench_par::region_ends_phase)
     {
         shrink_array::begin_parallel_phase();
     }
@@ -57,7 +61,7 @@ inline void begin_parallel_phase_g()
 ///          (finalize_parallel_phase_after_flush_g()).
 inline void finalize_parallel_phase_only_flush_g()
 {
-    if constexpr (build_config::needs_explicit_phases && build_config::use_openmp && !bench_par::region_ends_phase)
+    if constexpr (needs_phase_calls && build_config::use_openmp && !bench_par::region_ends_phase)
     {
         shrink_array::finalize_parallel_phase_only_flush();
     }
@@ -73,11 +77,11 @@ inline void finalize_parallel_phase_after_flush_g()
     {
         // bench_par::region() has ended the phase.
     }
-    else if constexpr (build_config::needs_explicit_phases && build_config::use_openmp)
+    else if constexpr (needs_phase_calls && build_config::use_openmp)
     {
         shrink_array::finalize_parallel_phase_after_flush();
     }
-    else if constexpr (build_config::needs_explicit_phases)
+    else if constexpr (needs_phase_calls)
     {
         shrink_array::finalize_parallel_phase();
     }
@@ -93,7 +97,8 @@ inline void finalize_parallel_phase_after_flush_g()
  * @param end see start.
  * @param elapsed_seconds see start.
  *
- * @details One `omp parallel` region holding a dozen `omp for nowait` loops,
+ * @details A dozen `omp for nowait` loops in one `omp parallel` region, four
+ *          where compression waits for the regions' end (CHUNK_PHASES=between),
  *          the largest block of the workload after the compute loop. An
  *          ORDINARY function compiled once -- not a template the caller would
  *          re-instantiate -- for the build time.

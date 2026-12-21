@@ -117,7 +117,20 @@ inline constexpr bool strict_element_ref = true;
 inline constexpr bool has_ompt = CHUNK_OPT_OMPT != 0;
 
 // For call-site readability.
-inline constexpr bool needs_explicit_phases = !has_ompt;
+/// The library sees the regions and barriers of GCC's libgomp, and makes the phase calls
+/// itself (chunk/private/gomp_region_end.cpp). CMake: CHUNK_PHASES=auto.
+inline constexpr bool automatic_phases = CHUNK_OPT_AUTOMATIC_PHASES != 0;
+
+/// The library sees the program's regions, through OMPT or by interposition: its own passes
+/// suspend that (OMPTcc).
+inline constexpr bool observes_regions = has_ompt || automatic_phases || CHUNK_OPT_COMPRESS_AT_REGION_END != 0;
+
+/// The program makes the phase calls (phases.h).
+inline constexpr bool needs_explicit_phases = !has_ompt && !automatic_phases;
+
+/// begin_parallel_phase() / finalize_parallel_phase() run the phases, called by the program or
+/// by the interposition of libgomp: not the OMPT callbacks.
+inline constexpr bool phases_by_call = !has_ompt;
 
 /// Every written value checked for NaN (CMake: CHUNK_DO_CHECK).
 inline constexpr bool do_check = CHUNK_OPT_DO_CHECK != 0;
@@ -208,6 +221,7 @@ using build_config::is_debug;
 using build_config::needs_explicit_phases;
 using build_config::not_threaded;
 using build_config::not_use_openmp;
+using build_config::observes_regions;
 using build_config::pool_no_reuse;
 using build_config::rechunk_ledger_trace;
 using build_config::second_value_indexed;
@@ -259,7 +273,50 @@ inline constexpr bool use_second_value = use_zero_or_value || use_zero_any; ///<
 inline constexpr int no_second_value_index = -1;
 
 // --- Compression Engine Logic ---
-// Compression is always the embedded, incremental one.
+
+/**
+ * @brief Compression passes run inside the parallel regions too (not with CMake's CHUNK_PHASES=between).
+ *
+ * @details false, for a program whose OpenMP runtime has no OMPT (GCC's libgomp) and whose
+ *          regions cannot be edited: a write still queues the chunk it made uniform, but never
+ *          starts a pass. A write is deferred only while a pass runs, so none is, and a bare
+ *          `#pragma omp parallel` needs no begin_parallel_phase() / finalize_parallel_phase().
+ *          The queues are drained between the regions: at the end of each one with libgomp
+ *          (compress_at_region_end) or OMPT, else by the program, outside any region:
+ *          compress_all() (phases.h), or an array's compress(). Between two drains the memory
+ *          only grows. Threaded builds only: a serial build defers nothing and compresses as
+ *          it writes.
+ */
+inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0 || !build_config::threaded;
+
+/**
+ * @brief Does a write test whether its chunk may have become uniform, and queue it?
+ *        CMake: CHUNK_WRITE_MARKING (ON); always true with embedded_compression or OMPT.
+ * @details false (prototype): a write tests and queues nothing. A pass lists the chunks that
+ *          have a buffer from the arrays themselves (CompressCandidates::list_materialised())
+ *          and scans them all, uniform or not: it costs more, so the passes at the regions'
+ *          ends are spaced out (gomp_region_end.cpp). Not with OMPT, whose pass has no spacing.
+ */
+inline constexpr bool write_marking = CHUNK_OPT_WRITE_MARKING != 0 || embedded_compression || has_ompt;
+
+/**
+ * @brief The library sees the end of the program's OpenMP regions without OMPT, and compresses
+ *        there (chunk/private/gomp_region_end.cpp). CMake: CHUNK_PHASES=between,
+ *        with GCC's libgomp.
+ */
+inline constexpr bool compress_at_region_end = CHUNK_OPT_COMPRESS_AT_REGION_END != 0;
+
+/**
+ * @brief A compression pass may run next to the program's reads and writes: a threaded build
+ *        with embedded_compression.
+ *
+ * @details Everything that protects an access from such a pass hangs on it: the writers'
+ *          handshake and the deferred writes (ProxyBase::write_with_optional_lock_impl), the
+ *          read gate (DeferredReadGate, ArrayChunkBase::sync_chunk) and the read sections
+ *          (read_reclaim.h). false: a write stores and queues its chunk, a read loads. What
+ *          the threads owe each other stays: a chunk is materialised by a CAS.
+ */
+inline constexpr bool concurrent_passes = build_config::threaded && embedded_compression;
 
 /**
  * @brief Aggressive compression mode: a RUN-TIME switch, read once.
@@ -282,6 +339,10 @@ inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMP
 /// @brief The aggressive-compression switch of this run (see above).
 [[nodiscard]] inline bool aggressive_compression() noexcept
 {
+    if constexpr (!embedded_compression)
+    {
+        return false; // no pass inside the regions: the ones between them are the only ones
+    }
     static const bool on = []
     {
         const char* env = std::getenv("CHUNK_AGGRESSIVE_COMPRESSION");
@@ -520,7 +581,7 @@ inline constexpr bool not_use_compression_with_ompt = !has_ompt; ///< Complement
 inline constexpr bool stats = CHUNK_OPT_STATS != 0;
 
 /// @brief Run-time switch of the OMPT-driven compression: the compression
-///        drivers turn it off around their own passes (has_ompt builds; this
+///        drivers turn it off around their own passes (observes_regions builds; this
 ///        primary is the always-off stand-in for the others).
 template <bool Enabled>
 struct OMPTcc

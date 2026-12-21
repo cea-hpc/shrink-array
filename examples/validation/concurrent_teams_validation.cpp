@@ -36,13 +36,24 @@
 //   B. re-runs itself with `--concurrent`: two host threads whose teams are
 //      held open together (a latch inside the regions), each writing its own
 //      array; must stop with the "top-level" invariant failure.
-// In a serial build there are no teams: A runs single-threaded, B is skipped.
+//   C. a host `teams` region of one team, with parallel regions inside: allowed.
+//      Under libomp the league and those regions all begin at level 0 (they
+//      were counted as several top-level teams, and stopped the program).
+//   D. re-runs itself with `--league`: a league of two teams writing at once,
+//      which must stop as B does. Skipped where the runtime makes one team only
+//      or runs them in turn, as libgomp does on the host: allowed, as A.
+// In a serial build there are no teams: A and C run single-threaded, B and D are skipped.
 // ============================================================================
 
+#include <atomic> // std::atomic (D: the teams that arrived)
+#include <chrono> // std::chrono::steady_clock (D: a bounded wait)
 #include <cstdio> // std::fflush, stdout
 #include <latch>  // std::latch (B: the two teams held open together)
 #include <string> // std::string, std::to_string
 #include <thread> // std::thread (the two host threads)
+#ifdef _OPENMP
+    #include <omp.h> // omp_get_num_teams, omp_get_team_num
+#endif
 #include <vector> // std::vector
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
@@ -116,17 +127,69 @@ static long check(const Array<int>& arr, int rounds, int who)
     return fails;
 }
 
-/// Re-runs this executable with --concurrent and checks that it stopped on
-/// the concurrent-teams invariant.
-[[maybe_unused]] static int check_concurrent(const char* self) // OpenMP builds only
+/// D, the child: a league of two teams, each writing its own array, held open together.
+[[maybe_unused]] static int run_league(Array<int>& arr, Array<int>& other, int rounds)
+{
+    bool together = false;
+#ifdef _OPENMP
+    // The first team there waits for the other, 5 s at most, then closes the
+    // count (-1): teams run in turn would wait for ever on the latch.
+    std::atomic<int>  arrived{0};
+    std::latch        hold(2);
+    #pragma omp teams num_teams(2) shared(arr, other, hold, arrived, together)
+    {
+        const int  who    = omp_get_team_num();
+        int        before = 0;
+        const bool first  = arrived.compare_exchange_strong(before, 1);
+        bool       both   = false;
+        if (first)
+        {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (arrived.load() == 1 && std::chrono::steady_clock::now() < end)
+            {
+                std::this_thread::yield();
+            }
+            int alone = 1;
+            both      = !arrived.compare_exchange_strong(alone, -1);
+        }
+        else
+        {
+            both = before == 1 && arrived.compare_exchange_strong(before, 2);
+        }
+        if (both)
+        {
+            if (who == 0)
+            {
+                together = true;
+            }
+            phases(who == 0 ? arr : other, who, rounds, &hold);
+        }
+    }
+#else
+    (void)arr;
+    (void)other;
+    (void)rounds;
+#endif
+    println("[league] {}", together ? "two teams ran at once without an invariant failure" : "NOT AT ONCE");
+    return together ? 1 : 0;
+}
+
+/// Re-runs this executable with @p mode (--concurrent, --league) and checks
+/// that it stopped on the concurrent-teams invariant.
+[[maybe_unused]] static int check_stops(const char* self, const char* mode) // OpenMP builds only
 {
     // The child: this harness again, no shell (validation_process.h).
-    const validation::ProcessResult child = validation::run_self(self, {"--concurrent"});
+    const validation::ProcessResult child = validation::run_self(self, {mode});
     const std::string&              out   = child.output;
 
+    if (out.find("NOT AT ONCE") != std::string::npos)
+    {
+        println("[{}] the runtime does not run two teams at once: skipped", mode);
+        return 0;
+    }
     const bool stopped = child.stopped();
     const bool message = out.find("top-level") != std::string::npos;
-    println("[concurrent] two top-level teams at once: {}, {}", stopped ? "stopped" : "RAN ON",
+    println("[{}] two top-level teams at once: {}, {}", mode, stopped ? "stopped" : "RAN ON",
             message ? "invariant message printed" : "NO invariant message");
     if (!stopped || !message)
     {
@@ -139,6 +202,7 @@ static long check(const Array<int>& arr, int rounds, int who)
 static int run_body(int argc, char** argv)
 {
     const bool concurrent = argc > 1 && std::string(argv[1]) == "--concurrent";
+    const bool league     = argc > 1 && std::string(argv[1]) == "--league";
 
     Runtime::init(true);
 
@@ -148,7 +212,9 @@ static int run_body(int argc, char** argv)
     Array<int> other(count);
 
     println("=== concurrent_teams_validation [variant = {}]  two host threads, teams of 2, {} ===", variant_name(),
-            concurrent ? "AT ONCE (--concurrent)" : "one after the other");
+            concurrent ? "AT ONCE (--concurrent)"
+            : league   ? "A LEAGUE (--league)"
+                       : "one after the other");
     std::fflush(stdout);
 
     if (concurrent)
@@ -162,6 +228,11 @@ static int run_body(int argc, char** argv)
         return 1;
     }
 
+    if (league)
+    {
+        return run_league(arr, other, rounds);
+    }
+
     // A: one after the other.
     {
         std::thread ta([&] { phases(arr, 0, rounds, nullptr); });
@@ -172,9 +243,22 @@ static int run_body(int argc, char** argv)
     long fails = check(arr, rounds, 0) + check(other, rounds, 1);
     println("[sequential] two host threads, one after the other: {} wrong", fails);
 
+    // C: a league of one team.
+    {
+        Array<int> in_league(count);
+#ifdef _OPENMP
+    #pragma omp teams num_teams(1) shared(in_league)
+#endif
+        phases(in_league, 2, rounds, nullptr);
+        const long wrong = check(in_league, rounds, 2);
+        println("[teams] parallel regions in a league of one team: {} wrong", wrong);
+        fails += wrong;
+    }
+
     if constexpr (build_config::use_openmp)
     {
-        fails += check_concurrent(argv[0]);
+        fails += check_stops(argv[0], "--concurrent");
+        fails += check_stops(argv[0], "--league");
     }
 
     if (fails)

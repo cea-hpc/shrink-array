@@ -169,6 +169,10 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(t
                                                                                InT<T>              new_value,
                                                                                InT<T>              expected_in_memory)
 {
+    if constexpr (!chunk_config::write_marking)
+    {
+        return;
+    }
     if (should_mark_for_compression(old_value, new_value) || !same_value(self.read_values(), expected_in_memory))
         [[unlikely]]
     {
@@ -183,6 +187,10 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::mark_for_compression_core(t
                                                                                InT<T>              expected_in_memory,
                                                                                const T*            vals)
 {
+    if constexpr (!chunk_config::write_marking)
+    {
+        return;
+    }
     // Same test; the race check reads the element again, not the pointer.
     if (should_mark_for_compression(old_value, new_value) || !same_value(self.read_values_at(vals), expected_in_memory))
         [[unlikely]]
@@ -753,7 +761,8 @@ void zero::Proxy<T>::apply_compound_operation(InT<U> operand, BinaryOp op)
         const T v_old = Base::read_values_outside_session();
         // A zero v_old is not enough to skip: a queued deferred op may change
         // it, and the operation may not keep it (0 / 0, 0 * inf, 0 * -1).
-        if (!same_value(v_old, zero) || CompressionManagerType::have_deferred_queue() ||
+        if (!same_value(v_old, zero) ||
+            (chunk_config::concurrent_passes && CompressionManagerType::have_deferred_queue()) ||
             !op_keeps_value(op, zero, operand))
         {
             Base::apply_atomic_op(op, static_cast<T>(operand), v_old);
@@ -945,7 +954,7 @@ zero::Proxy<T>::operator T() const noexcept
         // it runs inside a flush, so go straight to the gated read.
         if (chunk_size_frozen_ == 0U && ptr_on_array_ != nullptr) [[likely]]
         {
-            if (!ptr_on_array_->is_chunk_dirty(chunk_index_)) [[likely]]
+            if (!chunk_config::concurrent_passes || !ptr_on_array_->is_chunk_dirty(chunk_index_)) [[likely]]
             {
                 // A pure read, like element_at: inside a ReadSection, or a
                 // pass in the region may release the buffer between the

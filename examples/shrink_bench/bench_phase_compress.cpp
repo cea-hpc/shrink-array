@@ -56,7 +56,7 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
     // printing the arrays' names.
     if constexpr (chunk_config::is_shrink_enabled)
     {
-        chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
+        chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
 
         // Short local names for the arrays (see bench_phase_fill.cpp).
         auto& arr1 = bench_arr.arr1;
@@ -166,7 +166,7 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
             all([](const char* name) { announce(name); });
         }
 
-        chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
+        chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
     }
     else
     {

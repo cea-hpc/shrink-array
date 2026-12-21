@@ -648,8 +648,11 @@ jobs:
           . "$RUNNER_TEMP/spack/share/spack/setup-env.sh"
           prefix=$(spack -e "$RUNNER_TEMP/env" location -i shrink-array)
           zcat -f "$prefix"/.spack/spack-build-out.txt* | grep -F "Target flags: none"
-          for lib in "$prefix"/lib/*.a; do
-            zmm=$(objdump -d "$lib" | grep -c zmm || true)
+          libs=("$prefix"/lib/*.a)
+          [ -e "${libs[0]}" ] # no archive there: nothing would be checked
+          for lib in "${libs[@]}"; do
+            objdump -d "$lib" > "$RUNNER_TEMP/disassembly"
+            zmm=$(grep -c zmm "$RUNNER_TEMP/disassembly" || true)
             echo "$(basename "$lib"): $zmm zmm"
             [ "$zmm" -eq 0 ]
           done

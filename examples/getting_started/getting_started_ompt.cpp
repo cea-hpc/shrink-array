@@ -20,25 +20,29 @@
 // from many threads at once; exit status 0 when the two read back the same,
 // element by element.
 //
-// OMPT builds only (Clang, oneAPI: CHUNK_OPT_OMPT). There the OpenMP runtime
-// tells the library where each parallel region begins and ends, through the
-// OMPT tool the library carries, so the loops need nothing of the library's
-// around them. With GCC's libgomp (no OMPT) the phases would never be marked:
-// write the regions with parallel_phase(), as getting_started.cpp does.
+// The library has to see where each parallel region begins and ends. Two builds do:
+//   - Clang, oneAPI: the OpenMP runtime tells it, through the OMPT tool the library carries;
+//   - GCC, whose libgomp has no OMPT: a library built with CHUNK_PHASES=auto, which
+//     defines libgomp's entry points in front of the runtime's (docs/getting_started.md,
+//     section 5, says what that rests on).
+// In another OpenMP build the phases would never be marked: write the regions with
+// parallel_phase(), as getting_started.cpp does.
 
 #include <utility> // std::as_const
 #include <vector>  // std::vector, the reference
 
 #include "chunk/zero_any_array.h" // shrink_array::zero_any::Array
-#include "chunk/config.h"         // build_config::has_ompt
+#include "chunk/config.h"         // build_config::needs_explicit_phases
 #include "chunk/print.h"          // shrink_array::println
 
 namespace sa = shrink_array;
 using shrink_array::println;
 
-static_assert(sa::build_config::not_use_openmp || sa::build_config::has_ompt,
-              "getting_started_ompt needs a library built with the OMPT tool (Clang or oneAPI, CHUNK_OPENMP=ON); "
-              "without OMPT, open the regions with parallel_phase() (getting_started.cpp)");
+static_assert(
+    sa::build_config::not_use_openmp || !sa::build_config::needs_explicit_phases,
+    "getting_started_ompt needs a library that sees the parallel regions: the OMPT tool (Clang or oneAPI), or "
+    "CHUNK_PHASES=auto with GCC; otherwise, open the regions with parallel_phase() "
+    "(getting_started.cpp)");
 
 // Written once for both containers, run by all the threads of the region: the
 // first eighth of the array gets varied values (those chunks keep a buffer),

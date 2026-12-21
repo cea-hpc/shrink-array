@@ -27,9 +27,11 @@ run() {
     local actual
     if grep -q "No errors were detected" <<<"$out"; then
         actual=ok
-    # "Unordered writes": since GenMC 0.20, in-place revisiting (on by default) stops on it as on
+    # GenMC's own verdict lines only: a model that does not compile, a missing file or an option
+    # it refuses is "unknown", never the error a mutation expects ("error:", "ERROR:", "trace").
+    # "Unordered writes", a warning: since GenMC 0.20, in-place revisiting (on by default) stops on it as on
     # an error, before the access it leads to (MUT_RELEASE_BEFORE_UNMARK, two passes).
-    elif grep -qE "Error detected|Error:|violation|race|Assertion|assertion|use-after-free|freed memory|Liveness|liveness|Non-terminating|non-terminating|Unordered writes|Verification unsucc" <<<"$out"; then
+    elif grep -qE '^(Error: |Error detected|Warning: Unordered writes)' <<<"$out"; then
         actual=error
     else
         actual=unknown

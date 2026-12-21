@@ -324,6 +324,8 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
 
     /// @return True as soon as one type has at least one pending compression candidate.
     [[nodiscard]] bool has_candidates() const;
+    /// @brief Chunks queued for compression, every type and rank; no thread writing.
+    [[nodiscard]] std::size_t queued_candidates() const;
     /// Frees the allocation blocks of every type (no-op in std-alloc builds).
     void destroy_block_chunk() const;
 

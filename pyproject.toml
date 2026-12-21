@@ -11,8 +11,8 @@
 #   pip install ".[test]"   pytest python/shrink_gui/tests (the GUI tests skip without PySide6)
 #
 # The scripts/check_*.py and bench_runner need the standard library only. The
-# CI installs ".[test]" with the versions it was last run with pinned:
-# python/constraints-ci.txt.
+# CI installs what ".[test]" asks for, pinned with hashes:
+# .github/python-tests-requirements.txt.
 
 [build-system]
 requires = ["setuptools>=61"]

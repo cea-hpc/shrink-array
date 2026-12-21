@@ -22,6 +22,7 @@
 #include <algorithm> // std::min (sweep_leftover_candidates)
 #include <tuple>     // std::get on the candidate tuples (sweep of the other second-value keys)
 
+#include "chunk/phases.h"                                // compress_all
 #include "chunk/internal/zero_or_value_array_parallel.h" // zero_or_value::FastBlockSupport, the class these bodies belong to
 #include "chunk/internal/array_chunk_parallel_common_inline.h" // flush_pending_deferred_ops
 #include "chunk/internal/pmp_chunk.h"                          // CHUNK_PMP_* (make_block_compression)
@@ -39,7 +40,14 @@ void zero_or_value::FastBlockSupport<Derived, true>::make_block_compression(this
 {
     if (!block_pass_refused_in_region())
     {
-        self.drain_candidates();
+        if constexpr (!chunk_config::write_marking)
+        {
+            compress_all(); // the lists are empty between the passes
+        }
+        else
+        {
+            self.drain_candidates();
+        }
     }
 }
 

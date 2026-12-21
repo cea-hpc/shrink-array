@@ -83,7 +83,7 @@ inline constexpr bool compiled = false;
 /// @brief The forced-deferral hook is compiled in: threaded builds only, the
 ///        deferred path does not exist without them.
 inline constexpr bool force_defer_compiled =
-    build_config::threaded && (compiled || build_config::force_defer_every > 0);
+    chunk_config::concurrent_passes && (compiled || build_config::force_defer_every > 0);
 
 /// @brief One write in N of every thread takes the deferred path (0 = off).
 ///        Set by the harness before its regions; read on the write path.

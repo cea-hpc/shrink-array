@@ -135,7 +135,7 @@ flowchart TD
     E -->|"tout = 0"| F["type 0 : reset_release de la case,<br/>CAS values -> first_value_buffer_"]
     E -->|"tout = élément 0"| G["type 1 : find_or_register_second_value_release,<br/>CAS values -> le tableau du registre"]
     E -->|"ni l'un ni l'autre"| M["classify_motif : read_block,<br/>soustraire l'élément 0, hacher, find_or_admit"]
-    M -->|"motif enregistré"| MC["motif_candidates_, réservation gardée"]
+    M -->|"motif enregistré"| MC["motif_candidates(), réservation gardée"]
     M -->|"non admis"| N["steal_unmark : reste matérialisé"]
     MC --> O["compress_motif_candidates, après les constantes :<br/>block_clear_motif"]
     O --> O1["1 offset -> case, écriture release<br/>2 case de type = ConstSlot::motif<br/>3 CAS tampon -> motif"]
