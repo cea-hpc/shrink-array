@@ -22,7 +22,7 @@
 //
 // The library has to see where each parallel region begins and ends. Two builds do:
 //   - Clang, oneAPI: the OpenMP runtime tells it, through the OMPT tool the library carries;
-//   - GCC, whose libgomp has no OMPT: a library built with CHUNK_AUTOMATIC_PHASES=ON, which
+//   - GCC, whose libgomp has no OMPT: a library built with CHUNK_PHASES=auto, which
 //     defines libgomp's entry points in front of the runtime's (docs/getting_started.md,
 //     section 5, says what that rests on).
 // In another OpenMP build the phases would never be marked: write the regions with
@@ -41,7 +41,7 @@ using shrink_array::println;
 static_assert(
     sa::build_config::not_use_openmp || !sa::build_config::needs_explicit_phases,
     "getting_started_ompt needs a library that sees the parallel regions: the OMPT tool (Clang or oneAPI), or "
-    "CHUNK_AUTOMATIC_PHASES=ON with GCC; otherwise, open the regions with parallel_phase() "
+    "CHUNK_PHASES=auto with GCC; otherwise, open the regions with parallel_phase() "
     "(getting_started.cpp)");
 
 // Written once for both containers, run by all the threads of the region: the

@@ -253,16 +253,16 @@ int main()
 **Three ways with GCC.** Clang and oneAPI have OMPT: nothing to choose. GCC's libgomp has not; the
 build of the library decides who marks the phases and when the memory is given back:
 
-| CMake options of the library | the program's regions | compression | memory during a region |
+| CMake option of the library | the program's regions | compression | memory during a region |
 |---|---|---|---|
-| none (default) | phase calls, or `parallel_phase()` | during the regions, and between them | given back as chunks become uniform |
-| `-DCHUNK_AUTOMATIC_PHASES=ON` | unchanged | the same, as with OMPT | the same |
-| `-DCHUNK_EMBEDDED_COMPRESSION=OFF` | unchanged | at the end of the regions only | grows until the region ends |
+| `-DCHUNK_PHASES=manual` (default) | phase calls, or `parallel_phase()` | during the regions, and between them | given back as chunks become uniform |
+| `-DCHUNK_PHASES=auto` | unchanged | the same, as with OMPT | the same |
+| `-DCHUNK_PHASES=between` | unchanged | at the end of the regions only | grows until the region ends |
 
 For a large program whose regions cannot be edited, take the second one: it keeps the memory of the
 default. The third makes each access cheaper, at the price of that memory: a region that fills whole
 arrays holds them uncompressed until it ends. `rechunk_to()` works in the three, outside any region
-as always. Each is described below.
+as always. Each is described below. Measured: [performance_measurement.md](performance_measurement.md), section 2.6.
 
 **Phases, without OMPT.** When a writer meets a compression in progress on its chunk, the
 library **defers** its write and replays it later. It also compresses between parallel regions.
@@ -314,20 +314,19 @@ code as on a `std::vector`.
 is the program of §4 written that way: one function fills a `std::vector<double>` and a
 `zero_any::Array<double>`, and the program checks that they read back the same. CMake builds it
 only against a library that sees the regions: with the OMPT tool, or, with GCC, built with
-`-DCHUNK_AUTOMATIC_PHASES=ON` (below). Its source refuses to compile against another OpenMP library
+`-DCHUNK_PHASES=auto` (below). Its source refuses to compile against another OpenMP library
 (a serial build compiles it: the pragmas are then ignored); its test runs with
 `CHUNK_REQUIRE_OMPT=1`.
 
 **Without OMPT, compressing between the regions only.** A large program compiled with GCC may have
 hundreds of `#pragma omp parallel` regions that cannot be edited. Build the library with
-`-DCHUNK_EMBEDDED_COMPRESSION=OFF`: no compression runs inside a region any more, so the regions
+`-DCHUNK_PHASES=between`: no compression runs inside a region any more, so the regions
 stay as they are, with no phase call. With GCC's libgomp the library compresses by itself at the
 end of the regions: GCC turns each region into a call to `GOMP_parallel()`, which the library
 defines in front of libgomp's. The program calls nothing.
 
 - The pass runs after an outermost region opened by the program's main thread, once enough chunks
-  wait for it. `CHUNK_COMPRESS_AT_REGION_END=0` in the environment turns it off for a run, the
-  CMake option of the same name for a build.
+  wait for it. `CHUNK_COMPRESS_AT_REGION_END=0` in the environment turns it off for a run.
 - Where the library cannot see the regions' ends -- libgomp linked statically, regions opened by
   another thread -- the program compresses itself, outside any region, for instance once per time
   step: `shrink_array::compress_all();` (`chunk/phases.h`, every array). A warning is printed at
@@ -342,7 +341,7 @@ defines in front of libgomp's. The program calls nothing.
   program must agree on it. The program reads it in `chunk_config::embedded_compression`.
 - The other rules hold: one top-level team at a time, and the sequential points below.
 
-**Without OMPT, compressing during the regions: GCC as with OMPT.** `-DCHUNK_AUTOMATIC_PHASES=ON`,
+**Without OMPT, compressing during the regions: GCC as with OMPT.** `-DCHUNK_PHASES=auto`,
 with embedded compression left on, does with GCC's libgomp what OMPT does with Clang: the regions stay
 as they are, and memory is given back while they run. `getting_started_ompt.cpp` then compiles and
 runs with GCC, unchanged. The library defines libgomp's entry points for the regions and the barriers

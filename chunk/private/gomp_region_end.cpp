@@ -22,8 +22,8 @@
  * @details Compiled only with GCC's libgomp, without OMPT (chunk/CMakeLists.txt), in two builds:
  *            - without embedded compression (CHUNK_OPT_COMPRESS_AT_REGION_END): a compression
  *              pass at the regions' ends, as described below;
- *            - with it (CHUNK_OPT_AUTOMATIC_PHASES): the phase calls of phases.h, made here as
- *              the OMPT tool makes them (manage_ompt.cpp): begin_parallel_phase() by every
+ *            - with it (CHUNK_OPT_AUTOMATIC_PHASES): the phase calls of phases.h, made as the
+ *              OMPT tool makes them (region_events.h): begin_parallel_phase() by every
  *              thread of an outermost region, the deferred writes applied at its barriers, and
  *              finalize_parallel_phase() once the team has joined.
  *
@@ -54,7 +54,9 @@
 #include <sys/syscall.h> // SYS_gettid
 #include <unistd.h>      // getpid, syscall
 
-#include "chunk/config.h"                       // chunk_config::compress_at_region_end
+#include "chunk/config.h"  // chunk_config::compress_at_region_end
+#include "region_events.h" // region_ends, thread_begins, barrier_of_phase
+
 #include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/phase_guard.h"         // phase_guard::teams::arrays_exist
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_MAX_THREADS
@@ -88,8 +90,7 @@ namespace
 /// @brief The end of a region the calling thread opened: the pass, if it is due.
 void region_end()
 {
-    if (omp_get_level() != 0 || g_ompt_suspended.load(std::memory_order_relaxed) != 0 ||
-        g_in_rechunk_rebuild.load(std::memory_order_acquire) ||
+    if (omp_get_level() != 0 || !region_events::region_may_be_phase() ||
         !phase_guard::teams::arrays_exist.load(std::memory_order_acquire) || !on_main_thread() ||
         omp_get_num_teams() > 1 || !region_end_enabled())
     {
@@ -103,12 +104,7 @@ void region_end()
     // Main thread only: plain statics.
     using Clock = std::chrono::steady_clock;
     static Clock::time_point next_look{};
-    static bool              in_pass = false; // the regions compress_all() opens end here too
-    if (in_pass)
-    {
-        return;
-    }
-    const auto before = Clock::now();
+    const auto               before = Clock::now();
     if (before < next_look)
     {
         return;
@@ -122,9 +118,7 @@ void region_end()
     next_look        = after + std::min<Clock::duration>(50 * (after - before), std::chrono::milliseconds(10));
     if (due)
     {
-        in_pass = true;
-        compress_all();
-        in_pass = false;
+        region_events::region_ends();
         if constexpr (!chunk_config::write_marking)
         {
             // The pass scanned every chunk that has a buffer, uniform or not: it is spaced out by
@@ -143,7 +137,7 @@ template <typename Fn>
     if (next == nullptr)
     {
         CHUNK_INVARIANT_FAILED("{} not found behind the chunk library's: libgomp linked statically? Build the "
-                               "library with CHUNK_COMPRESS_AT_REGION_END=OFF",
+                               "library with CHUNK_PHASES=manual",
                                name);
     }
     return std::bit_cast<Fn*>(next); // POSIX: dlsym() returns functions as void*
@@ -160,9 +154,7 @@ void at_barrier()
 {
     if constexpr (build_config::automatic_phases)
     {
-        // Level 1: a nested region's barrier says nothing of the phase.
-        if (in_phase && omp_get_level() == 1 && g_need_flush_deferred &&
-            !g_in_rechunk_rebuild.load(std::memory_order_acquire))
+        if (in_phase && g_need_flush_deferred && region_events::barrier_of_phase())
         {
             finalize_barrier_phase();
         }
@@ -192,9 +184,7 @@ class Region
     Region(Body body, void* data) noexcept
         : body_(body)
         , data_(data)
-        , is_phase_(build_config::automatic_phases && omp_get_level() == 0 && !ending_ &&
-                    g_ompt_suspended.load(std::memory_order_relaxed) == 0 &&
-                    !g_in_rechunk_rebuild.load(std::memory_order_acquire))
+        , is_phase_(build_config::automatic_phases && omp_get_level() == 0 && region_events::region_may_be_phase())
     {
     }
 
@@ -217,9 +207,7 @@ class Region
         }
         else if (is_phase_)
         {
-            ending_ = true; // the regions it opens are no phase
-            finalize_parallel_phase();
-            ending_ = false;
+            region_events::region_ends();
         }
     }
 
@@ -227,23 +215,12 @@ class Region
     static void run_phase(void* self)
     {
         const auto& region = *static_cast<const Region*>(self);
-        // A rank beyond the per-thread structures: this team may well use no array. The first
-        // access that needs the rank stops the program (chunk_pmp_checked_rank).
-        if (chunk_pmp_library_rank() >= chunk_thread_capacity())
-        {
-            g_fast_omp_rank = -1;
-            region.body_(region.data_);
-            return;
-        }
-        begin_parallel_phase();
-        in_phase = true;
+        in_phase           = region_events::thread_begins();
         region.body_(region.data_);
         at_barrier(); // the region's own, implicit: the runtime's, after this
-        in_phase        = false;
-        g_fast_omp_rank = -1; // recomputed by the next get_thr_rank_fast()
+        in_phase = false;
+        region_events::thread_ends();
     }
-
-    static inline thread_local bool ending_ = false; ///< the calling thread ends a phase
 
     Body  body_;
     void* data_;
@@ -268,7 +245,7 @@ void check_region_end_hook()
             CHUNK_INVARIANT_FAILED("the program's parallel regions are not seen (GOMP_parallel comes from {}): without "
                                    "the phase calls the library makes there, deferred writes would replay late "
                                    "(wrong values). Link the chunk library before it, or build without "
-                                   "CHUNK_AUTOMATIC_PHASES",
+                                   "CHUNK_PHASES=auto",
                                    theirs.dli_fname != nullptr ? theirs.dli_fname : "an unknown object");
         }
         CHUNK_LOG(warn, general,

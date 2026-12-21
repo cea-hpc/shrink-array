@@ -92,7 +92,7 @@
 #                           builds); the correct uses -- by hand,
 #                           parallel_phase(), the split pair, a nested begin
 #                           -- run and read back right. Each case in a child.
-#   explicit_compression_validation builds with CHUNK_EMBEDDED_COMPRESSION=OFF: bare
+#   explicit_compression_validation builds with CHUNK_PHASES=between: bare
 #                           parallel regions, no phase call, the team changing;
 #                           values right, nothing compressed before
 #                           compress_all() / compress(), every uniform chunk
@@ -101,7 +101,7 @@
 #   automatic_phases_validation embedded compression, bare regions of every form,
 #                           each kind of barrier: the other ranks' writes read
 #                           back right after it. The builds that make the phase
-#                           calls themselves (OMPT, CHUNK_AUTOMATIC_PHASES);
+#                           calls themselves (OMPT, CHUNK_PHASES=auto);
 #                           skipped (77) elsewhere.
 #   region_storage_validation an array created, grown (with and without a
 #                           value), shrunk and regrown by ONE thread inside a

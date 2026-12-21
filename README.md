@@ -44,7 +44,7 @@ The loops of a code written for `std::vector` stay as they are; only the array t
 ```
 
 (The bare `#pragma omp parallel for` needs an OMPT build, or, with GCC's `libgomp`, a library built with
-`CHUNK_AUTOMATIC_PHASES=ON`; otherwise open the region with `parallel_phase()`, see [A first program, parallel and multi-threaded](#a-first-program-parallel-and-multi-threaded).)
+`CHUNK_PHASES=auto`; otherwise open the region with `parallel_phase()`, see [A first program, parallel and multi-threaded](#a-first-program-parallel-and-multi-threaded).)
 
 ![Process memory of the reference benchmark: std::vector 125.9 GB, zero 40.2 GB, zero_or_value 17.3 GB, zero_any 7.26 GB](docs/images/memory_bench.png)
 
@@ -141,7 +141,7 @@ fill(a, n);                          // the same loop: no parallel_phase(), no p
 
 [examples/getting_started/getting_started_ompt.cpp](examples/getting_started/getting_started_ompt.cpp)
 is that program, which then compares the two arrays element by element. It runs with
-**Clang or oneAPI** (OMPT), and with **GCC** if the library is built with `CHUNK_AUTOMATIC_PHASES=ON`:
+**Clang or oneAPI** (OMPT), and with **GCC** if the library is built with `CHUNK_PHASES=auto`:
 libgomp has no OMPT, so the library then puts itself in front of libgomp's entry points, which carries
 [some risks](docs/getting_started.md). Against any other OpenMP build it does not compile: the
 phases would never be marked.
@@ -414,7 +414,7 @@ The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   Use the arrays from OpenMP threads; a team larger than both 256 threads and the core count needs
   `CHUNK_THREAD_CAPACITY` set before the first array;
   without OMPT (GCC's `libgomp`), open the regions with `parallel_phase()`, or, if they cannot be
-  edited, build with `CHUNK_AUTOMATIC_PHASES=ON`
+  edited, build with `CHUNK_PHASES=auto`
   ([getting_started.md](docs/getting_started.md), section 5, compares the options).
 - **One per process**: the library's state -- type registries, allocators, per-thread
   structures, the phase -- is the process's, shared by every part of the program that uses it:

@@ -460,8 +460,7 @@ int run(int argc, char** argv)
 {
     if constexpr (!chunk_config::concurrent_passes)
     {
-        println("[{}/read-reclaim] SKIP: no pass runs inside a region (CHUNK_EMBEDDED_COMPRESSION=OFF)",
-                variant_name());
+        println("[{}/read-reclaim] SKIP: no pass runs inside a region (CHUNK_PHASES=between)", variant_name());
         return 77;
     }
     Runtime::init(true);

@@ -169,7 +169,7 @@ constexpr const char* variant_name()
 namespace
 {
 // ── Phase brackets: no-ops under OMPT (the callbacks do it) ─────────────────
-// No-ops too where the library compresses at the regions' ends (CHUNK_COMPRESS_AT_REGION_END):
+// No-ops too where the library compresses at the regions' ends (CHUNK_PHASES=between):
 // an explicit pass inside the timings would add a scan of the listed chunks to every case.
 constexpr bool needs_phase_calls =
     build_config::needs_explicit_phases && !shrink_array::chunk_config::compress_at_region_end;

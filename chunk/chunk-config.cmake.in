@@ -33,7 +33,7 @@ endif()
 #   chunk_OPENMP        built with OpenMP (consumers are compiled with it too)
 #   chunk_THREADS       the threading backend: openmp, std or serial
 #   chunk_OMPT          built with the OMPT tool (no phase brackets needed)
-#   chunk_AUTOMATIC_PHASES  the same with GCC's libgomp (CHUNK_AUTOMATIC_PHASES)
+#   chunk_AUTOMATIC_PHASES  the same with GCC's libgomp (CHUNK_PHASES=auto)
 #   chunk_STD_ALLOC     chunk buffers from the standard allocator
 set(chunk_STATIC_SIZES "@CHUNK_STATIC_SIZES@")
 set(chunk_DEFAULT_SIZE "@CHUNK_DEFAULT_SIZE@")

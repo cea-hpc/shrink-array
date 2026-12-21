@@ -66,19 +66,19 @@ the tag's checksum to the recipe.
 
 ### Added
 
-- `CHUNK_AUTOMATIC_PHASES=ON` (CMake, `OFF` by default; `build_config::automatic_phases`): with GCC's
-  libgomp, compression during the parallel regions of a program that makes no phase call, as OMPT
-  allows with Clang. The library sees the regions and barriers by defining libgomp's entry points in
-  front of it (`chunk/private/gomp_region_end.cpp`); a program whose regions it would not see is stopped.
-  `getting_started_ompt` then builds and runs with GCC.
-- `CHUNK_EMBEDDED_COMPRESSION=OFF` (CMake, `ON` by default; `chunk_config::embedded_compression`):
-  no compression inside the parallel regions, for an OpenMP program without OMPT (GCC's libgomp)
-  whose regions cannot be edited. A bare `#pragma omp parallel` then needs no phase call. With
-  libgomp the library compresses at the end of the regions (`CHUNK_COMPRESS_AT_REGION_END`, `ON`:
-  it defines `GOMP_parallel()` in front of the runtime's); elsewhere the program calls the new
-  `compress_all()` (`chunk/phases.h`). Reads and writes
-  carry nothing to guard against a concurrent pass, so they are faster. New harness
-  `explicit_compression_validation`. An addition: MINOR.
+- `CHUNK_PHASES` (CMake: `manual` by default, `auto`, `between`), for an OpenMP program compiled with
+  GCC, whose libgomp has no OMPT, and whose regions cannot be edited: a bare `#pragma omp parallel`
+  then needs no phase call. The library sees the regions by defining libgomp's entry points in front
+  of it (`chunk/private/gomp_region_end.cpp`); a program whose regions it would not see is stopped
+  (`auto`) or warned (`between`).
+  - `auto`: compression during the regions, as OMPT allows with Clang, by the same code
+    (`chunk/private/region_events.h`). `getting_started_ompt` then builds and runs with GCC. New
+    harness `automatic_phases_validation`.
+  - `between`: compression at the end of the regions only; accesses carry nothing to guard against a
+    concurrent pass, and a region holds what it fills uncompressed until it ends. Without libgomp the
+    program calls the new `compress_all()` (`chunk/phases.h`). New harness
+    `explicit_compression_validation`.
+  An addition: MINOR.
 
 - `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on
   GH200) and the builds run there without ccache; the logs are copied back to

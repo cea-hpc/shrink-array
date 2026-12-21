@@ -34,7 +34,7 @@ target_link_libraries(getting_started PRIVATE ${GETTING_STARTED_LIB})
 # getting_started_ompt.cpp: the same program with plain `omp parallel for`
 # loops, no parallel_phase(), checked against a std::vector. Only with a library
 # that sees the regions: the OMPT tool (Clang, oneAPI), or GCC's libgomp with
-# CHUNK_AUTOMATIC_PHASES. Its source refuses to compile elsewhere (static_assert),
+# CHUNK_PHASES=auto. Its source refuses to compile elsewhere (static_assert),
 # and its test stops on a runtime that did not load the OMPT tool
 # (CHUNK_REQUIRE_OMPT=1) instead of passing without phases.
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -56,7 +56,7 @@ if (_gs_ompt)
     set_property(TEST getting_started_ompt PROPERTY ENVIRONMENT "CHUNK_REQUIRE_OMPT=1;OMP_NUM_THREADS=8")
   endif()
 else()
-  message(STATUS "getting_started_ompt: not built (needs Clang or oneAPI with OMPT, or GCC with CHUNK_AUTOMATIC_PHASES=ON)")
+  message(STATUS "getting_started_ompt: not built (needs Clang or oneAPI with OMPT, or GCC with CHUNK_PHASES=auto)")
 endif()
 
 if (NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

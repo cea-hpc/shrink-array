@@ -261,16 +261,16 @@ int main()
 l'a pas ; la construction de la bibliothèque décide qui marque les phases et quand la mémoire est
 rendue :
 
-| options CMake de la bibliothèque | les régions du programme | compression | mémoire pendant une région |
+| option CMake de la bibliothèque | les régions du programme | compression | mémoire pendant une région |
 |---|---|---|---|
-| aucune (par défaut) | appels de phase, ou `parallel_phase()` | dans les régions, et entre elles | rendue dès que des chunks deviennent uniformes |
-| `-DCHUNK_AUTOMATIC_PHASES=ON` | inchangées | la même, comme avec OMPT | la même |
-| `-DCHUNK_EMBEDDED_COMPRESSION=OFF` | inchangées | à la fin des régions seulement | augmente jusqu'à la fin de la région |
+| `-DCHUNK_PHASES=manual` (par défaut) | appels de phase, ou `parallel_phase()` | dans les régions, et entre elles | rendue dès que des chunks deviennent uniformes |
+| `-DCHUNK_PHASES=auto` | inchangées | la même, comme avec OMPT | la même |
+| `-DCHUNK_PHASES=between` | inchangées | à la fin des régions seulement | augmente jusqu'à la fin de la région |
 
 Pour un grand code dont on ne peut pas modifier les régions, prendre la deuxième : elle garde la
 mémoire du mode par défaut. La troisième rend chaque accès moins cher, au prix de cette mémoire : une
 région qui remplit des tableaux entiers les garde non compressés jusqu'à sa fin. `rechunk_to()`
-marche dans les trois, hors de toute région comme toujours. Chacune est décrite ci-dessous.
+marche dans les trois, hors de toute région comme toujours. Chacune est décrite ci-dessous. Mesures : [mesures_performance_fr.md](mesures_performance_fr.md), section 2.6.
 
 **Les phases, sans OMPT.** Quand un écrivain rencontre une compression en cours sur son chunk,
 la bibliothèque **diffère** son écriture et l'applique plus tard. Elle compresse aussi entre les
@@ -323,20 +323,20 @@ le même code que sur un `std::vector`.
 est le programme du §4 écrit ainsi : une même fonction remplit un `std::vector<double>` et un
 `zero_any::Array<double>`, et le programme vérifie qu'ils se relisent à l'identique. CMake ne le
 construit que contre une bibliothèque qui voit les régions : avec l'outil OMPT ou, avec GCC,
-construite avec `-DCHUNK_AUTOMATIC_PHASES=ON` (plus bas). Son source refuse de compiler contre une
+construite avec `-DCHUNK_PHASES=auto` (plus bas). Son source refuse de compiler contre une
 autre bibliothèque OpenMP (un build série le compile : les pragmas sont alors ignorés) ; son test
 tourne avec `CHUNK_REQUIRE_OMPT=1`.
 
 **Sans OMPT, en ne compressant qu'entre les régions.** Un grand code compilé avec GCC peut avoir des
 centaines de régions `#pragma omp parallel` qu'on ne peut pas modifier. Construire alors la
-bibliothèque avec `-DCHUNK_EMBEDDED_COMPRESSION=OFF` : plus aucune compression n'a lieu dans une
+bibliothèque avec `-DCHUNK_PHASES=between` : plus aucune compression n'a lieu dans une
 région, et les régions restent telles quelles, sans appel de phase. Avec la libgomp de GCC, la
 bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque région en un appel à
 `GOMP_parallel()`, que la bibliothèque définit devant celui de libgomp. Le programme n'appelle rien.
 
 - La passe a lieu après une région de premier niveau ouverte par le thread principal du programme,
   dès qu'assez de chunks l'attendent. `CHUNK_COMPRESS_AT_REGION_END=0` dans l'environnement la
-  coupe pour un lancement, l'option CMake du même nom pour un build.
+  coupe pour un lancement.
 - Là où la bibliothèque ne voit pas la fin des régions -- libgomp liée statiquement, régions
   ouvertes par un autre thread -- le programme compresse lui-même, hors de toute région, par
   exemple une fois par pas de temps : `shrink_array::compress_all();` (`chunk/phases.h`, tous les
@@ -354,7 +354,7 @@ bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque
   séquentiels ci-dessous.
 
 **Sans OMPT, avec la compression dans les régions : GCC comme avec OMPT.**
-`-DCHUNK_AUTOMATIC_PHASES=ON`, en gardant la compression en vol, fait avec la libgomp de GCC ce que
+`-DCHUNK_PHASES=auto`, en gardant la compression en vol, fait avec la libgomp de GCC ce que
 fait OMPT avec Clang : les régions restent telles quelles, et la mémoire est rendue pendant qu'elles
 tournent. `getting_started_ompt.cpp` compile et tourne alors avec GCC, sans modification. La
 bibliothèque définit devant celles de la libgomp les entrées des régions et des barrières, et y fait

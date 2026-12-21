@@ -118,7 +118,7 @@ inline constexpr bool has_ompt = CHUNK_OPT_OMPT != 0;
 
 // For call-site readability.
 /// The library sees the regions and barriers of GCC's libgomp, and makes the phase calls
-/// itself (chunk/private/gomp_region_end.cpp). CMake: CHUNK_AUTOMATIC_PHASES (OFF).
+/// itself (chunk/private/gomp_region_end.cpp). CMake: CHUNK_PHASES=auto.
 inline constexpr bool automatic_phases = CHUNK_OPT_AUTOMATIC_PHASES != 0;
 
 /// The library sees the program's regions, through OMPT or by interposition: its own passes
@@ -275,7 +275,7 @@ inline constexpr int no_second_value_index = -1;
 // --- Compression Engine Logic ---
 
 /**
- * @brief Compression passes run inside the parallel regions too (CMake: CHUNK_EMBEDDED_COMPRESSION, ON).
+ * @brief Compression passes run inside the parallel regions too (not with CMake's CHUNK_PHASES=between).
  *
  * @details false, for a program whose OpenMP runtime has no OMPT (GCC's libgomp) and whose
  *          regions cannot be edited: a write still queues the chunk it made uniform, but never
@@ -301,8 +301,8 @@ inline constexpr bool write_marking = CHUNK_OPT_WRITE_MARKING != 0 || embedded_c
 
 /**
  * @brief The library sees the end of the program's OpenMP regions without OMPT, and compresses
- *        there (chunk/private/gomp_region_end.cpp). CMake: CHUNK_COMPRESS_AT_REGION_END (ON),
- *        in effect with GCC's libgomp in a build without embedded_compression.
+ *        there (chunk/private/gomp_region_end.cpp). CMake: CHUNK_PHASES=between,
+ *        with GCC's libgomp.
  */
 inline constexpr bool compress_at_region_end = CHUNK_OPT_COMPRESS_AT_REGION_END != 0;
 

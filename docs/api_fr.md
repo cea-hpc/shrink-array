@@ -192,7 +192,7 @@ phase, comme `fill_range`.
 
 `chunk/phases.h`. Nécessaires quand `build_config::needs_explicit_phases` (pas d'outil OMPT : libgomp de
 GCC, backend std, backend séquentiel) ; sans effet avec l'outil OMPT, et inutiles avec la libgomp de
-GCC si la bibliothèque est construite avec `CHUNK_AUTOMATIC_PHASES=ON`, qui les fait. Dans un build séquentiel,
+GCC si la bibliothèque est construite avec `CHUNK_PHASES=auto`, qui les fait. Dans un build séquentiel,
 `begin_parallel_phase()` ne fait rien, mais `finalize_parallel_phase()` vide la file de compression de
 `zero_any` et `pattern` : l'appeler après les écritures, sinon des chunks devenus constants restent
 matérialisés.
@@ -201,7 +201,7 @@ matérialisés.
 |---|---|
 | `begin_parallel_phase()` | dans une région parallèle, par chaque thread, avant son premier accès |
 | `finalize_parallel_phase()` | après la région, une fois |
-| `compress_all()` | hors de toute région, sans thread qui écrit : compresse les chunks en attente de tous les tableaux. Le seul appel utile dans un build `CHUNK_EMBEDDED_COMPRESSION=OFF`, là où la bibliothèque ne voit pas la fin des régions ; identique à `finalize_parallel_phase()` |
+| `compress_all()` | hors de toute région, sans thread qui écrit : compresse les chunks en attente de tous les tableaux. Le seul appel utile dans un build `CHUNK_PHASES=between`, là où la bibliothèque ne voit pas la fin des régions ; identique à `finalize_parallel_phase()` |
 | `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | la même chose, en deux : la première dans la région (elle émet une barrière), la seconde après |
 | `finalize_barrier_phase()` | dans une région, après un `omp barrier` explicite : rend les écritures d'avant visibles après |
 | `parallel_phase([n,] body)` | à la place des deux premiers : une région parallèle (`n` threads, ou ceux du runtime) qui exécute `body` sur chaque thread, avec `begin_parallel_phase()` avant et `finalize_parallel_phase()` après la région ; le partage du travail va dans `body` : `pmp::current_team().for_static(first, last, f)` avec tous les backends, ou un `omp for` dans un build OpenMP seulement (le backend std exécute `body` sur chaque rang, pragma disparu) |
@@ -266,7 +266,7 @@ La politique, ses valeurs par défaut et les résultats mesurés : [rechunk_adap
 | `build_config::use_openmp` | construit avec OpenMP |
 | `build_config::threaded` | la bibliothèque fait tourner des threads (`CHUNK_THREADS` `openmp` ou `std`) |
 | `build_config::has_ompt` | construit avec l'outil OMPT |
-| `build_config::automatic_phases` | la bibliothèque fait les appels de phase depuis les régions et barrières de la libgomp (`CHUNK_AUTOMATIC_PHASES`) |
+| `build_config::automatic_phases` | la bibliothèque fait les appels de phase depuis les régions et barrières de la libgomp (`CHUNK_PHASES=auto`) |
 | `build_config::needs_explicit_phases` | le programme fait les appels de phase : aucun des deux ci-dessus |
 | `build_config::chunk_dynamic` | géométrie dynamique (bibliothèque `_dyn`) |
 | `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | la variante |

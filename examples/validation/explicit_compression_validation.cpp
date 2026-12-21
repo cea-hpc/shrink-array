@@ -16,7 +16,7 @@
 
 // ============================================================================
 // Builds without compression inside the parallel regions
-// (CHUNK_EMBEDDED_COMPRESSION=OFF, chunk_config::embedded_compression false).
+// (CHUNK_PHASES=between, chunk_config::embedded_compression false).
 // ============================================================================
 //
 // The use they exist for: a large OpenMP code under libgomp (no OMPT), whose
@@ -302,7 +302,7 @@ int run(int argc, char** argv)
     const bool anyway = argc > 1 && std::strcmp(argv[1], "--anyway") == 0;
     if (chunk_config::embedded_compression && !anyway)
     {
-        println("explicit_compression_validation: skipped (CHUNK_EMBEDDED_COMPRESSION=OFF builds only)");
+        println("explicit_compression_validation: skipped (CHUNK_PHASES=between builds only)");
         return 77;
     }
     const bool automatic = argc > 1 && std::strcmp(argv[1], "auto") == 0;

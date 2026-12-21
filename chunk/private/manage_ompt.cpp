@@ -42,15 +42,12 @@
 #include <string_view> // std::string_view (the CHUNK_REQUIRE_OMPT messages)
 
 #include "chunk/config.h"                   // g_ompt_suspended (defined here), chunk_config::is_shrink_enabled
-#include "chunk/internal/singleton.h"       // Singleton
 #include "chunk/phases.h"                   // begin_parallel_phase, finalize_parallel_phase, finalize_barrier_phase
 #include "chunk/internal/pmp_chunk.h"       // g_fast_omp_rank, CHUNK_PMP_IN_PARALLEL_REGION, CHUNK_PMP_MAX_THREADS
 #include "chunk/log.h"                      // CHUNK_LOG, CHUNK_LOG_ALWAYS
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (CHUNK_REQUIRE_OMPT)
 #include "chunk/internal/phase_guard.h"     // phase_guard::teams (one top-level team at a time)
 
-#include "chunk/internal/type_state_registry.h" // TypeStateRegistry
-#include "chunk/internal/churn_counters.h"      // churn::note_phase_end
 
 #if CHUNK_OPT_OMPT
     #include <omp-tools.h> // ompt_set_callback, ompt_start_tool_result_t
@@ -61,11 +58,7 @@
 // sit in. A build without OMPT compiles only the stand-ins of the #else branch.
 #if CHUNK_OPT_OMPT
 
-    // Directive, like type_state_registry.cpp's: a std-alloc build does not put
-    // fast_allocators/public on the include path at all.
-    #if !CHUNK_OPT_STD_ALLOC
-        #include "fast_allocators/internal/static_const_array.h" // SizeClassLadder::clear_free_batch
-    #endif
+    #include "region_events.h" // thread_begins, barrier_of_phase, region_ends
 
 /**
  * @brief Suspension counter of the OMPT callbacks, 0 (active) at start in
@@ -234,25 +227,13 @@ void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*
     {
         return;
     }
-    if (endpoint != ompt_scope_begin || shrink_array::g_ompt_suspended.load(std::memory_order_relaxed) != 0)
+    if (endpoint != ompt_scope_begin)
     {
-        shrink_array::g_fast_omp_rank = -1; // recomputed on the next get_thr_rank_fast()
+        shrink_array::region_events::thread_ends();
         return;
     }
-    // A thread the arrays have no rank for -- in a second ACTIVE level, or past
-    // the thread capacity -- may run code that never touches them (a threaded
-    // BLAS, a solver's inner team): seeding its rank here would stop the
-    // program (chunk_pmp_library_rank, chunk_pmp_checked_rank). Left at -1:
-    // its first access to an array stops it, in get_thr_rank_fast(), with the
-    // same message.
-    if (omp_get_active_level() > 1 || shrink_array::chunk_pmp_library_rank() >= shrink_array::chunk_thread_capacity())
-    {
-        shrink_array::g_fast_omp_rank = -1;
-        return;
-    }
-    // ompt_scope_begin is the start of the thread's work in the parallel region:
-    // seed the thread-local rank cache (and arm the phase guard).
-    shrink_array::begin_parallel_phase();
+    // The start of the thread's work in the parallel region.
+    shrink_array::region_events::thread_begins();
 }
 
 /// @brief Marks, in a region's tool data, a region counted as top-level.
@@ -296,87 +277,9 @@ void on_parallel_begin(ompt_data_t*, const ompt_frame_t*, ompt_data_t* parallel_
 }
 
 /**
- * @brief The chunk library's part of `ompt_callback_parallel_end`.
- *
- * The library's main phase boundary: flushes the deferred writes through
- * shrink_array::finalize_parallel_phase(), then compresses the candidates
- * accumulated during the region. Both steps are suppressed during a
- * chunk-level rechunk rebuild (`g_in_rechunk_rebuild`); see the inline comments.
- */
-void parallel_end_chunk_work()
-{
-    shrink_array::churn::note_phase_end(); // one compression phase (churn_counters.h)
-    // Vector-mode build: chunk lib is inactive, nothing to finalize.
-    if constexpr (!shrink_array::chunk_config::is_shrink_enabled)
-    {
-        return;
-    }
-
-    // During the chunk-level rechunk rebuild, skip the DEFERRED FLUSH: the
-    // rebuild drives the deferred write path inside its own parallel region, and
-    // flushing those half-applied ops here corrupts grow regions spanning several
-    // old chunks (rechunk_to flushes them afterwards, at a quiescent point).
-    const bool in_rebuild = shrink_array::g_in_rechunk_rebuild.load(std::memory_order_acquire);
-    if (shrink_array::g_need_flush_deferred && !in_rebuild)
-    {
-        shrink_array::finalize_parallel_phase();
-    }
-
-    // During the rebuild, ALSO skip block compression. The rebuild writes tmp's
-    // new chunks inside its own parallel region; compressing them here (before
-    // rechunk_to's quiescent flush/drop point) re-materialises an
-    // all-second_value chunk spanning the old-chunk boundary at the OLD
-    // geometry, and every element past old_size reads back first_value.
-    // rechunk_to compresses the new chunks itself, at the new geometry. (Buffer
-    // reclaim during the rebuild: rechunk_drain_reuse_list, a quiescent path.)
-    if (in_rebuild)
-    {
-        return;
-    }
-
-    const auto& type_registry = shrink_array::Singleton<shrink_array::TypeStateRegistry>::get_ref();
-
-    if (!type_registry.has_candidates())
-    {
-        return;
-    }
-
-    // No `omp barrier` here: at an outermost parallel_end the team has
-    // already joined (the region's implicit barrier made its writes visible),
-    // so one would bind to a team of one and do nothing; at a nested region's
-    // end it would bind to the ENCLOSING team, which only this thread reaches.
-    type_registry.run_compress_pass(true);
-}
-
-/**
- * @brief Hand the fast_allocators per-thread free batches back to the ladder.
- *
- * @details Inside a region SizeClassLadder::try_free_block parks
- *          freed blocks in a per-thread batch that is flushed only when it
- *          overflows (4 MiB or 10000 blocks, per ladder): without this, up to
- *          that much per thread stays out of every free list after the region.
- *
- *          Outside any ACTIVE region only (the outermost parallel_end): the
- *          flush takes no lock, so no rank may be freeing meanwhile. A nested
- *          region's end leaves its batches to the enclosing one's.
- */
-void flush_allocator_free_batches()
-{
-    #if !CHUNK_OPT_STD_ALLOC
-    if (!CHUNK_PMP_IN_PARALLEL_REGION)
-    {
-        fast_alloc::SizeClassLadder::clear_free_batch();
-    }
-    #endif
-}
-
-/**
  * @brief `ompt_callback_parallel_end`: the team of a parallel region has joined.
  *
- * Runs the chunk library's phase boundary (parallel_end_chunk_work), then
- * flushes the allocator's free batches -- AFTER it: the compression pass opens
- * its own region with these callbacks suspended, and its frees are batched
- * too.
+ * The library's main phase boundary (region_events::region_ends).
  */
 void on_parallel_end(ompt_data_t* parallel_data, ompt_data_t*, int, const void*)
 {
@@ -412,9 +315,7 @@ void on_parallel_end(ompt_data_t* parallel_data, ompt_data_t*, int, const void*)
         return;
     }
 
-    parallel_end_chunk_work();
-
-    flush_allocator_free_batches();
+    shrink_array::region_events::region_ends();
 }
 
 /**
@@ -464,27 +365,14 @@ void on_barrier_end(ompt_sync_region_t    kind,
         return;
     }
 
-    // A barrier of a NESTED region inside an active one: its team is not the
-    // phase's team, whose other threads are still writing; the phase's own
-    // barriers and its end flush. After the return above: here the thread is
-    // still in its team, so omp_get_level() reads a live one.
-    if (omp_in_parallel() && omp_get_level() > 1)
-    {
-        return;
-    }
-    // A thread past the thread capacity (on_implicit_task left its rank at -1):
-    // it has no queue to flush, and the flush's rank lookup would stop the
-    // program in a team that never touches the arrays.
-    if (shrink_array::g_fast_omp_rank < 0 &&
-        shrink_array::chunk_pmp_library_rank() >= shrink_array::chunk_thread_capacity())
+    // After the return above: here the thread is still in its team, so omp_get_level() reads a
+    // live one.
+    if (!shrink_array::region_events::barrier_of_phase())
     {
         return;
     }
 
-    // Same suppression as on_parallel_end (see parallel_end_chunk_work): the
-    // rebuild's own parallel region ends with an implicit barrier too.
-    const bool in_rebuild = shrink_array::g_in_rechunk_rebuild.load(std::memory_order_acquire);
-    if (shrink_array::g_need_flush_deferred && !in_rebuild)
+    if (shrink_array::g_need_flush_deferred)
     {
         if (slot) [[unlikely]]
         {
@@ -504,7 +392,7 @@ void on_barrier_end(ompt_sync_region_t    kind,
             shrink_array::finalize_barrier_phase();
         }
     }
-    else if (slot && !in_rebuild) [[unlikely]]
+    else if (slot) [[unlikely]]
     {
         // Skipped because ANOTHER thread's flush_all_deferred() had cleared
         // the flag for the duration of its own pass.

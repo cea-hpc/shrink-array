@@ -20,7 +20,7 @@
  *        region and barrier, against a std::vector.
  *
  * @details The library makes the phase calls itself, from the OMPT callbacks or by interposing
- *          libgomp's entry points (gomp_region_end.cpp, CHUNK_AUTOMATIC_PHASES). Each case
+ *          libgomp's entry points (gomp_region_end.cpp, CHUNK_PHASES=auto). Each case
  *          writes an array in a bare region, crosses the barrier under test, reads what the
  *          OTHER ranks wrote, writes again. A begin not seen stops a check build
  *          (phase_guard::check_write); a barrier not seen lets a deferred write be missed. Run it
