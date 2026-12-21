@@ -149,6 +149,13 @@ the tag's checksum to the recipe.
   one chunk: without `reserve()` the cost was quadratic (64 M zeros in `zero_any@256`: 13.6 s, now
   0.22 s). The spare chunks hold no buffer, only their descriptor and table slots; `capacity()` can
   now be twice `size()`.
+- `shrink_bench`: the ctest checks (`shrink_bench_<backend>_<variant>_check_<size>`) are registered
+  with `CHUNK_BUILD_DYN=OFF` too. They run the static sizes, but a build without the `_dyn`
+  libraries had none, without a word. A plain `ctest` there now runs them (about 22 GB of
+  reference files, deleted at the end); `ctest -L validation` does not.
+- Nightly: `read_reclaim_validation` under ASan with the standard allocator, where a late read is a
+  use-after-free ASan sees.
+
 - `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
   really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
   when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the
