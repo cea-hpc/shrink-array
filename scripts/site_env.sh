@@ -211,6 +211,8 @@ chunk_check_binutils() {
 #    ~/.local/bin/ninja ahead of the module's: on grace / gh200 every configure
 #    then failed with "cannot execute binary file". A ninja that does not
 #    answer --version is skipped.
+#  - ~/.local/bin/ninja is tried even when PATH lacks it (a shell that did not
+#    read .bash_profile, as in a ccc job: the module's 1.12, no jobserver).
 #  - Of the ones that run, the newest wins (the first on PATH between equal
 #    versions), and its directory goes first: a ~/.local/bin/ninja 1.13 rather
 #    than the module's 1.11, for the shared jobserver.
@@ -225,7 +227,8 @@ __CHUNK_NINJA_SAID=""
 chunk_ensure_ninja() {
     local n v bad="" first best="" best_v="" major minor
     first=$(command -v ninja 2>/dev/null)
-    for n in $(type -a -P ninja ninja-build 2>/dev/null | awk '!seen[$0]++'); do
+    for n in $( { type -a -P ninja ninja-build 2>/dev/null
+                  [ -x "$HOME/.local/bin/ninja" ] && echo "$HOME/.local/bin/ninja"; } | awk '!seen[$0]++'); do
         v=$("$n" --version 2>/dev/null) && [ -n "$v" ] || { bad="$bad $n"; continue; }
         # Strictly newer only: between equal versions the first on PATH stays.
         if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "$best_v" "$v" | sort -V | tail -1)" != "$best_v" ]; then
