@@ -339,7 +339,7 @@ else
       "gnu openmp std allocator"
 fi
 
-# No compression inside the parallel regions (CHUNK_EMBEDDED_COMPRESSION=OFF):
+# No compression inside the parallel regions (CHUNK_PHASES=between):
 # with libgomp the library compresses at their end, and the bench makes no phase
 # call. The option is one of the whole library, hence a build directory; three
 # executables only, to keep the build time down (~80 s on a Turin node, against
@@ -351,9 +351,22 @@ if skip_release; then
     echo "[debug-only] skipping gnu openmp, compression at the regions' ends"
 else
     compile_with_cmake "$build_root/cmake-build-omp-gnu-region-end${ICF_SUFFIX}/$arch" \
-      "-DCHUNK_EMBEDDED_COMPRESSION:BOOL=OFF -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT" \
+      "-DCHUNK_PHASES:STRING=between -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT" \
       "gnu openmp, compression at the regions' ends" "" \
       shrink_bench_omp_zero_any_256 shrink_bench_omp_vector_check shrink_bench_omp_vector_perf
+fi
+
+# Embedded compression with libgomp, the phase calls made by the library at the
+# regions and barriers (CHUNK_PHASES=auto), as OMPT does with clang: a pass
+# runs next to the writes, hence the configuration to give multi_launch_stress.py.
+# Four executables only (CONFIG_ONLY_VARIANTS again).
+if skip_release; then
+    echo "[debug-only] skipping gnu openmp, automatic phases"
+else
+    compile_with_cmake "$build_root/cmake-build-omp-gnu-automatic-phases${ICF_SUFFIX}/$arch" \
+      "-DCHUNK_PHASES:STRING=auto -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT" \
+      "gnu openmp, automatic phases" "" \
+      shrink_bench_omp_zero_any_256 shrink_bench_omp_zero_or_value_256 shrink_bench_omp_vector_check shrink_bench_omp_vector_perf
 fi
 
 # No -have-aggressive-compression build any more: the switch is a run-time one

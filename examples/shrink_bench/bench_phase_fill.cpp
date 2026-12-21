@@ -332,7 +332,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
     }
     else
     {
-        // Nothing is compressed before a region ENDS (CHUNK_EMBEDDED_COMPRESSION=OFF): in a
+        // Nothing is compressed before a region ENDS (CHUNK_PHASES=between): in a
         // single region every chunk written, constant or not, would keep its buffer until the
         // fill is over. One region per step: the buffers of a step are given back before the
         // next one asks for its own. The way a program built like this should be written.

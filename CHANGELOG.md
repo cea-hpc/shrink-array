@@ -80,14 +80,17 @@ the tag's checksum to the recipe.
     `explicit_compression_validation`.
   An addition: MINOR.
 
-- `compile_all_gnu.sh`: configuration `omp-gnu-region-end` (`CHUNK_EMBEDDED_COMPRESSION=OFF`: no
+- `compile_all_gnu.sh`: configuration `omp-gnu-region-end` (`CHUNK_PHASES=between`: no
   phase call, the library compresses at the end of the regions). Three executables only,
   `shrink_bench_omp_zero_any_256` and the two `vector` ones, its reference and its baseline: about
   80 s on a Turin node. `compile_with_cmake` takes the targets to build after the compiler.
   `bench_and_test.py` checks and times it by default, `zero_any@256` alone.
+- `compile_all_gnu.sh`: configuration `omp-gnu-automatic-phases` (`CHUNK_PHASES=auto`),
+  `zero_any` and `zero_or_value` in 256 with the two `vector` ones. `multi_launch_stress.py --builds`
+  runs the binaries such a partly built configuration has, instead of skipping it.
 - `shrink_bench`: the initial fill is one parallel region where compression runs inside the regions
   (the case it is made for), and four where it waits for their end
-  (`CHUNK_EMBEDDED_COMPRESSION=OFF`), so that each step's buffers are given back before the next.
+  (`CHUNK_PHASES=between`), so that each step's buffers are given back before the next.
   Peak of `zero_any@256`, `--mode perf`, without embedded compression: 45 GB -> 26 GB.
 
 - `compile_all.sh --tmp[=<dir>]`: the sources are copied to a node-local disk (`/tmp`, a tmpfs on

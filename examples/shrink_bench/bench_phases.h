@@ -97,7 +97,8 @@ inline void finalize_parallel_phase_after_flush_g()
  * @param end see start.
  * @param elapsed_seconds see start.
  *
- * @details One `omp parallel` region holding a dozen `omp for nowait` loops,
+ * @details A dozen `omp for nowait` loops in one `omp parallel` region, four
+ *          where compression waits for the regions' end (CHUNK_PHASES=between),
  *          the largest block of the workload after the compute loop. An
  *          ORDINARY function compiled once -- not a template the caller would
  *          re-instantiate -- for the build time.

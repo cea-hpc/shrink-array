@@ -50,10 +50,13 @@ DEFAULT_CONFIGS = [
     "cmake-build-omp-gnu",                             # release GNU (baseline)
     "cmake-build-omp-gnu-have-aggressive-compression",  # aggressive scheduling
     "cmake-build-omp-gnu-std-alloc",                   # std allocator
-    # No compression inside the parallel regions (CHUNK_EMBEDDED_COMPRESSION=OFF),
+    # No compression inside the parallel regions (CHUNK_PHASES=between),
     # the library compresses at their end: no phase call. Its few binaries:
     # CONFIG_ONLY_VARIANTS.
     "cmake-build-omp-gnu-region-end",
+    # Embedded compression, the phase calls made by the library
+    # (CHUNK_PHASES=auto). A few binaries too.
+    "cmake-build-omp-gnu-automatic-phases",
     "cmake-build-omp-llvm",                            # release LLVM
     "cmake-build-omp-llvm-have-aggressive-compression",
     "cmake-build-omp-llvm-std-alloc",
@@ -95,12 +98,26 @@ DEFAULT_CONFIGS = [
 ]
 
 # The configurations compile_all.sh builds a few binaries of, to keep its time
-# down: the only variants to look for there (builds.skip_variant_on_config). The
+# down: the only variants to look for there (builds.skip_variant_on_config), and
+# what multi_launch_stress.py runs there by default (built_selection). The
 # same list as the targets of compile_all_gnu.sh. "vector" is the oracle's
 # generator and the perf phase's baseline.
 CONFIG_ONLY_VARIANTS = {
     "cmake-build-omp-gnu-region-end": ("vector", "zero_any@256"),
+    "cmake-build-omp-gnu-automatic-phases": ("vector", "zero_any@256", "zero_or_value@256"),
 }
+
+
+def built_selection(config, variants, sizes):
+    """The (variant, size) pairs of a partly built `config` (CONFIG_ONLY_VARIANTS)
+    among `variants` and `sizes`, each None for any; None when `config` is whole.
+    vector, the reference's binary, is not one of them."""
+    only = CONFIG_ONLY_VARIANTS.get(config)
+    if only is None:
+        return None
+    pairs = [tuple(label.split("@")) for label in only if "@" in label]
+    return [(v, sz) for v, sz in pairs if (variants is None or v in variants) and (sizes is None or sz in sizes)]
+
 
 # The TBB bench: the same sources with the regions run as TBB tasks
 # (shrink_bench_tbb_<variant>_<size>, examples/shrink_bench/CMakeLists.txt). It
