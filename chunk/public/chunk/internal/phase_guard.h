@@ -111,7 +111,7 @@ inline void next_phase() noexcept
 /// @brief The protocol is manual in this build (a threaded build without OMPT:
 ///        OpenMP, or the std backend): the generations are kept and the finalize
 ///        check runs, in every build type.
-inline constexpr bool tracked = build_config::threaded && build_config::needs_explicit_phases;
+inline constexpr bool tracked = build_config::threaded && build_config::phases_by_call;
 
 
 /// @brief begin_parallel_phase(): fail if the calling thread already began in

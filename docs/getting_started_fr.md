@@ -337,6 +337,16 @@ bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque
 - Les autres règles restent : une seule équipe de premier niveau à la fois, et les points
   séquentiels ci-dessous.
 
+**Sans OMPT, avec la compression dans les régions.** `-DCHUNK_AUTOMATIC_PHASES=ON`, en gardant la
+compression en vol, fait avec la libgomp de GCC ce que fait OMPT avec Clang : les régions restent
+telles quelles, et la mémoire est rendue pendant qu'elles tournent. La bibliothèque définit devant
+celles de la libgomp les entrées des régions et des barrières, et y fait les appels de phase. Dans
+une région qu'elle ne verrait pas, une écriture différée serait rejouée trop tard, avec des valeurs
+fausses : un programme dont le `GOMP_parallel` vient d'une autre bibliothèque est donc arrêté à son
+premier tableau. Le programme ne fait lui-même aucun appel de phase ;
+`build_config::needs_explicit_phases` est faux. Une seule équipe de premier niveau à la fois, comme
+avec OMPT, que la seconde utilise les tableaux ou non.
+
 **Les points séquentiels.** Tout ce qui reconstruit le stockage d'un tableau est un point
 séquentiel : `resize()`, `reserve()`, `push_back()` au-delà de la capacité, `clear()`,
 `assign()`, `swap()`, la construction par copie et l'affectation, `shrink_to_fit()`,

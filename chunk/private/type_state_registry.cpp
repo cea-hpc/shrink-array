@@ -57,7 +57,7 @@ TypeStateRegistry::TypeStateRegistry()
     }
     // Defined in gomp_region_end.cpp only. The call also makes the linker take that object from
     // a static library, before a libgomp that would come first on the command line.
-    if constexpr (chunk_config::compress_at_region_end)
+    if constexpr (chunk_config::compress_at_region_end || build_config::automatic_phases)
     {
         check_region_end_hook();
     }
@@ -152,7 +152,7 @@ void begin_parallel_phase()
     // One top-level team at a time (phase_guard::teams): each thread of a
     // top-level team takes its rank for the phase; a rank already held by
     // another thread is refused.
-    if constexpr (build_config::use_openmp && build_config::needs_explicit_phases)
+    if constexpr (build_config::use_openmp && build_config::phases_by_call)
     {
         if (CHUNK_PMP_LEVEL == 1)
         {

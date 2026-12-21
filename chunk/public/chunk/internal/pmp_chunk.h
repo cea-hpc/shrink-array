@@ -411,7 +411,7 @@ inline void chunk_level0_claim() noexcept
 /// @return The rank in the active team.
 inline int get_thr_rank_fast() noexcept
 {
-    if constexpr (build_config::use_openmp && build_config::needs_explicit_phases && !build_config::any_check)
+    if constexpr (build_config::use_openmp && build_config::phases_by_call && !build_config::any_check)
     {
         int&      cache = ::shrink_array::chunk_rank_cache();
         const int rank  = ::shrink_array::chunk_pmp_library_rank();

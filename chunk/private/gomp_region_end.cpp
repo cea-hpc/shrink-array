@@ -19,8 +19,13 @@
  * @brief The end of the program's parallel regions, seen without OMPT: libgomp's entry
  *        points, defined here in front of the runtime's.
  *
- * @details Compiled only with GCC's libgomp, without OMPT, in a build without embedded
- *          compression (chunk/CMakeLists.txt, CHUNK_OPT_COMPRESS_AT_REGION_END).
+ * @details Compiled only with GCC's libgomp, without OMPT (chunk/CMakeLists.txt), in two builds:
+ *            - without embedded compression (CHUNK_OPT_COMPRESS_AT_REGION_END): a compression
+ *              pass at the regions' ends, as described below;
+ *            - with it (CHUNK_OPT_AUTOMATIC_PHASES): the phase calls of phases.h, made here as
+ *              the OMPT tool makes them (manage_ompt.cpp): begin_parallel_phase() by every
+ *              thread of an outermost region, the deferred writes applied at its barriers, and
+ *              finalize_parallel_phase() once the team has joined.
  *
  *          GCC turns `#pragma omp parallel` into a call to GOMP_parallel(), or to one of its
  *          combined forms, which returns once the team has joined. These definitions come
@@ -136,6 +141,102 @@ template <typename Fn>
     return std::bit_cast<Fn*>(next); // POSIX: dlsym() returns functions as void*
 }
 
+// ── Automatic phases: compression inside the regions ─────────────────────────
+
+/// @brief The calling thread runs the body of a region the library made a phase.
+thread_local bool in_phase = false;
+
+/// @brief The calling thread's deferred writes applied: before it waits on a barrier, so that they
+///        are visible after it, and after it. As the OMPT tool's on_barrier_end().
+void at_barrier()
+{
+    if constexpr (build_config::automatic_phases)
+    {
+        // Level 1: a nested region's barrier says nothing of the phase.
+        if (in_phase && omp_get_level() == 1 && g_need_flush_deferred &&
+            !g_in_rechunk_rebuild.load(std::memory_order_acquire))
+        {
+            finalize_barrier_phase();
+        }
+    }
+}
+
+/// @brief at_barrier() once the runtime's barrier has returned.
+struct AfterBarrier
+{
+    AfterBarrier() = default;
+    ~AfterBarrier()
+    {
+        at_barrier();
+    }
+    AfterBarrier(const AfterBarrier&)            = delete;
+    AfterBarrier& operator=(const AfterBarrier&) = delete;
+    AfterBarrier(AfterBarrier&&)                 = delete;
+    AfterBarrier& operator=(AfterBarrier&&)      = delete;
+};
+
+/// @brief A region of the program: its body, and what the library does around it.
+class Region
+{
+  public:
+    using Body = void (*)(void*);
+
+    Region(Body body, void* data) noexcept
+        : body_(body)
+        , data_(data)
+        , is_phase_(build_config::automatic_phases && omp_get_level() == 0 &&
+                    !fast_alloc::pmp::detail::in_library_team())
+    {
+    }
+
+    /// @brief What the runtime's threads run, and its argument.
+    [[nodiscard]] Body body() const noexcept
+    {
+        return is_phase_ ? &run_phase : body_;
+    }
+    [[nodiscard]] void* data() noexcept
+    {
+        return is_phase_ ? this : data_;
+    }
+
+    /// @brief The team has joined.
+    void end() const
+    {
+        if constexpr (chunk_config::compress_at_region_end)
+        {
+            region_end();
+        }
+        else if (is_phase_)
+        {
+            finalize_parallel_phase();
+        }
+    }
+
+  private:
+    static void run_phase(void* self)
+    {
+        const auto& region = *static_cast<const Region*>(self);
+        // A rank beyond the per-thread structures: this team may well use no array. The first
+        // access that needs the rank stops the program (chunk_pmp_checked_rank).
+        if (chunk_pmp_library_rank() >= chunk_thread_capacity())
+        {
+            g_fast_omp_rank = -1;
+            region.body_(region.data_);
+            return;
+        }
+        begin_parallel_phase();
+        in_phase = true;
+        region.body_(region.data_);
+        at_barrier(); // the region's own, implicit: the runtime's, after this
+        in_phase        = false;
+        g_fast_omp_rank = -1; // recomputed by the next get_thr_rank_fast()
+    }
+
+    Body  body_;
+    void* data_;
+    bool  is_phase_;
+};
+
 } // namespace
 
 void check_region_end_hook()
@@ -149,6 +250,14 @@ void check_region_end_hook()
     if (first == nullptr || ::dladdr(first, &theirs) == 0 || ::dladdr(&here, &ours) == 0 ||
         theirs.dli_fbase != ours.dli_fbase)
     {
+        if constexpr (build_config::automatic_phases)
+        {
+            CHUNK_INVARIANT_FAILED("the program's parallel regions are not seen (GOMP_parallel comes from {}): without "
+                                   "the phase calls the library makes there, deferred writes would replay late "
+                                   "(wrong values). Link the chunk library before it, or build without "
+                                   "CHUNK_AUTOMATIC_PHASES",
+                                   theirs.dli_fname != nullptr ? theirs.dli_fname : "an unknown object");
+        }
         CHUNK_LOG(warn, general,
                   "the end of the parallel regions is not seen (GOMP_parallel comes from {}): nothing is compressed "
                   "until the program calls shrink_array::compress_all()",
@@ -170,23 +279,26 @@ extern "C"
     void GOMP_parallel(GompBody body, void* data, unsigned num_threads, unsigned flags)
     {
         CHUNK_GOMP_ENTRY(GOMP_parallel);
-        real(body, data, num_threads, flags);
-        shrink_array::region_end();
+        shrink_array::Region region(body, data);
+        real(region.body(), region.data(), num_threads, flags);
+        region.end();
     }
 
     unsigned GOMP_parallel_reductions(GompBody body, void* data, unsigned num_threads, unsigned flags)
     {
         CHUNK_GOMP_ENTRY(GOMP_parallel_reductions);
-        const unsigned team = real(body, data, num_threads, flags);
-        shrink_array::region_end();
+        shrink_array::Region region(body, data);
+        const unsigned       team = real(region.body(), region.data(), num_threads, flags);
+        region.end();
         return team;
     }
 
     void GOMP_parallel_sections(GompBody body, void* data, unsigned num_threads, unsigned count, unsigned flags)
     {
         CHUNK_GOMP_ENTRY(GOMP_parallel_sections);
-        real(body, data, num_threads, count, flags);
-        shrink_array::region_end();
+        shrink_array::Region region(body, data);
+        real(region.body(), region.data(), num_threads, count, flags);
+        region.end();
     }
 
 // A combined loop with a chunk size, and one without (the runtime schedules).
@@ -195,15 +307,17 @@ extern "C"
               unsigned flags)                                                                                    \
     {                                                                                                            \
         CHUNK_GOMP_ENTRY(name);                                                                                  \
-        real(body, data, num_threads, start, end, incr, chunk_size, flags);                                      \
-        shrink_array::region_end();                                                                              \
+        shrink_array::Region region(body, data);                                                                 \
+        real(region.body(), region.data(), num_threads, start, end, incr, chunk_size, flags);                    \
+        region.end();                                                                                            \
     }
 #define CHUNK_GOMP_LOOP_RUNTIME(name)                                                                           \
     void name(GompBody body, void* data, unsigned num_threads, long start, long end, long incr, unsigned flags) \
     {                                                                                                           \
         CHUNK_GOMP_ENTRY(name);                                                                                 \
-        real(body, data, num_threads, start, end, incr, flags);                                                 \
-        shrink_array::region_end();                                                                             \
+        shrink_array::Region region(body, data);                                                                \
+        real(region.body(), region.data(), num_threads, start, end, incr, flags);                               \
+        region.end();                                                                                           \
     }
 
     CHUNK_GOMP_LOOP(GOMP_parallel_loop_static)
@@ -214,6 +328,52 @@ extern "C"
     CHUNK_GOMP_LOOP_RUNTIME(GOMP_parallel_loop_runtime)
     CHUNK_GOMP_LOOP_RUNTIME(GOMP_parallel_loop_nonmonotonic_runtime)
     CHUNK_GOMP_LOOP_RUNTIME(GOMP_parallel_loop_maybe_nonmonotonic_runtime)
+
+#if CHUNK_OPT_AUTOMATIC_PHASES
+    // The barriers of a region, explicit and at the end of a worksharing construct, and the
+    // task synchronisations: GCC compiles each into one of these calls.
+    #define CHUNK_GOMP_BARRIER(result, name)        \
+        result name()                               \
+        {                                           \
+            CHUNK_GOMP_ENTRY(name);                 \
+            shrink_array::at_barrier();             \
+            const shrink_array::AfterBarrier after; \
+            return real();                          \
+        }
+    CHUNK_GOMP_BARRIER(void, GOMP_barrier)
+    CHUNK_GOMP_BARRIER(bool, GOMP_barrier_cancel)
+    CHUNK_GOMP_BARRIER(void, GOMP_loop_end)
+    CHUNK_GOMP_BARRIER(bool, GOMP_loop_end_cancel)
+    CHUNK_GOMP_BARRIER(void, GOMP_sections_end)
+    CHUNK_GOMP_BARRIER(bool, GOMP_sections_end_cancel)
+    CHUNK_GOMP_BARRIER(void, GOMP_taskwait)
+    CHUNK_GOMP_BARRIER(void, GOMP_taskgroup_end)
+    #undef CHUNK_GOMP_BARRIER
+
+    void GOMP_taskwait_depend(void** depend)
+    {
+        CHUNK_GOMP_ENTRY(GOMP_taskwait_depend);
+        shrink_array::at_barrier();
+        real(depend);
+        shrink_array::at_barrier();
+    }
+
+    void GOMP_workshare_task_reduction_unregister(bool cancelled)
+    {
+        CHUNK_GOMP_ENTRY(GOMP_workshare_task_reduction_unregister);
+        shrink_array::at_barrier();
+        real(cancelled);
+        shrink_array::at_barrier();
+    }
+
+    void GOMP_single_copy_end(void* data)
+    {
+        CHUNK_GOMP_ENTRY(GOMP_single_copy_end);
+        shrink_array::at_barrier();
+        real(data);
+        shrink_array::at_barrier();
+    }
+#endif
 }
 #undef CHUNK_GOMP_LOOP_RUNTIME
 #undef CHUNK_GOMP_LOOP

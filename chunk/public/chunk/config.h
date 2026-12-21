@@ -117,7 +117,16 @@ inline constexpr bool strict_element_ref = true;
 inline constexpr bool has_ompt = CHUNK_OPT_OMPT != 0;
 
 // For call-site readability.
-inline constexpr bool needs_explicit_phases = !has_ompt;
+/// The library sees the regions and barriers of GCC's libgomp, and makes the phase calls
+/// itself (chunk/private/gomp_region_end.cpp). CMake: CHUNK_AUTOMATIC_PHASES (OFF).
+inline constexpr bool automatic_phases = CHUNK_OPT_AUTOMATIC_PHASES != 0;
+
+/// The program makes the phase calls (phases.h).
+inline constexpr bool needs_explicit_phases = !has_ompt && !automatic_phases;
+
+/// begin_parallel_phase() / finalize_parallel_phase() run the phases, called by the program or
+/// by the interposition of libgomp: not the OMPT callbacks.
+inline constexpr bool phases_by_call = !has_ompt;
 
 /// Every written value checked for NaN (CMake: CHUNK_DO_CHECK).
 inline constexpr bool do_check = CHUNK_OPT_DO_CHECK != 0;

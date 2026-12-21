@@ -111,6 +111,17 @@ if (CHUNK_COMPRESS_AT_REGION_END AND NOT CHUNK_EMBEDDED_COMPRESSION AND CHUNK_OM
 else()
   set(CHUNK_REGION_END_HOOK OFF)
 endif()
+# The same interposition with embedded compression: the library makes the phase calls itself, at
+# the regions' begins, barriers and ends, as the OMPT tool does with Clang.
+option(CHUNK_AUTOMATIC_PHASES "With embedded compression and GCC's libgomp: the phase calls made by the library" OFF)
+set(CHUNK_AUTOMATIC_PHASES_HOOK OFF)
+if (CHUNK_AUTOMATIC_PHASES AND CHUNK_EMBEDDED_COMPRESSION AND CHUNK_OMP AND NOT CHUNK_HAVE_OMPT)
+  if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "CHUNK_AUTOMATIC_PHASES needs GCC's libgomp on Linux, or an OpenMP runtime with OMPT")
+  endif()
+  set(CHUNK_AUTOMATIC_PHASES_HOOK ON)
+  message(STATUS "CHUNK_AUTOMATIC_PHASES → phase calls from libgomp's regions and barriers")
+endif()
 
 # --- Read-side deferred-op sync -----------------------------------------
 # Permanent: pending ops are synchronised at the read entry points, not
@@ -187,6 +198,7 @@ _chunk_opt(CHUNK_OPT_AGGRESSIVE_COMPRESSION CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT
 _chunk_opt(CHUNK_OPT_EMBEDDED_COMPRESSION CHUNK_EMBEDDED_COMPRESSION)
 _chunk_opt(CHUNK_OPT_COMPRESS_AT_REGION_END CHUNK_REGION_END_HOOK)
 _chunk_opt(CHUNK_OPT_WRITE_MARKING CHUNK_WRITE_MARKING)
+_chunk_opt(CHUNK_OPT_AUTOMATIC_PHASES CHUNK_AUTOMATIC_PHASES_HOOK)
 _chunk_opt(CHUNK_OPT_POOL_NO_REUSE CHUNK_POOL_NO_REUSE)
 _chunk_opt(CHUNK_OPT_OPTIMISTIC_READS CHUNK_OPTIMISTIC_READS)
 _chunk_opt(CHUNK_OPT_ALIGN_CHECK CHUNK_ALIGN_CHECK)
@@ -580,7 +592,7 @@ function(chunk_add_variant target_name variant_define size is_dyn)
   if ("NO_OMPT_TOOL" IN_LIST ARGN)
     list(REMOVE_ITEM _variant_sources private/manage_ompt.cpp)
   endif()
-  if (CHUNK_REGION_END_HOOK)
+  if (CHUNK_REGION_END_HOOK OR CHUNK_AUTOMATIC_PHASES_HOOK)
     list(APPEND _variant_sources private/gomp_region_end.cpp)
     target_link_libraries(${target_name} PUBLIC ${CMAKE_DL_LIBS}) # dlsym, dladdr: a library of its own before glibc 2.34
   endif()

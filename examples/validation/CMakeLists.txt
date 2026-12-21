@@ -98,6 +98,11 @@
 #                           compress_all() / compress(), every uniform chunk
 #                           after; `auto`: folded at the regions' ends, without a
 #                           call. Skipped (77) elsewhere.
+#   automatic_phases_validation embedded compression, bare regions of every form,
+#                           each kind of barrier: the other ranks' writes read
+#                           back right after it. The builds that make the phase
+#                           calls themselves (OMPT, CHUNK_AUTOMATIC_PHASES);
+#                           skipped (77) elsewhere.
 #   region_storage_validation an array created, grown (with and without a
 #                           value), shrunk and regrown by ONE thread inside a
 #                           parallel region (`omp single`, `omp masked`)
@@ -321,7 +326,8 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         region_storage_validation compound_ops_validation bulk_write_team_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
-                        differential_validation transform_ranges_validation explicit_compression_validation)
+                        differential_validation transform_ranges_validation explicit_compression_validation
+                        automatic_phases_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
                         transform_ranges_validation)
@@ -674,6 +680,11 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "explicit_compression_validation")
         validation_add_test(${_base} ${_exe} ${_h} "${CHUNK_TEST_THREADS}")
         validation_add_test(${_base}_auto ${_exe} ${_h} "8" auto)
+      elseif (_h STREQUAL "automatic_phases_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "${CHUNK_TEST_THREADS}")
+        foreach (_t IN LISTS CHUNK_TEST_THREADS)
+          set_property(TEST ${_base}_${_t}thr PROPERTY SKIP_RETURN_CODE 77)
+        endforeach()
       elseif (_h STREQUAL "read_reclaim_validation")
         validation_add_test(${_base} ${_exe} ${_h} "8")
         validation_add_test(${_base}_bulk ${_exe} ${_h} "8" bulk)

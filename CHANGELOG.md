@@ -66,6 +66,10 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `CHUNK_AUTOMATIC_PHASES=ON` (CMake, `OFF` by default; `build_config::automatic_phases`): with GCC's
+  libgomp, compression during the parallel regions of a program that makes no phase call, as OMPT
+  allows with Clang. The library sees the regions and barriers by defining libgomp's entry points in
+  front of it (`chunk/private/gomp_region_end.cpp`); a program whose regions it would not see is stopped.
 - `CHUNK_EMBEDDED_COMPRESSION=OFF` (CMake, `ON` by default; `chunk_config::embedded_compression`):
   no compression inside the parallel regions, for an OpenMP program without OMPT (GCC's libgomp)
   whose regions cannot be edited. A bare `#pragma omp parallel` then needs no phase call. With

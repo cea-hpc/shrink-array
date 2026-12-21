@@ -327,6 +327,15 @@ defines in front of libgomp's. The program calls nothing.
   program must agree on it. The program reads it in `chunk_config::embedded_compression`.
 - The other rules hold: one top-level team at a time, and the sequential points below.
 
+**Without OMPT, compressing during the regions.** `-DCHUNK_AUTOMATIC_PHASES=ON`, with embedded
+compression left on, does with GCC's libgomp what OMPT does with Clang: the regions stay as they
+are, and memory is given back while they run. The library defines libgomp's entry points for the
+regions and the barriers in front of the runtime's, and makes the phase calls there. A deferred
+write would replay late, with wrong values, in a region it did not see: a program whose
+`GOMP_parallel` comes from another library is therefore stopped at its first array. The program
+makes no phase call of its own; `build_config::needs_explicit_phases` is false. One top-level team
+at a time, as with OMPT, whether or not the second one uses the arrays.
+
 **Sequential points.** Everything that rebuilds an array's storage is a sequential point:
 `resize()`, `reserve()`, `push_back()` beyond the capacity, `clear()`, `assign()`, `swap()`,
 copy construction and assignment, `shrink_to_fit()`, `compress()`, `rechunk_to()`, and, for
