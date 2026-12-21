@@ -135,7 +135,8 @@ inline void check_begin() noexcept
         {
             return;
         }
-        if (level == 1 && !in_app && armed()) [[unlikely]]
+        // With automatic_phases the region has begun it already: the program may still make the call.
+        if (!build_config::automatic_phases && level == 1 && !in_app && armed()) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED(
                 "[PHASE PROTOCOL] begin_parallel_phase() twice in the same phase on thread {}: the region before "

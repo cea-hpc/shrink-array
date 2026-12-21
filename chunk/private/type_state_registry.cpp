@@ -266,9 +266,9 @@ void finalize_parallel_phase()
         // Under OMPT those regions open only for ops that outlived the
         // region's implicit barrier (each rank drains its own queue at its
         // begin): rare, not reproduced, closed by construction here.
-        chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
+        chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
         type_registry.flush_all_deferred(false);
-        chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
+        chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
 
         reset_all();
         // Std backend: the op pools of the application threads that exited
@@ -387,7 +387,7 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
         elm->sweep_prepare();
     }
 
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
     int team = 0;
 
     pmp::team(pmp::Options{},
@@ -414,7 +414,7 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
             }
         }
     }
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
 }
 
 std::size_t TypeStateRegistry::queued_candidates() const
@@ -564,9 +564,9 @@ std::size_t TypeStateRegistry::trim_reuse_pools(std::size_t keep_per_thread) con
     // keeps allocate() off the slabs being advised). Its parallel_end would run
     // the phase end on this thread, whose arena report (report_all_arenas) takes
     // the same lock: a self-deadlock (OMPT builds, CHUNK_LOG at info).
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
     (void)fast_alloc::value_arena().advise_recycled(0);
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
 #endif
 
 #ifdef __GLIBC__

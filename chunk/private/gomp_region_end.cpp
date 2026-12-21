@@ -184,8 +184,9 @@ class Region
     Region(Body body, void* data) noexcept
         : body_(body)
         , data_(data)
-        , is_phase_(build_config::automatic_phases && omp_get_level() == 0 &&
-                    !fast_alloc::pmp::detail::in_library_team())
+        , is_phase_(build_config::automatic_phases && omp_get_level() == 0 && !ending_ &&
+                    g_ompt_suspended.load(std::memory_order_relaxed) == 0 &&
+                    !g_in_rechunk_rebuild.load(std::memory_order_acquire))
     {
     }
 
@@ -208,7 +209,9 @@ class Region
         }
         else if (is_phase_)
         {
+            ending_ = true; // the regions it opens are no phase
             finalize_parallel_phase();
+            ending_ = false;
         }
     }
 
@@ -231,6 +234,8 @@ class Region
         in_phase        = false;
         g_fast_omp_rank = -1; // recomputed by the next get_thr_rank_fast()
     }
+
+    static inline thread_local bool ending_ = false; ///< the calling thread ends a phase
 
     Body  body_;
     void* data_;

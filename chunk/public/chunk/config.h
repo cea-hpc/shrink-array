@@ -121,8 +121,12 @@ inline constexpr bool has_ompt = CHUNK_OPT_OMPT != 0;
 /// itself (chunk/private/gomp_region_end.cpp). CMake: CHUNK_AUTOMATIC_PHASES (OFF).
 inline constexpr bool automatic_phases = CHUNK_OPT_AUTOMATIC_PHASES != 0;
 
+/// The library sees the program's regions, through OMPT or by interposition: its own passes
+/// suspend that (OMPTcc).
+inline constexpr bool observes_regions = has_ompt || automatic_phases;
+
 /// The program makes the phase calls (phases.h).
-inline constexpr bool needs_explicit_phases = !has_ompt && !automatic_phases;
+inline constexpr bool needs_explicit_phases = !observes_regions;
 
 /// begin_parallel_phase() / finalize_parallel_phase() run the phases, called by the program or
 /// by the interposition of libgomp: not the OMPT callbacks.
@@ -217,6 +221,7 @@ using build_config::is_debug;
 using build_config::needs_explicit_phases;
 using build_config::not_threaded;
 using build_config::not_use_openmp;
+using build_config::observes_regions;
 using build_config::pool_no_reuse;
 using build_config::rechunk_ledger_trace;
 using build_config::second_value_indexed;
@@ -576,7 +581,7 @@ inline constexpr bool not_use_compression_with_ompt = !has_ompt; ///< Complement
 inline constexpr bool stats = CHUNK_OPT_STATS != 0;
 
 /// @brief Run-time switch of the OMPT-driven compression: the compression
-///        drivers turn it off around their own passes (has_ompt builds; this
+///        drivers turn it off around their own passes (observes_regions builds; this
 ///        primary is the always-off stand-in for the others).
 template <bool Enabled>
 struct OMPTcc
