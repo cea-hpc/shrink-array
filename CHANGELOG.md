@@ -295,6 +295,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Test oracles that could not fail. The fuzz phase of `bench_and_test.py` looked for the
+  checksum of its two runs in stderr, where it never is: it compares them now, and a run without
+  one is an error. `shrink_bench --test_stl` exits with code 1 when a check fails. After a checksum
+  miss, `shrink_bench --mode check` compared magnitudes: a lost negation passed.
+  `differential_validation` took any refusal of `import_array()` for a pass, and
+  `no_init_release_validation` a release that gave no memory back.
 - std backend (`CHUNK_THREADS=std`): a wake-up could be lost and a team stay asleep for ever at a
   barrier, a team start or a team end. The notify of libstdc++ (gcc 16) reads its count of
   sleeping threads with a plain load, which could go before the write it announces. A fence now

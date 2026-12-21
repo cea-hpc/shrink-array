@@ -1444,9 +1444,7 @@ try
     // Self-checks, array release, final report and library shutdown:
     // bench_teardown.cpp. The ORDER in there carries meaning, hence the single
     // block.
-    bench_teardown(bench_arrays, test_stl);
-
-    return 0;
+    return bench_teardown(bench_arrays, test_stl) ? 0 : 1;
 }
 catch (const std::exception& e)
 {
