@@ -28,7 +28,9 @@
  *          Exit code 77 (skipped) in the builds whose programs make the calls.
  */
 
-#include <omp.h>      // omp_get_thread_num, omp_get_num_threads
+#ifdef _OPENMP
+    #include <omp.h> // omp_set_schedule
+#endif
 #include <functional> // std::function
 #include <utility>    // std::as_const
 #include <vector>     // std::vector
@@ -36,6 +38,7 @@
 #include "chunk/config.h"       // build_config::needs_explicit_phases
 #include "chunk/print.h"        // println
 #include "chunk/runtime.h"      // Runtime::init
+#include "chunk/threads.h"      // pmp::thread_rank, pmp::team_size: no OpenMP symbol in a serial build
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, maybe_set_second_value, variant_name
 
@@ -71,8 +74,8 @@ struct Case
 long wrong_inside(const Array<int>& arr, int round)
 {
     long      bad  = 0;
-    const int rank = omp_get_thread_num();
-    const int team = omp_get_num_threads();
+    const int rank = shrink_array::pmp::thread_rank();
+    const int team = shrink_array::pmp::team_size();
     for (int i = rank; i < n_items; i += 7 + team)
     {
         bad += arr[i] != value(round, i) ? 1 : 0;
@@ -418,7 +421,9 @@ int run(int /*argc*/, char** /*argv*/)
     // schedule(runtime) defaults to dynamic,1: every element of a chunk to another thread, where
     // zero_any's embedded compression misses a uniform chunk now and then, whoever makes the phase
     // calls. Not what is tested here.
+#ifdef _OPENMP
     omp_set_schedule(omp_sched_dynamic, 256);
+#endif
     println("=== automatic_phases_validation [variant = {}] ===", variant_name());
     long       fails = 0;
     Array<int> arr(n_items);
