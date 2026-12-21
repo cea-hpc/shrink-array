@@ -497,7 +497,7 @@ template <typename FillFunc, typename ClearFunc>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_impl(
     int                      thr_rank,
     T                        second_value,
-    zero_or_value::Proxy<T>* trigger_proxy,
+    Proxy<T>*                trigger_proxy,
     FillFunc&&               fill_func,
     ClearFunc&&              clear_func)
 {
@@ -646,7 +646,7 @@ template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(
     int                      thr_rank,
     const ArrayInfo&         array_info,
-    zero_or_value::Proxy<T>* trigger_proxy)
+    Proxy<T>*                trigger_proxy)
 {
     if constexpr (is_not_bool)
     {
@@ -672,7 +672,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_bool(
     int                      thr_rank,
-    zero_or_value::Proxy<T>* trigger_proxy)
+    Proxy<T>*                trigger_proxy)
 {
     if constexpr (is_bool)
     {
@@ -1112,7 +1112,7 @@ template <typename T>
                                std::strerror(errno));
     }
     // Constructed in raw mapped memory (T is trivially copyable).
-    T* const values = reinterpret_cast<T*>(block);
+    auto* const values = reinterpret_cast<T*>(block);
     std::uninitialized_fill_n(values, const_buffer_size, value);
     if (mprotect(block, stride, PROT_READ) != 0) [[unlikely]]
     {
