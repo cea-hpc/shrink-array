@@ -295,6 +295,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `finalize_parallel_phase_after_flush()`: writes deferred after
+  `finalize_parallel_phase_only_flush()`, against its contract, are applied by the ordinary drain.
+  The walk of its own it had left them counted as pending: a check build stopped later, at the
+  array's destruction ("counter drift"). The log now says what the program did.
+
 - std backend (`CHUNK_THREADS=std`): a wake-up could be lost and a team stay asleep for ever at a
   barrier, a team start or a team end. The notify of libstdc++ (gcc 16) reads its count of
   sleeping threads with a plain load, which could go before the write it announces. A fence now
