@@ -106,6 +106,13 @@ their own `zero_any::Array<double>`, the sequential point must hold for all of t
 
 Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an in-place sort.
 
+**Errors.** `at()` past the end, `front()` and `back()` on an empty array throw
+`std::out_of_range`, a negative size `std::length_error`; the array is unchanged. **Running out of
+memory is fatal**: a write to a compressed chunk may need a buffer, and when the system refuses
+one the program stops with a message, whatever the thread, with no exception to catch.
+`resize()` and the constructors may throw `std::bad_alloc` for the array's own tables; the array
+is then in an unspecified state: end the program, do not go on with it.
+
 ## 4. The write proxy
 
 `operator[](i)` on a non-const array returns a proxy, not a `T&`:
@@ -238,7 +245,7 @@ threads with these rather than with `omp_get_*`, so that the program builds with
 |---|---|---|
 | `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estimates the array's memory at each candidate size; read-only, at a quiescent point |
 | `RechunkDecider` with `RechunkPolicy` | `chunk/rechunk_decider.h` | decides, tick after tick, whether a re-chunk is worth it |
-| `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)** |
+| `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)**; `RechunkPolicy::dry_run` is `true` by default: only the verdict is logged until the program sets it to `false` |
 | `decider.print_rechunk_log()` | | the table of the re-chunks performed |
 | `a.rechunk_to(n)` **(S)** | | re-chunk one array to `n` elements per chunk |
 | `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a no-op in a static build |

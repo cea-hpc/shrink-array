@@ -355,6 +355,8 @@ formats, hash tables, zfp / Blosc2 or OpenVDB may fit better:
 
 Requirements: **Linux** (x86-64 or aarch64), a **C++20** compiler (GCC 13 or 14 and Clang 18
 tested; oneAPI, AOCC and NVHPC built), **CMake 3.20**, and optionally **OpenMP**.
+The benchmark, built by default with the examples, needs the **bzip2** headers (`libbz2-dev`,
+`bzip2-devel`); `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` builds the libraries alone, without them.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array

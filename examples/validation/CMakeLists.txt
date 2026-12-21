@@ -650,6 +650,10 @@ foreach(_geom IN LISTS _rt_geometries)
           # partitioners' bookkeeping shows up as races (tsan_tbb.supp says
           # why and what is left visible): appended to TSAN_OPTIONS, so the
           # CI's halt_on_error stays.
+          if (CMAKE_VERSION VERSION_LESS 3.22)
+            message(WARNING "${_base}: tsan_tbb.supp needs CMake 3.22 (ENVIRONMENT_MODIFICATION); without it "
+                            "ThreadSanitizer reports oneTBB's own races")
+          endif()
           validation_add_test(${_base} ${_exe} ${_h} "1;8" 65536)
           foreach(_nthr IN LISTS CHUNK_TEST_THREADS)
             set(_t ${_base}_${_nthr}thr)

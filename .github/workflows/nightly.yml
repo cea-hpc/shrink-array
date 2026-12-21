@@ -259,7 +259,9 @@ jobs:
         run: cmake --build build --target check
       - name: Examples (ctest -L examples)
         run: |
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
+          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
+          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # The _dyn build on x86, serial, Release-like (RelWithDebInfo): the re-chunk
@@ -363,7 +365,9 @@ jobs:
           OMP_TOOL_VERBOSE_INIT=stdout OMP_NUM_THREADS=1 "$exe" $harness 2>&1 | head -40 || true
       - name: Examples (ctest -L examples)
         run: |
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
+          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
+          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # UndefinedBehaviorSanitizer (CHUNK_SANITIZER=undefined), OpenMP: signed overflow in
