@@ -110,6 +110,13 @@ les tableaux de l'appelant : dans un code où plusieurs modules ont leurs propre
 
 Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un tri en place.
 
+**Erreurs.** `at()` hors bornes, `front()` et `back()` sur un tableau vide lèvent
+`std::out_of_range`, une taille négative `std::length_error` ; le tableau est inchangé. **Manquer
+de mémoire est fatal** : une écriture dans un chunk compressé peut demander un buffer, et quand le
+système le refuse le programme s'arrête avec un message, quel que soit le thread, sans exception à
+attraper. `resize()` et les constructeurs peuvent lever `std::bad_alloc` pour les tables du
+tableau ; il est alors dans un état non spécifié : terminez le programme, ne continuez pas avec lui.
+
 ## 4. Le proxy d'écriture
 
 `operator[](i)` sur un tableau non const renvoie un proxy, pas un `T&` :
@@ -249,7 +256,7 @@ tous les backends.
 |---|---|---|
 | `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estime la mémoire du tableau à chaque taille candidate ; en lecture seule, à un point de repos |
 | `RechunkDecider` avec `RechunkPolicy` | `chunk/rechunk_decider.h` | décide, tick après tick, si un rechunk en vaut la peine |
-| `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)** |
+| `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)** ; `RechunkPolicy::dry_run` vaut `true` par défaut : seul le verdict est journalisé tant que le programme ne le met pas à `false` |
 | `decider.print_rechunk_log()` | | la table des rechunks effectués |
 | `a.rechunk_to(n)` **(S)** | | rechunke un tableau à `n` éléments par chunk |
 | `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; sans effet dans un build statique |

@@ -366,6 +366,8 @@ peuvent mieux convenir : [docs/alternatives_fr.md](docs/alternatives_fr.md) les 
 
 Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++20** (GCC 13 ou 14 et Clang 18
 testés ; oneAPI, AOCC et NVHPC compilés), **CMake 3.20**, et en option **OpenMP**.
+Le banc, construit par défaut avec les exemples, demande les en-têtes de **bzip2** (`libbz2-dev`,
+`bzip2-devel`) ; `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` ne construit que les bibliothèques, sans eux.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array

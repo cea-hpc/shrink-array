@@ -38,7 +38,8 @@ matter. [variants.md](variants.md) compares them on a real workload.
 With Spack, the recipe is in the repository: see [the README](../README.md#install)
 (`spack install shrink-array`). From the sources, with a C++20 compiler (tested with GCC 13
 and 14 and Clang 18; the build scripts also cover oneAPI, AOCC and NVHPC; the `cpp23`
-branch needs C++23, GCC 14 or later) and CMake ≥ 3.20:
+branch needs C++23, GCC 14 or later) and CMake ≥ 3.20 (and the bzip2 headers, `libbz2-dev` or
+`bzip2-devel`, for the benchmark, unless `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`):
 
 ```sh
 cmake -S shrink-array -B build -G Ninja \

@@ -295,6 +295,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `compile_all.sh --tmp` refuses a directory that is a link, belongs to another user or is
+  writable by others: it runs scripts from it, under a name anyone can guess in `/tmp`.
+- CI: a GCC build with `CHUNK_PHASES=auto` on every push; `getting_started_ompt` runs wherever it
+  is built. Three ThreadSanitizer suppression files that nothing used are removed.
+- Documentation: what happens when memory runs out, `RechunkPolicy::dry_run` on by default, the
+  bzip2 headers the benchmark needs.
 - Test oracles that could not fail. The fuzz phase of `bench_and_test.py` looked for the
   checksum of its two runs in stderr, where it never is: it compares them now, and a run without
   one is an error. `shrink_bench --test_stl` exits with code 1 when a check fails. After a checksum
