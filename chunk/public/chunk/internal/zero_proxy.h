@@ -83,9 +83,8 @@ class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, int>
     [[nodiscard]] int get_array_id(Key key) const noexcept;
 
     /**
-     * @brief Swap the table numbers registered for two existing keys.
-     * @details The name the zero / zero_any re-chunk hooks call; zero_or_value calls
-     *          swap_entries(). Same operation.
+     * @brief Swap the table numbers registered for two existing keys (the name the
+     *        zero / zero_any re-chunk hooks call; zero_or_value calls swap_entries()).
      * @param key_a First key (an array address).
      * @param key_b Second key.
      * @return false if either key is absent (nothing is changed).
@@ -142,21 +141,16 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
     }
 
     /**
-     * @brief Check whether this thread's compression-candidate list has
-     *        grown past the "dangerous" size threshold, and if so, flag it
-     *        (CompressionManagerType::mark_list_dangerous_for_thread()) so
-     *        other machinery reacts (e.g. prioritising a drain).
+     * @brief Flag thread @p thr_rank's compression-candidate list as dangerous
+     *        when it has grown past the size threshold.
      * @param thr_rank Thread whose candidate list to check.
      */
     void trigger_compression_if_needed(int thr_rank) noexcept;
 
     /**
-     * @brief Decide whether NOW is a good time to run a compression pass
-     *        for this thread, and if so, trigger it.
-     * @details Checks the candidate-list size against the trigger
-     *          threshold; if crossed, flushes this rank's deferred ops, then
-     *          runs Chunk<T>::make_block_compression() on its list. Clears the
-     *          rank's dangerous flag either way.
+     * @brief Run a compression pass on this thread's candidate list if it crossed
+     *        the trigger threshold, after flushing this rank's deferred ops.
+     *        Clears the rank's dangerous flag either way.
      */
     void perform_compression() const noexcept;
 
@@ -197,8 +191,8 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      *        that holds the chunk's values pointer: the race check reads
      *        through @p vals instead of reloading it.
      * @param vals Loaded inside the write session (or the replay), after the
-     *        materialisation if there was one -- no compressor can change it
-     *        until the session ends, and no writer either once it is not the
+     *        materialisation if there was one: no compressor can change it
+     *        until the session ends, nor a writer once it is not the
      *        constant (see Proxy::assign_impl).
      * @param old_value Value before the write.
      * @param new_value Value after the write.
@@ -244,8 +238,7 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      * @param chunk_index The chunk's index within that table.
      *
      * @warning Do not remove in favour of the ProxyBase one it hides: the base
-     *          stores with memory_order_release, this one seq_cst (plain
-     *          assignment). Dropping it would weaken zero's ordering of the flag.
+     *          stores with memory_order_release, this one seq_cst.
      */
     static void clear_candidate_flag(int array_id, int chunk_index) noexcept
     {
@@ -260,8 +253,7 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      */
     void set_info_on_chunk() noexcept
     {
-        set_array_id(); // this policy's no-arg overload (above); Proxy's `using Base::set_array_id` would hide it
-                        // through derived()
+        set_array_id(); // this policy's no-arg overload; Proxy's `using Base::set_array_id` hides it through derived()
         derived().Base::bind_candidate_flag();
     }
 
@@ -339,12 +331,9 @@ class ProxyFastCompPolicy<Derived, T, false> : public ProxyBase<Derived, T, Chun
 
     /**
      * @brief Counter-mode: called when the per-chunk zero-counter reaches
-     *        the chunk size (every element is now zero) -- compresses the
-     *        chunk once the buffer confirms it.
-     * @details Counter mode == !use_fast_block_compression, hence this
-     *          specialisation. The counter only sees the writes of the proxy:
-     *          a raw store (arr(i) = v after alloc_chunk()) leaves it high, and
-     *          compressing on its word alone loses that value. So the buffer is
+     *        the chunk size; compresses the chunk once the buffer confirms it.
+     * @details The counter only sees the writes of the proxy: a raw store
+     *          (arr(i) = v after alloc_chunk()) leaves it high, so the buffer is
      *          counted first; when it disagrees, the pending write is stored and
      *          the counter re-stated instead.
      * @param pending the caller has not stored its zero yet (it returns right
@@ -529,9 +518,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      * @return true if @p value, as stored (converted to T), is zero and the
      *         chunk is already compressed.
      * @note Never while the chunk has a deferred op pending (pending_any()):
-     *       that op, older than this write in program order, would replay
-     *       AFTER it -- the engine's WAW guard retires it first, and this
-     *       early-out sits before the engine. Constant-false serially.
+     *       that older op would replay AFTER this write; the engine's WAW guard
+     *       retires it first, and this early-out sits before the engine.
      */
     template <typename U>
     [[nodiscard]] bool is_constant_and_zero(const U& value) const noexcept
@@ -634,14 +622,10 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     /**
      * @brief Re-state the owning chunk's zero count after a BULK fill that did
      *        not go through this write path.
-     *
-     * @details n_val_eq_zero_ is maintained per write, and manage_full_zero()
-     *          fires on `n_val_eq_zero_ == chunk_size` exactly. A direct store
-     *          into the buffer leaves the counter wrong, and a later write can
-     *          then compress a chunk that is not all zero. The counter is in a
-     *          private base of Chunk<T> befriending only this proxy, hence the
-     *          verb here. Caller: RechunkSupport::rechunk_refill()'s raw-fill; a
-     *          no-op when counters are compiled out.
+     * @details A direct store into the buffer leaves n_val_eq_zero_ wrong, and a
+     *          later write could then compress a chunk that is not all zero.
+     *          Caller: RechunkSupport::rechunk_refill()'s raw-fill; a no-op when
+     *          counters are compiled out.
      *
      * @param n_zeros number of zero cells over the chunk's FULL chunk_size()
      *        window -- the same window is_full_zero() is asked about, so the
@@ -843,13 +827,10 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      * @brief Implicit read conversion: returns the element's current value.
      *
      * @details The write entry does not flush, so a read must pull any deferred
-     *          write queued for this offset: a plain values[elem_offset] could return a
-     *          superseded value. zero_or_value::Proxy / zero_any::Proxy inherit ProxyBase::operator T()
-     *          (read_pure()).
-     *
-     *          Same pre-filter as ArrayChunkBase::sync_chunk(): the dirty bit is
-     *          set by the deferred-enqueue path, so a clear bit means the fast
-     *          read stands. Folds to constant false in serial builds.
+     *          write queued for this offset. zero_or_value::Proxy / zero_any::Proxy
+     *          inherit ProxyBase::operator T() (read_pure()). Same pre-filter as
+     *          ArrayChunkBase::sync_chunk(): a clear dirty bit means the fast read
+     *          stands (constant false in serial builds).
      */
     // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     operator T() const noexcept;
