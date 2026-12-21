@@ -33,8 +33,9 @@
  *          run the compression pass: the program's regions are neither edited nor compiled
  *          differently. The pass runs only when all of these hold:
  *            - the region was an outermost one (no thread of an enclosing team is writing);
- *            - it is the program's, not a team of the library, which may be in the middle of
- *              a re-chunk or an initialisation (pmp::detail::LibraryTeam);
+ *            - it is not one of a compression pass, which suspends the observation as it does
+ *              the OMPT callbacks (OMPTcc), nor of a re-chunk's rebuild (g_in_rechunk_rebuild);
+ *              a pmp::team opened by the program counts;
  *            - the program's main thread opened it: another thread's region, which may never
  *              touch an array (a threaded BLAS called from a std::thread), says nothing of
  *              what the main thread's code is writing;
@@ -60,7 +61,6 @@
 #include "chunk/internal/type_state_registry.h" // TypeStateRegistry::queued_candidates
 #include "chunk/log.h"                          // CHUNK_LOG
 #include "chunk/phases.h"                       // compress_all, check_region_end_hook
-#include "fast_allocators/internal/pmp_loops.h" // pmp::detail::in_library_team
 
 namespace shrink_array
 {
@@ -88,7 +88,8 @@ namespace
 /// @brief The end of a region the calling thread opened: the pass, if it is due.
 void region_end()
 {
-    if (omp_get_level() != 0 || fast_alloc::pmp::detail::in_library_team() ||
+    if (omp_get_level() != 0 || g_ompt_suspended.load(std::memory_order_relaxed) != 0 ||
+        g_in_rechunk_rebuild.load(std::memory_order_acquire) ||
         !phase_guard::teams::arrays_exist.load(std::memory_order_acquire) || !on_main_thread() ||
         omp_get_num_teams() > 1 || !region_end_enabled())
     {
@@ -102,7 +103,12 @@ void region_end()
     // Main thread only: plain statics.
     using Clock = std::chrono::steady_clock;
     static Clock::time_point next_look{};
-    const auto               before = Clock::now();
+    static bool              in_pass = false; // the regions compress_all() opens end here too
+    if (in_pass)
+    {
+        return;
+    }
+    const auto before = Clock::now();
     if (before < next_look)
     {
         return;
@@ -116,7 +122,9 @@ void region_end()
     next_look        = after + std::min<Clock::duration>(50 * (after - before), std::chrono::milliseconds(10));
     if (due)
     {
+        in_pass = true;
         compress_all();
+        in_pass = false;
         if constexpr (!chunk_config::write_marking)
         {
             // The pass scanned every chunk that has a buffer, uniform or not: it is spaced out by

@@ -645,7 +645,7 @@ void shrink_array::check_ompt_tool_loaded()
  * here no callback exists and the application drives the phase transitions.
  */
 shrink_array::OmptSuspendCounter shrink_array::g_ompt_suspended{
-    shrink_array::build_config::automatic_phases ? 0 : 1}; // no callback in this build; gomp_region_end.cpp reads it
+    shrink_array::build_config::observes_regions ? 0 : 1}; // no callback in this build; gomp_region_end.cpp reads it
 
 /// @brief No OMPT tool in this build: nothing to check (see phases.h).
 void shrink_array::check_ompt_tool_loaded() {}

@@ -123,10 +123,10 @@ inline constexpr bool automatic_phases = CHUNK_OPT_AUTOMATIC_PHASES != 0;
 
 /// The library sees the program's regions, through OMPT or by interposition: its own passes
 /// suspend that (OMPTcc).
-inline constexpr bool observes_regions = has_ompt || automatic_phases;
+inline constexpr bool observes_regions = has_ompt || automatic_phases || CHUNK_OPT_COMPRESS_AT_REGION_END != 0;
 
 /// The program makes the phase calls (phases.h).
-inline constexpr bool needs_explicit_phases = !observes_regions;
+inline constexpr bool needs_explicit_phases = !has_ompt && !automatic_phases;
 
 /// begin_parallel_phase() / finalize_parallel_phase() run the phases, called by the program or
 /// by the interposition of libgomp: not the OMPT callbacks.
