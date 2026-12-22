@@ -910,7 +910,6 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     [[nodiscard]] bool is_second_value() const noexcept;
 
     /**
-    /**
      * @brief is_second_value() judged from an already-loaded values pointer.
      * @details Saves a seq_cst reload (ldar on aarch64) and keeps the caller's tests on one
      *          snapshot.
