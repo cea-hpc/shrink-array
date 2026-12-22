@@ -327,6 +327,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `CHUNK_PHASES=auto` (GCC's libgomp): a parallel region opened inside a region of one thread
+  (`if(0)`, `num_threads(1)`) no longer stops the program at its first deferred write. Its threads now
+  begin the phase, as they do with OMPT.
 - `rechunk_to()` given up for lack of memory (`std::bad_alloc`), threaded builds: the chunks that
   were queued for compression before the call can be queued again. They stayed flagged as queued,
   in no list, and were never compressed afterwards.
