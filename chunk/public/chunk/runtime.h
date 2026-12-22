@@ -284,6 +284,8 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
      *          already given back. Call it outside a parallel region, or between two
      *          barriers of a team that writes nothing meanwhile. Other threads may
      *          read: the buffers released are held until their reads are over.
+     *          With CHUNK_PHASES=between it does nothing inside a region, where
+     *          nothing could hold them: the candidates stay queued.
      *
      * @note Every build, so call sites need no guard: the OpenMP builds'
      *       candidates, and a serial zero_any's (it queues them too); a serial

@@ -108,7 +108,9 @@
 // MODE `force` (argument): Runtime::force_compression() is a pass too. One
 //   thread folds a few constant chunks with it (too few for an in-region
 //   trigger), then materialises another array, which takes their buffers back;
-//   the other threads only read the first array. Every value 0.
+//   the other threads only read the first array. Every value 0. Premise: the
+//   victims are folded by the call, and left as they are with
+//   CHUNK_PHASES=between, where it does nothing inside a region.
 //
 // MODE `remark` (argument): a pass must not erase another pass's claim
 //
@@ -481,6 +483,7 @@ int run_force(int team, double seconds)
 
         std::atomic<bool> done{false};
         std::atomic<long> bad{0};
+        long              wrong_state = 0; // victims the call left, or folded, against the mode
 
 #pragma omp parallel num_threads(team)
         {
@@ -499,6 +502,11 @@ int run_force(int team, double seconds)
                         victims[v0]   = 0.0; // constant again: a candidate
                     }
                     Runtime::force_compression();
+                    for (long c = 0; c < n_forced; ++c)
+                    {
+                        const bool written = ca.written(static_cast<Index>(c * chunk_sz));
+                        wrong_state += written == chunk_config::concurrent_passes ? 1 : 0;
+                    }
                     for (long c = 0; c < n_forced; ++c)
                     {
                         const auto p0 = static_cast<Index>(c * chunk_sz);
@@ -543,6 +551,12 @@ int run_force(int team, double seconds)
         }
         end_phase();
         bad_total = bad.load();
+        if (rounds == 0 || wrong_state != 0)
+        {
+            println("[{}/read-reclaim force] FAIL premise: {} round(s), {} victim(s) {}", variant_name(), rounds,
+                    wrong_state, chunk_config::concurrent_passes ? "not folded" : "folded inside the region");
+            ++bad_total;
+        }
     }
     println("[{}/read-reclaim force] {}: {} round(s), {} stale read(s)", variant_name(), bad_total ? "FAIL" : "PASS",
             rounds, bad_total);
@@ -553,7 +567,8 @@ int run_force(int team, double seconds)
 
 int run(int argc, char** argv)
 {
-    if constexpr (!chunk_config::concurrent_passes)
+    const bool force = argc > 1 && std::string_view(argv[1]) == "force";
+    if (!chunk_config::concurrent_passes && !force)
     {
         println("[{}/read-reclaim] SKIP: no pass runs inside a region (CHUNK_PHASES=between)", variant_name());
         return 77;
@@ -591,7 +606,7 @@ int run(int argc, char** argv)
     {
         return run_compound(team, writers, seconds, pollute);
     }
-    if (argc > 1 && std::string_view(argv[1]) == "force")
+    if (force)
     {
         return run_force(team, seconds);
     }

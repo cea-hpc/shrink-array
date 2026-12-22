@@ -148,6 +148,14 @@ void Runtime::force_compression()
 {
     // Every build: a serial zero_any queues its candidates too (see
     // compress_now_and_trim_pools()).
+    if constexpr (!chunk_config::embedded_compression)
+    {
+        // Nothing protects the other threads' reads from a pass: as compress_all().
+        if (CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            return;
+        }
+    }
     const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
     type_registry.force_compress_all();
 }
