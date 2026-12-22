@@ -29,7 +29,7 @@
 #include "chunk/internal/singleton.h"           // Singleton
 #include "chunk/internal/type_state.h"          // TypeStateInterface, TypeStateParallelImpl
 #include "chunk/internal/type_state_registry.h" // the declarations defined here
-#include "chunk/internal/churn_counters.h"      // churn::note_phase_end
+#include "chunk/internal/churn_counters.h"      // churn::note_program_phase_end
 #include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_THREAD_RANK / _RANK_BOUND / _NUM_THREADS, chunk_rank_cache, pmp::team, current_team
 
 #include "chunk/internal/deferred_op_pool.h"           // for reset_all
@@ -145,6 +145,13 @@ void begin_parallel_phase()
         pmp::enter_application_phase();
         chunk_rank_cache() = CHUNK_PMP_THREAD_RANK;
     }
+    if constexpr (chunk_config::compress_at_region_end)
+    {
+        if (CHUNK_PMP_THREAD_RANK == 0)
+        {
+            churn::g_counted_at_region_end.store(false, std::memory_order_relaxed); // a new phase
+        }
+    }
     phase_guard::check_begin(); // finalize forgotten before this region: stops, in every build
     chunk_level0_release();     // a phase boundary: no host thread holds level 0 (pmp_chunk.h)
     // One top-level team at a time (phase_guard::teams): each of its threads takes
@@ -160,12 +167,6 @@ void begin_parallel_phase()
 
 void finalize_parallel_phase_only_flush()
 {
-    // One compression phase (churn_counters.h). Every thread of the region runs
-    // this: count it on rank 0 only.
-    if (CHUNK_PMP_THREAD_RANK == 0)
-    {
-        churn::note_phase_end();
-    }
     // use_openmp, not threaded: the barrier is the application's team's, which
     // only OpenMP gives the library (phases.h).
     if constexpr (build_config::use_openmp && chunk_config::is_shrink_enabled)
@@ -191,6 +192,7 @@ void finalize_parallel_phase_after_flush()
         return;
     }
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
+    churn::note_program_phase_end();
     if constexpr (phase_guard::tracked)
     {
         phase_guard::next_phase();
@@ -232,6 +234,7 @@ void finalize_parallel_phase()
         return;
     }
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
+    churn::note_program_phase_end();
     // The application's threads stopped writing (the contract): close its phase
     // first, so the flush and compression run on teams of the std backend.
     pmp::leave_application_phase();

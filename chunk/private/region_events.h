@@ -143,15 +143,22 @@ inline void region_ends()
     {
         return;
     }
-    churn::note_phase_end(); // one compression phase (churn_counters.h)
     if (!g_in_rechunk_rebuild.load(std::memory_order_acquire))
     {
         ending = true;
+        // One compression phase (churn_counters.h), counted by finalize_parallel_phase() below in
+        // the builds whose programs make the phase calls.
+        churn::g_counted_at_region_end.store(false, std::memory_order_relaxed);
+        if constexpr (!build_config::needs_explicit_phases)
+        {
+            churn::note_phase_end();
+        }
         // Without OMPT the phase guard counts the phases in finalize_parallel_phase(): always.
         if (build_config::phases_by_call || (chunk_config::is_shrink_enabled && g_need_flush_deferred))
         {
             finalize_parallel_phase();
         }
+        churn::g_counted_at_region_end.store(true, std::memory_order_relaxed);
         if constexpr (chunk_config::is_shrink_enabled)
         {
             // No `omp barrier`: the team has joined, the region's implicit barrier made its

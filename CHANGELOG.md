@@ -348,6 +348,9 @@ the tag's checksum to the recipe.
 - `CHUNK_STATS`, serial builds: `zero_any` counts the bytes its compressions free, and the buffers
   released with an array. It counted neither: the report showed no byte freed.
   `pool_accounting_validation` compares the bytes freed with those taken, on every variant.
+- `CHUNK_LOG=rechunk=debug`: the churn trace divides by the phases that ran. The phases ended by
+  `finalize_parallel_phase()`, hence by `parallel_phase()`, were not counted, and the trace gave the
+  chunks of several phases as those of one.
 - `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
   number of elements to bytes, and a type's slabs always hold its largest buffer.
 - `Runtime::force_compression()`: a thread reading while it ran could get a value the element

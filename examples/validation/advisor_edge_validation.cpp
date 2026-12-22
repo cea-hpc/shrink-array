@@ -45,6 +45,10 @@
 //              a refused rechunk_to() (forced to a size that is not one)
 //              booked an event, and an "after" measurement of no gain then
 //              banned coarsening the array.
+//   phases     churn::phase_ends(), the divisor of the CHUNK_LOG=rechunk=debug churn
+//              trace: one per phase, whoever ends it -- parallel_phase(),
+//              finalize_parallel_phase() or the only_flush / after_flush pair. Only
+//              the pair counted where the program makes the phase calls.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -55,15 +59,18 @@
 #include <memory>      // std::construct_at, std::destroy_at
 #include <type_traits> // std::conditional_t
 
-#include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
-#include "chunk/zero_array.h"            // zero::Array, zero::Chunk
-#include "chunk/zero_or_value_array.h"   // zero_or_value::Array
-#include "chunk/zero_any_array.h"        // zero_any::Array
-#include "chunk/chunk_size_advisor.h"    // ChunkSizeAdvisor, ChunkSizeReport
-#include "chunk/rechunk_decider.h"       // RechunkDecider, RechunkPolicy
-#include "chunk/runtime.h"               // Runtime::init
-#include "chunk/config.h"                // chunk_config::use_zero*
-#include "chunk/print.h"                 // shrink_array::println
+#include "chunk/internal/chunk_traits.h"   // forward decls + default IntType = int
+#include "chunk/zero_array.h"              // zero::Array, zero::Chunk
+#include "chunk/zero_or_value_array.h"     // zero_or_value::Array
+#include "chunk/zero_any_array.h"          // zero_any::Array
+#include "chunk/chunk_size_advisor.h"      // ChunkSizeAdvisor, ChunkSizeReport
+#include "chunk/rechunk_decider.h"         // RechunkDecider, RechunkPolicy
+#include "chunk/runtime.h"                 // Runtime::init
+#include "chunk/config.h"                  // chunk_config::use_zero*
+#include "chunk/internal/churn_counters.h" // churn::phase_ends
+#include "chunk/internal/pmp_chunk.h"      // pmp::current_team
+#include "chunk/phases.h"                  // parallel_phase, finalize_parallel_phase
+#include "chunk/print.h"                   // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name
@@ -293,6 +300,65 @@ int refused_rechunk_is_not_logged()
     return report("phantom", fails == 0);
 }
 
+/// Writes the whole array from the calling team.
+void write_all(Arr& array, int round)
+{
+    pmp::current_team().for_static(0, n_small, [&](int i) { array[i] = i % 3 == 0 ? 0. : round + i; });
+}
+
+int one_count_per_phase()
+{
+    constexpr int rounds = 5;
+    Arr           array(n_small);
+    int           fails = 0;
+    const auto    count = [&](const char* what, const auto& phase)
+    {
+        const long before = churn::phase_ends();
+        for (int round = 0; round < rounds; ++round)
+        {
+            phase(round);
+        }
+        const long counted = churn::phase_ends() - before;
+        if (counted != rounds)
+        {
+            println("  {}: {} phases counted, expected {}", what, counted, rounds);
+            ++fails;
+        }
+    };
+    count("parallel_phase()", [&](int round) { parallel_phase([&] { write_all(array, round); }); });
+    if constexpr (build_config::use_openmp)
+    {
+        count("finalize_parallel_phase()",
+              [&](int round)
+              {
+#pragma omp parallel
+                  {
+                      if constexpr (build_config::needs_explicit_phases)
+                      {
+                          begin_parallel_phase();
+                      }
+                      write_all(array, round);
+                  }
+                  finalize_parallel_phase();
+              });
+        count("only_flush / after_flush",
+              [&](int round)
+              {
+#pragma omp parallel
+                  {
+                      if constexpr (build_config::needs_explicit_phases)
+                      {
+                          begin_parallel_phase();
+                      }
+                      write_all(array, round);
+                      finalize_parallel_phase_only_flush();
+                  }
+                  finalize_parallel_phase_after_flush();
+              });
+    }
+    return report("phases", fails == 0);
+}
+
 } // namespace
 
 int run(int /*argc*/, char** /*argv*/)
@@ -300,7 +366,7 @@ int run(int /*argc*/, char** /*argv*/)
     Runtime::init(true);
     const int fails = ban_holds_without_a_cap() + analyze_without_scans() + chunk_copy_assignment() +
                       address_reuse_starts_afresh() + forget_drops_the_state() + reserved_array_rechunks() +
-                      refused_rechunk_is_not_logged();
+                      refused_rechunk_is_not_logged() + one_count_per_phase();
     println("{}", fails ? "advisor_edge_validation: FAILED" : "advisor_edge_validation: OK");
     return fails ? 1 : 0;
 }
