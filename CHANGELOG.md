@@ -327,6 +327,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `CHUNK_AGGRESSIVE_COMPRESSION=1` where the library ends the phases itself (OMPT,
+  `CHUNK_PHASES=auto`): the pass between two phases is skipped, as documented and as where the
+  program makes the phase calls. It still ran at every region end.
 - `finalize_parallel_phase_after_flush()` inside an active region does nothing, as
   `finalize_parallel_phase()`: it ended the enclosing phase under the team's other threads, which
   stopped at their next deferred write or wrote to queues just destroyed.

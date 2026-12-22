@@ -155,9 +155,11 @@ inline void region_ends()
         if constexpr (chunk_config::is_shrink_enabled)
         {
             // No `omp barrier`: the team has joined, the region's implicit barrier made its
-            // writes visible.
+            // writes visible. Not in aggressive mode, as in finalize_parallel_phase(): all
+            // compression then happens during the regions (false without embedded compression,
+            // where this pass is the only one).
             const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
-            if (type_registry.has_candidates())
+            if (!chunk_config::aggressive_compression() && type_registry.has_candidates())
             {
                 type_registry.run_compress_pass(true);
             }
