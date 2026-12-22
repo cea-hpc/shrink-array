@@ -185,7 +185,7 @@ std::size_t CompressCandidates<ChunkT, T>::count_candidates([[maybe_unused]] int
     std::size_t count = 0;
     if constexpr (build_config::threaded)
     {
-        const auto add = [&count, n_thr](const auto& lists)
+        [[maybe_unused]] const auto add = [&count, n_thr](const auto& lists)
         {
             const std::size_t ranks = std::min(static_cast<std::size_t>(n_thr), lists.size());
             for (std::size_t rank = 0; rank < ranks; ++rank)
@@ -204,7 +204,8 @@ std::size_t CompressCandidates<ChunkT, T>::count_candidates([[maybe_unused]] int
                     count += list ? list->size() : 0;
                 }
             }
-            add(zero_or_value_candidates_thr);
+            // Not zero_or_value_candidates_thr: its lists are the empty ones the map's are
+            // copied from, one per second-value index, and would be counted as candidates.
         }
         else if constexpr (IsZeroAnyFamily<ChunkT, T>)
         {
@@ -309,8 +310,9 @@ void CompressCandidates<ChunkT, T>::list_materialised([[maybe_unused]] int thr, 
  * driven once per registered second value; the other variants have a single
  * entry point.
  *
- * @param apply true: compress the candidates found constant; false: walk the
- *        lists without compressing (the dying array's purge).
+ * @param apply true: compress the candidates found constant, what every caller asks.
+ *        false is not one meaning: zero compresses all the same, zero_any does nothing,
+ *        and zero_or_value empties its lists without compressing.
  */
 template <template <typename> typename ChunkT, typename T>
 void CompressCandidates<ChunkT, T>::compress_pass([[maybe_unused]] bool apply)

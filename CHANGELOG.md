@@ -327,9 +327,15 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Destroying a `zero_any::Array` no longer empties the candidate lists of the `zero_or_value` arrays
+  of the program: their queued chunks were scanned, left as they were, and never compressed by
+  `compress_all()` or a phase end afterwards. Threaded builds without OMPT.
 - A direct write by rank 4094 (`CHUNK_THREAD_CAPACITY` of 4095 or more) applies first the deferred
   writes other ranks queued on the chunk: it took them for its own, and one of them could replay
   over the newer value.
+- `CHUNK_PHASES=between` with libgomp: the candidates counted to decide a pass at a region's end no
+  longer include one per second value and rank of the `zero_or_value` arrays, which made the pass due
+  at every look from four second values on.
 - `CHUNK_AGGRESSIVE_COMPRESSION=1` where the library ends the phases itself (OMPT,
   `CHUNK_PHASES=auto`): the pass between two phases is skipped, as documented and as where the
   program makes the phase calls. It still ran at every region end.
