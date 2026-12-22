@@ -57,7 +57,8 @@ it is a type of its own, and `zero_or_value::Array<bool>` stays a byte store. Th
 as a `Bit`, which converts to and from `bool`; as for every proxy container here, an element has
 no address. In a dynamic-geometry build an `BitArray` is born with chunks 8 times the
 process-wide size (`packed_bit_birth_factor`), so that a chunk holds as many bytes as a `bool`
-one.
+one. The first `BitArray` at a given process-wide size is to be built outside a parallel region:
+inside one, as long as none has been, it is born at the process-wide size.
 
 ```cpp
 shrink_array::zero_or_value::Array<bool> flags(n); // one byte per element in a materialised chunk

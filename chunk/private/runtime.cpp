@@ -563,4 +563,9 @@ void register_runtime_chunk_size(unsigned int size)
     Runtime::register_chunk_size(size);
 }
 
+bool runtime_chunk_size_registered(unsigned int size)
+{
+    return Singleton<TypeStateRegistry>::get_ref().chunk_size_registered(size);
+}
+
 } // namespace shrink_array

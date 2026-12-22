@@ -330,6 +330,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Dynamic geometry: building a `BitArray` no longer changes the process-wide chunk size for the time
+  of its construction. An array another thread of the region built at that moment was born with
+  chunks 8 times larger, or with a size and an index split that did not match. A birth size no array
+  has used yet is no longer registered from inside a region either (the tables it writes are read
+  by the other threads): the `BitArray` is born at the process-wide size there, and
+  `set_chunk_size()` refuses such a size there with a warning.
 - Threaded builds: `need_load_balance_reuse_list()` no longer answers true when fewer buffers are
   parked than there are ranks, where `load_balance_reuse_list()` does nothing, nor right after a balance that left the remainder of
   the division on one rank.

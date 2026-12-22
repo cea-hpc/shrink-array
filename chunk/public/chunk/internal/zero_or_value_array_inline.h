@@ -110,8 +110,8 @@ void zero_or_value::Array<T, IntType>::build(IntType sz)
     }
 
     // Packed bits are born with larger chunks (packed_bit_birth_factor), except
-    // rechunk_to()'s temporary. set_chunk_size() registers the size's allocators
-    // but also makes it the process-wide and thread's active size: put both back.
+    // rechunk_to()'s temporary. This array's geometry only: the process-wide and the
+    // thread's active sizes are other arrays' and stay.
     if constexpr (build_config::chunk_dynamic && is_packed_bit_v<T>)
     {
         // Capped at the largest multiple of the size that the shared constant buffers
@@ -119,13 +119,20 @@ void zero_or_value::Array<T, IntType>::build(IntType sz)
         const unsigned int size = this->size_policy_.size();
         const unsigned int birth =
             std::min(size * packed_bit_birth_factor, shrink_array::const_buffer_size / size * size);
-        if (!t_birth_at_active_size && birth != this->size_policy_.size())
+        if (!t_birth_at_active_size && birth != size)
         {
-            const unsigned int global = g_active_chunk_size;
-            const unsigned int thread = t_active_chunk_size;
-            this->set_chunk_size(birth);
-            g_active_chunk_size = global;
-            set_thread_chunk_size(thread);
+            // A size no array has used yet is registered at a sequential point only (the
+            // tables it writes are read by the region's other threads): inside a region
+            // this array is born at the active size.
+            const bool known = runtime_chunk_size_registered(birth);
+            if (!known && !CHUNK_PMP_IN_PARALLEL_REGION)
+            {
+                register_runtime_chunk_size(birth);
+            }
+            if (known || !CHUNK_PMP_IN_PARALLEL_REGION)
+            {
+                this->size_policy_.set_own_size(birth);
+            }
         }
     }
 

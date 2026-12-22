@@ -664,6 +664,12 @@ void TypeStateRegistryDynInterface<Derived, true>::register_chunk_size(unsigned 
 }
 
 
+bool TypeStateRegistry::chunk_size_registered(unsigned int size)
+{
+    const std::scoped_lock lock(registry_mutex_);
+    return std::ranges::find(registered_sizes_, size) != registered_sizes_.end();
+}
+
 void TypeStateRegistry::destroy_block_chunk() const
 {
     // std-alloc: each manager's destroy_block_chunk() is a no-op (NullValueAllocator).

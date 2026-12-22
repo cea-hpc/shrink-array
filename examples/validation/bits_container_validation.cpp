@@ -48,11 +48,16 @@
 //      compile for bits, std::vector<bool> having no data());
 //  10. birth size (dyn builds): born at packed_bit_birth_factor times the
 //      active size (capped at const_buffer_size), which it leaves unchanged --
-//      an array of another type created next is born at it.
+//      an array of another type created next is born at it;
+//  11. birth in a region (dyn builds): while one thread builds arrays of bits, the
+//      arrays the others build are born at the active size; and a birth size no
+//      array has used yet is not registered from inside a region -- the array of
+//      bits is born at the active size there, at the larger one from then on.
 //
 // zero_or_value builds only (BitArray is zero_or_value::Array<Bit>). Exit 0 = pass.
 
 #include <algorithm> // std::min
+#include <atomic>    // std::atomic (birth_in_region)
 #include <cstdint>   // std::uint64_t, std::uint32_t, std::uint8_t (the copy source)
 #include <format>    // std::format
 #include <random>    // std::mt19937_64
@@ -276,6 +281,94 @@ int birth_size()
     }
     arr.clear();
     bools.clear();
+    return fails;
+}
+
+int birth_in_region()
+{
+    if constexpr (!build_config::chunk_dynamic)
+    {
+        return 0;
+    }
+    const unsigned int active = active_chunk_size();
+    const unsigned int expect = std::min(active * packed_bit_birth_factor, const_buffer_size);
+    int                fails  = 0;
+
+    // One builder of bits against the others' arrays of bool.
+    std::atomic<bool> done{false};
+    std::atomic<long> wrong_bool{0};
+    std::atomic<long> wrong_bits{0};
+#pragma omp parallel
+    {
+        if (CHUNK_PMP_THREAD_RANK == 0)
+        {
+            for (int k = 0; k < 20000; ++k)
+            {
+                const BitArray<> bits(1000);
+                wrong_bits += bits.chunk_size() != expect;
+            }
+            done = true;
+        }
+        else
+        {
+            while (!done)
+            {
+                const zero_or_value::Array<bool> bools(1000);
+                wrong_bool += bools.chunk_size() != active;
+            }
+        }
+    }
+    if (wrong_bool != 0 || wrong_bits != 0 || active_chunk_size() != active)
+    {
+        println("[bits] FAIL birth in a region: {} array(s) of bool not at {}, {} of bits not at {}, active {}",
+                wrong_bool.load(), active, wrong_bits.load(), expect, active_chunk_size());
+        ++fails;
+    }
+
+    // A size whose birth size no array has used: 192 gives 1536.
+    const unsigned int fresh       = 192;
+    const unsigned int fresh_birth = std::min(fresh * packed_bit_birth_factor, const_buffer_size / fresh * fresh);
+    set_active_chunk_size(fresh);
+    unsigned int inside        = 0;
+    unsigned int inside_expect = 0;
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            const BitArray<> bits(1000);
+            inside        = bits.chunk_size();
+            inside_expect = CHUNK_PMP_IN_PARALLEL_REGION ? fresh : fresh_birth;
+        }
+    }
+    unsigned int outside = 0;
+    {
+        const BitArray<> bits(1000);
+        outside = bits.chunk_size();
+    }
+    unsigned int inside_after = 0;
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            const BitArray<> bits(1000);
+            inside_after = bits.chunk_size();
+        }
+    }
+    const unsigned int active_after = active_chunk_size();
+    set_active_chunk_size(active);
+    if (inside != inside_expect || outside != fresh_birth || inside_after != fresh_birth || active_after != fresh)
+    {
+        println("[bits] FAIL unregistered birth size: {} in a region (expected {}), {} outside and {} in the next "
+                "region (expected {}), active {} (expected {})",
+                inside, inside_expect, outside, inside_after, fresh_birth, active_after, fresh);
+        ++fails;
+    }
+    if (fails == 0)
+    {
+        println("[bits] OK birth in a region: the other threads' arrays stay at {}; a new birth size waits for a "
+                "sequential point",
+                active);
+    }
     return fails;
 }
 
@@ -756,6 +849,7 @@ int run(int argc, char** argv)
     println("=== bits_container_validation  N={}  threads={} ===", count, CHUNK_PMP_MAX_THREADS);
     int fails = 0;
     fails += birth_size();
+    fails += birth_in_region();
     fails += surface();
     fails += round_trip(count);
     fails += neighbours(count);
