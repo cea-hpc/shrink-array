@@ -242,17 +242,17 @@ void check_environment()
     check(!logging::enabled(rechunk, trace), "env: rechunk stops at debug");
     check(logging::enabled(pool, warn), "env: the bare level warn applies to pool");
     check(!logging::enabled(pool, info), "env: pool stops at warn");
-    check(!logging::enabled(alloc, info), "env: alloc stays at warn (FAST_ALLOC_TRACE=1 is no longer read)");
-    check(!logging::enabled(ledger, info), "env: ledger stays at warn (CHUNK_LEDGER_REPORT=1 is no longer read)");
+    check(!logging::enabled(alloc, info), "env: alloc stays at warn (FAST_ALLOC_TRACE=1 is not read)");
+    check(!logging::enabled(ledger, info), "env: ledger stays at warn (CHUNK_LEDGER_REPORT=1 is not read)");
 
     CHUNK_LOG(warn, general, "first line through the default sink");
     const auto lines             = read_lines(g_log_path);
     bool       bad_item_reported = false;
     bool       first_line        = false;
-    bool       former_switch     = false;
+    bool       not_a_setting     = false;
     for (const auto& line : lines)
     {
-        former_switch |=
+        not_a_setting |=
             line.find("FAST_ALLOC_TRACE") != std::string::npos || line.find("CHUNK_LEDGER_REPORT") != std::string::npos;
         bad_item_reported |=
             line.starts_with("[shrink_array][env][W][") && line.find("\"verbose\"") != std::string::npos;
@@ -261,7 +261,7 @@ void check_environment()
     }
     check(bad_item_reported, "env: CHUNK_LOG item \"verbose\" reported in CHUNK_LOG_FILE");
     check(first_line, "env: a message reaches CHUNK_LOG_FILE with its prefix");
-    check(!former_switch, "env: the former switches are not mentioned in CHUNK_LOG_FILE");
+    check(!not_a_setting, "env: the variables that are no log setting are not mentioned in CHUNK_LOG_FILE");
 }
 
 // --- 2 ----------------------------------------------------------------------
@@ -683,8 +683,11 @@ void check_fatal(const char* self)
               run.out.find("--- Execution Backtrace ---") != std::string::npos,
           "fatal: the record reaches the program's sink, after the block");
 
-    run = run_child(self, 3);
-    check(run.status == abort_status && run.out.find("failure inside the sink, on \"") != std::string::npos,
+    // The first record the sink sees is the report of the item "verbose", written while the
+    // configuration is read: the failure must not wait on that read.
+    run = run_child(self, 3, {"CHUNK_LOG=warn, verbose"});
+    check(run.status == abort_status && run.out.find("failure inside the sink, on \"") != std::string::npos &&
+              run.out.find("verbose") != std::string::npos && run.out.find("on \"trigger\"") == std::string::npos,
           "fatal: a failure inside the sink stops, even during the configuration (no deadlock: timeout 120 s)");
 
     run = run_child(self, 5);

@@ -442,16 +442,13 @@ void read_check_binary_file(Int                idx,
 
             const bool is_first = chunk_t.is_first_value();
 
-            // Computed for zero_or_value's own arrays only: stays false in the zero_any
-            // family, array_conn's pattern::Array in a zero_or_value build included.
             bool is_second = false;
-            if constexpr (chunk_config::use_zero_or_value &&
-                          !shrink_array::is_zero_any_family_v<std::remove_cvref_t<decltype(chunk_t)>>)
+            if constexpr (chunk_config::use_second_value)
             {
-                static constexpr bool is_bool     = shrink_array::is_bool_like_v<T>; // bool, Bit
-                static constexpr bool is_not_bool = !is_bool;
-
-                if constexpr (is_not_bool)
+                // bool / Bit: one second value, no index; the zero_any family (array_conn's
+                // pattern::Array in a zero_or_value build included) has none either.
+                if constexpr (chunk_config::use_zero_or_value && !shrink_array::is_bool_like_v<T> &&
+                              !shrink_array::is_zero_any_family_v<std::remove_cvref_t<decltype(chunk_t)>>)
                 {
                     is_second = chunk_t.is_second_value(data_check.get_idx_second_value());
                 }
@@ -653,7 +650,7 @@ void read_check_binary_file(Int                idx,
                     trace_file_write << k << "\n";
                 }
 
-                log_message(full_array_name + " not equal! read: " + std::to_string(value) +
+                log_message(full_array_name + " not equal ! read : " + std::to_string(value) +
                             " != " + std::to_string(data_check[k]) + "\n");
 
                 std::cerr << "iteration: " + std::to_string(idx) + "\n";
@@ -687,25 +684,36 @@ void read_check_binary_file(Int                idx,
                     addr = reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset]);
                     std::ostringstream oss1;
                     oss1 << "0x" << std::hex << addr;
-                    const std::string s1  = oss1.str();
-                    const Int         val = *reinterpret_cast<Int*>(addr);
-                    log_message("value  = " + std::to_string(val) + "\n");
-                    log_message("address values[" + std::to_string(elem_offset) + "] : " + s1 + "\n");
-
-                    if constexpr (chunk_config::use_zero_or_value)
+                    const std::string s1        = oss1.str();
+                    const bool        is_first  = chunk_t.is_first_value();
+                    const bool        is_second = [&]
                     {
-                        if (chunk_t.is_first_value())
+                        if constexpr (chunk_config::use_second_value)
                         {
-                            log_message("is_first_value\n");
-                        }
-                        else if (chunk_t.is_second_value())
-                        {
-                            log_message("is_second_value\n");
+                            return chunk_t.is_second_value();
                         }
                         else
                         {
-                            log_message("is_values\n");
+                            return false;
                         }
+                    }();
+                    if (!is_first && !is_second) // a compressed chunk has no buffer to read
+                    {
+                        log_message("value  = " + std::to_string(static_cast<int>(raw_ptr[elem_offset])) + "\n");
+                    }
+                    log_message("address values[" + std::to_string(elem_offset) + "] : " + s1 + "\n");
+
+                    if (is_first)
+                    {
+                        log_message("is_first_value\n");
+                    }
+                    else if (is_second)
+                    {
+                        log_message("is_second_value\n");
+                    }
+                    else
+                    {
+                        log_message("is_values\n");
                     }
                 }
 

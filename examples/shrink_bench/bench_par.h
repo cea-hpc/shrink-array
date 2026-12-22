@@ -1132,6 +1132,7 @@ inline void start_parallel_phase_if_asked(oneapi::tbb::task_arena& a)
     #endif
 }
 
+    #if defined(__linux__)
 /**
  * @brief BENCH_TBB_PIN (on by default, 0 turns it off): each thread of the bench's
  *        arena pinned to one CPU, the one of its arena slot -- the TBB counterpart
@@ -1177,7 +1178,6 @@ class ArenaPin final : public oneapi::tbb::task_scheduler_observer
 
     void on_scheduler_entry(bool /*worker*/) override
     {
-    #if defined(__linux__)
         const int slot = oneapi::tbb::this_task_arena::current_thread_index();
         if (slot < 0 || cpus_.empty())
         {
@@ -1188,20 +1188,19 @@ class ArenaPin final : public oneapi::tbb::task_scheduler_observer
         CPU_ZERO(&set);
         CPU_SET(cpu, &set);
         (void)pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
-    #endif
     }
 
     void on_scheduler_exit(bool /*worker*/) override
     {
-    #if defined(__linux__)
         (void)pthread_setaffinity_np(pthread_self(), sizeof(out_), &out_);
-    #endif
     }
 
   private:
     std::vector<int> cpus_;
     cpu_set_t        out_; ///< out of the arena: its slots' CPUs
 };
+
+    #endif
 
 /// @brief BENCH_TBB_PIN: the pinning observer on @p a, unless BENCH_TBB_PIN=0 (see ArenaPin).
 /// @details On by default: unpinned, on a 288-CPU GH200 node, TBB at 256 threads
@@ -1944,36 +1943,6 @@ void region(Body&& body, const std::source_location loc = std::source_location::
 
 #endif
 
-/// @brief The calling thread's share [lo, hi) of [@p first, @p last) under
-///        `schedule(static)`: libgomp's split, the first (last - first) % size ranks
-///        one iteration more.
-[[nodiscard]] inline Int static_lo(const Team& team, Int first, Int last) noexcept
-{
-    const Int count = last - first;
-    if (count <= 0)
-    {
-        return first;
-    }
-    const Int nt   = team.size();
-    const Int rank = team.rank();
-    const Int quot = count / nt;
-    const Int rem  = count % nt;
-    return first + (rank < rem ? rank * (quot + 1) : (rem * (quot + 1)) + ((rank - rem) * quot));
-}
-
-/// @brief One past the end of static_lo()'s share.
-[[nodiscard]] inline Int static_hi(const Team& team, Int first, Int last) noexcept
-{
-    const Int count = last - first;
-    if (count <= 0)
-    {
-        return first;
-    }
-    const Int nt   = team.size();
-    const Int rank = team.rank();
-    return static_lo(team, first, last) + (count / nt) + (rank < count % nt ? 1 : 0);
-}
-
 /// @brief @p target += @p delta, atomically, whatever the backend: std::atomic_ref is atomic
 ///        against OpenMP's threads as against the std backend's (it compiles
 ///        to the same instruction as `omp atomic`).
@@ -2042,71 +2011,4 @@ void critical(F&& func)
     func();
 }
 
-/// @brief A thread's partial of a reduction (every build, see the file
-///        comment): added into the shared variable when the loop's share is done.
-template <typename T>
-class Partial
-{
-  public:
-    explicit Partial(T& shared) noexcept : shared_(shared) {}
-    Partial(const Partial&)            = delete;
-    Partial& operator=(const Partial&) = delete;
-    Partial(Partial&&)                 = delete;
-    Partial& operator=(Partial&&)      = delete;
-    ~Partial()
-    {
-        atomic_add(shared_, value);
-    }
-
-    /// @brief True once: the loop runs its share, then the partial goes in.
-    [[nodiscard]] bool once() noexcept
-    {
-        return !done_ && (done_ = true);
-    }
-
-    T value{}; ///< the thread's partial
-
-  private:
-    T&   shared_;
-    bool done_ = false;
-};
 } // namespace bench_par
-
-// clang-format off
-#ifdef _OPENMP
-
-    #define BENCH_FOR_STATIC_NOWAIT(t, i, b, e) BENCH_OMP_FOR_STATIC_NOWAIT for (Int i = (b); i < (e); ++i)
-    #define BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e) BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR for (Int i = (b); i < (e); ++i)
-    // sched_blk copied into a local first: clang 19 and 20 crash on a chunk size that is a
-    // capture of the region's lambda (segfault in EmitOMPWorksharingLoop).
-    #define BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e) \
-        if (const Int bench_blk_ = sched_blk; true) _Pragma("omp for schedule(static, bench_blk_) nowait") for (Int i = (b); i < (e); ++i)
-    #define BENCH_FOR_ROUND_ROBIN_NOWAIT(t, i, b, e) _Pragma("omp for schedule(static, 1) nowait") for (Int i = (b); i < (e); ++i)
-    // A per-thread partial, not a reduction clause: see the file comment.
-    #define BENCH_FOR_STATIC_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e)
-    #define BENCH_FOR_BLOCK_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e)
-    #define BENCH_RED(v) v##_part_.value
-
-#else
-
-    // The calling thread's share, as libgomp deals the same schedule out.
-    #define BENCH_FOR_STATIC_NOWAIT(t, i, b, e) \
-        for (Int i = ::bench_par::static_lo((t), (b), (e)), i##_end_ = ::bench_par::static_hi((t), (b), (e)); i < i##_end_; ++i)
-    #define BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e) BENCH_FOR_STATIC_NOWAIT(t, i, b, e)
-    // schedule(static, sched_blk): block k of sched_blk iterations from b goes to rank k % size.
-    #define BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e)                                                               \
-        for (Int i##_blk_ = (b) + (static_cast<Int>((t).rank()) * sched_blk); i##_blk_ < (e);                     \
-             i##_blk_ += static_cast<Int>((t).size()) * sched_blk)                                                \
-            for (Int i = i##_blk_, i##_end_ = std::min<Int>(i##_blk_ + sched_blk, (e)); i < i##_end_; ++i)
-    #define BENCH_FOR_ROUND_ROBIN_NOWAIT(t, i, b, e) \
-        for (Int i = (b) + static_cast<Int>((t).rank()); i < (e); i += static_cast<Int>((t).size()))
-    #define BENCH_FOR_STATIC_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_STATIC_NOWAIT(t, i, b, e)
-    #define BENCH_FOR_BLOCK_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e)
-    #define BENCH_RED(v) v##_part_.value
-
-#endif
-// clang-format on

@@ -100,32 +100,13 @@
 // `simd:` schedule MODIFIER rounds chunks to the vector width -- so the
 // thread-to-iteration mapping the nowait argument relies on is unchanged.
 //
-// The reduction variant carries the accumulators' reduction clause in both
-// builds: a worksharing reduction must be on a variable shared in the
-// region (OpenMP forbids a `for simd` reduction on a private one, e.g. a
-// reduction variable of the enclosing `parallel`), so the region declares
-// none and each accumulating loop combines its partial into the shared
-// accumulator itself -- legal with nowait, whole after the next barrier.
-//
 // Note on numerics: a `simd` loop calling cos/sin/... only vectorises with a
 // vector libm (-fveclib, see chunk_enable_fast_math in examples/CMakeLists.txt),
 // which the check target does not get -- those loops stay scalar there, and
 // the check-mode checksums stay comparable with a shrink build's.
 //
-// BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR is the same worksharing loop with no
-// `simd` in either build. The BENCH_OMP_FOR_* macros are the OpenMP side of
-// bench_par.h's BENCH_FOR_* loop macros. The phases use Team's calls instead,
-// and bench_par::for_static_vec() below makes the same simd / no-simd split.
+// bench_par::for_static_vec() below makes the simd / no-simd split.
 #define BENCH_PRAGMA_STR(x) _Pragma(#x)
-#define BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR _Pragma("omp for schedule(static) nowait")
-#define BENCH_OMP_FOR_STATIC_NOWAIT_RED_SCALAR(...) BENCH_PRAGMA_STR(omp for schedule(static) nowait reduction(+ : __VA_ARGS__))
-#ifdef SHRINK_ARRAY
-    #define BENCH_OMP_FOR_STATIC_NOWAIT _Pragma("omp for schedule(static) nowait")
-    #define BENCH_OMP_FOR_STATIC_NOWAIT_RED(...) BENCH_PRAGMA_STR(omp for schedule(static) nowait reduction(+ : __VA_ARGS__))
-#else
-    #define BENCH_OMP_FOR_STATIC_NOWAIT _Pragma("omp for simd schedule(static) nowait")
-    #define BENCH_OMP_FOR_STATIC_NOWAIT_RED(...) BENCH_PRAGMA_STR(omp for simd schedule(static) nowait reduction(+ : __VA_ARGS__))
-#endif
 
 namespace bench_par
 {
@@ -164,7 +145,7 @@ void for_static_vec(Team& team, Int first, Int last, Body&& body)
 // schedule(static) hands each thread one contiguous slice, so a loop whose
 // work per element depends on the index (heavy only above some threshold, or
 // on the last 10%) loads a few adjacent threads. Team::for_static_chunks() with
-// bench_par::block(sched_blk), and the _BLOCK_ macros, deal blocks of sched_blk
+// bench_par::block(sched_blk) deals blocks of sched_blk
 // iterations round-robin instead, over [sched_base, end): sched_base is start
 // rounded down to a multiple of the block, and the loop skips the indices below
 // start, so every block boundary is a multiple of the block size. Blocks smaller
@@ -181,15 +162,6 @@ void for_static_vec(Team& team, Int first, Int last, Body&& body)
 //   zero_or_value_256  18.33 s   9.33 s   9.48 s  10.07 s
 //   zero_any_dyn                 12.02 s  12.10 s  12.56 s  13.69 s  16.12 s
 // (the 0 column comes from another version of the library: indicative only.)
-//
-// The macros name a local `sched_blk`; declare it with bench_sched_for().
-#define BENCH_OMP_FOR_BLOCK_NOWAIT_SCALAR _Pragma("omp for schedule(static, sched_blk) nowait")
-#define BENCH_OMP_FOR_BLOCK_NOWAIT_RED_SCALAR(...) BENCH_PRAGMA_STR(omp for schedule(static, sched_blk) nowait reduction(+ : __VA_ARGS__))
-#ifdef SHRINK_ARRAY
-    #define BENCH_OMP_FOR_BLOCK_NOWAIT_RED(...) BENCH_PRAGMA_STR(omp for schedule(static, sched_blk) nowait reduction(+ : __VA_ARGS__))
-#else
-    #define BENCH_OMP_FOR_BLOCK_NOWAIT_RED(...) BENCH_PRAGMA_STR(omp for simd schedule(static, sched_blk) nowait reduction(+ : __VA_ARGS__))
-#endif
 
 /// @brief BENCH_SCHED_BLOCK, read once, rounded up to a power of two; 0 keeps
 ///        the contiguous slices. Default 64.

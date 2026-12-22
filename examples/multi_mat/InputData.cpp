@@ -161,7 +161,7 @@ void Simu::input_data()
             std::random_device rd0;
 
             std::mt19937                  gen(rd0());
-            std::uniform_int_distribution distrib(0, option_chunk == 3 ? 1 : 100);
+            std::uniform_int_distribution distrib(0, option_chunk == 3 ? 1 : 99);
 
             const int threshold = option_chunk == 3 ? 1 : chunk_rate;
 
@@ -209,12 +209,12 @@ void Simu::input_data()
 
         if (!all_vector)
         {
-            ask_percentage("Average percentage occupation for chunk material", "%", pc_chunk);
+            ask_percentage("Maximum percentage occupation for chunk material", "%", pc_chunk);
         }
 
         if (!all_chunk)
         {
-            ask_percentage("Average percentage occupation for vector material", "%", pc_vector);
+            ask_percentage("Maximum percentage occupation for vector material", "%", pc_vector);
         }
     }
     else

@@ -72,8 +72,7 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
         // Compress the queued candidates first, from outside the region. Inside one,
         // zero_or_value's compress() does not drain the candidate lists: a candidate
         // still queued by the serial writes of the iteration (fill_range / copy_range)
-        // would be reported as a miss. And with CHUNK_PHASES=between, compress() does
-        // nothing there.
+        // would be reported as a miss.
         if constexpr (build_config::threaded)
         {
             if (!chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
@@ -86,12 +85,14 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
             }
         }
 
-        // Every array's pass, each announced by say(name). Team regions (OpenMP,
-        // std): every thread of the region calls compress(), which shares the
-        // chunks out (zero_or_value) or drains the calling thread's own candidate
-        // list (zero, zero_any), and one of them prints. TBB tasks are no
-        // team of the library: each array is compressed once, at this serial
-        // point, where its pass runs on the library's own team.
+        // Every array's pass, each announced by say(name). zero_or_value with team
+        // regions (OpenMP, std): every thread of the region calls compress(), which
+        // shares the chunks out, and one of them prints. Otherwise each array is
+        // compressed once, at this serial point, where its pass runs on the
+        // library's own team: inside a region, the compress() of zero and zero_any
+        // does not look for the uniform chunks that no write queued, a build
+        // without embedded compression does nothing, and TBB tasks are no team of
+        // the library.
         const auto all = [&](auto&& say)
         {
             say("  arr1");
@@ -144,7 +145,7 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
                 compress_one(array_conn);
             }
         };
-        if constexpr (bench_par::team_regions)
+        if constexpr (bench_par::team_regions && chunk_config::use_zero_or_value && chunk_config::embedded_compression)
         {
             bench_par::region(
                 [&]([[maybe_unused]] bench_par::Team& team)

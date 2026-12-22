@@ -1109,7 +1109,7 @@ int run(int argc, char** argv)
     }
     if constexpr (!build_config::use_openmp)
     {
-        println("[deferred_path] note: serial build, no deferred path to force");
+        println("[deferred_path] note: no OpenMP, no region to force the deferred path in");
     }
     else if constexpr (!test_hooks::force_defer_compiled)
     {

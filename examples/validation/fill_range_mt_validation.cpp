@@ -240,13 +240,23 @@ static int run_validation(long count, int rounds)
     return bad ? 1 : 0;
 }
 
-// zero_any, std::complex<double>: store_range_mt() stores it part by part through
-// relaxed atomics (relaxed_element_stores_v). A span that does not cover its chunk --
+/// Two doubles without CHUNK_VALUE_IDENTITY: no relaxed access, so store_range_mt() stores
+/// it plain and decides on the span's own values.
+struct PlainPair
+{
+    double first                              = 0.;
+    double second                             = 0.;
+    bool   operator==(const PlainPair&) const = default;
+};
+
+// zero_any, on two element types: std::complex<double>, which store_range_mt() stores part
+// by part through relaxed atomics (relaxed_element_stores_v), and PlainPair. A span that does not cover its chunk --
 // the end of a range off a chunk boundary -- may still complete it: the chunk below is
 // all 0 but its last element, and a fill of 0 starting at that element (a one-element
 // span in it, the rest in the next chunk) leaves it uniform. It must be queued, so that
 // the end of the phase compresses it.
-static int run_partial_span_queueing()
+template <typename C>
+static int run_partial_span_queueing(const char* type)
 {
     if constexpr (!chunk_config::use_zero_any)
     {
@@ -254,7 +264,6 @@ static int run_partial_span_queueing()
     }
     else
     {
-        using C = std::complex<double>;
         Array<C>   arr(1);
         const auto cs = static_cast<long>(arr.chunk_size());
         arr.resize(4 * cs);
@@ -264,7 +273,7 @@ static int run_partial_span_queueing()
         {
             begin_phase();
 #pragma omp single
-            arr[last_of_1] = C(1., 0.); // chunk 1 materialised, not uniform
+            arr[last_of_1] = C{1., 0.}; // chunk 1 materialised, not uniform
         }
         end_phase();
         const bool materialised_before = arr.written(last_of_1);
@@ -274,14 +283,14 @@ static int run_partial_span_queueing()
             begin_phase();
 #pragma omp single
             fill_range_mt(arr, static_cast<std::size_t>(last_of_1), static_cast<std::size_t>((2 * cs) + (cs / 2)),
-                          C(0., 0.));
+                          C{0., 0.});
         }
         end_phase();
 
         long bad = 0;
         for (long i = 0; i < 4 * cs; ++i)
         {
-            if (static_cast<C>(arr[i]) != C(0., 0.))
+            if (static_cast<C>(arr[i]) != C{0., 0.})
             {
                 ++bad;
             }
@@ -289,12 +298,13 @@ static int run_partial_span_queueing()
         const bool compressed_after = !arr.written(last_of_1);
         if (!materialised_before || !compressed_after || bad != 0)
         {
-            println("[{}] FAIL partial span: chunk 1 materialised before the fill {}, compressed after {}, {} wrong "
-                    "value(s)",
-                    variant_name(), materialised_before, compressed_after, bad);
+            println(
+                "[{}] FAIL partial span of {}: chunk 1 materialised before the fill {}, compressed after {}, {} wrong "
+                "value(s)",
+                variant_name(), type, materialised_before, compressed_after, bad);
             return 1;
         }
-        println("[{}] OK: a partial fill span completing a chunk of std::complex<double> queues it", variant_name());
+        println("[{}] OK: a partial fill span completing a chunk of {} queues it", variant_name(), type);
         return 0;
     }
 }
@@ -414,7 +424,9 @@ static int run_body(int argc, char** argv)
     const int rounds = argc > 2 ? shrink_array::arg_number<int>(argv[2], 30, "rounds") : 30;
     println("=== fill_range_mt_validation [variant = {}]  N={}  threads={} ===", variant_name(), count,
             CHUNK_PMP_MAX_THREADS);
-    const int fails = run_validation(count, rounds) + run_partial_span_queueing();
+    const int fails = run_validation(count, rounds) +
+                      run_partial_span_queueing<std::complex<double>>("std::complex<double>") +
+                      run_partial_span_queueing<PlainPair>("PlainPair");
     println("[{}] === {} ===", variant_name(), fails ? "FILL_RANGE_MT FAILED" : "FILL_RANGE_MT OK");
     return fails;
 }

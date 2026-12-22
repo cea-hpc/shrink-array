@@ -370,7 +370,7 @@ static int run_body(int argc, char** argv)
     }
     else
     {
-        println("[C, D] skipped: no forced-deferral hook in this build (check builds have it)");
+        println("[C, D] skipped: no forced-deferral hook in this build (none is compiled where no write is deferred)");
     }
 
     if constexpr (build_config::use_openmp)

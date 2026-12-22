@@ -173,7 +173,7 @@ try
 
     constexpr bool omp = build_config::use_openmp;
     println("=== fill_range_mt_zero_and_zero_or_value_validation  chunks={}  threads={}  ({}) ===", nchunks,
-            CHUNK_PMP_MAX_THREADS, omp ? "OpenMP: counts asserted" : "serial: values only");
+            CHUNK_PMP_MAX_THREADS, omp ? "OpenMP: counts asserted" : "no OpenMP: values only");
 
     // One array per case: every case starts from fresh chunks.
     int fails = 0;
