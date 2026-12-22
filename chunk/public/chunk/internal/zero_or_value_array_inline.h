@@ -758,8 +758,8 @@ void zero_or_value::Array<T, IntType>::clear_core()
     probe.mark(internal::TeardownStep::tables);
 
     // An array with its own allocator set: its memory goes back now, and the set with it
-    // (not a re-chunk's old storage, exit_census_ false: rechunk_to() retires that one).
-    this->drain_own_reuse_list(/*retire=*/this->exit_census_);
+    // (not a re-chunk's old storage, retires_alloc_key_ false: rechunk_to() retires that one).
+    this->drain_own_reuse_list(/*retire=*/this->retires_alloc_key_);
     probe.mark(internal::TeardownStep::key_drain);
 
     // The candidate flags (one byte per chunk): released HERE, after the

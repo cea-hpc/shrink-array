@@ -137,7 +137,11 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         const internal::RechunkGeometryScope geometry(old_size);
         if (reserved != 0)
         {
+            // Not an end of life: no census (ArrayChunkBase::exit_census_).
+            const bool census   = self().exit_census_;
+            self().exit_census_ = false;
             self().clear();
+            self().exit_census_ = census;
         }
         self().set_chunk_size(new_size);
         if (reserved != 0)
@@ -223,6 +227,9 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
             const BirthAtActiveSize             birth_scope;
             return Derived(total);
         }();
+        // Without the end-of-life census, from its birth: tmp's death is not an exit
+        // (ArrayChunkBase::exit_census_), when the re-chunk gives up either.
+        tmp.exit_census_ = false;
 
         // Seed variant state into tmp BEFORE refill (zero_or_value second_value,
         // so its compression decisions use the same value).
@@ -322,9 +329,9 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 
         trace.mark(Mark::swapped);
         // tmp destroyed here: clear_core drops tmp's candidates by array_id
-        // and parks its OLD-geometry blocks by size. Without the end-of-life
-        // census: tmp's death is not an exit (ArrayChunkBase::exit_census_).
-        tmp.exit_census_ = false;
+        // and parks its OLD-geometry blocks by size. It holds the OLD allocator
+        // set now, retired below once swept (ArrayChunkBase::retires_alloc_key_).
+        tmp.retires_alloc_key_ = false;
         // Its chunk_list_ (the OLD geometry's) is freed with it.
         // rechunk=debug: split tmp's teardown into its steps (teardown_probe.h).
         trace.arm_teardown();

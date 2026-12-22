@@ -28,18 +28,22 @@
 //   shrink     resize() to fewer elements never throws;
 //   rechunk    (dyn) rechunk_to(): std::bad_alloc, the elements, size and chunk size
 //              those before the call, the active chunk size too; the same call then
-//              succeeds. RechunkDecider gives up without an exception;
+//              succeeds; the chunks then compress as those of an array that never failed,
+//              and the scratch array of the failed call logs no census.
+//              RechunkDecider gives up without an exception;
 //   construct  std::bad_alloc, and nothing of the array is left registered.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise, 77 without the hooks.
 
-#include <new>     // std::bad_alloc
-#include <utility> // std::as_const
+#include <new>         // std::bad_alloc
+#include <string_view> // std::string_view
+#include <utility>     // std::as_const
 
 #include "chunk/runtime.h"             // Runtime::init
 #include "chunk/internal/array_ids.h"  // ArrayIds::count
 #include "chunk/internal/test_hooks.h" // fail_alloc_in
 #include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/log.h"                 // logging::set_sink, configure (the census of a failed re-chunk)
 #include "chunk/phases.h"              // compress_all
 #include "chunk/print.h"               // shrink_array::println
 #include "chunk/rechunk_decider.h"     // RechunkDecider
@@ -238,6 +242,15 @@ long mismatches_at(const Array<T>& arr, long size, long fill_chunk_size)
     return bad;
 }
 
+/// @brief Sink: counts the census lines (an array's end-of-life statistics) in the int @p user.
+void count_census_lines(const logging::Record& record, void* user) noexcept
+{
+    if (record.message.find("chunks compressed") != std::string_view::npos)
+    {
+        ++*static_cast<int*>(user);
+    }
+}
+
 /// @brief Fail each allocation of a re-chunk from @p from to @p to elements per chunk in turn.
 /// @param size elements; 0: an empty array with a reserved capacity.
 /// @param by_decider through RechunkDecider, which must not throw.
@@ -247,6 +260,18 @@ int run_rechunk(const char* type, const char* what, long size, unsigned from, un
     const unsigned at_entry = active_chunk_size();
     int            failures = 0;
     long           bad      = 0;
+    // The chunks an array filled twice, with no failed call in between, keeps materialised.
+    long written_ref = 0;
+    {
+        Array<T> ref;
+        ref.set_chunk_size(from);
+        set_active_chunk_size(from);
+        ref.resize(static_cast<Index<T>>(size));
+        fill<T>(ref);
+        fill<T>(ref);
+        compress_all();
+        written_ref = static_cast<long>(ref.written_chunk_count());
+    }
     for (unsigned nth = 1;; ++nth)
     {
         Array<T> arr;
@@ -277,7 +302,10 @@ int run_rechunk(const char* type, const char* what, long size, unsigned from, un
                 arr.rechunk_to(to);
             }
         };
-        bool threw                = false;
+        bool threw        = false;
+        int  census_lines = 0; // the scratch array of a failed re-chunk is not an array that dies
+        static_cast<void>(logging::configure("compress=info"));
+        logging::set_sink(count_census_lines, &census_lines);
         test_hooks::fail_alloc_in = nth;
         try
         {
@@ -289,6 +317,9 @@ int run_rechunk(const char* type, const char* what, long size, unsigned from, un
         }
         const bool fired          = test_hooks::fail_alloc_in == 0;
         test_hooks::fail_alloc_in = 0;
+        logging::set_sink(nullptr);
+        static_cast<void>(logging::configure("compress=warn"));
+        bad += census_lines == 0 ? 0 : 1;
         bad += active_chunk_size() == active ? 0 : 1;
         if (fired)
         {
@@ -300,6 +331,8 @@ int run_rechunk(const char* type, const char* what, long size, unsigned from, un
             fill<T>(arr); // still writable
             compress_all();
             bad += mismatches_at<T>(arr, size, from);
+            // ... and still compressed: the chunks queued before the failed call are queued again.
+            bad += static_cast<long>(arr.written_chunk_count()) == written_ref ? 0 : 1;
             rechunk();
         }
         bad += arr.chunk_size() == to ? 0 : 1;

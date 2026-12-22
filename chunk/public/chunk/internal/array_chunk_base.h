@@ -1021,6 +1021,11 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     ///        counting it would make still-at-exit differ between the two.
     bool exit_census_ = true;
 
+    /// @brief clear() retires the array's own allocator set. False on a re-chunk's tmp once
+    ///        the storages are swapped: it then holds the OLD set, which rechunk_to() still
+    ///        sweeps and retires itself.
+    bool retires_alloc_key_ = true;
+
     /**
      * @brief Read the element at @p index.
      * @param index global element index (unchecked)

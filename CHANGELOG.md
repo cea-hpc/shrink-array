@@ -319,6 +319,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `rechunk_to()` given up for lack of memory (`std::bad_alloc`), threaded builds: the chunks that
+  were queued for compression before the call can be queued again. They stayed flagged as queued,
+  in no list, and were never compressed afterwards.
+- The compression statistics (`CHUNK_LOG=compress=info`, `CHUNK_STATS`) no longer count the temporary
+  array of a `rechunk_to()` given up, nor an empty array with a reserved capacity at each re-chunk.
 - `zero_or_value::Array::set_second_value()` on an array already written, serial builds: the chunks
   fold to the new value once filled with it. Their counters still counted the old one, and the
   chunks stayed uncompressed until `compress()`.
