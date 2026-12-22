@@ -39,10 +39,10 @@
 //
 // Compile NON-OMP (or OMP), dyn, check. Exit 0 = every invariant holds.
 //
-// Each case runs twice by default (--mode both): SERIALLY, as it always did,
-// then with its writes and checks in parallel regions (--mode parallel) --
-// the candidate lists per rank, the deferred path and the ambient chunk size
-// of worker threads around a re-chunk, which the serial pass never reaches.
+// Each case runs twice by default (--mode both): serially, then with its writes
+// and checks in parallel regions (--mode parallel) -- the candidate lists per
+// rank, the deferred path and the ambient chunk size of worker threads around a
+// re-chunk, which the serial pass never reaches.
 // rechunk_to() itself is always called outside any region.
 //
 //   rechunk_validation [N [target [rounds]]] [--case NAME] [--mode serial|parallel|both] [--list]
@@ -287,11 +287,9 @@ int check_invariance(const char* label,
                 mismatches, count, old_size, new_size, first);
         return 1;
     }
-    // ── POST-RECHUNK PHASE: rewrite + compress in rounds, mimicking the bench.
-    //    The perf-bench crash appears HERE (writes/compression touching the
-    //    freshly re-chunked geometry), not in rechunk_to itself. Each round
-    //    overwrites with changing data, forces a compression pass, and re-checks
-    //    invariance against the ground-truth ref.
+    // ── POST-RECHUNK PHASE: writes and compression on the freshly re-chunked
+    //    geometry. Each round overwrites with changing data, forces a compression
+    //    pass, and re-checks invariance against the ground-truth ref.
     for (int round = 0; round < post_rounds; ++round)
     {
         for_each_index(count,
@@ -336,16 +334,11 @@ int check_invariance(const char* label,
 }
 
 // ── COEXISTENCE CASE ─────────────────────────────────────────────────────────
-// Every check above exercises ONE array at a time, so all live arrays always
-// share a single geometry -- and they all pass. The perf bench does not: the
-// advisor re-chunks the arrays it tracks and leaves the others at the original
-// size, so arrays of DIFFERENT geometries are alive and written to in the same
-// loop. That is what crashes (ASan: heap-buffer-overflow in store_value, a
-// 64-element buffer written at index 76), on zero AND on zero_or_value/zero_any alike.
-//
-// This reproduces that state in the small: two arrays, one re-chunked and one
-// left alone, written alternately. Passing means geometry coexistence is safe;
-// failing pins the defect down to ~30 lines instead of a 1200-iteration bench.
+// Every check above has ONE array at a time, so all live arrays share a single
+// geometry. A program whose advisor re-chunks some arrays and leaves the others
+// at the original size has arrays of DIFFERENT geometries alive and written to
+// in the same loop. Here: two arrays, one re-chunked and one left alone, written
+// alternately.
 template <typename T>
 int check_coexistence(const char* label, long count, unsigned moved_size, int rounds)
 {
@@ -614,8 +607,6 @@ int check_non_pow2_refused(const char* label)
 ///        other: the active size is the one it found, an array built
 ///        afterwards is born at it, and the empty
 ///        one, resized and filled, keeps the size it was given and reads back.
-///        The empty path went through set_chunk_size() alone, which makes its
-///        size the thread's: every later array was born at it.
 int check_empty_rechunk_ambient(const char* label)
 {
     const std::string lab_s = pass_label(label);
@@ -681,8 +672,8 @@ int check_empty_rechunk_ambient(const char* label)
 
 /// @brief At the largest chunk of the build (const_buffer_size), chunks written with
 ///        varied values then zeroed, or set to the second value, compress again.
-///        Built with CHUNK_DYN_MAX_SIZE at 65536 or more, the per-chunk counters of
-///        the serial builds were 16 bits wide and no chunk ever did.
+///        The per-chunk counters of the serial builds must hold that size
+///        (CounterValueT), 65536 and more with CHUNK_DYN_MAX_SIZE.
 int check_max_size(const char* label)
 {
     const std::string lab_s = pass_label(label);
@@ -796,9 +787,7 @@ int check_active_size_refused(const char* label)
 /// @brief The index split of the run-time geometry (DynamicChunkSize::chunk_of
 ///        / offset_of: a shift and a mask for a power of two, a magic-number
 ///        multiplication otherwise) equals i / S and i % S, for every valid
-///        size up to 4096 and 32- and 64-bit indexes. A power of two counted
-///        as one by mistake (the flag was set from is_valid_chunk_size once it
-///        admitted multiples of 64) sent 1000 to chunk 3 at 384.
+///        size up to 4096 and 32- and 64-bit indexes.
 int check_index_split(const char* label)
 {
     const std::string lab_s = pass_label(label);
@@ -854,7 +843,7 @@ int check_index_split(const char* label)
 
 /// @brief Re-chunk through sizes that are multiples of 64 but do not divide
 ///        each other (256 -> 384 -> 192 -> 576 -> ...): the geometry follows
-///        and the content survives every step. On zero with OpenMP this drives
+///        and the content survives every step. In a threaded build this drives
 ///        the refill's early release with old chunks shared by two new ones.
 int check_multiple_of_64_chain(const char* label)
 {
@@ -912,7 +901,6 @@ int check_multiple_of_64_chain(const char* label)
 
 namespace
 {
-/// @brief One case: its name (--case), the geometry it starts from, its body.
 /// bool content for the bool cases: runs of false, runs of true, and varied
 /// spans, 3000 elements each.
 bool bool_runs(long i)
@@ -945,6 +933,7 @@ double sliced_second_value_mix(long i)
     }
 }
 
+/// @brief One case: its name (--case), the geometry it starts from, its body.
 struct Case
 {
     const char*          name;
@@ -967,9 +956,8 @@ void set_start_geometry(unsigned size)
 
 static int run_body(int argc, char** argv)
 {
-    // Positional arguments (the scale repro: N and the 64->target geometry are
-    // configurable, to hunt a size-dependent rechunk crash under ASan without
-    // the perf bench's weight):  [N (1e6)] [target size (1024)] [rounds (200)]
+    // Positional arguments (the scale case: N and its 64->target geometry):
+    //   [N (1e6)] [target size (1024)] [rounds (200)]
     // Flags: --case NAME, --mode serial|parallel|both (both), --list.
     std::vector<const char*> pos;
     const char*              only = nullptr;
@@ -1008,10 +996,9 @@ static int run_body(int argc, char** argv)
     const long count = 1000000;
     // Each case declares a second_value present in its data (value -> second value
     // compression actually kicks in); on zero_any / zero it is a no-op. The scale case
-    // starts at 64 and grows to the target, as the perf bench does; each case's start
-    // size is the second field below.
+    // starts at 64 and grows to the target; each case's start size is the second field below.
     const std::vector<Case> cases = {
-        // Coexistence first: it is the cheapest and the one the bench actually hits.
+        // Coexistence first: the cheapest.
         {"coexistence", 64, [] { return check_coexistence<double>("coexistence-64-and-256", 200000L, 256u, 3); }},
         {"range-ops", 64, [] { return check_range_ops<double>("range-ops", 200000L); }},
         {"scale-64-to-tgt", 64,
@@ -1048,9 +1035,7 @@ static int run_body(int argc, char** argv)
         // 4096, not 8192: rechunk_to() refuses anything above const_buffer_size
         // (CHUNK_DYN_MAX_SIZE, 4096 by default) because the shared first_value/second_value
         // buffers are sized to that ceiling and a wider chunk would read them out of
-        // bounds. Asking for 8192 makes this case fail ("geometry 512 -> 512",
-        // with rechunk_to's refusal on stderr). Raise the target here only
-        // together with -DCHUNK_DYN_MAX_SIZE.
+        // bounds. Raise the target here only together with -DCHUNK_DYN_MAX_SIZE.
         {"all-same", 512,
          [&]
          {
@@ -1096,7 +1081,7 @@ static int run_body(int argc, char** argv)
              return check_invariance<bool>("bool-sliced-64-to-256", 4L << 20, 256, bool_runs, /*sv_value=*/true,
                                            /*post_rounds=*/2);
          }},
-        // The zero refill's SLICED path (fast-alloc OpenMP builds): it slices
+        // The zero refill's SLICED path (fast-alloc threaded builds): it slices
         // only from 8192 new chunks on (n_new / 4096 slices, up to 16), as
         // bool-sliced above does. Every slice boundary drains the old geometry's
         // parked blocks and recycles the slabs they empty into the next slice's

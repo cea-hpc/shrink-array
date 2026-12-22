@@ -31,11 +31,12 @@
 //   copyable and equality-comparable, with T{} as its first constant: the
 //   chunk buffers are raw memory, copied, replaced by a shared constant and
 //   compared block-wise, so a type carrying state (std::string, anything with
-//   a destructor that matters) is out. The comparison is the type's own
-//   operator== (member-wise for a defaulted one), never memcmp: padding bytes
-//   are not part of the value. Arithmetic proxies (+=, |=, ++ ...) exist only
-//   for the types that have the operators; a struct gets assignment, reads
-//   and comparison, which is what this harness uses.
+//   a destructor that matters) is out. The comparison is the library's
+//   same_value(): the type's own operator== (member-wise for a defaulted one),
+//   part by part for std::array and std::complex, never the raw bytes of a
+//   struct: padding is not part of the value. Arithmetic proxies (+=, |=, ++ ...)
+//   exist only for the types that have the operators; a struct gets assignment,
+//   reads and comparison, which is what this harness uses.
 //
 // WHAT IT EXERCISES
 //
@@ -340,8 +341,8 @@ int run(int argc, char** argv)
             ok = std::as_const(pts)[i] == Point3{static_cast<double>(i), 0.5, static_cast<double>(i % 3)};
         }
         check(ok, "emplace_back from the members, read back");
-        // Without reserve(), the capacity grows geometrically: one resize() per
-        // chunk appended made n push_back()s cost n^2.
+        // Without reserve(), the capacity must grow geometrically: one resize() per
+        // chunk appended would make n push_back()s cost n^2.
         Array<Point3> grown;
         const int     n_pushed  = 100 * static_cast<int>(grown.chunk_size());
         int           n_growths = 0;
@@ -379,12 +380,11 @@ int run(int argc, char** argv)
         rng.clear();
     }
 
-    // push_back(a(i)) and resize(n, a(i)) past the capacity. a(i) is a
-    // reference into chunk i's buffer, and a Point3 (24 bytes) is passed by
-    // reference: resize()'s compression pass could release that buffer (its
-    // chunk rewritten to the second value, a candidate), and the write of the
-    // new element re-use it, filled with the first constant, before the value
-    // was read. Under ASan with the standard allocator, a use-after-free.
+    // push_back(a(i)) and resize(n, a(i)) past the capacity. a(i) is a reference
+    // into chunk i's buffer, and a Point3 (24 bytes) is passed by reference:
+    // resize()'s compression pass may release that buffer and the new element's
+    // write reuse it, so the value has to be read before either. Under ASan with
+    // the standard allocator, a late read is a use-after-free.
     // zero_or_value is skipped here.
     if constexpr (!chunk_config::use_zero_or_value)
     {

@@ -24,8 +24,8 @@
 // Every per-rank structure of the library (chunk allocators, compression-
 // candidate lists, deferred-op maps, writer and flush flags) is indexed by the
 // thread rank and sized once, for the thread capacity
-// (shrink_array::chunk_thread_capacity(): max(omp_get_max_threads(),
-// omp_get_num_procs()), or CHUNK_THREAD_CAPACITY): sized by
+// (shrink_array::chunk_thread_capacity(): the largest of omp_get_max_threads(),
+// omp_get_num_procs() and 256, raised by CHUNK_THREAD_CAPACITY): sized by
 // omp_get_max_threads() at that moment, an omp_set_num_threads() raising the
 // team afterwards would index past the end. A rank past the capacity is an
 // invariant failure.
@@ -41,9 +41,11 @@
 //   4. re-runs itself with `--beyond`, which raises the team PAST the
 //      capacity, and checks that the child stops with the invariant failure
 //      message rather than running on.
-// In a serial build there is no team to grow: step 2 runs single-threaded and
-// steps 3 and 4 are skipped (the std backend: step 3 is tbb_validation's, where
-// the tasks TBB starts late leave the pass a smaller team).
+// Without OpenMP (serial and std backends) the regions run on one thread: there
+// is no team to grow, and steps 3 and 4 are skipped (std backend: step 3 is
+// tbb_validation's, where the tasks TBB starts late leave the pass a smaller team).
+//
+// Exit 0 = every check holds, 1 otherwise.
 // ============================================================================
 
 #include <cstdio> // std::fflush, stdout

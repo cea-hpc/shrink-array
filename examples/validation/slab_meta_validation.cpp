@@ -38,9 +38,9 @@
 //     not in a std::bad_alloc through noexcept callers; deallocate() on a
 //     thread without a cache gives the object up and goes on.
 // AddressSanitizer builds serve every object from the global operator new
-// (slab_meta::use_global): nothing to check there.
+// (slab_meta::use_global): nothing to check there, exit 0.
 //
-// Exit 0 = every check holds.
+// Exit 0 = every check holds, 1 otherwise.
 
 #include <algorithm> // std::max
 #include <barrier>   // std::barrier
@@ -156,7 +156,7 @@ void check_allocate_only_churn()
 }
 
 /// One thread frees what long-lived workers allocate: an allocator set destroyed by the
-/// thread that re-chunks. It used to keep every object, and the workers to map chunks.
+/// thread that re-chunks. Keeping every object, it would leave the workers to map chunks.
 void check_freed_by_another_thread()
 {
     constexpr int            width  = 4;
@@ -268,9 +268,8 @@ void check_concurrent_waves()
 
 /// Many more threads than cores, born and dying together, round after round:
 /// every one takes a cache at its first call and leaves it at its exit, so the
-/// list of the caches left is contended at both ends. It must not stall (a
-/// spin lock there once hung a run), and the chunks stay bounded by the
-/// threads alive at once.
+/// list of the caches left is contended at both ends. It must not stall (as a
+/// spin lock there can), and the chunks stay bounded by the threads alive at once.
 void check_oversubscribed_churn()
 {
     const int         width  = 8 * static_cast<int>(std::max(1U, std::thread::hardware_concurrency()));

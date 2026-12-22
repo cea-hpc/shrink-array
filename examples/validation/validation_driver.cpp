@@ -114,9 +114,7 @@ validation::run_self(const char* argv0, const std::vector<std::string>& args, Pr
         argv.emplace_back(g_running);
     }
     argv.insert(argv.end(), args.begin(), args.end());
-    // CHUNK_VALIDATION_CHILD=1: the child is one this harness runs to watch it
-    // fail -- most of them abort on purpose -- and main() makes it
-    // non-dumpable (see there).
+    // CHUNK_VALIDATION_CHILD=1: main() makes the child non-dumpable (see there).
     opt.env.emplace_back("CHUNK_VALIDATION_CHILD=1");
     if (opt.output.empty())
     {
@@ -155,12 +153,10 @@ std::string validation::temp_path(const std::string& name)
 int main(int argc, char** argv)
 {
 #ifdef __linux__
-    // A child run through run_self() aborts on purpose. Dumpable, every
-    // such abort is a core dump: under WSL each one is captured and written to
-    // Windows' %TEMP%\wsl-crashes, some 300 MB apiece for an executable whose
-    // arenas reserve that much address space. stale_proxy_validation's 1- and
-    // 8-thread runs fire dozens back to back -- 261 captures, 7.7 GB, and WSL
-    // went down mid-capture. A non-dumpable process writes no core at all.
+    // Most children run through run_self() abort on purpose, dozens in a row for
+    // stale_proxy_validation. Dumpable, each abort is a core dump: under WSL, some
+    // 300 MB apiece in Windows' %TEMP%\wsl-crashes, for an executable whose arenas
+    // reserve that much address space. A non-dumpable process writes no core.
     if (std::getenv("CHUNK_VALIDATION_CHILD") != nullptr)
     {
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);

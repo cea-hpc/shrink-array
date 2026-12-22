@@ -25,10 +25,9 @@
 // write proxy maintains incrementally: how many elements equal the first value
 // (zero, zero_or_value) and the array's second value (zero_or_value). fill_range / copy_range
 // store most of a chunk straight into its buffer, past those counters, so they
-// must recount afterwards (internal::resync_counters). zero_or_value was once left out:
-// its stale counts reached chunk_size on a MIXED chunk and the pass folded it
-// to a constant, losing everything else in it (rechunk_validation_zero_or_value_dyn,
-// 34819 elements of 1e6).
+// must recount afterwards (internal::resync_counters). A stale count would reach
+// chunk_size on a MIXED chunk, and the pass would fold it to a constant, losing
+// everything else in it.
 //
 // Each case: a whole chunk filled with a plain value through the raw path,
 // then ONE element set to a constant through the proxy, then a compression
@@ -37,9 +36,12 @@
 //   first  -- fill_range, then one first value;
 //   second -- fill_range, then one second value (zero_or_value / zero_any);
 //   copy   -- copy_range from a plain source, then one first value.
-// Then fill_range over chunks already constant (run_fill_constant_case).
-// Then the compound operators on a compressed chunk (run_compound_case).
-// In an OpenMP build the counters do not exist and the cases simply pass.
+// Then fill_range over chunks already constant (run_fill_constant_case), an
+// element multiplied by 0 out of the second value (run_mul_zero_case,
+// zero_or_value), the bulk writes over a partial last chunk
+// (run_partial_tail_case) and the compound operators on a compressed chunk
+// (run_compound_case).
+// A threaded build has no counters: the same results are checked there.
 //
 // Exit 0 = every check holds. Any thread count.
 
@@ -81,9 +83,9 @@ void compress_in_region(Arr& arr)
     end_phase();
 }
 
-/// @brief Serial zero_any has no between-region pass: the writers' pass folds
-///        the uniform chunks (as pattern_validation's end_phase). A template, so
-///        that the other builds do not see the call.
+/// @brief Without OpenMP, zero_any's own pass over the queued chunks: a serial
+///        finalize_parallel_phase() leaves the queue alone in aggressive mode. A
+///        template, so that the other builds do not see the call.
 template <typename Arr>
 void writers_pass()
 {
@@ -282,8 +284,7 @@ int run_fill_constant_case()
     fill(3 * csz + 1, 3 * csz + csz / 2, 0.0);
     check("first value onto a mixed chunk");
     // zero: the first value over a WHOLE materialised chunk releases its buffer
-    // at once, no pass needed (fill_range's release shortcut, once dead code:
-    // its guard asked for both spellings of zero's clear call, which no build has).
+    // at once, no pass needed (fill_range's release shortcut).
     fill(2 * csz, 3 * csz, 0.0);
     check("first value, whole materialised chunk");
     if constexpr (shrink_array::internal::is_zero_array_v<Array<double>>)
@@ -302,11 +303,9 @@ int run_fill_constant_case()
 }
 
 /// `second * 0` through the proxy (zero_or_value): the element leaves the second value
-/// AND enters the first. Both counters must move; the second-value count once
-/// did not (zero_or_value::Proxy::apply_compound_operation), so it stayed one too high and the
-/// LAST of the following second-value writes reached chunk_size with the zero
-/// still in the chunk: folded to second value, the zero read back as the second value
-/// (shrink_bench_zero_or_value_dyn, one element of a chunk in a check run).
+/// AND enters the first. Both counters must move: with a second-value count one too
+/// high, the LAST of the following second-value writes reaches chunk_size with the
+/// zero still in the chunk, which folds and reads the zero back as the second value.
 int run_mul_zero_case()
 {
     if constexpr (!chunk_config::use_zero_or_value)
@@ -353,9 +352,9 @@ int run_mul_zero_case()
 // ── Compound operators on a compressed chunk (zero, counter mode) ───────────
 // zero arms a compressed chunk at n_val_eq_zero_ = chunk_size - 1, betting that
 // the element written turns non-zero. An operator that leaves it at 0 (0 &= x,
-// 0 <<= k, 0 >>= k, 0 += 0, 0 -= 0, 0 |= 0, 0 ^= 0) lost the bet with nothing
-// to correct it: one zero short for good, the chunk could never be compressed
-// again. *=, /= and %= were never exposed: they skip a zero element.
+// 0 <<= k, 0 >>= k, 0 += 0, 0 -= 0, 0 |= 0, 0 ^= 0) must not leave the count one
+// zero short, or the chunk could never be compressed again. *=, /= and %= skip a
+// zero element.
 // Each case: an all-zero array, the operator on one element of chunk #1, which
 // must end compressed; then that element set to 9 and back to 0, which must
 // compress it again (the count is exact); every element reads 0.
@@ -480,11 +479,11 @@ const char* tail_name(Tail kind)
     }
 }
 
-/// A partial last chunk made uniform by a bulk write (audit B4): an array of one chunk and a
-/// half, every chunk materialised with plain values, then the whole array written at the
-/// compressible constant (0 for zero, the second value otherwise) by @p kind, then a phase end.
-/// No chunk may stay materialised -- as with the element loop. The bulk filters used to read
-/// offsets S/2 and S-1 of the last chunk, past size(), where the buffer keeps the old constant.
+/// A partial last chunk made uniform by a bulk write: an array of one chunk and a half, every
+/// chunk materialised with plain values, then the whole array written at the compressible
+/// constant (0 for zero, the second value otherwise) by @p kind, then a phase end. No chunk may
+/// stay materialised, as with the element loop: the bulk filters must stop at size(), the buffer
+/// past it keeps the old constant.
 int run_partial_tail_case(Tail kind)
 {
     Array<double> arr;

@@ -29,9 +29,11 @@
 //   loads the chunk's `values` pointer, then reads vals[i]. A compression pass
 //   run INSIDE the region -- by a writer whose candidate list crossed the
 //   threshold (trigger_compression_if_needed -> make_block_compression) --
-//   CASes `values` to the constant and frees the old buffer at once
-//   (compress_to_constant -> free_block_to_pool). Nothing orders the two: the
-//   write/compress handshake (start(), steal_mark) waits for WRITERS only.
+//   CASes `values` to the constant and releases the old buffer
+//   (compress_to_constant -> free_block_to_pool). The write/compress handshake
+//   (start(), steal_mark) waits for WRITERS only: read_reclaim.h orders the
+//   reads (a grace period before the release, reads that announce themselves or
+//   check afterwards). Without it:
 //
 //     CHUNK_STD_ALLOC    the buffer goes back to malloc: use-after-free. ASan
 //                        reports it; without ASan, free()'s bin pointers sit in
@@ -69,18 +71,18 @@
 //   proves nothing and fails as such.
 //
 // EXIT STATUS: 0 = no stale read and the premise held, 1 otherwise,
-// 77 = skipped (fewer than 2 threads).
+// 77 = skipped (fewer than 2 threads, no pass inside a region --
+// CHUNK_PHASES=between --, or `compound` on zero).
 //
 // MODE `compound` (argument): the same window, on the WRITE side
 //
-//   `a[i] *= x` (and /=, %=) on zero_or_value / zero_any reads the element first
-//   (zero_or_value::Proxy / zero_any::Proxy apply_compound_operation: v_old = read_values()), outside
-//   the write session, and drops the operation when it reads first_value (0):
-//   "0 * x is 0". If a pass in the region compressed the chunk and released
-//   its buffer between that read's pointer load and its element load, and a
-//   first-constant materialisation took the buffer back (zero-filled), the
-//   read sees 0 and the multiplication is lost -- the element keeps its old
-//   value.
+//   `a[i] *= x` (and /=, %=) on zero_or_value / zero_any reads the element first,
+//   outside the write session (apply_compound_operation), and drops the operation
+//   when it reads first_value (0): "0 * x is 0". That read needs its own read
+//   section (ProxyBase::read_values_outside_session). Without one, a pass in the
+//   region could release the buffer between the pointer load and the element
+//   load, and a first-constant materialisation take it back, zero-filled: the
+//   read would see 0 and the multiplication be lost.
 //
 //   victims   chunks uniform at the second value V: the writers take each
 //             one through materialise (element 0 to 1.0) and back to V (a
@@ -98,7 +100,7 @@
 //
 // MODE `bulk` (argument): the readers read a whole victim chunk (offsets
 //   1 .. S-1) through for_each_value -- in a build with bulk_fast (no
-//   statistics, no CHUNK_CHECK), through ChunkBase::read_block and the block
+//   statistics, no CHUNK_DO_CHECK), through ChunkBase::read_block and the block
 //   read's own section. Same check: every value 0. The block read re-checks
 //   once per block, after all its loads (read_reclaim.h: fold_block).
 //
@@ -116,11 +118,11 @@
 //
 //   A compression pass marks its candidates (ChunkBase::steal_mark) so that
 //   writers keep off them while it scans and steals, and hands each one back
-//   at the end: its mark, and the dedup flag that lets a writer queue the
-//   chunk again. Released flag first, mark second, another thread could queue
-//   the chunk in between, start its own pass and mark it -- and the first
-//   pass's unmark erased that claim: writers then wrote into a chunk the
-//   second pass was scanning and stealing.
+//   at the end: its mark first, then the dedup flag that lets a writer queue
+//   the chunk again. In the other order, another thread could queue the chunk
+//   in between, start its own pass and mark it, and the first pass's unmark
+//   would erase that claim: writers would write into a chunk the second pass
+//   is scanning and stealing.
 //
 //   Every thread writes 1.0 then 0.0 to elements of a small pool of shared
 //   chunks (offsets of its own), reading each 1.0 back; the 0.0 makes the

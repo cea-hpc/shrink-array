@@ -24,19 +24,21 @@
 // with an invariant failure instead of reading or writing released chunks.
 //
 // A proxy holds references into the array's chunks (docs/api.md, section 4,
-// "The write proxy"). `auto v = a[i];` keeps one -- where std::vector's auto copies --
-// and every operation that rebuilds the storage leaves it dangling: resize,
-// reserve, shrink_to_fit, clear, assign, swap, a copy or move assignment, a
-// re-chunk. The array counts those rebuilds (storage_generation_), operator[]
-// hands the count to the proxy, and every read and write entry of the proxy
+// "The write proxy"). A program that keeps one (a.element_proxy(i), or
+// `auto&& v = a[i];` used through std::move(v)) has it dangling after every
+// operation that rebuilds the storage: resize, reserve, shrink_to_fit, clear,
+// assign, swap, a copy or move assignment, a re-chunk. The array
+// counts those rebuilds (storage_generation_), operator[] and element_proxy()
+// hand the count to the proxy, and every read and write entry of the proxy
 // compares it (ProxyBase::check_not_stale).
 //
 // What it does: each case runs in a child (this executable re-run with
 // --case <k>, a fresh process rather than a fork, the OpenMP runtime being
-// what it is). The child takes `auto p = a.element_proxy(10);` (what `auto p = a[10];` keeps), uses it once, performs
-// the case's operation, and uses p again. A rebuild case must stop on the invariant, with its message; a control case
-// (nothing rebuilt, or a fresh proxy taken after the rebuild) must run to the end. Outside check builds the detection
-// is compiled out and the harness only says so.
+// what it is). The child takes `auto p = a.element_proxy(10);`, uses it once,
+// performs the case's operation, and uses p again. A rebuild case must stop on
+// the invariant, with its message; a control case (nothing rebuilt, or a fresh
+// proxy taken after the rebuild) must run to the end. Exit 0 when every case
+// does. Outside check builds the detection is compiled out: exit 77 (skipped).
 // ============================================================================
 
 #include <cstdlib>  // std::atoi
@@ -95,7 +97,7 @@ static int run_case(int case_idx)
 {
     A    arr(n_items);
     A    other(n_items);
-    auto proxy = arr.element_proxy(10); // the proxy itself: a[10] refuses to be named in check builds
+    auto proxy = arr.element_proxy(10); // the proxy itself: a named a[10] refuses every use
     proxy      = 1;                     // armed and valid
     int sink   = 0;
 

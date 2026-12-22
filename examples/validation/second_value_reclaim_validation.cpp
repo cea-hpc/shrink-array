@@ -22,7 +22,8 @@
  * @details zero_any's registry of second values (GlobalVecHolder) keeps every
  *          value it has seen until the last array of the type is destroyed. A
  *          workload whose constants drift registers a new one at each
- *          compression, and the identifiers run out -- which stops the run.
+ *          compression, until the identifiers run out: a new value is then
+ *          refused and its chunk stays materialised.
  *          The reclaim marks what is still referenced and frees the rest.
  *          Its failure mode is a WRONG VALUE: an identifier freed while a
  *          chunk still holds it goes to another value, and the chunk reads
@@ -46,7 +47,7 @@
  *               refused (a team of one runs it: nothing else is running),
  *               and second_value_stats() counts the refusal;
  *            F  under a lowered identifier limit (a child process), rounds
- *               that register four times the limit run to the end when each
+ *               that register four times the limit refuse no value when each
  *               round reclaims;
  *            G  (CHUNK_DYNAMIC) a re-chunk to 2S and back: the reclaims around
  *               it keep exactly what the chunks at the new geometry hold, and
@@ -90,7 +91,8 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Serial zero_any has no between-region pass: run the writers' pass.
+    // Without OpenMP, the pass of the type as well: a serial
+    // finalize_parallel_phase() leaves the queue alone in aggressive mode.
     if constexpr (!build_config::use_openmp)
     {
         Arr::make_block_compression();

@@ -28,11 +28,10 @@
 //   1. total_chunk_create tracks the chunks ALIVE: it grows by an array's chunk
 //      count at creation and comes back down by the same amount at clear().
 //      That count feeds the compression threshold
-//      (total_chunk_create / (factor_div * threads), floored), so a count that
-//      only ever grows -- zero's did, its clear_core() never decremented -- makes
-//      the threshold climb with the program's history (390 -> ~42 000 on a zero
-//      dyn run) until compression all but stops. After every array is gone
-//      the recomputed threshold must be back at the floor.
+//      (total_chunk_create / (factor_div * threads), floored): one that only
+//      grew would raise the threshold with the program's history until
+//      compression all but stops. After every array is gone the recomputed
+//      threshold must be back at the floor.
 //   2. The buffers a cleared array held are parked for reuse, in exact number
 //      (every written chunk, none twice), and the next array takes them back.
 //      The pools are per rank and an array is filled and cleared under two
@@ -53,18 +52,15 @@
 //   6. Dynamic threaded builds: the allocator set and the reuse lists of an array
 //      large enough to own them (alloc_key() != 0) go with the storage: one set
 //      whatever the number of re-chunks, none after clear() or the destructor.
-//      They used to stay, one per re-chunk, for the life of the process.
 //      The buffers such an array parks are counted like the others (blocks, blocks at
-//      a size, bytes): the keyed lists were left out of the three.
+//      a size, bytes).
 //   7. The deferred-op pool of an object size does not depend on the type that
 //      first used it: a block recycled by an op of type A, then a reset of the
 //      registry (every phase end does one), is reused by the next op of type B,
-//      of the same size. The pool was keyed on the first type: B then bound a
-//      new pool and cut a new slab, while A's free list kept its blocks.
+//      of the same size.
 //   8. CHUNK_STATS builds: the bytes counted as freed. Every chunk of an array compressed
 //      to a constant counts its buffer once, and once the array is gone, its other
 //      buffers released by the teardown, the bytes freed equal those allocated or reused.
-//      The serial zero_any counted neither.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -108,8 +104,6 @@ using VariantDef =
     std::conditional_t<chunk_config::use_zero_any,
                        zero_any::ChunkDef,
                        std::conditional_t<chunk_config::use_zero_or_value, zero_or_value::ChunkDef, zero::ChunkDef>>;
-
-// The phase brackets: parallel_phase() (phases.h) places them.
 
 // Serial builds free a cleared array's buffers outright; threaded ones
 // (OpenMP, std) park them.
@@ -212,8 +206,8 @@ static void check_keyed_sets()
             expect(most == 1, "one keyed set, whatever the number of re-chunks", most, 1);
             expect(wrong == 0, "values kept across the re-chunks", wrong, 0);
 
-            // Written back to zero, its chunks compress and their buffers are parked: on the array's own
-            // lists for zero and zero_any, on the shared ones of the size for zero_or_value.
+            // Written back to zero, its chunks compress and their buffers are parked on the
+            // array's own lists: a block goes by its slab's owner_key (free_block_to_pool()).
             const unsigned size    = arr.chunk_size();
             const auto     at_size = [size] { return static_cast<long>(Manager::reuse_pool_blocks_at(size)); };
             const auto     bytes   = []
@@ -461,18 +455,17 @@ int run(int argc, char** argv)
 
     // The library's own teardown (see compress_roundtrip_validation.cpp).
     // No #ifdef: release_chunk_pools() does whichever half this build needs --
-    // the per-rank lists under OpenMP, the single allocator otherwise. See
+    // the per-rank lists in a threaded build, the single allocator otherwise. See
     // ChunkPoolParallelInterface in zero_chunk.h.
     // need_load_balance_reuse_list(): whether the per-rank free-block
     // lists are uneven enough for load_balance_reuse_list(). With blocks
     // parked the answer depends on how the team spread them, so it is only
     // shown; once the pools are released the lists are empty, and empty lists
-    // are never uneven. The coverage report had this public call at 0 %.
+    // are never uneven.
     println("[{}]      need_load_balance_reuse_list() with the pools held: {}", variant_name(),
             need_load_balance_reuse_list());
 
     // --- 5. the pools' other entry points, blocks parked ---------------------
-    // The coverage report had them at 0 %: no harness called them.
     const auto& registry  = Singleton<TypeStateRegistry>::get_ref();
     const auto  held      = static_cast<long>(Manager::reuse_pool_blocks());
     const auto  held_size = registry.reuse_pool_bytes();

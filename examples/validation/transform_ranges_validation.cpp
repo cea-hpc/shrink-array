@@ -30,7 +30,7 @@
 //   over_data     the same onto a target that already holds data everywhere;
 //   kept_compressed  two sources on one pattern: the chunks where both read
 //                 T{} are not materialised in the target (builds whose bulk
-//                 reads go by blocks: threaded, no statistics, no checks);
+//                 reads go by blocks: threaded, no statistics, no CHUNK_DO_CHECK);
 //   mixed         three sources: a chunked array of double, a chunked array
 //                 of int, a std::vector<double>;
 //   element_path  a bool source (read element by element), and a std::vector
