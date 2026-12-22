@@ -319,6 +319,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value::Array::set_second_value()` on an array already written, serial builds: the chunks
+  fold to the new value once filled with it. Their counters still counted the old one, and the
+  chunks stayed uncompressed until `compress()`.
+- `zero_or_value`'s compression statistics (`CHUNK_LOG=compress=info`, `CHUNK_STATS`): a chunk
+  constant to a value that is neither `T{}` nor the array's second value is no longer counted as
+  compressed, and a constant partial last chunk is.
 - `resize()`, `reserve()` and `push_back()` past the capacity, when memory runs out: the array keeps
   its elements, size and capacity, and `std::bad_alloc` can be caught. The size and the chunk count
   were changed before the allocations: the array's destructor then read past its chunk list and

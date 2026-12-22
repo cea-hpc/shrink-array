@@ -438,6 +438,10 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     ///        fast-block builds only (the serial path has no lists).
     void register_no_second_value_key();
 
+    /// @brief Serial builds (counters): count again, in every materialised chunk, the elements
+    ///        equal to each constant. For set_second_value(), once the value is installed.
+    void recount_constants();
+
     /**
      * @brief The identity step of swap(): the registry tuple (second value,
      *        its index, array_id), which is what zero_or_value reads its identity

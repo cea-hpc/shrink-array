@@ -44,12 +44,14 @@
 #include "chunk/internal/parallel_storage_init.h"       // for_each_chunk
 // Explicit includes for symbols used by clear_core() below, so this TU does not
 // depend on the transitive include chain.
-#include "chunk/internal/type_state.h"        // TypeState: per-size free lists, candidate filter
-#include "chunk/internal/pool_ledger.h"       // CHUNK_LEDGER_PARK
-#include "chunk/internal/teardown_probe.h"    // teardown_probe (rechunk=debug: the tmp teardown split)
-#include "chunk/internal/teardown_park.h"     // park_live_chunks (the park step)
-#include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, const_buffer_size
-#include "chunk/internal/same_value.h"        // same_value
+#include "chunk/internal/type_state.h"          // TypeState: per-size free lists, candidate filter
+#include "chunk/internal/pool_ledger.h"         // CHUNK_LEDGER_PARK
+#include "chunk/internal/teardown_probe.h"      // teardown_probe (rechunk=debug: the tmp teardown split)
+#include "chunk/internal/teardown_park.h"       // park_live_chunks (the park step)
+#include "chunk/internal/chunk_size_policy.h"   // set_thread_chunk_size, const_buffer_size
+#include "chunk/internal/same_value.h"          // same_value
+#include "chunk/internal/element_access.h"      // elem_get (recount_constants)
+#include "chunk/internal/conditional_counter.h" // CounterValueT (recount_constants)
 
 /**
  * @file zero_or_value_array_inline.h
@@ -224,6 +226,9 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
 
     auto& registry = *Proxy<T>::array_registry;
 
+    // Serial builds: does recount_constants() have a chunk to look at, once the value is installed?
+    [[maybe_unused]] const bool recount = chunk_count_ > 0 && !same_value(sec_value, this->second_value());
+
     if constexpr (is_not_bool)
     {
         // Chunks compressed to the OLD second value hold the address of its read-only block, which
@@ -281,6 +286,10 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
             second_index_ = chunk_config::no_second_value_index;
             register_no_second_value_key();
             sync_registry_mirror();
+            if (recount)
+            {
+                recount_constants();
+            }
             return;
         }
     }
@@ -390,6 +399,45 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
     // (replace / replace_all_other_elm): refresh the mirror from it, in ALL
     // build modes.
     sync_registry_mirror();
+    if (recount)
+    {
+        recount_constants();
+    }
+}
+
+// The counters of a materialised chunk count the elements equal to each constant, and the second
+// one just changed: they still count the old value (a chunk that was full of it went past the
+// size at the next write, and never folded again), and not the elements that already held the new
+// one. Whole-buffer counts, as Proxy::restate_counters(). A compressed chunk needs nothing: its
+// counters are set when it is materialised.
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::recount_constants()
+{
+    if constexpr (is_not_bool && chunk_config::use_compression_with_counter)
+    {
+        const T    first  = Chunk<T>::first_value;
+        const T    second = this->second_value();
+        const auto size   = static_cast<std::size_t>(this->chunk_size());
+        for (int j = 0; j < chunk_count_; ++j)
+        {
+            auto& chunk = chunk_list_[j];
+            if (!chunk.written(second_index_))
+            {
+                continue;
+            }
+            const T* const vals     = chunk.values_load();
+            unsigned int   n_first  = 0;
+            unsigned int   n_second = 0;
+            for (std::size_t i = 0; i < size; ++i)
+            {
+                // raw-read: serial counter mode (no fast block compression, no concurrent pass)
+                n_first += same_value(elem_get(vals, i), first) ? 1U : 0U;
+                n_second += same_value(elem_get(vals, i), second) ? 1U : 0U;
+            }
+            chunk.set_n_val_eq_first_value(static_cast<CounterValueT>(n_first));
+            chunk.set_n_val_eq_second_value(static_cast<CounterValueT>(n_second));
+        }
+    }
 }
 
 // Two independent scans: the classification into n_t0 / n_t1 (compressible to
@@ -416,38 +464,38 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
     // whether the opportunistic deferred compression happened to catch it, not
     // whether its CURRENT content is compressible. Trusting it alone makes the
     // count depend on the thread count for identical data. Same test as
-    // compress() and the type-2 probe below.
+    // compress() and the type-2 probe below: against the array's two constants only (a chunk
+    // constant to a THIRD value is one it cannot compress: the probe counts it), over
+    // the elements below size() (scan_elems(): the tail of a partial last chunk).
     //
     // Each chunk is classified on its own, so the scans below are shared out
     // over the team when one is available (the counts are reductions). Same
     // guard as the other teardown loops: never nest inside a caller's region,
     // and not worth a team for a handful of chunks.
-    const auto         csz_audit = static_cast<unsigned int>(this->size_policy_.size());
-    int                n_t0      = 0; // compressed (or compressible) to first_value
-    int                n_t1      = 0; // ... to the second value
+    int                n_t0 = 0; // compressed (or compressible) to first_value
+    int                n_t1 = 0; // ... to the second value
     const pmp::Options team_opt{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count_ > 500};
 
     if constexpr (is_not_bool)
     {
-        const int  second_index = get_idx_second_value();
-        const auto counts       = pmp::parallel_sum<int, 2>(0, chunk_count_, team_opt,
-                                                            [&](int j, auto& acc)
-                                                            {
-                                                          const auto& ck = chunk_list_[j];
-                                                          if (ck.written(second_index))
-                                                          {
-                                                              const auto v0 = ck.constant_value(csz_audit);
-                                                              if (!v0)
-                                                              {
-                                                                  return;
-                                                              }
-                                                              ++acc[same_value(*v0, Chunk<T>::first_value) ? 0 : 1];
-                                                              return;
-                                                          }
-                                                          ++acc[ck.is_first_value() ? 0 : 1];
-                                                            });
-        n_t0                    = counts[0];
-        n_t1                    = counts[1];
+        const int    second_index = get_idx_second_value();
+        const InT<T> second_value = this->second_value();
+        const auto   counts       = pmp::parallel_sum<int, 2>(
+            0, chunk_count_, team_opt,
+            [&](int j, auto& acc)
+            {
+                const auto& ck = chunk_list_[j];
+                if (ck.written(second_index))
+                {
+                    const auto scan = ck.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
+                    acc[0] += scan.first ? 1 : 0;
+                    acc[1] += scan.second ? 1 : 0;
+                    return;
+                }
+                ++acc[ck.is_first_value() ? 0 : 1];
+            });
+        n_t0 = counts[0];
+        n_t1 = counts[1];
     }
     else
     {
@@ -461,12 +509,11 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
                                                           const auto& ck = chunk_list_[j];
                                                           if (ck.written())
                                                           {
-                                                              const auto v0 = ck.constant_value(csz_audit);
-                                                              if (!v0)
-                                                              {
-                                                                  return;
-                                                              }
-                                                              ++acc[same_value(*v0, Chunk<T>::first_value) ? 0 : 1];
+                                                              const auto scan = ck.scan_constants(Chunk<T>::first_value,
+                                                                                                  static_cast<T>(true),
+                                                                                                  this->scan_elems(j));
+                                                              acc[0] += scan.first ? 1 : 0;
+                                                              acc[1] += scan.second ? 1 : 0;
                                                               return;
                                                           }
                                                           ++acc[ck.is_first_value() ? 0 : 1];
@@ -487,7 +534,6 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
     int n_would_be_2a = -1;
     if constexpr (is_not_bool) // bool has no room for a distinct second value
     {
-        const auto   csz          = static_cast<unsigned int>(this->size_policy_.size());
         const int    second_index = get_idx_second_value();
         const InT<T> second_value = this->second_value();
         n_would_be_2a             = pmp::parallel_sum<int, 1>(
@@ -504,7 +550,7 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
                 {
                     return; // zero_or_value material, caught or not
                 }
-                if (ck.is_constant_to(value, csz))
+                if (ck.is_constant_to(value, this->scan_elems(j)))
                 {
                     ++acc[0];
                 }
