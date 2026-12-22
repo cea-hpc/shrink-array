@@ -492,8 +492,8 @@ programs, a project that consumes the library with `FetchContent`
 AArch64 builds too slow for a push -- the std backend under ThreadSanitizer, the `_dyn` build --
 and, on x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, the oldest compilers
 supported (GCC 13, Clang 18) and the Spack recipe installed from the checkout
-([nightly](.github/workflows/nightly.yml)). GenMC itself is run by hand, when a change touches a
-handshake (`formal/run_genmc.sh`): neither workflow installs it.
+([nightly](.github/workflows/nightly.yml)). The CI of every push also checks the models under
+GenMC itself (`formal/run_genmc.sh`).
 
 Trying it on your own data is the most useful feedback: if it saves memory in your code -- or
 does not -- [open an issue](https://github.com/cea-hpc/shrink-array/issues) with the type, the

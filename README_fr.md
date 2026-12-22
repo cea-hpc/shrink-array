@@ -507,8 +507,8 @@ en programmes natifs, un projet qui consomme la bibliothèque par `FetchContent`
 builds AArch64 trop longs pour un push -- le backend std sous ThreadSanitizer, le build `_dyn` --
 et, sur x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, les plus anciens
 compilateurs pris en charge (GCC 13, Clang 18) et la recette Spack installée depuis le dépôt
-([nightly](.github/workflows/nightly.yml)). GenMC lui-même se lance à la main, quand une
-modification touche un protocole (`formal/run_genmc.sh`) : aucun des deux workflows ne l'installe.
+([nightly](.github/workflows/nightly.yml)). La CI de chaque push vérifie aussi les modèles sous
+GenMC lui-même (`formal/run_genmc.sh`).
 
 Le retour le plus utile est un essai sur vos données : si la bibliothèque économise de
 la mémoire dans votre code -- ou n'en économise pas --
