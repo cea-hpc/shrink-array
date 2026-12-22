@@ -120,10 +120,9 @@ void zero::Chunk<T>::compress_sweep_rank(int thr)
     // Bypasses CompressionManager::start(): see check_no_flush_outside_start.
     check_no_flush_outside_start<Proxy<T>>("Chunk::compress_sweep_rank");
     auto& chunk_t = Manager::zero_candidates_thr[thr];
-    // Dynamic geometry: pin the ambient chunk size to EACH candidate's own (its ChunkElems),
-    // restored after the loop. free_block_to_pool() parks in the list of the AMBIENT size,
-    // which after a re-chunk may be another array's: a 64-buffer parked in the 128 list
-    // is later handed out as a 128-buffer. zero_or_value and zero_any pin the same way.
+    // Dynamic geometry: the ambient chunk size is EACH candidate's own (its ChunkElems) during
+    // the loop, restored after it, as in zero_or_value and zero_any. compress() itself scans
+    // and parks at the size it is given.
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
     for (auto& tup : chunk_t)
     {
@@ -138,7 +137,7 @@ void zero::Chunk<T>::compress_sweep_rank(int thr)
         // is_inside flag CASes 0->1, so a flag left at 1 means the chunk is never queued
         // again (compression stalls). Reset it TOGETHER with the list clear below: one
         // without the other lets a write re-append the chunk and make_block_compression
-        // double-clears it (see zero_any::Chunk<T>::compress_rank_queue).
+        // double-clears it (see zero_any::ChunkImpl::compress_rank_queue()).
         Proxy<T>::clear_candidate_flag(std::get<2>(tup), std::get<1>(tup));
     }
 
@@ -158,7 +157,6 @@ void zero::Chunk<T>::compress_queued(bool /*apply*/)
     const auto sweep = [](int thr) { compress_sweep_rank(thr); };
     Base::sweep_every_rank(sweep, sweep);
 }
-
 
 template <typename T, typename Derived, bool Enabled>
 bool zero::ChunkFastCompPolicy<T, Derived, Enabled>::has_queued(int max_thr)
@@ -237,14 +235,12 @@ void zero::ChunkThreadPolicy<T, Derived, false>::create_value() noexcept
         });
 }
 
-// No guard needed: the primary template is only instantiated with Enabled=true.
 template <typename T, typename Derived, bool Enabled>
 void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int                   thr,
                                                                             const zero::Proxy<T>* trigger_proxy)
 {
-    // Before the first parallel region the per-rank lists do not exist (sized at region
-    // begin), yet zero::Array::resize() (through drain_candidates()) may call this before the
-    // first region: do not index them.
+    // No list for this rank: they are sized to the thread capacity at the manager's
+    // registration (CompressCandidates::resize_lists()).
     if (thr < 0 || static_cast<size_t>(thr) >= Manager::zero_candidates_thr.size())
     {
         return;
@@ -261,10 +257,9 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
 
     // The ranks that may hold work, NOT omp_get_max_threads(): that one is the
     // size of the NEXT region. With OMP_NUM_THREADS=1 it is 1 inside a team
-    // opened with num_threads(4), whose threads share the candidates -- the
-    // pass then ran unguarded and folded chunks under their writers (lost
-    // writes, and non-zero buffers parked as "already zero"). The bound never
-    // falls below one past the highest rank seen (chunk_rank_bound()).
+    // opened with num_threads(4): the pass would run unguarded and fold chunks
+    // under their writers. The bound never falls below one past the highest
+    // rank seen (chunk_rank_bound()).
     const int max_thr = CHUNK_PMP_RANK_BOUND;
     // Other threads may write the candidates: a team of more than one, or --
     // std backend -- an application phase, whose threads no team counts (a
@@ -359,9 +354,8 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     }
 }
 
-// CHUNK_STATS: release counter is "pool" in threaded builds, "free" serially. The threaded zero::Chunk
-// path does not come here (compress_to_constant releases the block itself and counts there): do not
-// count in both if this entry point is ever wired up.
+// CHUNK_STATS: release counter is "pool" in threaded builds, "free" serially. No caller:
+// compress_to_constant() and compress_and_release() release the block and count it themselves.
 template <typename T>
 void zero::Chunk<T>::block_clear([[maybe_unused]] int thr_rank)
 {
@@ -406,13 +400,12 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant(int thr_
     }
 }
 
-
 template <typename T, typename Derived, bool Enabled>
 void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_and_release(int thr_rank, unsigned int n_elems)
 {
     // CHUNK_STATS: a compression completing. Count here, not in init_values_const_val (also
     // reached from teardown/neutralisation, which are not compressions). The re-chunk
-    // rebuild releases through release_buffer() directly so it is not counted as compression.
+    // rebuild calls release_buffer() directly.
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();
@@ -462,7 +455,6 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int          t
 template <typename T, typename Derived>
 void zero::ChunkThreadPolicy<T, Derived, false>::compress_and_release()
 {
-    // CHUNK_STATS: serial twin of the threaded compress_and_release above.
     if constexpr (chunk_config::stats)
     {
         inc_chunk_compress<Chunk<T>>();
@@ -499,7 +491,7 @@ void zero::ChunkThreadPolicy<T, Derived, false>::release_buffer(bool count_relea
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkThreadPolicy<T, Derived, Enabled>
+// shrink_array::zero::ChunkThreadPolicy<T, Derived, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
@@ -522,7 +514,7 @@ T* zero::ChunkThreadPolicy<T, Derived, Enabled>::try_mark_const_and_get_old()
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Chunk<T>
+// shrink_array::zero::Chunk<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -546,7 +538,7 @@ zero::Chunk<T>& zero::Chunk<T>::operator=(const Chunk<T>& other)
         return *this;
     }
 
-    // Same reason as the copy ctor: propagate the zero-counter state.
+    // The zero-counter state too, as the copy constructor.
     ChunkCounterPolicy<chunk_config::use_compression_with_counter>::operator=(other);
 
     if constexpr (build_config::threaded)

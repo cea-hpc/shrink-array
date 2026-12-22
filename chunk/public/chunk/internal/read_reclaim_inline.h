@@ -23,7 +23,7 @@ namespace shrink_array
 {
 
 // ---------------------------------------------------------------------------
-// shrink_array::AnnouncedSection
+// shrink_array::read_reclaim::AnnouncedSection
 // ---------------------------------------------------------------------------
 
 inline read_reclaim::AnnouncedSection::AnnouncedSection() noexcept
@@ -80,7 +80,7 @@ inline read_reclaim::AnnouncedSection::~AnnouncedSection()
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ReadSection
+// shrink_array::read_reclaim::ReadSection
 // ---------------------------------------------------------------------------
 
 inline read_reclaim::ReadSection::ReadSection() noexcept
@@ -204,7 +204,7 @@ CHUNK_FORCE_INLINE void read_reclaim::ReadSection::fold(const V& value) const no
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::PassScope
+// shrink_array::read_reclaim::PassScope
 // ---------------------------------------------------------------------------
 
 inline read_reclaim::PassScope::PassScope() noexcept

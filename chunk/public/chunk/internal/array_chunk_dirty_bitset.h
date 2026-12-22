@@ -25,9 +25,8 @@
  *          enqueue path sets a chunk's bit (mark_chunk_dirty) and
  *          ArrayChunkBase::sync_chunk tests it before paying for the precise
  *          per-chunk gate. Both the marking and the testing exist only in a
- *          threaded build — in a serial build there is no deferred path, sync_chunk
- *          compiles to nothing and the flush loops are behind
- *          `if constexpr (build_config::threaded)`.
+ *          threaded build — in a serial build there is no deferred path, and
+ *          sync_chunk and the flush loops compile to nothing.
  *
  *          Splitting it into DirtyBitsetSupport<Derived, threaded> makes the
  *          serial version an empty class (no member, no allocation, zero bytes
@@ -36,7 +35,8 @@
  *          allocation plus one padded word (build_config::dirty_word_align
  *          bytes) per 64 chunks that nothing ever reads.
  *
- * @see ArrayChunkBase::sync_chunk — the sole hot-path reader of the bits
+ * @see ArrayChunkBase::sync_chunk and the pure read of zero's proxy — the hot-path
+ *      readers of the bits
  */
 
 #include <atomic>  // std::atomic, std::memory_order, std::atomic_thread_fence
@@ -104,7 +104,7 @@ class DirtyBitsetSupport<Derived, true>
      *       load sees the bit set too (read-read coherence; only
      *       clear_dirty_bitset() resets it, at a quiescent point), and the
      *       bit is a pre-filter only -- the op itself is published by the
-     *       chunk's pending counter (inc_chunk_gate_deferred), after this.
+     *       chunk's pending counter (pending_publish()), after this.
      */
     void mark_chunk_dirty(int chunk_idx) noexcept;
 
@@ -196,7 +196,7 @@ class DirtyBitsetSupport<Derived, true>
         return (chunk_count + chunks_per_word - 1) / chunks_per_word;
     }
 
-    /// One bit per chunk, one cache line per 64 chunks, then the flag word.
+    /// One bit per chunk, one padded word per 64 chunks, then the flag word.
     /// mutable: the words are atomics, marked and read through const paths
     /// (any_marked_word).
     mutable parallel_storage_init::NoInitVector<PaddedDirtyWord> bitset_;
@@ -209,10 +209,10 @@ class DirtyBitsetSupport<Derived, true>
 /**
  * @brief Serial specialisation: an empty class with the same verbs, all inert.
  *
- * @details Nothing in a serial build ever queries a dirty bit — sync_chunk is
- *          behind `if constexpr (build_config::threaded)` and every
- *          flush_pending_deferred_ops() body is too — so is_chunk_dirty() can
- *          answer false unconditionally and the array carries no bitset at all.
+ * @details Nothing in a serial build ever queries a dirty bit — sync_chunk
+ *          and every flush_pending_deferred_ops() body compile to nothing —
+ *          so is_chunk_dirty() can answer false unconditionally and the array
+ *          carries no bitset at all.
  *          The verbs are kept (rather than compiled out at every call site) so
  *          the creation, resize, swap and re-chunk paths stay mode-agnostic.
  */

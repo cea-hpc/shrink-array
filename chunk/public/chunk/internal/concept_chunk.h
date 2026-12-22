@@ -47,7 +47,7 @@ class Chunk;
 
 } // namespace zero_any
 
-/// @brief ChunkT<T> is Chunk<T>.
+/// @brief ChunkT<T> is zero::Chunk<T>.
 template <template <typename> typename ChunkT, typename T>
 concept IsChunk = std::is_same_v<ChunkT<T>, zero::Chunk<T>>;
 

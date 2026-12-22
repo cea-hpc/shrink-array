@@ -100,13 +100,13 @@ inline int current_rank() noexcept
 //
 //   - serial build: the lock is never contended, the overhead is marginal ->
 //     ON by default under any_check.
-//   - OpenMP build: the single lock serialises EVERY allocation across threads.
+//   - threaded build: the single lock serialises EVERY allocation across threads.
 //     Beyond the cost, it changes the concurrency the debug build exists to
 //     exercise: a race on the allocation path can hide behind the global lock
 //     -> OFF by default.
 //
 // Overrides:
-//   -DCHUNK_FORCE_LEDGER : force ON wherever any_check is on, OpenMP included
+//   -DCHUNK_FORCE_LEDGER : force ON wherever any_check is on, threaded builds included
 //                          (scripts/compile_all.sh --with-ledger builds the
 //                          cmake-build-omp-gnu-debug-ledger config with it).
 //   -DCHUNK_NO_LEDGER    : force OFF everywhere, whatever the build mode.
@@ -223,7 +223,7 @@ inline void on_op_free(void* ptr) noexcept
 }
 
 // ============================================================================
-// BLOCK LEDGER — value-block lifecycle (check builds, zero_or_value / zero_any)
+// BLOCK LEDGER — value-block lifecycle (every variant, same switch)
 // ----------------------------------------------------------------------------
 // Distinct from the ctx/op ledger above: this one tracks the heap chunk-blocks
 // that flow through allocate_chunk_internal / reclaim_value / free_block_to_pool.
@@ -234,7 +234,8 @@ inline void on_op_free(void* ptr) noexcept
 //   b_alloc   : FREE   -> LIVE     fresh block from allocator/svcalloc
 //   b_pop     : parked -> LIVE     popped from a per-thread free-list
 //   b_park    : LIVE   -> parked   pushed into a per-thread free-list (reclaim / free_block_to_pool)
-//   b_release : LIVE   -> FREE     returned to allocator (free_elem_pow2)
+//   b_release : LIVE   -> FREE     returned to allocator (free_elem_pow2, svfree)
+//   b_discard : parked -> FREE     freed straight from its free-list
 //
 // Illegal (each trips the assert, naming previous state + previous rank):
 //   double-park  (park a parked block)     → two chunks think they own it
@@ -285,8 +286,7 @@ inline ankerl::unordered_dense::map<const void*, BRec>& block_live()
 }
 
 /// @brief End-of-run report: every block still in the ledger, by (state, last site).
-// Lists every block still recorded in block_live(), grouped by (state, last
-// site). Enabled only when the ledger is on AND CHUNK_LOG sets ledger to info,
+// Enabled only when the ledger is on AND CHUNK_LOG sets ledger to info,
 // so it costs nothing otherwise. It separates the causes a
 // LeakSanitizer report cannot: a block left LIVE was allocated and never parked
 // nor released (its reference was dropped); a block left parked was parked but
@@ -515,10 +515,9 @@ inline void on_block_discard(const void* block, const char* site) noexcept
 } // namespace shrink_array::pool_ledger
 
 // ── Call-site macros for the BLOCK ledger ────────────────────────────────────
-// The hooks compile to nothing when build_config::any_check is false.
-// CHUNK_NO_LEDGER compiles them to nothing regardless (a fast debug build that
-// keeps every other any_check invariant); a double free is still reported by
-// glibc / ASan (see the table above).
+// The hooks do nothing when pool_ledger_enabled is false. CHUNK_NO_LEDGER drops
+// the calls themselves (a fast debug build that keeps every other any_check
+// invariant); a double free is still reported by glibc / ASan.
 #ifdef CHUNK_NO_LEDGER
     #define CHUNK_LEDGER_ALLOC(p, site) ((void)0)
     #define CHUNK_LEDGER_POP(p, site) ((void)0)

@@ -23,7 +23,7 @@ namespace shrink_array
 {
 
 // ---------------------------------------------------------------------------
-// shrink_array::Materialisations<T>
+// shrink_array::churn::Materialisations<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>

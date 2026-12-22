@@ -23,7 +23,7 @@
 #include "chunk/internal/zero_chunk.h" // self-contained: TypeState, the variants' managers
 
 // Function templates over the per-thread reuse lists, instantiated only by the
-// OpenMP manager (TypeStateParallelImpl<..., true>); every list access is a
+// threaded builds' manager (TypeStateParallelImpl<..., true>); every list access is a
 // dependent name, so no preprocessor guard is needed.
 //
 // Callers instantiate from these definitions. If one sees only the forward

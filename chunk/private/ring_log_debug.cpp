@@ -55,7 +55,7 @@ std::vector<RingEntry>& ring_buf()
     return *entries;
 }
 
-/// Events ever logged. 64 bits: on 32, the dumps lost the ring after 2^32 events.
+/// Events ever logged. 64 bits: 32 would lose the ring in the dumps after 2^32 events.
 constinit std::atomic<uint64_t> ring_head{0};
 
     #if defined(__aarch64__)
@@ -128,7 +128,6 @@ void ring_log(uint32_t tid, EventCode ev, uint32_t info)
     entry.addr       = 0;
 }
 
-// Record an op-lifecycle event with the op's full address.
 void ring_log_op(uint32_t tid, EventCode ev, uint32_t elem_offset, const void* addr)
 {
     RingEntry& entry = ring_buf()[ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1)];
@@ -376,8 +375,6 @@ void print_progress_line(const std::string& icon,
     }
     else
     {
-        // In non-interactive output (e.g. redirected to file), avoid flooding logs:
-        // print only every progress_percent_step percent or at completion
         static int last_logged_pct = -1;
         bool       should_log      = false;
 
@@ -387,7 +384,6 @@ void print_progress_line(const std::string& icon,
         }
         else if (progress_percent_step > 0)
         {
-            // Log when crossing multiples of progress_percent_step
             const int bucket = (pct / progress_percent_step) * progress_percent_step;
             if (bucket != last_logged_pct)
             {
@@ -416,7 +412,6 @@ void print_progress_line(const std::string& icon,
 // Analyze the ring buffer with a sweep line and report every fast-path interval that
 // overlaps a compression. Another thread's compression is reported only; one on the
 // same thread is an invariant violation (the return value).
-
 bool analyze_ring_sweep()
 {
     const uint64_t head          = ring_head.load(std::memory_order_relaxed);

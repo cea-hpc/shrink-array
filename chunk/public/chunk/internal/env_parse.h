@@ -28,7 +28,7 @@
  * library the project builds with).
  *
  * Lives in the chunk library, present in every build (fast_allocators is not configured
- * in a CHUNK_STD_ALLOC build); alloc_config.h applies the same rule in place.
+ * in a CHUNK_STD_ALLOC build); slab_arena.h applies the same rule in place.
  */
 
 #include <cerrno>       // errno, ERANGE (strtod)
@@ -128,8 +128,7 @@ template <typename T>
     return fallback;
 }
 
-/// @brief A switch: @p name set, non-empty, and not starting with '0' -- the
-///        rule the library's `env && env[0] && env[0] != '0'` tests spell out.
+/// @brief A switch: @p name set, non-empty, and not starting with '0'.
 [[nodiscard]] inline bool env_flag(const char* name) noexcept
 {
     const char* env = std::getenv(name);

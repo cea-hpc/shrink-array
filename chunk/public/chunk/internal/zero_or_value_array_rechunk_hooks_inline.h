@@ -129,10 +129,10 @@ template <typename Derived>
 bool zero_or_value::RechunkHooks<Derived, true>::rechunk_swap_identity(Derived& tmp)
 {
     // The array_id, second_index_ and array_info MEMBERS are NOT swapped: the
-    // identity comes from array_registry, and the members may be
-    // uninitialized (swapping would read indeterminate values). The mirrors are
-    // re-read in rechunk_reown_after_swap().
-    // As RechunkHooks::rechunk_swap_identity(): no longer one-rank arrays for a teardown.
+    // identity comes from array_registry, and the mirrors are re-read in
+    // rechunk_reown_after_swap().
+    // As RechunkHooks::rechunk_swap_identity(): a teardown must not take them for
+    // one-rank arrays.
     internal::ArrayUsers<typename Derived::ChunkType>::mark_shared(
         ProxyType::array_registry->get_array_id(self().registry_key()));
     internal::ArrayUsers<typename Derived::ChunkType>::mark_shared(

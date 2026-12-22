@@ -43,8 +43,8 @@
  *          otherwise. Never an orphaned `omp for`: an array built by each
  *          thread of a team would get 1/N of its chunks initialised, and one
  *          built under `omp single` would block on a barrier. use_own_team() is
- *          the library's only threshold rule (do not pass local literals instead),
- *          and for_each_chunk_in() is for_each_chunk() with a per-thread state (the
+ *          their threshold rule (do not pass local literals instead), and
+ *          for_each_chunk_in() is for_each_chunk() with a per-thread state (the
  *          release of a shrinking resize).
  */
 
@@ -69,10 +69,9 @@ namespace internal
 /// @brief From this many bytes, NoInitAllocator maps the storage itself.
 /// @details glibc serves an allocation below its mmap threshold from its heap,
 ///          and that threshold grows (up to 32 MiB) each time a mapped block is
-///          freed: after a re-chunk freed one list, the next lists of up to
-///          32 MiB went to the heap, and the heap kept them resident once freed
-///          (zero_any_dyn at --divisor 10: ~580 MB still resident at the end of
-///          the run that a fixed glibc threshold gave back). Mapped here, a
+///          freed: once a re-chunk has freed one list, the next lists of up to
+///          32 MiB would go to the heap, which keeps them resident once freed
+///          (~580 MB at the end of a zero_any_dyn run). Mapped here, a
 ///          per-chunk vector's pages always return to the system when it is
 ///          freed. Below this size the heap's retention is negligible and a
 ///          mapping per vector not worth it.
@@ -209,7 +208,7 @@ static_assert(sizeof(NoInitVector<char>) == sizeof(std::vector<char>));
 inline constexpr std::size_t first_touch_min_bytes = std::size_t{2} << 20U;
 
 /// @brief Chunk count from which a per-chunk init takes a team of its own:
-///        below it, a team's start-up costs more. THE library threshold.
+///        below it, a team's start-up costs more.
 inline constexpr int parallel_init_min_chunks = 500;
 
 /// @brief May this call open a team of its own? Outside a parallel region,

@@ -52,9 +52,8 @@ namespace shrink_array::bad_ptr
  * @brief Validate that @p ptr is either null or a plausible values pointer.
  *
  * Compiles to nothing when build_config::any_check is false.
- * The source_location captured by CHUNK_INVARIANT_FAILED points at the caller,
- * because @p loc is defaulted to std::source_location::current() at the
- * call site, not inside this function.
+ * The location reported is the caller's: @p loc defaults to
+ * std::source_location::current(), evaluated at the call site.
  *
  * @param ptr        Pointer to validate (may be null).
  * @param site       Short static string identifying the producer site.
@@ -86,8 +85,8 @@ template <typename T>
             return;
         }
 
-        // Deliberately the RAW omp rank as well as get_thr_rank_fast(): printing both shows
-        // a divergence between OpenMP's numbering and the library's cached one. -1 means
+        // Deliberately the threading backend's rank as well as get_thr_rank_fast(): printing
+        // both shows a divergence between its numbering and the library's cached one. -1 means
         // "outside any region".
         const int omp_tid   = CHUNK_PMP_IN_PARALLEL_REGION ? CHUNK_PMP_THREAD_RANK : -1;
         const int fast_rank = get_thr_rank_fast();

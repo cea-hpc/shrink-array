@@ -41,7 +41,7 @@ extern void shutdown_runtime();
 /**
  * @brief Let go of the chunk reuse pools, whichever thread model this build is.
  *
- * @details OpenMP releases the per-rank lists (clear_all_reuse_lists()
+ * @details A threaded build releases the per-rank lists (clear_all_reuse_lists()
  *          then delete_list_block_chunk_free_itself()); a serial build deletes
  *          its single allocator (delete_chunk_allocator()).
  * @note Pair it with Runtime::shutdown(). Both are optional: the process can

@@ -32,7 +32,7 @@ struct ChunkDef
     /// Floor of the per-thread "to compress" list threshold (entries).
     constexpr static int size_min_list_chunk_to_check_compress = 500;
 
-    /// List threshold = chunks created / (this * max threads), floored by size_min_list_chunk_to_check_compress.
+    /// List threshold = chunks alive / (this * max threads), floored by size_min_list_chunk_to_check_compress.
     constexpr static int factor_div_chunk_count_for_compress = 50;
 };
 

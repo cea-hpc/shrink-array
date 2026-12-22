@@ -43,7 +43,7 @@ namespace shrink_array
 
 // Cap a coarsening move to at most pol_.max_coarsen_factor x cur_size per
 // rechunk. A large coarsening leans on the least reliable part of the model
-// (mat_at extrapolated over many merge levels), so one wrong jump can COST
+// (mat_at extrapolated over many merge levels), so one wrong jump can cost
 // memory. A capped step lets the advisor re-evaluate at the intermediate size
 // on real chunks and step further only if the gain is real. Fining is
 // reliable and never capped. Returns the table index to act on (rep.best when
@@ -63,8 +63,7 @@ inline int RechunkDecider::capped_best_index(const ChunkSizeReport& rep, bool ba
         return rep.best;
     }
     // Before the "no cap" exit below: max_coarsen_factor <= 1 switches the
-    // cap off, not the ban -- with it, an array banned from coarsening went
-    // on being coarsened.
+    // cap off, not the ban.
     if (banned) // this array already paid for one bad coarsening
     {
         return rep.cur;
@@ -156,9 +155,8 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
     // coarsening the optimistic one (one differing element keeps a chunk now
     // several times larger materialised).
     //
-    // Do not gate the SUM with the coarsening margin and relative deadband: a
-    // certain gain would pay for an uncertain one, and a large exact metadata
-    // gain can be refused forever on a big array.
+    // Do not gate a coarsening on the sum with its margin and relative deadband
+    // alone: a large exact metadata gain can be refused forever on a big array.
     const bool coarsening = best_sz > cur_size;
     // Expected rebuild cost: gates a coarsening (coarsen_min_meta_rate), and
     // is logged to compare with the rechunk=debug phase times when refitting constants.
@@ -169,12 +167,12 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
     // MB of metadata per second of estimated rebuild (0 when the estimate is).
     const double meta_rate = est_cost_ms > 0. ? (gain_meta / (1024. * 1024.)) / (est_cost_ms / 1000.) : 0.;
 
-    // Gate for the forecast (data) term: the LARGER of the absolute deadband
+    // Gate for the total gain: the larger of the absolute deadband
     // and a fraction of the current memory. On a large array a fixed deadband
     // is cleared by noise; the relative gate stops chasing sub-percent "gains"
     // (thrashing). Coarsening faces a higher bar (model optimism, above).
     // min_gain_bytes = 0 disables the absolute deadband (the feature test of
-    // python/bench_and_test.py does: its shrunk arrays fall under the default).
+    // python/bench_runner/phases/rechunk.py does: its shrunk arrays fall under the default).
     const std::size_t min_gain = pol_.min_gain_bytes;
 
     const auto  rel_gate  = static_cast<std::size_t>(pol_.min_gain_frac * static_cast<double>(cur_e.mem_bytes));
@@ -184,11 +182,11 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
         data_gate *= pol_.coarsen_gain_multiple;
     }
 
-    // The move clears the deadband when EITHER term earns it on its own:
-    //   - the exact metadata term alone exceeds the absolute deadband, with
-    //     the forecast data term not eating it back (gain_b >= deadband);
-    //   - or the forecast data term clears its own, larger, gate.
-    // Fining keeps the single-sum rule: there gain_meta <= 0 and the data
+    // A coarsening clears the deadband when either holds:
+    //   - the total gain clears data_gate;
+    //   - the exact metadata term clears its own floor and rate, with the
+    //     forecast data term not eating it back (total gain >= the floor).
+    // Fining has the first rule only: there gain_meta <= 0 and the data
     // forecast is exact, so the sum is the right thing to gate.
     bool clears_gate = gain_bytes >= data_gate;
     if (coarsening)
@@ -208,8 +206,8 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
     }
 
     // Multi-step anti-reversal: would this move return to a size occupied
-    // within the anti_reversal window? Scans the visited ring (a single
-    // last_from_size misses multi-step cycles).
+    // within the anti_reversal window? Scans the visited ring (the last
+    // size alone would miss multi-step cycles).
     bool reverting = false;
     if (pol_.anti_reversal_ticks > 0)
     {
@@ -333,10 +331,6 @@ void rechunk_or_give_up(Arr& arr, unsigned new_size, const char* name)
     }
 }
 
-// One-call convenience: analyse `arr`, apply the memory + hysteresis policy,
-// and actually re-chunk it when warranted. The advisor run, the decision and
-// the rechunk_to all happen here, so a caller needs nothing else. No-op in
-// static builds. Returns true iff a re-chunk was decided this tick.
 template <typename T, typename Arr>
 bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
 {

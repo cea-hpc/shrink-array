@@ -82,8 +82,8 @@ inline constexpr bool compiled = false;
 
 // ── Write side: forced deferrals ─────────────────────────────────────────────
 
-/// @brief The forced-deferral hook is compiled in: threaded builds only, the
-///        deferred path does not exist without them.
+/// @brief The forced-deferral hook is compiled in: only where a pass may run next to
+///        the writes (chunk_config::concurrent_passes), the one case that defers them.
 inline constexpr bool force_defer_compiled =
     chunk_config::concurrent_passes && (compiled || build_config::force_defer_every > 0);
 
@@ -252,7 +252,7 @@ inline int forced_deferral() noexcept
         thread_local unsigned count = 0;
         if (++count >= every) [[unlikely]]
         {
-            thread_local bool odd = false; // thread_local: keeps its state across calls
+            thread_local bool odd = false;
             count                 = 0;
             odd                   = !odd;
             forced_deferrals.fetch_add(1, std::memory_order_relaxed);

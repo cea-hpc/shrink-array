@@ -18,7 +18,7 @@
 #pragma once
 
 // ============================================================================
-// ChunkSizeAdvisor — STEP 0: pure observation, zero mutation, zero hot-path.
+// ChunkSizeAdvisor — pure observation: no mutation, nothing on the hot path.
 // ----------------------------------------------------------------------------
 // Estimates, for one array, the model memory footprint it WOULD have at other
 // chunk sizes, without re-chunking anything:
@@ -192,7 +192,8 @@ struct ChunkSizeAdvisor
         int64_t max_mat_scans = 65536; ///< cap on materialized chunks whose DATA is read
         /// Per-chunk metadata beyond sizeof(chunk): tracking-list entry (~0.8 B,
         /// see the GLOBAL COMPRESSION LISTS monitoring table: List Memory /
-        /// Allocated Chunks) + dirty bitset (128 B / 64 chunks = 2 B) + slack.
+        /// Allocated Chunks) + dirty bitset (one word of dirty_word_align
+        /// bytes per 64 chunks: 2 B at 128) + slack.
         double   meta_extra_bytes = 3.0;
         uint32_t min_size         = 64; ///< don't evaluate below this: the model
                                         ///< under-counts real per-chunk overhead
@@ -203,8 +204,8 @@ struct ChunkSizeAdvisor
     /// @brief Estimate, from @p arr's constant runs, the memory each
     ///        candidate chunk size would give it. Read-only; call at a
     ///        quiescent point. Variant-generic via @p Arr (zero::Array /
-    ///        zero_or_value::Array / zero_any::Array): the only per-variant part is the
-    ///        second-value classification, selected with if constexpr on chunk_config.
+    ///        zero_or_value::Array / zero_any::Array / pattern::Array): the per-variant
+    ///        parts, the classification of a chunk and the motifs, follow the chunk type.
     template <typename Arr>
     static ChunkSizeReport analyze(const Arr& arr, const Options& opt = {})
     {
@@ -289,7 +290,7 @@ struct ChunkSizeAdvisor
             const double cost_ms =
                 rechunk_cost_ms(cur_e.n_chunks, cur_e.size, cur_e.mat, rep.elem_bytes, CHUNK_PMP_MAX_THREADS);
             const auto gain_bytes = static_cast<std::size_t>(rep.best_gain_bytes() > 0 ? rep.best_gain_bytes() : 0.);
-            // Observation-phase thresholds (not a decision, just a hint label):
+            // Thresholds of the printed hint only, not of a decision:
             // >= 1 Mo gained and <= 50 ms spent reads as clearly worth it.
             const bool worth = rechunk_is_worth_it(gain_bytes, cost_ms, std::size_t{1} << 20U, 50.0);
             out(std::format("   estimated re-chunk cost       : {:.3f} ms  ({})", cost_ms,

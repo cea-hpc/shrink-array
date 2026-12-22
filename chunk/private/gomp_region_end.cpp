@@ -122,7 +122,8 @@ void region_end()
         if constexpr (!chunk_config::write_marking)
         {
             // The pass scanned every chunk that has a buffer, uniform or not: it is spaced out by
-            // its own cost, to 5 % of the run at most.
+            // 20 times its own cost (5 % of the run), 1 s at most: a pass longer than 50 ms
+            // weighs more.
             const auto done = Clock::now();
             next_look       = done + std::min<Clock::duration>(20 * (done - after), std::chrono::seconds(1));
         }
@@ -276,7 +277,8 @@ void check_region_end_hook()
 } // namespace shrink_array
 
 // The names and signatures are libgomp's ABI (libgomp/libgomp_g.h), unchanged since GCC 4.9,
-// 6 (the nonmonotonic ones) and 9 (the reductions).
+// 6 (the nonmonotonic dynamic and guided loops) and 9 (the nonmonotonic runtime loops, the
+// reductions, GOMP_taskwait_depend).
 // NOLINTBEGIN(bugprone-reserved-identifier,readability-identifier-naming)
 #define CHUNK_GOMP_ENTRY(name) static auto* const real = shrink_array::runtime_entry<decltype(name)>(#name)
 

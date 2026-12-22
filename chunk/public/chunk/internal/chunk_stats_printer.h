@@ -30,9 +30,9 @@ namespace shrink_array
 
 /// @brief Whether an array's end-of-life census is written: CHUNK_LOG lets
 ///        channel compress through at level info (`CHUNK_LOG=compress=info`).
-/// @details Off by default (docs/environment_variables.md): a program that
-///          builds work arrays in a loop got one line each on stdout, and paid
-///          the census -- a scan of every materialised chunk -- to print it.
+/// @details Off by default (docs/environment_variables.md): the census scans
+///          every materialised chunk, and a program that builds work arrays in
+///          a loop would get one line for each.
 [[nodiscard]] inline bool exit_census_shown() noexcept
 {
     return logging::enabled(logging::Channel::compress, logging::Level::info);
@@ -203,7 +203,7 @@ inline void print_formatted_chunk_stats(std::ostream&      os,
                                       : cyan + "zero useful vs std::vector" + reset;
     }
 
-    // Write everything into a local stringstream first, to guarantee thread-safety.
+    // Built in a local stream, then written to `os` in one insertion.
     std::stringstream ss;
     const auto        sflags = ss.flags();
     const auto        sprec  = ss.precision();
@@ -251,11 +251,9 @@ inline void print_formatted_chunk_stats(std::ostream&      os,
 
     ss << '\n';
 
-    // Restore the local stream's state.
     ss.flags(sflags);
     ss.precision(sprec);
 
-    // Write it all at once (atomic with respect to other threads).
     os << ss.str();
 }
 

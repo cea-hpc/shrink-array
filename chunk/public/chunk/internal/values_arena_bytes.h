@@ -22,8 +22,8 @@
  *        that knows whether there is such an arena.
  *
  * @details Fast-alloc builds carve the chunk buffers out of
- *          fast_alloc::value_arena(); std-alloc builds malloc them, and have
- *          no fast_allocators include path at all. The preprocessor test lives
+ *          fast_alloc::value_arena(); std-alloc builds malloc them, and do
+ *          not install slab_arena.h. The preprocessor test lives
  *          here, once, so that a memory report can ask with an ordinary
  *          `if constexpr (build_config::use_std_alloc)` or with the optional
  *          below. An `if constexpr` in the caller could not replace this:
@@ -36,7 +36,7 @@
 
 #include "chunk/build_options.h" // CHUNK_OPT_STD_ALLOC
 
-#if !CHUNK_OPT_STD_ALLOC                    // std-alloc builds have no fast_allocators include path
+#if !CHUNK_OPT_STD_ALLOC                    // std-alloc builds do not install slab_arena.h
     #include "fast_allocators/slab_arena.h" // fast_alloc::value_arena
 #endif
 

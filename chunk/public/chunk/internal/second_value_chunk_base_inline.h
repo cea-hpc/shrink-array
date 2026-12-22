@@ -62,9 +62,9 @@ void SecondValueChunkBase<T, Derived>::block_clear_common(int                  c
         T* const old = derived().try_mark_const_and_get_old(const_index, second_ptr);
         if (!old)
         {
-            // CAS failed: another thread has already compressed this chunk.
-            // Re-sync 'values' with the metadata written above.
-            derived().init_values_const_val(const_slot, second_value_slot); // Critical re-sync
+            // The chunk was compressed already, or another thread won the CAS:
+            // re-sync `values` with the metadata written above.
+            derived().init_values_const_val(const_slot, second_value_slot);
             return;
         }
 
