@@ -879,6 +879,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///        needs no registry lookup.
     /// @param array_ptr  the owning array (its registry key)
     /// @param chunk_index chunk index
+    /// @param array_id    the array's table number in the registry
     /// @note Avoids a registry lookup on every write. The value is checked
     ///       against the registry under any_check (zero_any::Proxy::set_array_id).
     void set_this_and_chunk_index(ArrayKey<ChunkT> array_ptr, int chunk_index, int array_id) const noexcept

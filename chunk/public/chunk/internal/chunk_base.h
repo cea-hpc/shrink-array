@@ -823,8 +823,6 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Get the allocator to use for the current thread and active
     ///        chunk size.
     /// @details Aborts unless build_config::use_fast_alloc.
-    /// @param thr_rank Calling thread's rank; only meaningful in OpenMP builds.
-    /// @return Reference to the allocator to use for this thread/build mode.
     /// @param thr_rank Calling thread's rank; only meaningful in OpenMP
     ///                 builds (ignored in serial builds).
     /// @return Reference to the allocator to use for this thread/build mode.
