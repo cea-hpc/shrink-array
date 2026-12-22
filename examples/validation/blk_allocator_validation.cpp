@@ -27,7 +27,7 @@
 //   distinct  a few thousand live blocks of mixed sizes at once never overlap
 //             (each is filled with its own pattern and checked after all the
 //             others were written), then all are freed and taken again;
-//   array       alloc_array's result is aligned to fast_alloc::alignment;
+//   array     alloc_array's result is aligned to fast_alloc::alignment;
 //   huge      (BLK_HUGE=1, set by ctest on the 1-thread run) 2 GiB - 64,
 //             2 GiB + 64 and 4 GiB + 64 through both pairs: the size_t -> int /
 //             unsigned truncations (first and last 4 KiB written and read
@@ -36,7 +36,11 @@
 //             exactly what 20000 blocks of 64 B take, full slabs included;
 //   parallel  (OpenMP builds) the same from every thread at once -- the
 //             ladder's mutex and the per-thread free batches --
-//             then clear_free_batch() at the quiescent point after the region.
+//             then clear_free_batch() at the quiescent point after the region;
+//   critical  (OpenMP builds) the same from inside the caller's own unnamed
+//             omp critical.
+//
+// Every build but CHUNK_STD_ALLOC, at 1 and 8 threads.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -234,17 +238,16 @@ void check_parallel()
         }
     }
     // Quiescent point: the blocks freed inside the region were batched per
-    // thread; hand them back to the ladder (what the chunk library's
-    // parallel_end callback does).
+    // thread; hand them back to the ladder (what the chunk library does at a
+    // region's end: flush_allocator_free_batches()).
     fast_alloc::SizeClassLadder::clear_free_batch();
     expect(bad == 0, "every thread allocating, writing and freeing at once");
 }
 
 /// @brief The ladder reached from inside the CALLER's own unnamed critical
 ///        section, by every thread. The ladder holds its own mutex
-///        (ladder_mutex()); when it used an unnamed omp critical, it was the
-///        same lock as the caller's, and a critical is not reentrant -- this
-///        hung.
+///        (ladder_mutex()): an unnamed omp critical there would be the same
+///        lock as the caller's, and a critical is not reentrant (a hang).
 void check_inside_caller_critical()
 {
     long bad = 0;
@@ -270,9 +273,8 @@ void check_inside_caller_critical()
     expect(bad == 0, "alloc and free from inside the caller's own unnamed omp critical");
 }
 
-/// @brief compute_sum_allocated_size_tc_alloc() counts the elements of FULL
-///        slabs too: only the slabs with room left used to be walked, so the
-///        live and carved totals dropped as the slabs filled up.
+/// @brief compute_sum_allocated_size_tc_alloc() counts the elements of full
+///        slabs too, not only of those with room left.
 void check_totals()
 {
     constexpr std::size_t size  = 64; // a bucket of its own: the live bytes are exact

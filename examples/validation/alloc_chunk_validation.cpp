@@ -15,7 +15,9 @@
  */
 
 // ============================================================================
-// alloc_chunk() harness. Every variant, default static size and dyn.
+// alloc_chunk() harness, and what follows a chunk's materialisation: raw
+// stores, a second value declared again, compress(), writes that change
+// nothing. Every variant, every static size and dyn, at 1 and 8 threads.
 // ============================================================================
 //
 // alloc_chunk(i) materialises the chunk holding element i ahead of the loop
@@ -32,7 +34,7 @@
 //   - with a buffer of the ARRAY's chunk size, not of the size the calling
 //     thread used last (dyn).
 //
-// CASES (each for double, int and bool)
+// CASES (for double, int and bool, unless said otherwise)
 //
 //   window   a fresh array, a window of chunks preallocated in a region (the
 //            rank overload in the threaded builds), filled through
@@ -49,27 +51,36 @@
 //            them leave the others, compressed or not, as they were;
 //   geometry (dyn) an array at twice the size the thread used last: the
 //            preallocated chunks hold chunk_size() elements each;
-//   redeclare (zero_or_value) set_second_value() on an array whose chunks are compressed to
-//            its second value: they are materialised by the call, still read the old value,
-//            and take writes (they faulted on the old read-only block); the block stays intact
-//            ... and with the chunks still queued under the old value (OpenMP), the type-wide
-//            pass run after the call must not fold them onto the old block
-//            ... and with the writes still DEFERRED when the value changes (OpenMP, explicit
-//            phases): replayed after the call, they must not fold a chunk onto the old block
-//   refold   (zero_or_value) chunks filled with the new second value fold to it, whatever they
-//            held when it was declared: a serial build recounts its constants at the call
-//   census   (zero_or_value) the census of an array that dies: a chunk constant to a third value is not
-//            counted as compressed, a constant partial last chunk is
-//   compress() written then put back to T{}: the call folds them, no chunk stays materialised
-//   nonzero T{} a class type whose T{} is not all-zero bytes (int v = 7): a fresh buffer holds
-//            T{}, with the standard allocator too
+//   redeclare (zero_or_value; double, int) set_second_value() on an array
+//            whose chunks are compressed to its second value: they are
+//            materialised by the call, still read the old value, and take
+//            writes; the old read-only block stays intact;
+//   queued   the same with the chunks still queued under the old value
+//            (threaded builds): the type-wide pass run after the call must not
+//            fold them onto the old block;
+//   deferred the same with the writes still deferred when the value changes
+//            (OpenMP builds that have the test hooks): replayed after the
+//            call, they must not fold a chunk onto the old block;
+//   refold   (zero_or_value; double, int) chunks filled with the new second
+//            value fold to it, whatever they held when it was declared: a
+//            serial build recounts its constants at the call;
+//   census   (zero_or_value; double, int) the census of an array that dies: a
+//            chunk constant to a third value is not counted as compressed, a
+//            constant partial last chunk is;
+//   compress() (zero, zero_or_value) chunks written then put back to T{}: the
+//            call folds them, no chunk stays materialised;
+//   noop writes  writes that change nothing (T{} over T{}, += 0, a range of
+//            T{}...) leave no chunk materialised after the pass;
+//   noop compound (zero; int) the same for the compound operations that leave
+//            zero alone, and a compound operation that changes the element
+//            still writes;
+//   nonzero T{} a class type whose T{} is not all-zero bytes (int v = 7): a
+//            fresh buffer holds T{}, whatever the allocator;
 //   mixed    a raw store of another value into a chunk preallocated from its
 //            constant, then the constant through operator[] over the rest of
 //            the chunk: the raw value survives. A serial build counts the
 //            constants of a chunk from the proxy writes, which do not see the
-//            raw store; the count said "all constant" and the chunk was folded,
-//            the raw value with it (differential_validation, seed 6). The
-//            buffer is now counted before a fold.
+//            raw store: the buffer has to be counted before a fold.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -515,9 +526,10 @@ int case_mixed(const char* what, T constant)
 }
 
 /// zero_or_value: set_second_value() on an array whose chunks are already compressed to its
-/// second value. The chunks held the address of the old value's read-only block, which the array
-/// stopped recognising: the first write into one faulted. They are materialised by the call, read
-/// what they read, and take writes. @p to is the new second value (T{}: back to having none).
+/// second value. They hold the address of the old value's read-only block, which the array no
+/// longer recognises after the call: left there, the first write into one would fault. They are
+/// materialised by the call, read what they read, and take writes. @p to is the new second value
+/// (T{}: back to having none).
 template <typename T>
 int case_redeclare(const char* what, T to)
 {
@@ -548,7 +560,7 @@ int case_redeclare(const char* what, T to)
 
     arr.set_second_value(to, false);
     int bad = mismatches<T>(arr, ref); // still reads the old value
-    // The write that faulted: into the chunk compressed to the old second value.
+    // Writes into the chunk that was compressed to the old second value.
     for (int index = base; index < base + chunk_size; index += 7)
     {
         arr[index]                           = ramp<T>(index);
@@ -577,10 +589,9 @@ struct Seven
     bool operator==(const Seven&) const = default;
 };
 
-/// A fresh buffer holds T{}, not zero bytes: with the standard allocator (CHUNK_STD_ALLOC) the
-/// memory came back zeroed, and zero::Chunk filled it only for the pooled allocator, so the rest
-/// of a chunk a write had materialised read 0 where a std::vector reads 7. Every element reads
-/// T{} before any write, and again around the writes, in every chunk a write touched.
+/// A fresh buffer holds T{}, not zero bytes, whatever the allocator (the memory of the standard
+/// one, CHUNK_STD_ALLOC, comes zeroed: not T{} here). Every element reads T{} before any write,
+/// and again around the writes, in every chunk a write touched.
 inline int case_nonzero_default()
 {
     constexpr int n_chunks = 6;
@@ -605,11 +616,11 @@ inline int case_nonzero_default()
     return report("Seven", "nonzero T{}", bad == 0, bad, 0, 0);
 }
 
-/// The same, with the chunks still QUEUED when the value changes: full of the old value, written
-/// and not yet folded, in the list of that value -- and another array keeping the value, so that
-/// the type-wide pass sweeps the list with a record of it. The pass must not fold them onto the
-/// old block after the call (the array no longer knows it): they stay readable and writable.
-/// Only an OpenMP build queues; elsewhere this is the compressed case again.
+/// case_redeclare() with the chunks still queued when the value changes: full of the old value,
+/// written and not yet folded, in the list of that value -- and another array keeping the value,
+/// so that the type-wide pass sweeps the list with a record of it. The pass must not fold them
+/// onto the old block after the call (the array does not know it any more): they stay readable
+/// and writable. Only a threaded build queues; in a serial one this is the compressed case again.
 template <typename T>
 int case_redeclare_queued(const char* what, T to)
 {
@@ -631,7 +642,7 @@ int case_redeclare_queued(const char* what, T to)
     compress_now_and_trim_pools(); // the type-wide pass, over the lists of every value
     std::vector<T> ref(static_cast<std::size_t>(count), second_value<T>());
     int            bad = mismatches<T>(arr, ref);
-    for (int index = 0; index < count; index += 7) // writes into the chunks: faulted on the old block
+    for (int index = 0; index < count; index += 7) // writes into the chunks
     {
         arr[index]                           = ramp<T>(index);
         ref[static_cast<std::size_t>(index)] = ramp<T>(index);
@@ -645,10 +656,11 @@ int case_redeclare_queued(const char* what, T to)
 }
 
 #ifdef _OPENMP
-/// The same, with the writes still DEFERRED when the value changes: the call sits between the
+/// The same with the writes still deferred when the value changes: the call sits between the
 /// region and finalize_parallel_phase(). The replayed writes must queue the chunk under the
-/// array's current value, not the one they were issued with: @p to written (it queues), then the
-/// old value everywhere, the pass of the old value's list would fold the chunk onto the old block.
+/// array's current value, not under the one they were issued with. Here @p to is written (it
+/// queues the chunk), then the old value everywhere: queued in the old value's list, the chunk
+/// would be folded onto the old block by that list's pass.
 template <typename T>
 int case_redeclare_deferred(const char* what, T to)
 {
@@ -751,9 +763,9 @@ int case_census()
 }
 
 /// Chunks filled with the second value fold to it, whatever they held when it was declared.
-/// A serial build folds on its counters alone, which count the elements equal to the CURRENT
-/// second value: not recounted at the call, they said "full" of the old value (chunk 0: past the
-/// size at the next write, never equal to it again) or missed the elements that already held the
+/// A serial build folds on its counters, which count the elements equal to the current second
+/// value: not recounted at the call, they would say "full" of the old value (chunk 0: past the
+/// size at the next write, never equal to it again) or miss the elements that already hold the
 /// new one (chunk 1). @p from: the value before (T{}: none declared).
 template <typename T>
 int case_redeclare_refold(const char* what, T from, T to)
@@ -788,8 +800,8 @@ int case_redeclare_refold(const char* what, T from, T to)
     return report(type_name<T>(), what, bad == 0 && kept == 0, bad, kept, 0);
 }
 
-/// compress() is a compression pass, not a scan: chunks written and put back to T{} are queued
-/// (OpenMP) and folded by the call; none stays materialised.
+/// compress() is a compression pass, not a mere report: chunks written and put back to T{} are
+/// folded by the call; none stays materialised.
 template <typename T>
 int case_compress_call()
 {
@@ -815,9 +827,9 @@ int case_compress_call()
     return report(type_name<T>(), "compress()", bad == 0, bad, 0, 0);
 }
 
-/// A compound operation (+= 0, -= 0, |= 0, <<= 1, &= x) that leaves a compressed chunk's constant alone (|= 0, <<= 1,
-/// &= x) writes nothing: the chunk stays compressed. (Threaded builds materialised it for good:
-/// a 0 -> 0 write is never queued.)
+/// A compound operation that leaves a compressed chunk's constant alone (+= 0, -= 0, |= 0, <<= 1,
+/// &= x) writes nothing: the chunk stays compressed. Materialised, it would not be queued: a
+/// 0 -> 0 write never is.
 template <typename T>
 int case_noop_compound()
 {
@@ -836,8 +848,8 @@ int case_noop_compound()
 }
 
 /// A write that changes nothing (T{} over T{}) must leave a compressed chunk compressed: a
-/// materialised chunk whose element goes T{} -> T{} is never queued, so it would keep its buffer
-/// for good. One fresh array per operation; the ones that materialised are named.
+/// materialised chunk whose element goes T{} -> T{} is not queued, so no pass would take it.
+/// One fresh array per operation; the ones that materialised are named.
 template <typename T>
 int case_noop_writes()
 {
@@ -853,8 +865,8 @@ int case_noop_writes()
         op(arr, other, zeros, chunk_size);
         if (const auto written = arr.written_chunk_count(); written != 0)
         {
-            // Queued: the pass folds it back. Not queued: it keeps its buffer for good. zero_any's
-            // compress() only reports: shrink_to_fit() is its pass.
+            // Queued: the pass folds it back. zero_any: shrink_to_fit(), which drains the queues
+            // and does not scan the array as compress() does, so that a chunk not queued shows.
             if constexpr (chunk_config::use_zero_any)
             {
                 arr.shrink_to_fit();
@@ -867,7 +879,7 @@ int case_noop_writes()
             println("[{}/alloc-chunk/{}]   noop write {:<14} materialised {} chunk(s), {} after the pass",
                     variant_name(), type_name<T>(), name, written, kept);
             // zero: nothing may be materialised. The others queue the chunk (a second value may
-            // follow), and compress() must fold it.
+            // follow), and the pass must fold it.
             if ((chunk_config::use_zero && !queued) || kept != 0)
             {
                 ++bad;
@@ -936,7 +948,7 @@ int all_cases()
     {
         fails += case_noop_compound<T>();
     }
-    if constexpr (!chunk_config::use_zero_any) // zero_any's compress() only reports: shrink_to_fit() is its pass
+    if constexpr (!chunk_config::use_zero_any)
     {
         fails += case_compress_call<T>();
     }

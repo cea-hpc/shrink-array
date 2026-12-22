@@ -20,8 +20,8 @@
 //
 // A pass takes the queued chunks. A chunk can become uniform and stay out of the
 // queues (zero_any: two threads completing it together on its first and last
-// elements), and it then kept its buffer until a write touched it again:
-// compress() scanned for such chunks and only reported them.
+// elements): outside a region, compress() scans the array for such chunks and
+// compresses them.
 //
 // The miss is made here without a race: the elements of drained, varied chunks
 // are overwritten in the buffers themselves, which marks nothing. compress() must
@@ -29,8 +29,11 @@
 // read back, take new writes and compress again.
 //
 // Then compress() inside a region, each thread on an array of its own: the
-// chunks that thread queued are compressed there, but in a build that
-// never compresses inside a region.
+// chunks that thread queued are compressed there (zero, zero_any), but in a
+// build that never compresses inside a region; all of them by compress() after it.
+//
+// Every variant, every static size and dyn, at 1 and 8 threads. Exit status: 0
+// when every check holds, 1 otherwise.
 // ============================================================================
 
 #include <utility> // std::as_const

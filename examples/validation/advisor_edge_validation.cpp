@@ -20,39 +20,34 @@
 //
 //   ban        RechunkDecider::capped_best_index(): an array banned from
 //              coarsening (it paid for one bad coarsening) stays at its size
-//              whatever max_coarsen_factor is -- 1, "no cap", returned the
-//              coarser size before it looked at the ban;
+//              whatever max_coarsen_factor is, "no cap" (0 and 1) included;
 //   no scans   ChunkSizeAdvisor::analyze() with Options::max_mat_scans = 0 on
 //              an array that has a materialised chunk returns a report. The
-//              sampling stride divided by that option; this array does not
-//              reach the sampled branch (it passed before the guard too): the
-//              case keeps the call alive, it does not prove the guard;
-//   chunk =    zero::Chunk's copy-assignment compiles and copies the state
-//              (it named a member that does not exist; nothing instantiated
-//              it). zero builds only.
+//              sampling stride divides by that option, taken as 1 at least;
+//              this array does not reach the sampled branch: the case keeps
+//              the call alive, it does not prove the guard;
+//   chunk =    zero::Chunk's copy-assignment compiles and copies the state. zero
+//              builds only;
 //   reuse      RechunkDecider::consider(): an array built at the address of a
-//              destroyed one starts afresh. The decider's state was kept by
-//              address alone, so the new array inherited the dead one's
-//              back-off (not analysed for up to 8 ticks), and its coarsening
-//              ban, visited sizes and pending measurement the same way;
+//              destroyed one starts afresh: nothing of the dead one's back-off
+//              (up to 8 ticks without an analysis), coarsening ban, visited
+//              sizes or pending measurement is kept;
 //   forget     RechunkDecider::forget() drops an array's state; the same
 //              array otherwise keeps it; a copy has another instance number
-//              and an assignment changes none.
-//   reserved   rechunk_to() on a reserve()d, empty array changes its
-//              geometry and keeps the capacity: set_chunk_size() refused
-//              (the array has chunks) and the geometry stayed;
-//   phantom    RechunkDecider::consider() logs only a re-chunk that was done:
-//              a refused rechunk_to() (forced to a size that is not one)
-//              booked an event, and an "after" measurement of no gain then
-//              banned coarsening the array.
+//              and an assignment changes none;
+//   reserved   rechunk_to() on a reserve()d, empty array (it has chunks, so
+//              set_chunk_size() refuses it) changes its geometry and keeps
+//              the capacity;
+//   phantom    RechunkDecider::consider() logs only a re-chunk that was done,
+//              not a rechunk_to() that was refused (forced to a size that is
+//              not a chunk size);
 //   windows    ChunkSizeAdvisor::analyze(): a window over two chunks is one constant
 //              when their values are the same bits (same_value), as a compression
-//              decides. Compared with ==, -0.0 beside +0.0 counted as a constant
-//              the pass would never fold, and NaN beside the same NaN did not;
+//              decides: not -0.0 beside +0.0, but NaN beside the same NaN;
 //   phases     churn::phase_ends(), the divisor of the CHUNK_LOG=rechunk=debug churn
 //              trace: one per phase, whoever ends it -- parallel_phase(),
-//              finalize_parallel_phase() or the only_flush / after_flush pair. Only
-//              the pair counted where the program makes the phase calls.
+//              finalize_parallel_phase() or the only_flush / after_flush pair (the
+//              last two in OpenMP builds).
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -160,8 +155,9 @@ int chunk_copy_assignment()
     }
 }
 
-/// The policy of the two cases below: a coarsening is decided at the first
-/// tick whose metadata gain reaches 64 KiB; nothing is re-chunked (dry run).
+/// The policy of the reuse, forget and phantom cases: a coarsening is decided at the first
+/// tick whose metadata gain reaches 64 KiB; nothing is re-chunked (dry run;
+/// phantom clears it).
 /// An all-zero array of n_small elements gains less at any size (a settled
 /// "gain below deadband": the decider backs off), one of n_large gains more.
 RechunkPolicy quick_dry_policy()
@@ -212,8 +208,7 @@ int address_reuse_starts_afresh()
 }
 
 /// The same array keeps its state (the back-off holds while it grows), until
-/// forget() drops it. A moved-to or copied array is another
-/// object: another number.
+/// forget() drops it. A copy is another object: another number.
 int forget_drops_the_state()
 {
     RechunkDecider decider(quick_dry_policy());

@@ -15,7 +15,7 @@
  */
 
 // ============================================================================
-// Bystander harness. Every variant, default static size.
+// Bystander harness. Every variant, default static size, at 1 and 8 threads.
 // ============================================================================
 //
 // The arrays of a type share state: the constant blocks compressed chunks
@@ -31,9 +31,14 @@
 // `a` (the constant v1 too, compressed onto the same block as `c`) and `b`
 // (the constant v2, or a ramp for zero) go through one operation -- copy-
 // assign, move-assign, swap, clear, shrink_to_fit -- and then every live
-// element of `a` and of `b` is rewritten (sequentially, then in a region).
-// Checked: `c` and `d` read what they held, `c` has as many compressed chunks
-// as before, and `a` and `b` read what the operation and the writes say.
+// element of `a`, and of `b` but after a move or a swap, is rewritten
+// (sequentially, then in a region). Checked: `c` and `d` read what they held,
+// `c` has as many compressed chunks as before, and `a` and `b` read what the
+// operation and the writes say (a moved-from `b` is not checked).
+//
+// Then a bystander whose chunks are queued for compression, while a temporary
+// array dies -- of the same type, then of another family: its queue must
+// outlive the temporary's teardown.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -242,7 +247,8 @@ int run_case(Op op)
     {
         rewrite(a, wa);
     }
-    // After the move `b` is not rewritten (its content is unspecified).
+    // Not rewritten: `b` after the move (its content is unspecified), nor after the swap (it is
+    // checked for `a`'s old content).
     const bool b_rewritten = op != move_assign && op != swap;
     if (b_rewritten)
     {
@@ -375,8 +381,7 @@ int run_queued(Queue q)
 // The candidate lists of every family are walked by one registry pass. `e`, a
 // zero_or_value array, has every chunk queued (written to 5, then back to 0) at
 // a sequential point; a temporary of family Tmp dies; the next phase end must
-// still find `e`'s chunks. zero_any's teardown ran a pass that scanned them,
-// left them as they were and emptied their lists.
+// still find `e`'s chunks: a teardown must not empty the other families' lists.
 
 template <typename Tmp>
 long cross_run(bool with_temporary)
@@ -400,8 +405,8 @@ long cross_run(bool with_temporary)
         tmp[0] = 4.0;
     }
     compress_all();
-    // Nothing is queued any more: the lists the second values are registered with are
-    // not candidates.
+    // Nothing is queued: the lists the second values are registered with are not
+    // candidates.
     if (const auto queued = Singleton<TypeStateRegistry>::get_ref().queued_candidates(); queued != 0)
     {
         println("[bystander/queued] FAIL: {} candidate(s) counted after compress_all()", queued);

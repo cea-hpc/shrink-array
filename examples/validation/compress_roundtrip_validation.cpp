@@ -17,13 +17,13 @@
 // ============================================================================
 // Compression round-trip harness. Variant-agnostic: tests zero / zero_or_value /
 // zero_any depending on the compile-time macro (CHUNK_VARIANT_ZERO*), like
-// the other harnesses here.
+// the other harnesses here. Every static size, at 1 and 8 threads.
 // ============================================================================
 //
-// Guards ONE property, at whatever thread count OMP_NUM_THREADS gives: after a
-// full compression pass and a partial re-materialisation, every element of an
-// array reads back exactly what was last written into it, and the library
-// tears down cleanly afterwards.
+// Guards one property, at whatever thread count OMP_NUM_THREADS gives: after a
+// full compression pass, which leaves no uniform chunk materialised, and a
+// partial re-materialisation, every element of an array reads back exactly what
+// was last written into it, and the library tears down cleanly afterwards.
 //
 // WHAT IT EXERCISES
 //
@@ -39,7 +39,12 @@
 //   A second double array never declares a second value (zero_or_value's
 //   set_second_value): its second constant then coincides with the first, the
 //   corner every two-hypothesis scan has to handle (a run of 0 must be filed
-//   as first-constant ONLY, never cleared twice).
+//   as first-constant only, never cleared twice).
+//
+//   third-value (zero_any; double, std::complex<double> and an aggregate
+//   declared with CHUNK_VALUE_IDENTITY): chunks compressed to V, rewritten
+//   with varied values, then uniformly at W: the phase end alone compresses
+//   them at W.
 //
 //   The teardown at the end is the library's own (reuse-list release, allocator
 //   destruction), so a buffer freed twice or a chunk left pointing at a parked
@@ -47,22 +52,15 @@
 //
 // THE PHASE PROTOCOL
 //
-//   Without OMPT (every GNU build) the library does not see region boundaries:
-//   a write can be DEFERRED to the writing thread's queue (when the chunk's
-//   candidate list is flagged dangerous), and it is the application that must
-//   drain those queues between regions -- begin_parallel_phase() by every
-//   thread inside the region, finalize_parallel_phase() outside it. Skip that
-//   and a deferred write from one region lands after a direct write of the
-//   next one: this harness lost `false` writes on zero_any/bool at the dyn
-//   geometry and 8 threads (the only combination where the lists get flagged),
-//   at exactly the indices the previous region had written `true`. The bench
-//   has the same brackets (its *_g() wrappers). Under OMPT the callbacks do it
-//   and the calls are no-ops, as they are in a serial build.
-//
-//   third-value (zero_any; double, std::complex<double> and an aggregate
-//   declared with CHUNK_VALUE_IDENTITY): chunks compressed to V, rewritten
-//   with varied values, then uniformly at W: the phase end alone compresses
-//   them at W.
+//   Without OMPT nor CHUNK_PHASES=auto the library does not see region
+//   boundaries: a write can be deferred to the writing thread's queue (while a
+//   compressor holds the chunk), and it is the application that must drain
+//   those queues between regions -- begin_parallel_phase() by every thread
+//   inside the region, finalize_parallel_phase() outside it. Skip that and a
+//   deferred write from one region lands after a direct write of the next one.
+//   The bench has the same brackets (its *_g() wrappers). Under OMPT and
+//   CHUNK_PHASES=auto the library does it, and begin_phase() / end_phase() are
+//   empty.
 //
 // WHAT IT DOES NOT COVER
 //
@@ -70,8 +68,8 @@
 //   (dyn_geometry_validation). One geometry, the one the executable was built
 //   with.
 //
-// Compile OMP or non-OMP, static or dyn, check. Exit 0 = every element
-// round-trips and the teardown returned.
+// Any threading backend. Exit 0 = every element round-trips, no uniform chunk
+// is left materialised by the pass, and the teardown returned.
 
 
 #include <complex> // std::complex (third-value)
@@ -251,13 +249,13 @@ static int round_trip(const char* label, long count, const Scenario<T>& sc, bool
 }
 
 /// third-value (zero_any; the scalars, std::complex and a CHUNK_VALUE_IDENTITY
-/// aggregate, whose elements the filter reads part by part): every chunk written uniformly at V and
-/// compressed, then rewritten with varied values, then uniformly at W, by the
-/// calling thread, in ascending and descending order. The phase end (which only
-/// drains the candidate lists) must leave no chunk materialised: the last
-/// writes queue each chunk by the marking rule's `elsewhere` clause. Without it
-/// no write left V (the chunk was mixed), none was discovering a second value,
-/// and every chunk stayed materialised, through shrink_to_fit() too.
+/// aggregate, whose elements the filter reads part by part): every chunk written
+/// uniformly at V and compressed, then rewritten with varied values, then
+/// uniformly at W, by the calling thread, in ascending and descending order. The
+/// phase end (which only drains the candidate lists) must leave no chunk
+/// materialised: the last writes queue each chunk by the marking rule's
+/// `elsewhere` clause. No other clause would: no write leaves V (the chunk is
+/// mixed), none discovers a second value.
 template <typename T>
 static int third_value(const char* type_label, const T& v, const T& w, const T& w2, T (*mixed)(long))
 {
@@ -369,9 +367,6 @@ int run(int argc, char** argv)
     // The library's own teardown: releases the reuse lists (one region, the
     // frees shared out over the team) and the allocators. A double free or a
     // chunk still pointing at a parked buffer aborts here.
-    // No #ifdef: release_chunk_pools() does whichever half this build needs --
-    // the per-rank lists under OpenMP, the single allocator otherwise. See
-    // ChunkPoolParallelInterface in zero_chunk.h.
     release_chunk_pools();
     Runtime::shutdown();
 

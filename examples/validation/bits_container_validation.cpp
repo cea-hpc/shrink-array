@@ -25,7 +25,7 @@
 //      materialised (a third of the chunks);
 //   3. neighbouring elements written by different threads (schedule(static,1):
 //      element i by thread i % nthr, so every word is written by all of them
-//      at once) -- none lost. OpenMP builds; serial builds run it on one
+//      at once) -- none lost. OpenMP builds; the others run it on one
 //      thread;
 //   4. the element surface: `bool b = a[i]`, `a[i] = !b`, `a[i] == b`;
 //   5. |= &= ^= with a bool operand, element-wise against std::vector<bool>,
@@ -33,8 +33,8 @@
 //   6. the chunk-size advisor: the exact row (materialised count, memory at
 //      S/8 bytes per materialised chunk) and the finer row S/2, whose
 //      sub-blocks it classifies word by word -- chunks half all-true, half
-//      mixed must read as one compressible half each. Also an
-//      zero_or_value::Array<bool> (it did not compile: no second-value index for bool);
+//      mixed must read as one compressible half each. Also a
+//      zero_or_value::Array<bool>;
 //   7. re-chunk (dyn builds): down and up, contents against the reference;
 //   8. fill_range / copy_range (bits stored 64 per word): random spans --
 //      whole chunks, partial edges, across chunk boundaries -- over constant
@@ -43,10 +43,10 @@
 //   9. fill_range_mt from every thread of a region, on spans of 1..97
 //      elements handed out round-robin (neighbouring spans of one word belong
 //      to different threads), twice over, against std::vector<bool>; then
-//      copy_range_mt and transform_range_mt the same way, from a byte source
-//      (they keep the span's values in a per-thread buffer: it did not
-//      compile for bits, std::vector<bool> having no data());
-//  10. birth size (dyn builds): born at packed_bit_birth_factor times the
+//      copy_range_mt and transform_range_mt the same way, from a byte source;
+//  10. a partial last chunk set all-true by fill_range / copy_range folds at
+//      the phase end;
+//  11. birth size (dyn builds): born at packed_bit_birth_factor times the
 //      active size (capped at const_buffer_size), which it leaves unchanged --
 //      an array of another type created next is born at it;
 //  11. birth in a region (dyn builds): while one thread builds arrays of bits, the
@@ -54,7 +54,8 @@
 //      array has used yet is not registered from inside a region -- the array of
 //      bits is born at the active size there, at the larger one from then on.
 //
-// zero_or_value builds only (BitArray is zero_or_value::Array<Bit>). Exit 0 = pass.
+// zero_or_value builds only (BitArray is zero_or_value::Array<Bit>), default static
+// size and dyn, at 1 and 8 threads. Exit 0 = pass.
 
 #include <algorithm> // std::min
 #include <atomic>    // std::atomic (birth_in_region)
@@ -684,10 +685,10 @@ int bulk_ranges(long count)
     return fails;
 }
 
-/// A partial last chunk set all-true by fill_range / copy_range (audit B4): the word scan and,
-/// in serial builds, the counter fold covered the whole buffer, whose tail past size() keeps the
-/// old constant -- the chunk stayed materialised, where the element loop folds it. Phase end
-/// only, no compress(): compress() would fold the miss itself.
+/// A partial last chunk set all-true by fill_range / copy_range folds, as after the element
+/// loop: the word scan and, in serial builds, the counter fold must stop at size(), since the
+/// tail of the buffer keeps the old constant. Phase end only, no compress(): compress() would
+/// fold the miss itself.
 int partial_tail()
 {
     int fails = 0;
