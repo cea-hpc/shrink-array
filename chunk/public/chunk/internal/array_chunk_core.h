@@ -355,6 +355,9 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
      *          them away. At a sequential point only (destructor, rechunk_to): the
      *          drain opens its own region. Key 0 (the shared pool): nothing to give
      *          back per array.
+     *          The drain works by size: it empties the shared list and every other
+     *          array's keyed lists at this array's chunk size too (the teardown
+     *          parks on the shared list).
      * @param retire destroy the set too (TypeState::retire_alloc_key()). The key stays the
      *          array's: a resize() after a clear() registers it again. False for the old
      *          storage of a re-chunk, whose slabs rechunk_to() sweeps first.

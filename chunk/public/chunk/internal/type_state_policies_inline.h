@@ -468,18 +468,30 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
     }
     const auto bucket_idx = static_cast<std::size_t>(bucket);
     auto&      out        = to_free[bucket_idx];
+    // std-alloc (svalloc/malloc) owns each block: queued for the drain. The fast allocator's arena
+    // reclaims in bulk: the block leaves the ledger here, or the exit report would list it as parked.
+    const auto screen = [&out](auto& list)
+    {
+        if constexpr (!build_config::use_fast_alloc)
+        {
+            out.insert(out.end(), list.begin(), list.end());
+        }
+        else
+        {
+            for ([[maybe_unused]] const T* block : list)
+            {
+                CHUNK_LEDGER_DISCARD(block, "clear_reuse_list.screen");
+            }
+        }
+        list.clear();
+    };
 
     // RAW default list container, NOT the size-aware overload. It may be smaller than max_thr
     // (see allocate_chunk_internal).
     if (auto& legacy = Mgr::get_reuse_list(); bucket_idx < legacy.size())
     {
         auto& lbf = legacy[bucket_idx].list;
-        // std-alloc (svalloc/malloc) owns each block; the fast allocator's arena reclaims in bulk.
-        if constexpr (!build_config::use_fast_alloc)
-        {
-            out.insert(out.end(), lbf.begin(), lbf.end());
-        }
-        lbf.clear();
+        screen(lbf);
     }
 
     // Also the SIZED reuse free-lists (clear_core parks buffers here, keyed by
@@ -494,11 +506,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
                 continue;
             }
             auto& lst = size_kv.second[bucket_idx].list;
-            if constexpr (!build_config::use_fast_alloc)
-            {
-                out.insert(out.end(), lst.begin(), lst.end());
-            }
-            lst.clear();
+            screen(lst);
         }
     }
     // The keyed lists (per-array affinity) are screened the same way.
@@ -509,11 +517,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
             continue;
         }
         auto& lst = key_kv.second[bucket_idx].list;
-        if constexpr (!build_config::use_fast_alloc)
-        {
-            out.insert(out.end(), lst.begin(), lst.end());
-        }
-        lst.clear();
+        screen(lst);
     }
 }
 

@@ -444,6 +444,25 @@ int run(int argc, char** argv)
            static_cast<long>(Manager::reuse_pool_blocks()), 0);
     expect(registry.reuse_pool_bytes() == 0, "no parked bytes after clear_all_reuse_lists()",
            static_cast<long>(registry.reuse_pool_bytes()), 0);
+    // Fewer blocks than ranks: the balance moves nothing, and the question says so. One stand-in
+    // entry, on the emptied lists; only its count is read.
+    if (Manager::reuse_list_ranks() > 1 && CHUNK_PMP_RANK_BOUND > 1)
+    {
+        auto& list = Manager::get_reuse_list(0);
+        list.push_back(nullptr);
+        expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false, one block for several ranks",
+               static_cast<long>(need_load_balance_reuse_list()), 0);
+        list.pop_back();
+        // Once balanced, nothing is left to do, remainder of the division included.
+        list.assign(static_cast<std::size_t>(Manager::reuse_list_ranks()) + 1, nullptr);
+        load_balance_reuse_list();
+        expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false after the balance",
+               static_cast<long>(need_load_balance_reuse_list()), 0);
+        for (int rank = 0; rank < Manager::reuse_list_ranks(); ++rank)
+        {
+            Manager::get_reuse_list(rank).clear();
+        }
+    }
 
     release_chunk_pools();
     expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false, pools released",

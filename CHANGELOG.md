@@ -330,6 +330,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Threaded builds: `need_load_balance_reuse_list()` no longer answers true when fewer buffers are
+  parked than there are ranks, where `load_balance_reuse_list()` does nothing, nor right after a balance that left the remainder of
+  the division on one rank.
 - Destroying a `zero_any::Array` no longer empties the candidate lists of the `zero_or_value` arrays
   of the program: their queued chunks were scanned, left as they were, and never compressed by
   `compress_all()` or a phase end afterwards. Threaded builds without OMPT.
