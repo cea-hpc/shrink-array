@@ -15,7 +15,7 @@
  */
 
 // ============================================================================
-// NaN-check harness (CHUNK_DO_CHECK builds; a no-op that passes elsewhere).
+// NaN-check harness (CHUNK_DO_CHECK builds; skipped elsewhere, exit 77).
 // Variant-agnostic: zero / zero_or_value / zero_any by the compile-time macro.
 // ============================================================================
 //
@@ -156,7 +156,7 @@ int run(int argc, char** argv)
     if constexpr (!build_config::do_check)
     {
         println("[{}] skipped: the NaN check is compiled in with CHUNK_DO_CHECK only", variant_name());
-        return 0;
+        return 77;
     }
 
     write_ordinary(chunk_sz);

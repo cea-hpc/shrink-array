@@ -65,7 +65,7 @@
 #                           assign, swap, assignments, shrink_to_fit, a
 #                           re-chunk) stops on an invariant failure; each case
 #                           in a child, which re-runs this executable.
-#   nan_check_validation    CHUNK_DO_CHECK builds (passes elsewhere): a NaN
+#   nan_check_validation    CHUNK_DO_CHECK builds (skipped elsewhere): a NaN
 #                           written through any operator (=, +=, *=, /= 0)
 #                           stops with a report naming its index in the
 #                           array; ordinary values and infinities do not. Each
@@ -704,6 +704,14 @@ foreach(_geom IN LISTS _rt_geometries)
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
+      elseif (_h MATCHES "^(foreign_threads|nan_check|stale_proxy)_validation$")
+        # 77 = skipped: foreign_threads outside OpenMP builds, nan_check without
+        # CHUNK_DO_CHECK, stale_proxy outside check builds.
+        validation_add_test(${_base} ${_exe} ${_h} "1;8")
+        set_property(TEST ${_base}_1thr PROPERTY SKIP_RETURN_CODE 77)
+        if (CHUNK_THREADED)
+          set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
+        endif()
       elseif (_h STREQUAL "alloc_failure_validation")
         validation_add_test(${_base} ${_exe} ${_h} "")
         set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)

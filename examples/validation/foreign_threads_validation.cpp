@@ -138,8 +138,7 @@ static int run_body(int argc, char** argv)
     if constexpr (!build_config::use_openmp)
     {
         println("=== foreign_threads_validation [variant = {}]: OpenMP builds only, skipped ===", variant_name());
-        println("=== FOREIGN THREADS OK ===");
-        return 0;
+        return 77;
     }
     const bool is_child = argc > 1 && std::string(argv[1]) == "--foreign";
 

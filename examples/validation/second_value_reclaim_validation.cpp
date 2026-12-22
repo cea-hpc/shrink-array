@@ -55,8 +55,10 @@
  *          Usage: second_value_reclaim_validation [chunks]
  */
 
-#include <format> // std::format
-#include <string> // std::string, std::to_string, std::getline
+#include <cstdlib> // std::exit
+#include <cstdio>  // std::fprintf
+#include <format>  // std::format
+#include <string>  // std::string, std::to_string, std::getline
 
 #include "chunk/internal/chunk_traits.h"      // forward decls (zero_any::Chunk) + default IntType = int
 #include "chunk/zero_any_array.h"             // zero_any::Array, zero_any::Chunk complete (its registry types)
@@ -120,6 +122,16 @@ static void fill(Arr& arr, long nch, long chunk_sz, double base, bool only_even 
         }
     }
     end_phase();
+    // Every chunk is uniform: the pass must have left none materialised, or what
+    // follows checks a registry nothing refers to.
+    long       eligible = 0;
+    const long kept     = validation::kept_materialised(arr, eligible);
+    if (kept != 0 || eligible != nch)
+    {
+        std::fprintf(stderr, "fill: %ld of %ld chunks still materialised (%ld expected)  <-- WRONG\n", kept, eligible,
+                     nch);
+        std::exit(1);
+    }
 }
 
 static int fails = 0;
