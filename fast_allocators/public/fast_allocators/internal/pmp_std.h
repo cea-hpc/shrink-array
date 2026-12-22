@@ -156,7 +156,8 @@ class Pool
     /// @brief Run @p job(rank) for every rank of [0, @p n): rank 0 on the
     ///        calling thread, the others on the workers; return when all are done.
     /// @return false, without running @p job, when another thread's team holds
-    ///         the pool (the caller runs a team of one instead of waiting).
+    ///         the pool, or when a worker cannot be started (the caller runs a
+    ///         team of one instead).
     template <typename Job>
     [[nodiscard]] bool try_run(int n, Job& job);
 
@@ -179,6 +180,8 @@ class Pool
 
   private:
     Pool() = default;
+
+    static void warn_no_worker(int n, std::size_t started, const char* why);
 
     void call(int rank) noexcept;
 
@@ -229,7 +232,8 @@ inline void static_block(long long n, int nt, int rank, long long& b, long long&
  * @details A team of one when @p on is false, @p nt is 1, the calling
  *          thread is already in max_active_levels active teams, or an
  *          application phase is open (application threads hold the ranks the
- *          workers would take), or the pool runs another thread's team; it
+ *          workers would take), or the pool runs another thread's team or
+ *          cannot start its workers; it
  *          still counts as a level, as OpenMP's serialised regions do.
  *          Never waiting for the pool keeps it out of every lock order: a
  *          thread holding the library's cold-path lock (an array built or

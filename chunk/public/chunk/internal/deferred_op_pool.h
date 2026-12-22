@@ -175,27 +175,26 @@ struct FastAllocatorBase
 // ============================================================================
 
 /**
- * @brief Std backend: the op / ctx pools of a thread outlive it, until the
- *        next phase end.
- * @details An application thread under the std backend (a std::thread, docs/
- *          threading_backends.md step 7c) may exit with writes still queued on
- *          its rank: the serial contract joins the writers, THEN calls
- *          finalize_parallel_phase(), which replays them. Its thread_local
- *          allocator would hand its slabs back to the Op / Ctx arena at the
- *          exit, where another thread's next slab takes them and overwrites the
- *          queued ops. So, under the std backend, the allocator lives on the
- *          heap, an exiting thread hands it to exited_thread_pools(), and
- *          finalize_parallel_phase() destroys those after its flush
- *          (retire_exited_thread_pools()). OpenMP's threads live as long as the
- *          runtime: their pools stay in the thread_local, as before.
+ * @brief The op / ctx pools of a thread outlive it, until the next phase end.
+ * @details A thread may exit with writes still queued on its rank, which
+ *          finalize_parallel_phase() replays later:
+ *          - std backend: an application thread (a std::thread,
+ *            docs/threading_backends.md step 7c) -- the serial contract joins
+ *            the writers, THEN finalizes;
+ *          - OpenMP: libgomp ends the threads a smaller team does not need, and
+ *            any region between the writes and the finalize can open one.
+ *          A thread_local allocator would hand its slabs back to the Op / Ctx
+ *          arena at the exit, where another thread's next slab takes them and
+ *          overwrites the queued ops. So the allocator lives on the heap, an
+ *          exiting thread hands it to exited_thread_pools(), and the phase end
+ *          destroys those after its flush (retire_exited_thread_pools()).
  */
-inline constexpr bool deferred_pools_outlive_thread =
-    build_config::use_fast_alloc && ::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads;
+inline constexpr bool deferred_pools_outlive_thread = build_config::use_fast_alloc && build_config::threaded;
 
 namespace internal
 {
 /// @brief The op / ctx byte allocators of the threads that exited since the
-///        last phase end (std backend; see deferred_pools_outlive_thread).
+///        last phase end (see deferred_pools_outlive_thread).
 struct ExitedThreadPools
 {
     std::mutex                                           mutex; ///< guards list
@@ -244,7 +243,7 @@ struct DeferredByteAllocSlot
     DeferredByteAllocSlot(DeferredByteAllocSlot&&)                 = delete;
     DeferredByteAllocSlot& operator=(DeferredByteAllocSlot&&)      = delete;
 
-    /// Std backend: the thread exits; its allocator waits for the phase end.
+    /// Threaded builds: the thread exits; its allocator waits for the phase end.
     ~DeferredByteAllocSlot();
 
     /// @brief This thread's byte allocator for T.
@@ -253,13 +252,13 @@ struct DeferredByteAllocSlot
     bool initialized = false; ///< alloc set up (allocator())
 
   private:
-    /// The allocator, in the thread_local itself (OpenMP, serial).
+    /// The allocator, in the thread_local itself (serial).
     [[no_unique_address]] std::conditional_t<on_heap, internal::NoInlineAlloc, Alloc> inline_{};
-    Alloc* heap_ = nullptr; ///< std backend: the allocator, on the heap
+    Alloc* heap_ = nullptr; ///< threaded builds: the allocator, on the heap
 };
 
 /**
- * @brief Std backend: destroy the op / ctx allocators of the threads that
+ * @brief Threaded builds: destroy the op / ctx allocators of the threads that
  *        exited (deferred_pools_outlive_thread). At a phase end, after the
  *        flush: no op of theirs is queued any more. A no-op otherwise.
  */

@@ -15,14 +15,15 @@
  */
 
 #pragma once
-#include <exception> // std::terminate (a body that throws)
+#include <exception> // std::terminate (a body that throws), std::exception (a worker that cannot start)
 #include <atomic> // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
 #include <cstddef> // std::size_t
 #include <cstdint> // std::uint32_t, std::uint64_t
 #include <mutex>   // std::try_to_lock, std::unique_lock
 #include <thread>  // std::this_thread::yield (a dynamic slot still in use)
 
-#include "fast_allocators/internal/pmp_std.h" // the class these bodies belong to
+#include "fast_allocators/internal/log_core.h" // CHUNK_LOG_FIRST_N
+#include "fast_allocators/internal/pmp_std.h"  // the class these bodies belong to
 
 namespace fast_alloc
 {
@@ -92,19 +93,41 @@ inline pmp::std_backend::DynSlot& pmp::std_backend::TeamCtx::enter_dynamic(int r
 // fast_alloc::Pool
 // ---------------------------------------------------------------------------
 
+/// @brief Say once that a team of @p n threads could not start its workers
+///        (not in try_run(): a template, it would say it once per job type).
+inline void pmp::std_backend::Pool::warn_no_worker(int n, std::size_t started, const char* why)
+{
+    CHUNK_LOG_FIRST_N(1, warn, general,
+                      "std backend: a team of {} threads needs {} workers, only {} could be started ({}): "
+                      "such teams run on one thread",
+                      n, n - 1, started, why);
+}
+
 template <typename Job>
 bool pmp::std_backend::Pool::try_run(int n, Job& job)
 {
-    const std::unique_lock lock(team_mutex_, std::try_to_lock);
+    std::unique_lock lock(team_mutex_, std::try_to_lock);
     if (!lock.owns_lock())
     {
         return false;
     }
-    while (static_cast<int>(workers_.size()) < n - 1)
+    try
     {
-        const int           r     = static_cast<int>(workers_.size()) + 1;
-        const std::uint64_t start = word_.load(std::memory_order_acquire);
-        workers_.emplace_back([this, r, start] { worker_loop(r, start); });
+        while (static_cast<int>(workers_.size()) < n - 1)
+        {
+            const int           r     = static_cast<int>(workers_.size()) + 1;
+            const std::uint64_t start = word_.load(std::memory_order_acquire);
+            workers_.emplace_back([this, r, start] { worker_loop(r, start); });
+        }
+    }
+    catch (const std::exception& e)
+    {
+        // No thread left (ulimit -u, a cgroup's pids.max) or no memory: a team
+        // of one does the work. The workers already started stay for later teams.
+        const std::size_t started = workers_.size();
+        lock.unlock(); // a log sink may open a team
+        warn_no_worker(n, started, e.what());
+        return false;
     }
     fn_  = [](void* j, int rank) { (*static_cast<Job*>(j))(rank); };
     arg_ = &job;

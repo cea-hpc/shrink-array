@@ -230,6 +230,8 @@ inline std::size_t SlabArena::allocate_batch(std::size_t size, std::size_t align
         it != recycled_.end() && rank >= 0 && std::cmp_less(rank, it->second.by_rank.size()))
     {
         auto& list = it->second.by_rank[static_cast<std::size_t>(rank)];
+        // Before any slab leaves its list: insert() below cannot throw and lose it.
+        live_.reserve_more(std::min(n, list.size()));
         while (taken < n && !list.empty() && !list.back().advised)
         {
             void* const block = list.back().block;
@@ -264,6 +266,9 @@ inline std::size_t SlabArena::allocate_batch(std::size_t size, std::size_t align
 
 inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int rank)
 {
+    // Before a slab leaves its list: insert() below cannot throw and lose it.
+    live_.reserve_more(1);
+
     // A slab a re-chunk gave back (recycle_batch), this rank's first: its
     // pages are resident, and were first touched by this rank.
     if (void* block = pop_recycled(size, rank); block != nullptr)

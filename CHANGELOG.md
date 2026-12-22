@@ -328,6 +328,15 @@ the tag's checksum to the recipe.
   elements, size and chunk size. The process stayed at the size not reached, at which every later
   array was built, and a buffer refused inside the rebuild's parallel region ended the program.
   `RechunkDecider` gives such a re-chunk up with a warning.
+- OpenMP without OMPT, GCC: a region with a smaller team between the writes of a phase and its
+  `finalize_parallel_phase()` could overwrite deferred writes. libgomp ends the threads the smaller
+  team does not need, and the memory of the writes they had queued went back for reuse. It is now
+  kept until the phase end, as the std backend already did.
+- Std backend: when a worker thread cannot be started (`ulimit -u`, a cgroup limit), the team runs
+  on one thread, with a warning, instead of throwing `std::system_error` or ending the program.
+- `fast_alloc::BlkAllocator::alloc_array()` built with `FAST_ALLOC_STD_ALLOC` is aligned to
+  `fast_alloc::alignment` at every size. A slab is no longer lost when the arena's table of live
+  slabs cannot grow.
 - `compile_all.sh --tmp` refuses a directory that is a link, belongs to another user or is
   writable by others: it runs scripts from it, under a name anyone can guess in `/tmp`.
 - CI: a GCC build with `CHUNK_PHASES=auto` on every push; `getting_started_ompt` runs wherever it
