@@ -47,9 +47,9 @@ const zero::Proxy<T>& zero::Proxy<T>::operator=(const zero::Proxy<T>& from) noex
         const InT<T> value = static_cast<T>(from);
 
         // Write through the engine (handshake / deferred path, WAW-erase,
-        // compression marking, zero counter). Do not store inline: it could
-        // land in a CAS-swapped buffer, be overwritten by an older deferred
-        // replay, or drift the zero counter.
+        // compression marking, zero counter): an inline store could land in a
+        // CAS-swapped buffer, be overwritten by an older deferred replay, or
+        // drift the zero counter.
         assign_impl<T>(value);
     }
 
@@ -147,9 +147,8 @@ T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
 
         state.apply(this, value);
 
-        // The one reload: a concurrent writer may have won create_value()'s CAS
-        // (ours went back to the pool). Materialised now, so stable until the
-        // session ends.
+        // The one reload: a concurrent writer may have won create_value()'s CAS.
+        // Materialised now, so stable until the session ends.
         vals = chunk_.values_load();
     }
 
@@ -217,8 +216,8 @@ void zero::Proxy<T>::execute_arithmetic_compound_operation(Op op, [[maybe_unused
     }
     else
     {
-        // const T, not InT<T>: a snapshot read before the store below and
-        // used after it (in_t.h, corollary for local variables).
+        // const T, not InT<T>: a snapshot used after the store below (in_t.h,
+        // corollary for local variables).
         // raw-read: write session -- the write/compress handshake keeps compressors off this chunk
         const T v_old = values_[elem_offset_];
 
@@ -239,13 +238,12 @@ void zero::Proxy<T>::execute_arithmetic_compound_operation(Op op, [[maybe_unused
 
 // ─── The zero::Proxy replay bodies (`*_async`) and the hypothesis they rest on ──
 //
-// The `_async` bodies below (execute_arithmetic_compound_operation_async,
-// the deferred body of assign_impl, execute_simple_operation_async,
-// execute_inplace_operation_async) are called ONLY from a flush drain
-// (CompressionManager::flush_deferred() / flush_chunk_all_ranks()). Both
-// drains announce the flush and wait out the in-flight hard compressors.
-// Invariant: NO COMPRESSOR CAN CHANGE `values` DURING A REPLAY, so these
-// bodies load the values pointer once and store through it, with no retry:
+// The `_async` bodies below (and the deferred body of assign_impl) are called
+// ONLY from a flush drain (CompressionManager::flush_deferred() /
+// flush_chunk_all_ranks()). Both drains announce the flush and wait out the
+// in-flight hard compressors.
+// Invariant: NO COMPRESSOR CAN CHANGE `values` DURING A REPLAY, so these bodies
+// load the values pointer once and store through it, with no retry:
 //
 //   - the block passes (make_block_compression) go through
 //     CompressionManager::start(), which refuses while a flush is announced;
@@ -265,8 +263,7 @@ void zero::Proxy<T>::execute_arithmetic_compound_operation(Op op, [[maybe_unused
 namespace internal
 {
 /// @brief Check builds: the chunk's values pointer is still the one the replay
-///        stored through. A difference means the hypothesis above no longer
-///        holds and the store is lost.
+///        stored through, else the hypothesis above is broken and the store lost.
 /// @param chunk     Chunk the replay wrote to.
 /// @param stored_to Values pointer the store went through.
 /// @param where     Replay body, for the message.
@@ -378,12 +375,12 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
             chunk_.dec_n_val_eq_zero();
         }
     }
-    // Without the counter, the early-out for `= 0` on a compressed chunk is
-    // is_constant_and_zero() above, and only it. It must not apply over a
-    // pending deferred op (the `= 0` would be skipped, then the replay lands).
+    // Without the counter, the only early-out for `= 0` on a compressed chunk is
+    // is_constant_and_zero() above. It must not apply over a pending deferred op
+    // (the `= 0` would be skipped, then the replay lands).
 
-    // By reference: value is this call's parameter, alive for the synchronous
-    // call (see zero_any::Proxy::assign_impl); the deferred path copies it.
+    // By reference: value outlives this synchronous call (see
+    // zero_any::Proxy::assign_impl); the deferred path copies it.
     [[maybe_unused]] const auto lbd_equal_core = [this, &value]
     {
         // ONE load of the values pointer for the whole body, inside the session
@@ -393,14 +390,14 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
         // by perform_core_assignment() after create_value().
         T* vals = chunk_.values_load();
 
-        // The value BEFORE the write. Two traps, both making old_value 0 so the
-        // non-zero -> zero transition is never seen and nothing gets queued:
-        //  - read it before perform_core_assignment(), which materialises the
+        // The value BEFORE the write. Two traps, both making old_value 0, so that
+        // the non-zero -> zero transition is never seen and nothing gets queued:
+        //  - reading it after perform_core_assignment(), which materialises the
         //    chunk (a fresh buffer is all-zero);
-        //  - read it through a pointer loaded NOW, not the one captured when the
-        //    proxy was built (it may designate the constant buffer since).
-        // On a still-constant chunk this yields the constant: the right old
-        // value. read_value() under CHUNK_STATS, for its read counters.
+        //  - reading it through the pointer captured when the proxy was built (it
+        //    may designate the constant buffer since).
+        // On a still-constant chunk this yields the constant. read_value() under
+        // CHUNK_STATS, for its read counters.
         const InT<T> old_value = [&]
         {
             if constexpr (chunk_config::stats)
@@ -444,8 +441,7 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
                 const bool at_first_value = chunk.is_first_value(values);
 
                 // Capture the old value BEFORE materialising: create_value()
-                // installs an all-zero buffer, and the non-zero -> zero transition
-                // would never fire (see lbd_equal_core).
+                // installs an all-zero buffer (see lbd_equal_core).
                 const InT<T> v_old = [&]
                 {
                     if constexpr (chunk_config::stats)
@@ -478,12 +474,10 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
     }
     else
     {
-        // Serial path. assign_impl's counter block above ALREADY maintained
-        // n_val_eq_zero_. Do NOT go through lbd_equal_core ->
-        // perform_core_assignment: its counter block would count a SECOND time,
-        // and manage_full_zero would fire on a chunk that is not all-zero.
-        // Apply the write directly (arm + store), with only the arm-time
-        // counter init.
+        // Serial path. The counter block above ALREADY maintained n_val_eq_zero_:
+        // lbd_equal_core -> perform_core_assignment would count a SECOND time and
+        // fire manage_full_zero on a chunk that is not all-zero. Apply the write
+        // directly (arm + store), with only the arm-time counter init.
         if (const bool need_alloc = is_constant(); need_alloc)
         {
             create_value();
@@ -507,10 +501,9 @@ template <typename T>
 template <typename Lambda>
 void zero::Proxy<T>::execute_simple_operation(Lambda operation)
 {
-    // Snapshot BEFORE any arming, to maintain n_val_eq_zero_ across the write
-    // for an ALREADY-ARMED chunk (0 -> non-zero must decrement it, else the
-    // counter drifts up and manage_full_zero() compresses a non-zero chunk).
-    // Mirrors execute_inplace_operation.
+    // Snapshot BEFORE any arming: an ALREADY-ARMED chunk going 0 -> non-zero must
+    // decrement n_val_eq_zero_, else the counter drifts up and manage_full_zero()
+    // compresses a non-zero chunk. Mirrors execute_inplace_operation.
     // raw-read: write session -- the write/compress handshake keeps compressors off this chunk
     [[maybe_unused]] const bool was_first_value =
         same_value(values_[elem_offset_], static_cast<T>(Chunk<T>::first_value));
@@ -531,9 +524,9 @@ void zero::Proxy<T>::execute_simple_operation(Lambda operation)
 
     if constexpr (chunk_config::use_compression_with_counter)
     {
-        // Armed above at chunk_size - 1, betting the element turns non-zero;
-        // 0 += 0 leaves it at the first value and neither transition below
-        // fires, so the count would stay one short for good. Settle the bet.
+        // Armed above at chunk_size - 1, betting the element turns non-zero; 0 += 0
+        // leaves it at the first value and neither transition below fires, so the
+        // count would stay one short. Settle the bet.
         // raw-read: serial counter mode (no fast block compression, no concurrent pass)
         if (is_first && same_value(values_[elem_offset_], static_cast<T>(Chunk<T>::first_value)))
         {
@@ -564,9 +557,9 @@ void zero::Proxy<T>::execute_simple_operation(Lambda operation)
 
 /// @brief Replay of a plain store (zero): a deferred `+=` / `-=`
 ///        (ProxyBase::arithmetic_assign).
-/// @details Marks the chunk as its direct path does: a `-=` that brings the
-///          last non-zero element back to zero on this path must queue the
-///          chunk, else nothing folds it (zero_or_value and zero_any mark here too).
+/// @details Marks the chunk as its direct path does: a `-=` bringing the last
+///          non-zero element back to zero must queue the chunk, else nothing
+///          folds it.
 /// @pre Called from a flush drain only -- see "The zero::Proxy replay bodies" above.
 template <typename Derived, typename T, bool Enabled>
 template <typename Lambda>
@@ -599,11 +592,10 @@ void zero::Proxy<T>::execute_inplace_operation(Lambda operation)
     [[maybe_unused]] T v_old  = T{};
 
     // A compressed chunk the operation leaves at the first value (0 += 0, 0 &= x,
-    // 0 <<= k, 0 |= 0, ...) has nothing to write: do not materialise it. The
-    // operation (a pure function of the element) is tried on the constant. In every
-    // build: with fast block compression a materialised chunk whose element goes
-    // 0 -> 0 is never queued (should_mark needs old != 0 && new == 0), so it would
-    // hold its buffer for good.
+    // 0 <<= k, ...) is not materialised: the operation (a pure function of the
+    // element) is tried on the constant. In every build: with fast block
+    // compression a materialised chunk whose element goes 0 -> 0 is never queued
+    // (should_mark needs old != 0 && new == 0), so it would hold its buffer for good.
     if (is_val)
     {
         auto probe = static_cast<T>(Chunk<T>::first_value);
@@ -621,10 +613,10 @@ void zero::Proxy<T>::execute_inplace_operation(Lambda operation)
 
     if (is_val)
     {
-        // Through Proxy::create_value(), NOT chunk.create_value() directly: the
-        // wrapper pins the ambient geometry to THIS array's chunk_size() first.
-        // A direct call pops the reuse list of whichever array wrote last, a
-        // buffer of the wrong size when two geometries are alive.
+        // Through Proxy::create_value(), NOT chunk.create_value(): the wrapper pins
+        // the ambient geometry to THIS array's chunk_size(). A direct call pops the
+        // reuse list of whichever array wrote last, a buffer of the wrong size when
+        // two geometries are alive.
         create_value();
 
         if constexpr (chunk_config::use_compression_with_counter)
@@ -744,9 +736,8 @@ void zero::Proxy<T>::apply_compound_operation(InT<U> operand, BinaryOp op)
             if (!op_keeps_value(op, zero, operand))
             {
                 // A zero the operation does not keep (0 / 0, 0 * inf: NaN;
-                // 0 * -1: -0.0). Serial: the result is op(zero, operand),
-                // written as an assignment, which keeps the zero count and
-                // materialises the chunk.
+                // 0 * -1: -0.0). Serial: op(zero, operand) written as an
+                // assignment, which keeps the zero count and materialises the chunk.
                 static_cast<void>(assign_impl<T>(static_cast<T>(op(zero, static_cast<T>(operand)))));
             }
         }
@@ -805,18 +796,17 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const
 
     if (const auto sz_before = static_cast<int>(vec_tuple.size()); Base::should_trigger_compression(sz_before, szm))
     {
-        // Drain this rank's deferred ops first: they must be applied before
-        // their chunks are compressed. Do not RETURN when the rank has any
-        // before the flag below is cleared: the rank would stay dangerous and
-        // every write would take run_slow_path(), which skips the backlog drain.
+        // Drain this rank's deferred ops first: they must be applied before their
+        // chunks are compressed. Do not RETURN when the rank has any before the
+        // flag below is cleared: it would stay dangerous and every write would take
+        // run_slow_path(), which skips the backlog drain.
         static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
 
         std::atomic_thread_fence(std::memory_order_seq_cst);
 
         Chunk<T>::make_block_compression(thr_rank, this->self());
     }
-    // Looked at, whether or not there was work: clear the flag. See
-    // mark_list_dangerous_for_thread.
+    // Looked at, work or not: clear the flag. See mark_list_dangerous_for_thread.
     CompressionManagerType::mark_list_safe_for_thread(thr_rank);
 }
 
@@ -858,14 +848,13 @@ template <typename Derived, typename T, bool Enabled>
 zero::ProxyFastCompPolicy<Derived, T, Enabled>::get_array_id_async(auto*                               ctx,
                                                                    [[maybe_unused]] ArrayKey<Chunk<T>> ptr) noexcept
 {
-    // The context's array_id, captured at enqueue: the one the replay proxy
-    // is armed with (make_proxy_with_info), without a registry scan per
-    // replayed op. Check builds compare it with the registry while the
-    // array is still registered.
+    // The context's array_id, captured at enqueue, the one the replay proxy is
+    // armed with (make_proxy_with_info): no registry scan per replayed op. Check
+    // builds compare it with the registry while the array is still registered.
     if constexpr (build_config::any_check)
     {
-        // Once per (array, array_id) and registry generation, not per replayed
-        // op: see verify_once_per_generation().
+        // Once per (array, array_id) and registry generation: see
+        // verify_once_per_generation().
         const int array_id = ctx->array_id;
         internal::verify_once_per_generation(
             ptr, std::pair{ptr, array_id},
@@ -943,16 +932,16 @@ zero::Proxy<T>::operator T() const noexcept
 
     if constexpr (build_config::threaded)
     {
-        // chunk_size_frozen_ != 0: a replay proxy whose ptr_on_array may
-        // dangle (see ProxyBase::chunk_size_frozen_) -- never dereference it;
-        // it runs inside a flush, so go straight to the gated read.
+        // chunk_size_frozen_ != 0: a replay proxy whose ptr_on_array may dangle
+        // (ProxyBase::chunk_size_frozen_), never dereferenced; it runs inside a
+        // flush, so go straight to the gated read.
         if (chunk_size_frozen_ == 0U && ptr_on_array_ != nullptr) [[likely]]
         {
             if (!chunk_config::concurrent_passes || !ptr_on_array_->is_chunk_dirty(chunk_index_)) [[likely]]
             {
-                // A pure read, like element_at: inside a ReadSection, or a
-                // pass in the region may release the buffer between the
-                // pointer load and the element load (read_reclaim.h).
+                // A pure read, like element_at: inside a ReadSection, or a pass in
+                // the region may release the buffer between the pointer load and
+                // the element load (read_reclaim.h).
                 const read_reclaim::ReadSection section;
                 // Optimistic reads: read again if a grace period began meanwhile --
                 // values_ is the chunk's pointer, reloaded (acquire) by each [].

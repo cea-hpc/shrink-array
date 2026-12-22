@@ -21,29 +21,28 @@
  * @brief A ladder of fixed-size buckets, for allocations too small to deserve a
  *        slab allocator of their own.
  *
- * fast_alloc::SizeClassLadder holds fifteen fast_alloc::TCTypeAllocatorEBC buckets, 4 bytes to
- * 65536, and routes a request to the smallest one that fits. A larger request
- * is not an error: the lookup returns null and the caller falls back to malloc,
- * hence the free path's bool -- "the ladder took it" or "it was never mine".
+ * fast_alloc::SizeClassLadder holds fifteen fast_alloc::TCTypeAllocatorEBC buckets,
+ * 4 bytes to 65536, and routes a request to the smallest that fits. For a larger
+ * one the lookup returns null and the caller uses malloc; hence the free path's
+ * bool.
  *
  * @par Who uses it
- * fast_alloc::TypeAllocator, hence InPayloadSlab's `operator new` (slab HEADER objects, not
- * payloads; serial builds only, tc_allocator.cpp), and fast_alloc::BlkAllocator, the entry
- * point for code outside the library.
+ * fast_alloc::TypeAllocator (InPayloadSlab's `operator new`: slab headers, not
+ * payloads; serial builds only, tc_allocator.cpp) and fast_alloc::BlkAllocator,
+ * the entry point for outside code.
  *
  * @par Threading
  * A bucket is not thread-safe: every ladder access inside a parallel region
- * holds ladder_mutex(). To keep frees from serialising, a freed block is
- * batched in a per-thread fast_alloc::FreeBatch, released at once when the batch fills.
+ * holds ladder_mutex(). A freed block is batched per thread in a
+ * fast_alloc::FreeBatch, released at once when it fills.
  *
- * Allocation and free hold the same mutex, so they exclude each other. It is
- * the ladder's own (it replaced `omp critical(fast_alloc_ladder)`, threads
- * branch step 2): never shared with a lock of the caller's, and not reentrant
- * -- nothing that runs under it may allocate from or free to the ladder.
+ * ladder_mutex() is the ladder's own (not `omp critical(fast_alloc_ladder)`):
+ * never shared with a lock of the caller's, and not reentrant -- nothing run
+ * under it may allocate from or free to the ladder.
  *
  * @par Configuration
  * The macros are read in alloc_config.h; the bodies branch with `if constexpr`.
- * What still has to be a directive, and why, is written at each site.
+ * Each remaining directive is explained at its site.
  */
 
 #include <array>   // std::array
@@ -67,16 +66,15 @@ namespace fast_alloc
 /**
  * @brief A per-thread batch of blocks freed but not yet returned to the ladder.
  *
- * @details A free inside a parallel region only records the block here; the
- *          batch is handed back when it fills -- one critical section instead
- *          of one per free.
+ * @details A free inside a parallel region only records the block; the batch is
+ *          handed back when full, in one critical section.
  *
  * @note One instance exists, SizeClassLadder::free_batch().
  *
- * @warning A batch that is still filling holds blocks that are free but not
- *          reusable: they belong to no bucket's free list until the flush.
+ * @warning Blocks in a filling batch are free but on no bucket's free list until
+ *          the flush.
  *
- * @warning The per-rank arrays are sized ONCE (#n_thr = FAST_ALLOC_PMP_MAX_THREADS,
+ * @warning The per-rank arrays are sized once (#n_thr = FAST_ALLOC_PMP_MAX_THREADS,
  *          before main) and indexed unchecked: callers must bound the rank
  *          (try_free_block() frees a rank >= #n_thr's blocks at once).
  */
@@ -92,8 +90,7 @@ class FreeBatch
     using IntMaxFreeElem  = std::array<int, max_free_elem>;   ///< One rank's batched sizes.
     using VoidMaxFreeElem = std::array<void*, max_free_elem>; ///< One rank's batched blocks.
 
-    /// @brief Allocates the four per-thread arrays, sized by FAST_ALLOC_PMP_MAX_THREADS.
-    ///        A serial build allocates nothing (pointers stay null, never reached).
+    /// @brief Allocates the four per-thread arrays (none in a serial build).
     FreeBatch();
 
     /// @brief Frees them. Does NOT release blocks still held in a batch.
@@ -108,15 +105,14 @@ class FreeBatch
     /**
      * @brief Record one freed block, if the batch still has room.
      * @param ptr The block.
-     * @param sz Its size, needed to route it to the right bucket at flush time.
+     * @param sz Its size, to route it to its bucket at flush time.
      * @param thr_rank The calling thread's rank.
-     * @return TRUE when the batch is FULL and @p ptr was NOT recorded -- the
-     *         caller must then free @p ptr itself and flush the batch. False
-     *         means it was taken.
+     * @return TRUE when the batch is FULL and @p ptr was NOT recorded: the caller
+     *         must then free @p ptr itself and flush the batch.
      * @note The return reads "did this overflow", not "did this succeed".
      *
-     * @note NOT const, like reset(): both mutate the batch, through member
-     *       pointers, which is the only reason const would compile.
+     * @note Not const, like reset(): both mutate the batch (through member
+     *       pointers, so const would compile).
      */
     bool push_back(void* ptr, int sz, int thr_rank);
 
@@ -130,17 +126,16 @@ class FreeBatch
     IntMaxFreeElem*  batched_sizes{nullptr};  ///< Per rank: their sizes.
     int*             n_batched{nullptr};      ///< Per rank: how many are batched.
 
-    /// @brief Ranks the four arrays were sized for (FAST_ALLOC_PMP_MAX_THREADS at
-    ///        construction); 0 in a serial build, which allocates nothing.
+    /// @brief Ranks the arrays were sized for; 0 in a serial build.
     int n_thr = 0;
 };
 
 /**
  * @brief The bucket ladder itself, and the entry points that walk it.
  *
- * @details All static: one ladder per process. The class scopes the buckets and
- *          is the base of the front ends (fast_alloc::BlkAllocator by size,
- *          fast_alloc::FixedSizeAllocator by type).
+ * @details All static: one ladder per process. Base of the front ends
+ *          (fast_alloc::BlkAllocator by size, fast_alloc::FixedSizeAllocator by
+ *          type).
  *
  * @note The `*Int` methods are the bare lookup; the others add the size bound
  *       and, in a parallel region, the critical section. Call the outer ones.
@@ -148,8 +143,8 @@ class FreeBatch
 class SizeClassLadder
 {
   public:
-    // Per-thread batching of freed blocks: threaded free path only, declared in
-    // every build so that body type-checks serially.
+    // Threaded free path only; declared in every build so that bodies type-check
+    // serially.
 
     /// @brief Return thread @p thr_rank's batched blocks to the ladder.
     /// @warning Does NOT reset the batch; the caller must call
@@ -157,10 +152,9 @@ class SizeClassLadder
     static void clear_free_batch(int thr_rank);
 
     /// @brief Flush every thread's batch and reset it.
-    /// @warning Quiescent point only: no rank may be freeing meanwhile (no
-    ///          ladder_mutex() here). Called by the chunk library's OMPT
-    ///          parallel_end callback, so a region's parked blocks do not
-    ///          outlive it.
+    /// @warning Quiescent point only: no rank may be freeing (no ladder_mutex()
+    ///          here). Called by the chunk library's OMPT parallel_end callback,
+    ///          so a region's parked blocks do not outlive it.
     static void clear_free_batch();
 
     /// @brief The ladder's buckets, smallest first: element sizes 4 << i bytes.
@@ -184,40 +178,34 @@ class SizeClassLadder
     static constexpr std::size_t n_buckets = std::tuple_size_v<Ladder>;
 
     /// @brief Largest size the ladder serves, in bytes: its top bucket's.
-    ///        Past it, get_block_alloc() returns null and the caller uses malloc.
-    /// @note `int`: try_free_block() compares an `int` size with it, the front ends a
-    ///       `size_t` one, and neither mixes signedness against a variable.
+    /// @note `int`: compared with `int` and `size_t` sizes, neither mixing signedness against a variable.
     static constexpr int max_const_block_size = 65536;
 
     /**
      * @brief The ladder: one bucket per size class, 4 bytes up to 65536.
      *
-     * @details Block size grows with element size so a bucket always holds a
-     *          useful number of elements -- 1 MiB up to the 512-byte class,
-     *          then doubling to 16 MiB at 8192 bytes, 16 MiB up to 32768, and
-     *          32 MiB for the 65536-byte one.
+     * @details Block size grows with element size so a bucket holds a useful
+     *          number of elements: 1 MiB up to the 512-byte class, doubling to
+     *          16 MiB at 8192 bytes, 16 MiB up to 32768, 32 MiB for 65536.
      *
      * @warning IMMORTAL, and the leak is deliberate: see the comment below.
      */
-    // IMMORTAL: a never-deleted heap object, like the arenas in slab_arena.h
-    // (rationale there). These buckets allocate InPayloadSlab HEADER objects
-    // (TypeAllocator<InPayloadSlab>). Do not make it a plain static: its exit-time
-    // destruction is unordered against other units' statics, e.g. a never-used
-    // variant's ChunkBase::allocator_pool_serial_, whose destructor would then
-    // walk already-unmapped memory.
+    // IMMORTAL, like the arenas in slab_arena.h (rationale there). These buckets
+    // allocate InPayloadSlab headers. A plain static would be destroyed at exit in
+    // no order relative to other units' statics, e.g. a never-used variant's
+    // ChunkBase::allocator_pool_serial_, whose destructor would then walk unmapped
+    // memory.
     //
-    // A function-local static, not a `static inline Ladder& = *new Ladder()`
-    // member: that reference is DYNAMICALLY initialised only in the units that
-    // include this header, so a global array built from another unit could see
-    // a null ladder. The local static is built at first use, whatever the order.
+    // Function-local, not a `static inline Ladder& = *new Ladder()` member: that
+    // reference is dynamically initialised only in units that include this header,
+    // so a global array built from another unit could see a null ladder.
     [[nodiscard]] static Ladder& buckets()
     {
         static auto* const ladder = new Ladder();
         return *ladder;
     }
 
-    /// @brief The bucket get_block_alloc_int() / free_block_with_int() use for
-    ///        @p sz bytes: the smallest that holds it, the top one past 32768.
+    /// @brief The bucket serving @p sz bytes: the smallest that holds it, the top one past 32768.
     [[nodiscard]] static constexpr std::size_t bucket_index(unsigned int sz) noexcept
     {
         if (sz <= 4)
@@ -233,10 +221,9 @@ class SizeClassLadder
     /**
      * @brief Take a block of at least @p sz bytes from the ladder.
      * @param sz Requested size in bytes.
-     * @return The block, or NULL when @p sz exceeds max_const_block_size --
-     *         which is not a failure, it means "too big for the ladder" and the
-     *         caller should fall back to malloc.
-     * @note Takes the critical section when called inside a parallel region.
+     * @return The block, or NULL when @p sz exceeds max_const_block_size: the
+     *         caller then falls back to malloc.
+     * @note Takes the critical section inside a parallel region.
      */
     static void* get_block_alloc(unsigned int sz);
 
@@ -244,10 +231,9 @@ class SizeClassLadder
      * @brief Give a block back to the ladder.
      * @param sz The size it was requested with.
      * @param ptr The block.
-     * @return TRUE if the ladder took it; FALSE if @p sz is past the top bucket,
-     *         meaning the block came from malloc and the caller must free it.
-     * @note Inside a parallel region the block is batched rather than returned
-     *       immediately. @see FreeBatch
+     * @return TRUE if the ladder took it; FALSE if @p sz is past the top bucket:
+     *         the block came from malloc and the caller must free it.
+     * @note Inside a parallel region the block is batched. @see FreeBatch
      */
     static bool try_free_block(int sz, void* ptr);
 
@@ -265,18 +251,16 @@ class SizeClassLadder
     template <typename F>
     static decltype(auto) with_bucket(std::size_t bucket, F&& func);
 
-    /// @brief The per-thread batches. IMMORTAL and built at first use, like the
-    ///        ladder: a global array frees through them before main and after
-    ///        it returns.
+    /// @brief The per-thread batches. IMMORTAL, built at first use: a global array
+    ///        frees through them before main and after it returns.
     [[nodiscard]] static FreeBatch& free_batch()
     {
         static auto* const batches = new FreeBatch();
         return *batches;
     }
 
-    /// @brief The lock of the ladder inside a parallel region (see Threading
-    ///        at the top of this file). IMMORTAL and built at first use, like
-    ///        the ladder it guards, for the same reason.
+    /// @brief The ladder's lock inside a parallel region (see Threading above).
+    ///        IMMORTAL, built at first use, like the ladder.
     [[nodiscard]] static std::mutex& ladder_mutex()
     {
         static auto* const mutex = new std::mutex();
@@ -292,15 +276,14 @@ static_assert(SizeClassLadder::bucket_index(SizeClassLadder::max_const_block_siz
 /**
  * @brief Ladder front end that falls back to malloc, by size. PUBLIC API.
  * @details Try a bucket; past the top of the ladder, int_alloc()/int_free().
- *          free_block() works out which from the size again.
+ *          free_block() works out which from the size.
  *
- *          Two pairs, never mixed: alloc_block()/free_block(size) when the
- *          caller knows the size at free time, alloc_array()/free_array() when it
- *          does not (a `fast_alloc::alignment`-byte header keeps it as a
- *          size_t). Every size is compared with the ceiling in size_t, before
- *          any narrowing.
+ *          Two pairs, never mixed: alloc_block()/free_block(size) when the size
+ *          is known at free time, alloc_array()/free_array() when it is not (a
+ *          header of `fast_alloc::alignment` bytes keeps it as a size_t). Sizes
+ *          are compared with the ceiling in size_t, before any narrowing.
  *          Thread-safety: within ONE team of the backend only, no nesting, no
- *          other threads -- a thread is its pmp::thread_rank() (two teams share
+ *          other threads: a thread is its pmp::thread_rank() (two teams share
  *          ranks, hence batches), and outside a region no lock is taken.
  *
  *          Not called by shrink-array: the entry point for outside code,
@@ -319,9 +302,8 @@ struct BlkAllocator : public SizeClassLadder
 
     /**
      * @brief A block of @p size bytes that remembers its own size.
-     * @return A pointer past a header of `fast_alloc::alignment` bytes holding @p size,
-     *         so free_array() needs no size argument. The alignment padding is
-     *         what makes the returned pointer suitably aligned.
+     * @return An aligned pointer past a header of `fast_alloc::alignment` bytes
+     *         holding @p size, so free_array() needs no size argument.
      */
     static void* alloc_array(size_t size);
 
@@ -334,11 +316,11 @@ struct BlkAllocator : public SizeClassLadder
  *
  * @tparam ElemT The type whose `sizeof` is the block size.
  *
- * @details Same fallback as fast_alloc::BlkAllocator. The size is a constant, so
+ * @details Same fallback as fast_alloc::BlkAllocator; the size is constant, so
  *          bucket_index() folds.
  *
- *          The library's one instantiation is TypeAllocator<InPayloadSlab> (slab
- *          headers, serial builds only); chunks and their buffers never come here.
+ *          The one instantiation is TypeAllocator<InPayloadSlab> (slab headers,
+ *          serial builds only); chunks and their buffers never come here.
  */
 template <typename ElemT>
 class FixedSizeAllocator : private SizeClassLadder

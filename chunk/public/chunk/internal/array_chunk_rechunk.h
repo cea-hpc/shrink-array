@@ -18,20 +18,13 @@
 
 /**
  * @file array_chunk_rechunk.h
- * @brief Runtime geometry change (re-chunk) — a CHUNK_DYNAMIC-only concern,
- *        isolated in its own mixin so it vanishes from a static-geometry build.
+ * @brief Runtime geometry change (re-chunk), a CHUNK_DYNAMIC-only mixin.
  *
- * @details Re-chunking means moving an array from a chunk size S to another size
- *          S'. That is only meaningful when the geometry is a runtime value
- *          (DynamicChunkSize / -DCHUNK_DYNAMIC): with the compile-time geometry
- *          the size is baked into every shift and mask, so there is nothing to
- *          change.
- *
- *          RechunkSupport<Derived, chunk_dynamic> splits it in two: the dynamic
- *          specialisation carries the real algorithm, the static one keeps the
- *          same signatures as no-ops. Both inherit the @c rechunk_* hooks'
- *          base defaults (RechunkHookDefaults), because the derived arrays
- *          override them unconditionally.
+ * @details Moves an array from a chunk size S to S'. Only the dynamic geometry
+ *          (DynamicChunkSize / -DCHUNK_DYNAMIC) allows it: the static one bakes the
+ *          size into every shift and mask. RechunkSupport<Derived, false> keeps the
+ *          same signatures as no-ops; both inherit the @c rechunk_* defaults
+ *          (RechunkHookDefaults), which the derived arrays override.
  *
  * @see array_chunk_rechunk_inline.h for rechunk_to() and rechunk_all_to()
  * @see array_chunk_rechunk_refill.h for the refill (rechunk_refill())
@@ -57,13 +50,10 @@ template <typename Derived, bool Dynamic = build_config::chunk_dynamic>
 class RechunkSupport;
 
 /**
- * @brief Base defaults for the rechunk_* hooks, shared by both specialisations.
+ * @brief No-op defaults of the rechunk_* hooks, shared by both specialisations.
  *
- * @details No-ops that suit a variant with no deferred candidates / no
- *          second_value / no registry. Each zero::Array* overrides the ones it
- *          needs (they are hidden, not virtual — resolved via CRTP self()).
- *          Kept here so a variant only defines what differs; present in a
- *          static build too, so the derived overrides stay valid declarations.
+ * @details Each zero::Array* hides (CRTP self(), not virtual) the ones it needs.
+ *          Present in a static build too, so the overrides stay valid.
  *
  * @tparam Derived the concrete array type.
  */
@@ -115,41 +105,35 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
     /**
      * @brief Re-chunk this array to a new geometry S' (sequential, quiescent point).
      *
-     * @details Shared by zero::Array / zero_or_value::Array / zero_any::Array via CRTP; the
-     *          per-variant differences live in the rechunk_* hooks. The delicate
-     *          invariants are documented once, in the body.
-     *
-     *          Build a FRESH array at S', refill it through the normal write path,
-     *          then SWAP storage + identity with *this. Do not resize in place: the
-     *          library assumes geometry is immutable after construction (frozen
-     *          size, cached proxy pointers, deferred-compression state). After the
-     *          swap *this carries the S' storage under tmp's array_id, and tmp
-     *          destroys the old identity+geometry on scope exit.
+     * @details Builds a fresh array at S', refills it through the normal write path,
+     *          then swaps storage and identity with *this; tmp destroys the old ones.
+     *          Not resized in place: the library assumes the geometry is immutable
+     *          after construction (frozen size, cached proxy pointers, deferred
+     *          compression state). The invariants are documented in the body.
      *
      *          Hooks (see each zero::Array*):
-     *          - rechunk_drop_candidates() — remove this array's queued
+     *          - rechunk_drop_candidates(): remove this array's queued
      *            compression candidates by array_id
-     *          - rechunk_drain_reuse_list(new_size) — drain the S' reuse free-list
+     *          - rechunk_drain_reuse_list(new_size): drain the S' reuse free-list
      *            (its buffers were sized for an older geometry)
-     *          - rechunk_capture_state() -> T — variant state to carry across
+     *          - rechunk_capture_state() -> T: variant state to carry across
      *            (e.g. zero_or_value's array-level second_value)
-     *          - rechunk_seed_fresh(state) — apply that state to the fresh array
-     *          - rechunk_swap_identity(tmp) -> bool — swap array_id member (if any)
+     *          - rechunk_seed_fresh(state): apply that state to the fresh array
+     *          - rechunk_swap_identity(tmp) -> bool: swap array_id member (if any)
      *            + registry entry (swap_keys/entries)
-     *          - rechunk_reown_after_swap(tmp,state) — post-swap fixup (zero_or_value
+     *          - rechunk_reown_after_swap(tmp,state): post-swap fixup (zero_or_value
      *            re-owns its array_info_map_ entry so it doesn't dangle when tmp dies)
      *
      * @param new_size the new chunk size (a power of two or a multiple of 64)
      * @throws std::bad_alloc when a per-chunk table or a working buffer cannot be
      *         allocated: the array keeps its elements, size, capacity and chunk size (an
-     *         empty one may lose the capacity it had reserved). Element buffers are
-     *         another matter: running out of them is fatal, as on any write.
+     *         empty one may lose its reserved capacity). Running out of element
+     *         buffers is fatal, as on any write.
      * @warning Restores the previously active geometry on exit; see
      *          rechunk_all_to for what the caller must do afterwards.
      * @warning Invalidates EVERY outstanding proxy of this array (from
-     *          operator[] or a compound operator): the storage they refer to is
-     *          swapped out and destroyed with tmp. A RechunkDecider may call
-     *          this on the user's behalf, so a proxy must not be held across an
+     *          operator[] or a compound operator). A RechunkDecider may call this
+     *          on the user's behalf, so a proxy must not be held across an
      *          advisor tick either.
      */
     void rechunk_to(unsigned int new_size);
@@ -157,31 +141,29 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
     /**
      * @brief Refill @p tmp from *this across a geometry change.
      *
-     * @details Chunk-level rebuild: each new chunk is rebuilt from the old
-     *          chunks its span covers, in parallel over the new chunks (schedule
-     *          guided,16) and, with the fast allocator in a threaded build, in
-     *          slices with a drain between them (up to 16; one for BitArray). A span
-     *          whose sources are all at the first value stays compressed; a zero_any
-     *          span whose sources are all the same second constant gets that constant
-     *          installed without a buffer; the others are read from *this at OLD and
-     *          filled through copy_range() at NEW, then folded back at once when every
-     *          source was a constant (zero_or_value, zero_any). In a threaded build
-     *          every variant but BitArray releases each source chunk as soon as it has
-     *          been transcribed. Runs at a quiescent serial point: rechunk_to() has
-     *          flushed the deferred ops.
+     * @details Each new chunk is rebuilt from the old chunks its span covers, in
+     *          parallel (guided,16) and, with the fast allocator in a threaded build,
+     *          in slices with a drain between them (up to 16; one for BitArray). A
+     *          span all at the first value stays compressed; a zero_any span all at
+     *          the same second constant gets it installed without a buffer; the
+     *          others are copied with copy_range(), then folded back at once when
+     *          every source was a constant (zero_or_value, zero_any). In a threaded
+     *          build every variant but BitArray releases each source chunk once
+     *          transcribed. Quiescent serial point: rechunk_to() has flushed the
+     *          deferred ops.
      *
      * @param tmp the fresh array at the NEW geometry, to be filled
      * @param old_size chunk size of *this (the read side)
      * @param new_size chunk size of @p tmp (the write side)
      * @param old_key the allocator key of *this's storage: the set whose slabs
-     *        the slice boundaries recycle (rechunk_to() knows it already)
+     *        the slice boundaries recycle
      *
      * @note A new chunk that gets a buffer must be ARMED by a real proxy write
-     *       (the lazy per-chunk pointers: second_value_slot, compression
-     *       bookkeeping), which copy_range() does; an unarmed chunk is double-freed
-     *       by the later compression/clear (only at scale: rechunk_validation is
-     *       too small to show it). The skipped first-value spans need no arming, and the
-     *       zero_any install commits what a type-2 compression does, with no buffer.
+     *       (lazy per-chunk pointers: second_value_slot, compression bookkeeping),
+     *       which copy_range() does; an unarmed chunk is double-freed by the later
+     *       compression/clear (only at scale: rechunk_validation is too small to
+     *       show it). Skipped first-value spans need no arming, and the zero_any
+     *       install commits what a type-2 compression does, with no buffer.
      */
     void rechunk_refill(Derived& tmp, int old_size, int new_size, unsigned int old_key);
 
@@ -199,11 +181,9 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
     /**
      * @brief Re-chunk EVERY live array of this variant to @p new_size (quiescent point only).
      *
-     * @details Iterates the per-type registry (like
-     *          DirtyBitsetSupport::clear_all_dirty_bitsets). For a GLOBAL re-chunk
-     *          where all arrays must share one geometry: the allocation path reads
-     *          the process-wide t_active, so mixed per-array geometries would
-     *          misfit a materialising write.
+     * @details Iterates the per-type registry. For a GLOBAL re-chunk: the allocation
+     *          path reads the process-wide t_active, so mixed per-array geometries
+     *          would misfit a materialising write.
      *
      * @param new_size the geometry every array should end up with
      * @throws std::bad_alloc as rechunk_to(): the arrays done stay at @p new_size, the
@@ -216,14 +196,13 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
     static void rechunk_all_to(unsigned int new_size);
 
   private:
-    /// The refill of one re-chunk (array_chunk_rechunk_refill.h): nested, so it
-    /// has the access the arrays' friendship gives this mixin.
+    /// The refill of one re-chunk (array_chunk_rechunk_refill.h): nested, to share
+    /// the access the arrays' friendship gives this mixin.
     class Refill;
 
     /**
-     * @brief Give back the slabs of the geometry this array has just left:
-     *        every rank's (@p old_key, @p old_size) set, and the shared key-0
-     *        pool, in one sweep (fast allocator under threads only).
+     * @brief Sweep the empty slabs of the geometry this array left: every rank's
+     *        @p old_key set and the shared key-0 pool (fast allocator under threads).
      * @param old_key the allocator key the old storage was built under
      * @param old_size the old chunk size
      */
@@ -242,10 +221,8 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
 /**
  * @brief Static specialisation: the same surface, inert.
  *
- * @details With a compile-time chunk size there is no geometry to move to, so
- *          rechunk_to()/rechunk_all_to()/rechunk_refill() do nothing. They are
- *          kept (rather than removed) because call sites — the re-chunk decider,
- *          the manager, the benches — are written once for both modes.
+ * @details Kept so that call sites (re-chunk decider, manager, benches) are written
+ *          once for both modes.
  */
 template <typename Derived>
 class RechunkSupport<Derived, false> : public RechunkHookDefaults<Derived>
