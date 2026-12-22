@@ -582,7 +582,7 @@ bool ChunkSizeScan<Arr>::window_value(int64_t a0, int64_t a1, int64_t chunk_idx,
         ok = part_value(cc, p0, p1, chunk_idx, runs, part);
         if (ok && has_v)
         {
-            ok = part == val;
+            ok = same_value(part, val);
         }
         val   = part;
         has_v = true;

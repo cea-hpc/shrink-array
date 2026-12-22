@@ -351,6 +351,9 @@ the tag's checksum to the recipe.
 - `CHUNK_LOG=rechunk=debug`: the churn trace divides by the phases that ran. The phases ended by
   `finalize_parallel_phase()`, hence by `parallel_phase()`, were not counted, and the trace gave the
   chunks of several phases as those of one.
+- `ChunkSizeAdvisor`: a candidate chunk that would hold -0.0 beside +0.0 is no longer forecast as
+  compressed, and one full of the same NaN is. The advisor compared with `==`, a compression
+  compares the bits.
 - `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
   number of elements to bytes, and a type's slabs always hold its largest buffer.
 - `Runtime::force_compression()`: a thread reading while it ran could get a value the element
