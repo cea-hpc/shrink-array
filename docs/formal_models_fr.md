@@ -182,7 +182,11 @@ comme `PassScope` -- barrière lourde, puis chaque slot, les impairs jusqu'à ce
 puis le compteur de débordement -- et recycle le bloc, modélisé par une écriture de poison (la
 valeur qu'un autre chunk y mettrait) suivie du `free`. `OVERFLOW_READER` envoie un lecteur sur le
 chemin du compteur partagé d'un programme qui a plus de threads lecteurs que
-`CHUNK_READ_RECLAIM_SLOTS`. Les propriétés : un lecteur ne déréférence jamais un tampon libéré, ne
+`CHUNK_READ_RECLAIM_SLOTS`. `SLOT_HANDOFF` modélise les slots rendus : chaque lecteur prend le
+plus petit slot libre parmi `NSLOTS`, relève la marque haute que la passe parcourt, et rend le slot
+en se terminant, pour qu'un autre reprenne son numéro de séquence ; celui qui n'en trouve pas passe
+par le débordement. La boucle bornée sur la marque tient lieu de celle de la bibliothèque : écrite
+sans borne, GenMC signale une violation de vivacité sur une itération qui sort. Les propriétés : un lecteur ne déréférence jamais un tampon libéré, ne
 lit jamais une valeur que le chunk n'a jamais tenue, et la période de grâce se termine.
 
 | cas | attendu | verdict | exécutions |
@@ -190,6 +194,7 @@ lit jamais une valeur que le chunk n'a jamais tenue, et la période de grâce se
 | source, 2 lecteurs ; 3 lecteurs ; une lecture chacun, vivacité vérifiée | passe | passe | 25 ; 125 |
 | source, 2 lectures par lecteur ; 3 lectures ; 3 lecteurs × 2 lectures | passe | passe | 225 ; 1 089 ; 3 375 |
 | source, lecteur en débordement ; avec 2 lectures | passe | passe | 15 ; 90 |
+| `SLOT_HANDOFF` : 2 lecteurs, 1 slot ; 2 lectures ; 3 lecteurs, 2 slots | passe | passe | 68 ; 316 ; 8 868 |
 | `MUT_ENTER_RELAXED`, 2 lectures : l'écriture impaire d'entrée telle qu'elle était -- **F3** | échoue | **accès à une mémoire libérée** | 19 |
 | `MUT_ENTER_RELAXED`, 1 lecture : le trou demande des lectures enchaînées | passe | passe | 25 |
 | `MUT_WAIT_FOR_EVEN`, 2 lectures (l'issue de F3 côté passe, non retenue) | passe | passe | 169 |
@@ -198,6 +203,8 @@ lit jamais une valeur que le chunk n'a jamais tenue, et la période de grâce se
 | `MUT_LEAVE_RELAXED` : l'écriture paire de sortie relaxed au lieu de release | échoue | accès à une mémoire libérée | -- |
 | `SHAPE_ASYMMETRIC_NAKED` : le lecteur sans sa barrière (pas de `membarrier()`) | échoue | accès à une mémoire libérée | -- |
 | `MUT_OVERFLOW_NO_FENCE` : l'annonce de débordement telle qu'elle était -- **F4** | échoue | accès à une mémoire libérée | -- |
+| `MUT_HANDOFF_RELAXED` : le slot rendu et repris en relaxed (`--disable-ipr`) | échoue | accès à une mémoire libérée | -- |
+| `MUT_MARK_AFTER_ANNOUNCE` : la marque haute relevée après la barrière d'annonce | échoue | accès à une mémoire libérée | -- |
 
 Le protocole tient, toutes les mutations sont refusées, et les deux lignes marquées F3 et F4 sont
 la bibliothèque telle qu'elle était avant ce travail (section 8) : refusée telle qu'elle était,

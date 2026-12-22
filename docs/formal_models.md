@@ -172,7 +172,11 @@ the element load, the even exit store (release). One pass run inside a region st
 slot, odd ones until they move, then the overflow counter -- and recycles the block, modelled as a
 poison store (the value another chunk would put there) followed by the free. `OVERFLOW_READER`
 sends one reader down the shared-counter path of a program with more reader threads than
-`CHUNK_READ_RECLAIM_SLOTS`. The properties: a reader never dereferences a freed buffer, never
+`CHUNK_READ_RECLAIM_SLOTS`. `SLOT_HANDOFF` models the slots given back: each reader claims the
+lowest free one of `NSLOTS`, raises the high-water mark the pass walks, and returns the slot when
+it ends, so that another takes over its sequence number; one that finds none takes the overflow.
+The bounded loop on the mark stands for the library's: written unbounded, GenMC reports a
+liveness violation on an iteration that exits. The properties: a reader never dereferences a freed buffer, never
 reads a value the chunk never held, and the grace period terminates.
 
 | case | expected | verdict | executions |
@@ -180,6 +184,7 @@ reads a value the chunk never held, and the grace period terminates.
 | source, 2 readers; 3 readers; one read each, liveness checked | pass | pass | 25; 125 |
 | source, 2 reads per reader; 3 reads; 3 readers x 2 reads | pass | pass | 225; 1,089; 3,375 |
 | source, overflow reader; with 2 reads | pass | pass | 15; 90 |
+| `SLOT_HANDOFF`: 2 readers, 1 slot; 2 reads; 3 readers, 2 slots | pass | pass | 68; 316; 8,868 |
 | `MUT_ENTER_RELAXED`, 2 reads: the odd entry store as it was -- **F3** | fail | **access to freed memory** | 19 |
 | `MUT_ENTER_RELAXED`, 1 read: the hole needs back-to-back reads | pass | pass | 25 |
 | `MUT_WAIT_FOR_EVEN`, 2 reads (the pass-side way out of F3, not taken) | pass | pass | 169 |
@@ -188,6 +193,8 @@ reads a value the chunk never held, and the grace period terminates.
 | `MUT_LEAVE_RELAXED`: the even exit store relaxed instead of release | fail | access to freed memory | -- |
 | `SHAPE_ASYMMETRIC_NAKED`: the reader without its fence (no `membarrier()`) | fail | access to freed memory | -- |
 | `MUT_OVERFLOW_NO_FENCE`: the overflow announce as it was -- **F4** | fail | access to freed memory | -- |
+| `MUT_HANDOFF_RELAXED`: the slot given back and claimed relaxed (`--disable-ipr`) | fail | access to freed memory | -- |
+| `MUT_MARK_AFTER_ANNOUNCE`: the high-water mark raised after the announce fence | fail | access to freed memory | -- |
 
 The protocol holds, every mutation is refused, and the two lines marked F3 and F4 are the
 library as it was before this work (section 8): refused as it was, passing as it is.
