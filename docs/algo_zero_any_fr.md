@@ -124,6 +124,21 @@ l'élément écrit) contiennent déjà la valeur écrite. Sans ce filtre, un chu
 était mis en liste, relu, trouvé non uniforme, retiré, puis remis en liste par l'écriture
 suivante : ~3 µs par écriture sur `shrink_bench_omp_zero_any_256` à 64 threads.
 
+**Une limite connue, laissée telle quelle.** Le filtre est interrogé avant l'écriture. Deux threads qui
+terminent un chunk au même moment, l'un sur son premier élément et l'autre sur son dernier, peuvent
+chacun manquer l'écriture de l'autre : aucun ne met le chunk en liste, et il reste matérialisé bien
+qu'uniforme. Les valeurs sont justes, et `compress()` appelé hors région le compresse. Un correctif a
+été mesuré le 2026-12-22 (l'écriture d'un de ces deux éléments vérifie de nouveau après coup, derrière
+une barrière mémoire complète) et n'a pas été retenu :
+
+- *ce que l'on perd sans lui* : sur Turin, en remplissant 65 536 chunks d'une même valeur, au plus 2
+  sont restés matérialisés (4 Kio sur 128 Mio) et la médiane est 0, sur six répartitions de boucle à
+  32, 160 et 320 threads et avec 64 threads sur 32 cœurs ; seul `schedule(dynamic, 100)`, qui coupe les
+  chunks, en a perdu. `shrink_bench_omp_zero_any_256` finit avec la même mémoire avec et sans le
+  correctif, et aucun gain n'apparaît sur son pic (12 passages de chaque à 32 et 160 threads) ;
+- *ce que coûte le correctif* : `a[i] += x` 4 à 7 % plus lent sur Turin (32 et 160 threads), environ
+  7 % sur Grace (144 threads), avec `access_cost_zero_any_256`.
+
 ## 5. La passe de compression
 
 Même déroulé que pour les autres variantes (réservation des candidats, fenêtre de compression,
