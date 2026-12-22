@@ -64,20 +64,19 @@ namespace shrink_array
 {
 
 template <typename Derived>
-void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
+void zero_any::ArrayImpl<Derived>::rebuild_storage(this Derived& self, IntType sz)
 {
     if (!sz)
     {
         return;
     }
-    if (!this->size_policy_.size())
+    if (!self.size_policy_.size())
     {
         CHUNK_INVARIANT_FAILED("create({} elements): the chunk size is 0 (no geometry set)", sz);
     }
     // Every entry of the tables is initialised just below, BEFORE any refill, so no
     // proxy holds a cached second_value_slot into a table being reallocated.
-    static_cast<Derived&>(*this).resize_storage(sz, [this](int old_count, int count)
-                                                { size_chunk_tables(old_count, count); });
+    self.resize_storage(sz, [&self](int old_count, int count) { self.size_chunk_tables(old_count, count); });
 
     // Per-chunk init: every iteration writes slot i of tables sized just
     // above and nothing else, so it parallelises as is (a serial loop is
@@ -85,7 +84,8 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
     // zero_or_value::Array::rebuild_storage; serial inside a region (the caller
     // need not be the whole team) and below the one threshold,
     // parallel_storage_init::parallel_init_min_chunks.
-    parallel_storage_init::for_each_chunk(chunk_count_, [this](int chunk_index) { init_new_chunk(chunk_index); });
+    parallel_storage_init::for_each_chunk(self.chunk_count_,
+                                          [&self](int chunk_index) { self.init_new_chunk(chunk_index); });
 }
 
 template <typename Derived>

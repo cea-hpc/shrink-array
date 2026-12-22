@@ -519,7 +519,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *
      * @param sz element count to allocate for
      */
-    void rebuild_storage(IntType sz);
+    void rebuild_storage(this Derived& self, IntType sz);
 
     /// @brief Size this array's per-chunk tables from @p old_chunk_count to @p chunk_count
     ///        chunks, and take the second-value registry's reference.
