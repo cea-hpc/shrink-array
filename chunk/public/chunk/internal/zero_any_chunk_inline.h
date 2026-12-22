@@ -939,11 +939,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(ConstSlot* const_slot
 {
     if (this->written())
     {
-        Base::free_values(values_);
-
-        second_value_slot.reset();
-        Derived::set_to_first_value(const_slot);
-        derived().init_values_const_val(const_slot, second_value_slot);
+        compress_to_first(const_slot, second_value_slot);
     }
 }
 
@@ -960,6 +956,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::compress_to_first(ConstSlot
 {
     Base::debug_check_written();
 
+    // CHUNK_STATS: a release, not a compression (block_clear counts those).
+    add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(shrink_array::alloc_chunk_count()));
     Base::free_values(values_);
 
     second_value_slot.reset();
@@ -1047,6 +1045,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int            
     }
 
     inc_chunk_compress<Derived>();
+    add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(shrink_array::alloc_chunk_count()));
     Base::free_values(values_);
     Derived::set_const_val_to_const_val(const_index, const_slot);
 

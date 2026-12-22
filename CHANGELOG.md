@@ -345,6 +345,9 @@ the tag's checksum to the recipe.
 - `finalize_parallel_phase_after_flush()` inside an active region does nothing, as
   `finalize_parallel_phase()`: it ended the enclosing phase under the team's other threads, which
   stopped at their next deferred write or wrote to queues just destroyed.
+- `CHUNK_STATS`, serial builds: `zero_any` counts the bytes its compressions free, and the buffers
+  released with an array. It counted neither: the report showed no byte freed.
+  `pool_accounting_validation` compares the bytes freed with those taken, on every variant.
 - `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
   number of elements to bytes, and a type's slabs always hold its largest buffer.
 - `Runtime::force_compression()`: a thread reading while it ran could get a value the element
