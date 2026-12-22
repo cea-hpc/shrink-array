@@ -34,6 +34,7 @@
 
 #include "chunk/internal/deferred_op_pool.h"           // for reset_all
 #include "chunk/internal/phase_guard.h"                // check-build guard of the phase protocol
+#include "chunk/internal/read_reclaim.h"               // read_reclaim::PassScope (force_compress_all)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::choose_next_phase_protocol
 #include "chunk/phases.h"                              // the declarations of the five phase functions below
 #include "chunk/runtime.h"                             // Runtime::init (ensure_ready)
@@ -316,6 +317,9 @@ bool finalize_barrier_phase()
 
 void TypeStateRegistry::force_compress_all() const
 {
+    // Other threads may be reading (Runtime::force_compression() only forbids
+    // writers): the buffers released wait for a grace period. One for every type.
+    const read_reclaim::PassScope pass_scope;
     for (const auto& elm : get_list_type_chunk())
     {
         elm->force_compress_all();
