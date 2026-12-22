@@ -47,12 +47,12 @@
 #include <cstdint>       // std::uintptr_t, std::uint8_t
 #include <cstdlib>       // std::getenv
 #include <vector>        // std::vector
-#include <mutex>         // std::mutex, std::scoped_lock
+#include <mutex>         // std::mutex, std::scoped_lock, std::unique_lock
 #include <atomic>        // std::atomic, std::memory_order_relaxed
 #include <charconv>      // std::from_chars (CHUNK_RECLAIM_THREADS)
 #include <cstring>       // std::strerror
 #include <string_view>   // std::string_view (reclaim_env_number)
-#include <array>         // std::array (reclaim_gap_count)
+#include <array>         // std::array (reclaim_gap_count, Refused)
 #include <unordered_map> // std::unordered_map
 #include <system_error>  // std::errc (std::from_chars)
 
@@ -544,8 +544,34 @@ class SlabArena
     void recycle_batch(void* const* blocks, std::size_t count, std::size_t size, int rank) noexcept;
 
   private:
+    /// @brief The slabs a recycle_batch() did not take, to warn about once #mtx_ is released.
+    struct Refused
+    {
+        /// @brief One of them.
+        struct Slab
+        {
+            void*       block = nullptr; ///< Its address.
+            std::size_t given = 0;       ///< The size it was handed out at; 0: not a live slab.
+        };
+        std::array<Slab, 8> first{};   ///< The first ones; the others are only counted.
+        std::size_t         count = 0; ///< All of them.
+
+        /// @brief Count @p block, and keep it when there is room.
+        void add(void* block, std::size_t given) noexcept
+        {
+            if (count < first.size())
+            {
+                first[count] = Slab{.block = block, .given = given};
+            }
+            ++count;
+        }
+    };
+
+    /// @brief deallocate() under #mtx_: the size @p block was handed out at, 0 when it is not a live slab.
+    std::size_t deallocate_locked(void* block) noexcept;
+
     /// @brief recycle_batch() under #mtx_; may throw std::bad_alloc, which recycle_batch() reports.
-    void recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank);
+    void recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank, Refused& refused);
 
   public:
     /**

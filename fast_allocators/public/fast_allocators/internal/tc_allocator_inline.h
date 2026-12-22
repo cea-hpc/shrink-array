@@ -64,15 +64,13 @@ inline void TCSlab<Links>::alloc_block(void* block)
         array_bytes_      = 0;
     }
 
-    block_size = static_cast<int>((slab_bytes_ - sizeof(void*)) / static_cast<uintptr_t>(element_size));
+    // Capped before the cast: a slab of 2 GiB of 1-byte elements is past an int.
+    constexpr auto most =
+        static_cast<uintptr_t>(side_links ? static_cast<int>(free_list_end - 1) : std::numeric_limits<int>::max());
+    block_size = static_cast<int>(std::min((slab_bytes_ - sizeof(void*)) / static_cast<uintptr_t>(element_size), most));
 
     if constexpr (side_links)
     {
-        if (block_size > free_list_end - 1)
-        {
-            block_size = free_list_end - 1;
-        }
-
         array_bytes_      = static_cast<std::uint32_t>(link_bytes()); // < 32767 x 2 B < 64 KiB
         array_first_free_ = static_cast<unsigned short*>(slab_meta::allocate(array_bytes_));
     }
@@ -351,13 +349,15 @@ void TCSlabPool<Derived, ElemT, Slab>::init(size_t element_size, uintptr_t reque
     }
     else
     {
+        // new_slab() hands the size in bytes to TCSlab::init() as an int.
+        // Compared before the product, which can wrap back to a small size.
+        if (element_size > static_cast<size_t>(std::numeric_limits<int>::max()) / sizeof(ElementType)) [[unlikely]]
+        {
+            FAST_ALLOC_FATAL("TCSlabPool: an element of {} x {} bytes is past INT_MAX", element_size,
+                             sizeof(ElementType));
+        }
         // A slab is carved in bytes.
         element_size_ = element_size * sizeof(ElementType);
-        // new_slab() hands it to TCSlab::init() as an int.
-        if (element_size_ > static_cast<size_t>(std::numeric_limits<int>::max())) [[unlikely]]
-        {
-            FAST_ALLOC_FATAL("TCSlabPool: element size {} bytes is past INT_MAX", element_size_);
-        }
 
         requested_slab_bytes_ = requested_slab_bytes;
         slab_bytes_           = Slab::slab_bytes_for(requested_slab_bytes);
@@ -668,7 +668,7 @@ void TCTypeAllocator<ElemT>::add_allocated_size(size_t& sum_used_size,
         {
             s_used_size += static_cast<size_t>(node->used_size) * node->element_size;
             s_live_bytes += static_cast<size_t>(node->n_live) * node->element_size;
-            s_blocks += node->block_size;
+            s_blocks += node->slab_bytes();
         }
     }
 

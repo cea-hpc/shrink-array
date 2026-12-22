@@ -332,22 +332,34 @@ inline void SlabArena::deallocate(void* block, std::size_t size) noexcept
     {
         return;
     }
-    const std::scoped_lock lk(mtx_);
-    // Not live: warn, do NOT abort (see @note).
-    unsigned tag = 0;
-    if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
+    std::size_t given = 0; // the size it was handed out at; 0: not a live slab
     {
-        CHUNK_LOG(warn, arena, "{}: double-free/unknown slab {} (size={}) -- ignored", name_, block, size);
-        return; // don't push an unknown slab onto the free-list
+        const std::scoped_lock lk(mtx_);
+        given = deallocate_locked(block);
     }
-    // The size it was handed out at, not the caller's: on another size's list
-    // it would go out again at that size, over its neighbour.
-    const std::size_t given = tag_size(tag);
-    if (given != size) [[unlikely]]
+    // Outside the lock: a program's sink may use the library.
+    if (given == 0)
+    {
+        // Warn, do NOT abort (see @note).
+        CHUNK_LOG(warn, arena, "{}: double-free/unknown slab {} (size={}) -- ignored", name_, block, size);
+    }
+    else if (given != size) [[unlikely]]
     {
         CHUNK_LOG(warn, arena, "{}: slab {} freed at size {}, handed out at {} -- freed at {}", name_, block, size,
                   given, given);
     }
+}
+
+inline std::size_t SlabArena::deallocate_locked(void* block) noexcept
+{
+    unsigned tag = 0;
+    if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
+    {
+        return 0; // don't push an unknown slab onto the free-list
+    }
+    // The size it was handed out at, not the caller's: on another size's list
+    // it would go out again at that size, over its neighbour.
+    const std::size_t given = tag_size(tag);
     bytes_live_ -= given;
     ++dealloc_calls_;
     dealloc_bytes_ += given;
@@ -361,6 +373,7 @@ inline void SlabArena::deallocate(void* block, std::size_t size) noexcept
         // every other out-of-memory of the arenas.
         FAST_ALLOC_FATAL("arena {}: out of memory growing the free list of {}-byte slabs", name_, given);
     }
+    return given;
 }
 
 inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std::size_t size, int rank) noexcept
@@ -369,19 +382,44 @@ inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std
     {
         return;
     }
-    const std::scoped_lock lk(mtx_);
+    Refused refused;
     try
     {
-        recycle_batch_locked(blocks, count, size, rank);
+        const std::scoped_lock lk(mtx_);
+        recycle_batch_locked(blocks, count, size, rank, refused);
     }
     catch (const std::bad_alloc&)
     {
         // noexcept, as deallocate(): reported rather than std::terminate.
         FAST_ALLOC_FATAL("arena {}: out of memory growing the recycled lists of {}-byte slabs", name_, size);
     }
+    if (refused.count == 0) [[likely]]
+    {
+        return;
+    }
+    // Outside the lock, as deallocate()'s.
+    const std::size_t shown = std::min(refused.count, refused.first.size());
+    for (std::size_t i = 0; i < shown; ++i)
+    {
+        if (const auto& [block, given] = refused.first[i]; given == 0)
+        {
+            CHUNK_LOG(warn, arena, "{}: recycle of an unknown/free slab {} (size={}) -- ignored", name_, block, size);
+        }
+        else
+        {
+            CHUNK_LOG(warn, arena, "{}: slab {} recycled at size {}, handed out at {} -- freed at {}", name_, block,
+                      size, given, given);
+        }
+    }
+    if (refused.count > shown)
+    {
+        CHUNK_LOG(warn, arena, "{}: {} more slab(s) of the same batch, unknown or of another size than {}", name_,
+                  refused.count - shown, size);
+    }
 }
 
-inline void SlabArena::recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank)
+inline void
+SlabArena::recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank, Refused& refused)
 {
     auto&      lists    = recycled_[size];
     const auto rank_idx = static_cast<std::size_t>(rank < 0 ? 0 : rank);
@@ -400,15 +438,14 @@ inline void SlabArena::recycle_batch_locked(void* const* blocks, std::size_t cou
         unsigned tag = 0;
         if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
         {
-            CHUNK_LOG(warn, arena, "{}: recycle of an unknown/free slab {} (size={}) -- ignored", name_, block, size);
+            refused.add(block, 0);
             continue;
         }
         if (const std::size_t given = tag_size(tag); given != size) [[unlikely]]
         {
             // Not on this size's recycled lists: freed at the size it was
             // handed out at, as deallocate() does.
-            CHUNK_LOG(warn, arena, "{}: slab {} recycled at size {}, handed out at {} -- freed at {}", name_, block,
-                      size, given, given);
+            refused.add(block, given);
             bytes_live_ -= given;
             ++dealloc_calls_;
             dealloc_bytes_ += given;
@@ -589,8 +626,8 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
 
 inline void SlabArena::report(const char* when) const noexcept
 {
-    const std::scoped_lock lk(mtx_);
-    std::size_t            mapped = 0;
+    std::unique_lock lk(mtx_);
+    std::size_t      mapped = 0;
     for (const auto& region : regions_)
     {
         mapped += (region.end - region.begin);
@@ -605,13 +642,23 @@ inline void SlabArena::report(const char* when) const noexcept
     {
         recycled += block_size * lists.count;
     }
+    const std::size_t n_regions     = regions_.size();
+    const std::size_t live          = bytes_live_;
+    const std::size_t high          = bytes_high_;
+    const auto        allocs        = alloc_calls_;
+    const auto        deallocs      = dealloc_calls_;
+    const std::size_t dealloc_bytes = dealloc_bytes_;
+    const std::size_t in            = recycled_in_;
+    const std::size_t out           = recycled_out_;
+    const std::size_t foreign       = recycled_foreign_;
+    const std::size_t advised       = recycled_advised_;
+    lk.unlock(); // a program's sink may use the library
     // arena=info asked for it (report_all_arenas): a report, written in full.
     CHUNK_LOG_ALWAYS(arena,
                      "{:<6} {:<16} mapped={:8} KiB  live={:8} KiB  high={:8} KiB  freelist={:8} KiB  regions={}  "
                      "allocs={}  deallocs={}  deallocMiB={}  recycled={} KiB (in={} out={} foreign={} advised={})",
-                     name_, when, mapped >> 10U, bytes_live_ >> 10U, bytes_high_ >> 10U, freelist >> 10U,
-                     regions_.size(), alloc_calls_, dealloc_calls_, dealloc_bytes_ >> 20U, recycled >> 10U,
-                     recycled_in_, recycled_out_, recycled_foreign_, recycled_advised_);
+                     name_, when, mapped >> 10U, live >> 10U, high >> 10U, freelist >> 10U, n_regions, allocs, deallocs,
+                     dealloc_bytes >> 20U, recycled >> 10U, in, out, foreign, advised);
 }
 
 inline void* SlabArena::pop_recycled(std::size_t size, int rank) noexcept

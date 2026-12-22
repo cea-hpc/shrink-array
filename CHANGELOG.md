@@ -324,6 +324,21 @@ the tag's checksum to the recipe.
   in no list, and were never compressed afterwards.
 - The compression statistics (`CHUNK_LOG=compress=info`, `CHUNK_STATS`) no longer count the temporary
   array of a `rechunk_to()` given up, nor an empty array with a reserved capacity at each re-chunk.
+- Std backend, and the application's own threads: a thread keeps its rank until its last
+  `thread_local` destructor. An array that is a `thread_local` object of the program could be
+  destroyed under a rank already given to another thread: two threads then used the same per-rank
+  structures, which have no lock.
+- Std backend: a team's size and the schedule of its `for_runtime` loops are read once. Changed by
+  another thread meanwhile, they made a reduction write past its results, or a loop run some
+  iterations twice. A team is capped at 65535 threads.
+- The slab arena writes its warnings and its report outside its lock: a sink (`logging::set_sink`)
+  that uses an array there no longer blocks for ever. `Sink` documents the case left, a fatal record.
+- `CHUNK_LOG_FILE` longer than the path buffer (4 KiB) is refused with a warning; the log was written
+  to a file of the cut name.
+- Serial builds: `compute_sum_allocated_size_tc_alloc()` counts bytes throughout; the slabs of
+  `TCTypeAllocator` were counted in elements. An element size whose product with the type's size
+  wraps is refused, and a value slab of 2 GiB or more no longer gets a negative capacity.
+- Ring log (`CHUNK_RING_LOG_*`): usable from static arrays, and past 2^32 events.
 - `zero_or_value::Array::set_second_value()` on an array already written, serial builds: the chunks
   fold to the new value once filled with it. Their counters still counted the old one, and the
   chunks stayed uncompressed until `compress()`.

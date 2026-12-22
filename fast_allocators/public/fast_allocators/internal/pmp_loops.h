@@ -58,6 +58,7 @@
 // Standard library and <omp.h> only: chunk's std-alloc build installs this
 // file with svalloc.h and singleton.h (chunk/CMakeLists.txt).
 
+#include <algorithm>   // std::min (the std backend's largest team)
 #include <array>       // std::array (parallel_sum's result)
 #include <cstddef>     // std::size_t
 #include <type_traits> // std::is_integral_v
@@ -131,7 +132,7 @@ namespace detail
 #ifdef _OPENMP
     return opt.num_threads > 0 ? opt.num_threads : omp_get_max_threads();
 #elif FAST_ALLOC_PMP_BACKEND_STD
-    return opt.num_threads > 0 ? opt.num_threads : max_threads();
+    return opt.num_threads > 0 ? std::min(opt.num_threads, std_backend::max_team_size) : max_threads();
 #else
     return 1;
 #endif

@@ -170,7 +170,9 @@ struct Record
 
 /// @brief A replacement for the default sink (see set_sink()). Called under
 ///        the log's lock, one record at a time; a message it logs itself goes
-///        to the default sink.
+///        to the default sink. A fatal record can come from a thread that
+///        holds a lock of the library (the slab arena's): for that level, a
+///        sink writes the record and uses neither the arrays nor the allocators.
 using Sink = void (*)(const Record& record, void* user) noexcept;
 
 namespace detail
@@ -608,7 +610,8 @@ inline void read_environment() noexcept
     {
         char        expanded[4096];
         std::size_t used = 0;
-        for (const char* p = path; *p != '\0' && used + 24 < sizeof(expanded); ++p)
+        const char* p    = path;
+        for (; *p != '\0' && used + 24 < sizeof(expanded); ++p)
         {
             if (p[0] == '%' && p[1] == 'p')
             {
@@ -624,9 +627,17 @@ inline void read_environment() noexcept
             }
         }
         expanded[used]          = '\0';
-        std::FILE* const opened = std::fopen(expanded, "a");
+        const bool       whole  = *p == '\0';
+        std::FILE* const opened = whole ? std::fopen(expanded, "a") : nullptr; // never under a cut name
         out.store(opened, std::memory_order_release);
-        if (opened == nullptr)
+        if (!whole)
+        {
+            char       msg[line_max];
+            const auto len =
+                format_message(msg, "CHUNK_LOG_FILE is too long (over {} characters): the log stays on stderr", used);
+            emit_direct(Level::warn, Channel::env, std::string_view{msg, len});
+        }
+        else if (opened == nullptr)
         {
             char       msg[line_max];
             const auto len = format_message(msg, "CHUNK_LOG_FILE=\"{}\" cannot be opened: the log stays on stderr",

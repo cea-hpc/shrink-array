@@ -738,7 +738,7 @@ struct VTCTypeAllocator
      * @brief Accumulate this allocator's footprint into the running totals.
      * @param sum_used_size Bytes ever carved, summed over slabs.
      * @param sum_live_bytes Bytes currently out, summed over slabs.
-     * @param alloc_sz Capacity of the slabs, in ELEMENTS for TCTypeAllocator (see its @note).
+     * @param alloc_sz Bytes of the slabs, whether handed out or not.
      */
     virtual void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const = 0;
 };
@@ -1162,9 +1162,8 @@ class TCTypeAllocator final : public VTCTypeAllocator, public TCSlabPool<TCTypeA
 
     /**
      * @copydoc VTCTypeAllocator::add_allocated_size
-     * @note @p alloc_sz counts ELEMENTS, not bytes -- it sums block_size over the
-     *       slabs. The reserve in #block_empty is not counted, so a run that
-     *       parks slabs there reports less than it holds.
+     * @note The reserve in #block_empty is not counted, so a run that parks
+     *       slabs there reports less than it holds.
      */
     void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const noexcept override;
 };

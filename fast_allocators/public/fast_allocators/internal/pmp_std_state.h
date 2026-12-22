@@ -50,6 +50,9 @@ struct Frame
 /// @brief Levels whose team the queries can still name; deeper ones count, as a team of one.
 inline constexpr int max_frames = 16;
 
+/// @brief Largest team: the pool's job word has 16 bits for its size (Pool, pmp_std.h).
+inline constexpr int max_team_size = 0xFFFF;
+
 /// @brief The calling thread's nesting: the frames of the teams it is in, innermost last.
 struct ThreadState
 {
@@ -172,7 +175,7 @@ struct Settings
     }
     char*      end    = nullptr;
     const long parsed = std::strtol(value, &end, 10);
-    return (end != value && parsed > 0 && parsed < 65536) ? static_cast<int>(parsed) : 0;
+    return (end != value && parsed > 0 && parsed <= max_team_size) ? static_cast<int>(parsed) : 0;
 }
 
 /// @brief The default team size: CHUNK_NUM_THREADS, else OMP_NUM_THREADS (its
