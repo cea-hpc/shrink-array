@@ -261,11 +261,6 @@ class ReusePools
     {
         return reuse_lists_keyed_->size();
     }
-    /// @brief Maximum number of buffers a thread keeps parked for reuse.
-    [[nodiscard]] static int get_max_parked_buffers() noexcept
-    {
-        return max_parked_buffers.load(std::memory_order_relaxed);
-    }
     /// @brief Reuse budget of the list (thr, key): the array's own share per rank,
     ///        set by set_max_parked_buffers(key, ...); key 0 and unknown keys get
     ///        the global budget.
@@ -275,8 +270,8 @@ class ReusePools
      * @brief Resolve the reuse list of (@p thr_rank, @p key) at the ambient
      *        geometry ONCE, or report that no slot exists.
      *
-     * @details Hot-path form of get_reuse_list_size() then get_reuse_list(), with one
-     *          map lookup. Resolution order:
+     * @details Hot-path form of get_reuse_list(), with one map lookup, that tells a slot
+     *          never sized apart. Resolution order:
      *          - keyed list (key != 0, registered, thr_rank in range);
      *          - per-size list (dynamic builds, registered, thr_rank in range);
      *          - legacy store (thr_rank in range);
@@ -294,15 +289,6 @@ class ReusePools
     ///        get_reuse_list(thr_rank); an unregistered key falls back
     ///        to the shared pool rather than indexing blindly.
     static std::vector<T*>& get_reuse_list(int thr_rank, unsigned int key) noexcept;
-    /// @brief Number of blocks parked in rank @p thr_rank's reuse list for
-    ///        @p key at the ambient geometry (0 when no slot exists).
-    [[nodiscard]] static size_t get_reuse_list_size(int thr_rank, unsigned int key) noexcept
-    {
-        const auto* const list = find_reuse_list(thr_rank, key);
-        return list != nullptr ? list->size() : 0;
-    }
-    /// @brief Number of buffers currently parked for @p thr_rank at the ambient geometry.
-    [[nodiscard]] static size_t get_reuse_list_size(int thr_rank) noexcept;
     /// @brief The whole legacy (unsized) per-thread reuse list container.
     static std::vector<PerThreadFreeList>& get_reuse_list() noexcept
     {

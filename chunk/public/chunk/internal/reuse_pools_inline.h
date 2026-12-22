@@ -431,26 +431,6 @@ std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank, unsigned in
 }
 
 template <template <typename> class ChunkT, typename T>
-[[nodiscard]] size_t ReusePools<ChunkT, T>::get_reuse_list_size(int thr_rank) noexcept
-{
-    // Bounds-checked on purpose: a serial build never sizes the legacy store. A
-    // missing slot answers 0.
-    if (static_cast<size_t>(thr_rank) >= reuse_list.size())
-    {
-        if constexpr (chunk_config::chunk_dynamic)
-        {
-            const auto it = reuse_lists_by_size_->find(thread_chunk_size());
-            if (it != reuse_lists_by_size_->end() && static_cast<size_t>(thr_rank) < it->second.size())
-            {
-                return it->second[thr_rank].list.size();
-            }
-        }
-        return 0;
-    }
-    return get_reuse_list(thr_rank).size();
-}
-
-template <template <typename> class ChunkT, typename T>
 std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank) noexcept
 {
     if constexpr (chunk_config::chunk_dynamic)
