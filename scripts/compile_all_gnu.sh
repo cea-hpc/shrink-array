@@ -347,11 +347,13 @@ fi
 # mode changes, vector_check, which writes the reference its --mode check
 # reads, and vector_perf, the baseline bench_and_test.py times it against (its
 # list: CONFIG_ONLY_VARIANTS, python/bench_runner/settings.py). By hand:  ctest -R '^shrink_bench_omp_(vector_check|zero_any_check_256)$'
+# $INT64_OPT only declares the int64 benches: they are built when --exec names
+# them (--exec='*int64*'), not by default.
 if skip_release; then
     echo "[debug-only] skipping gnu openmp, compression at the regions' ends"
 else
     compile_with_cmake "$build_root/cmake-build-omp-gnu-region-end${ICF_SUFFIX}/$arch" \
-      "-DCHUNK_PHASES:STRING=between -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT" \
+      "-DCHUNK_PHASES:STRING=between -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT $INT64_OPT" \
       "gnu openmp, compression at the regions' ends" "" \
       shrink_bench_omp_zero_any_256 shrink_bench_omp_vector_check shrink_bench_omp_vector_perf
 fi
