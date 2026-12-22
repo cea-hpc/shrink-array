@@ -89,16 +89,16 @@ void TypeStateRegistry::publish_manager(std::unique_ptr<TypeStateInterface> mana
     const auto count = static_cast<std::size_t>(n_managers_.load(std::memory_order_relaxed));
     if (count == table_capacity_)
     {
-        // Full (or none yet): a table twice as large, published before the
-        // count that will cover the new slot.
+        // Full (or none yet): a table twice as large, owned (push_back may throw) and
+        // then published, before the count that will cover the new slot.
         const std::size_t capacity = table_capacity_ == 0 ? first_table_size : 2 * table_capacity_;
         auto              table    = std::make_unique<TypeStateInterface*[]>(capacity);
         if (table_capacity_ != 0)
         {
             std::copy_n(tables_.back().get(), count, table.get());
         }
-        table_.store(table.get(), std::memory_order_release);
         tables_.push_back(std::move(table));
+        table_.store(tables_.back().get(), std::memory_order_release);
         table_capacity_ = capacity;
     }
     owned_.push_back(std::move(manager));
