@@ -195,7 +195,7 @@ parked on the writer's flag (handshake 1) until `end_write`. `wait_before_materi
 at once on this path; its wait loop serves the callers without a flag (`alloc_chunk`, a flush
 replay). The offset stays in the slot (§2).
 
-The course of a write in an OpenMP build: the engine steps are those of §7.2 of
+The course of a write in a threaded build (OpenMP or std): the engine steps are those of §7.2 of
 [algo_zero_or_value.md](algo_zero_or_value.md), the body that of `zero_any` (§6 of
 [algo_zero_any.md](algo_zero_any.md)), both compressed here; the diagram shows where `pattern`
 differs.

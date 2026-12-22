@@ -190,7 +190,7 @@ depend on how the library encodes the chunk inside.
 Every variant and element type but `Bit` (BitArray). Call them after the phase, as
 `fill_range`.
 
-## 6. OpenMP phases
+## 6. Parallel phases
 
 `chunk/phases.h`. Needed when `build_config::needs_explicit_phases` (no OMPT tool: GCC's libgomp,
 the std backend, the serial one); no-ops with the OMPT tool, and not needed with GCC's libgomp in a

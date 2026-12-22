@@ -80,7 +80,7 @@ sur un maillage structuré. Voir [algo_pattern_fr.md](algo_pattern_fr.md).
 ## 3. Ce que coûte un chunk
 
 Tout chunk coûte ses **métadonnées**, qu'il soit compressé ou non. Pour les trois variantes,
-l'objet chunk lui-même fait 16 octets dans un build OpenMP (le pointeur, puis les portes de
+l'objet chunk lui-même fait 16 octets dans un build à threads (le pointeur, puis les portes de
 lecture et d'écriture par chunk). S'y ajoutent, par chunk :
 
 - un octet « déjà en liste de compression » (compression par bloc) ;

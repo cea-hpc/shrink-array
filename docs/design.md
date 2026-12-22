@@ -327,7 +327,7 @@ A change to an atomic or to an order in a handshake is a change to its model too
 
 | kind | where | proportional to |
 |---|---|---|
-| **metadata** | the chunk object (16 bytes in an OpenMP build), the candidate flag, the dirty bitset, and for `zero_any` the constant-type byte and the second-value slot | the number of chunks, compressed or not |
+| **metadata** | the chunk object (16 bytes in a threaded build), the candidate flag, the dirty bitset, and for `zero_any` the constant-type byte and the second-value slot | the number of chunks, compressed or not |
 | **buffers** | one per materialised chunk, from the fast allocators | the number of materialised chunks × `S` |
 | **shared data** | the `T{}` buffer, the second-value registry, the motif region | the number of distinct constants or motifs, per element type |
 

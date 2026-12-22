@@ -209,7 +209,7 @@ marqué le chunk reste garée sur le drapeau de l'écrivain (protocole 1) jusqu'
 les appelants sans drapeau (`alloc_chunk`, l'application d'un vidage). L'offset reste dans la
 case (§2).
 
-Le déroulé d'une écriture dans un build OpenMP : les étapes du moteur sont celles du §7.2 de
+Le déroulé d'une écriture dans un build à threads (OpenMP ou std) : les étapes du moteur sont celles du §7.2 de
 [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md), le corps celui de `zero_any` (§6 de
 [algo_zero_any_fr.md](algo_zero_any_fr.md)), résumés ici ; le diagramme montre où `pattern`
 diffère.

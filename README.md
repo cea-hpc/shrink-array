@@ -413,8 +413,9 @@ The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   `double(a[i])` to `printf`, `std::format` or `std::max`.
 - **Threads**: different elements need no synchronisation, even in the same chunk; anything that
   rebuilds the storage (`resize`, `shrink_to_fit`, `assign`, a re-chunk) is a sequential point.
-  Use the arrays from OpenMP threads; a team larger than both 256 threads and the core count needs
-  `CHUNK_THREAD_CAPACITY` set before the first array;
+  Write the arrays from OpenMP threads, or, with the std backend (`CHUNK_THREADS=std`), from your
+  own `std::thread`s or TBB tasks; more threads than both 256 and the core count need
+  `CHUNK_THREAD_CAPACITY` set before the first array. With OpenMP but
   without OMPT (GCC's `libgomp`), open the regions with `parallel_phase()`, or, if they cannot be
   edited, build with `CHUNK_PHASES=auto`
   ([getting_started.md](docs/getting_started.md), section 5, compares the options).
@@ -461,7 +462,7 @@ Spack version (`spack install shrink-array@cpp23`).
 
 | I want to… | read |
 |---|---|
-| install, link, write a first program, follow the OpenMP rules | [docs/getting_started.md](docs/getting_started.md) |
+| install, link, write a first program, follow the threading rules | [docs/getting_started.md](docs/getting_started.md) |
 | find a call | [docs/api.md](docs/api.md) |
 | understand how it is built: parts, decisions, concurrency model | [docs/design.md](docs/design.md) |
 | choose a variant | [docs/variants.md](docs/variants.md) |

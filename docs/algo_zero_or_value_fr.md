@@ -144,14 +144,14 @@ CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
     const int chunk_index = i >> size_policy_.shift();
     const int elem_offset       = i & size_policy_.modulo();
     const auto& chunk_t = chunk_list[chunk_index];
-    sync_chunk(chunk_t, chunk_index, elem_offset);      // barrière de lecture (OpenMP)
+    sync_chunk(chunk_t, chunk_index, elem_offset);      // barrière de lecture (builds à threads)
     return chunk_t[elem_offset];
 }
 ```
 
 Lire un chunk compressé ne coûte rien de plus : on lit dans le tampon constant.
 
-**La barrière de lecture** (`sync_chunk`, compilée à vide sans OpenMP) garantit qu'une
+**La barrière de lecture** (`sync_chunk`, compilée à vide dans un build séquentiel) garantit qu'une
 lecture voit les écritures **différées** (section 7.3) déjà émises sur ce chunk :
 
 1. un **filtre grossier** par chunk (le « dirty bitset ») : un bit à zéro signifie qu'aucune
@@ -220,7 +220,7 @@ if (deferred) { /* capturer l'opération pour l'appliquer plus tard (7.3) */ }
 
 Dans les builds **séquentiels** seulement, des compteurs par chunk (nombre d'éléments égaux à
 chaque constante) déclenchent directement la compression quand un chunk devient uniforme.
-Avec OpenMP, ces compteurs n'existent pas : c'est la compression « en vol » de la section 8
+Dans les builds à threads (OpenMP ou std), ces compteurs n'existent pas : c'est la compression « en vol » de la section 8
 qui s'en charge.
 
 ### 6.4 La matérialisation : `create_value`
@@ -235,7 +235,7 @@ qui s'en charge.
 
 ---
 
-## 7. Le parallélisme OpenMP
+## 7. Les écritures parallèles
 
 L'ancienne version verrouillait chaque écriture. La version actuelle n'a **aucun verrou sur
 le chemin d'écriture courant** : elle repose sur trois mécanismes.

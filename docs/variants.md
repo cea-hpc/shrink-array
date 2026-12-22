@@ -78,7 +78,7 @@ See [algo_pattern.md](algo_pattern.md).
 ## 3. What a chunk costs
 
 Every chunk costs its **metadata**, whether it is compressed or not. For all three variants,
-the chunk object itself is 16 bytes in an OpenMP build (the pointer, then the per-chunk read and
+the chunk object itself is 16 bytes in a threaded build (the pointer, then the per-chunk read and
 write gates). On top of that, per chunk:
 
 - one "already in compression list" byte (block compression);

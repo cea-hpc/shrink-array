@@ -341,7 +341,7 @@ Changer un atomique ou un ordre dans un protocole, c'est changer son modèle aus
 
 | sorte | où | proportionnelle à |
 |---|---|---|
-| **métadonnées** | l'objet chunk (16 octets dans un build OpenMP), le drapeau de candidat, le dirty bitset et, pour `zero_any`, l'octet de type de constante et l'emplacement de seconde valeur | le nombre de chunks, comprimés ou non |
+| **métadonnées** | l'objet chunk (16 octets dans un build à threads), le drapeau de candidat, le dirty bitset et, pour `zero_any`, l'octet de type de constante et l'emplacement de seconde valeur | le nombre de chunks, comprimés ou non |
 | **buffers** | un par chunk matérialisé, issu des fast allocators | le nombre de chunks matérialisés × `S` |
 | **données partagées** | le buffer de `T{}`, le registre des secondes valeurs, la région des motifs | le nombre de constantes ou de motifs distincts, par type d'élément |
 

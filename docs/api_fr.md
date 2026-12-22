@@ -198,7 +198,7 @@ interne.
 Toutes les variantes et tous les types d'élément sauf `Bit` (BitArray). À appeler après la
 phase, comme `fill_range`.
 
-## 6. Phases OpenMP
+## 6. Phases parallèles
 
 `chunk/phases.h`. Nécessaires quand `build_config::needs_explicit_phases` (pas d'outil OMPT : libgomp de
 GCC, backend std, backend séquentiel) ; sans effet avec l'outil OMPT, et inutiles avec la libgomp de

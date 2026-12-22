@@ -199,7 +199,7 @@ The proxy finds the chunk's metadata rows through the array number. An
 was removed: its gain (~0.4% on `shrink_bench_omp_zero_any_256` at 64 threads) did not justify
 the resynchronisation invariant it imposed on each reallocation of the rows.
 
-The course of a write in an OpenMP build: the engine steps are those of §7.2 of
+The course of a write in a threaded build (OpenMP or std): the engine steps are those of §7.2 of
 [algo_zero_or_value.md](algo_zero_or_value.md), compressed here; the rest is where `zero_any`
 differs (for `bool`, `handle_bool_assignment` plays the same part, with `true` as the second
 value).

@@ -31,7 +31,7 @@ La bibliothèque : `shrink_array::zero` (elle définit `CHUNK_VARIANT_ZERO`). Co
 
 ## 2. Ce que coûte un chunk
 
-L'objet chunk fait 16 octets (dans les builds OpenMP, où le compteur de zéros du mode
+L'objet chunk fait 16 octets (dans les builds à threads, OpenMP ou std, où le compteur de zéros du mode
 séquentiel est un type vide, voir §4), plus un octet « déjà en liste de compression » et deux
 octets du *dirty bitset* (un bit, dans un mot de 64 bits complété à 128 octets). Sans seconde valeur, `zero` n'a **aucune métadonnée de type ou de
 valeur** par chunk : c'est la variante la plus économe en métadonnées, et celle dont la
@@ -53,7 +53,7 @@ L'écriture passe par le proxy `Proxy<T>` :
   écrite ;
 - écrire dans un chunk matérialisé : simple écriture.
 
-Le déroulé d'une écriture dans un build OpenMP : les étapes du moteur sont celles du §7.2 de
+Le déroulé d'une écriture dans un build à threads (OpenMP ou std) : les étapes du moteur sont celles du §7.2 de
 [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md), résumées ici ; le reste est ce que `zero`
 fait à sa façon.
 
@@ -88,7 +88,7 @@ chunk est compressé tout de suite (`manage_full_zero`). Ce compteur doit être 
 synchronisé avec le contenu : un compteur désynchronisé compresserait un chunk qui ne l'est
 pas, d'où le soin mis à le propager dans les copies.
 
-**Builds OpenMP** : pas de compteur. Une écriture qui fait passer un élément **d'une valeur
+**Builds à threads** (OpenMP ou std) : pas de compteur. Une écriture qui fait passer un élément **d'une valeur
 non nulle à zéro** (`should_mark_for_compression`) met le chunk dans la **liste de candidats**
 du thread, sauf s'il y est déjà (l'octet « déjà en liste »). Le même chemin marque aussi le
 chunk quand il détecte qu'un autre thread a écrit au même endroit en même temps (la valeur en

@@ -31,7 +31,7 @@ The library: `shrink_array::zero` (it defines `CHUNK_VARIANT_ZERO`). Code: `chun
 
 ## 2. What a chunk costs
 
-The chunk object is 16 bytes (in OpenMP builds, where the zero counter of the sequential
+The chunk object is 16 bytes (in threaded builds, OpenMP or std, where the zero counter of the sequential
 mode is an empty type, see §4), plus one "already in compression list" byte and two
 bytes of the *dirty bitset* (one bit, in a 64-bit word padded to 128 bytes). With no second value, `zero` has **no type or value
 metadata** per chunk: it is the variant with the least metadata, and the one whose
@@ -52,7 +52,7 @@ The write goes through the `Proxy<T>` proxy:
   all-zero, or newly allocated and zero-filled; published by CAS), then the value is written;
 - writing into a materialised chunk: a plain write.
 
-The course of a write in an OpenMP build: the engine steps are those of §7.2 of
+The course of a write in a threaded build (OpenMP or std): the engine steps are those of §7.2 of
 [algo_zero_or_value.md](algo_zero_or_value.md), compressed here; the rest is what `zero` does
 in its own way.
 
@@ -87,7 +87,7 @@ chunk is compressed at once (`manage_full_zero`). This counter must be exactly
 in sync with the content: an out-of-sync counter would compress a chunk that is not
 uniform, hence the care taken to propagate it in copies.
 
-**OpenMP builds**: no counter. A write that changes an element **from a non-zero
+**Threaded builds** (OpenMP or std): no counter. A write that changes an element **from a non-zero
 value to zero** (`should_mark_for_compression`) puts the chunk in the thread's **candidate list**,
 unless it is already there (the "already in list" byte). The same path also marks the
 chunk when it detects that another thread wrote to the same place at the same time (the value in

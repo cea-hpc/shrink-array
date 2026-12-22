@@ -204,7 +204,7 @@ Le proxy trouve les lignes de métadonnées du chunk par le numéro du tableau. 
 a été retirée : son gain (~0,4 % sur `shrink_bench_omp_zero_any_256` à 64 threads) ne justifiait pas
 l'invariant de resynchronisation qu'elle imposait à chaque réallocation des lignes.
 
-Le déroulé d'une écriture dans un build OpenMP : les étapes du moteur sont celles du §7.2 de
+Le déroulé d'une écriture dans un build à threads (OpenMP ou std) : les étapes du moteur sont celles du §7.2 de
 [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md), résumées ici ; le reste est ce en quoi
 `zero_any` diffère (pour `bool`, `handle_bool_assignment` joue le même rôle, avec `true` comme
 seconde valeur).

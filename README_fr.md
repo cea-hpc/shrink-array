@@ -424,9 +424,10 @@ Les options CMake (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   passer `double(a[i])` à `printf`, `std::format` ou `std::max`.
 - **Threads** : des éléments différents n'ont besoin d'aucune synchronisation, même dans le même
   chunk ; tout ce qui reconstruit le stockage (`resize`, `shrink_to_fit`, `assign`, un rechunk)
-  est un point séquentiel. Utiliser les tableaux depuis des threads OpenMP ; une équipe de plus
-  de 256 threads et de plus que les cœurs demande `CHUNK_THREAD_CAPACITY` fixé avant le premier
-  tableau ; sans OMPT (le `libgomp` de GCC), ouvrir les
+  est un point séquentiel. Écrire les tableaux depuis des threads OpenMP ou, avec le backend std
+  (`CHUNK_THREADS=std`), depuis ses propres `std::thread` ou des tâches TBB ; plus de 256 threads
+  et plus que les cœurs demandent `CHUNK_THREAD_CAPACITY` fixé avant le premier
+  tableau. Avec OpenMP mais sans OMPT (le `libgomp` de GCC), ouvrir les
   régions par `parallel_phase()` ou, si on ne peut pas les modifier, construire la bibliothèque avec
   `CHUNK_PHASES=auto` ([getting_started_fr.md](docs/getting_started_fr.md), section 5,
   compare les options).
@@ -476,7 +477,7 @@ aussi une version Spack (`spack install shrink-array@cpp23`).
 
 | je veux… | lire |
 |---|---|
-| installer, lier, écrire un premier programme, suivre les règles OpenMP | [docs/getting_started_fr.md](docs/getting_started_fr.md) |
+| installer, lier, écrire un premier programme, suivre les règles des threads | [docs/getting_started_fr.md](docs/getting_started_fr.md) |
 | trouver un appel | [docs/api_fr.md](docs/api_fr.md) |
 | comprendre comment elle est construite : parties, décisions, modèle de concurrence | [docs/conception_fr.md](docs/conception_fr.md) |
 | choisir une variante | [docs/variantes_fr.md](docs/variantes_fr.md) |

@@ -144,14 +144,14 @@ CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
     const int chunk_index = i >> size_policy_.shift();
     const int elem_offset       = i & size_policy_.modulo();
     const auto& chunk_t = chunk_list[chunk_index];
-    sync_chunk(chunk_t, chunk_index, elem_offset);      // read barrier (OpenMP)
+    sync_chunk(chunk_t, chunk_index, elem_offset);      // read barrier (threaded builds)
     return chunk_t[elem_offset];
 }
 ```
 
 Reading a compressed chunk costs nothing extra: the read goes to the constant buffer.
 
-**The read barrier** (`sync_chunk`, compiled to nothing without OpenMP) guarantees that a
+**The read barrier** (`sync_chunk`, compiled to nothing in a serial build) guarantees that a
 read sees the **deferred** writes (section 7.3) already issued on this chunk:
 
 1. a **coarse filter** per chunk (the "dirty bitset"): a zero bit means that no
@@ -220,7 +220,7 @@ if (deferred) { /* capture the operation to replay it later (7.3) */ }
 
 In **sequential** builds only, per-chunk counters (number of elements equal to
 each constant) trigger compression directly when a chunk becomes uniform.
-With OpenMP, these counters do not exist: the "in-flight" compression of section 8
+In threaded builds (OpenMP or std), these counters do not exist: the "in-flight" compression of section 8
 takes care of it.
 
 ### 6.4 Materialisation: `create_value`
@@ -235,7 +235,7 @@ takes care of it.
 
 ---
 
-## 7. OpenMP parallelism
+## 7. Parallel writes
 
 The old version locked every write. The current version has **no lock on
 the common write path**: it relies on three mechanisms.

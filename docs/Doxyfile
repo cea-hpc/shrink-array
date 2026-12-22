@@ -52,7 +52,7 @@ PROJECT_NUMBER         =
 # for a project that appears at the top of each page and should give viewer a
 # quick idea about the purpose of the project. Keep the description short.
 
-PROJECT_BRIEF          = "Compressed chunk-based arrays for C++20/23 (OpenMP, x86/ARM64)"
+PROJECT_BRIEF          = "Compressed chunk-based arrays for C++20/23 (OpenMP, std::thread, TBB; x86/ARM64)"
 
 # With the PROJECT_LOGO tag one can specify a logo or an icon that is included
 # in the documentation. The maximum height of the logo should not exceed 55
