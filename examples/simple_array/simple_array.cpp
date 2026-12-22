@@ -54,10 +54,7 @@ constexpr uint64_t checksum_mix(uint64_t value) noexcept
 ///        number of threads.
 /// @details A wrapping sum of mix(bits ^ mix(index)): a sum does not depend on
 ///          the order the reduction combines it in, and the index makes an
-///          element at the wrong position change the result. The previous
-///          step (rotate, then add) depended on the order, and ran without
-///          `omp for`: every thread did the whole loop, and the printed value
-///          was Nthreads x the serial one.
+///          element at the wrong position change the result.
 template <typename V>
 uint64_t calculate_checksum(const V& vec)
 {
@@ -106,8 +103,9 @@ void if_chunk(F&& func, A&... arrays)
 
 namespace
 {
-/// @brief Every thread of a region that writes the arrays, first: without an OMPT
-///        runtime (libgomp) the phase is the application's to mark (chunk/phases.h).
+/// @brief Every thread of a region that writes the arrays, first: unless the library sees
+///        the regions (OMPT, or CHUNK_PHASES=auto with libgomp), the phase is the
+///        application's to mark (chunk/phases.h).
 void begin_phase()
 {
     if constexpr (build_config::needs_explicit_phases)
@@ -117,7 +115,7 @@ void begin_phase()
 }
 
 /// @brief After such a region, once: the deferred writes replayed, the
-///        compression pass run. Under OMPT the runtime's callbacks do both.
+///        compression pass run. Under OMPT or CHUNK_PHASES=auto the library does both.
 void end_phase()
 {
     if constexpr (build_config::needs_explicit_phases)
@@ -136,8 +134,8 @@ int main()
         Runtime::init(true);
     }
 
-    // 3 arrays of sz doubles: 2.4 GB for std::vector. 1e9 (24 GB at once) made
-    // the ctest fail with bad_alloc on a 30 GB workstation with anything else running.
+    // 3 arrays of sz doubles: 2.4 GB for std::vector. 1e9 would be 24 GB, too much for a
+    // workstation of 30 GB with anything else running.
     constexpr int sz       = 100000000;
     constexpr int iter_max = 10000;
 
@@ -262,7 +260,7 @@ int main()
 #pragma omp parallel reduction(+ : value)
             {
                 begin_phase();
-                // To simulate comportement of a code where we read more than we write
+                // To simulate the behaviour of a code where we read more than we write
 #pragma omp for schedule(static) nowait
                 for (int i = start0; i < end0; ++i)
                 {

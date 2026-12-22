@@ -16,8 +16,8 @@
 
 #pragma once
 
-// Bodies of SizeClassLadder, declared in static_const_array.h, which includes
-// this file at its end.
+// Bodies of the classes declared in static_const_array.h, which includes this
+// file at its end.
 
 #include <cstddef>     // std::size_t
 #include <mutex>       // std::scoped_lock (ladder_mutex)

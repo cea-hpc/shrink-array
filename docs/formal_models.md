@@ -136,7 +136,8 @@ default, up to 3 checked) each write one element once -- **deferred** when check
 pass's mark, direct otherwise -- and a writer that deferred then flushes its own rank, as the
 library does past its backlog threshold: `announce_flush()` (seq_cst increment, barrier), the wait
 for the stealers on `stealing_inflight_`, then the replay exactly as `lbd_equal_asynch` does it: a
-**plain** store ("flushes exclude the stealers"), the post-store confirmation, the retry loop. The
+**plain** store ("flushes exclude the stealers"; the library makes it relaxed for the element types
+of `relaxed_element.h`, which other writers may read), the post-store confirmation, the retry loop. The
 pass has its two looks at the flushers, the early-out after `hard_inflight_++` and the second look
 after `stealing_inflight_++`. A fourth property joins the three of handshake 1: **P4**, the plain
 replay store never races the pass's scan (GenMC's race detection).

@@ -54,8 +54,8 @@
 #endif
 
 // Every build, not the std backend's only: standard library only, its
-// per-thread state made on first use. The std backend's blocks below are then
-// `if constexpr`, compiled -- and checked -- whatever the backend.
+// per-thread state made on first use. The std backend's blocks below written as
+// `if constexpr` are then compiled -- and checked -- whatever the backend.
 #include "fast_allocators/internal/pmp_std_state.h" // std_backend::tls, std_backend::settings: what the queries read
 
 /// 1 when the build's backend runs threads (OpenMP, std), 0 for the serial
@@ -167,8 +167,8 @@ inline constexpr bool threaded = backend != BackendKind::serial;
 }
 
 /// @brief Std backend: whether an application phase is open (application
-///        threads may be in the library); false for the other backends,
-///        where the runtime sees the application's threads.
+///        threads may be in the library); false for the other backends:
+///        OpenMP's runtime sees the application's threads, a serial build has one.
 [[nodiscard]] inline bool in_application_phase() noexcept
 {
     if constexpr (backend == BackendKind::std_threads)
@@ -474,7 +474,8 @@ inline bool configure_thread_rank_registry(int capacity) noexcept
  * @brief The process-wide registry registered_rank() draws from.
  * @details Built at its first call, with the capacity of
  *          configure_thread_rank_registry() or, by default, the hardware
- *          threads. Immortal (never destroyed): a thread can give its rank
+ *          threads (std backend: the largest of them, the team size and
+ *          CHUNK_THREAD_CAPACITY). Immortal (never destroyed): a thread can give its rank
  *          back after the static destructors, at exit.
  */
 [[nodiscard]] inline RankRegistry& thread_rank_registry()

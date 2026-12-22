@@ -184,7 +184,7 @@ if ("zero" IN_LIST CHUNK_VARIANTS)
     add_subdirectory(vectorisation_demo)
 endif()
 
-# The chunk-size advisor's step-0 check (dyn zero_any only).
+# The chunk-size advisor's check (dyn zero_any only).
 if ("zero_any" IN_LIST CHUNK_VARIANTS)
     add_subdirectory(advisor_demo)
 endif()

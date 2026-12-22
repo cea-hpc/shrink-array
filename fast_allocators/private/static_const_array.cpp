@@ -132,7 +132,7 @@ class ManageTCTypeAllocator
     {
         if constexpr (!alloc_config::threaded)
         {
-            set_allocator_.insert(ptr_tcallocator); // serial builds only: no concurrent insert
+            set_allocator_.insert(ptr_tcallocator);
         }
     }
 
@@ -141,7 +141,7 @@ class ManageTCTypeAllocator
     {
         if constexpr (!alloc_config::threaded)
         {
-            set_allocator_.erase(ptr_tcallocator); // serial builds only: no concurrent erase
+            set_allocator_.erase(ptr_tcallocator);
         }
     }
 
@@ -156,8 +156,6 @@ class ManageTCTypeAllocator
     }
 
   protected:
-    // Filled in a serial build only (no concurrent insert); left empty in a
-    // threaded build, where the allocators are not enrolled.
     using SetAllocatorT = std::set<VTCTypeAllocator*>;
 
     SetAllocatorT set_allocator_;

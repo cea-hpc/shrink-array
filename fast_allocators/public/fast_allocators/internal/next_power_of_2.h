@@ -23,8 +23,7 @@ namespace fast_alloc
 
 /**
  * @brief Smallest power of two >= @p value; 1 for 0 and 1.
- * @details std::bit_ceil, which is defined for 0 and 1 (both give 1). The
- *          slab-size rule, TCSlab::slab_bytes_for(), rounds with it.
+ * @details The slab-size rule, TCSlab::slab_bytes_for(), rounds with it.
  */
 [[nodiscard]] inline unsigned long next_power_of_2(unsigned long value) noexcept
 {

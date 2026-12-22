@@ -54,10 +54,9 @@
 namespace shrink_array
 {
 /**
- * @brief Compress every compressible chunk of this type, ignoring the candidate lists.
+ * @brief Compress the calling rank's queued candidates of this type.
  *
- * The unconditional sweep: it does not ask whether anything was queued, it runs
- * the variant's block compression directly. Used where the caller wants the
+ * Runs the variant's block compression directly, whatever the length of the list. Used where the caller wants the
  * memory back now rather than at the next phase boundary.
  *
  * @note zero and zero_any take a proxy argument (null here: no write triggered
@@ -85,7 +84,7 @@ void CompressCandidates<ChunkT, T>::force_compress()
 }
 
 /**
- * @brief Sizes this type's compression-candidate containers to the current team.
+ * @brief Sizes this type's compression-candidate containers to the thread capacity.
  *
  * Which containers exist depends on the variant (see the file header): a plain
  * per-rank list for zero and zero_any, plus the per-second-value map for

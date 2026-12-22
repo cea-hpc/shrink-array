@@ -1,6 +1,6 @@
 # Copyright 2026 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
-# advisor_demo: the ChunkSizeAdvisor's step-0 check -- the same data built
+# advisor_demo: the ChunkSizeAdvisor's check -- the same data built
 # at fifteen REAL chunk sizes (powers of two and multiples of 64), then the
 # advisor's per-size predictions (made from S=256, then S=1024) against that
 # ground truth. Returns the number of sizes

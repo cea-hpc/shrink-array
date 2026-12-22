@@ -65,7 +65,8 @@ struct ThreadState
     int active_rank = -1;
     /// The library's cache of thread_rank() (chunk's get_thr_rank_fast): -1
     /// until filled; a team's entry clears it and its exit restores it, since
-    /// the rank changes there (OpenMP's OMPT implicit-task callback does the same).
+    /// the rank changes there (with OpenMP, the OMPT implicit-task callback seeds
+    /// chunk's cache at the start and clears it at the end).
     int rank_cache = -1;
 
     /// @brief The innermost team's frame; a team of one outside any.
@@ -165,7 +166,8 @@ struct Settings
     return *instance;
 }
 
-/// @brief The leading number of environment variable @p name, 0 when unset or not a number.
+/// @brief The leading number of environment variable @p name; 0 when unset, not a
+///        number, or out of [1, #max_team_size].
 [[nodiscard]] inline int env_threads(const char* name) noexcept
 {
     const char* value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): read once, at start-up
@@ -207,8 +209,8 @@ struct Settings
 
 /// @brief How long a waiting thread of the backend spins before it sleeps, in
 ///        ns: CHUNK_PMP_SPIN_US (microseconds, default 1000; 0: sleep at once).
-/// @details OpenMP's blocktime, for the barriers, singles and team hand-offs
-///          of the std backend. A futex sleep and wake-up costs tens of
+/// @details OpenMP's blocktime, for the barriers and team hand-offs (start,
+///          join) of the std backend. A futex sleep and wake-up costs tens of
 ///          microseconds per thread, and a barrier of a large team wakes them
 ///          in a cascade (~0.4 ms at 160 threads, against ~20 us spinning):
 ///          spinning wins whenever the wait is shorter than the budget, which
@@ -272,8 +274,7 @@ struct Settings
 ///          count of waiters. libstdc++ (gcc 16) reads that count with a plain
 ///          load and makes no system call when it is 0: after a release store
 ///          the load could go first, miss a thread about to sleep on the old
-///          value, and leave it asleep for ever (seen on a Zen 5 node: eight
-///          threads in one SpinBarrier with CHUNK_PMP_SPIN_US=0).
+///          value, and leave it asleep for ever.
 template <typename T>
 void wake_waiters(std::atomic<T>& word, bool all = true) noexcept
 {
@@ -324,12 +325,13 @@ inline void cpu_relax() noexcept
  * @details Every 64 rounds the clock is read, and the thread yields if it has
  *          not for 50 us: when other threads want the cores (another runtime's
  *          idle workers, a busy machine), the one being waited for gets a
- *          turn. The yield is a sched_yield() system call: it used to come
- *          every 256 rounds, which cpu_relax() makes a few microseconds on x86
- *          (pause) but much less on AArch64, whose yield hint costs next to
- *          nothing. strace on a 2x64-core Milan node (shrink_bench_std_zero_any_int64_dyn,
- *          128 threads): 3.0 M sched_yield calls, 79 % of the traced system
- *          call time; OpenMP's run, 148.
+ *          turn. The yield is a sched_yield() system call, so it is paced by the
+ *          clock, not by rounds: 256 rounds of cpu_relax() are a few
+ *          microseconds on x86 (pause) but much less on AArch64, whose yield
+ *          hint costs next to nothing. A yield every 256 rounds made 3.0 M
+ *          sched_yield calls on a 2x64-core Milan node, 79 % of the traced
+ *          system call time (shrink_bench_std_zero_any_int64_dyn, 128 threads);
+ *          OpenMP's run made 148.
  */
 template <typename Done>
 [[nodiscard]] bool spin_for(long long budget, Done&& done) noexcept

@@ -20,7 +20,8 @@
  *
  * A REDUCED MODEL, not the library: one chunk, NWRITERS writers each writing
  * one element once, one compression pass. Every atomic below carries the
- * memory order of the source it stands for; the table says which line.
+ * memory order of the source it stands for, but for the scan's element loads
+ * (plain in the source, relaxed here); the table names the source.
  *
  *   model                         source (chunk/public/chunk/internal/)
  *   ---------------------------   -------------------------------------------------------
@@ -35,12 +36,12 @@
  *   compressor_start()/finish()   compression_manager_inline.h  start(), finish()
  *   heavy_barrier()               write_compress_sync_policy.h  dekker::heavy_barrier()
  *   mark / steal_mark*()          chunk_base.h                  steal_mark_, steal_mark(), steal_marked(), steal_unmark()
- *   values, values_load()         chunk_base.h                  values, values_load()
+ *   values, values_load()         chunk_base.h                  values_, values_load()
  *   materialise()                 zero_any_chunk_inline.h          create_value() + wait_before_materialise()
  *   cas_install()                 chunk_base.h                  compare_and_swap_gen()
- *   steal()                       zero_any_chunk.h                 try_mark_cst_and_get_old()
+ *   steal()                       zero_any_chunk.h                 try_mark_const_and_get_old()
  *   scan                          zero_any_chunk_inline.h          classify_candidate() / scan_constants
- *   element store / load          relaxed_element.h             store_element_relaxed / load_element_relaxed
+ *   element store                 relaxed_element.h             store_element_relaxed()
  *   writer()                      proxy_base_inline.h           write_with_optional_lock_impl()
  *
  * PROPERTIES (asserted):
@@ -66,8 +67,8 @@
  *                              CHUNK_COMPRESS_MAX_YIELDS budget, reduced to its effect).
  *   -DNWRITERS=n               writers (default 2; NELEMS follows).
  *
- * MUTATIONS -- each is a bug the library had, or a line the document says is load-bearing.
- * The checker must REFUSE every one of them (that is the calibration of the model):
+ * MUTATIONS -- each breaks a line the document says is load-bearing. The checker must
+ * refuse every one of them (that is the calibration of the model):
  *   -DMUT_NO_CHECK2            the writer does not look at the gate after its announce.
  *   -DMUT_RELAXED_MARK         steal_mark()/steal_marked() relaxed instead of release/acquire
  *                              (section 5.3, "Why the mark is read with acquire").
@@ -77,8 +78,9 @@
  *   -DMUT_NO_FENCE_COMPRESSOR  the compressor announces without its heavy barrier.
  *   -DMUT_MATERIALISE_WAIT_UNDER_FLAG
  *                              a fast-path writer spins on the mark before materialising even
- *                              though it holds its flag, as the library did before the model
- *                              (F2): with an unbounded compressor wait, a liveness violation.
+ *                              though it holds its flag (docs/formal_models.md, F2): with an
+ *                              unbounded compressor wait, a liveness violation; with
+ *                              -DBOUNDED_COMPRESSOR_WAIT it passes, a stall only.
  *
  * Build for GenMC:   genmc [--check-liveness] -- -DSHAPE_SYMMETRIC writer_compressor.c
  * Build natively:    cc -O2 -pthread -DNATIVE writer_compressor.c && ./a.out   (stress, weak oracle)
@@ -112,7 +114,7 @@
 /* One chunk. `values` points to cst1 (compressed) or to a heap buffer. */
 typedef struct
 {
-    _Atomic(atomic_int*) values;    /* chunk_base.h: atomic_ptr_t values */
+    _Atomic(atomic_int*) values;    /* chunk_base.h: AtomicPtrT values_ */
     atomic_uint          mark;      /* chunk_base.h: steal_mark_ (0 clear, 1 marked) */
 } chunk_t;
 
@@ -263,7 +265,7 @@ static atomic_int* materialise(int r)
        very flag; nothing can steal the chunk before end_write() (F2). A caller with no flag
        (alloc_chunk(), a flush replay) spins on the mark: not modelled here. */
     #ifdef MUT_MATERIALISE_WAIT_UNDER_FLAG
-    const bool own_session = false;                     /* before F2: always wait */
+    const bool own_session = false;                     /* always wait */
     #else
     const bool own_session = atomic_load_explicit(&flag[r], memory_order_relaxed) == &chunk;
     #endif
@@ -275,7 +277,7 @@ static atomic_int* materialise(int r)
     atomic_int* b = alloc_zero_buffer();
     if (!cas_install(cst1, b))
     {
-        free(b);                                        /* recup_value(): the loser recycles its buffer */
+        free(b);                                        /* reclaim_value(): the loser recycles its buffer */
     }
     return values_load();
 }
@@ -353,7 +355,7 @@ static void compressor_finish(void)                     /* CompressionManagerThr
     atomic_thread_fence(memory_order_seq_cst);
 }
 
-/* try_mark_cst_and_get_old(): acquire load, acq_rel CAS to the constant, the old buffer back */
+/* try_mark_const_and_get_old(): acquire load, acq_rel CAS to the constant, the old buffer back */
 static atomic_int* steal(void)
 {
     atomic_int* old = values_load();
@@ -370,7 +372,7 @@ static atomic_int* steal(void)
     return old;
 }
 
-static void* compressor(void* arg)                      /* make_block_compression_impl(), one candidate */
+static void* compressor(void* arg)                      /* make_block_compression(), one candidate */
 {
     (void)arg;
     steal_mark();                                       /* claim BEFORE start() */
@@ -381,7 +383,7 @@ static void* compressor(void* arg)                      /* make_block_compressio
         return NULL;
     }
 
-    /* classify_candidate(): the scan, relaxed element loads */
+    /* classify_candidate(): the scan */
     atomic_int* vals = values_load();
     if (vals != cst1)
     {

@@ -259,11 +259,8 @@ try
         for (int p = 0; p < 10; ++p)
         {
             const int win_sz = std::uniform_int_distribution<int>(1, 1 + (nsz / 100))(gen);
-            // A window [win_start, win_start + win_sz) strictly inside [1, nsz). Drawn
-            // directly: the former rejection loop (draw win_start in [1, nsz],
-            // retry while win_start + win_sz >= nsz) never terminates once nsz is
-            // small -- the interval sizes go down to a few elements, and
-            // one such iteration hung the run for good.
+            // A window [win_start, win_start + win_sz) inside [1, nsz - 1). None fits in an
+            // interval of a few elements: a rejection loop would never end there.
             if (nsz - win_sz - 1 < 1)
             {
                 break;
@@ -291,10 +288,7 @@ try
                 }
             }
 
-            // Bounded: the run of non-zeros can reach the end of the arrays,
-            // and the unbounded form read arr1[sz] (the libstdc++ assertion
-            // of the hardened Debug build caught it, intermittently -- the
-            // layout depends on the shuffle's time seed).
+            // Bounded: the run of non-zeros can reach the end of the arrays.
             while (i < sz && arr1[i] != 0)
             {
                 arr1[i] = arr2[i] = arr3[i] = 0;
@@ -306,22 +300,23 @@ try
         {
 #pragma omp parallel
             {
-                // The chunk arrays are written in this region: without an OMPT runtime
-                // (libgomp) the phase is the application's to mark (chunk/phases.h).
+                // The chunk arrays are written in this region: unless the library sees the
+                // regions (OMPT, or CHUNK_PHASES=auto with libgomp), the phase is the
+                // application's to mark (chunk/phases.h).
                 if constexpr (build_config::needs_explicit_phases)
                 {
                     begin_parallel_phase();
                 }
-                // To simulate behavior of a code where we read more than we write
+                // To simulate the behaviour of a code where we read more than we write
 
                 init(start0, end0, k, array_threshold1, array_threshold2, arr1, arr2, arr3);
                 init(start0, end0, k, array_threshold1, array_threshold2, array_chunk1, array_chunk2, array_chunk3);
                 // The calculations read arr2[index[i]], an element another thread
-                // initialised: every init done first. After it, each element is
-                // touched by one thread only: index is a permutation of
-                // [start0, end0), and every loop shares that interval out the same
-                // way (schedule(static), same bounds), so calculate and calculate1,
-                // nowait, meet on no element.
+                // initialised: every init done first. After it, only array_vec[index[i]] and
+                // arr1[index[i]] are written, each by one thread only: index is a
+                // permutation of [start0, end0), and every loop shares that interval out
+                // the same way (schedule(static), same bounds), so calculate and
+                // calculate1, nowait, meet on no written element.
 #pragma omp barrier
 
                 for (int p = 0; p < 5; ++p)

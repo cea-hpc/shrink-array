@@ -102,7 +102,7 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
 
     std::size_t bytes        = 0;
     std::size_t advised      = 0; // slabs given back by this flush
-    std::size_t dropped      = 0; // slabs found already given back (bridges only)
+    std::size_t dropped      = 0; // slabs found already given back
     std::size_t inline_calls = 0; // runs advised at once because runs_ could not grow
     runs_.clear();
     std::size_t first = 0;
@@ -269,8 +269,9 @@ inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int
     // Before a slab leaves its list: insert() below cannot throw and lose it.
     live_.reserve_more(1);
 
-    // A slab a re-chunk gave back (recycle_batch), this rank's first: its
-    // pages are resident, and were first touched by this rank.
+    // A slab a re-chunk gave back (recycle_batch), this rank's first: this rank
+    // touched its pages first, and they are resident unless advise_recycled()
+    // gave them back.
     if (void* block = pop_recycled(size, rank); block != nullptr)
     {
         if (live_.contains(fast_alloc::address_bits(block)))
@@ -369,8 +370,7 @@ inline std::size_t SlabArena::deallocate_locked(void* block) noexcept
     }
     catch (const std::bad_alloc&)
     {
-        // noexcept: std::terminate, with no word of why. Reported instead, as
-        // every other out-of-memory of the arenas.
+        // noexcept: it would end in std::terminate, with no word of why.
         FAST_ALLOC_FATAL("arena {}: out of memory growing the free list of {}-byte slabs", name_, given);
     }
     return given;

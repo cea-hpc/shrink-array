@@ -62,10 +62,10 @@ class CompressCandidates
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
     static constexpr bool is_not_bool = !is_bool;
 
-    /// @brief Compress every compressible chunk of this type now, ignoring the
-    ///        candidate lists (TypeState::force_compress_all).
+    /// @brief Compress the calling rank's queued candidates of this type now
+    ///        (TypeState::force_compress_all).
     static void force_compress();
-    /// @brief Size the per-rank candidate lists to the team
+    /// @brief Size the per-rank candidate lists to the thread capacity
     ///        (TypeState::resize_candidate_lists).
     static void resize_lists();
     /// @brief Does any of the @p n_thr per-rank candidate lists hold a chunk?

@@ -110,8 +110,8 @@ inline std::size_t FlatAddressSet::erase(std::uintptr_t key, unsigned* tag) noex
 inline void FlatAddressSet::grow()
 {
     const std::size_t           new_size = slots_.empty() ? std::size_t{16} : slots_.size() * 2;
-    std::vector<std::uintptr_t> old(new_size, 0);
-    old.swap(slots_); // throws before any change if the allocation fails
+    std::vector<std::uintptr_t> old(new_size, 0); // may throw: nothing changed yet
+    old.swap(slots_);
     mask_  = new_size - 1;
     shift_ = 64U - static_cast<unsigned>(std::countr_zero(new_size));
     for (const std::uintptr_t slot : old)

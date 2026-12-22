@@ -48,7 +48,7 @@
 #include "chunk/zero_array.h"                    // ArrayChunkCore complete: ArrayType::clear_all_dirty_bitsets
 #include "chunk/internal/array_chunk_for.h"      // ArrayChunkForT
 #include "chunk/internal/concept_chunk.h"        // IsChunk, IsZeroOrValue, IsZeroAnyFamily
-#include "chunk/internal/chunk_func.h"           // load_balance_reuse_list (the policies' header declares it)
+#include "chunk/internal/chunk_func.h"           // load_balance_reuse_lists (the policies' header declares it)
 
 namespace shrink_array
 {
@@ -60,7 +60,7 @@ extern std::atomic<bool> g_need_flush_deferred;
 // only instantiated in threaded builds, <..., false> only in serial ones.
 
 /**
- * @brief Sizes the per-rank free-lists of released buffers to the current team.
+ * @brief Sizes the per-rank free-lists of released buffers to the thread capacity.
  */
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
@@ -121,12 +121,10 @@ void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush()
 /**
  * @brief Apply this type's pending deferred write ops.
  *
- * Clears `g_need_flush_deferred` for the duration and restores it on exit, so a
- * writer running meanwhile does not queue work this pass will miss.
- *
  * In-region, each thread drains its own rank and returns. Out of region it opens
- * its own parallel region and drains REPEATEDLY until a pass changes nothing:
- * replaying an op can enqueue another.
+ * its own parallel region and drains repeatedly until a pass changes nothing:
+ * replaying an op can enqueue another. It clears `g_need_flush_deferred`
+ * meanwhile, which keeps the phase-end hooks out of those regions.
  *
  * @param in_parallel  True when called from inside a parallel region.
  * @param have_flushed Set (never cleared) when at least one op was applied, so
@@ -221,7 +219,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::flush_all_deferred(bool in_parallel
 
         // ── Post-flush audit ──────────────────────────────────────────────────
         // Outside aggressive mode the candidate set should be empty after the final drain; if
-        // not, the compression pass (OMPT hook or GNU equivalent) skipped blocks. Check builds
+        // not, the phase end's compression pass skipped blocks. Check builds
         // only (under aggressive compression the set churns legitimately). Non-fatal.
         if constexpr (build_config::any_check)
         {
@@ -254,8 +252,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::flush_all_deferred(bool in_parallel
 
 /**
  * @brief Create this type's array of per-thread chunk allocators.
- * @note Fast-alloc threaded builds only; a no-op everywhere else, since the other
- *       modes have no per-thread allocator to build.
+ * @note A no-op with the standard allocator, which has no per-thread allocator to build.
  */
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, true>::alloc_chunk_allocator_thr()
@@ -276,7 +273,8 @@ void TypeStateParallelImpl<ChunkT, T, true>::alloc_chunk_allocator_thr()
  *
  * @param block_size Slab size in bytes (Runtime::block_size), divided by
  *        8 / sizeof(T) for element types narrower than 8 bytes, so that a slab
- *        holds about as many elements whatever the type.
+ *        holds about as many elements whatever the type, and floored at one page
+ *        and at the type's largest buffer (value_slab_request).
  * @note Fast-alloc builds only. Sequential, from whichever thread registers the
  *       manager (a type is registered by its first array, from any context): an
  *       allocator is a slot indexed by rank, and init() only records the
@@ -366,7 +364,7 @@ void TypeStateDynImpl<ChunkT, T, true>::register_chunk_size(unsigned int size, [
         }
     }
     // BOTH modes, BOTH alloc backends: the per-size reuse free-list needs a slot for `size`.
-    // Without it the by-size lookup falls back to the legacy list (unsized outside OpenMP):
+    // Without it the by-size lookup falls back to the legacy list (unsized in a serial build):
     // drain_reuse_list_for_size reads a garbage vector and buffers of different geometries get
     // mixed (overflow in init_block). this_thr is the thread capacity,
     // CHUNK_PMP_THREAD_CAPACITY (1 in a serial build).

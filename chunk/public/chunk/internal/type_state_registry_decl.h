@@ -88,14 +88,13 @@ class TypeStateRegistryParallelInterface<Derived, true>
     /**
      * @brief Applies the pending deferred write ops of every type.
      *
-     * Clears `g_need_flush_deferred` for the duration of the pass, then
-     * sets it again on exit. When at least one manager actually flushed and the
-     * call is not in-region, destroy_after_flush() is chained here so the
-     * released buffers are reclaimed immediately.
+     * Outside a region: clears `g_need_flush_deferred` for the duration of the pass and
+     * sets it again on exit; when at least one manager actually flushed, chains
+     * destroy_after_flush(); returns false at once while another such flush runs.
      *
      * @param in_parallel True when called from inside a parallel region: each
-     *        thread drains its OWN queue using its in-region rank, and the
-     *        buffer reclaim is left to a later destroy_after_flush().
+     *        thread drains its own queue using its in-region rank, and the
+     *        reclaim is left to a later destroy_after_flush().
      * @return True when at least one deferred op was applied.
      */
     bool flush_all_deferred(bool in_parallel);
@@ -114,11 +113,10 @@ class TypeStateRegistryParallelInterface<Derived, true>
 
   protected:
     /**
-     * @brief The per-rank structures of ONE manager, at its registration:
-     *        free-block lists, chunk lists and counters sized to the team, the
-     *        per-rank allocator array, and every rank's allocator geometry
-     *        (the slab comes at the rank's first allocation). Any thread, no
-     *        parallel region.
+     * @brief The per-rank structures of one manager, at its registration:
+     *        free-block lists sized to the thread capacity, the per-rank allocator
+     *        array, and every rank's allocator geometry (the slab comes at the
+     *        rank's first allocation). Any thread, no parallel region.
      * @param manager    The manager being registered.
      * @param block_size Allocation block (slab) size, in bytes.
      */
@@ -267,18 +265,16 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      */
     static void ensure_ready();
 
-    /// Compresses every compressible chunk of every type, ignoring the candidate lists.
+    /// Compresses the calling rank's queued candidates of every type (force_compression()).
     void force_compress_all() const;
 
     /**
      * @brief Drains the compression-candidate backlog of every type.
      *
-     * @param apply true: every candidate found constant is compressed -- what
-     *        the between-region passes want; false: the lists are walked,
-     *        their flags reset and (zero_or_value) emptied, and NOTHING is
-     *        compressed -- the terminal sweep of a dying array uses it to
-     *        purge its chunks from the lists. false does NOT drain: a
-     *        caller counting "misses" after it sees only what it un-queued.
+     * @param apply true: every candidate found constant is compressed, what every
+     *        caller asks for. false depends on the variant: zero compresses all
+     *        the same, zero_or_value empties its lists and resets the flags
+     *        without compressing, zero_any does nothing.
      */
     void run_compress_pass(bool apply) const;
 
@@ -288,7 +284,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
     [[nodiscard]] bool chunk_size_registered(unsigned int size);
     /// @brief Chunks queued for compression, every type and rank; no thread writing.
     [[nodiscard]] std::size_t queued_candidates() const;
-    /// Frees the allocation blocks of every type (no-op in std-alloc builds).
+    /// Frees the allocation blocks of every type (serial fast-alloc builds; a no-op otherwise).
     void destroy_block_chunk() const;
 
     /**
@@ -358,7 +354,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      *        templates the build compiles arrays for.
      *
      * Called by `Runtime::init<Types>()`, hence public.
-     * Optional since the arrays register their own types: what it buys is
+     * Optional, the arrays register their own types: what it buys is
      * having every manager in place before the first parallel region, at the
      * cost of managers for types the program may never use.
      *

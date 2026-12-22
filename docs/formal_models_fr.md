@@ -143,7 +143,8 @@ n° 2 voit la marque de la passe, direct sinon -- et un écrivain qui a différ�
 propre rang, comme la bibliothèque le fait au-delà du seuil d'arriéré : `announce_flush()`
 (incrément seq_cst, barrière), l'attente des voleurs sur `stealing_inflight_`, puis l'application
 exactement comme `lbd_equal_asynch` le fait : une écriture **simple** (« les flushes excluent les
-voleurs »), la confirmation après écriture, la boucle de reprise. La passe a ses deux regards sur
+voleurs » ; la bibliothèque la fait relâchée pour les types d'éléments de `relaxed_element.h`, que
+d'autres écrivains peuvent lire), la confirmation après écriture, la boucle de reprise. La passe a ses deux regards sur
 les flushs, la sortie anticipée après `hard_inflight_++` et le second regard après
 `stealing_inflight_++`. Une quatrième propriété rejoint les trois du protocole 1 : **P4**,
 l'écriture simple de l'application n'est jamais en course avec le parcours de la passe (la détection de

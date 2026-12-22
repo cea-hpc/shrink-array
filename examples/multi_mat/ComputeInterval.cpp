@@ -17,7 +17,7 @@
 /**
  * @file ComputeInterval.cpp
  * @brief Simu::compute_interval(): the largest interval of a chunk and of a
- *        vector material, from their average occupation of the mesh.
+ *        vector material, from pc_chunk and pc_vector (% of the mesh).
  */
 
 #include <cmath>    // std::round

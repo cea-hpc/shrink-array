@@ -1,7 +1,7 @@
 # Copyright 2026 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # ============================================================================
-# access_cost: the time per element of six access patterns on a std::vector
+# access_cost: the time per element of eight access patterns on a std::vector
 # and on the variant's array, in the same binary (access_cost.cpp).
 #
 # One executable per variant at the default static size:

@@ -22,7 +22,8 @@
  * each writing one element once: DEFERRED when check #2 sees the pass's mark, direct otherwise;
  * a writer that deferred then flushes its own rank, as the library does past the backlog
  * threshold: announce, drain the stealers, replay the op the way lbd_equal_asynch does -- a
- * PLAIN store, a post-store confirmation, a retry loop.
+ * plain store (the library makes it relaxed for the element types of relaxed_element.h, whose
+ * other writers may read the element), a post-store confirmation, a retry loop.
  * writer_compressor.c holds the mapping of everything handshake 1 contributes; the new names:
  *
  *   model                         source (chunk/public/chunk/internal/)
@@ -42,13 +43,11 @@
  *   P4  (GenMC's race detection) the plain replay store never races the pass's scan.
  *
  * SHAPES: the two sides of this handshake are both rare, both seq_cst RMW + fence: only the
- * symmetric shape exists here; the writer's own announce keeps -DSHAPE_ASYMMETRIC_NAKED as in
- * writer_compressor.c (not the point of this model).
+ * symmetric shape exists here, for the writer's own announce too.
  *
  * MUTATIONS:
  *   -DMUT_NO_SECOND_LOOK       the compressor does not look at the flushers after stealing++
- *                              -- the bug of the library's history (a wrong second value at one
- *                              index, once in ~2,300 runs), section 5.4. Must FAIL.
+ *                              (section 5.4): the replayed write is lost. Must FAIL.
  *   -DMUT_NO_FIRST_LOOK        the early-out at the top of start() removed. The document says it
  *                              "pairs with nothing": it must still PASS (it is an optimisation).
  *   -DMUT_NO_POSTCHECK         the replay's post-store confirmation removed. With the second look
@@ -76,7 +75,7 @@
 
 typedef struct
 {
-    _Atomic(int*) values;                               /* chunk_base.h: values (cst1 or a heap buffer) */
+    _Atomic(int*) values;                               /* chunk_base.h: values_ (cst1 or a heap buffer) */
     atomic_uint   mark;                                 /* chunk_base.h: steal_mark_ */
 } chunk_t;
 
@@ -101,7 +100,8 @@ static _Atomic(int*) returned_buffer;
 
 /* ───────────────────────── elements: plain int, two access kinds ───────────────────────── */
 
-/* zero_any's direct store / scan load: relaxed atomics on the element (relaxed_element.h). */
+/* zero_any's direct store is a relaxed atomic (relaxed_element.h); its scan loads are plain,
+   relaxed here. */
 static void elem_store_relaxed(int* p, int v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
 static int  elem_load_relaxed(const int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
 
@@ -310,7 +310,7 @@ static void compressor_finish(void)
     atomic_thread_fence(memory_order_seq_cst);
 }
 
-static int* steal(void)                                 /* try_mark_cst_and_get_old() */
+static int* steal(void)                                 /* try_mark_const_and_get_old() */
 {
     int* old = values_load();
     if (old == cst1)
@@ -341,7 +341,7 @@ static void* compressor(void* arg)
         bool all_first = true;
         for (int i = 0; i < NELEMS; ++i)
         {
-            if (elem_load_relaxed(&vals[i]) != 0)       /* scan_constants: relaxed element loads */
+            if (elem_load_relaxed(&vals[i]) != 0)       /* scan_constants() */
             {
                 all_first = false;
             }

@@ -106,7 +106,7 @@ using fast_alloc::TCTypeAllocator;
 // DeferredReadGate: read-side visibility gate (reader_sync + sync_chunk) as a
 // CRTP policy. Not `if constexpr`: a discarded branch would still look up
 // members that exist in some builds only.
-//   None    (serial, or no embedded compression): no-op
+//   none    (serial, or no embedded compression): no-op
 //   precise (threaded + per-chunk pending_ops_): load of pending_ops_
 // ============================================================================
 enum class DeferReadGate : std::uint8_t
@@ -126,7 +126,7 @@ class DeferredReadGate; // primary left undefined: only the 2 specializations ex
 // layout does not depend on the policy).
 //   pending_publish()   +1 RELEASE, BEFORE the map insert (to_be_queued), so
 //                       pending_any() spans a pending op's ENTIRE lifetime. The
-//                       op itself reaches flushers via the Dekker write flag.
+//                       flushers find the op in the map, under the rank's shard lock.
 //   pending_retire(n)   -n RELEASE, AFTER the ops' write bodies ran
 //                       (flush_deferred / flush_chunk_all_ranks / erase_own_rank_op),
 //                       so a reader seeing the decrement sees the results.
@@ -135,15 +135,15 @@ class DeferredReadGate; // primary left undefined: only the 2 specializations ex
 //   precise             true iff the counter exists (for `if constexpr`).
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Serial build: nothing is ever pending, the gate is a no-op.
+// No pass runs next to the accesses (serial build, or no embedded compression): no write
+// is deferred, the gate is a no-op.
 template <typename Derived>
 class DeferredReadGate<Derived, DeferReadGate::none>
 {
   public:
     static constexpr bool precise = false;
 
-    /// @brief Read-side gate check: always false (serial build has no
-    ///        deferred writes, so nothing can ever be pending).
+    /// @brief Read-side gate check: always false (nothing can ever be pending).
     /// @param offset Element offset being read; unused.
     /// @return Always false.
     [[nodiscard]] bool read_gate_should_wait([[maybe_unused]] int offset) const noexcept
@@ -151,26 +151,26 @@ class DeferredReadGate<Derived, DeferReadGate::none>
         return false;
     }
 
-    /// @brief No-op: nothing to synchronise against in a serial build.
+    /// @brief No-op: nothing to synchronise against.
     /// @param offset Element offset being read; unused.
     static void reader_sync([[maybe_unused]] int offset) noexcept {}
 
-    /// @brief No-op: no per-chunk pending counter exists in a serial build.
+    /// @brief No-op: no per-chunk pending counter in this mode.
     /// @param thr Calling thread's rank; unused.
     static void pending_publish([[maybe_unused]] int thr) noexcept {}
 
-    /// @brief No-op: no per-chunk pending counter exists in a serial build.
+    /// @brief No-op: no per-chunk pending counter in this mode.
     /// @param count Number of operations retired; unused.
     static void pending_retire([[maybe_unused]] int32_t count) noexcept {}
 
-    /// @brief Always false: nothing can ever be pending in a serial build.
+    /// @brief Nothing can ever be pending.
     /// @return Always false.
     [[nodiscard]] static bool pending_any() noexcept
     {
         return false;
     }
 
-    /// @brief Always false: nothing can ever be pending in a serial build.
+    /// @brief Nothing can ever be pending.
     /// @param thr Calling thread's rank; unused.
     /// @param offset Element offset; unused.
     /// @return Always false.
@@ -268,7 +268,6 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
 // tries the per-thread free list first. static_cast<Derived&> and not a second
 // CRTPSupport<Derived> base, which would make derived()/self() ambiguous.
 // ----------------------------------------------------------------------------
-// ----------------------------------------------------------------------------
 template <typename T, typename Derived, bool Threaded = build_config::threaded>
 struct ChunkAllocPolicy; // primary left undefined: only the 2 specializations exist
 
@@ -276,7 +275,7 @@ struct ChunkAllocPolicy; // primary left undefined: only the 2 specializations e
 template <typename T, typename Derived>
 struct ChunkAllocPolicy<T, Derived, true>
 {
-    /// @brief Allocate a chunk with thread-local caching (OpenMP version).
+    /// @brief Allocate a chunk with a per-thread free list (threaded builds).
     /// @tparam InitReused Initialiser applied to a buffer popped from the reuse list
     /// @tparam InitFresh  Initialiser applied to a freshly allocated buffer
     /// @param thr_rank Thread rank/ID
@@ -308,7 +307,7 @@ struct ChunkAllocPolicy<T, Derived, true>
 template <typename T, typename Derived>
 struct ChunkAllocPolicy<T, Derived, false>
 {
-    /// @brief Allocate a chunk (non-OpenMP version).
+    /// @brief Allocate a chunk (serial builds).
     /// @tparam InitReused Unused here: serially there is no reuse list to pop from
     /// @tparam InitFresh  Initialiser applied to the freshly allocated buffer
     /// @param thr_rank Thread rank (unused in single-threaded mode)
@@ -334,7 +333,7 @@ struct ChunkAllocPolicy<T, Derived, false>
 };
 
 // ============================================================================
-// ChunkDeferredOpsPolicy: the OpenMP-only deferred-write subsystem (types, CAS,
+// ChunkDeferredOpsPolicy: the threaded-only deferred-write subsystem (types, CAS,
 // free-list plumbing, enqueue/flush/read gate; bodies in chunk_base_inline.h).
 // The threaded specialization is never instantiated in a serial build. `values`
 // and `pending_ops_` stay on ChunkBase for layout stability; static_cast and not
@@ -469,7 +468,7 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
     // specialization.
 
     /// @brief Route to the allocator for this thread's active chunk size. The
-    ///        size must have been registered (set_chunk_size) beforehand.
+    ///        size must have been registered (register_chunk_size()) beforehand.
     /// @param thr_rank Calling thread's rank.
     /// @param key      Affinity key of the array (0: the rank's shared pool).
     /// @return Reference to the per-thread allocator for the active size, or
@@ -485,9 +484,9 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
 
   private:
     // ---------------------------------------------------------------------
-    // Per-thread allocator arrays, keyed by chunk size. register_chunk_size() (from
-    // the sequential set_chunk_size, before any parallel alloc) is the ONLY writer,
-    // so parallel regions never read a map being mutated. std::map: references stay
+    // Per-thread allocator arrays, keyed by pool_key(affinity key, chunk size). The only
+    // writers, register_chunk_size() and unregister_keyed_set(), are sequential, so
+    // parallel regions never read a map being mutated. std::map: references stay
     // valid across inserts, as a new size may be added while others are in use.
     // ---------------------------------------------------------------------
     /// @brief Registry key: (affinity key, chunk size). Key 0 is the rank's
@@ -551,7 +550,7 @@ class ChunkBase : public CRTPSupport<Derived>,
                   "(see concept_array_chunk_element.h)");
 
   public:
-    // Atomic pointer type conditional on OpenMP availability
+    // Atomic in a threaded build only
     using AtomicPtrT = std::conditional_t<build_config::threaded, std::atomic<T*>, T*>;
 
     using ProxyType = ChunkTraits<Derived>::ProxyType;
@@ -633,8 +632,9 @@ class ChunkBase : public CRTPSupport<Derived>,
         return current_value == ChunkBase::first_value_ptr();
     }
 
-    /// @brief Check if chunk points to the first constant value
-    /// @return true if chunk is compressed to first constant value
+    /// @brief Is @p current_value the first constant's buffer?
+    /// @param current_value values pointer already loaded from a chunk
+    /// @return true if it denotes a chunk compressed to the first constant value
     [[nodiscard]] bool is_first_value(const T* current_value) const noexcept
     {
         return current_value == ChunkBase::first_value_ptr();
@@ -673,11 +673,9 @@ class ChunkBase : public CRTPSupport<Derived>,
      * @brief One walk over the materialised buffer against two constants.
      *
      * @details Stops as soon as both hypotheses are disproved. When the two
-     *          constants coincide, a constant run is reported as `first` ONLY
-     *          (compress_int must not clear it twice). Loads the values pointer
+     *          constants coincide, a constant run is reported as `first` only
+     *          (a pass must not compress it twice). Loads the values pointer
      *          once; reads count as scan work.
-     *
-     *          THE constant test of the library.
      *
      * @param first_v  first hypothesis, usually first_value
      * @param second_v second hypothesis
@@ -786,9 +784,10 @@ class ChunkBase : public CRTPSupport<Derived>,
     // operator() - Direct access without checks
     // ========================================================================
 
-    /// @brief Direct read-write access to chunk elements without safety checks
+    /// @brief Direct read-write access to chunk elements; a check build stops on a
+    ///        chunk that is not materialised
     /// @param offset Index in the chunk
-    /// @return Reference to value at index i
+    /// @return Reference to the value at @p offset
     T& operator()(int offset) const noexcept;
 
     // ========================================================================
@@ -825,11 +824,11 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Get the allocator to use for the current thread and active
     ///        chunk size.
     /// @details Aborts unless build_config::use_fast_alloc.
-    /// @param thr_rank Calling thread's rank; only meaningful in OpenMP
+    /// @param thr_rank Calling thread's rank; only meaningful in threaded
     ///                 builds (ignored in serial builds).
     /// @return Reference to the allocator to use for this thread/build mode.
     /// @param key Affinity key of the array being served (0 = shared rank pool);
-    ///            only the dynamic OpenMP registry honours it.
+    ///            only the dynamic threaded registry honours it.
     static auto& get_chunk_allocator([[maybe_unused]] int          thr_rank,
                                      [[maybe_unused]] unsigned int key = thread_alloc_key()) noexcept;
 
@@ -884,8 +883,8 @@ class ChunkBase : public CRTPSupport<Derived>,
      *          only (opening a region there would make every thread sweep every
      *          list). Outside: one region where each rank runs @p sweep(rank), then,
      *          when @p mop_up, @p sweep serially for the ranks beyond the team (the
-     *          lists are sized by the thread capacity). The OMPT callbacks are
-     *          disarmed meanwhile.
+     *          lists are sized by the thread capacity). The observation of
+     *          regions (OMPT, or the libgomp interposition) is suspended meanwhile.
      * @param in_region the calling rank's pass inside a region (int rank)
      * @param sweep     one rank's pass outside a region (int rank)
      * @param mop_up    sweep the ranks beyond the team too
@@ -900,13 +899,13 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     constexpr static T zero{};
 
-    /// @brief Debug-only assertion: abort if offset j is not currently
+    /// @brief Check builds: abort if @p offset is not currently
     ///        written (a clear on an unwritten offset is a bug). Compiled
     ///        out entirely when build_config::any_check is off.
     /// @param offset Element offset expected to be written.
     void debug_check_written(int offset) const noexcept;
 
-    /// @brief Debug-only assertion: abort if this chunk is not currently
+    /// @brief Check builds: abort if this chunk is not currently
     ///        written. Compiled out entirely when build_config::any_check is
     ///        off.
     void debug_check_written() const noexcept;
@@ -941,7 +940,7 @@ class ChunkBase : public CRTPSupport<Derived>,
     // Member variables
     // ========================================================================
 
-    /// Pointer to chunk data (atomic if OpenMP enabled)
+    /// Pointer to chunk data (atomic in a threaded build)
     alignas(std::atomic<T*>) AtomicPtrT values_;
 
   public:
@@ -1045,8 +1044,8 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Where walk_constant() stopped, and whether the run held (constant_walk.h).
     using ConstantWalk = internal::ConstantWalk;
 
-    /// @brief The constant walk of is_constant_to(), from element @p from:
-    ///        branch-free blocks of scan_block, an exit between them.
+    /// @brief The constant walk of is_constant_to() and scan_constants(), from element
+    ///        @p from: branch-free blocks of scan_block, an exit between them.
     /// @pre Not packed (Bit): @p vals is an array of T.
     [[nodiscard]] static ConstantWalk
     walk_constant(const T* vals, InT<T> value, unsigned int from, unsigned int count) noexcept;
@@ -1066,7 +1065,7 @@ class ChunkBase : public CRTPSupport<Derived>,
      *          chunk compressed to a second constant points at an identifier
      *          slot that holds nothing (second_value_registry.h), so its value
      *          comes from the registry: one pointer range test on the read
-     *          path, in this one place rather than seven.
+     *          path.
      *
      * @note NOT used by operator()(int): it hands out a mutable reference
      *       into the buffer, which a registry lookup cannot stand in for.

@@ -167,11 +167,9 @@ void FastAllocatorConcrete<T, Arena>::recycle(void* block)
             }
             if constexpr (build_config::any_check)
             {
-                // Only a slab that names no owner reaches here (free_to_owner() refused it). Reported:
-                // recycle=debug reports the
-                // first, then on a doubling schedule with the running total
-                // (~log2(N) lines per thread); recycle=trace one line per
-                // block.
+                // Only a slab that names no owner reaches here (free_to_owner() refused
+                // it). recycle=debug reports the first, then on a doubling schedule with the
+                // running total (~log2(N) lines per thread); recycle=trace one line per block.
                 thread_local std::size_t n_foreign = 0;
                 ++n_foreign;
                 if (std::has_single_bit(n_foreign))

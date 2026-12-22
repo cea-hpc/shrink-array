@@ -137,8 +137,8 @@ struct DeferredOpDeleter
 /// @brief Non-owning handle on a queued op (destroy() releases it, not the pointer).
 using DeferredOpPtr = std::unique_ptr<DeferredOperationBase, DeferredOpDeleter>;
 
-// The per-thread deferred-op / ctx pools. Only the OpenMP write path allocates
-// from them, but they compile in every build (serially the registries stay empty).
+// The per-thread deferred-op / ctx pools. Only a threaded build's deferred writes
+// allocate from them, but they compile in every build (serially the registries stay empty).
 
 // ============================================================================
 // Polymorphic allocator base
@@ -162,7 +162,7 @@ struct FastAllocatorBase
     virtual void* allocate_raw() = 0;
     /// @brief Return a block to the pool.
     virtual void recycle(void* block) = 0;
-    /// @brief The slab the blocks come from (the ledger's identity).
+    /// @brief The pool's address (the ledger's identity): its allocator or free list.
     [[nodiscard]] virtual const void* slab_addr() const noexcept = 0;
 
     size_t block_size = 0; ///< bytes per block
@@ -317,7 +317,7 @@ class FastAllocatorConcrete : public FastAllocatorBase
 
   private:
     // Aliasing check (POOL_LEDGER): identity of this (size, arena, thread) pool --
-    // the byte-slab address under fast-alloc, else the free-list address. An op
+    // its allocator's address under fast-alloc, else the free list's. An op
     // and a ctx pool share it iff -fipa-icf folded their allocator()/free_list().
     [[nodiscard]] const void* slab_addr() const noexcept override;
 
@@ -353,10 +353,10 @@ class FastAllocatorConcrete : public FastAllocatorBase
      *        deferred_pool_granularity (64 KiB), or CHUNK_DEFERRED_POOL_KB KiB.
      * @details Read once. The knob is for measuring: the pools are per thread,
      *          per object size and per op/ctx arena (PoolBlock), and op slabs are
-     *          returned only after their thread's exit, so the slab size trades allocator traffic against
-     *          resident memory -- the more so under transparent huge pages
-     *          (`always`), where a fresh 2 MiB-aligned slab can fault a whole huge
-     *          page in at its first object.
+     *          returned only after their thread's exit, so the slab size trades
+     *          allocator traffic against resident memory -- the more so under
+     *          transparent huge pages (`always`), where a fresh 2 MiB-aligned slab
+     *          can fault a whole huge page in at its first object.
      */
     [[nodiscard]] static uintptr_t deferred_pool_slab_granularity() noexcept;
 
@@ -417,10 +417,10 @@ struct arena_of_tag<CtxTag>
 
 /**
  * @brief The block type a pool is keyed on: one per (object size, arena).
- * @details Keyed on the first type a thread used, the pool changed with the
- *          order: after a reset() (every phase end) another type could bind a new
- *          pool, and the blocks parked in the old one (free list and remote list)
- *          sat unused while the thread cut a new slab. The arena is part of the
+ * @details Not keyed on the first type a thread uses: after a reset() (every phase
+ *          end) another type of that size would bind another pool, and the blocks
+ *          parked in the first one (free list and remote list) would sit unused
+ *          while the thread cuts a new slab. The arena is part of the
  *          key: op and ctx pools of one size stay distinct types, which
  *          -fipa-icf cannot fold (DeferredByteAllocSlot).
  */
@@ -454,7 +454,7 @@ class AllocatorRegistry
     template <typename T>
     static FastAllocatorBase* get_or_create();
 
-    /// @brief Destroy this thread's allocators (teardown).
+    /// @brief Destroy this thread's pool descriptors (every phase end); the pools stay.
     static void reset()
     {
         allocs().clear();
@@ -582,12 +582,12 @@ void free_ctx(T* context)
     alloc->recycle(static_cast<void*>(context));
 }
 
-/// @brief Destroy the calling thread's op allocators (OpRegistry::reset()).
+/// @brief Destroy the calling thread's op pool descriptors (OpRegistry::reset()).
 inline void reset_op_allocators()
 {
     OpRegistry::reset();
 }
-/// @brief Destroy the calling thread's context allocators (CtxRegistry::reset()).
+/// @brief Destroy the calling thread's context pool descriptors (CtxRegistry::reset()).
 inline void reset_ctx_allocators()
 {
     CtxRegistry::reset();
