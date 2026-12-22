@@ -376,6 +376,9 @@ the tag's checksum to the recipe.
 - `ChunkSizeAdvisor`: a candidate chunk that would hold -0.0 beside +0.0 is no longer forecast as
   compressed, and one full of the same NaN is. The advisor compared with `==`, a compression
   compares the bits.
+- `examples/multi_mat/manage_ompt.cpp`, the OMPT tool given as a model: a nested region of several
+  threads that never touches the arrays (a solver's inner team) no longer stops the program. The
+  tool also clears the cached rank at the end of a region, as the library's.
 - `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
   number of elements to bytes, and a type's slabs always hold its largest buffer.
 - `Runtime::force_compression()`: a thread reading while it ran could get a value the element
