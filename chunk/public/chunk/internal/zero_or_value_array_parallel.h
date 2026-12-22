@@ -23,7 +23,7 @@
  *
  * @details make_block_compression() does not join ParallelSupport
  *          (array_chunk_parallel_common.h): its gate is
- *          chunk_config::use_fast_block_compression (today equal to
+ *          chunk_config::use_fast_block_compression (equal to
  *          build_config::threaded, config.h), not ParallelSupport's.
  *
  * @see zero_or_value_array_parallel_inline.h for the body

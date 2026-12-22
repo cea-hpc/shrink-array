@@ -62,11 +62,8 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     SecondValueChunkBase& operator=(SecondValueChunkBase&&) noexcept = default;
 
   protected:
-    // ========================================================================
-    // zero_or_value specific deallocation with block_clear
-    // ========================================================================
-
-    /// @brief Common block clear implementation for zero_or_value/zero_any
+    /// @brief Compress this chunk to a constant: install its pointer by a CAS, then release the
+    ///        buffer (the block_clear() of zero_or_value and zero_any, threaded builds).
     /// @tparam IndexT Type of the index parameter (int)
     /// @param const_index Which constant value to compress to (0 or 1)
     /// @param index_opt zero_or_value's second-value index; ignored by the zero_any family (its callers pass 0)
@@ -84,7 +81,7 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
                             T*                   second_ptr        = nullptr);
 
     /**
-     * @brief Atomically attempts to install a new buffer or recycles it on failure.
+     * @brief Installs a new buffer by @p cas_fn, or recycles it when the CAS is lost.
      * @tparam CasFunc Type of the CAS lambda/functor.
      * @param values_loc The newly allocated and initialized buffer.
      * @param thr_rank Rank of the thread performing the operation.
@@ -106,7 +103,8 @@ class SecondValueChunkBase : public ChunkBase<T, Derived>
     static constexpr bool is_zero_or_value_derived   = std::is_same_v<Derived, zero_or_value::Chunk<T>>;
 
     /**
-     * @brief Ensures the provided pointer does not target shared constant memory.
+     * @brief Check builds: fail if @p target_ptr is a shared constant block (not tested: the
+     *        second value of a non-bool zero_or_value chunk).
      * @param target_ptr The pointer about to be used for a write operation.
      * @param loc        Call site, reported if the check fails.
      */

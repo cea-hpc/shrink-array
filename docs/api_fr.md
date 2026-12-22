@@ -37,7 +37,8 @@ celle de la bibliothèque liée (`shrink_array::zero_any`, ...) ; `chunk_config:
 Un élément relit les bits écrits : les valeurs se comparent avec `same_value()`, bit à bit pour
 `float`, `double`, `std::complex` et `std::array` (`-0.0` n'est pas `+0.0`), avec `==` pour les
 membres d'un agrégat. `ValueIdentity<T>` (`chunk/value_identity.h`) est le point de
-personnalisation qui change cela pour un type : le spécialiser, ou écrire
+personnalisation qui change cela pour un type : le spécialiser (avec aussi un `less()` pour
+`zero_or_value`), ou écrire
 `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le type, tous les membres dans l'ordre, pour garder
 le signe d'un membre nul ([prise en main](getting_started_fr.md)).
 
@@ -60,12 +61,14 @@ il invalide les proxys du tableau.
 | ajout | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** seulement au-delà de la capacité, qui double alors |
 | remplacement **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
 | itération | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | itérateurs const à accès aléatoire, par valeur |
-| compression **(S)** | `compress()` | une passe de compression complète, immédiate : les chunks en file, puis une relecture de tout le tableau pour les chunks constants qu'aucune écriture n'avait mis en file. Dans une région parallèle (chaque thread sur son propre tableau) : pas de relecture, et pour `zero::Array` et `zero_any::Array` les chunks que ce thread a mis en file. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) prend les chunks en file de tous les tableaux, sans relecture |
-| libérer les secondes valeurs **(S)** | `reclaim_second_values()` (statique) | libère les secondes valeurs qu'aucun chunk d'aucun `zero_any::Array<T>` n'utilise plus, pour que leurs identifiants soient réutilisés ; renvoie leur nombre (`zero_any::Array`) ; un point séquentiel sur **tous** les tableaux du type, voir plus bas |
+| compression **(S)** | `compress()` | une passe de compression complète, immédiate : les chunks en file, puis une relecture de tout le tableau pour les chunks constants qu'aucune écriture n'avait mis en file. Dans une région parallèle, `zero::Array` et `zero_any::Array` (chaque thread sur son propre tableau) : pas de relecture, les chunks que ce thread a mis en file. `zero_or_value::Array` : toute l'équipe l'appelle sur le même tableau, se partage la relecture, et laisse les chunks en file à la passe suivante ; aucun autre thread ne doit écrire dans le tableau tant que toute l'équipe n'en est pas revenue. Avec `CHUNK_PHASES=between`, il ne fait rien dans une région. `make_block_compression()` prend les chunks en file sans relecture, et est refusé dans une région. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) prend les chunks en file de tous les tableaux, sans relecture |
+| libérer les secondes valeurs **(S)** | `reclaim_second_values()` (statique) | libère les secondes valeurs qu'aucun chunk d'aucun `zero_any::Array<T>` ou `pattern::Array<T>` n'utilise plus, pour que leurs identifiants soient réutilisés ; renvoie leur nombre (`zero_any::Array` ; `pattern::Array`, dont les motifs inutilisés sont libérés aussi) ; un point séquentiel sur **tous** les tableaux du type, voir plus bas |
 | statistiques | `stats()`, `written_chunk_count()` | pourcentage et nombre de chunks qui détiennent un tampon (avec `CHUNK_LOG=compress=info`, chaque tableau journalise aussi une ligne à sa destruction) |
-| géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) |
+| géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) ; hors de toute région seulement : refusé dans une région, avec un avertissement |
 
-`zero_or_value` seulement : `set_second_value(v)` **(S)**, avant les écritures, et `second_value()`.
+`zero_or_value` seulement : `set_second_value(v)` **(S)**, de préférence avant les écritures, et
+`second_value()`. Sur un tableau déjà écrit, les chunks compressés à l'ancienne seconde valeur
+reprennent un tampon ; `set_second_value(T{})` revient à aucune seconde valeur.
 
 `zero_any` seulement : `Array(n, CompressOnly{v1, v2, ...})` -- ou `CompressOnly(valeurs)` depuis
 un `std::vector`, un `std::span` -- restreint les valeurs auxquelles un chunk peut être compressé :
@@ -82,10 +85,11 @@ la renvoie (vide : pas de restriction).
 
 **`reclaim_second_values()` : une précondition sur tout le type.** Les autres opérations **(S)**
 concernent un tableau ; celle-ci est statique et libère les secondes valeurs de tous les
-`zero_any::Array<T>` du programme, quel que soit leur type d'index. Pendant qu'elle s'exécute,
-**aucun thread ne doit écrire dans un `zero_any::Array<T>` ni le compresser**, pas seulement dans
-les tableaux de l'appelant : dans un code où plusieurs modules ont leurs propres
-`zero_any::Array<double>`, le point séquentiel doit valoir pour tous.
+`zero_any::Array<T>` et `pattern::Array<T>` du programme, qui les partagent, quel que soit leur
+type d'index. Pendant qu'elle s'exécute, **aucun thread ne doit écrire dans un
+`zero_any::Array<T>` ou un `pattern::Array<T>` ni le compresser**, pas seulement dans les tableaux
+de l'appelant : dans un code où plusieurs modules ont leurs propres `zero_any::Array<double>`, le
+point séquentiel doit valoir pour tous.
 
 - *Hors contrat, l'erreur est silencieuse* : un chunk compressé pendant la libération peut
   garder un identifiant qu'elle libère puis attribue à une autre valeur ; ce chunk lit alors
@@ -169,7 +173,7 @@ fait 166 instructions en `zero` (environ 9 ns), 202 en `zero_or_value` (10 ns) e
 
 | appel | contexte |
 |---|---|
-| `fill_range(a, first, last, v)` | séquentiel : `[first, last)` mis à `v` |
+| `fill_range(a, first, last, v)` | séquentiel : `[first, last)` mis à `v` ; un dernier argument `assume_drained` (pour `copy_range` aussi) saute le vidage des écritures différées du tableau, quand l'appelant l'a déjà fait |
 | `copy_range(a, first, last, src_first)` | séquentiel : `[first, last)` copié depuis un itérateur, qui ne doit pas lire `a` (aucune gestion du recouvrement : un itérateur sur `a` lit des éléments déjà écrasés) |
 | `fill_range_mt(a, first, last, v)` | appelable par plusieurs threads à la fois, sur des plages disjointes (un chunk peut être partagé) |
 | `copy_range_mt(a, first, last, src_first)` | `copy_range`, appelable comme `fill_range_mt` ; la source ne doit pas lire `a` non plus |
@@ -200,29 +204,30 @@ matérialisé est son tampon, `chunk_size() / 8` octets de mots de 64 bits (l'é
 `k % 64` du mot `k / 64`), les octets que prend et rend un `DeviceBitArray`. À appeler après la
 phase, comme `fill_range`.
 
-## 6. Phases OpenMP
+## 6. Phases parallèles
 
 `chunk/phases.h`. Nécessaires quand `build_config::needs_explicit_phases` (pas d'outil OMPT : libgomp de
 GCC, backend std, backend séquentiel) ; sans effet avec l'outil OMPT, et inutiles avec la libgomp de
-GCC si la bibliothèque est construite avec `CHUNK_PHASES=auto`, qui les fait. Dans un build séquentiel,
-`begin_parallel_phase()` ne fait rien, mais `finalize_parallel_phase()` vide la file de compression de
-`zero_any` et `pattern` : l'appeler après les écritures, sinon des chunks devenus constants restent
-matérialisés.
+GCC si la bibliothèque est construite avec `CHUNK_PHASES=auto`, qui les fait, ou `between`, qui ne
+compresse que hors des régions (`needs_explicit_phases` y reste vrai : les appels sont permis, pas
+nécessaires). Dans un build séquentiel, `begin_parallel_phase()` ne fait rien, mais
+`finalize_parallel_phase()` vide la file de compression de `zero_any` et `pattern` : l'appeler
+après les écritures, sinon des chunks devenus constants restent matérialisés.
 
 | appel | où |
 |---|---|
 | `begin_parallel_phase()` | dans une région parallèle, par chaque thread, avant son premier accès |
 | `finalize_parallel_phase()` | après la région, une fois |
 | `compress_all()` | hors de toute région, sans thread qui écrit : compresse les chunks en attente de tous les tableaux. Le seul appel utile dans un build `CHUNK_PHASES=between`, là où la bibliothèque ne voit pas la fin des régions ; identique à `finalize_parallel_phase()` |
-| `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | la même chose, en deux : la première dans la région (elle émet une barrière), la seconde après |
-| `finalize_barrier_phase()` | dans une région, après un `omp barrier` explicite : rend les écritures d'avant visibles après |
-| `parallel_phase([n,] body)` | à la place des deux premiers : une région parallèle (`n` threads, ou ceux du runtime) qui exécute `body` sur chaque thread, avec `begin_parallel_phase()` avant et `finalize_parallel_phase()` après la région ; le partage du travail va dans `body` : `pmp::current_team().for_static(first, last, f)` avec tous les backends, ou un `omp for` dans un build OpenMP seulement (le backend std exécute `body` sur chaque rang, pragma disparu) |
+| `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | la même chose, en deux : la première dans la région (elle émet une barrière), la seconde après. Backend OpenMP seulement : avec le backend std, `finalize_parallel_phase()` |
+| `finalize_barrier_phase()` | dans une région, après un `omp barrier` explicite : rend les écritures d'avant visibles après. Backend OpenMP seulement |
+| `parallel_phase([n,] body)` | à la place des deux premiers : une région parallèle (`n` threads, ou ceux du runtime) qui exécute `body` sur chaque thread, avec `begin_parallel_phase()` avant et `finalize_parallel_phase()` après la région ; le partage du travail va dans `body` : `pmp::current_team().for_static(first, last, f)`, ou `for_static_chunks(first, last, chunk, f)` pour des blocs distribués à tour de rôle, avec tous les backends, ou un `omp for` dans un build OpenMP seulement (le backend std exécute `body` sur chaque rang, pragma disparu) |
 | `tbb::parallel_for(...)` | un programme TBB, backend std ou série (`chunk/tbb_adaptor.h`) : les arguments de `oneapi::tbb::parallel_for`, avec `begin_parallel_phase()` avant chaque morceau et `finalize_parallel_phase()` après l'appel ; `tbb::phase_body(body)` (un `tbb::PhaseBody`) est l'enveloppe des morceaux seule, pour un `oneapi::tbb::parallel_for` imbriqué dans le corps |
 
 Un `begin_parallel_phase()` sans `finalize_parallel_phase()` depuis la région précédente arrête
-le programme, dans tous les builds, de même qu'une écriture différée dans une région par un
-thread qui n'a pas appelé `begin_parallel_phase()` (un `#pragma omp parallel` nu) : les valeurs
-ne sont jamais fausses sans message.
+le programme, dans tous les builds où le programme fait ces appels, de même qu'une écriture
+différée dans une région par un thread qui n'a pas appelé `begin_parallel_phase()` (un
+`#pragma omp parallel` nu) : les valeurs ne sont jamais fausses sans message.
 
 Les threads créés par l'application (`std::thread`, TBB) demandent le backend std
 (`CHUNK_THREADS=std`) : chaque thread qui écrit appelle `begin_parallel_phase()` avant sa
@@ -261,9 +266,9 @@ tous les backends.
 |---|---|---|
 | `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estime la mémoire du tableau à chaque taille candidate ; en lecture seule, à un point de repos |
 | `RechunkDecider` avec `RechunkPolicy` | `chunk/rechunk_decider.h` | décide, tick après tick, si un rechunk en vaut la peine |
-| `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)** ; `RechunkPolicy::dry_run` vaut `true` par défaut : seul le verdict est journalisé tant que le programme ne le met pas à `false` |
+| `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)**, hors de toute région ; `RechunkPolicy::dry_run` vaut `true` par défaut : seul le verdict est journalisé tant que le programme ne le met pas à `false` |
 | `decider.print_rechunk_log()` | | la table des rechunks effectués |
-| `a.rechunk_to(n)` **(S)** | | rechunke un tableau à `n` éléments par chunk |
+| `a.rechunk_to(n)` **(S)** | | rechunke un tableau à `n` éléments par chunk, hors de toute région |
 | `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; sans effet dans un build statique |
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille de chunk du processus, avant `Runtime::init()` : la première géométrie |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille vers laquelle sont aiguillées les prochaines allocations de chunk du thread appelant ; la bibliothèque la fixe avant chaque allocation. Pas la géométrie d'un nouveau tableau : les tableaux naissent à `set_active_chunk_size()`, `a.set_chunk_size(n)` fixe celle d'un tableau vide |
@@ -279,10 +284,12 @@ La politique, ses valeurs par défaut et les résultats mesurés : [rechunk_adap
 | `build_config::threaded` | la bibliothèque fait tourner des threads (`CHUNK_THREADS` `openmp` ou `std`) |
 | `build_config::has_ompt` | construit avec l'outil OMPT |
 | `build_config::automatic_phases` | la bibliothèque fait les appels de phase depuis les régions et barrières de la libgomp (`CHUNK_PHASES=auto`) |
-| `build_config::needs_explicit_phases` | le programme fait les appels de phase : aucun des deux ci-dessus |
+| `build_config::needs_explicit_phases` | le programme fait les appels de phase : aucun des deux ci-dessus (vrai aussi avec `CHUNK_PHASES=between`, où un programme OpenMP peut s'en passer) |
 | `build_config::chunk_dynamic` | géométrie dynamique (bibliothèque `_dyn`) |
 | `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | la variante |
 | `chunk_config::use_second_value` | `zero_or_value` ou `zero_any` : les tableaux ont une seconde valeur |
+| `chunk_config::embedded_compression` | les chunks sont compressés pendant les régions parallèles ; faux avec `CHUNK_PHASES=between` (build séquentiel : toujours vrai) |
+| `chunk_config::compress_at_region_end` | `CHUNK_PHASES=between` avec la libgomp de GCC : la bibliothèque compresse à la fin des régions |
 | `chunk_config::stats` | build `CHUNK_STATS` |
 
 Variables d'environnement et options de build : [variables_environnement_fr.md](variables_environnement_fr.md).

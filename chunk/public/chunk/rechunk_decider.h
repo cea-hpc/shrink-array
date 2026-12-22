@@ -17,23 +17,24 @@
 #pragma once
 
 // ============================================================================
-// Re-chunk decider (phase 3 of adaptive chunk sizing)
+// Re-chunk decider (adaptive chunk sizing)
 // ============================================================================
 //
 // Consumes a ChunkSizeReport (advisor: predicted best size + memory gain) and a
 // rechunk cost estimate, and decides whether a re-chunk is worthwhile;
-// consider() then performs it (rechunk_to) unless Policy::dry_run asks it only
+// consider() then performs it (rechunk_to) unless RechunkPolicy::dry_run asks it only
 // to log its verdict.
 //
 // State is per-array, persists across advisor ticks, and is keyed by a stable
-// identifier from the caller (the array's address). Hysteresis, three layers:
+// identifier from the caller (the array's address). Hysteresis, four layers:
 //   * Damping (best stable for N ticks): a lone tick whose "best" jumps must not
 //     trigger. Acting resets the stability counter.
 //   * Deadband (min gain): no ping-pong between near-equivalent sizes.
+//   * Anti-reversal: no return to a size left within anti_reversal_ticks.
 //   * Cooldown (min ticks between actions): a cheap last-resort frequency floor;
 //     0 disables.
 //
-// Thresholds are fields on Policy, and only there: the decider reads no
+// Thresholds are fields of RechunkPolicy, and only there: the decider reads no
 // environment variable (a program exposes the fields it wants to tune, as
 // shrink_bench does with its --rechunk_* options). The rebuild's cost is weighed
 // in the gain gates (rechunk_cost_model.h); hysteresis here is about avoiding
@@ -152,8 +153,8 @@ class RechunkDecider
         double      mem_predicted; ///< bytes (model) predicted at the new size
         double      mem_after;     ///< bytes (model) after the re-chunk
         /// Model memory at the OLD size, from the after-tick's analysis (the
-        /// advisor evaluates the finer sizes too): old_mem_now - mem_after is
-        /// what the move freed at UNCHANGED data. -1 when not available.
+        /// advisor evaluates the finer sizes too): mem_after_old - mem_after is
+        /// what the move freed at unchanged data. -1 when not available.
         double mem_after_old = -1.;
         /// Wall time of the rechunk_to() call, seconds; -1 when not measured.
         double seconds = -1.;
@@ -193,7 +194,8 @@ class RechunkDecider
     /// @brief One-call convenience: analyse @p arr, apply the memory +
     ///        hysteresis policy, and re-chunk it when warranted (no-op in
     ///        static builds). True iff a re-chunk was decided this tick and
-    ///        done: one rechunk_to() refused is neither logged nor measured.
+    ///        done (under dry_run: decided): one rechunk_to() refused is
+    ///        neither logged nor measured.
     template <typename T, typename Arr>
     bool consider(Arr& arr, int tick, int iter, const char* name);
 

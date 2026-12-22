@@ -67,9 +67,9 @@ namespace fast_alloc
 
 // The reclaim counters live in this lowest-level header so every user sees one definition.
 
-/// @brief How many slabs have been advised away (by an EmptySlabSweep, or
-///        one by one by detail::advise_one_slab()). A count of SLABS, not of syscalls: see
-///        reclaim_syscalls().
+/// @brief How many slabs have been advised away (by an EmptySlabSweep, by
+///        SlabArena::advise_recycled(), or one by one by detail::advise_one_slab()).
+///        A count of SLABS, not of syscalls: see reclaim_syscalls().
 inline std::atomic<std::size_t>& reclaim_calls() noexcept
 {
     static std::atomic<std::size_t> counter{0};
@@ -82,8 +82,8 @@ inline std::atomic<std::size_t>& reclaim_bytes() noexcept
     return counter;
 }
 /// @brief How many madvise() system calls those slabs took; smaller than
-///        reclaim_calls() when an EmptySlabSweep merges adjacent slabs (each
-///        syscall is a TLB shootdown to every CPU of the process).
+///        reclaim_calls() when adjacent slabs are merged (each syscall is a TLB
+///        shootdown to every CPU of the process).
 inline std::atomic<std::size_t>& reclaim_syscalls() noexcept
 {
     static std::atomic<std::size_t> counter{0};
@@ -150,9 +150,8 @@ inline std::atomic<std::size_t>& reclaim_entered() noexcept
 }
 ///@}
 
-/// @brief Free pages given back from slabs still in use
-///        (TCSlab::advise_free_pages): bytes, madvise()
-///        calls, and slabs in use scanned.
+/// @brief Free pages given back from slabs still in use (TCSlab::advise_free_pages):
+///        bytes, madvise() calls, and slabs in use scanned.
 ///@{
 inline std::atomic<std::size_t>& reclaim_partial_bytes() noexcept
 {
@@ -172,7 +171,6 @@ inline std::atomic<std::size_t>& reclaim_partial_scanned() noexcept
 ///@}
 
 /// @brief A global counter alone on its cache lines.
-/// @details Do not use a bare `static std::atomic` for a hot counter: the linker
 /// @details Not a bare `static std::atomic`: the linker packs it next to other
 ///          globals read by every write, and each fetch_add then invalidates that
 ///          line on every core. 128: adjacent-line prefetch, 128-byte lines.
@@ -222,7 +220,6 @@ inline std::atomic<std::size_t>& freepath_alloc_keyed() noexcept
     return counter.v;
 }
 ///@}
-
 
 namespace detail
 {
@@ -442,7 +439,6 @@ class EmptySlabSweep
     std::vector<Run>  runs_;
 };
 
-
 /**
  * @brief A growable bump arena whose mmap reservations are never unmapped.
  *
@@ -453,7 +449,6 @@ class EmptySlabSweep
  * @note One mutex guards everything: not a hot path (one call per slab).
  *
  * @warning Growing STRANDS the rest of the previous reservation: many oversized
- *          requests would waste the tail of each region.
  *          requests would waste the tail of each region.
  */
 class SlabArena
@@ -618,17 +613,18 @@ class SlabArena
      * @brief Write one line of arena accounting to the log (CHUNK_LOG_ALWAYS, channel arena).
      * @param when Free-text label for the moment of the call.
      *
-     * @details The four numbers answer different questions:
+     * @details The main numbers answer different questions:
      *          - `mapped`   virtual reservation, the sum of the mmap regions.
      *                       Never shrinks, and is NOT resident memory -- a 256
      *                       MiB reservation costs nothing until touched.
      *          - `live`     bytes currently handed out.
      *          - `high`     high-water mark of `live` since the run began.
-     *          - `freelist` bytes deallocated and recycled internally but still
-     *                       RESIDENT. This is the reclaim target.
+     *          - `freelist` bytes given back through deallocate(), waiting for reuse.
+     *                       Nothing advises their pages away.
+     *          - `recycled` bytes given back by recycle_batch(): resident until
+     *                       advise_recycled().
      */
     void report(const char* when) const noexcept;
-
 
   private:
     /// @brief One mmap reservation, as a half-open address range.
@@ -683,7 +679,7 @@ class SlabArena
     std::uintptr_t      region_end_  = 0;       ///< End of the current region.
     std::vector<Region> regions_;               ///< Every reservation, for the reports.
 
-    /// @brief Recycled slabs, keyed by their exact allocation size.
+    /// @brief Slabs given back through deallocate(), keyed by their exact allocation size.
     std::unordered_map<std::size_t, std::vector<void*>> free_lists_;
 
     /// @brief Slabs currently handed out: lets allocate() refuse to recycle a live one
@@ -713,9 +709,9 @@ class SlabArena
 
     std::size_t        bytes_live_    = 0; ///< Bytes currently handed out.
     std::size_t        bytes_high_    = 0; ///< High-water mark of #bytes_live_.
-    std::size_t        alloc_calls_   = 0; ///< allocate() calls that handed out a slab.
-    std::size_t        dealloc_calls_ = 0; ///< deallocate() calls that reclaimed one.
-    std::size_t        dealloc_bytes_ = 0; ///< Bytes ever returned through deallocate().
+    std::size_t        alloc_calls_   = 0; ///< Slabs ever handed out.
+    std::size_t        dealloc_calls_ = 0; ///< Slabs ever taken back (recycle_batch() included).
+    std::size_t        dealloc_bytes_ = 0; ///< The bytes of those.
     mutable std::mutex mtx_;               ///< Guards everything above.
 };
 
@@ -781,7 +777,6 @@ inline SlabArena& arena_for(ArenaKind kind)
 }
 
 /// @brief Is arena reporting switched on (CHUNK_LOG=arena=info)?
-/// @details Read ONCE, at the first call: the free-path counters it gates are
 /// @details Read ONCE, at the first call: later logging::configure() has no effect.
 inline bool arena_report_enabled() noexcept
 {
@@ -792,9 +787,8 @@ inline bool arena_report_enabled() noexcept
 /**
  * @brief Report all three arenas and the reclaim counters, if enabled.
  * @param when Free-text label for the moment of the call.
- * @details Called at each end-of-parallel-region drain point: tells an RSS gap
- *          of recycled-but-resident free-list bytes (EmptySlabSweep can reclaim
- *          them) from one of genuinely live bytes.
+ * @details Called at each phase end, after its flush and compression pass: tells an RSS
+ *          gap of free-list and recycled bytes from one of genuinely live bytes.
  */
 inline void report_all_arenas(const char* when) noexcept
 {

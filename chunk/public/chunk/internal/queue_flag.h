@@ -30,19 +30,17 @@
  *              flag does);
  *            - written_back (3): a writer queued it during the hand-back.
  *
- *          The hand-back used to be "steal_unmark(), then the flag to 0". In
- *          between, a writer finds the mark down and writes; if its write makes
- *          the chunk constant, its CAS 0 -> 1 meets the flag still up and gives
- *          up, and the reset then drops the chunk from every list: a constant
- *          chunk left materialised (F6, docs/formal_models.md section 8.7,
- *          formal/queue_handback.c). The order itself is load-bearing -- once
- *          the flag is down another pass may queue and mark the chunk, and a
- *          late unmark would erase its claim -- so it is kept, and the window
- *          is closed by the flag instead: the pass sets it to handed_back while
- *          its marks still keep the writers out, a writer that finds
- *          handed_back turns it into written_back rather than giving up, and
- *          the pass's reset is a CAS handed_back -> free that, on
- *          written_back, queues the chunk again itself.
+ *          The mark goes down before the flag: once the flag is down another
+ *          pass may queue and mark the chunk, and a late unmark would erase its
+ *          claim. In between, a writer finds the mark down and writes; if its
+ *          write makes the chunk constant, it must not give up on the flag still
+ *          up, or the chunk would be in no list and stay materialised
+ *          (docs/formal_models.md section 8.7, formal/queue_handback.c). So the
+ *          pass sets the flag to handed_back while its marks still keep the
+ *          writers out, a writer that finds handed_back turns it into
+ *          written_back rather than giving up, and the pass's reset is a CAS
+ *          handed_back -> free that, on written_back, queues the chunk again
+ *          itself.
  *
  *          handed_back and written_back exist only between a pass's scans and
  *          the end of its hand-back loop; everything outside a pass sees free

@@ -84,8 +84,7 @@ namespace internal
  *        (pattern::Array): its buffer; for a motif chunk, motif plus offset,
  *        written into this thread's scratch buffer @p which (0 or 1: the
  *        analysis holds two chunks' data at once).
- * @details For ChunkSizeScan, at a quiescent point: the slot is stable. Called
- *          from discarded branches for the other variants.
+ * @details For ChunkSizeScan, at a quiescent point: the slot is stable.
  */
 template <typename Arr>
 [[nodiscard]] const Arr::value_type* motif_chunk_data(const Arr& arr, int64_t idx, int which)

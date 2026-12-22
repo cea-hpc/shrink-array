@@ -57,8 +57,8 @@
  *   (CHUNK_LOG_ALWAYS, level info). A report can run at exit: a sink installed
  *   with set_sink() must outlive it, or be removed (set_sink(nullptr)) before
  *   its state goes.
- * - Not here: the fatal level. An invariant failure is CHUNK_INVARIANT_FAILED
- *   (chunk/internal/invariant_check.h), which no setting can turn off.
+ * - Not here: the fatal level, CHUNK_INVARIANT_FAILED (chunk/internal/invariant_check.h)
+ *   and FAST_ALLOC_FATAL (fatal.h), which no setting can turn off.
  */
 
 #include <array>           // std::array (the thresholds, the names)
@@ -92,7 +92,8 @@
 
 namespace fast_alloc::logging
 {
-/// @brief Severity, most severe first. fatal is CHUNK_INVARIANT_FAILED's, never CHUNK_LOG's.
+/// @brief Severity, most severe first. fatal is CHUNK_INVARIANT_FAILED's and
+///        FAST_ALLOC_FATAL's, never CHUNK_LOG's.
 enum class Level : std::uint8_t
 {
     fatal,
@@ -177,7 +178,7 @@ namespace detail
 // in a post-mortem. std::complex is wrapped, not given a std::formatter
 // specialisation: adding one to namespace std is undefined unless it depends on
 // a program-defined type ([namespace.std]), it would leak into users' code and
-// clash with a standard library that ships one (C++26, P2197). Both wrappers are
+// clash with a standard library that ships one (C++26, P2197). The wrappers are
 // formatted in place: no allocation.
 
 /// @brief True for std::complex<T>.
@@ -369,10 +370,9 @@ struct Spec
     return out;
 }
 
-/// @brief With CHUNK_LOG unset: every channel at warn, rechunk at info (the line
-///        of each re-chunk the decider applies, one per move, at a sequential
-///        point). The channel's other info lines need their policy field
-///        (RechunkPolicy::force_size). A bare level in CHUNK_LOG sets rechunk too.
+/// @brief With CHUNK_LOG unset: every channel at warn, rechunk at info (the decider's
+///        few lines per move, at a sequential point: decided, done or not done, a
+///        coarsening disabled). A bare level in CHUNK_LOG sets rechunk too.
 inline constexpr std::array<Level, n_channels> default_max = []
 {
     std::array<Level, n_channels> levels{};
@@ -489,8 +489,8 @@ inline void emit(const Record& record) noexcept
 inline void ensure_configured() noexcept;
 
 /**
- * @brief The record of an invariant failure (CHUNK_INVARIANT_FAILED, which
- *        has already written it on stderr): to the sink of set_sink(), or to
+ * @brief The record of a fatal failure (fatal_report() in fatal.h, which has
+ *        already written it on stderr): to the sink of set_sink(), or to
  *        CHUNK_LOG_FILE when the default sink writes there. Never waits long:
  *        the lock is tried for a while, then given up; a failure inside the
  *        sink skips it.

@@ -75,16 +75,15 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     }
 
     /// @brief Storage (re)allocation at the current active geometry, WITHOUT
-    ///        the identity work create_common() does. Used by create() and by
-    ///        rechunk_to().
+    ///        the identity work create_common() does. Called by create().
     /// @param sz element count to allocate for
     void rebuild_storage(IntType sz);
 
     /// @brief Size this array's per-chunk tables (the candidate flags) for @p chunk_count chunks.
     void size_chunk_tables(int chunk_count);
 
-    /// @brief Storage teardown shared by clear() and rechunk_to(): everything
-    ///        clear() does except the pre-drain stats. Parks buffers by THIS
+    /// @brief Storage teardown: everything clear() does except invalidating the
+    ///        proxies and the pre-drain stats. Parks buffers by THIS
     ///        array's geometry and removes this array's compression candidates
     ///        by array_id.
     void clear_core();
@@ -124,7 +123,7 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using Base::size_policy_;
     using Manager = TypeState<Chunk, T>; ///< Same type as ManagerType.
 
-    // Mode-specific members live in the two mixins above. Do not drop these
+    // Mode-specific members live in the mixins above. Do not drop these
     // using-declarations: ArrayChunkBase re-exports RechunkSupport's hook
     // DEFAULTS under the same names, so a hook call through the CRTP self()
     // would be ambiguous. Naming them here hides both bases' versions.
@@ -163,7 +162,7 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     // ArrayChunkBase::copy_from (sized to the source, every element read
     // through the source's gate and written through this array's proxy);
     // the (first, last) and initializer-list constructors are the same loop
-    // over an iterator. All sequential, like resize().
+    // over an iterator. All at a sequential point, like resize().
     /// @brief Deep copy: an array of from.size() elements, each read from @p from. Sequential context.
     /// @param from Source array.
     Array(const Array& from) : Array(from.size())
@@ -261,15 +260,15 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     ///       calling thread's list, or in every rank's for a shared array --
     ///       not the other arrays' the threads have also written.
     /// @note Shrinking releases the dropped chunks' buffers (release_chunk_range():
-    ///       freed serially, parked in the geometry's reuse list under OpenMP);
+    ///       freed in a serial build, parked in the geometry's reuse list in a threaded one);
     ///       chunk_list_ keeps its capacity.
     void resize(IntType newsz);
 
   private:
     /// @brief Release the buffers of chunks [@p first, @p last) -- the chunks
     ///        a shrinking resize() drops. Same release as clear_core(): freed
-    ///        in place serially; under OpenMP parked in this array's geometry's
-    ///        reuse list and the chunk neutralised to first_value. Sequential
+    ///        in place in a serial build; in a threaded one parked in this array's
+    ///        geometry's reuse list and the chunk neutralised to first_value. Sequential
     ///        point; the candidate lists must hold none of them.
     void release_chunk_range(int first, int last);
 

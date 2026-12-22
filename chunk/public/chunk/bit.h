@@ -67,7 +67,7 @@ inline constexpr bool is_packed_bit_v = std::is_same_v<T, Bit>;
 /// @brief Dynamic geometry: an array of packed bits is born with chunks this
 ///        many times the process-wide size, capped at const_buffer_size.
 /// @details At the other arrays' size a chunk of bits holds S/8 bytes for ~19 bytes of
-///          metadata (at S=64, 2.5 times a std::vector<bool>); eight times the size gives it
+///          metadata (at S=64, more than twice its data); eight times the size gives it
 ///          the bytes of a bool chunk. The re-chunk decider will not correct it: its deadband
 ///          is absolute (8 MB), which an array of bits rarely weighs. Static geometry: one
 ///          size for every array.

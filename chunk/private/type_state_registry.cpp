@@ -34,6 +34,7 @@
 
 #include "chunk/internal/deferred_op_pool.h"           // for reset_all
 #include "chunk/internal/phase_guard.h"                // check-build guard of the phase protocol
+#include "chunk/internal/read_reclaim.h"               // read_reclaim::PassScope (force_compress_all)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::choose_next_phase_protocol
 #include "chunk/phases.h"                              // the declarations of the five phase functions below
 #include "chunk/runtime.h"                             // Runtime::init (ensure_ready)
@@ -182,6 +183,13 @@ void finalize_parallel_phase_only_flush()
 
 void finalize_parallel_phase_after_flush()
 {
+    // As finalize_parallel_phase(): inside an active region the enclosing phase is not over.
+    // Ending it here would leave the team's other threads unarmed and destroy the queues
+    // they write to.
+    if (pmp::active_level() > 0)
+    {
+        return;
+    }
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
     if constexpr (phase_guard::tracked)
     {
@@ -191,24 +199,16 @@ void finalize_parallel_phase_after_flush()
     // below and of the next phase (write_compress_sync_policy.h).
     if constexpr (build_config::use_openmp)
     {
-        if (pmp::active_level() == 0)
-        {
-            dekker::choose_next_phase_protocol();
-        }
+        dekker::choose_next_phase_protocol();
     }
     // use_openmp: a shape of the phase contract only OpenMP has (phases.h).
     if constexpr (build_config::use_openmp && chunk_config::is_shrink_enabled)
     {
         const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
-        type_registry.destroy_after_flush(false);
+        type_registry.destroy_after_flush();
 
         reset_all();
-        // As in finalize_parallel_phase(), but not from inside a team: its
-        // other threads may still queue ops.
-        if (pmp::active_level() == 0)
-        {
-            retire_exited_thread_pools();
-        }
+        retire_exited_thread_pools(); // as in finalize_parallel_phase()
         if (!chunk_config::aggressive_compression() && type_registry.has_candidates())
         // run-time switch: chunk/config.h
         {
@@ -315,16 +315,11 @@ bool finalize_barrier_phase()
 // defined in chunk/internal/type_state_registry_inline.h (template definitions belong in a
 // header); registration is driven by the consumer's type tuple.
 
-void TypeStateRegistry::resize_candidate_lists() const
-{
-    for (const auto& elm : get_list_type_chunk())
-    {
-        elm->resize_candidate_lists();
-    }
-}
-
 void TypeStateRegistry::force_compress_all() const
 {
+    // Other threads may be reading (Runtime::force_compression() only forbids
+    // writers): the buffers released wait for a grace period. One for every type.
+    const read_reclaim::PassScope pass_scope;
     for (const auto& elm : get_list_type_chunk())
     {
         elm->force_compress_all();
@@ -419,11 +414,11 @@ bool TypeStateRegistry::has_candidates() const
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::destroy_after_flush(bool in_parallel) const
+void TypeStateRegistryParallelInterface<Derived, true>::destroy_after_flush() const
 {
     for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
     {
-        elm->destroy_after_flush(in_parallel);
+        elm->destroy_after_flush();
     }
 }
 
@@ -461,7 +456,7 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(bool 
 
     if (have_flushed && !in_parallel)
     {
-        destroy_after_flush(false);
+        destroy_after_flush();
     }
 
     if (toggle_flag)
@@ -482,15 +477,6 @@ void TypeStateRegistryParallelInterface<Derived, true>::load_balance_reuse_list(
 }
 
 template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::resize_all_reuse_lists() const
-{
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
-    {
-        elm->resize_all_reuse_lists();
-    }
-}
-
-template <typename Derived>
 void TypeStateRegistryParallelInterface<Derived, true>::init_manager(TypeStateInterface& manager, int block_size) const
 {
     // Per-manager setup at registration, all in rank-indexed slots. Reached through
@@ -501,16 +487,6 @@ void TypeStateRegistryParallelInterface<Derived, true>::init_manager(TypeStateIn
     // std-alloc: the two below are no-ops on the manager.
     mm.alloc_chunk_allocator_thr();
     mm.init_allocators(block_size);
-}
-
-template <typename Derived>
-void TypeStateRegistryParallelInterface<Derived, true>::alloc_chunk_allocator_thr() const
-{
-    // std-alloc: each manager's alloc_chunk_allocator_thr() is a no-op.
-    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
-    {
-        elm->alloc_chunk_allocator_thr();
-    }
 }
 
 std::size_t TypeStateRegistry::reuse_pool_bytes() const

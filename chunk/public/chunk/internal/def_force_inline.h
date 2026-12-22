@@ -41,10 +41,10 @@
 #endif
 
 // ---------------------------------------------------------------------------
-// CHUNK_ASSUME(expr) — C++23 [[assume(expr)]], STRICTLY under C++23 (__cplusplus >=
+// CHUNK_ASSUME(expr) — C++23 [[assume(expr)]], only from C++23 on (__cplusplus >=
 // 202302L) and only where the compiler advertises the attribute; a no-op
-// otherwise. Also excluded for nvc++ (__NVCOMPILER) as a safety measure. NOTE:
-// expr MUST be side-effect free; the compiler treats it as UB-if-false and may
+// otherwise. Also excluded for nvc++ (__NVCOMPILER) as a safety measure.
+// expr must be side-effect free; the compiler treats it as UB-if-false and may
 // choose not to evaluate it.
 // ---------------------------------------------------------------------------
 #if defined(__has_cpp_attribute) && !defined(__NVCOMPILER) && (__cplusplus >= 202302L)

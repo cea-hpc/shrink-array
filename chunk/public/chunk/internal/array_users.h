@@ -33,8 +33,8 @@
 // shared: their candidates may carry the other's array_id.
 //
 // The teardown reads it (only()): inside a region, an array that only the
-// calling rank has used takes the own-rank path; any other keeps the
-// sequential-point path, as before.
+// calling rank has used takes the own-rank path; any other takes the
+// sequential-point path.
 
 #include <atomic>  // std::atomic
 #include <cstddef> // std::size_t
@@ -122,7 +122,7 @@ class ArrayUsers
     static StableTable<std::atomic<int>>&                           table; // defined below the class (nvc++)
 };
 
-// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+// The reference, out of the class for nvc++ (chunk/internal/immortal.h).
 template <typename ChunkT>
 StableTable<std::atomic<int>>& ArrayUsers<ChunkT>::table = ArrayUsers<ChunkT>::table_storage_.value;
 

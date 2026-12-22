@@ -91,9 +91,8 @@ template <typename Types>
 void TypeStateRegistry::initialize()
 {
     // Only the variants this build compiles arrays for: a manager is not free
-    // (init_manager primes a per-thread allocator, register_chunk_size a set
-    // per geometry, and the arena never releases), so registering unused
-    // variants multiplies the primed memory. Three independent `if constexpr`:
+    // (allocators, reuse lists and candidate lists for every rank, and a set
+    // of allocators per geometry). Three independent `if constexpr`:
     // a build may select more than one (chunk_config::use_zero*).
     if constexpr (chunk_config::use_zero)
     {

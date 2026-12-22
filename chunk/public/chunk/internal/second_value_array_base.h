@@ -28,8 +28,7 @@ namespace shrink_array
 {
 /**
  * @brief The part of zero_or_value::Array and zero_any::Array that the two share, on top of
- *        ArrayChunkBase: chunk allocation, compress(), and the common part of
- *        resize().
+ *        ArrayChunkBase: chunk allocation and the common part of resize().
  */
 template <typename Derived>
 class SecondValueArrayBase : public ArrayChunkBase<Derived>
@@ -105,8 +104,8 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         derived().flush_pending_deferred_ops(/*force=*/true);
 
         // Compress the pending list BEFORE chunk_list_ is reallocated: the candidate lists hold
-        // &chunk_list_[j] pointers that a reallocation would leave dangling. Needed in non-OMP
-        // too, where the sequential compression path also queues chunks. This pass queues
+        // &chunk_list_[j] pointers that a reallocation would leave dangling. Needed in a serial
+        // zero_any build too, whose compression also queues chunks. This pass queues
         // nothing, so afterwards every list is empty and every dedup flag 0 -- the
         // precondition of zero_any::Proxy::resize_chunk_tables(array_id, ...).
         if constexpr (chunk_config::use_fast_block_compression ||

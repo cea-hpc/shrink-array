@@ -440,7 +440,7 @@ class Chunk : private ChunkCounterPolicy<chunk_config::use_compression_with_coun
     ///
     /// The ChunkCounterPolicy base must be copied explicitly: otherwise it is
     /// DEFAULT-constructed, and manage_full_zero() later re-compresses a chunk that
-    /// is not all-zero. ChunkFastCompPolicy's atomic `values` is copied by hand.
+    /// is not all-zero. ChunkBase's `values` pointer is copied by hand.
     Chunk(const Chunk& other);
 
     /// @brief Copy the zero-counter base and the `values` pointer of @p other unless it is this chunk.

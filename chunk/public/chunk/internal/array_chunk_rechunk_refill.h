@@ -139,11 +139,6 @@ namespace shrink_array
  *          independent across new chunks: each is written by exactly one thread, the
  *          reads are const, and the write path partitions allocator / compression
  *          state by thread rank.
- *
- *          Materialisation is tracked with is_first_value() (values == the first value
- *          sentinel), index-free unlike written()/is_constant() on zero_or_value. While
- *          filled, a chunk only goes first value -> real buffer (never second value, a
- *          compression result): "still first value" means "not yet materialised".
  */
 template <typename Derived>
 class RechunkSupport<Derived, true>::Refill

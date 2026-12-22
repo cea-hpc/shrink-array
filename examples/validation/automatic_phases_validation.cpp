@@ -527,7 +527,9 @@ int run(int /*argc*/, char** /*argv*/)
                 after += std::as_const(arr)[i] != value(round, i) ? 1 : 0;
             }
             // One chunk now and then, on overloaded cores: explicit_compression_validation.cpp.
-            const long left = uniform_left(arr, round);
+            // In aggressive mode (CHUNK_AGGRESSIVE_COMPRESSION=1) no pass runs between the
+            // regions: the chunks made uniform since a rank's last pass keep their buffers.
+            const long left = chunk_config::aggressive_compression() ? 0 : uniform_left(arr, round);
             if (inside != 0 || after != 0 || left > 1)
             {
                 println("  turn {} {}: {} wrong inside, {} wrong after, {} uniform chunks left   <-- FAIL", turn,

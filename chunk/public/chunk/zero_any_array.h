@@ -175,7 +175,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     using Hooks2A::rechunk_drop_candidates;
     using Hooks2A::rechunk_swap_identity;
 
-    using Base::assign; // the (first, last) overload, hidden by the one above otherwise
+    using Base::assign; // the (first, last) overload, hidden by the one below otherwise
 
     // The final class's copy and move build an empty array, then copy or exchange.
     ArrayImpl(const ArrayImpl&)            = delete;
@@ -275,7 +275,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
   private:
     /// @brief Release the buffers of chunks [@p first, @p last) (a shrinking resize()), as
-    ///        clear_core(): freed serially; under OpenMP parked in this geometry's reuse
+    ///        clear_core(): freed serially; in a threaded build parked in this geometry's reuse
     ///        list, chunk set to first_value. Sequential point; no candidate list may hold them.
     void release_chunk_range(int first, int last);
 
@@ -341,10 +341,11 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     }
 
     /**
-     * @brief Report how many second-value buffers a sweep could reclaim.
+     * @brief Report how many second values a sweep could reclaim.
      * @details Runs gc_collect_live() and compares the live count with GlobalVecHolder's
-     *          total. Diagnostic only (written whatever CHUNK_LOG says, channel compress;
-     *          shrink_bench calls it at compress=info); frees nothing.
+     *          total. The mark covers this member's arrays only, the total every member of
+     *          the family with element type T. Diagnostic only (written whatever CHUNK_LOG
+     *          says, channel compress; shrink_bench calls it at compress=info); frees nothing.
      */
     static void gc_mark_report()
     {
@@ -372,8 +373,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *         second_value_stats(), which tells it from a call with nothing to free.
      *
      * @pre   A sequential point over the whole TYPE, not one array: no thread writes to or
-     *        compresses any zero_any::Array<T> of the program from the call to its return,
-     *        nor holds the result of a second-value lookup it has not recorded yet.
+     *        compresses any zero_any::Array<T> or pattern::Array<T> of the program from the
+     *        call to its return, nor holds the result of a second-value lookup it has not recorded yet.
      *        Guarded by contract only (no epoch, no reader count): docs/api.md, section 3.
      * @warning Out of contract the failure is SILENT: the mark misses a slot a chunk is
      *          about to adopt, its identifier goes to another value, and that chunk reads
@@ -395,8 +396,9 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @details Past the capacity, a chunk at a new constant stays materialised (exhausted
      *          counts those refusals): in_use() / capacity is the early warning, and
      *          refused() tells a reclaim that could not run. Covers every
-     *          zero_any::Array<T>, like reclaim_second_values(). Relaxed reads, from any
-     *          thread at any time: exact at a sequential point. All zero for bool.
+     *          array of the family with element type T, like reclaim_second_values().
+     *          Relaxed reads, from any thread at any time: exact at a sequential point.
+     *          All zero for bool.
      */
     [[nodiscard]] static SecondValueStats second_value_stats() noexcept;
 
@@ -468,8 +470,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     /// @brief Storage teardown shared by clear() and rechunk_to().
     ///
     /// Everything clear() does except the size predictor: drain, stats (exit_census_ only),
-    /// terminal compression, buffer release, metadata reset. In non-OMP builds it does not
-    /// tear down the shared second_value holder, so other arrays are not affected.
+    /// terminal compression, buffer release, metadata reset. Of the shared second-value
+    /// registry it gives back this array's reference only: other arrays are not affected.
     void clear_core();
 
     /**
@@ -503,13 +505,13 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     // ── second-value mark-sweep GC: read-only mark + report ──────────────────────────
 
     /**
-     * @brief Mark phase of the second-value garbage collection: collect live buffers.
+     * @brief Mark phase of the second-value garbage collection: collect the live slots.
      *
-     * @details Inserts, for every live zero_any::Array<T>, the second-value buffer pointer of
-     *          each chunk compressed to its second value. Read-only: safe at any quiescent
-     *          point.
+     * @details Inserts, for every live array of this member (zero_any or pattern) with
+     *          element type T, the slot pointer of each chunk compressed to its second value.
+     *          Read-only: safe at any quiescent point.
      *
-     * @param[out] live set the referenced second-value buffer pointers are inserted into
+     * @param[out] live set the referenced slot pointers are inserted into
      * @see gc_mark_report for the reporting counterpart
      */
     static void gc_collect_live(std::unordered_set<const void*>& live);
@@ -523,7 +525,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
  * @brief Chunked array whose chunks may each compress to their OWN second value.
  *
  * @details Same layout as zero_or_value::Array, but every chunk registers its own second value
- *          (find-or-set), so a chunk compresses as soon as all its elements equal any one
+ *          (find-or-set), so a chunk can compress when all its elements equal any one
  *          constant. Costs a per-chunk second-value table (zero_any::ProxySpec),
  *          garbage-collected through GlobalVecHolder.
  *

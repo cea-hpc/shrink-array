@@ -72,8 +72,8 @@ inline constexpr bool not_threaded = !threaded;
 
 // ── Read-side visibility ────────────────────────────────────────────────────
 // Writes do not flush; pure reads materialise deferred ops on demand
-// (ChunkBase::reader_sync); a WAW guard discards a superseded same-offset op of the
-// writer's own rank before a direct write; a writer drains its OWN rank once its
+// (ChunkBase::reader_sync); a WAW guard applies, then removes, a queued same-offset op of
+// the writer's own rank before a direct write; a writer drains its OWN rank once its
 // backlog crosses deferred_drain_threshold.
 
 // Backlog bound. Too small re-creates a per-write toll; too big grows memory.
@@ -84,7 +84,8 @@ inline constexpr std::int64_t deferred_drain_threshold = CHUNK_OPT_DEFERRED_DRAI
 // sends one write in N of every thread down it, alternating the exits at check #1 (no
 // writer flag raised) and check #2 (flag raised then dropped). A
 // CHUNK_FORCE_DEFER_EVERY=7 build must pass the file cross-check bit for bit. 0 (default)
-// compiles it out; ignored in a serial build.
+// compiles it out, except in a CHUNK_TEST_HOOKS build (internal/test_hooks.h); ignored where
+// no write is ever deferred (serial build, CHUNK_PHASES=between).
 inline constexpr unsigned force_defer_every = threaded ? CHUNK_OPT_FORCE_DEFER_EVERY : 0u;
 
 inline constexpr bool use_fast_alloc = CHUNK_OPT_FAST_ALLOC != 0;
@@ -173,9 +174,9 @@ static_assert(dirty_word_align >= sizeof(std::uint64_t) && std::has_single_bit(d
 
 namespace shrink_array
 {
-/// Number of threads suspending the OMPT callbacks (they run only while it is zero). A
-/// COUNTER, not a flag: with a flag, the FIRST thread to finish would resume them while
-/// others still compress. See OMPTcc<true>.
+/// Number of threads suspending the observation of the regions, by the OMPT callbacks or by
+/// gomp_region_end.cpp (they act only while it is zero). A counter, not a flag: with a flag,
+/// the first thread to finish would resume them while others still compress. See OMPTcc<true>.
 ///
 /// On a cache line of its own (every OMPT callback loads it); alignas on the TYPE makes
 /// sizeof 128, so nothing follows it on the line.
@@ -356,8 +357,7 @@ inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMP
  *
  * An 8-byte chunk with these gates is not achievable cleanly: a count cannot be bit-packed
  * into the `values` pointer, and an external per-array counter needs a chunk*->index lookup on
- * the flush side (which only holds the pointer). The 8-byte build without them
- * (SHRINK_SMALL_CHUNK) was removed (CHANGELOG).
+ * the flush side (which only holds the pointer).
  */
 inline constexpr bool use_chunk_steal_mark = build_config::threaded;
 
@@ -395,8 +395,8 @@ inline constexpr bool tsan_build = false;
 /**
  * @brief The emptied-slab reserve every value allocator is initialised with
  *        (TCSlabPool::init): negative, so a value slab is never unmapped while the
- *        library runs. An emptied one stays mapped (on_kept: MADV_DONTNEED, which
- *        reads back zeros), as does one an EmptySlabSweep gives back.
+ *        library runs. An emptied one stays mapped and resident; an EmptySlabSweep drops
+ *        its pages (they read back as zeros), not its mapping.
  * @details Two things depend on it: the optimistic reads (optimistic_reads, below),
  *          whose losing read loads from a buffer a pass has just released, and must
  *          not fault; and the deferred-op pool, which shares the arena and must never
@@ -560,9 +560,9 @@ inline constexpr bool not_use_compression_with_ompt = !has_ompt; ///< Complement
 /// True under CHUNK_STATS: per-thread chunk counters are collected and reported.
 inline constexpr bool stats = CHUNK_OPT_STATS != 0;
 
-/// @brief Run-time switch of the OMPT-driven compression: the compression
-///        drivers turn it off around their own passes (observes_regions builds; this
-///        primary is the always-off stand-in for the others).
+/// @brief Run-time switch of the library's observation of the regions (OMPT, or
+///        gomp_region_end.cpp): the compression drivers turn it off around their own passes
+///        (observes_regions builds; this primary is the always-off stand-in for the others).
 template <bool Enabled>
 struct OMPTcc
 {
@@ -575,8 +575,8 @@ template <>
 struct OMPTcc<true>
 {
     /// @brief Set the switch.
-    /// @details update(false) suspends the callbacks, update(true) resumes
-    ///          them; they stay suspended while ANY thread holds a suspension.
+    /// @details update(false) suspends the observation, update(true) resumes
+    ///          it; it stays suspended while ANY thread holds a suspension.
     ///          The resume never takes the count below zero, so an extra
     ///          update(true) is a no-op.
     ///          relaxed: a switch, publishing no data.
@@ -662,20 +662,21 @@ class CheckNaN<true>
 };
 
 } // namespace shrink_array::chunk_config
-// Rechunk rebuild suppresses the OMPT parallel-end finalize. The rebuild (Refill::run,
-// array_chunk_rechunk_refill_inline.h) drives the deferred write path inside its OWN
-// parallel region; its on_parallel_end would flush + compress MID-REBUILD, before every new
+
+// A re-chunk's rebuild is running: the library ends no phase (region_events.h, for OMPT and for
+// libgomp). The rebuild (Refill::run, array_chunk_rechunk_refill_inline.h) writes inside its OWN
+// parallel region; a phase end there would flush + compress MID-REBUILD, before every new
 // chunk is consistently written (corrupting grow regions spanning several old chunks).
 // rechunk_to flushes afterwards at a quiescent point.
-// WRITTEN by the master only, outside any region (release). READ by the OMPT callbacks
-// (acquire): on_parallel_end on the master, on_barrier_end on EVERY team thread. The one
-// read that could cross the master's `false` (a worker leaving the closing barrier) is
-// filtered by on_barrier_end's early return; atomic so correctness does not rest on it.
+// WRITTEN by the master only, outside any region (release). READ (acquire) at a region's end on
+// the master and, under OMPT, at the barriers on EVERY team thread. The one read that could
+// cross the master's `false` (a worker leaving the closing barrier) is filtered by
+// on_barrier_end's early return; atomic so correctness does not rest on it.
 namespace shrink_array
 {
 inline std::atomic g_in_rechunk_rebuild{false};
 
-// Count of committed rechunk_to() calls (not no-op/empty/refused ones), bumped before the
-// rebuild. Process-wide, never reset: a harness snapshots it for a per-phase delta.
+// Count of committed rechunk_to() calls (not no-op/empty/refused ones), bumped once the
+// refill is done. Process-wide, never reset: a harness snapshots it for a per-phase delta.
 inline unsigned long g_rechunk_count = 0;
 } // namespace shrink_array

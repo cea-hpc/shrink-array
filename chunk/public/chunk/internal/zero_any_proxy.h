@@ -149,13 +149,6 @@ class PointerMap
 
 } // namespace zero_any
 
-/*!
- * \brief zero_any::ProxySpec: static second-value storage, indexed
- *        array_second_value[array_id][chunk_index].
- *
- * \tparam T Type of the second value stored in the chunk.
- */
-
 /// @brief Reallocate @p ptr from @p old_size to @p new_size elements,
 ///        keeping the first min(old_size, new_size).
 /// @warning Elements [old_size, new_size) are left INDETERMINATE: the caller
@@ -177,7 +170,9 @@ void realloc_unique(std::unique_ptr<T[]>& ptr, std::size_t old_size, std::size_t
 namespace zero_any
 {
 
-/// @brief Per-table, per-chunk second-value storage used by zero_any::Proxy (see the description above realloc_unique).
+/// @brief Static second-value storage of zero_any::Proxy, indexed
+///        array_second_value[array_id][chunk_index].
+/// @tparam T Type of the second value stored in the chunk.
 template <typename T, typename Derived, typename ChunkT>
 class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
 {
@@ -194,10 +189,10 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
     using SecondValueBase::SecondValueBase;
 
     /*!
-     * \brief Retrieves a pointer to a specific second value in the chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
-     * \return Pointer to the second value.
+     * \brief Returns a reference to a chunk's second value.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
+     * \return Reference to the second value (SecondValueRef).
      */
     [[nodiscard]] static SecondValueRef<T> get_array_second_value(int array_id, int chunk_index) noexcept
     {
@@ -205,8 +200,8 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
     }
 
     /*!
-     * \brief Retrieves the vector of second values for a specific arr.
-     * \param array_id Index of the arr.
+     * \brief Retrieves the vector of second values for a specific array.
+     * \param array_id Index of the array.
      * \return Reference to the vector of second values.
      */
     [[nodiscard]] static SecondValueRowT& get_array_second_value(int array_id) noexcept
@@ -221,9 +216,9 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
     }
 
     /*!
-     * \brief Sets a specific second value in a array and chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
+     * \brief Sets a specific second value for an array and chunk.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
      * \param value Value to assign.
      */
     static void set(int array_id, int chunk_index, InT<T> value)
@@ -245,12 +240,12 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
      * \brief Resizes the number of chunks in a specific array and initializes values to zero.
      * \param array_count Index of the array to resize.
      * \param chunk_count_old Number of chunks before the resize.
-     * \param chunk_count New number of chunks in the arr.
+     * \param chunk_count New number of chunks in the array.
      */
     static void resize(int array_count, int chunk_count_old, int chunk_count);
 
     /*!
-     * \brief Clears all second values in a specific arr.
+     * \brief Clears all second values in a specific array.
      * \param array_id Index of the array to clear.
      */
     static void clear([[maybe_unused]] int array_id);
@@ -276,7 +271,7 @@ internal::StableTable<typename ProxySpec<T, Derived, ChunkT>::SecondValueRowT>&
 
 /*!
  * \brief Specialization of zero_any::ProxySpec for bool: one flag per chunk in a plain
- *        unique_ptr<bool[]> row per arr.
+ *        unique_ptr<bool[]> row per array.
  */
 
 namespace zero_any
@@ -302,10 +297,10 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     }
 
     /*!
-     * \brief Retrieves a pointer to a specific second value in the chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
-     * \return Pointer to the second value.
+     * \brief Returns a reference to a chunk's second value.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
+     * \return Reference to the second value (SecondValueRef).
      */
     [[nodiscard]] static SecondValueRef<bool> get_array_second_value(int array_id, int chunk_index) noexcept
     {
@@ -313,8 +308,8 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     }
 
     /*!
-     * \brief Retrieves the vector of second values for a specific arr.
-     * \param array_id Index of the arr.
+     * \brief Retrieves the vector of second values for a specific array.
+     * \param array_id Index of the array.
      * \return Reference to the vector of second values.
      */
     [[nodiscard]] static std::unique_ptr<bool[]>& get_array_second_value(int array_id) noexcept
@@ -323,9 +318,9 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     }
 
     /*!
-     * \brief Sets a specific second value in a array and chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
+     * \brief Sets a specific second value for an array and chunk.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
      * \param value Value to assign.
      */
     static void set(int array_id, int chunk_index, bool value) noexcept
@@ -346,13 +341,13 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     /*!
      * \brief Resizes the number of chunks in a specific array and initializes values to zero.
      * \param array_count Index of the array to resize.
-     * \param chunk_count_old Old number of chunks in the arr.
-     * \param chunk_count New number of chunks in the arr.
+     * \param chunk_count_old Old number of chunks in the array.
+     * \param chunk_count New number of chunks in the array.
      */
     static void resize(int array_count, int chunk_count_old, int chunk_count);
 
     /*!
-     * \brief Clears all second values in a specific arr.
+     * \brief Clears all second values in a specific array.
      * \param array_id Index of the array to clear.
      */
     static void clear([[maybe_unused]] int array_id)
@@ -468,7 +463,7 @@ namespace zero_any
 
 /**
  * @brief Body of the proxy to one element of a zero_any-family chunk
- *        (zero_any::Proxy, and later pattern::Proxy).
+ *        (zero_any::Proxy, pattern::Proxy).
  *
  * Reads/writes one slot, with fast-path/slow-path locking around compression,
  * and manages the per-chunk metadata. The tables are static: one set per member
@@ -503,8 +498,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
 
     /**
      * @brief Construct the proxy of element @p elem_offset of @p chunk.
-     * @param values reference to array pointer (atomic in OpenMP builds)
-     * @param elem_offset index within array
+     * @param values reference to the chunk's values pointer (atomic in threaded builds)
+     * @param elem_offset index within the chunk
      * @param chunk owning chunk
      */
     explicit ProxyImpl(BaseFastCompPolicy::ValuesTypeRef values, int elem_offset, ChunkT& chunk) noexcept
@@ -550,7 +545,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     void set_array_id() noexcept;
 
     /**
-     * @brief Initialize per-chunk pointers for this proxy (must call set_array_id first).
+     * @brief Resolve array_id (set_array_id()), then this proxy's per-chunk pointers.
      */
     void set_info_on_chunk() noexcept;
 
@@ -579,7 +574,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     static void resize_chunk_tables(int array_count);
 
     /**
-     * @brief Resize per-array per-chunk containers for a given arr.
+     * @brief Resize the per-chunk containers of a given array.
      * @param array_id array index
      * @param chunk_count_old previous chunk count for the array
      * @param chunk_count new chunk count for the array
@@ -590,7 +585,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     static void resize_chunk_tables(int array_id, int chunk_count_old, int chunk_count);
 
     /**
-     * @brief Clear per-chunk arrays for a arr.
+     * @brief Release the per-chunk tables of an array.
      * @param array_id array index
      */
     static void clear_chunk_tables(int array_id);

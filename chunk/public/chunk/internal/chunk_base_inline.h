@@ -104,7 +104,7 @@ void ChunkBase<T, Derived>::free_block_to_pool([[maybe_unused]] int thr_rank, T*
                     // Do NOT push a foreign block onto ANOTHER thread's free-list: the
                     // unsynchronised push races with the owner's pop/push, and a later
                     // free_elem_pow2 would route it to the wrong allocator (live block
-                    // deleted). Kept on the LOCAL list: is_free_able_elem is false for it,
+                    // deleted). Kept on the LOCAL list: holds_live() is false for it,
                     // so it is only reused; the owning slab releases it at teardown.
                     CHUNK_FREEPATH_INC(kept_nomigrate);
                     CHUNK_LEDGER_PARK(val, "free_block_to_pool.keep_local_no_migrate");
@@ -146,13 +146,13 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
     // quasi-permanent and writers convoy in a spin. Owner-recursive: a drain's write_body
     // may re-enter here on the own rank.
     //
-    // announce_write/end_write are the writer half of the compressor-yield protocol
-    // (start() spins on any_thread_writing), orthogonal to map safety.
+    // announce_write/end_write raise this rank's writer flag meanwhile, orthogonal to map
+    // safety.
     using Policy = WriteCompressSyncPolicy<typename Derived::ProxyType>;
 
     CompressionManager<T, Derived>::enqueue_lock(thr_rank);
-    // The flag holds enqueue_tag(), not chunk_ptr: the flushers need a raised flag,
-    // the compressor's window must not wait for an enqueue on the chunk it marked.
+    // The flag holds enqueue_tag(), not chunk_ptr: the compressor's window
+    // (any_thread_writing_on_marked) must not wait for an enqueue on the chunk it marked.
     Policy::announce_write(thr_rank, Policy::enqueue_tag()); // flag + fence, one Dekker verb
 
     // The container steps below allocate, and ankerl's maps can throw. Callers are noexcept,
@@ -182,11 +182,11 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
         {
             // Publish the per-chunk counter BEFORE inserting: the read gate is
             // `dirty && pending_any()`, so pending>0 must hold for the op's whole lifetime
-            // (flushers see the op via the Dekker write flag, not this counter).
+            // (the flushers find the op in the map, under the shard lock).
             chunk_ptr->pending_publish(thr_rank); // owner-tagged; no-op when counterless
             (*ops_map_ptr)[elem_offset] = DeferredOpPtr(static_cast<DeferredOperationBase*>(op), DeferredOpDeleter{});
-            // Publish globally BEFORE releasing the writing flag, so a flusher that
-            // observes !is_thread_writing(r) and proceeds to scan also observes it.
+            // Publish globally BEFORE releasing the shard lock, so a flusher that drains
+            // the op also observes the count it then subtracts.
             CompressionManager<T, Derived>::inc_pending_ops(thr_rank);
         }
     }
@@ -220,8 +220,8 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::wait_for_availability([[maybe_unu
 {
     // No pre-wait for compressors here, and never on a predicate that counts DRIVERS (the
     // deadlock anti-pattern documented on hard_inflight_). flush_chunk_all_ranks() provides
-    // the only ordering that matters: begin_flush(self_rank) blocks any future compressor
-    // start(), then the drain waits out in-flight stealers.
+    // the only ordering that matters: announce_flush() blocks any future compressor start(),
+    // then it waits out the in-flight stealers before it drains.
 
     // CHUNK_STATS: the SLOW sync path.
     if constexpr (chunk_config::stats)
@@ -424,7 +424,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
     {
         T* const values_loc = self.get_chunk_allocator(0).alloc();
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.fast_serial");
-        // Ledger: FREE -> LIVE, as in the OpenMP variant.
+        // Ledger: FREE -> LIVE, as in the threaded variant.
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.fast_serial");
         init_fresh(values_loc);
 
@@ -849,11 +849,9 @@ T ChunkBase<T, Derived>::operator[](int offset) const noexcept
         }
     }
 
-    // ONE element_at(): maybe() is a no-op outside check builds, but its
-    // argument is still evaluated -- a whole read section (two sequence
-    // stores, one of them a release, and an acquire load of `values`) whose
-    // ordering the compiler must keep. Every read paid two (perf annotate,
-    // Grace: the release store of the second section held the read).
+    // ONE element_at(): maybe() is a no-op outside CHUNK_DO_CHECK builds, but its
+    // argument is still evaluated -- a whole read section, whose ordering the
+    // compiler must keep.
     const T value = element_at(offset);
     // A chunk does not know its index in the array: the position in the chunk.
     chunk_config::CheckNaN<chunk_config::do_check>::maybe(value, static_cast<long>(offset), false);
@@ -1293,7 +1291,7 @@ template <bool Relaxed>
     // A pure read is bracketed by a ReadSection (read_reclaim.h): a
     // compression pass running in the same region waits for it before it
     // releases the buffer this read may have loaded. The Relaxed reads are
-    // the compressor's own scans and the marking filter: not bracketed.
+    // the marking filter's, in its own write session: not bracketed.
     if constexpr (Relaxed)
     {
         return element_at_unguarded<true>(offset);
@@ -1435,8 +1433,8 @@ template <bool Relaxed>
     const T* const vals = Relaxed ? values_load() : values_load_for_read(dep);
     // TEST KNOB (test_hooks.h): widens the load -> dereference window
     // a concurrent compressor's CAS + free can fall into. Compiled out
-    // unless CHUNK_TEST_READ_DELAY_EVERY > 0, and then only on threads
-    // that opted in. Not on the Relaxed (scan) reads.
+    // without CHUNK_TEST_HOOKS or CHUNK_TEST_READ_DELAY_EVERY > 0, and only on
+    // threads that opted in. Not on the Relaxed (scan) reads.
     if constexpr (!Relaxed)
     {
         test_hooks::maybe_read_delay();
@@ -1485,7 +1483,7 @@ template <bool Relaxed>
     if constexpr (is_packed)
     {
         // raw-read: load_at -- each caller holds a ReadSection, scans a claimed chunk or reads a shared constant
-        return elem_get(vals, static_cast<std::size_t>(offset)); // relaxed word load under OpenMP
+        return elem_get(vals, static_cast<std::size_t>(offset)); // relaxed word load if threaded
     }
     else if constexpr (Relaxed)
     {

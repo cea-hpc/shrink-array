@@ -25,8 +25,9 @@
  *  - fast_alloc::TCSlab is ONE slab: a block, fixed-size elements, a free list,
  *    and a node of an intrusive list. fast_alloc::InPayloadSlab and
  *    fast_alloc::SideLinkSlab are its two kinds.
- *  - fast_alloc::sl_insert, fast_alloc::sl_remove, fast_alloc::sl_manage_full_empty
- *    and fast_alloc::sl_delete_all are the list primitives, shared by every family.
+ *  - fast_alloc::sl_insert, fast_alloc::sl_remove and fast_alloc::sl_delete_all are
+ *    the list primitives, shared by every family; fast_alloc::sl_manage_full_empty
+ *    serves the two pools of TCSlabPool.
  *  - fast_alloc::TCSlabPool owns a SET of slabs for one element size: `block`
  *    (room left), `block_full`, and `block_empty` (a small reserve of emptied
  *    slabs). fast_alloc::TCTypeAllocator and fast_alloc::TCTypeCAllocator are its
@@ -172,9 +173,10 @@ enum class FreeLinks : std::uint8_t
 /**
  * @brief One slab of fixed-size elements, and a node of a slab list.
  *
- * @details A fresh block is carved linearly (`used_size` is a bump index), then
- *          from the free list, whose links are where @p Links says. Freeing the
- *          element the bump pointer just handed out rewinds the bump.
+ * @details An allocation takes the head of the free list, whose links are where
+ *          @p Links says, or, the list empty, carves the next element (`used_size`
+ *          is a bump index). Freeing the element the bump pointer just handed out
+ *          rewinds the bump.
  *
  *          The block comes from the arena named by #arena_kind (op, ctx or
  *          value: disjoint address spaces, see slab_arena.h), is aligned on its
@@ -596,7 +598,7 @@ void sl_insert(Node*& list, Node* node) noexcept
  *        slab": the reserve is unused and @p on_kept is called instead.
  * @param slab The slab that was just freed into.
  * @param on_kept Run on a slab that emptied while @p n_max_block_empty is
- *        negative (every family: nothing; pages go back only through a sweep,
+ *        negative (both pools: nothing; pages go back only through a sweep,
  *        TCTypeCAllocator::collect_empty_slabs()).
  * @param on_evict Run on a slab that emptied when the reserve is already full.
  *        Deletes it.
@@ -604,14 +606,14 @@ void sl_insert(Node*& list, Node* node) noexcept
  * @details A slab that was full moves back to @p block; then a slab that
  *          is_empty() goes to the reserve, @p on_kept or @p on_evict.
  *
- * @note Shared by the slab pools; the two callables are the only divergence.
+ * @note Shared by the pools of TCSlabPool; TCTypeAllocatorEBC has its own.
  *
  * @warning A slab that empties is not thereby reclaimed. With
  *          @p n_max_block_empty negative (what the chunk layer passes,
  *          chunk_config::value_slab_reserve: a freed value slab's address is
  *          never reobtained by the op pool, and an optimistic read that lost the
  *          race to a pass still reads mapped memory) its pages stay resident
- *          until a sweep (fast_alloc::EmptySlabSweep) or @p on_kept gives them back.
+ *          until a sweep (fast_alloc::EmptySlabSweep) gives them back.
  */
 template <typename Node, class Count, class OnKept, class OnEvict>
 void sl_manage_full_empty(Node*&  block,
@@ -638,7 +640,6 @@ void sl_manage_full_empty(Node*&  block,
             on_kept(slab); // a no-op: only a sweep gives pages back
             return;
         }
-        // All three families declare n_block_empty as int, so that -1 works.
         if (n_block_empty < n_max_block_empty)
         {
             block_empty[n_block_empty++] = slab;
@@ -681,8 +682,9 @@ void sl_delete_all(Node* block, Node* block_full, Node* const* block_empty, int 
 
 /**
  * @brief Type-erased handle on a fast_alloc::TCTypeAllocator, for the memory report.
- * @details Every instance registers itself, so the report totals all element
- *          types without knowing any.
+ * @details Every instance of a serial build registers itself, so the report totals
+ *          all element types without knowing any. The registry stays empty in a
+ *          threaded build.
  */
 struct VTCTypeAllocator
 {
@@ -707,7 +709,8 @@ struct VTCTypeAllocator
     virtual void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const = 0;
 };
 
-/// @brief Enrol an allocator in the registry the memory report walks.
+/// @brief Enrol an allocator in the registry the memory report walks. No-op in a
+///        threaded build, as remove_tc_type_allocator_inst().
 void add_tc_type_allocator_inst(VTCTypeAllocator* /*inst*/);
 
 /// @brief Withdraw it. Called from the destructor.
@@ -725,7 +728,7 @@ void remove_tc_type_allocator_inst(VTCTypeAllocator* /*inst*/);
  * @tparam Derived The pool (CRTP). It provides, as `static constexpr`:
  *         `eager_first_slab` (init() creates the first slab), `zero_std_alloc`
  *         (under FAST_ALLOC_STD_ALLOC, alloc() zero-fills what it hands out) and
- *         `pool_name` (for the [MUNMAP] trace).
+ *         `pool_name` (for the eviction trace).
  * @tparam ElemT Element type. What is handed out is an ARRAY of these --
  *         init() takes a count, and alloc() returns a pointer to the first.
  * @tparam Slab fast_alloc::InPayloadSlab or fast_alloc::SideLinkSlab.
@@ -762,8 +765,7 @@ class TCSlabPool
      * @note The first slab is created here only if `Derived::eager_first_slab`;
      *       alloc() makes one anyway when #block is null.
      *       fast_alloc::TCTypeCAllocator creates none: it would cost one slab per
-     *       (thread, geometry) pair that never allocates, and the value arena
-     *       never takes a slab back.
+     *       (thread, geometry) pair that never allocates.
      */
     void init(size_t element_size, uintptr_t requested_slab_bytes, int n_max_block_emptyl = 5);
 
@@ -779,12 +781,10 @@ class TCSlabPool
     [[nodiscard]] ElementType* alloc();
 
     /**
-     * @brief free_elem() for a power-of-two element size, using a shift.
+     * @brief Take back an element: its index by a shift when the element size is a
+     *        power of two, by TCSlab::num_block() otherwise.
      * @param ptr Must belong to THIS instance. Not checked, this is the hot free
      *        path -- see is_free_able_elem().
-     * @pre #element_size_ is a power of two when sizeof(ElementType) is, i.e. the
-     *      element count given to init() is a power of two; otherwise the shift
-     *      frees another element (asserted in debug).
      */
     void free_elem_pow2(const ElementType* ptr) noexcept;
 
@@ -1013,7 +1013,7 @@ class TCSlabPool
     ///        for +0.28 GB of peak on 80.3 instead of +0.75 (spares held unused).
     static constexpr int spare_batch = 4;
     /// @brief Blocks taken and not yet cut into slabs, the next one LAST. Handed
-    ///        back by detach_empty_slabs() and at destroy.
+    ///        back by detach_empty_slabs(), recycle_spares() and at destroy.
     std::array<void*, spare_batch> spare_{};
     int                            n_spare_{0}; ///< How many of #spare_ are held.
 
@@ -1026,8 +1026,8 @@ class TCSlabPool
  *
  * @details The serial family, and the op and ctx pools of every build. init()
  *          creates the first slab, slabs draw from the op arena unless
- *          set_arena() says otherwise, and every instance enrols in the
- *          fast_alloc::VTCTypeAllocator registry.
+ *          set_arena() says otherwise, and every instance of a serial build enrols
+ *          in the fast_alloc::VTCTypeAllocator registry.
  *
  * @tparam ElemT Element type; an allocation is an ARRAY of these.
  *
@@ -1044,7 +1044,7 @@ class TCTypeAllocator final : public VTCTypeAllocator, public TCSlabPool<TCTypeA
     static constexpr bool eager_first_slab = true;
     /// @brief FAST_ALLOC_STD_ALLOC hands out new[] as is.
     static constexpr bool zero_std_alloc = false;
-    /// @brief For the [MUNMAP] trace.
+    /// @brief For the eviction trace.
     static constexpr const char* pool_name = "TCTypeAllocator";
 
     /// @brief Empty and unusable until init(); enrols in the report registry.
@@ -1108,8 +1108,8 @@ class TCTypeAllocator final : public VTCTypeAllocator, public TCSlabPool<TCTypeA
 
     /**
      * @copydoc VTCTypeAllocator::add_allocated_size
-     * @note The reserve in #block_empty is not counted, so a run that parks
-     *       slabs there reports less than it holds.
+     * @note The emptied-slab reserve is not counted, so a run that parks slabs
+     *       there reports less than it holds.
      */
     void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const noexcept override;
 };
@@ -1140,7 +1140,7 @@ class alignas(64) TCTypeCAllocator : public TCSlabPool<TCTypeCAllocator<ElemT>, 
     static constexpr bool eager_first_slab = false;
     /// @brief FAST_ALLOC_STD_ALLOC zero-fills.
     static constexpr bool zero_std_alloc = true;
-    /// @brief For the [MUNMAP] trace.
+    /// @brief For the eviction trace.
     static constexpr const char* pool_name = "SideLinkSlab";
     /// @brief The batch collect_empty_slabs() feeds: one madvise per run of
     ///        adjacent empty slabs.
@@ -1249,7 +1249,7 @@ class FixedGeometrySlab
         return static_cast<int>((static_cast<const std::byte*>(ptr) - data) / element_size);
     }
 
-    /// @brief num_block() by shift. Valid only if `element_size_` is a power of two.
+    /// @brief num_block() by shift. Valid only if #element_size is a power of two.
     int num_block_pow2(const void* ptr) const noexcept
     {
         return static_cast<int>((static_cast<const std::byte*>(ptr) - data) >> log2_element_size);
@@ -1372,8 +1372,8 @@ class TCTypeAllocatorEBC
 
     /**
      * @brief Take back a pointer from alloc().
-     * @param ptr Resolved to its slab through the back-pointer, so it need not
-     *        have come from this instance.
+     * @param ptr From THIS instance's alloc(): its slab, found through the
+     *        back-pointer, is re-filed in this instance's lists. Not checked.
      */
     void free_elem(const void* ptr)
     {
@@ -1406,8 +1406,7 @@ class TCTypeAllocatorEBC
      * @param sum_used_size Bytes ever carved, summed over slabs.
      * @param sum_live_bytes Bytes currently out, summed over slabs.
      * @param alloc_sz Bytes held, summed over slabs.
-     * @note Unlike TCTypeAllocator::add_allocated_size, these are BYTES: the
-     *       compile-time ElementSize and BlockSize are folded in here.
+     * @note As TCTypeAllocator::add_allocated_size, without the reserve.
      */
     void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const noexcept;
 

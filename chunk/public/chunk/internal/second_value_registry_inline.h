@@ -66,7 +66,7 @@ template <typename T>
 void SecondValueRef<T>::set_from_array(const T* src) const noexcept
 {
     // bool has no registry (SecondValueRegistry<bool>): value_of_ptr would index
-    // value_by_id with an address-sized id. Never called for bool today.
+    // value_by_id with an address-sized id.
     static_assert(!std::is_same_v<T, bool>, "SecondValueRef<bool>::set_from_array: bool has no registry");
     if constexpr (SecondValueTraits<T>::indexed)
     {
@@ -433,10 +433,8 @@ void GlobalVecHolder<T>::install_head()
 
     // Install the initial segment, once. The CAS is the transfer: once it
     // succeeds #head owns the segment (clear_if_last(), reclaim_unmarked()
-    // and cleanup_all() free the chain). A plain new, as in
-    // append_segment(), rather than a unique_ptr released after the CAS:
-    // the dropped release() hid the transfer from static analysis
-    // (Coverity CID 661140).
+    // and cleanup_all() free the chain). A plain new, as in append_segment():
+    // a unique_ptr's dropped release() would hide the transfer from static analysis.
     if (head.load(std::memory_order_relaxed) == nullptr)
     {
         auto* const seg      = new Segment<T>();
@@ -735,8 +733,8 @@ template <typename T>
     const T* const slot = find_or_register(value);
     if (slot == nullptr) [[unlikely]]
     {
-        // Only pattern's install_motif() sets a value through the slot, and its slots
-        // hold the value, not an identifier: never reached today.
+        // Only pattern's install_motif() sets a value other than T{} through the slot, and
+        // its slots hold the value, not an identifier: never reached.
         CHUNK_INVARIANT_FAILED("[second_value] SecondValueRef::set(): no identifier left for a new value");
     }
     return id_of_ptr(slot);
@@ -776,7 +774,7 @@ template <typename T>
     // Every identifier handed out and none freed: refused without the lock. A chunk whose
     // constant was refused stays materialised and comes back at every pass. Not when the
     // index is degraded: the value may be registered and unindexed (the chain scan below).
-    // No reclaim frees one meanwhile: it waits for the lookups in flight (LookupGuard).
+    // No reclaim frees one meanwhile: it runs at a sequential point (checked by LookupGuard).
     if (VecHolder::free_id_count() == 0 && VecHolder::ids_handed_out() >= VecHolder::id_capacity() &&
         !VecHolder::index_degraded.load(std::memory_order_relaxed)) [[unlikely]]
     {

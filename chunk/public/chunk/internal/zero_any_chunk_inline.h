@@ -63,6 +63,7 @@
  * "all-first_value" or "all-one-other-value" list, and make_block_compression()
  * applies the clears and clears the flags.
  *
+ * Two points to know before editing:
  *  - **The materialise / clear functions exist twice**, on the two specialisations of
  *    zero_any::ChunkThreadPolicy (build_config::threaded).
  *  - **Geometry is pinned per chunk, never inherited.** A candidate list can hold chunks
@@ -110,9 +111,9 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
         // store_value().
         if constexpr (build_config::any_check && chunk_config::use_chunk_steal_mark)
         {
-            // Only where a claim was made: the resize entry point
-            // (make_block_compression(thr, nullptr)) runs outside any parallel region and skips the
-            // claim loop by design.
+            // Only where a claim was made: make_block_compression(thr, nullptr) (the
+            // between-region sweep, an array's drain) runs with no writer of the chunk live and
+            // skips the claim loop by design.
             if (claimed && !Base::steal_marked()) [[unlikely]]
             {
                 CHUNK_INVARIANT_FAILED("classify_candidate on an unclaimed chunk (chunk_index=%d array_id=%d)",
@@ -123,8 +124,9 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
         // CHUNK_STATS: one candidate scanned (compress/compress_attempt = scan yield).
         inc_chunk_compress_attempt<Derived>();
 
-        // Already at its second value (compress() ran over it while queued): do not scan. The
-        // slot reads as all first_value, so block_clear() would free it as a buffer.
+        // Already at its second value (compress() ran over it while queued): do not scan.
+        // `values` is a shared slot, not a buffer: unreadable (PROT_NONE region, but for bool's
+        // static array) and not to be freed.
         if (this->is_second_value())
         {
             return;
@@ -170,7 +172,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
  *                the compression handshake and re-queueing its chunk, never for sizing.
  *
  * @note In threaded builds the body is gated by `compression_mgr.start()`, which can decline
- *       (another thread is compressing): the pass then does nothing.
+ *       (a flush is in progress, or a writer stayed on a marked chunk past
+ *       CHUNK_COMPRESS_MAX_YIELDS): the pass then does nothing.
  */
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* trigger_proxy)
@@ -280,7 +283,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
                 ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
                 // find_or_register_second_value() records the value in the chunk's slot and returns the
-                // shared array, which compress_to_constant() installs as `values` (the CAS).
+                // shared slot, which compress_to_constant() installs as `values` (the CAS).
                 const SecondValueRef<T> second_value_slot =
                     ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
 
@@ -351,7 +354,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
  *
  * Single-chunk counterpart of make_block_compression(): same scan, the clear done here.
  *
- * @param thr_rank       Calling thread's rank (OMPT path only).
+ * @param thr_rank       Rank whose pool receives the freed buffer.
  * @param chunk_index      Index of this chunk in its array.
  * @param array_id        Table number of the owning array.
  * @param apply          true: scan, and compress the chunk if constant;
@@ -526,9 +529,9 @@ bool zero_any::ChunkImpl<T, Derived>::has_queued([[maybe_unused]] int max_thr)
 }
 
 /**
- * @brief Compresses one thread's candidate chunks, from inside a parallel region.
+ * @brief Runs compress() over one thread's candidate list.
  *
- * Calls compress() on each entry, with the geometry the entry carries.
+ * Each entry is taken with the geometry it carries.
  *
  * @param thr            Rank whose list is processed.
  * @param apply          Forwarded to compress().
@@ -697,9 +700,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
  * this flag, and steals nothing before end_write(). Waiting would deadlock until the
  * compressor's yield budget (CHUNK_COMPRESS_MAX_YIELDS) abandons the pass
  * (formal/writer_compressor.c, MUT_MATERIALISE_WAIT_UNDER_FLAG). Callers with no flag keep
- * the wait: alloc_chunk() and a flush replay. Never use a broad "compression active" as the
- * condition: it also counts flush-draining slow paths, and deadlocks from a flusher's write
- * body.
+ * the wait: alloc_chunk() and a flush replay.
  *
  * @param chunk    The chunk about to be materialised.
  * @param thr_rank The calling thread's rank: whose writer flag is consulted.
@@ -750,7 +751,7 @@ void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank)
  * our buffer.
  *
  * @warning Waits first until no compressor may steal THIS chunk
- *          (wait_before_materialise()). Never on a broad "compression active": this can run
+ *          (wait_before_materialise()). Never add a wait on the slow paths: this can run
  *          from a flusher's write body while a slow-path thread waits on the lock that
  *          flusher holds -- a deadlock.
  */
@@ -928,7 +929,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool need
 /**
  * @brief Compresses this chunk to the FIRST constant and forgets its second value.
  *
- * Serial-build variant used at teardown.
+ * Serial builds only. Does nothing on a chunk at a constant.
  *
  * @param const_slot     Slot of the per-chunk type table to update.
  * @param second_value_slot The chunk's second-value slot, reset to `T{}`.
@@ -1084,7 +1085,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(int   
 // rank, is defined in-class on the threaded zero_any::ChunkThreadPolicy specialisation.
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkConcurrentOps<T, Derived>
+// zero_any::ChunkConcurrentOps<T, Derived>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived>
@@ -1170,7 +1171,7 @@ template <typename T, typename Derived>
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkStateQueries<T, Derived>
+// zero_any::ChunkStateQueries<T, Derived>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived>
@@ -1242,7 +1243,7 @@ template <typename T, typename Derived>
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkImpl<T, Derived>
+// zero_any::ChunkImpl<T, Derived>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived>

@@ -198,12 +198,12 @@ void zero::Array<T, IntType>::clear_core()
 
     // Give this array's chunks back to the manager's count (as zero_or_value::Array /
     // zero_any do): the compression threshold (total_chunk_create / (factor_div *
-    // threads)) must track the chunks alive, not the program's history --
+    // threads)) must track the chunks alive, not every chunk ever created --
     // otherwise it climbs by orders of magnitude, compressions become rare and
-    // buffers stop returning to the reuse lists. Also balances rechunk_to()
-    // (clear_core() -> rebuild_storage()).
+    // buffers stop returning to the reuse lists. Balances resize_storage()'s
+    // increment, that of rechunk_to()'s temporary included.
     Manager::dec_total_chunk_create(chunk_count_);
-    // And recompute what derives from the total, as rebuild_storage() does: a
+    // And recompute what derives from the total, as resize_storage() does: a
     // re-chunk would otherwise keep a threshold sized for the old geometry
     // (several times too large, a large throughput loss).
     Manager::compute_max_parked_buffers();
@@ -241,7 +241,7 @@ void zero::Array<T, IntType>::clear_core()
     this->set_element_count(0);
     probe.mark(internal::TeardownStep::park);
 
-    this->release_chunk_list(); // Mandatory with the new allocator
+    this->release_chunk_list();
 
     chunk_count_ = 0;
     probe.mark(internal::TeardownStep::tables);
@@ -270,7 +270,6 @@ void zero::Array<T, IntType>::compress_int(pmp::Team& team, bool verbose)
     {
         shrink_array::set_thread_chunk_size(static_cast<unsigned int>(this->size_policy_.size()));
     }
-
 
     const int chunk_count0 = get_size_max_array_omp(chunk_count_, true);
 
@@ -371,8 +370,6 @@ void zero::Array<T, IntType>::compress_unqueued(pmp::Team& team, bool verbose)
     }
 }
 
-// make_block_compression() is FastBlockSupport<zero::Array, true>'s
-// (zero_array_parallel_inline.h); the false specialisation is a no-op.
 template <ArrayChunkElement T, typename IntType>
 void zero::Array<T, IntType>::release_chunk_range(int first, int last)
 {
@@ -466,7 +463,7 @@ void zero::Array<T, IntType>::resize(IntType newsz)
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Array<T, IntType>
+// shrink_array::zero::Array<T, IntType>
 // ---------------------------------------------------------------------------
 
 template <ArrayChunkElement T, typename IntType>
@@ -512,12 +509,12 @@ void zero::Array<T, IntType>::compress(bool verbose)
     }
 
     // The queued candidates first. Here, by the calling thread alone, NOT inside the team
-    // compress_unqueued() runs on: every thread of a team would drain every rank's list at once, and corrupt them.
+    // compress_unqueued() runs on: every thread of a team would drain every rank's list at once.
     // Outside a region drain_candidates() runs every rank's list. Inside one, the calling
     // thread's list only, this array's candidates (drain_calling_rank_candidates()): several
     // threads may call compress() at once, each on its own shared array (multi_mat), and
-    // drain_own_candidates() would have each of them drain every rank's list
-    // (std::length_error, SIGSEGV). Counter builds queue nothing.
+    // drain_own_candidates() would have each of them drain every rank's list at once.
+    // Serial builds queue nothing.
     if constexpr (chunk_config::use_fast_block_compression)
     {
         if (in_parr)

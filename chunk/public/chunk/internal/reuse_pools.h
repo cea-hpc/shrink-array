@@ -100,7 +100,6 @@ class ReusePools
     /// @brief Divisor of the proportional reuse budget: a rank parks up to
     ///        chunks / (this * threads) buffers
     ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
-    ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
     /// @details The chunks counted include compressed ones. Halved or doubled it
     ///          changed neither time nor memory.
     [[nodiscard]] static constexpr long reuse_share_div() noexcept
@@ -185,7 +184,7 @@ class ReusePools
     /**
      * @brief Fast allocator: give each rank's parked buffers past the first
      *        @p keep_per_thread back to the slab they came from.
-     *          Each buffer goes to the allocator instance its slab names (owner),
+     * @details Each buffer goes to the allocator instance its slab names (owner),
      *          whatever rank parked it; a buffer no slab claims stays parked. Serial,
      *          outside any parallel region: the chains are modified with no lock.
      * @return The bytes given back.
@@ -199,7 +198,7 @@ class ReusePools
      *        ONE sweep.
      * @details A slab is only given back by a sweep. Serial, at a quiescent point (an
      *          empty slab must BE empty, fast_alloc::EmptySlabSweep). A no-op inside a
-     *          parallel region, and in a build without OpenMP.
+     *          parallel region, and in a serial build.
      * @return Number of slabs handed to the sweep.
      */
     static std::size_t sweep_empty_slabs() noexcept;
@@ -220,14 +219,12 @@ class ReusePools
     // A free-list per (size, thread): a reused block must match the active chunk size.
     // Written only at register_chunk_size (sequential). Declared in EVERY build (empty
     // in static ones): `if constexpr` still looks the names up.
-    // current instantiation, so they must exist.
     static inline constinit internal::LazyImmortal<std::map<unsigned int, std::vector<PerThreadFreeList>>>
         reuse_lists_by_size_;
     /// @brief Reuse lists of the arrays with their own slab affinity, per (affinity
     ///        key, size), key != 0. Invariant: list (thr, K, size) only holds blocks
     ///        of K's slabs (a foreign-rank block parks under ITS slab->owner_key), so
     ///        nothing is filtered at pop.
-    ///        nothing has to be filtered at pop.
     static inline constinit internal::LazyImmortal<std::map<std::uint64_t, std::vector<PerThreadFreeList>>>
         reuse_lists_keyed_;
 
@@ -280,7 +277,6 @@ class ReusePools
      *
      * @details Hot-path form of get_reuse_list_size() then get_reuse_list(), with one
      *          map lookup. Resolution order:
-     *          lookups. Same resolution order:
      *          - keyed list (key != 0, registered, thr_rank in range);
      *          - per-size list (dynamic builds, registered, thr_rank in range);
      *          - legacy store (thr_rank in range);
@@ -344,18 +340,19 @@ class ReusePools
     static std::vector<T*>& get_reuse_list_for_size([[maybe_unused]] int thr_rank, [[maybe_unused]] unsigned int sz);
 
     /**
-     * @brief Empty the by-geometry reuse list for @p size, across all threads
-     *        (dynamic builds; a no-op otherwise).
+     * @brief Empty the per-size and the keyed reuse lists of @p size, across all
+     *        threads (dynamic builds; a no-op otherwise).
      *
-     * @details Called by rechunk_to() (all variants) before allocating at a new
-     *          geometry. Std-alloc: each buffer is svfree'd (parked in the
+     * @details Called by rechunk_to() (all variants) for the new size before allocating
+     *          at it and for the old size at the end, and by the destruction of an array
+     *          with its own allocator set. Std-alloc: each buffer is svfree'd (parked in the
      *          ledger, hence DISCARD). Fast-alloc: each is returned to its OWNING
      *          rank's slab (free_elem_pow2() is only safe on an owned block);
      *          blocks with no known owner stay parked.
      *
-     * @param size geometry whose reuse list is drained
-     * @warning Only the per-size lists are drained. Do not fall back to the
-     *          legacy list: a serial build never sizes it (out of bounds).
+     * @param size geometry whose reuse lists are drained
+     * @warning The legacy list is not drained. Do not fall back to it: a serial
+     *          build never sizes it (out of bounds).
      *          Teardown drains it in clear_reuse_list().
      */
     static void drain_reuse_list_for_size([[maybe_unused]] unsigned int size) noexcept;
@@ -369,7 +366,8 @@ class ReusePools
      *        parked. Touches rank @p rank's list and row only.
      * @param per_thr the per-rank lists of parked blocks; rank @p rank's is
      *        sorted, and keeps only the blocks no slab claims.
-     * @param n_thr team size: owning ranks outside [0, n_thr) are not sorted.
+     * @param n_thr number of per-rank lists: owning ranks outside [0, n_thr) are not
+     *        sorted.
      * @param rank the sorting rank; out of [0, @p n_thr) does nothing.
      * @param geometry the allocator whose slab_of() finds each block's slab
      *        and owner.
@@ -388,8 +386,9 @@ class ReusePools
     /**
      * @brief Drain pass 2 for one rank: free column @p rank of @p bucket into
      *        rank @p rank's own allocator instances -- the only mutation of a
-     *        slab chain, always by the rank that owns it.
-     * @param n_thr team size: the rows of @p bucket read.
+     *        slab chain, by one thread per column (that rank, or the one thread
+     *        that serves the ranks no team member holds).
+     * @param n_thr number of per-rank lists: the rows of @p bucket read.
      * @param rank the owning rank, whose column is freed; out of [0, @p n_thr)
      *        does nothing.
      * @param geometry the allocator whose slab_of() finds each block's slab;
@@ -438,11 +437,11 @@ class ReusePools
      *
      * @details Same owner-routed drain as the serial one, inside the caller's region
      *          and with the bucket matrix allocated once per re-chunk. Used at the
-     *          zero refill's slice boundaries (rechunk_refill). Ranks no team member
+     *          refill's slice boundaries (rechunk_refill()). Ranks no team member
      *          holds are swept by one thread.
      * @pre A quiescent point for the lists of @p size: no thread parks into
      *      them or pops from them meanwhile (the refill's slice barrier).
-     *      Fast-alloc OpenMP dynamic builds; a no-op otherwise.
+     *      Fast-alloc threaded dynamic builds; a no-op otherwise.
      * @param team the team running the drain (the refill's)
      * @param size the geometry whose reuse lists are drained
      * @param scratch    scratch kept across calls (the bucket matrix, the flags)

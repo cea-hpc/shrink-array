@@ -211,11 +211,14 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     /// @param thr Calling (writing) thread's rank.
     /// @param offset Element offset being written; unused (the check is per-chunk).
     /// @return true iff something is pending and it was not published by `thr`.
+    /// @note owner_multi is several ranks, or one past the owner field (pending_publish):
+    ///       foreign for every rank, 4094 included, whose rank + 1 is that very value.
     [[nodiscard]] bool foreign_pending([[maybe_unused]] int thr, [[maybe_unused]] int offset) const noexcept
     {
         const auto packed =
             static_cast<uint32_t>(static_cast<const Derived&>(*this).pending_ops_.load(std::memory_order_acquire));
-        return sign_extend_count(packed) > 0 && (packed >> count_bits) != static_cast<uint32_t>(thr) + 1u;
+        const uint32_t owner = packed >> count_bits;
+        return sign_extend_count(packed) > 0 && (owner == owner_multi || owner != static_cast<uint32_t>(thr) + 1u);
     }
 
     /// @brief Read-side gate check: does a reader need to wait/drain before
@@ -741,7 +744,6 @@ class ChunkBase : public CRTPSupport<Derived>,
      *
      *          Raw like element_at(): no stats, no NaN check; the bulk reads use it
      *          only in builds without those.
-     *          builds without those.
      * @param first first offset in the chunk
      * @param count number of elements, first + count <= chunk size
      * @param out   destination, @p count elements
@@ -1106,7 +1108,6 @@ class ChunkBase : public CRTPSupport<Derived>,
     ///          list under ITS affinity key, and the next drain routes it home.
     ///          Freeing through get_chunk_allocator(thr_rank) would mutate another
     ///          rank's chains from the wrong thread.
-    /// @pre fast-alloc build.
     /// @pre fast-alloc build.
     void release_to_owner(int thr_rank, T* ptr);
 

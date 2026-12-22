@@ -78,7 +78,8 @@
  * Elsewhere (CHUNK_OPTIMISTIC_READS=OFF, CHUNK_STD_ALLOC, other architectures, TSan) every
  * pure read announces itself as above.
  *
- * @note OpenMP builds only; a serial build compiles all of this out.
+ * @note Threaded builds with embedded compression only (chunk_config::concurrent_passes);
+ *       the others compile all of this out.
  * @warning The ordering argument is the one of the write/compress handshake
  *          (write_compress_sync_policy.h). Re-run read_reclaim_validation (with and
  *          without CHUNK_TEST_READ_DELAY_EVERY, under ASan in std-alloc) whenever any
@@ -106,7 +107,7 @@
 namespace shrink_array::read_reclaim
 {
 
-/// @brief The protocol is compiled in: OpenMP builds only.
+/// @brief The protocol is compiled in: a pass can run beside the readers.
 inline constexpr bool enabled = chunk_config::concurrent_passes;
 
 /// @brief Pure reads are optimistic (see the file comment): they announce nothing.

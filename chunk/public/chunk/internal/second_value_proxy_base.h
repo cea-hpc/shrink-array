@@ -255,13 +255,13 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @details Whatever the chunk's state, writing one of its two constants takes
      *          the marking path (read of the old value, queue_as_candidate);
      *          should_mark_for_compression() then keeps the writes with old != new,
-     *          so a chunk is queued at most once per pass. Testing only chunks
+     *          and the queue flag lists a chunk once per pass. Testing only chunks
      *          already at the other constant is not enough: a chunk materialised by
      *          a plain value and written back element by element must be queued
      *          too, or it stays materialised for the run. Cost, on writes of a
      *          constant only: an old-value read, a compare, and the flag's CAS on
      *          the first such write per pass. The candidate list then also holds
-     *          chunks not constant at the pass, scanned at chunk_size each.
+     *          chunks not constant at the pass, which scans them for nothing.
      * @param new_value The new value to check.
      * @param first_value The first constant value to compare against.
      * @param second_val The second constant value to compare against.

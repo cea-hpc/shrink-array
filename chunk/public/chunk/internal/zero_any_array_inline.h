@@ -337,20 +337,10 @@ void zero_any::ArrayImpl<Derived>::clear_core()
 
     if constexpr (chunk_config::not_use_compression_with_ompt)
     {
-        // Skipped in aggressive mode: compression is left to the in-loop
-        // perform_compression -> make_block_compression path.
-        if (!chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
-        {
-            const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
-
-            // Not for a work array torn down in a region: that pass walks every rank's
-            // list, of every type. Nor without embedded compression: it empties the
-            // other arrays' lists uncompressed, and they wait for compress_all().
-            if (chunk_config::embedded_compression && !own_rank && type_registry.has_candidates())
-            {
-                type_registry.run_compress_pass(false);
-            }
-        }
+        // No registry pass here: this array's candidates are gone (the two removals
+        // above), and the other arrays' wait for the next phase end. The pass that ran
+        // here, with apply = false, did nothing for zero_any and emptied the lists of
+        // the zero_or_value arrays without compressing their chunks.
 
         // ── Missed-compression audit ─────────────────────────────────────────────
         // Check + non-aggressive only, non-fatal, once at teardown. Walks THIS

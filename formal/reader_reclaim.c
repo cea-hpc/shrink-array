@@ -30,7 +30,7 @@
  *   slot[r].seq                   read_reclaim.h  ReaderSlot::seq (odd while a read is in flight)
  *   overflow                      read_reclaim.h  g_overflow_readers (readers past slot_count)
  *   read_enter() / read_leave()   read_reclaim.h  ReadSection ctor / dtor
- *   light_fence()                 read_reclaim.h  light_fence(): the reader's side of the Dekker
+ *   light_fence()                 read_reclaim.h  announce_fence(): the reader's side of the Dekker
  *   wait_for_readers()            read_reclaim.h  wait_for_readers(): heavy barrier, then the slots
  *   steal(), recycle              zero_any_chunk.h   try_mark_cst_and_get_old(); PassScope::~PassScope
  *   reader()                      chunk_base.h    element_at(): values_load() then the element load
@@ -118,7 +118,7 @@ static _Atomic(atomic_int*) freed_buffer;
 
 /* ───────────────────────── the reader's side ───────────────────────── */
 
-static void light_fence(void)                           /* read_reclaim.h light_fence() */
+static void light_fence(void)                           /* read_reclaim.h announce_fence() */
 {
 #ifdef SHAPE_ASYMMETRIC_NAKED
     /* the membarrier shape: a compiler barrier only (left out: GenMC would read it as a fence) */

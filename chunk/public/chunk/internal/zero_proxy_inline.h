@@ -238,10 +238,12 @@ void zero::Proxy<T>::execute_arithmetic_compound_operation(Op op, [[maybe_unused
 
 // ─── The zero::Proxy replay bodies (`*_async`) and the hypothesis they rest on ──
 //
-// The `_async` bodies below (and the deferred body of assign_impl) are called
-// ONLY from a flush drain (CompressionManager::flush_deferred() /
-// flush_chunk_all_ranks()). Both drains announce the flush and wait out the
-// in-flight hard compressors.
+// The `_async` bodies below (and the deferred body of assign_impl) are called from
+// two places only:
+//   - a flush drain (CompressionManager::flush_deferred() / flush_chunk_all_ranks()),
+//     which announces the flush and waits out the in-flight hard compressors;
+//   - CompressionManager::erase_own_rank_op(), which applies the rank's own queued op
+//     inside the writer's session on that chunk: its writer flag keeps the passes off.
 // Invariant: NO COMPRESSOR CAN CHANGE `values` DURING A REPLAY, so these bodies
 // load the values pointer once and store through it, with no retry:
 //
@@ -256,9 +258,9 @@ void zero::Proxy<T>::execute_arithmetic_compound_operation(Op op, [[maybe_unused
 // (The re-chunk's fold has no zero branch: array_chunk_rechunk_refill_inline.h, fold_back.)
 //
 // zero_any::Proxy's twins (zero_any_proxy_inline.h) carry a retry loop instead. Do not add a
-// compressor bypassing start() where a drain can run, nor call an `_async`
-// body outside a drain: the store would land in a released buffer and be lost
-// silently. check_replay_store() below catches it in check builds.
+// compressor bypassing start() where a drain can run, nor call an `_async` body from
+// anywhere else: the store would land in a released buffer and be lost silently.
+// check_replay_store() below catches it in check builds.
 
 namespace internal
 {
@@ -289,7 +291,7 @@ void check_replay_store([[maybe_unused]] ChunkT&     chunk,
 } // namespace internal
 
 /// @brief Replay of a compound arithmetic operation (zero).
-/// @pre Called from a flush drain only -- see "The zero::Proxy replay bodies" above.
+/// @pre Called from a replay only -- see "The zero::Proxy replay bodies" above.
 template <typename Derived, typename T, bool Enabled>
 template <typename Op, typename Lambda, typename U>
 void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_arithmetic_compound_operation_async(
@@ -560,7 +562,7 @@ void zero::Proxy<T>::execute_simple_operation(Lambda operation)
 /// @details Marks the chunk as its direct path does: a `-=` bringing the last
 ///          non-zero element back to zero must queue the chunk, else nothing
 ///          folds it.
-/// @pre Called from a flush drain only -- see "The zero::Proxy replay bodies" above.
+/// @pre Called from a replay only -- see "The zero::Proxy replay bodies" above.
 template <typename Derived, typename T, bool Enabled>
 template <typename Lambda>
 void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_simple_operation_async(auto* ctx, Lambda operation)
@@ -663,8 +665,8 @@ void zero::Proxy<T>::execute_inplace_operation(Lambda operation)
     }
 }
 
-/// @brief Replay of an in-place operation (++, --; zero).
-/// @pre Called from a flush drain only -- see "The zero::Proxy replay bodies" above.
+/// @brief Replay of an in-place operation (++, --, the bitwise compound operators; zero).
+/// @pre Called from a replay only -- see "The zero::Proxy replay bodies" above.
 template <typename Derived, typename T, bool Enabled>
 template <typename Lambda>
 void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_inplace_operation_async(auto* ctx, Lambda operation)

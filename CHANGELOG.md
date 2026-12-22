@@ -155,6 +155,8 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `compile_all.sh --exec="*int64*"` builds the 64-bit-index benches in `omp-gnu-region-end`
+  (`CHUNK_PHASES=between`) too; without `--exec` that configuration builds its three benches, as before.
 - `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
   each time an array is built, resized or destroyed. With 10,000 live `zero_or_value` arrays a
   `resize()` took 28.7 us, now 1.1. No change with a few arrays; `zero_any` had such a map.
@@ -432,12 +434,35 @@ the tag's checksum to the recipe.
   afresh (`instance_serial()` of the `DynArray`s); new `forget(key)` and `tracked()`.
   `device_rechunk_validation`, "address reuse".
 
+- Destroying a `zero_any::Array` no longer empties the candidate lists of the `zero_or_value` arrays
+  of the program: their queued chunks were scanned, left as they were, and never compressed by
+  `compress_all()` or a phase end afterwards. Threaded builds without OMPT.
+- A direct write by rank 4094 (`CHUNK_THREAD_CAPACITY` of 4095 or more) applies first the deferred
+  writes other ranks queued on the chunk: it took them for its own, and one of them could replay
+  over the newer value.
+- `CHUNK_PHASES=between` with libgomp: the candidates counted to decide a pass at a region's end no
+  longer include one per second value and rank of the `zero_or_value` arrays, which made the pass due
+  at every look from four second values on.
+- `CHUNK_AGGRESSIVE_COMPRESSION=1` where the library ends the phases itself (OMPT,
+  `CHUNK_PHASES=auto`): the pass between two phases is skipped, as documented and as where the
+  program makes the phase calls. It still ran at every region end.
+- `finalize_parallel_phase_after_flush()` inside an active region does nothing, as
+  `finalize_parallel_phase()`: it ended the enclosing phase under the team's other threads, which
+  stopped at their next deferred write or wrote to queues just destroyed.
+- `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
+  number of elements to bytes, and a type's slabs always hold its largest buffer.
+- `Runtime::force_compression()`: a thread reading while it ran could get a value the element
+  never held (audit C4). The buffers it releases now wait for the readers.
 - Threaded builds: a compound write that changes nothing (`a[i] += 0` on a zero) no longer gives a
   compressed chunk a buffer because the thread has, or had, a deferred write on another chunk.
   `compress_all()` did not free these buffers, only `a.compress()` did.
 - `CHUNK_PHASES=auto` (GCC's libgomp): a parallel region opened inside a region of one thread
   (`if(0)`, `num_threads(1)`) no longer stops the program at its first deferred write. Its threads now
   begin the phase, as they do with OMPT.
+- `zero_or_value::Array::compress()` inside a parallel region, `CHUNK_PHASES=between`: it does nothing
+  there, as `zero`'s and `zero_any`'s and as documented. It compressed, where nothing protects the
+  other threads' writes in that mode, and lost some of them without a message.
+  `explicit_compression_validation` calls it beside seven writers.
 - `rechunk_to()` given up for lack of memory (`std::bad_alloc`), threaded builds: the chunks that
   were queued for compression before the call can be queued again. They stayed flagged as queued,
   in no list, and were never compressed afterwards.

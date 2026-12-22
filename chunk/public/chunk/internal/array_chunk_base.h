@@ -22,8 +22,8 @@
  *        zero_or_value::Array, zero_any::Array).
  *
  * @details The common part: ArrayChunkCore (geometry, chunk list, dirty bitset
- *          pre-filtering the OpenMP read gate, identity), the STL-like surface
- *          and, through RechunkSupport, the generic re-chunking. Variant code is
+ *          pre-filtering the read gate of threaded builds, identity), the STL-like
+ *          surface and, through RechunkSupport, the generic re-chunking. Variant code is
  *          reached through derived() and the `rechunk_*` hooks (no-op defaults
  *          in array_chunk_rechunk.h).
  *
@@ -882,9 +882,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *        identity and build the storage for @p sz elements.
      *        Registers the element type's manager
      *        (TypeStateRegistry::ensure_manager), runs create_common(), then
-     *        rebuild_storage() -- the geometry-dependent allocation alone, which
-     *        rechunk_to also calls on a registered, torn-down array WITHOUT
-     *        create_common() (that would give it a fresh array_id).
+     *        rebuild_storage() -- the geometry-dependent allocation alone.
      */
     void create(IndexType sz);
 
@@ -954,8 +952,8 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
     }
 
     /// @brief clear() takes the end-of-life census (print_compression_stats()).
-    ///        False on a re-chunk's tmp, whose state depends on the build (OpenMP
-    ///        releases the source chunks during the copy, serial does not).
+    ///        False on a re-chunk's tmp, whose state depends on the build (a threaded
+    ///        one releases the source chunks during the copy, a serial one does not).
     bool exit_census_ = true;
 
     /// @brief clear() retires the array's own allocator set. False on a re-chunk's tmp once
@@ -1029,10 +1027,11 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
 
     /**
      * @brief Centralized synchronization logic.
-     * @param chunk_t Reference to the actual chunk for OMP checks.
+     * @param chunk_t Reference to the actual chunk, for the read gate.
      * @param chunk_index Index of the chunk for bitset lookup.
      * @param offset Offset within the chunk.
-     * @note Compiles to nothing in a serial build (`if constexpr (threaded)`).
+     * @note Compiles to nothing without chunk_config::concurrent_passes: a serial
+     *       build, or CHUNK_PHASES=between.
      */
     void sync_chunk(const ChunkType& chunk_t, int chunk_index, int offset) const noexcept;
     /// @brief sync_chunk()'s dirty branch, out of line: with its acquire fence in the

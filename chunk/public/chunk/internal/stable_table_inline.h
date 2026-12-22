@@ -24,7 +24,7 @@ namespace shrink_array
 {
 
 // ---------------------------------------------------------------------------
-// shrink_array::StableTable<Row>
+// shrink_array::internal::StableTable<Row>
 // ---------------------------------------------------------------------------
 
 template <typename Row>

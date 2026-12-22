@@ -75,7 +75,7 @@ struct MotifStats
  *          time it is seen, BY ANOTHER CHUNK; the first sighting records, at its
  *          hash in a probation table of 64 Ki entries of 16 bits, 8 more bits of
  *          the hash and an 8-bit tag of the chunk (sighting_tag()). The second
- *          counts when both hash bytes match and the tag differs: a motif one
+ *          counts when those 8 hash bits match and the tag differs: a motif one
  *          chunk uses saves nothing. A motif landing on another's entry takes it
  *          over (that admission is delayed); two motifs agreeing on 24 bits of
  *          hash admit each other one sighting early, and two chunks sharing a tag

@@ -62,7 +62,6 @@
 #include <mutex>       // std::mutex, std::scoped_lock
 #include <type_traits> // std::conditional_t
 #include <vector>      // index_generations
-// <iostream> directly: runtime.h would be a circular include (it reaches this header).
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 #include "chunk/internal/chunk_size_policy.h"    // const_buffer_size
@@ -163,7 +162,7 @@ struct SecondValueRef
 
 /**
  * @brief Frees the whole registry at program exit.
- * @details A function-local static of GlobalVecHolder::init(): the registry
+ * @details A function-local static of GlobalVecHolder::install_head(): the registry
  *          outlives every array, so no owner's destructor could do it.
  */
 template <typename T>
@@ -290,8 +289,8 @@ class GlobalVecHolder
                                                : CHUNK_SECOND_VALUE_MAX_IDS;
     static_assert(max_ids < std::size_t{0xFFFFFFFFu}, "an identifier must fit id_of_ptr()'s uint32_t");
 
-    /// @brief The registered users (#ref_count): the live zero_any::Array<T>
-    ///        holding a reference. For checks at a quiescent point.
+    /// @brief The registered users (#ref_count): the live arrays of the
+    ///        zero_any family holding a reference. For checks at a quiescent point.
     [[nodiscard]] static int users() noexcept
     {
         return ref_count.load(std::memory_order_acquire);
@@ -562,7 +561,6 @@ class GlobalVecHolder
     /**
      * @brief Make the registry usable -- the region reserved, a first segment
      *        in #head -- WITHOUT registering a user.
-     * @details Idempotent: the first segment is installed once, by whichever
      * @details Idempotent (CAS); also arranges teardown (function-local Sentinel).
      *          Split from init() so that clear_if_last() can reinstall an empty
      *          chain without registering a user: a reference with no array alive
@@ -588,10 +586,9 @@ class GlobalVecHolder
      *
      * @param n_second_values Incremented by the number of registered values freed.
      *
-     * @details The last user out frees every segment, clears the index, gives the
-     *          region back and calls install_head(), so #head is valid again
-     *          without registering a user.
-     *
+     * @details The last user out frees every segment, clears the index, resets
+     *          the region (region_reset()) and calls install_head(), so #head is
+     *          valid again without registering a user.
      *
      * @warning No thread may be SCANNING the chain while this runs --
      *          find_or_register_second_value(), reached from make_block_compression
@@ -689,12 +686,12 @@ class GlobalVecHolder
     ///        by init().
     static void region_init();
 
-    /// @brief Give the carved pages back and start over. Last clear only.
+    /// @brief Give the value table's pages back and carve from the start again. Last user's
+    ///        clear() and cleanup_all() only.
     static void region_reset() noexcept;
 
-    /// @brief Value hash (a 64-bit finaliser over the object's bytes).
-    /// @note Hashes the REPRESENTATION, so two values that compare equal but
-    ///       differ bitwise would land in different slots.
+    /// @brief Value hash: a 64-bit finaliser over internal::value_hash_bits(), which gives
+    ///        values that same_value() calls the same the same bits.
     static size_t index_hash(InT<T> value) noexcept;
 
     /**
@@ -718,7 +715,7 @@ class GlobalVecHolder
      */
     static void index_clear() noexcept;
 
-    /// @brief Live zero_any::Array<T> instances. The registry is freed when it
+    /// @brief Live arrays of the zero_any family. The registry is freed when it
     ///        reaches zero, not before. @see clear_if_last
     static inline std::atomic<int> ref_count{0};
 
@@ -823,7 +820,7 @@ class SecondValueRegistry
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 
-    /// @brief Register a user of this type's registry. Idempotent.
+    /// @brief Register a user of this type's registry: one call per array, paired with clear().
     /// @warning Must run before any compression pass on this type; it is what
     ///          guarantees GlobalVecHolder::head is non-null.
     static void create()
@@ -832,8 +829,8 @@ class SecondValueRegistry
     }
 
     // ── Identifiers: a slot's index in the region, 1-based; 0 = none ──────
-    // The per-chunk second-value table of a wide type holds these instead of
-    // values (SecondValueTraits). id_of_ptr() is arithmetic on the region
+    // With CHUNK_SECOND_VALUE_INDEXED the per-chunk second-value table of a wide type
+    // holds these instead of values (SecondValueTraits). id_of_ptr() is arithmetic on the region
     // base and stride; value_of_id() reads value_by_id[].
 
     /// @brief Identifier of the slot @p ptr (must lie in the region).
@@ -899,9 +896,9 @@ class SecondValueRegistry
  *
  * @details A bool has exactly one value that is not the first constant, so
  *          there is nothing to register, look up, share or free: a single
- *          static array of `true` serves every chunk in the process. Every verb
- *          of the primary template is kept so call sites compile uniformly, and
- *          all of them are trivial.
+ *          static array of `true` serves every chunk in the process. The verbs
+ *          the call sites use for every type are kept, all trivial; those on
+ *          identifiers do not exist here.
  *
  * @warning find_or_register_second_value() takes NO arguments here, unlike the
  *          primary template's two. A call site that serves both must dispatch,

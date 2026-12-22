@@ -42,7 +42,6 @@
  *
  * @par Configuration
  * The macros are read in alloc_config.h; the bodies branch with `if constexpr`.
- * Each remaining directive is explained at its site.
  */
 
 #include <array>   // std::array
@@ -75,7 +74,7 @@ namespace fast_alloc
  *          the flush.
  *
  * @warning The per-rank arrays are sized once (#n_thr = FAST_ALLOC_PMP_MAX_THREADS,
- *          before main) and indexed unchecked: callers must bound the rank
+ *          at the first use) and indexed unchecked: callers must bound the rank
  *          (try_free_block() frees a rank >= #n_thr's blocks at once).
  */
 class FreeBatch
@@ -153,8 +152,9 @@ class SizeClassLadder
 
     /// @brief Flush every thread's batch and reset it.
     /// @warning Quiescent point only: no rank may be freeing (no ladder_mutex()
-    ///          here). Called by the chunk library's OMPT parallel_end callback,
-    ///          so a region's parked blocks do not outlive it.
+    ///          here). Called by the chunk library at the end of an outermost
+    ///          region it observes (OMPT, libgomp), so a region's parked blocks do
+    ///          not outlive it.
     static void clear_free_batch();
 
     /// @brief The ladder's buckets, smallest first: element sizes 4 << i bytes.
@@ -239,7 +239,8 @@ class SizeClassLadder
 
   private:
     /// @brief Bare ladder lookup: smallest bucket that fits @p sz.
-    /// @return Null if @p sz is past the top bucket. Not locked, not bounded.
+    /// @pre @p sz <= max_const_block_size: past it the top bucket's block, too small, is
+    ///      returned. Not locked.
     static void* get_block_alloc_int(unsigned int sz);
 
     /// @brief Bare ladder release, the counterpart of get_block_alloc_int().

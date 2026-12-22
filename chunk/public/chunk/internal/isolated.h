@@ -21,9 +21,9 @@
 //
 // Why on the TYPE. alignas(128) on a VARIABLE aligns only its start: the
 // compiler packs other globals after it, and which ones depends on the
-// compiler. On GH200 the llvm build put dekker::asymmetric_mode, read by every
-// write, on the line of num_thread_flushing (written by every flush): 92 % of
-// the cycles of zero_any assign_impl<double> stalled there at 256 threads.
+// compiler. A flag read by every write (dekker::asymmetric_mode) on the line of
+// a counter written by every flush (num_thread_flushing) stalls 92 % of the
+// cycles of zero_any assign_impl<double> at 256 threads on GH200.
 // alignas on the type makes sizeof 128, so the object fills its line.
 //
 // 128, not 64: the adjacent-line prefetcher pairs lines.

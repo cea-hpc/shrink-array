@@ -22,10 +22,8 @@
  *        build -- the C++23 ones where the library has them, the same
  *        signatures over std::format (C++20) otherwise.
  *
- * The library, the examples and the harnesses print through these rather than
- * through printf: the format is checked at compile time, a type needs no
- * conversion letter, and the develop (C++20) and cpp23 branches write the
- * same lines -- a merge between them does not stop on every message.
+ * Rather than printf: the format is checked at compile time and a type needs no
+ * conversion letter.
  *
  * Called unqualified -- `println("{} chunks", n);` -- from the library and from
  * code under `using namespace shrink_array;`; elsewhere after

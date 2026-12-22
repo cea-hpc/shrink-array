@@ -79,10 +79,10 @@ namespace internal
 {
 
 /**
- * @brief Is this one of the chunked arrays (zero, zero_or_value, zero_any)?
+ * @brief Is this one of the chunked arrays (zero, zero_or_value, zero_any, pattern)?
  *
  * @details Detected structurally, on chunk_ref()/chunk_size(), rather than by
- *          naming the three class templates: they take a constrained element
+ *          naming the class templates: they take a constrained element
  *          parameter, so a plain forward declaration does not match, and a trait
  *          keeps the overload open to any future variant exposing the same two
  *          entry points. Anything else -- std::vector first -- takes the generic

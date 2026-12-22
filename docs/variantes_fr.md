@@ -46,7 +46,7 @@ Ils diffèrent par ce que contient un chunk **matérialisé** :
 | conteneur | en-tête | un chunk matérialisé de S éléments | une écriture | écritures voisines par deux threads |
 |---|---|---|---|---|
 | `zero_or_value::Array<bool>` | `chunk/zero_or_value_array.h` | S octets, un par `bool` | un simple stockage d'octet | sûres, comme pour tout élément |
-| `BitArray<>` (`zero_or_value::Array<Bit>`) | `chunk/bit_array.h` | S/8 octets, 8 `bool` par octet -- le rangement de `std::vector<bool>` | une lecture-modification-écriture atomique du mot de 64 bits qui contient le bit (builds OpenMP) | sûres : le mot est mis à jour atomiquement, aucune écriture n'est perdue |
+| `BitArray<>` (`zero_or_value::Array<Bit>`) | `chunk/bit_array.h` | S/8 octets, 8 `bool` par octet -- le rangement de `std::vector<bool>` | une lecture-modification-écriture atomique du mot de 64 bits qui contient le bit (builds à threads) | sûres : le mot est mis à jour atomiquement, aucune écriture n'est perdue |
 | `std::vector<bool>`, pour comparaison | `<vector>` | tout le tableau, en bits, sans compression | une lecture-modification-écriture d'un mot, non atomique | **une course** : deux écritures dans un même mot peuvent en perdre une |
 
 `BitArray` prend 8 fois moins de mémoire par élément d'un chunk matérialisé, pour une
@@ -81,13 +81,13 @@ sur un maillage structuré. Voir [algo_pattern_fr.md](algo_pattern_fr.md).
 ## 3. Ce que coûte un chunk
 
 Tout chunk coûte ses **métadonnées**, qu'il soit compressé ou non. Pour les trois variantes,
-l'objet chunk lui-même fait 16 octets dans un build OpenMP (le pointeur, puis les portes de
+l'objet chunk lui-même fait 16 octets dans un build à threads (le pointeur, puis les portes de
 lecture et d'écriture par chunk). S'y ajoutent, par chunk :
 
 - un octet « déjà en liste de compression » (compression par bloc) ;
-- deux octets pour le *dirty bitset* du tableau (un bit par chunk, dans des mots de 64 bits
-  complétés chacun à 128 octets contre le faux partage), et une part des listes de suivi
-  (l'advisor compte environ 3 octets pour l'ensemble) ;
+- deux octets pour le *dirty bitset* du tableau, un seul sur AArch64 (un bit par chunk, dans des
+  mots de 64 bits complétés chacun à 128 octets, 64 sur AArch64, contre le faux partage), et une
+  part des listes de suivi (l'advisor compte environ 3 octets pour l'ensemble) ;
 - pour **`zero_any`** : un octet de type de constante et un emplacement pour la seconde valeur
   du chunk, de `sizeof(T)` octets (8 pour un `double`), ou de 4 octets avec l'option CMake
   `CHUNK_SECOND_VALUE_INDEXED`.

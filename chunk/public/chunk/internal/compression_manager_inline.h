@@ -100,7 +100,7 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::rank_flush_acquire(int 
     const int my = get_thr_rank_fast();
     auto&     lk = xflush_lock_rank[rank];
 
-    // Re-entrant acquire by the owner (write_body re-enqueue during a drain).
+    // Re-entrant acquire by the owner (see PaddedFlushLock).
     if (lk.owner.load(std::memory_order_relaxed) == my)
     {
         ++lk.depth; // only the owner touches depth
@@ -391,8 +391,8 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
     {
         auto& thread_map = arr[r];
 
-        // Hold rank r's shard while touching arr[r] and its dangerous-list: no double drain
-        // of arr[r][chunk].
+        // Hold rank r's shard while touching arr[r] and its set of chunks with ops: no
+        // double drain of arr[r][chunk].
         const RankFlushLock rank_scope_guard(r);
 
         // No writer wait: the enqueue path takes rank r's shard lock around its map insert, so
@@ -479,7 +479,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
     return flushed_any;
 }
 
-// ── WAW guard: discard a superseded same-offset op on the own rank ───────────
+// ── WAW guard: apply, then erase, a superseded same-offset op of the own rank ──
 template <typename T, typename ChunkT, bool Enabled>
 void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::erase_own_rank_op(int     thr,
                                                                            ChunkT* chunk,
@@ -514,11 +514,9 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::erase_own_rank_op(int  
         return; // no older op at this offset — the direct write is unshadowed
     }
 
-    // APPLY-then-erase, do not just discard: the write body reads v_old to feed the
-    // incremental compression counters (mark_for_compression_if_needed_with_value).
-    // Discarded, values[elem_offset] stays at its pre-op state and the counters get a wrong
-    // transition (silent corruption where pendings survive across parallel regions, e.g.
-    // libgomp). Under FlushReplayGuard the body writes directly.
+    // APPLY-then-erase, do not just discard: the write body also marks the chunk for
+    // compression from its (old, new) pair, and the direct store that follows reads the
+    // op's value as its own old value. Under FlushReplayGuard the body writes directly.
     {
         const FlushReplayGuard replay_guard;
         it_op->second->write_body();
@@ -536,8 +534,8 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::erase_own_rank_op(int  
 
     // Same bookkeeping as the flush erase path.
     dec_pending_ops(thr, 1);
-    // Release: a reader that acquire-observes the decremented count also sees the direct
-    // store that follows.
+    // Release: a reader that acquire-observes the decremented count also sees the
+    // replayed store.
     chunk->pending_retire(1);
 
     // No more ops on our rank: drop the chunk from the rank tracking, as flush_deferred does.
@@ -606,7 +604,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
 
     // Bounded wait for a "no writer" window: under heavy write load it may never open, and
     // an unbounded spin livelocks every compressing thread in sched_yield. Past the yield
-    // budget, return false WITHOUT touching P: the chunks stay queued for the next pass,
+    // budget, return false WITHOUT touching any chunk: they stay queued for the next pass,
     // and the between-phase compress_queued region (no concurrent writers) drains them.
     int spin   = 0;
     int yields = 0;
@@ -621,9 +619,9 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
 
     // Wait holding our hard increment (finish() pairs with it). The write-path gate reads the
     // per-chunk marks set before start(), so writers of the marked chunks are steered to the
-    // slow path and the window opens. No parked livelock triangle: create_value and the flush
-    // drains wait on stealing_inflight_ only, not incremented yet. The window is "no writer
-    // on a chunk this pass MARKED".
+    // slow path and the window opens. No parked livelock triangle: the flush drains wait on
+    // stealing_inflight_ only, not incremented yet. The window is "no writer on a chunk
+    // this pass MARKED".
     const auto window_shut = [max_thr] // NOSONAR(cpp:S1481): a run-time bound in threaded builds
     {
         if constexpr (chunk_config::use_chunk_steal_mark)
@@ -779,8 +777,8 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::finish()
 
     std::atomic_thread_fence(std::memory_order_seq_cst);
 
-    // Another compressor still in its window, or a transient negative count (see
-    // hard_inflight_): only the last one out goes on.
+    // Another compressor is between its start() and finish(): only the last one out
+    // goes on.
     if (remaining != 0)
     {
         return;
@@ -988,10 +986,10 @@ CompressionManagerThreadPolicy<T, ChunkT, Enabled>::must_defer_write([[maybe_unu
     else
     {
         // Never instantiated: this policy exists only in threaded builds, which all have
-        // the marks (use_chunk_steal_mark == build_config::threaded). The gate of the removed
-        // SHRINK_SMALL_CHUNK build (docs/formal_models.md, F1). Acquire, paired with
-        // finish()'s seq_cst decrement: a writer that sees a pass OVER also sees the `values`
-        // it installed.
+        // the marks (use_chunk_steal_mark == build_config::threaded). It is the global gate
+        // of a build without marks (SHRINK_SMALL_CHUNK in docs/formal_models.md, F1).
+        // Acquire, paired with finish()'s seq_cst decrement: a writer that sees a pass OVER
+        // also sees the `values` it installed.
         return hard_inflight_.load(std::memory_order_acquire) > 0;
     }
 }

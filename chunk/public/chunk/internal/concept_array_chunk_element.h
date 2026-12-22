@@ -23,7 +23,7 @@ namespace shrink_array
 {
 
 /**
- * @brief What an element type of zero::Array / zero_or_value::Array / zero_any::Array must be.
+ * @brief What an element type of an array (zero, zero_or_value, zero_any, pattern) must be.
  *
  * The contract, and why each clause:
  *  - **trivially copyable**: a chunk is raw memory -- its buffer is copied,

@@ -27,8 +27,7 @@
 // The id goes with the storage: swap(), a move and rechunk_to() exchange both,
 // so each destructor gives back the id the array holds then. It is given back
 // last (ArrayChunkBase::retire_identity()), when nothing carries it any more:
-// clear() has replayed the array's deferred writes and removed its candidates
-// (they point into its chunks, so they could not outlive it before either).
+// clear() has replayed the array's deferred writes and removed its candidates.
 
 #include <algorithm> // std::max
 #include <cstddef>   // std::size_t

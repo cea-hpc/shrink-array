@@ -16,7 +16,7 @@
 
 | I want to… | read | je veux… | lire |
 |---|---|---|---|
-| use the library in my project: install, CMake, first program, OpenMP rules | [getting_started.md](getting_started.md) | utiliser la bibliothèque dans mon projet : installation, CMake, premier programme, règles OpenMP | [getting_started_fr.md](getting_started_fr.md) |
+| use the library in my project: install, CMake, first program, threading rules | [getting_started.md](getting_started.md) | utiliser la bibliothèque dans mon projet : installation, CMake, premier programme, règles des threads | [getting_started_fr.md](getting_started_fr.md) |
 | find a call: the API by task, on one page | [api.md](api.md) | trouver un appel : l'API par tâche, sur une page | [api_fr.md](api_fr.md) |
 | change the library: build, tests to run, code rules, measurements, docs | [contributing.md](contributing.md) | modifier la bibliothèque : build, tests à lancer, règles de code, mesures, docs | [contributing_fr.md](contributing_fr.md) |
 | understand how the library is built: parts, decisions and why, concurrency model, memory, limits | [design.md](design.md) | comprendre comment la bibliothèque est construite : parties, décisions et leurs raisons, modèle de concurrence, mémoire, limites | [conception_fr.md](conception_fr.md) |
@@ -37,8 +37,8 @@
 
 | document (EN / FR) | contents |
 |---|---|
-| [getting_started.md](getting_started.md) / [getting_started_fr.md](getting_started_fr.md) | user guide: install, link from CMake (`find_package(shrink_array)`), first program (`examples/getting_started`), OpenMP rules, pitfalls |
-| [api.md](api.md) / [api_fr.md](api_fr.md) | the API by task: start and stop, containers, operations, write proxy, range operations, OpenMP phases, adaptive chunk size, compile-time configuration |
+| [getting_started.md](getting_started.md) / [getting_started_fr.md](getting_started_fr.md) | user guide: install, link from CMake (`find_package(shrink_array)`), first program (`examples/getting_started`), threading rules, pitfalls |
+| [api.md](api.md) / [api_fr.md](api_fr.md) | the API by task: start and stop, containers, operations, write proxy, range operations, parallel phases, adaptive chunk size, compile-time configuration |
 | [contributing.md](contributing.md) / [contributing_fr.md](contributing_fr.md) | for contributors: build, which tests for which change, code and comment rules, performance claims, docs and changelog |
 | [design.md](design.md) / [conception_fr.md](conception_fr.md) | the overall design: requirements and non-goals, the parts and their scope (per array, per type, per process), CRTP and policies, build-time configuration, an access from the call to the memory, phases and the three handshakes, memory and allocators, dynamic geometry, backends, the decisions and the alternatives rejected, known limits |
 | [variants.md](variants.md) / [variantes_fr.md](variantes_fr.md) | what each variant compresses, what a chunk costs, which one to choose, orders of magnitude |
@@ -48,7 +48,7 @@
 | [algo_zero_any.md](algo_zero_any.md) / [algo_zero_any_fr.md](algo_zero_any_fr.md) | `zero_any`: one second value per chunk, second-value registry, its own queueing criteria |
 | [algo_pattern.md](algo_pattern.md) / [algo_pattern_fr.md](algo_pattern_fr.md) | `pattern::Array`, a member of the `zero_any` family: a chunk = a shared motif + an offset (integers, mesh connectivities), the motif registry, the completion rule, the offset slot and its handshake, dynamic geometry, results |
 | [synchronisation_dekker.md](synchronisation_dekker.md) / [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) | Dekker's algorithm, its symmetric and asymmetric (`membarrier`) shapes, and its three uses: writers ↔ compressors, flushes ↔ compressors, readers ↔ buffer reclaim |
-| [formal_models.md](formal_models.md) / [formal_models_fr.md](formal_models_fr.md) | the reduced models of the handshakes under GenMC: how to run them, the mutation calibration, the findings F1 to F5, the limits |
+| [formal_models.md](formal_models.md) / [formal_models_fr.md](formal_models_fr.md) | the reduced models of the handshakes under GenMC: how to run them, the mutation calibration, the findings, the limits |
 | [gpu_design.md](gpu_design.md) / [conception_gpu_fr.md](conception_gpu_fr.md) | first design document of the GPU backend (NVIDIA / AMD): what ports and what does not, one role per kernel, chunk descriptor with inline constant, warp-aggregated materialisation, end-of-phase compression, append-buffer, portability layer (HIP/CUDA core, Kokkos and Arcane facades), the stages and where they stand, risks |
 | [gpu_journal.md](gpu_journal.md) (English only) | the GPU port's measurements, stage by stage, with the commit of each: what was tried, what it gave, what was kept |
 | [adaptive_rechunk.md](adaptive_rechunk.md) / [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md) | advisor, decider, rebuild, per-array allocators, results and limits |
@@ -62,11 +62,11 @@
 
 | directory | contents |
 |---|---|
-| `chunk/public/chunk/` | the API: `zero_array.h`, `zero_or_value_array.h`, `zero_any_array.h`, `pattern_array.h`, `runtime.h`, `config.h`, `threads.h` |
+| `chunk/public/chunk/` | the API: `zero_array.h`, `zero_or_value_array.h`, `zero_any_array.h`, `pattern_array.h`, `bit_array.h`, `bit.h`, `value_identity.h`, `range_ops.h`, `vector_range_ops.h`, `chunk_exchange.h`, `runtime.h`, `phases.h`, `threads.h`, `tbb_adaptor.h`, `chunk_size_advisor.h`, `rechunk_decider.h`, `config.h`, `log.h`, `print.h` |
 | `chunk/public/chunk/internal/` | the implementation: chunks, proxies, write engine, compression, re-chunk |
 | `chunk/private/` | the compiled parts of the library (type registry, OMPT tool, statistics, traces) |
 | `fast_allocators/` | the buffer allocators (arenas, slabs, reuse lists) |
-| `examples/` | `getting_started`, `fetch_content` (the library pulled in with `FetchContent`), `bool_arrays` (the two boolean containers), `simple_array`, `multi_mat`, the `shrink_bench` benchmark, the `validation` harnesses, `advisor_demo`, `variant_compare` |
+| `examples/` | `getting_started`, `fetch_content` (the library pulled in with `FetchContent`), `bool_arrays` (the two boolean containers), `simple_array`, `multi_mat`, the `shrink_bench` benchmark, the `validation` harnesses, `advisor_demo`, `variant_compare`, `access_cost` (the cost of a read and of a write), `vectorisation_demo` |
 | `scripts/` | `compile_all.sh` / `compile_all_gnu.sh`: the whole build matrix |
 | `python/` | `bench_and_test.py` (test and performance campaigns), `multi_launch_stress.py` (repeated runs at random thread counts), `shrink_gui/` (the GUI) |
 | `formal/` | the reduced models of the handshakes (`writer_compressor.c`, `compressor_flush.c`, `reader_reclaim.c`, ...), `run_genmc.sh`, `run_native.sh`, the `formal` ctest label |

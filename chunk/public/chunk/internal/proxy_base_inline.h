@@ -31,8 +31,8 @@
  *    async one replayed from a deferred op.
  *
  * The public contract is in proxy_base.h. Most definitions have two shapes selected by
- * `chunk_config::use_fast_block_compression`: the OpenMP engine, and a serial path that
- * just runs the write body.
+ * `chunk_config::use_fast_block_compression`: the threaded engine (OpenMP or std), and a
+ * serial path that just runs the write body.
  * @see proxy_base.h, compression_manager.h, write_compress_sync_policy.h
  */
 
@@ -70,8 +70,7 @@ namespace shrink_array
 /**
  * @brief Appends one chunk to a compression-candidate list, whatever its tuple shape.
  *
- * The tuples have 3 or 4 fields: the 4-field form carries the chunk geometry, needed
- * with a dynamic geometry.
+ * The tuples have 3 or 4 fields: the 4-field form carries the chunk's ChunkElems.
  *
  * @param vec       Destination candidate list.
  * @param chunk     Chunk being queued (may be a null sentinel).
@@ -92,10 +91,6 @@ void push_candidate(Vec& vec, ChunkPtr chunk, int chunk_index, int array_id, Chu
         vec.emplace_back(chunk, chunk_index, array_id);
     }
 }
-
-// ============================================================================
-// Helper function to call get_array_id with the correct signature
-// ============================================================================
 
 /**
  * @brief Arms the "already queued" flag pointer from a replay context.
@@ -121,7 +116,7 @@ void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::bind_candidate_flag_a
  * @brief Flags this chunk as a compression candidate on a caller-supplied list.
  *
  * The per-chunk flag is claimed with a CAS, so the list never holds a duplicate. Losing
- * the CAS is normal while the chunk waits in the list. OpenMP only.
+ * the CAS is normal while the chunk waits in the list. Threaded builds only.
  *
  * @param vec_tuple Candidate list to push onto.
  * @pre `candidate_flag_` is armed, i.e. set_info_on_chunk()
@@ -180,10 +175,9 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
 /**
  * @brief Flags this chunk as a compression candidate on this thread's own list.
  *
- * As the vec_tuple overload, but the list is that of the calling thread's rank, and a
- * relaxed load short-circuits the CAS when the chunk is already flagged (the common
- * case; an order of magnitude cheaper). Without `use_fast_block_compression`, plain
- * accesses replace the atomics.
+ * As the vec_tuple overload, but the list is that of the calling thread's rank. Without
+ * `use_fast_block_compression` (serial builds), plain accesses replace the CAS. Nothing
+ * without chunk_config::write_marking.
  *
  * @pre `candidate_flag_` is armed (checked under
  *      `build_config::any_check`).
@@ -330,8 +324,9 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
  * enqueue_async_arithmetic()).
  *
  * Under `chunk_config::use_fast_block_compression` it goes, in order:
+ *  -# **no pass next to the writes** (`chunk_config::concurrent_passes` false) — apply
+ *     directly and return;
  *  -# **flush replay** — already inside a drain, apply directly and return;
- *  -# **cross-rank drain and own-replay exclusion** — materialise foreign
  *  -# **cross-rank drain and own-replay exclusion** — materialise foreign pending ops on
  *     this offset, and hold our own rank lock against replays of our queued ops;
  *  -# **Dekker handshake** with the compressor (announce, fence, re-check), the write
@@ -383,7 +378,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         // ─── Cross-rank direct-write guard ──────────────────────────────────
         // A pending op of another rank at this offset would replay after our write and
         // clobber it (regions remap thread->rank). Own-rank pending is safe: the WAW
-        // guard below erases it. The drain runs here, before begin_write, so it is not
+        // guard below retires it. The drain runs here, before announce_write, so it is not
         // re-entrant. It also covers the deferred-enqueue path: same-offset ops on
         // different ranks replay in arbitrary order.
         //
@@ -435,20 +430,20 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         const OwnReplayExclGuard own_replay_excl_guard{own_replay_excl_rank};
 
         // ─── Check #1: pure optimisation, not correctness ───────────────────
-        // Probe the gate (must_defer_write) before touching begin_write's cache line:
-        // if a compression is in flight, wait it out or take the slow path without
+        // Probe the gate (must_defer_write) before touching the writer flag's cache line:
+        // if a pass has marked the chunk, wait it out or take the slow path without
         // contending the per_thread_writing[thr] line the compressor busy-waits on.
         //
         // A stale read here is safe: check #2, after announce_write, is the one the
         // handshake's ordering covers, and must be a fresh load.
         //
-        // The gate is this chunk's steal mark (without the marks, any hard compression
-        // in flight). Do not gate on "a slow-path driver is running" (every writer would
-        // defer for someone else's flush) nor on "my list is dangerous" (the rank's
-        // perform_compression() would replay the write under a flush announce that makes
-        // every other start() yield: nothing compresses). A dangerous rank writes and
-        // drives its pass after end_write; only a compressor in flight defers a write,
-        // after a bounded wait (wait_out_compressor; no flag is held here).
+        // The gate is this chunk's steal mark. Do not gate on "a slow-path driver is
+        // running" (every writer would defer for someone else's flush) nor on "my list is
+        // dangerous" (the rank's perform_compression() would replay the write under a flush
+        // announce that makes every other start() yield: nothing compresses). A dangerous
+        // rank writes and drives its pass after end_write; only a pass that has marked the
+        // chunk defers a write, after a bounded wait (wait_out_compressor; no flag is held
+        // here).
         bool gate_closed = compression_mgr.must_defer_write(chunk_);
         if (gate_closed) [[unlikely]]
         {
@@ -483,10 +478,10 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 }
             }
 
-            // (3) check their flag -- the chunk's steal mark (acquire), or hard_inflight_
-            //     without the marks: a fresh load, after the announce. If it does not see
-            //     the gate closed, the compressor's scan of per_thread_writing[thr] sees
-            //     our flag and spins (see announce_write()).
+            // (3) check their flag -- the chunk's steal mark (acquire): a fresh load,
+            //     after the announce. If it does not see the gate closed, the compressor's
+            //     scan of per_thread_writing[thr] sees our flag and spins (see
+            //     announce_write()).
             if (!force_defer_2 && !compression_mgr.must_defer_write(chunk_)) [[likely]]
             {
                 // Dekker established: no compressor mutates chunk.values until
@@ -508,10 +503,9 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
 
                 // ─── WAW guard ───────────────────────────────────────────────
                 // Writes do not flush, so an older deferred op for this offset may sit on
-                // our rank: discard it before the store, else its replay clobbers the
-                // fresh value. `threaded` keeps the branch out of serial builds.
-                // entry_pending suffices as a first test: only this thread enqueues on
-                // this rank.
+                // our rank: apply it and take it off the queue before the store, else its
+                // replay clobbers the fresh value. entry_pending suffices as a first test:
+                // only this thread enqueues on this rank.
                 if constexpr (build_config::threaded)
                 {
                     if (entry_pending && chunk_.pending_any()) [[unlikely]]
@@ -539,8 +533,8 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 // ─── Compression pass, AFTER the write ───────────────────────
                 // The trigger flags the rank's list at the threshold; this write, the
                 // next one, drives perform_compression() after its store and end_write.
-                // The pass runs the rank's flush_deferred(), then start(), whose parked
-                // hard_inflight_ steers the other writers away.
+                // The pass runs the rank's flush_deferred(), marks its chunks, which steers
+                // the other writers away from them, then calls start().
                 if (compression_mgr.is_dangerous_list(thr)) [[unlikely]]
                 {
                     compression_mgr.run_slow_path([&] { derived().perform_compression(); });
@@ -549,8 +543,8 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 {
                     // ─── Backlog drain, fast-path side ──────────────────────
                     // Ops deferred while a compressor was in flight are drained past the
-                    // threshold, from here rather than from the deferred path (see
-                    // to_be_queued_for_deferred_processing).
+                    // threshold from here: the deferred path does not drain next to a
+                    // stealing compressor (to_be_queued_for_deferred_processing).
                     if constexpr (build_config::threaded)
                     {
                         if (CompressionManagerType::thread_may_have_ops_own()) [[unlikely]]
@@ -568,8 +562,8 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
 
             const ScopedRingLog<EventCode::begin_slow_path, EventCode::end_slow_path> slow_log;
 
-            // Check #2 failed: a compressor slipped in between check #1 and
-            // begin_write. Release our flag, then defer the write.
+            // Check #2 failed: a compressor marked the chunk between check #1 and
+            // announce_write. Release our flag, then defer the write.
             WriteCompressSyncPolicy<Derived>::end_write(thr);
 
             // ─── Invariant after end_write on slow-path-via-check#2 ────────
@@ -587,7 +581,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             return true;
         }
 
-        // Check #1 failed: no end_write, as begin_write was not called and the store
+        // Check #1 failed: no end_write, as announce_write was not called and the store
         // would dirty a contended line.
         if constexpr (build_config::any_check)
         {
@@ -605,12 +599,12 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
     }
     else
     {
-        // Sequential builds: nothing else fires block compression, so drive it here;
-        // perform_compression() checks the threshold itself (size > szm/2).
         std::forward<WriteCallable>(write_body)();
 
-        // zero_any only, whose algorithm is identical in OMP and non-OMP; zero and
-        // zero_or_value have distinct non-OMP paths and must not be triggered here.
+        // zero_any's serial build queues its candidates as the threaded one does, and
+        // nothing else fires its compression pass: drive it here (perform_compression()
+        // checks the threshold itself, size > szm/2). zero and zero_or_value count their
+        // constants instead and must not be triggered here.
         if constexpr (build_config::not_threaded && is_zero_any_family_v<ChunkT>)
         {
             // Skipped during rechunk_refill / flush replay (in_flush_replay): the refill
@@ -674,7 +668,8 @@ unsigned int ProxyBase<Derived, T, ChunkT>::alloc_key() const noexcept
  *
  * Marks the chunk dirty, allocates the op from the pool, pushes it onto the rank's queue
  * and records the enqueue with the compression manager (seen by `pending_any()` /
- * `foreign_pending()`). The phase transitions of phases.h drain the queue.
+ * `foreign_pending()`). A read of the element, the backlog threshold, a pass of this rank
+ * or the end of the phase drains it.
  *
  * @tparam CtxType    Context type holding the write location and operands.
  * @tparam LambdaBody Callable replaying the write from that context.
@@ -689,7 +684,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
     arr->mark_chunk_dirty(ctx->chunk_index);
     inc_chunk_gate_deferred<ChunkT>();
 
-    // This write parks in a per-thread queue only the phase end drains (phase_guard.h).
+    // This write may stay in a per-thread queue until the phase end (phase_guard.h).
     phase_guard::check_write(&chunk_, static_cast<long>(ctx->elem_offset));
 
     const int thr_rank = get_thr_rank_fast();
@@ -933,8 +928,7 @@ bool ProxyBase<Derived, T, ChunkT>::write_leaves_zero_alone([[maybe_unused]] con
 {
     // An operation that leaves the element as it is (0 += 0, 0 ^= 0, V |= 0, ...) has
     // nothing to write; writing would materialise a folded chunk that nothing queues
-    // again (old == new), which would keep its buffer for good. The value is read in a
-    // ReadSection, and not trusted while a deferred op is queued. zero_or_value and
+    // again (old == new), which would keep its buffer for good. zero_or_value and
     // zero_any in every build (their serial builds materialise too); zero with fast block
     // compression only (its serial counter build settles the 0 -> 0 write itself). By
     // chunk type, not the build's variant list: a build may hold several.
@@ -1360,7 +1354,7 @@ template <typename Derived, typename T, typename ChunkT>
     if constexpr (has_motif_state_v<ChunkT>)
     {
         // A motif chunk: motif[elem_offset] + the offset its second-value slot holds, if
-        // the chunk still points at that motif; else the chunk as it is now (F5).
+        // the chunk still points at that motif; else the chunk as it is now.
         if (ChunkT::is_motif_ptr(vals)) [[unlikely]]
         {
             if (T off{}; chunk_.motif_offset(vals, derived().motif_offset_slot(), off)) [[likely]]

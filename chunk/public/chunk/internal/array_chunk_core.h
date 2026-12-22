@@ -30,7 +30,7 @@
  *          ArrayChunkCore<ChunkType> is what that code may see, laid out identically
  *          whatever the index type. The pointer handed out is the address of THIS
  *          subobject (registry_key()), so a static_cast from the void* back to
- *          ArrayChunkCore is well-defined. The index-typed part (m_size, the element
+ *          ArrayChunkCore is well-defined. The index-typed part (m_size_, the element
  *          API) stays in ArrayChunkBase.
  *
  *          The per-T counter next_alloc_key_ lives here too: it must be shared by

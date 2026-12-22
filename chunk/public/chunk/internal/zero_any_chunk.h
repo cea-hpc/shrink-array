@@ -140,7 +140,6 @@ class ChunkStateQueries
     /// @details element_at() must test and read the SAME load: a compressor claiming
     ///          the chunk in between swaps the pointer for a region identifier, which
     ///          the read would index as a buffer.
-    ///          read then indexes as a buffer.
     [[nodiscard]] bool is_second_value_ptr_of(const T* ptr) const noexcept;
 
     /**
@@ -207,8 +206,6 @@ class ChunkStateQueries
  * @details A serial build has no thread ranks, CAS window nor in-flight
  *          compression, so each specialisation declares exactly the verbs of its
  *          mode. The threaded one also carries zero_any::ChunkConcurrentOps.
- *
- *          Sits between zero_any and SecondValueChunkBase in the inheritance chain.
  *
  *          Sits between zero_any and SecondValueChunkBase in the inheritance chain.
  *
@@ -375,8 +372,8 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
  * @brief The body of zero_any::Chunk, shared by the zero_any family
  *        (chunk_traits.h): a member's chunk class derives from
  *        ChunkImpl<T, itself>.
- *          Everything that names the chunk type names Derived, so each member has
- *          its own candidate lists, manager and proxy.
+ *        Everything that names the chunk type names Derived, so each member has
+ *        its own candidate lists, manager and proxy.
  * @tparam T       Element type.
  * @tparam Derived The member's chunk class.
  */
@@ -474,24 +471,20 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
         *const_slot = const_slot_of(const_index);
     }
 
-    /**
-     * @brief Initialize values depending on constant type
-     * @param const_slot Pointer to constant type indicator
-     */
-    /// @param second_value_slot The chunk's second-value slot: the array to
-    ///        point at when the type says second_value is found by value in the
-    ///        registry (there is no per-chunk copy of it). May be null when
-    ///        the type is first_value.
+    /// @brief Point `values` at the constant the chunk's type slot names.
+    /// @param const_slot The chunk's type slot.
+    /// @param second_value_slot The chunk's second-value slot: when the type is
+    ///        second_value, the shared slot is found in the registry by this value.
+    ///        May be null when the type is first_value.
     void init_values_const_val(const ConstSlot* const_slot, SecondValueRef<T> second_value_slot) noexcept;
 
     /// @brief Get reference to the chunk manager (static access)
     /// @return Reference to the Manager static instance
-    ///
     static auto& get_manager() noexcept
     {
         // Not a function-local static: its first init could happen inside an OpenMP region
-        // and deadlock on __cxa_guard_acquire.
-        // __cxa_guard_acquire. The inline static member is built before any thread.
+        // and deadlock on __cxa_guard_acquire. A LazyImmortal: built at the first access, under
+        // its own mutex (immortal.h).
         return *s_manager_;
     }
 
@@ -565,8 +558,8 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     static inline constinit internal::LazyImmortal<Manager> s_manager_;
 };
 
-/// @brief Chunk of values compressible to the first constant or to a second constant shared through the
-///        SecondValueRegistry registry, detected automatically. All of it is ChunkImpl's, shared by the
+/// @brief Chunk of values compressible to the first constant or to a second constant shared through
+///        SecondValueRegistry, detected automatically. All of it is ChunkImpl's, shared by the
 ///        zero_any family.
 /// @tparam T Element type.
 template <typename T>

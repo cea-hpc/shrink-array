@@ -45,9 +45,9 @@ enum class ParkedBuffer
 /// @brief Below this many chunks, a teardown parks on the calling thread alone.
 /// @details Waking the team costs more than parking a few hundred buffers: an
 ///          array of 257 chunks, created and destroyed 2,000 times by a serial
-///          program, spent 0.28 to 0.5 s in its teardowns at 20 threads (about
+///          program, spends 0.28 to 0.5 s in its teardowns at 20 threads (about
 ///          80 futex calls each; 0.8 s with OMP_WAIT_POLICY=active), 0.008 s at
-///          1 thread. The same bound as the census and audit loops of clear_core().
+///          1 thread. The same bound as a teardown's census and audit loops.
 inline constexpr int teardown_team_min_chunks = 500;
 
 /// @brief The team a teardown's park step runs on: the whole team for a large

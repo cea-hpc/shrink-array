@@ -44,7 +44,7 @@ The loops of a code written for `std::vector` stay as they are; only the array t
 ```
 
 (The bare `#pragma omp parallel for` needs an OMPT build, or, with GCC's `libgomp`, a library built with
-`CHUNK_PHASES=auto`; otherwise open the region with `parallel_phase()`, see [A first program, parallel and multi-threaded](#a-first-program-parallel-and-multi-threaded).)
+`CHUNK_PHASES=auto` or `between`; otherwise open the region with `parallel_phase()`, see [A first program, parallel and multi-threaded](#a-first-program-parallel-and-multi-threaded).)
 
 ![Process memory of the reference benchmark: std::vector 125.9 GB, zero 40.2 GB, zero_or_value 17.3 GB, zero_any 7.26 GB](docs/images/memory_bench.png)
 
@@ -169,9 +169,9 @@ sa::tbb::parallel_for(n / 2, n, [&](long i) { a[i] = 2.0; });   // the index for
 a.shrink_to_fit();                   // the phase is closed: a serial point
 ```
 
-Partitioners and `task_arena`s work as with TBB itself; an arena wider than the machine needs
-`CHUNK_THREAD_CAPACITY`. A `oneapi::tbb::parallel_for` nested in the body takes
-`sa::tbb::phase_body(inner)`. The header comes with the library, which does not depend on TBB:
+Partitioners and `task_arena`s work as with TBB itself; an arena of more threads than both 256
+and the core count needs `CHUNK_THREAD_CAPACITY`. A `oneapi::tbb::parallel_for` nested in the body
+takes `sa::tbb::phase_body(inner)`. The header comes with the library, which does not depend on TBB:
 the program links it.
 
 ```cmake
@@ -258,26 +258,28 @@ compresses as it is written; a write into a motif chunk gives it a buffer again.
 [docs/algo_pattern.md](docs/algo_pattern.md) explains the motif registry, the compression and
 the reads.
 
-**Lock-free, and checked rather than only tested.** No thread ever takes a lock to read or
-write an element. Writers, the compression pass that takes a chunk's buffer back, the flush of
-deferred writes and the readers coordinate through atomics and fences only: Dekker-style
-handshakes ([docs/synchronisation_dekker.md](docs/synchronisation_dekker.md)). That is where
-the scaling comes from, and it is also where most of the library's complexity lies. Each
-handshake is correct only with the exact memory order of a handful of loads and stores. On a
-weakly ordered processor such as Grace, a wrong one shows up as a lost write or a
-use-after-free once in thousands of runs, and the library's history has several of those.
-Tests alone cannot settle that.
+**Lock-free, and checked rather than only tested.** Reading or writing an element takes no
+lock; only rare steps do, such as registering a constant seen for the first time. Writers, the
+compression pass that takes a chunk's buffer back, the flush of deferred writes and the readers
+coordinate through atomics and fences only: Dekker-style handshakes
+([docs/synchronisation_dekker.md](docs/synchronisation_dekker.md)). That is where the scaling
+comes from, and it is also where most of the library's complexity lies. Each handshake is correct
+only with the exact memory order of a handful of loads and stores. On a weakly ordered processor
+such as Grace, a wrong one shows up as a lost write or a use-after-free once in thousands of runs,
+and the library's history has several of those. Tests alone cannot settle that.
 
 The three handshakes -- element writers against the
 compression pass, the pass against the deferred-write flush, pure readers against buffer
 reclamation -- are model-checked: reduced models of them ([formal/](formal/)) are explored
 exhaustively by [GenMC](https://github.com/MPI-SWS/genmc) under the C11 memory model (RC11 and
 IMM), with no lost write, no use-after-free, no data race and no unbounded wait, and the models
-refuse twelve mutations, six of them the library as it once was. The `membarrier()` shape
+refuse every faulty variant fed to them, past bugs of the library included. The optimistic reads,
+the default, rest on an ordering that C++ does not guarantee and the processors do: their model
+is checked under ARMv8 and TSO (x86), and is not correct under C11 alone. The `membarrier()` shape
 rests on the argument of [docs/synchronisation_dekker.md](docs/synchronisation_dekker.md)
 section 4.2; everything else is the checker's ([docs/formal_models.md](docs/formal_models.md)).
 What that covers, precisely: every execution the memory model allows, for small configurations
-(up to 5 writers or 3 readers, one chunk, one pass). It is not a proof for any number of
+(up to 5 writers or 3 readers, one chunk, one or two passes). It is not a proof for any number of
 threads, and a model is a hand-written reduction of the source, kept honest by the mutations it
 must refuse.
 
@@ -378,7 +380,7 @@ target_link_libraries(my_app PRIVATE shrink_array::zero_any)
 ```
 
 `add_subdirectory(shrink-array)` works too, and so does `FetchContent`, with nothing to
-install (libraries only, nothing written into your cache):
+install (libraries only, your build type and flags untouched):
 
 ```cmake
 include(FetchContent)
@@ -404,7 +406,7 @@ spack install shrink-array threads=openmp sizes=256,1024 %gcc@15   # threads=std
 ```
 
 The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK_VARIANTS`, `CHUNK_BUILD_DYN`,
-`CHUNK_STD_ALLOC`...) and the environment variables:
+`CHUNK_PHASES`, `CHUNK_STD_ALLOC`...) and the environment variables:
 [docs/environment_variables.md](docs/environment_variables.md).
 
 ## Good to know
@@ -413,10 +415,11 @@ The CMake options (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   `double(a[i])` to `printf`, `std::format` or `std::max`.
 - **Threads**: different elements need no synchronisation, even in the same chunk; anything that
   rebuilds the storage (`resize`, `shrink_to_fit`, `assign`, a re-chunk) is a sequential point.
-  Use the arrays from OpenMP threads; a team larger than both 256 threads and the core count needs
-  `CHUNK_THREAD_CAPACITY` set before the first array;
+  Write the arrays from OpenMP threads, or, with the std backend (`CHUNK_THREADS=std`), from your
+  own `std::thread`s or TBB tasks; more threads than both 256 and the core count need
+  `CHUNK_THREAD_CAPACITY` set before the first array. With OpenMP but
   without OMPT (GCC's `libgomp`), open the regions with `parallel_phase()`, or, if they cannot be
-  edited, build with `CHUNK_PHASES=auto`
+  edited, build with `CHUNK_PHASES=auto` or `between`
   ([getting_started.md](docs/getting_started.md), section 5, compares the options).
 - **One per process**: the library's state -- type registries, allocators, per-thread
   structures, the phase -- is the process's, shared by every part of the program that uses it:
@@ -467,7 +470,7 @@ Spack version (`spack install shrink-array@cpp23`).
 
 | I want to… | read |
 |---|---|
-| install, link, write a first program, follow the OpenMP rules | [docs/getting_started.md](docs/getting_started.md) |
+| install, link, write a first program, follow the threading rules | [docs/getting_started.md](docs/getting_started.md) |
 | find a call | [docs/api.md](docs/api.md) |
 | understand how it is built: parts, decisions, concurrency model | [docs/design.md](docs/design.md) |
 | choose a variant | [docs/variants.md](docs/variants.md) |

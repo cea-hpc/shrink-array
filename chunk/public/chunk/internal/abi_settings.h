@@ -73,7 +73,7 @@
 #endif
 
 /// @brief Log2 of the initial slots of the value->pointer index (second_value_registry.h):
-///        2^18 = 262144 slots, 2 MiB per type, under 11 % load at 30k values.
+///        2^18 = 262144 slots, 2 MiB per type, about 11 % load at 30k values.
 #ifndef CHUNK_SECOND_VALUE_LOOKUP_LOG2
     #define CHUNK_SECOND_VALUE_LOOKUP_LOG2 18
 #endif

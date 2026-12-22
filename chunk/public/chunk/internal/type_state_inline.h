@@ -163,8 +163,7 @@ bool TypeState<ChunkT, T>::register_alloc_key([[maybe_unused]] unsigned int key,
         std::erase(*keys_to_retire_, Pools::keyed_index(key, size));
         ChunkT<T>::register_chunk_size(size, capacity, registered_block_size_, key);
         Pools::register_free_list_key(key, size, capacity);
-        // The array's own share per rank, where the global budget uses the
-        // process-wide total_chunk_create.
+        // The array's own share per rank; the global budget uses total_chunk_create.
         Pools::set_max_parked_buffers(key, static_cast<int>(chunk_count / (Pools::reuse_share_div() * max_thr)));
         CHUNK_LOG(debug, affinity, "key={} size={} chunk_count={} budget={} threads={}", key, size, chunk_count,
                   Pools::get_max_parked_buffers(key), max_thr);
@@ -218,8 +217,8 @@ void TypeState<ChunkT, T>::retire_alloc_key([[maybe_unused]] unsigned int key, [
 }
 
 // compute_max_parked_buffers (documented in type_state.h): derives ReusePools' reuse
-// budget from the number of chunks created so far, so a program that allocates
-// more keeps proportionally more buffers parked for reuse.
+// budget from the number of chunks alive, so a program with more of them keeps
+// proportionally more buffers parked for reuse.
 template <template <typename> typename ChunkT, typename T>
 void TypeState<ChunkT, T>::compute_max_parked_buffers()
 {

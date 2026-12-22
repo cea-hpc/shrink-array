@@ -25,7 +25,8 @@
  * @details RechunkSupport (array_chunk_rechunk.h) carries the shared re-chunk
  *          algorithm and calls back into the concrete array through the
  *          rechunk_* hooks; zero and zero_any provide three of them here and inherit
- *          the base defaults for the others. Those three only ever run under
+ *          the base defaults for the others (zero_any::Array has its own
+ *          rechunk_seed_settings()). Those three only ever run under
  *          RechunkSupport<Derived, true>::rechunk_to(), which does not exist in
  *          a static-geometry build.
  *
@@ -92,9 +93,9 @@ class RechunkHooks<Derived, true>
     void rechunk_drop_candidates();
 
     /**
-     * @brief Drain the reuse free-list of the target geometry.
-     * @param new_size the chunk size the array is moving to
-     * @details The buffers parked there were sized for an older geometry.
+     * @brief Drain the reuse free-list of one chunk size.
+     * @param new_size the chunk size: rechunk_to() passes the target size before the
+     *        rebuild, the old one after it
      */
     void rechunk_drain_reuse_list(unsigned int new_size)
     {
@@ -125,7 +126,7 @@ class RechunkHooks<Derived, true>
     }
 
   private:
-    /// @brief The manager's per-rank candidate lists of this variant (OpenMP builds).
+    /// @brief The manager's per-rank candidate lists of this variant (threaded builds).
     [[nodiscard]] static auto& candidate_lists_thr() noexcept;
     /// @brief The manager's single candidate list of this variant (serial builds).
     [[nodiscard]] static auto& candidate_list() noexcept;

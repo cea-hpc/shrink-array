@@ -56,7 +56,7 @@
 #include <stdlib.h>  // ::posix_memalign: POSIX, not declared by <cstdlib>
 #include <new>       // std::align_val_t, std::nothrow_t
 
-#include "chunk/internal/env_parse.h" // env_number / env_flag (checked, not atoi)
+#include "chunk/internal/env_parse.h" // env_number (checked, not atoi)
 
 namespace
 {

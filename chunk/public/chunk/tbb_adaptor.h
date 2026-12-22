@@ -19,8 +19,8 @@
 /**
  * @file tbb_adaptor.h
  * @brief shrink_array::tbb::parallel_for: oneTBB's parallel_for with the phase
- *        contract already in place (phases.h, docs/api.md section 6; history in
- *        docs/threading_backends.md, section 2).
+ *        contract already in place (phases.h, docs/api.md section 6,
+ *        docs/threading_backends.md section 2).
  *
  * A TBB application writes the arrays from TBB's threads, which no runtime of
  * the library numbers. The phase contract every backend supports is the serial

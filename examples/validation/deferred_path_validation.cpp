@@ -1062,6 +1062,31 @@ int run_no_op_writes(const char* tname, bool drained_by_others, Op no_op)
     }
 }
 
+/// @brief The owner field of a chunk's pending word: foreign_pending() for one rank, for
+///        several, and for rank 4094, whose rank + 1 is the "several ranks" value.
+int run_pending_owner()
+{
+    struct Word : DeferredReadGate<Word, DeferReadGate::precise>
+    {
+        std::atomic<std::int32_t> pending_ops_{0};
+    };
+    int  bad = 0;
+    Word one;
+    one.pending_publish(7);
+    bad += one.foreign_pending(7, 0) ? 1 : 0;
+    bad += one.foreign_pending(8, 0) ? 0 : 1;
+    Word several;
+    several.pending_publish(1);
+    several.pending_publish(2);
+    for (const int rank : {1, 2, 3, 4093, 4094, 4095, 65535})
+    {
+        bad += several.foreign_pending(rank, 0) ? 0 : 1;
+    }
+    println("[{}] the owner of a chunk's pending ops, ranks up to 65535: {} wrong {}", variant_name(), bad,
+            bad == 0 ? "OK" : "FAIL");
+    return bad == 0 ? 0 : 1;
+}
+
 int run(int argc, char** argv)
 {
     // The forced-deferral hook (test_hooks.h), on for this harness only: one
@@ -1125,6 +1150,8 @@ int run(int argc, char** argv)
 
     fails += run_late_writes<int>("int", count);
     fails += run_late_writes<double>("double", count);
+
+    fails += run_pending_owner();
 
     for (const bool drained_by_others : {true, false})
     {

@@ -161,7 +161,6 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
  *
  * @warning With @p apply false the chunk is scanned and the verdict discarded.
  */
-
 template <typename T, typename Derived, bool Enabled>
 template <typename SecondValueFunc, typename ClearFunc>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_impl(bool            apply,
@@ -171,14 +170,14 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_impl(bool
 {
     if (Base::is_not_first_value())
     {
-        // CHUNK_STATS: a second candidate scan, it counts its own attempt.
+        // CHUNK_STATS: one compression candidate scanned.
         inc_chunk_compress_attempt<Derived>();
 
         // n_elems is THIS chunk's geometry, captured at enqueue, never the consuming
         // thread's ambient size.
         //
-        // Always scan, even when the second value equals first_value: skipping would
-        // leave BOTH verdicts `true` and clear the chunk twice.
+        // When the second value equals first_value the scan reports the first only:
+        // one clear.
         const auto scan = Base::scan_constants(first_value, get_second_value(), n_elems.scan_count());
 
         if (apply)
@@ -245,8 +244,9 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_bool([[ma
 /**
  * @brief Compresses the candidates of one second value, across every rank.
  *
- * Entry point used between parallel phases. The OMPT callbacks are disarmed for
- * the duration, so nothing re-enters the compression machinery underneath.
+ * Entry point used between parallel phases. The observation of the regions (OMPT,
+ * libgomp) is suspended for the duration, so nothing re-enters the compression
+ * machinery underneath.
  *
  * @note Like the zero_any equivalent: outside a parallel region it opens one and
  *       lets each rank sweep its own list (serial mop-up for ranks beyond the
@@ -278,7 +278,6 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
 /**
  * @brief Compresses one rank's candidates for one key, then releases them.
  *
- * Shared body of the two entry points below: they differ only in the key that
  * Shared body of the two entry points below, which differ in the key and in the
  * compress overload. Null chunk pointers are batch sentinels; the list is emptied
  * afterwards (capacity kept).
@@ -286,8 +285,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
  * ORDER -- compress FIRST, clear the "already queued" flag SECOND. That flag is the
  * CAS gate of ProxyBase::queue_as_candidate(): cleared before compress(), a
  * concurrent write could re-queue the SAME chunk mid-compression and a later drain
- * would double-clear it. Today the drain has no concurrent writer (end of parallel
- * region, or !CHUNK_PMP_IN_PARALLEL_REGION); this order stays correct if that slips.
+ * would double-clear it. The drain has no concurrent writer (end of parallel region,
+ * or !CHUNK_PMP_IN_PARALLEL_REGION), but this order does not depend on it.
  *
  * @tparam CompressFn callable `(ChunkType*, ChunkElems n_elems)`.
  * @param thr_rank     Rank whose list is drained.
@@ -300,7 +299,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
                                                                                        InT<T>       key,
                                                                                        CompressFn&& compress_one)
 {
-    // A per-rank VECTOR of maps, sized by resize_all_reuse_lists(): until then,
+    // A per-rank VECTOR of maps, sized by CompressCandidates::resize_lists(): until then,
     // [thr_rank] is out of bounds. set_second_value registers a key for every rank in
     // one loop, so rank 0 answers for all.
     if (no_candidates())
@@ -501,9 +500,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
                                                                                           ClearFunc&& clear_func)
 {
     // find, NOT operator[]: on a missing key operator[] inserts a NULL shared_ptr that
-    // the next dereference crashes on. A missing key is normal (an array without
-    // set_second_value reaches this via resize_common); no_candidates() is not enough,
-    // it only tests "no key anywhere".
+    // the next dereference crashes on. Every array registers its key for every rank
+    // (register_no_second_value_key(), set_second_value()); a missing one has nothing queued.
     auto&      map_thr = Manager::zero_or_value_candidates_map_thr[thr_rank];
     const auto it      = map_thr.find(second_value);
 

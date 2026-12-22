@@ -52,7 +52,7 @@ class RechunkSupport;
 /**
  * @brief No-op defaults of the rechunk_* hooks, shared by both specialisations.
  *
- * @details Each zero::Array* hides (CRTP self(), not virtual) the ones it needs.
+ * @details Each concrete array hides (CRTP self(), not virtual) the ones it needs.
  *          Present in a static build too, so the overrides stay valid.
  *
  * @tparam Derived the concrete array type.
@@ -64,9 +64,9 @@ class RechunkHookDefaults
     using T = ArrayChunkTraits<Derived>::value_type; ///< Stored element type.
 
   protected:
-    /** @brief Forget this array's compression candidates before the swap (default: none to drop). */
+    /** @brief Compress, then forget, this array's queued candidates (default: none). */
     static void rechunk_drop_candidates() {}
-    /** @brief Drain the reuse free-list of the target geometry (default: nothing to drain). */
+    /** @brief Drain the reuse lists of the given geometry (default: nothing to drain). */
     static void rechunk_drain_reuse_list(unsigned int /*new_size*/) {}
     /** @brief Capture the variant state to carry across a re-chunk (default: none). */
     [[nodiscard]] static T rechunk_capture_state() noexcept
@@ -111,26 +111,26 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
      *          after construction (frozen size, cached proxy pointers, deferred
      *          compression state). The invariants are documented in the body.
      *
-     *          Hooks (see each zero::Array*):
-     *          - rechunk_drop_candidates(): remove this array's queued
-     *            compression candidates by array_id
-     *          - rechunk_drain_reuse_list(new_size): drain the S' reuse free-list
-     *            (its buffers were sized for an older geometry)
+     *          Hooks (overridden by the concrete arrays):
+     *          - rechunk_drop_candidates(): compress this array's queued
+     *            candidates, then remove them by array_id
+     *          - rechunk_drain_reuse_list(new_size): drain the reuse lists of a
+     *            geometry (S' before the build, the old one after the swap)
      *          - rechunk_capture_state() -> T: variant state to carry across
      *            (e.g. zero_or_value's array-level second_value)
      *          - rechunk_seed_fresh(state): apply that state to the fresh array
      *          - rechunk_swap_identity(tmp) -> bool: swap array_id member (if any)
      *            + registry entry (swap_keys/entries)
      *          - rechunk_reown_after_swap(tmp,state): post-swap fixup (zero_or_value
-     *            re-owns its array_info_map_ entry so it doesn't dangle when tmp dies)
+     *            takes over tmp's registry mirror and refreshes its record)
      *
      * @param new_size the new chunk size (a power of two or a multiple of 64)
      * @throws std::bad_alloc when a per-chunk table or a working buffer cannot be
      *         allocated: the array keeps its elements, size, capacity and chunk size (an
      *         empty one may lose its reserved capacity). Running out of element
      *         buffers is fatal, as on any write.
-     * @warning Restores the previously active geometry on exit; see
-     *          rechunk_all_to for what the caller must do afterwards.
+     * @note Restores the previously active geometry on exit: arrays created
+     *       afterwards are not born at S' (see rechunk_all_to()).
      * @warning Invalidates EVERY outstanding proxy of this array (from
      *          operator[] or a compound operator). A RechunkDecider may call this
      *          on the user's behalf, so a proxy must not be held across an
@@ -181,16 +181,14 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
     /**
      * @brief Re-chunk EVERY live array of this variant to @p new_size (quiescent point only).
      *
-     * @details Iterates the per-type registry. For a GLOBAL re-chunk: the allocation
-     *          path reads the process-wide t_active, so mixed per-array geometries
-     *          would misfit a materialising write.
+     * @details Iterates the per-type registry. Arrays of different geometries can live
+     *          together: every write sets the thread's size to its own array's.
      *
      * @param new_size the geometry every array should end up with
      * @throws std::bad_alloc as rechunk_to(): the arrays done stay at @p new_size, the
      *         others at their own.
-     * @warning Each rechunk_to() restores the OLD active geometry on exit, so the
-     *          CALLER must set the active/thread size to @p new_size AFTER this
-     *          returns (once, for all types) before the next write phase.
+     * @note Each rechunk_to() restores the active geometry on exit: a caller that
+     *       wants LATER arrays to be born at @p new_size sets the active size itself.
      * @see rechunk_to
      */
     static void rechunk_all_to(unsigned int new_size);

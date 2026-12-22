@@ -4,8 +4,10 @@
 
 [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) explique les trois protocoles de la
 bibliothèque et argumente leur correction sur le papier. `formal/` contient les mêmes protocoles
-sous forme de **modèles réduits** : de petits programmes C11, un par protocole (et un quatrième,
-la case d'offset de pattern::Array, section 7), qui ne gardent
+sous forme de **modèles réduits** : de petits programmes C11, un par protocole, et d'autres
+pour la case d'offset de pattern::Array (section 7) et pour des points plus étroits (les lecteurs
+optimistes, la borne d'un balayage, la restitution de la file, le bord commun de deux
+remplissages), qui ne gardent
 que les atomiques du source avec leurs ordres mémoire exacts, et qu'un vérificateur de modèles --
 [GenMC](https://github.com/MPI-SWS/genmc) -- explore exhaustivement sous le modèle mémoire C11
 (RC11, et IMM en contre-vérification). Ce document dit ce que sont les modèles, comment les lancer, ce
@@ -47,14 +49,15 @@ Vérifier le build avec `run_genmc.sh` avant de croire un verdict : un GenMC con
 verdicts, mutations acceptées et seqlock C11 refusé, dans tous les modèles. Ensuite, depuis le dépôt :
 
 ```shell
-formal/run_genmc.sh            # toutes les configurations et mutations, RC11 ; sortie 1 sur un verdict inattendu
-formal/run_genmc.sh --imm      # la même chose sous IMM
+formal/run_genmc.sh            # toutes les configurations et mutations, RC11 ou le modèle propre au cas ; sortie 1 sur un verdict inattendu
+formal/run_genmc.sh --imm      # la même chose sous IMM, sauf les cas qui nomment leur modèle
 genmc --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT formal/writer_compressor.c   # un cas à la main
 ```
 
 Avec CMake, `ctest -L formal` lance `formal_genmc` (quand `genmc` est sur le PATH ou que
-`-DGENMC_EXECUTABLE=` le nomme) et `formal_native_*` : chaque modèle compilé comme un programme
-ordinaire et lancé 300 fois, ce qui prouve que le modèle est un vrai programme et sert d'oracle
+`-DGENMC_EXECUTABLE=` le nomme) et `formal_native_*` : chaque modèle sauf `rank_bound.c`,
+compilé comme un programme ordinaire et lancé à répétition (300 fois, moins pour les programmes qui
+bouclent eux-mêmes), ce qui prouve que le modèle est un vrai programme et sert d'oracle
 faible pour le protocole. Ils sont compilés avec `-UNDEBUG` quel que soit le type de build :
 leurs `assert()` sont le test. Rien de `formal/` n'entre dans la bibliothèque ni n'est installé.
 
@@ -171,8 +174,9 @@ tomber après la lecture de la confirmation).
 `formal/reader_reclaim.c` transcrit la section 5.5 (`internal/read_reclaim.h`). Un chunk tenant un
 tampon tout à zéro ; NREADERS lecteurs (2 par défaut, 3 vérifiés) faisant chacun NREADS lectures
 pures (1 par défaut ; 2 et 3 exercent la règle « attendre que la séquence bouge, pas qu'elle soit
-paire »), à travers `ReadSection` comme `element_at()` : l'écriture impaire d'entrée et la
-barrière légère, `values_load()`, la lecture de l'élément, l'écriture paire de sortie (release).
+paire »), à travers l'annonce que font toujours les balayages du compresseur, et les lectures
+simples dans un build sans lectures optimistes (section 6.1) : l'écriture impaire d'entrée et sa
+barrière, `values_load()`, la lecture de l'élément, l'écriture paire de sortie (release).
 Une passe lancée en région vole le tampon (CAS vers la constante), attend la période de grâce
 comme `PassScope` -- barrière lourde, puis chaque slot, les impairs jusqu'à ce qu'ils bougent,
 puis le compteur de débordement -- et recycle le bloc, modélisé par une écriture de poison (la
@@ -228,7 +232,7 @@ protocole) :
 faux) : il passe, le bloc réemployé par le thread de la passe (8 exécutions) ou par un autre (13),
 GenMC 0.20 construit contre LLVM 19, 2026-11-27, tous les autres verdicts de `run_genmc.sh` conformes
 (110 cas). Son build natif (`formal/CMakeLists.txt`) tourne à chaque push, sur x86 et AArch64
-(`ctest -L formal`, ci.yml).
+(`ctest -L formal`, ci.yml) ; le job `genmc` de ci.yml lance aussi `run_genmc.sh`.
 
 ## 7. Le modèle du protocole 4 : lecteurs d'un motif contre réécritures de la case d'offset
 
@@ -378,9 +382,10 @@ de la passe dans un ordre unique avec les deux lectures, et le vérificateur tro
 store buffering -- le lecteur charge l'ancien tampon pendant que la passe lit le compteur à zéro et
 le libère. Sur AArch64 un `ldaddal` retient un `ldar` ultérieur derrière lui et sur x86 un RMW
 verrouillé est une barrière complète, donc, comme F3, le trou est celui du standard ; contrairement
-à F3 le correctif est gratuit : `light_fence()` après l'incrément, comme sur le chemin des slots
-(une barrière de compilateur sous `membarrier()`, une barrière sinon, sur un chemin qu'un programme
-n'emprunte qu'avec plus d'un millier de threads lecteurs). Appliqué ; `MUT_OVERFLOW_NO_FENCE` est la
+à F3 le correctif est gratuit : `announce_fence()` après l'incrément, comme sur le chemin des
+slots (une barrière `seq_cst` avec les lectures optimistes ; sans elles, une barrière de compilateur
+sous `membarrier()`, une barrière sinon), sur un chemin qu'un programme
+n'emprunte qu'avec plus d'un millier de threads lecteurs. Appliqué ; `MUT_OVERFLOW_NO_FENCE` est la
 ligne telle qu'elle était.
 
 ### 8.6 F5 : un lecteur de motif pouvait ajouter à son motif la case d'un autre état (corrigé avant publication)
@@ -599,7 +604,8 @@ Coût : une période de grâce par passe en région qui compresse au moins un ch
   3 lecteurs et 3 lectures chacun pour le protocole 3 ; 3 lecteurs, ou 2 lecteurs de 2 lectures,
   et une matérialisation puis une compression pour le protocole 4, ou deux cycles avec
   `TWO_PASSES`), un chunk, une passe, une écriture chacun (5 écrivains avec matérialisation :
-  9 637 exécutions, 7 s). Hormis `TWO_PASSES` du protocole 4, un bug qui demande deux passes ou un
+  9 637 exécutions, 7 s). Hormis les cas `TWO_PASSES` du protocole 4 et de la
+  restitution de la file (section 8.7), un bug qui demande deux passes ou un
   chunk recyclé deux fois est hors champ.
 - **`membarrier()`.** Aucun modèle mémoire de langage ne l'a. Le vérificateur vérifie la forme
   symétrique ; l'asymétrique repose sur la section 4.2 et sur le contrat de `membarrier(2)`. GenMC
@@ -613,7 +619,7 @@ Coût : une période de grâce par passe en région qui compresse au moins un ch
 
 ## 10. Prochaines étapes
 
-- Dartagnan sur les trois mêmes fichiers, sous le modèle AArch64 officiel : la dernière limite
+- Dartagnan sur les modèles des protocoles, sous le modèle AArch64 officiel : la dernière limite
   ci-dessus tombe pour la machine que vise la bibliothèque.
 
 ## 11. La phase d'écriture du device (`formal/device_claim.c`)

@@ -361,12 +361,10 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     using ProxySpec<T, Derived>::ProxySpec;
 
     /**
-     * @brief Check if compression should be triggered for current thread
-     * @details Activates the slow path if the list exceeds the threshold, to prevent concurrent
-     *          fast-path access during compression.
-     * @param thr_rank Calling thread's rank (whose list is examined).
-     * @post May activate slow-path mode if compression is needed
-     * @note Thread safety: Sets atomic slow-path flag visible to all threads
+     * @brief After a write: flag the rank's candidate list as dangerous when one of the calling
+     *        thread's pushes took a list past the threshold (note_candidate_pushed()).
+     * @param thr_rank Calling thread's rank.
+     * @post The rank's next write, once applied, may drive perform_compression().
      */
     void trigger_compression_if_needed(int thr_rank) noexcept;
 
@@ -440,7 +438,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     [[nodiscard]] auto get_second_value() const noexcept;
     /**
      * @brief Get the compression candidate list for a specific thread
-     * @param thr Thread rank [0, MAX_THREADS)
+     * @param thr Thread rank, below the thread capacity
      * @return Reference to the CandidateList: (chunk*, chunk_index, array_id, ChunkElems) tuples
      * @details Keyed by second_value, so that chunks of the same value are compressed in batch.
      */
@@ -452,7 +450,6 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      * @param new_value New value being written
      * @details More accurate than reading the current value, given possible races.
      */
-
     void mark_for_compression_if_needed_with_value(InT<T> old_value, InT<T> new_value) const
     {
         SecondValueBase::mark_for_compression_if_needed(second_value_, old_value, new_value, Chunk<T>::first_value);
@@ -483,9 +480,9 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     }
 
     /**
-     * @brief Get the compression tracking array for a array
+     * @brief Get the "queued" flag row of an array
      * @param array_id Array index
-     * @return Reference to the atomic char array
+     * @return Reference to its flags, one atomic char per chunk
      * @pre array_id must be < candidate_flags.size()
      */
     static ChunkFlagRowT& candidate_flag_row(int array_id)
@@ -498,7 +495,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      * @param array_id Array index
      * @param chunk_index Chunk index
      * @post Chunk marked as not in compression list (can be re-added)
-     * @note Thread safety: Memory order release ensures visibility to all threads
+     * @note Release store.
      */
     static void clear_candidate_flag(int array_id, int chunk_index) noexcept
     {
@@ -779,14 +776,16 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
      * 2. Load metadata (set_info_second_value_idx()) if needed.
      * 3. Fast-path: if value == second_value and chunk is already at/equal to
      *    it, no-op.
-     * 4. Decompress chunk if compressed, write value, mark for compression.
-     * The asynchronous path (deferred/lock-contended) pools a write context and
-     * defers the same logic.
+     * 4. Mark for compression, decompress the chunk if compressed, write the value
+     *    (counter builds: update the counters instead of marking).
+     * A write refused by the gate pools a write context and defers the same logic, with
+     * the marking after the store.
      * @tparam U Type of the value being assigned.
      * @param value Value to assign.
      * @return The assigned value.
      * @note Complexity: O(1) amortized; may trigger O(n) decompression.
-     * @note Thread safety: Thread-safe via fast-path counters or slow-path lock.
+     * @note Thread safety: distinct elements may be written concurrently (write/compress
+     *       handshake, or a deferred write).
      */
     template <typename U>
     // InT<U>, not const U&: this frame is not inlined into the caller, so small types pass
@@ -895,8 +894,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
 
     /**
      * @brief is_second_value() judged from an already-loaded values pointer.
-     * @details Saves a seq_cst reload (ldar on aarch64) and keeps the caller's tests on one
-     *          snapshot.
+     * @details Saves an acquire reload and keeps the caller's tests on one snapshot.
      * @param vals The pointer the caller loaded.
      * @return true if @p vals is the chunk's second constant buffer.
      */
@@ -908,7 +906,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
 
     /**
      * @brief Extract and cache array number from compression metadata
-     * @pre array_info must be populated via get_info_second_value()
+     * @pre The proxy is armed (arm_array_info()), or array_info is populated
      * @post array_id contains valid array index
      */
     void set_array_id() noexcept
@@ -944,7 +942,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
      * @brief Does the calling rank have a candidate list for @p second_val?
      * @details Reads the rank's own map only; set_second_value() fills the maps
      *          outside the parallel phases. Always true in builds without the
-     *          per-value lists (no OpenMP / no fast block compression).
+     *          per-value lists (serial builds).
      */
     [[nodiscard]] static bool has_candidate_list(InT<T> second_val) noexcept;
 
@@ -960,7 +958,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     }
 
     /**
-     * @brief Global map linking chunk values to their compression metadata.
+     * @brief Global map from each array's key to its compression metadata.
      */
     static inline constinit internal::LazyImmortal<PointerMap<T>> array_registry;
 };

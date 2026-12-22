@@ -67,10 +67,10 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
 
 namespace dekker
 {
-/// @brief True once membarrier() is registered and heavy_barrier() may rely on it.
-/// Written once per process, before the parallel regions, by register_membarrier();
-/// readers need no other ordering than the atomic. Alone on its line
-/// (IsolatedAtomic): read on the heavy side, never next to a counter.
+/// @brief True once membarrier() is registered: the asymmetric shape is allowed.
+///        Written once per process, before the parallel regions, by
+///        register_membarrier(). Alone on its line (IsolatedAtomic), never next to a
+///        counter.
 inline IsolatedAtomic<bool> membarrier_ready{false};
 
 /// @brief The shape of the CURRENT phase: true = asymmetric. Read by every
@@ -136,7 +136,7 @@ inline std::chrono::steady_clock::time_point phase_start{};
 inline std::atomic<unsigned> registrations{0};
 
 /// @brief Register MEMBARRIER_CMD_PRIVATE_EXPEDITED for this process.
-/// @return true if heavy_barrier() will use it.
+/// @return true if it is registered; heavy_barrier() uses it in an asymmetric phase.
 /// @details Once per PROCESS, not per caller: every policy (one per element type)
 ///          calls it, possibly from two threads at once. The body is a
 ///          function-local static's initialiser, so the other callers wait and
@@ -431,17 +431,21 @@ inline void choose_next_phase_protocol() noexcept
 } // namespace dekker
 
 /**
- * @brief Dekker handshake between element writers and compression/flush passes.
+ * @brief Dekker handshakes between element writers, compression passes and flushes.
  *
- * @details A compression pass, or a cross-rank flush, must not run while another
- *          thread is inside a write critical section: it would move or free the
- *          buffer that writer is about to touch. The write path is hot and has no
- *          lock; the two sides use a Dekker-style handshake:
+ * @details A compression pass must not steal a chunk while another thread is inside a
+ *          write critical section on it: it would free the buffer that writer is about
+ *          to touch; nor while a flush replays writes. The write path is hot and has no
+ *          lock; the sides use Dekker-style handshakes:
  *
- *          - the writer announces itself (announce_write()), then checks whether
- *            any flush is in progress;
- *          - the flusher announces itself (announce_flush()), then checks
- *            whether any writer is active (any_thread_writing()).
+ *          - the writer announces itself (announce_write()), then checks the chunk's
+ *            steal mark (CompressionManager::must_defer_write());
+ *          - the compressor marks its chunks and counts itself in, issues
+ *            dekker::heavy_barrier(), then waits until no writer is on a marked chunk
+ *            (any_thread_writing_on_marked());
+ *          - the flusher announces itself (announce_flush()), then waits out the
+ *            compressors that may steal; the compressor, once it may, looks for
+ *            flushers (any_thread_flushing()) and backs off.
  *
  *          Each side needs a full barrier between its announce and its look at
  *          the other: a plain store plus an acquire load lets both proceed, even
@@ -452,8 +456,8 @@ inline void choose_next_phase_protocol() noexcept
  *          ordering; see announce_write() for both proofs, and
  *          docs/synchronisation_dekker_fr.md.
  *
- *          This class owns ONLY the write/flush handshake state. The compressors'
- *          own counts (hard_inflight_, stealing_inflight_) live in
+ *          This class owns only the writers' flags and the count of flushes. The
+ *          compressors' own counts (hard_inflight_, stealing_inflight_) live in
  *          CompressionManager.
  *
  *          It exists only in threaded builds (build_config::threaded); the serial
@@ -471,14 +475,12 @@ class WriteCompressSyncPolicy
     ///        rank is writing, or nullptr.
     /// @details Per thread, not a shared counter, which every write would turn
     ///          into a cache-line storm; the scan cost goes to the rare reader,
-    ///          any_thread_writing().
+    ///          any_thread_writing_on_marked().
     ///
     ///          A pointer rather than a bool: the compressor's writer window
-    ///          waits for "no writer on a chunk I MARKED"
-    ///          (any_thread_writing_on_marked), not "no writer anywhere", which
-    ///          at high thread counts waits very often. "Non-null" also means an
-    ///          enqueue in progress on this rank, for the flushers
-    ///          (is_thread_writing).
+    ///          waits for "no writer on a marked chunk", not "no writer anywhere",
+    ///          which at high thread counts waits very often. enqueue_tag() marks an
+    ///          enqueue in progress on this rank.
     struct alignas(128) WritingFlag
     {
         std::atomic<const void*> v{nullptr}; ///< The chunk being written, or nullptr.
@@ -510,10 +512,9 @@ class WriteCompressSyncPolicy
      *          dekker::asymmetric_active():
      *
      *          ASYMMETRIC (the fast one): a RELAXED store of our flag and a
-     *          compiler barrier (atomic_signal_fence), no CPU fence: on AArch64,
-     *          `str` then the caller's plain `ldr`s. The
-     *          CPU may make the store visible after the load -- that is exactly
-     *          what a Dekker forbids, and here the OTHER side repairs it. The
+     *          compiler barrier (atomic_signal_fence), no CPU fence. The CPU may
+     *          make the store visible after the caller's load -- exactly
+     *          what a Dekker forbids, and here the other side repairs it. The
      *          compressor / flusher announces itself with a seq_cst RMW, then
      *          calls dekker::heavy_barrier(): membarrier() runs a full barrier
      *          on every CPU executing one of our threads, at some instant of
@@ -553,12 +554,12 @@ class WriteCompressSyncPolicy
     [[gnu::always_inline]] static void announce_write(int thr, const void* chunk) noexcept;
 
     /**
-     * @brief What a deferred enqueue publishes in its writer flag: non-null, so
-     *        the flushers see it (is_thread_writing), but no chunk, so the
-     *        compressor's window (any_thread_writing_on_marked) does not wait.
+     * @brief What a deferred enqueue publishes in its writer flag: non-null
+     *        (is_thread_writing), but no chunk, so the compressor's window
+     *        (any_thread_writing_on_marked) does not wait.
      * @details An enqueue runs because the chunk is marked: with the chunk's
-     *          address in the flag, a pass parked in start() waited, on its yield
-     *          budget, for the writers its own mark had sent to the slow path.
+     *          address in the flag, a pass parked in start() would wait, on its yield
+     *          budget, for the writers its own mark sent to the slow path.
      *          The enqueue touches no buffer of the chunk (only the deferred maps
      *          and the pending counter, untouched by the passes):
      *          formal/writer_compressor.c lowers the flag before the capture.
@@ -589,11 +590,11 @@ class WriteCompressSyncPolicy
      * @param max_thr number of ranks to scan
      * @return true as soon as one rank's flag points to a chunk whose
      *         steal_mark_ is set
-     * @note The compressor's writer window with the per-chunk marks
-     *       (CompressionManager::start()): writers of unmarked chunks are neither
-     *       waited for nor steered away. The pointer read is a live chunk: a rank
-     *       clears its flag before its write returns, and chunks die outside
-     *       parallel regions only.
+     * @note The compressor's writer window (CompressionManager::start()): writers of
+     *       unmarked chunks are neither waited for nor steered away. The pointer read is
+     *       a live chunk: a rank clears its flag before its write returns, and an array
+     *       torn down inside a region waits for the caller's read section before it frees
+     *       its chunks (ArrayChunkCore::await_chunk_readers()).
      */
     template <typename ChunkT>
     static bool any_thread_writing_on_marked(int max_thr) noexcept;
@@ -602,8 +603,8 @@ class WriteCompressSyncPolicy
      * @brief Is rank @p thr currently inside its write critical section?
      * @param thr rank to test
      * @return true while that rank is writing
-     * @note Used by flush_chunk_all_ranks() to wait for one specific rank's map
-     *       to go quiescent before scanning it cross-thread.
+     * @note For the write engine's any_check assertions, on the caller's own flag.
+     *       A flusher takes the rank's lock instead (CompressionManager::enqueue_lock()).
      */
     static bool is_thread_writing(int thr) noexcept
     {
@@ -643,8 +644,8 @@ class WriteCompressSyncPolicy
      * @brief Flusher-side Dekker announce: enter the section, then the heavy
      *        barrier.
      * @details The rare side: seq_cst increment, then dekker::heavy_barrier(),
-     *          before scanning the writer flags. See announce_write() for the
-     *          argument.
+     *          before the wait for the compressors that may steal. See
+     *          announce_write() for the argument.
      */
     static void announce_flush() noexcept
     {
@@ -667,8 +668,7 @@ class WriteCompressSyncPolicy
      * @param max_thr unused -- kept for symmetry with any_thread_writing()
      * @return true while at least one flush is in progress
      * @note O(1) counter load. seq_cst to join the Dekker total order with
-     *       begin_flush()'s increment; the writer has already done its own
-     *       seq_cst store and fence.
+     *       begin_flush()'s increment.
      */
     static bool any_thread_flushing([[maybe_unused]] int max_thr) noexcept
     {
@@ -679,7 +679,8 @@ class WriteCompressSyncPolicy
      * @brief Is ANY rank currently inside a write critical section?
      * @param max_thr number of ranks to scan
      * @return true as soon as one raised flag is found
-     * @note O(max_thr). Only the rare flush/compress side calls it.
+     * @note O(max_thr). The window of a compressor without the per-chunk marks, which
+     *       every threaded build has (chunk_config::use_chunk_steal_mark).
      */
     static bool any_thread_writing(int max_thr) noexcept;
 
@@ -706,17 +707,15 @@ class WriteCompressSyncPolicy
 
     /**
      * @brief Enter a flush critical section.
-     * @details While any flush is in progress, start() returns false, giving the
-     *          flush exclusive write access. The increment is seq_cst: the flush
-     *          side's place in the Dekker total order start() depends on.
+     * @details While any flush is in progress, start() returns false: no compressor
+     *          steals under the replay. The increment is seq_cst: the flush side's
+     *          place in the Dekker total order start() depends on.
      * @post Must be paired with end_flush().
-     * @warning Like begin_write(), this is not an announce: use announce_flush()
-     *          when the caller then inspects the writer flags.
+     * @warning Like begin_write(), this is not an announce: use announce_flush().
      */
     static void begin_flush() noexcept
     {
-        // seq_cst: Dekker handshake with the deferred-enqueue path
-        // (to_be_queued_for_deferred_processing) and start().
+        // seq_cst: Dekker handshake with CompressionManager::start().
         num_thread_flushing.fetch_add(1, std::memory_order_seq_cst);
     }
 
@@ -727,13 +726,10 @@ class WriteCompressSyncPolicy
     /// @brief Number of threads currently inside a flush critical section
     ///        (begin_flush()/end_flush()).
     /// @details A counter, not a per-thread flag array: the only query is "is ANY
-    ///          thread flushing?". It is written on the RARE flush path only, and
-    ///          makes the HOT reader any_thread_flushing() (every deferred
-    ///          enqueue, start()) one load instead of an O(max_thr) scan, a
-    ///          significant share of the enqueue cost at high thread counts.
-    ///          IsolatedAtomic, not alignas(128) on the variable: that aligned its
-    ///          start only, and the llvm build put dekker::asymmetric_mode, read
-    ///          by every write, on its line.
+    ///          thread flushing?", asked by every pass (start(), block_pass_precheck.h):
+    ///          one load instead of an O(max_thr) scan. IsolatedAtomic, not alignas(128)
+    ///          on the variable: that aligns its start only, and the compiler may put
+    ///          dekker::asymmetric_mode, read by every write, on its line (isolated.h).
     static inline IsolatedAtomic<int> num_thread_flushing{0};
 };
 

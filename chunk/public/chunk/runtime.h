@@ -228,9 +228,8 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
      * @note Optional. Call it in a sequential context before the first array to
      *       choose @p big_chunk_block; otherwise the first array runs init(true)
      *       (TypeStateRegistry::ensure_ready), a global array included.
-     * @warning A chunk must fit in one allocation block; a warning is emitted
-     *          otherwise. A later call that would change the block size is ignored
-     *          with a warning: every allocator must cut its slabs to one size.
+     * @warning A later call that would change the block size is ignored with a
+     *          warning: every allocator must cut its slabs to one size.
      */
     static void init(bool big_chunk_block);
 
@@ -283,7 +282,8 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
      *          library while it runs. The sweep has no writer/compressor handshake,
      *          so a write on a candidate being folded is lost, or goes into a buffer
      *          already given back. Call it outside a parallel region, or between two
-     *          barriers of a team that writes nothing meanwhile.
+     *          barriers of a team that writes nothing meanwhile. Other threads may
+     *          read: the buffers released are held until their reads are over.
      *
      * @note Every build, so call sites need no guard: the OpenMP builds'
      *       candidates, and a serial zero_any's (it queues them too); a serial

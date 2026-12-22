@@ -18,13 +18,12 @@
 
 // A table indexed by array_id whose rows never move.
 //
-// The outer per-array tables (one row per array: its candidate flags, its
-// constant slots, its second values) were std::vector<Row>. A proxy indexes
-// them on every write; a constructor grows them. A vector moves its rows when
-// it grows, so an array built by one thread of a region freed the storage
-// another thread's proxy was reading. StableTable grows by adding a segment and
-// never touches the existing ones: operator[] is safe against a concurrent
-// resize(), with no lock.
+// For the outer per-array tables (one row per array: its candidate flags, its
+// constant slots, its second values). A proxy indexes them on every write; a
+// constructor grows them, possibly in a region. Not a std::vector<Row>: it moves
+// its rows when it grows, freeing the storage another thread's proxy is reading.
+// StableTable grows by adding a segment and never touches the existing ones:
+// operator[] is safe against a concurrent resize(), with no lock.
 //
 // Layout: segment s holds first_size << s rows; the row of index i is found
 // from the highest bit of i + first_size. The first first_size rows -- the
