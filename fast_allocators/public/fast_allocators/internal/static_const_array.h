@@ -336,8 +336,8 @@ class FixedSizeAllocator : private SizeClassLadder
 /**
  * @brief The name the rest of the library allocates small objects through.
  *
- * @tparam T The object type. It selects the fast_alloc::FixedSizeAllocator instantiation;
- *         the size actually comes from the argument.
+ * @tparam T The object type. It sets the block size, `sizeof(T)`, and selects the
+ *         fast_alloc::FixedSizeAllocator instantiation.
  *
  * @details Lets InPayloadSlab::operator new (tc_allocator.cpp, serial builds) use
  *          the ladder without tc_allocator.h knowing it.

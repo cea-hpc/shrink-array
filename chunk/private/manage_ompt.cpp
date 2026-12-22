@@ -22,9 +22,8 @@
  * through ompt_start_tool(), which registers four callbacks mapping points of
  * the OpenMP lifecycle onto the phase transitions of chunk/phases.h.
  *
- * In any other build this file only defines `g_ompt_suspended{1}` (callbacks
- * permanently suspended: none exists); the application drives the phase
- * transitions itself (see phases.h).
+ * In any other build this file only defines `g_ompt_suspended` and an empty
+ * check_ompt_tool_loaded().
  *
  * @see chunk/phases.h for the semantics of the phase transitions.
  */
@@ -511,11 +510,11 @@ void shrink_array::check_ompt_tool_loaded()
 #else
 
 /**
- * @brief Suspension counter of the OMPT callbacks, held at 1 in a build
- *        without OMPT (they run only while it is zero, and none exists here).
+ * @brief Suspension counter in a build without OMPT: it starts at 0 (active) if
+ *        the library observes regions another way (build_config::observes_regions),
+ *        at 1 otherwise.
  *
- * The symbol is still defined so that code testing it links in every variant;
- * here no callback exists and the application drives the phase transitions.
+ * Defined in every variant so that code testing it links.
  */
 shrink_array::OmptSuspendCounter shrink_array::g_ompt_suspended{
     shrink_array::build_config::observes_regions ? 0 : 1}; // no callback in this build; gomp_region_end.cpp reads it
