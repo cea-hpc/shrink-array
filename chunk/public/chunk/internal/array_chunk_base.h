@@ -882,9 +882,7 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *        identity and build the storage for @p sz elements.
      *        Registers the element type's manager
      *        (TypeStateRegistry::ensure_manager), runs create_common(), then
-     *        rebuild_storage() -- the geometry-dependent allocation alone, which
-     *        rechunk_to also calls on a registered, torn-down array WITHOUT
-     *        create_common() (that would give it a fresh array_id).
+     *        rebuild_storage() -- the geometry-dependent allocation alone.
      */
     void create(IndexType sz);
 

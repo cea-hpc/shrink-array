@@ -59,8 +59,7 @@
  * Every chunk compresses either to the global `first_value` or to ONE array-wide
  * `second_value`; zero_any lets each chunk pick its own.
  *
- * Contents: lifecycle (create(), rebuild_storage() reused by rechunk_to(),
- * resize(), clear()), set_second_value() and the registry of read-only
+ * Contents: lifecycle (create(), rebuild_storage(), resize(), clear()), set_second_value() and the registry of read-only
  * second_value blocks, and auditing (compress_int() / compress(),
  * print_compression_stats()).
  *
@@ -130,7 +129,6 @@ void zero_or_value::Array<T, IntType>::build(IntType sz)
         }
     }
 
-    // rechunk_to() reuses rebuild_storage() WITHOUT re-registering the array.
     rebuild_storage(sz);
 }
 

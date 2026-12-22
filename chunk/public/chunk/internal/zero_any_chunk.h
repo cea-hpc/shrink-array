@@ -140,7 +140,6 @@ class ChunkStateQueries
     /// @details element_at() must test and read the SAME load: a compressor claiming
     ///          the chunk in between swaps the pointer for a region identifier, which
     ///          the read would index as a buffer.
-    ///          read then indexes as a buffer.
     [[nodiscard]] bool is_second_value_ptr_of(const T* ptr) const noexcept;
 
     /**

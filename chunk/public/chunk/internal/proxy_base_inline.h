@@ -331,7 +331,6 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
  *
  * Under `chunk_config::use_fast_block_compression` it goes, in order:
  *  -# **flush replay** — already inside a drain, apply directly and return;
- *  -# **cross-rank drain and own-replay exclusion** — materialise foreign
  *  -# **cross-rank drain and own-replay exclusion** — materialise foreign pending ops on
  *     this offset, and hold our own rank lock against replays of our queued ops;
  *  -# **Dekker handshake** with the compressor (announce, fence, re-check), the write

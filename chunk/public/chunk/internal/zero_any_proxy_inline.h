@@ -335,7 +335,6 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
     // The cached per-chunk pointers are armed here, never earlier. Under fast block
     // compression the write engine already armed array_id and the queued-flag pointer:
     // only the type-of-constant slot and the second value are left.
-    // and the second value are left -- set_info_on_chunk() redid both lookups.
     if constexpr (chunk_config::use_fast_block_compression)
     {
         const_slot_ = &const_slots[array_id_][chunk_index_];
@@ -1241,7 +1240,6 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, In
     {
         // Not kept (0 / 0, 0 * inf, 0 * -1: see op_keeps_value): written as an assignment.
         // Not apply_atomic_op(): it would write into the shared constant.
-        // chunk for materialised, and would write into the shared constant.
         if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
         {
             if (!op_keeps_value(op, first, operand))

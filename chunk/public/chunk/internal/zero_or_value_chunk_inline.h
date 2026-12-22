@@ -278,7 +278,6 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
 /**
  * @brief Compresses one rank's candidates for one key, then releases them.
  *
- * Shared body of the two entry points below: they differ only in the key that
  * Shared body of the two entry points below, which differ in the key and in the
  * compress overload. Null chunk pointers are batch sentinels; the list is emptied
  * afterwards (capacity kept).

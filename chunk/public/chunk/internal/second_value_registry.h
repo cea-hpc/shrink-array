@@ -562,7 +562,6 @@ class GlobalVecHolder
     /**
      * @brief Make the registry usable -- the region reserved, a first segment
      *        in #head -- WITHOUT registering a user.
-     * @details Idempotent: the first segment is installed once, by whichever
      * @details Idempotent (CAS); also arranges teardown (function-local Sentinel).
      *          Split from init() so that clear_if_last() can reinstall an empty
      *          chain without registering a user: a reference with no array alive

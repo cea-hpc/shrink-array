@@ -172,7 +172,6 @@ inline std::atomic<std::size_t>& reclaim_partial_scanned() noexcept
 ///@}
 
 /// @brief A global counter alone on its cache lines.
-/// @details Do not use a bare `static std::atomic` for a hot counter: the linker
 /// @details Not a bare `static std::atomic`: the linker packs it next to other
 ///          globals read by every write, and each fetch_add then invalidates that
 ///          line on every core. 128: adjacent-line prefetch, 128-byte lines.
@@ -453,7 +452,6 @@ class EmptySlabSweep
  * @note One mutex guards everything: not a hot path (one call per slab).
  *
  * @warning Growing STRANDS the rest of the previous reservation: many oversized
- *          requests would waste the tail of each region.
  *          requests would waste the tail of each region.
  */
 class SlabArena
@@ -781,7 +779,6 @@ inline SlabArena& arena_for(ArenaKind kind)
 }
 
 /// @brief Is arena reporting switched on (CHUNK_LOG=arena=info)?
-/// @details Read ONCE, at the first call: the free-path counters it gates are
 /// @details Read ONCE, at the first call: later logging::configure() has no effect.
 inline bool arena_report_enabled() noexcept
 {

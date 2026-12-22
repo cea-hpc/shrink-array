@@ -100,7 +100,6 @@ class ReusePools
     /// @brief Divisor of the proportional reuse budget: a rank parks up to
     ///        chunks / (this * threads) buffers
     ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
-    ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
     /// @details The chunks counted include compressed ones. Halved or doubled it
     ///          changed neither time nor memory.
     [[nodiscard]] static constexpr long reuse_share_div() noexcept
@@ -220,14 +219,12 @@ class ReusePools
     // A free-list per (size, thread): a reused block must match the active chunk size.
     // Written only at register_chunk_size (sequential). Declared in EVERY build (empty
     // in static ones): `if constexpr` still looks the names up.
-    // current instantiation, so they must exist.
     static inline constinit internal::LazyImmortal<std::map<unsigned int, std::vector<PerThreadFreeList>>>
         reuse_lists_by_size_;
     /// @brief Reuse lists of the arrays with their own slab affinity, per (affinity
     ///        key, size), key != 0. Invariant: list (thr, K, size) only holds blocks
     ///        of K's slabs (a foreign-rank block parks under ITS slab->owner_key), so
     ///        nothing is filtered at pop.
-    ///        nothing has to be filtered at pop.
     static inline constinit internal::LazyImmortal<std::map<std::uint64_t, std::vector<PerThreadFreeList>>>
         reuse_lists_keyed_;
 
@@ -280,7 +277,6 @@ class ReusePools
      *
      * @details Hot-path form of get_reuse_list_size() then get_reuse_list(), with one
      *          map lookup. Resolution order:
-     *          lookups. Same resolution order:
      *          - keyed list (key != 0, registered, thr_rank in range);
      *          - per-size list (dynamic builds, registered, thr_rank in range);
      *          - legacy store (thr_rank in range);

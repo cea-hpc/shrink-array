@@ -744,7 +744,6 @@ class ChunkBase : public CRTPSupport<Derived>,
      *
      *          Raw like element_at(): no stats, no NaN check; the bulk reads use it
      *          only in builds without those.
-     *          builds without those.
      * @param first first offset in the chunk
      * @param count number of elements, first + count <= chunk size
      * @param out   destination, @p count elements
@@ -1109,7 +1108,6 @@ class ChunkBase : public CRTPSupport<Derived>,
     ///          list under ITS affinity key, and the next drain routes it home.
     ///          Freeing through get_chunk_allocator(thr_rank) would mutate another
     ///          rank's chains from the wrong thread.
-    /// @pre fast-alloc build.
     /// @pre fast-alloc build.
     void release_to_owner(int thr_rank, T* ptr);
 
