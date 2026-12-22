@@ -305,11 +305,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      * @brief Public entry point for the audit pass.
      * @see compress_int, which this forwards to.
      */
-    void compress()
-    {
-        // Do not add an in-parallel-region test here: it hit an LLVM OpenMP runtime bug.
-        compress_int();
-    }
+    void compress();
 
     /// @brief Read-only access to the underlying chunk list.
     [[nodiscard]] const Base::ChunkListType& get_chunk_list() const noexcept

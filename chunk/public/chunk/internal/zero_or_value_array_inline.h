@@ -1250,4 +1250,25 @@ void zero_or_value::Array<T, IntType>::swap_identity(Array& other)
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// shrink_array::Array<T, IntType>
+// ---------------------------------------------------------------------------
+
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::compress()
+{
+    // The test is for this mode only: in the others it hit an LLVM OpenMP runtime bug.
+    if constexpr (!chunk_config::embedded_compression)
+    {
+        // Nothing protects the other threads' accesses from a pass: the chunks stay
+        // queued for the next compress_all().
+        if (CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            return;
+        }
+    }
+    compress_int();
+}
+
 } // namespace shrink_array
