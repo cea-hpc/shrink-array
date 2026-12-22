@@ -38,8 +38,8 @@ matter. [variants.md](variants.md) compares them on a real workload.
 With Spack, the recipe is in the repository: see [the README](../README.md#install)
 (`spack install shrink-array`). From the sources, with a C++20 compiler (tested with GCC 13
 and 14 and Clang 18; the build scripts also cover oneAPI, AOCC and NVHPC; the `cpp23`
-branch needs C++23, GCC 14 or later) and CMake ≥ 3.20 (and the bzip2 headers, `libbz2-dev` or
-`bzip2-devel`, for the benchmark, unless `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`):
+branch needs C++23, GCC 14 or Clang 18, or later) and CMake ≥ 3.20 (and the bzip2 headers,
+`libbz2-dev` or `bzip2-devel`, for the benchmark, unless `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`):
 
 ```sh
 cmake -S shrink-array -B build -G Ninja \
@@ -58,6 +58,8 @@ The options that matter to a user:
 | `CHUNK_THREADS` | empty | threading backend of the library: `openmp`, `std` (`std::jthread` workers of its own, no OpenMP) or `serial`; empty: `openmp` with `CHUNK_OPENMP=ON`, `serial` otherwise. Set, it sets `CHUNK_OPENMP` to match |
 | `CHUNK_STATIC_SIZES` | `auto` | the compile-time chunk sizes built, one library per size and variant; `auto`: `256;1024`, but `256` alone in a Debug or sanitizer build of this project (not of a project that includes it) |
 | `CHUNK_BUILD_DYN` | `ON` | also build the libraries whose chunk size is chosen at run time, and can change (`_dyn`) |
+| `CHUNK_VARIANTS` | `zero;zero_or_value;zero_any` | the variants built |
+| `CHUNK_PHASES` | `manual` | who marks the phases of the OpenMP regions, and when the library compresses: `manual`, `auto` or `between` (§5) |
 | `CHUNK_NATIVE_TUNING` | `ON` | tune for the machine that compiles (`-march=native`). `OFF` to install for other processors: your own flags apply. `OFF` by default in a project that includes this one |
 | `CHUNK_STD_ALLOC` | `OFF` | allocate the chunk buffers with the standard allocator instead of the bundled `fast_allocators` (useful under AddressSanitizer) |
 
@@ -123,8 +125,9 @@ With it, `shrink_array::vector` builds the same program on plain `std::vector`s,
 easiest way to compare memory and time.
 
 `find_package(shrink_array)` also sets `shrink_array_STATIC_SIZES`, `shrink_array_DEFAULT_SIZE`, `shrink_array_HAS_DYN`,
-`shrink_array_OPENMP`, `shrink_array_OMPT` and `shrink_array_STD_ALLOC`, for a project that wants to check what the
-installation holds.
+`shrink_array_OPENMP`, `shrink_array_THREADS`, `shrink_array_OMPT`,
+`shrink_array_AUTOMATIC_PHASES` and `shrink_array_STD_ALLOC`, for a project that wants to check
+what the installation holds.
 
 ## 4. A first program, parallel and multi-threaded
 
@@ -328,10 +331,11 @@ defines in front of libgomp's. The program calls nothing.
 
 - The pass runs after an outermost region opened by the program's main thread, once enough chunks
   wait for it. `CHUNK_COMPRESS_AT_REGION_END=0` in the environment turns it off for a run.
-- Where the library cannot see the regions' ends -- libgomp linked statically, regions opened by
-  another thread -- the program compresses itself, outside any region, for instance once per time
-  step: `shrink_array::compress_all();` (`chunk/phases.h`, every array). A warning is printed at
-  the first array if another library's `GOMP_parallel` comes first.
+- Where the library cannot see the regions' ends -- regions opened by another thread, another
+  library's `GOMP_parallel` found first (a warning at the first array) -- the program compresses
+  itself, outside any region, for instance once per time step: `shrink_array::compress_all();`
+  (`chunk/phases.h`, every array). libgomp linked statically is refused: the program stops, with
+  a message.
 - During a region the memory only grows: a chunk that became uniform keeps its buffer until the
   next pass.
 - `a.compress()` outside a region compresses every array's queued chunks too. Inside a region,
@@ -374,10 +378,11 @@ pass over lists that every array of the element type shares. Call it outside any
 region, or inside one from a single thread while the rest of the team leaves the arrays alone:
 under `omp single` or `omp masked`, or behind a lock of the program's that every other thread
 waits on. Two threads of a region never run sequential points at the same time, and no thread
-writes or reads an array meanwhile. An explicit `make_block_compression()` and
-`shrink_to_fit()` are the exceptions: inside a region they are refused, under `omp single` too
-(check builds stop, the others print an error and skip the pass) -- there the writers' own
-passes compress, and `shrink_to_fit()` comes after the region.
+writes or reads an array meanwhile. An explicit `make_block_compression()`, `shrink_to_fit()`
+and `rechunk_to()` are the exceptions: inside a region they are refused, under `omp single` too.
+For the first two, check builds stop, the others print an error and skip the pass -- there the
+writers' own passes compress, and `shrink_to_fit()` comes after the region. `rechunk_to()`, and
+the adaptive decider that calls it, leave the array as it is, with a warning.
 
 **Work arrays inside a region.** A thread of a region may build arrays of its own
 (`zero_any::Array<double> work(n);`), write and read them, and let them be destroyed, while
@@ -418,10 +423,10 @@ all of it. What that asks of them:
   `OMP_NUM_THREADS`; a component that opens larger teams needs `CHUNK_THREAD_CAPACITY` set
   before the first array.
 - **Process-wide calls.** `Runtime::init()` sets the allocation block size of the
-  whole process: one call, at the start, by the program (a later one leaves the arrays already
-  built intact). `release_chunk_pools()` and `Runtime::shutdown()` empty everyone's free
-  lists (an array still alive keeps what it needs): once, at the end of the program, or not at
-  all. `reclaim_second_values()` covers every array of a type; `CHUNK_LOG` and
+  whole process: one call, at the start, by the program (a later one that asks for
+  another size is ignored, with a warning). `release_chunk_pools()` and `Runtime::shutdown()`
+  empty everyone's free lists (an array still alive keeps what it needs): once, at the end of the
+  program, or not at all. `reclaim_second_values()` covers every array of a type; `CHUNK_LOG` and
   `logging::set_sink()` are one setting for all.
 
 **Without OpenMP: your own threads, TBB.** A library built with `CHUNK_THREADS=std` runs its own
@@ -484,13 +489,15 @@ threads: for the others, use the std backend.
   (arithmetic types, `bool`, `std::complex`, enums, `std::array` and aggregates of those). A
   type that owns a resource (`std::string`) is refused at compile time. `zero_or_value` also needs an
   order on the second value: a struct of doubles declares `auto operator<=>(const T&) const =
-  default;`. An element reads back the bits written: the library tells `-0.0` from `+0.0`
-  (bit comparison for `float`, `double`, `std::complex`, `std::array`), but compares the
+  default;`, or uses `CHUNK_VALUE_IDENTITY` (below). An element reads back the bits written: the
+  library tells `-0.0` from `+0.0` (bit comparison for `float`, `double`, `std::complex`,
+  `std::array`), but compares the
   members of an aggregate with its `==`, which merges the two zeros -- specialise
   `shrink_array::ValueIdentity<T>` (`chunk/value_identity.h`) to keep the sign of a zero
   member, or write `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` after the type, with every member
-  in order. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
-  %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
+  in order. With `zero_or_value`, a specialisation written by hand must also define `less()`, or
+  the array does not compile; the macro writes it. On a `bool` element, `a[i] += 1` and the other
+  arithmetic assignments (`-= *= /= %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
 - **`zero_or_value` compresses only to its declared second value.** Without `set_second_value()`, a
   `zero_or_value` array compresses to zero only.
 - **No `fork()` without `exec`.** A child created by `fork()` once the parent has created its

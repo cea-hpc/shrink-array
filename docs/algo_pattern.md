@@ -24,7 +24,7 @@ chunk's own value.
 | state | `values` points to | the element `j` |
 |---|---|---|
 | compressed to zero | `zero_any`'s shared constant buffer | 0 |
-| compressed to a second value | `zero_any`'s registry array of the value | the value |
+| compressed to a second value | the value's identifier in `zero_any`'s registry | the value |
 | compressed to a motif | an entry of the **motif region** (§3) | `motif[j] + offset` |
 | materialised | a buffer owned by the chunk | the buffer's |
 
@@ -123,7 +123,7 @@ The course of the pass; the steps up to the scan are those of `zero_any`
 flowchart TD
     A["zero_any's pass up to the scan:<br/>flush check, steal_mark, start"] --> E["classify_candidate at the entry's size:<br/>scan_constants against 0 and element 0"]
     E -->|"all = 0"| F["type 0: slot reset_release,<br/>CAS values -> first_value_buffer_"]
-    E -->|"all = element 0"| G["type 1: find_or_register_second_value_release,<br/>CAS values -> the registry array"]
+    E -->|"all = element 0"| G["type 1: find_or_register_second_value_release,<br/>CAS values -> the value's identifier"]
     E -->|"neither"| M["classify_motif: read_block,<br/>subtract element 0, hash, find_or_admit"]
     M -->|"registered motif"| MC["motif_candidates(), claim kept"]
     M -->|"not admitted"| N["steal_unmark: stays materialised"]
@@ -233,7 +233,7 @@ pass compresses each candidate at its own size.
 - **Rechunk.** `rechunk_to()` rebuilds the array from the old chunks' values: a motif chunk is
   read as its motif plus its offset, never as `zero_any`'s "same second constant" shortcut
   (`is_second_value()` holds for a motif chunk since, for the write engine, it is compressed). The
-  rebuilt chunks, written through the proxies, are queued by the completion rule and compressed
+  rebuilt chunks, written by `copy_range()`, are queued by the completion rule and compressed
   to motifs of the new size by the next pass.
 - **Advisor.** `ChunkSizeAdvisor` counts the motif chunks apart (`ChunkSizeEstimate::motif`),
   exactly at the current size, with one motif entry per distinct motif in the memory model. At

@@ -53,13 +53,16 @@ double s = std::as_const(arr)[i];   // lecture : renvoie un T
 L'interface est proche d'un `std::vector` : `size()`, `resize()`, `at()`, itérateurs constants,
 `swap()`, etc. Trois points diffèrent :
 
-- **`operator[]` non constant renvoie un proxy** (`zero_or_value::Proxy<T>`), pas une référence. C'est par
+- **`operator[]` non constant renvoie un proxy** (`zero_or_value::Proxy<T>`, enveloppé dans un
+  `ElementRef` sauf si le programme définit `CHUNK_LOOSE_ELEMENT_REF`), pas une référence. C'est par
   lui que passent toutes les écritures. Les opérateurs composés (`+=`, `*=`, …) sont
   redéfinis sur le proxy.
 - **`set_second_value()` doit être appelé hors région parallèle**, avant les écritures : il
   enregistre la seconde valeur dans le registre et crée les listes de candidats à la
   compression pour cette valeur. Un tableau qui ne déclare jamais de seconde valeur se
-  comporte comme un `zero::Array` (compression vers 0 seulement).
+  comporte comme un `zero::Array` (compression vers 0 seulement). Appelé sur un tableau qui a déjà
+  une autre seconde valeur, il compresse les candidats en liste, puis redonne un tampon à chaque
+  chunk compressé à l'ancienne valeur ; `set_second_value(T{})` revient à aucune seconde valeur.
 - **Les opérations sur plages** (`fill_range`, `copy_range`, `fill_range_mt` dans
   `range_ops.h`) écrivent une plage en une décision par chunk, et
   `fill_range_mt` peut être appelée par plusieurs threads à la fois (section 10).
@@ -125,8 +128,9 @@ triplet `ArrayInfo` :
   (par exemple les drapeaux « déjà candidat à la compression »).
 
 Le registre reste la source de vérité, mais chaque tableau en garde un **miroir**
-(`zero_or_value::Array::array_info`), relu (`sync_registry_mirror()`) après les trois seuls endroits qui
-écrivent le registre : `create()`, `set_second_value()` et l'échange d'identité du rechunk.
+(`zero_or_value::Array::array_info_`), relu (`sync_registry_mirror()`) après chaque endroit qui
+écrit le registre : `create()`, `set_second_value()`, et les échanges d'identité de `swap()`, d'un
+déplacement et du rechunk.
 L'`operator[]` d'écriture **arme chaque proxy avec l'adresse de ce miroir**
 (`registry_mirror()`, `arm_array_info()`) : le chemin d'écriture copie le triplet au lieu de
 chercher dans le registre. En build de vérification (`any_check`), chaque lecture du miroir
@@ -151,12 +155,13 @@ CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
 
 Lire un chunk compressé ne coûte rien de plus : on lit dans le tampon constant.
 
-**La barrière de lecture** (`sync_chunk`, compilée à vide dans un build séquentiel) garantit qu'une
+**La barrière de lecture** (`sync_chunk`, compilée à vide dans un build séquentiel ou avec
+`CHUNK_PHASES=between`) garantit qu'une
 lecture voit les écritures **différées** (section 7.3) déjà émises sur ce chunk :
 
 1. un **filtre grossier** par chunk (le « dirty bitset ») : un bit à zéro signifie qu'aucune
-   écriture différée n'a jamais visé ce chunk, et la lecture se fait aussitôt. C'est le
-   cas de loin le plus fréquent ;
+   écriture différée n'a visé ce chunk depuis la dernière fin de phase, et la lecture se fait
+   aussitôt. C'est le cas de loin le plus fréquent ;
 2. sinon, le **compteur précis** d'opérations en attente du chunk décide s'il faut appliquer
    ces opérations (`reader_sync`) avant de lire.
 
@@ -171,12 +176,12 @@ le tampon : **à n'utiliser que sur un chunk matérialisé**, puisqu'il contourn
 ### 6.1 L'`operator[]` d'écriture : un proxy armé
 
 ```cpp
-ProxyType operator[](IndexType i) noexcept
+ProxyType element_proxy(IndexType i) noexcept      // operator[] le renvoie, enveloppé dans un ElementRef
 {
     const int chunk_index = i >> size_policy_.shift();
     const int elem_offset       = i & size_policy_.modulo();
-    const ProxyType& val = chunk_list[chunk_index][elem_offset];
-    val.set_this_and_chunk_index(&derived(), chunk_index, array_id);   // tableau, chunk, array_id
+    ProxyType val = chunk_list[chunk_index][elem_offset];
+    val.set_this_and_chunk_index(registry_key(), chunk_index, array_id_); // tableau, chunk, array_id
     val.arm_array_info(derived().registry_mirror());                // zero_or_value : le miroir
     return val;
 }
@@ -260,9 +265,12 @@ un protocole de type **Dekker** entre écrivains et compresseurs
 
 L'un des deux côtés voit toujours l'autre : jamais les deux ne passent ensemble. Sans
 `membarrier` (noyau trop ancien, seccomp, build TSan), la forme symétrique met une barrière
-`seq_cst` des deux côtés. L'algorithme, la preuve des deux formes, les compteurs « garé » et
-« voleur » du compresseur et les deux autres usages de la même brique (vidages et lecteurs)
-sont détaillés dans [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md).
+`seq_cst` des deux côtés. Sous OpenMP, une phase qui a passé plus de 10 % de son temps en appels à
+`membarrier` est aussi suivie d'une phase symétrique (`CHUNK_DEKKER` impose une forme). Avec
+`CHUNK_PHASES=between`, aucune passe ne tourne à côté d'une écriture : le moteur exécute directement
+le corps, sans protocole ni écriture différée. L'algorithme, la preuve des deux formes, les
+compteurs « garé » et « voleur » du compresseur et les deux autres usages de la même brique (vidages
+et lecteurs) sont détaillés dans [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md).
 
 ### 7.2 Le déroulé d'une écriture dans le moteur
 
@@ -282,7 +290,7 @@ flowchart TD
     E --> F{"revérification :<br/>compresseur ?"}
     F -->|non| G["corps : marquage + perform_core_assignment"]
     G --> H["end_write"]
-    H --> I["entretien : items dangereuse ?<br/>trop d'opérations différées ?"]
+    H --> I["entretien : liste dangereuse ?<br/>trop d'opérations différées ?"]
     F -->|oui| J["end_write + écriture DIFFÉRÉE (7.3)"]
 ```
 
@@ -294,7 +302,8 @@ contient la position et l'opérande) et placée dans la file du thread. Elle ser
 plus tard :
 
 - par une **lecture** du chunk (barrière de lecture, section 5) ;
-- aux **barrières** OpenMP : chaque rang vide sa propre file (`on_barrier_end`) ;
+- aux **barrières** OpenMP : chaque rang vide sa propre file (`on_barrier_end`), avec OMPT ou
+  `CHUNK_PHASES=auto` ; sinon là où le programme appelle `finalize_barrier_phase()` ;
 - en **fin de région parallèle** (`on_parallel_end` / `finalize_parallel_phase`), par un
   vidage en série qui n'ouvre une région que s'il reste des opérations ;
 - dans le chemin d'écriture lui-même, quand la file d'un thread dépasse un seuil.
@@ -313,10 +322,13 @@ de phase : ~21 s d'un run de ~30 s sur AMD Milan (GNU, 64 threads).
 
 Avec OMPT, la bibliothèque s'accroche au runtime OpenMP : `on_implicit_task` (cache du rang
 du thread), `on_barrier_end` et `on_parallel_end` (application des opérations différées et passes de
-compression). Sans OMPT (libgomp), le code appelant encadre ses régions par
-`begin_parallel_phase()` / `finalize_parallel_phase()`, et le travail de fin de région est fait
-par le **maître**, après la région : c'est là qu'une étape séquentielle coûteuse se voit
-d'abord (les autres threads attendent dans `gomp_barrier_wait_end`).
+compression). Sans OMPT (libgomp), `CHUNK_PHASES` décide : `auto` fait les mêmes appels depuis les
+points d'entrée de la libgomp, `between` n'en demande aucun, et avec `manual`, le défaut, le code
+appelant encadre ses régions par `begin_parallel_phase()` / `finalize_parallel_phase()`
+([getting_started_fr.md](getting_started_fr.md), section 5). Le travail de fin de région est mené
+par le **maître**, après la région : les opérations différées restantes et la passe de compression
+tournent sur une équipe, chaque rang sur ses propres listes ; le reste est séquentiel, et c'est là
+qu'une étape coûteuse se voit d'abord (les autres threads attendent dans `gomp_barrier_wait_end`).
 
 ---
 
@@ -385,21 +397,25 @@ Quand la liste d'un thread dépasse une taille seuil
 (`get_size_max_number_of_chunk_to_check_compress()`), elle est marquée **« dangereuse »**.
 Après sa prochaine écriture réussie, c'est **ce thread** qui lance la passe, sur son chemin
 lent (`run_slow_path` → `perform_compression`). Les passes ont aussi lieu en fin de phase
-parallèle.
+parallèle ; avec `CHUNK_PHASES=between`, seulement entre les régions.
+
+`compress()`, hors région, vide les listes de candidats, puis parcourt le tableau à la recherche des
+chunks uniformes qu'aucune écriture n'avait mis en liste. Dans une région, il ne fait que ce
+parcours, partagé par l'équipe ; avec `CHUNK_PHASES=between`, il n'y fait rien.
 
 ### 8.4 La passe : `make_block_compression_impl`
 
 ```mermaid
 flowchart TD
-    A["items (rang, second_value)"] --> B["protocole du compresseur<br/>(CompressionManager::start)"]
+    A["liste (rang, second_value)"] --> B["vidage en cours : renoncer,<br/>sinon steal_mark de chaque candidat,<br/>puis protocole du compresseur<br/>(CompressionManager::start)"]
     B --> C["pour chaque entrée : figer la taille<br/>du chunk (n_elems de l'entrée)"]
-    C --> D["classify_candidate : parcourir le chunk"]
-    D -->|"tout = first_value"| E["items compressible_to_first"]
-    D -->|"tout = second_value"| F["items compressible_to_second"]
-    D -->|"sinon"| G["rien (drapeau remis à zéro)"]
+    C --> D["classify_candidate : parcourir le chunk,<br/>puis queue_flag::hand_back"]
+    D -->|"tout = first_value"| E["liste compressible_to_first"]
+    D -->|"tout = second_value"| F["liste compressible_to_second"]
+    D -->|"sinon"| G["rien : reste matérialisé"]
     E --> H["clear : rendre le tampon,<br/>values -> first_value_buffer_"]
     F --> I["clear : rendre le tampon,<br/>values -> second_value_buffers[second_index]"]
-    H --> J["remettre les drapeaux à zéro,<br/>vider la items, finish()"]
+    H --> J["lever les marques et les drapeaux :<br/>écrit entre-temps -> remis en liste,<br/>sinon retiré de la liste, finish()"]
     I --> J
     G --> J
 ```
@@ -427,10 +443,11 @@ toute la passe.
 Les tampons de chunks viennent de `fast_allocators` : des **arènes de blocs** (slabs) par
 rang et par taille de chunk, avec des **listes de réutilisation** alimentées par les
 compressions. Un tampon libéré par un autre rang que son propriétaire est mis de côté
-(« parked ») puis rendu à sa réserve d'origine. Les tableaux assez gros (au-delà de
-`alloc_affinity_min_bytes`, 16 Mio par défaut) peuvent avoir leur propre jeu d'allocateurs
-(clé d'affinité), ce qui permet de restituer leur mémoire d'un bloc quand ils sont
-reconstruits ou détruits ; les slabs vides sont alors rendus au système.
+(« parked ») puis rendu à sa réserve d'origine. Les tableaux assez gros (dont les objets chunk
+occupent au moins `alloc_affinity_min_bytes`, 16 Mio par défaut) peuvent avoir leur propre jeu
+d'allocateurs (clé d'affinité), ce qui permet de restituer leur mémoire d'un bloc quand ils sont
+reconstruits ou détruits ; les slabs vides retournent alors à l'arène des valeurs, toujours
+résidents, pour les allocations suivantes.
 
 Pour `zero_or_value`, ce jeu n'est créé qu'au **premier rechunk** du tableau (affinité paresseuse) :
 chaque jeu coûte un slab entamé par rang et par taille, soit ~780 Mio sur les 16 tableaux de
@@ -456,8 +473,8 @@ décision du **décideur** (`ChunkSizeAdvisor::analyze`, qui estime la mémoire 
 3. construire un **tableau temporaire** à la nouvelle taille (initialisation des chunks en
    parallèle) ;
 4. le **remplir en parallèle** par tranches (`rechunk_refill`, ordonnancement
-   `guided,16`) : une tranche dont toutes les sources
-   sont à la première valeur est sautée ; sinon les valeurs sont relues puis réécrites par
+   `guided,16`) : un nouveau chunk dont toutes les sources
+   sont à la première valeur est sauté ; sinon les valeurs sont relues puis réécrites par
    `copy_range`, et un nouveau chunk dont toutes les sources étaient compressées est
    **replié** tout de suite (`compress()` de la variante sur ce chunk, qui refuse si les
    constantes des sources diffèrent) ;
@@ -471,8 +488,8 @@ pas seulement vidé. Pour `zero_or_value`, ce sont
 les indicateurs « en liste de compression » (un octet par chunk), libérés à la fin de
 `clear_core()`, après la purge des candidats. Le seuil de déclenchement des passes de
 compression et le budget des réserves, qui dépendent du nombre total de chunks, sont
-recalculés à la destruction comme à la création. Le décideur, ses critères et les résultats
-mesurés sont décrits dans [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md).
+recalculés à la destruction comme à la création. Les refus de `rechunk_to()`, le décideur, ses
+critères et les résultats mesurés sont décrits dans [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md).
 
 `CHUNK_LOG=rechunk=debug` affiche le temps de chaque phase, `CHUNK_LOG=memory=debug` les
 compteurs de repliement.
@@ -531,7 +548,8 @@ le laisser sur le chemin élément par élément :
   sinon à jour écriture par écriture (`internal::resync_counters`, comme le compte des zéros de
   `zero`).
 
-Seul `bool` (chunks compactés bit à bit) reste sur le chemin élément par élément.
+Seul `Array<bool>` reste sur le chemin élément par élément ; `BitArray` (chunks compactés bit à bit) a
+le sien, qui écrit des mots entiers.
 
 **La décision de mise en file dans les formes `_mt`** ne lit jamais un élément qu'un autre
 thread peut être en train d'écrire, sauf sur `zero_any`. Pour `zero` et `zero_or_value`, elle ne regarde que

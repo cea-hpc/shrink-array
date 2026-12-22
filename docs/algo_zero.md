@@ -33,10 +33,10 @@ The library: `shrink_array::zero` (it defines `CHUNK_VARIANT_ZERO`). Code: `chun
 
 The chunk object is 16 bytes (in threaded builds, OpenMP or std, where the zero counter of the sequential
 mode is an empty type, see §4), plus one "already in compression list" byte and two
-bytes of the *dirty bitset* (one bit, in a 64-bit word padded to 128 bytes). With no second value, `zero` has **no type or value
-metadata** per chunk: it is the variant with the least metadata, and the one whose
-memory is most made up of **materialised data**. On `shrink_bench` at 64 threads,
-about 38 GB of its 40 GB is data.
+bytes of the *dirty bitset* (one bit, in a 64-bit word padded to 128 bytes; one byte on AArch64,
+where the padding is 64 bytes). With no second value, `zero` has **no type or value metadata** per
+chunk: it is the variant with the least metadata, and the one whose memory is most made up of
+**materialised data**. On `shrink_bench` at 64 threads, about 38 GB of its 40 GB is data.
 
 ## 3. Read and write
 
@@ -140,6 +140,11 @@ What differs from `zero_or_value`: one candidate list per rank
 hence a single output list. Sequential builds have no pass (`make_block_compression` is empty
 there): the zero counter compresses (§4).
 
+At the end of a phase no thread writes any more: each rank compresses its list chunk by chunk
+(`compress_sweep_rank`), with neither reservations nor `CompressionManager::start()`. Outside a
+region, `compress()` drains the lists, then compresses the zero chunks that no write had queued;
+inside one, it only takes the calling thread's candidates (nothing with `CHUNK_PHASES=between`).
+
 ## 6. The trigger threshold
 
 It is `total_chunk_create / (100 × number of threads)`, with a floor of 100 candidates
@@ -159,9 +164,9 @@ frequency of the passes.
 The general sequence is the one in [adaptive_rechunk.md](adaptive_rechunk.md) §4. Two
 differences stem from the volume of data in `zero`:
 
-- **the rebuild in slices** (16): each slice
+- **the rebuild in slices** (16 at most): each slice
   frees the old chunks it has copied, and between two slices, the reserves of the
-  old size are drained and the emptied slabs given back to the system. Peak of the
+  old size are drained and the emptied slabs recycled for the next slice. Peak of the
   rebuild at 64 threads: +6.9 GB in one pass, +1.7 GB in 16 slices;
 - **eager affinity by default**: each large array has its own slabs from its
   creation, so that the slices can really empty them. With lazy affinity, the

@@ -37,9 +37,9 @@ that of the linked library (`shrink_array::zero_any`, ...); `chunk_config::use_z
 An element reads back the bits written: values compare with `same_value()`, bit by bit for
 `float`, `double`, `std::complex` and `std::array` (`-0.0` is not `+0.0`), with `==` for the
 members of an aggregate. `ValueIdentity<T>` (`chunk/value_identity.h`) is the customisation
-point that changes this for a type: specialise it, or write `CHUNK_VALUE_IDENTITY(Point3, x, y,
-z);` after the type, every member in order, to keep the sign of a zero member
-([getting started](getting_started.md)).
+point that changes this for a type: specialise it (with a `less()` too for `zero_or_value`), or
+write `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` after the type, every member in order, to keep the
+sign of a zero member ([getting started](getting_started.md)).
 
 ## 3. Container operations
 
@@ -59,12 +59,14 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | append | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** only past the capacity, which then doubles |
 | replace **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
 | iterate | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | const random-access iterators, by value |
-| compress **(S)** | `compress()` | a full compression pass now: the queued chunks, then a scan of the whole array for the constant chunks no write had queued. Inside a parallel region (each thread on its own array): no scan, and for `zero::Array` and `zero_any::Array` the chunks that thread queued. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) takes the queued chunks of every array, without the scan |
-| free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` uses any more, so that their identifiers are reused; returns how many (`zero_any::Array`); a sequential point over **every** array of the type, see below |
+| compress **(S)** | `compress()` | a full compression pass now: the queued chunks, then a scan of the whole array for the constant chunks no write had queued. Inside a parallel region, `zero::Array` and `zero_any::Array` (each thread on its own array): no scan, the chunks that thread queued. `zero_or_value::Array`: the whole team calls it on the same array, shares the scan, and leaves the queued chunks to the next pass; no other thread may write the array until the whole team has returned. With `CHUNK_PHASES=between` it does nothing inside a region. `make_block_compression()` takes the queued chunks without the scan, and is refused inside a region. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) takes the queued chunks of every array, without the scan |
+| free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` or `pattern::Array<T>` uses any more, so that their identifiers are reused; returns how many (`zero_any::Array`; `pattern::Array`, whose unused motifs are freed too); a sequential point over **every** array of the type, see below |
 | statistics | `stats()`, `written_chunk_count()` | percentage and number of chunks holding a buffer (with `CHUNK_LOG=compress=info`, each array also logs one line when it is destroyed) |
-| geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones) |
+| geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones); outside any region only: refused inside one, with a warning |
 
-`zero_or_value` only: `set_second_value(v)` **(S)**, before the writes, and `second_value()`.
+`zero_or_value` only: `set_second_value(v)` **(S)**, best before the writes, and `second_value()`.
+On a written array, the chunks compressed to the former second value get their buffers back;
+`set_second_value(T{})` returns to no second value.
 
 `zero_any` only: `Array(n, CompressOnly{v1, v2, ...})` -- or `CompressOnly(values)` from a
 `std::vector`, a `std::span` -- restricts the values a chunk may be compressed to: `T{}` and those
@@ -79,9 +81,10 @@ and a re-chunk take it; `resize()`, `assign()` and `clear()` keep it; `import_ar
 `compress_only_values()` returns it (empty: no restriction).
 
 **`reclaim_second_values()`: a precondition over the whole type.** The other **(S)** operations
-concern one array; this one is static and frees second values for every `zero_any::Array<T>` of the
-program, regardless of their index type. While it runs, **no thread may write to or compress any
-`zero_any::Array<T>`**, not only the arrays the caller owns: in a program where several modules keep
+concern one array; this one is static and frees second values for every `zero_any::Array<T>` and
+`pattern::Array<T>` of the program, which share them, regardless of their index type. While it
+runs, **no thread may write to or compress any `zero_any::Array<T>` or `pattern::Array<T>`**, not
+only the arrays the caller owns: in a program where several modules keep
 their own `zero_any::Array<double>`, the sequential point must hold for all of them.
 
 - *Outside the contract, the error is silent*: a chunk compressed while the reclaim runs can keep an
@@ -162,7 +165,7 @@ took 0.42 to 0.60 s element by element and 0.018 to 0.022 s through `copy_range`
 
 | call | context |
 |---|---|
-| `fill_range(a, first, last, v)` | sequential: `[first, last)` set to `v` |
+| `fill_range(a, first, last, v)` | sequential: `[first, last)` set to `v`; a last argument `assume_drained` (`copy_range` too) skips the flush of the array's deferred writes, for a caller that has already done it |
 | `copy_range(a, first, last, src_first)` | sequential: `[first, last)` copied from an iterator, which must not read `a` (no overlap handling: an iterator into `a` reads elements already overwritten) |
 | `fill_range_mt(a, first, last, v)` | callable by several threads at once, on disjoint ranges (a chunk may be shared) |
 | `copy_range_mt(a, first, last, src_first)` | `copy_range`, callable as `fill_range_mt` is; the source must not read `a` either |
@@ -194,25 +197,26 @@ Every variant and element type but `Bit` (BitArray). Call them after the phase, 
 
 `chunk/phases.h`. Needed when `build_config::needs_explicit_phases` (no OMPT tool: GCC's libgomp,
 the std backend, the serial one); no-ops with the OMPT tool, and not needed with GCC's libgomp in a
-library built with `CHUNK_PHASES=auto`, which makes them. In a serial build
-`begin_parallel_phase()` does nothing, but `finalize_parallel_phase()` drains the compression
-backlog of `zero_any` and `pattern`: call it after the writes, or chunks made constant stay
-materialised.
+library built with `CHUNK_PHASES=auto`, which makes them, or `between`, which compresses outside
+the regions only (`needs_explicit_phases` stays true there: the calls are allowed, not needed). In
+a serial build `begin_parallel_phase()` does nothing, but `finalize_parallel_phase()` drains the
+compression backlog of `zero_any` and `pattern`: call it after the writes, or chunks made constant
+stay materialised.
 
 | call | where |
 |---|---|
 | `begin_parallel_phase()` | inside a parallel region, by every thread, before its first access |
 | `finalize_parallel_phase()` | after the region, once |
 | `compress_all()` | outside any region, while no thread writes: compresses every array's queued chunks. The only call a build with `CHUNK_PHASES=between` may need, where the library does not see the regions' ends; the same as `finalize_parallel_phase()` |
-| `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | the same, split: the first inside the region (it emits a barrier), the second after it |
-| `finalize_barrier_phase()` | inside a region, after an explicit `omp barrier`: makes the writes before it visible after it |
-| `parallel_phase([n,] body)` | instead of the first two: a parallel region (`n` threads, or the runtime's) running `body` on every thread, with `begin_parallel_phase()` before it and `finalize_parallel_phase()` after the region; the worksharing goes in `body`: `pmp::current_team().for_static(first, last, f)` on every backend, or an `omp for` in an OpenMP build only (the std backend runs `body` on every rank with the pragma gone) |
+| `finalize_parallel_phase_only_flush()` + `finalize_parallel_phase_after_flush()` | the same, split: the first inside the region (it emits a barrier), the second after it. OpenMP backend only: with the std backend, `finalize_parallel_phase()` |
+| `finalize_barrier_phase()` | inside a region, after an explicit `omp barrier`: makes the writes before it visible after it. OpenMP backend only |
+| `parallel_phase([n,] body)` | instead of the first two: a parallel region (`n` threads, or the runtime's) running `body` on every thread, with `begin_parallel_phase()` before it and `finalize_parallel_phase()` after the region; the worksharing goes in `body`: `pmp::current_team().for_static(first, last, f)`, or `for_static_chunks(first, last, chunk, f)` for round-robin blocks, on every backend, or an `omp for` in an OpenMP build only (the std backend runs `body` on every rank with the pragma gone) |
 | `tbb::parallel_for(...)` | a TBB program, std or serial backend (`chunk/tbb_adaptor.h`): the arguments of `oneapi::tbb::parallel_for`, with `begin_parallel_phase()` before every piece and `finalize_parallel_phase()` after the call; `tbb::phase_body(body)` (a `tbb::PhaseBody`) is the piece wrapper alone, for a `oneapi::tbb::parallel_for` nested in the body |
 
 A `begin_parallel_phase()` with no `finalize_parallel_phase()` since the previous region stops
-the program, in every build, and so does a deferred write in a region by a thread that did not
-call `begin_parallel_phase()` (a bare `#pragma omp parallel`): the values never come out wrong
-without a message.
+the program, in every build where the program makes these calls, and so does a deferred write in a
+region by a thread that did not call `begin_parallel_phase()` (a bare `#pragma omp parallel`): the
+values never come out wrong without a message.
 
 The application's own threads (`std::thread`, TBB) need the std backend (`CHUNK_THREADS=std`):
 every thread that writes calls `begin_parallel_phase()` before its first write, and one thread
@@ -248,9 +252,9 @@ threads with these rather than with `omp_get_*`, so that the program builds with
 |---|---|---|
 | `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estimates the array's memory at each candidate size; read-only, at a quiescent point |
 | `RechunkDecider` with `RechunkPolicy` | `chunk/rechunk_decider.h` | decides, tick after tick, whether a re-chunk is worth it |
-| `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)**; `RechunkPolicy::dry_run` is `true` by default: only the verdict is logged until the program sets it to `false` |
+| `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)**, outside any region; `RechunkPolicy::dry_run` is `true` by default: only the verdict is logged until the program sets it to `false` |
 | `decider.print_rechunk_log()` | | the table of the re-chunks performed |
-| `a.rechunk_to(n)` **(S)** | | re-chunk one array to `n` elements per chunk |
+| `a.rechunk_to(n)` **(S)** | | re-chunk one array to `n` elements per chunk, outside any region |
 | `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a no-op in a static build |
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the process-wide chunk size, before `Runtime::init()`: the first geometry |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the size the calling thread's next chunk allocations are routed to; the library sets it before each allocation. Not a new array's geometry: arrays are born at `set_active_chunk_size()`, `a.set_chunk_size(n)` sets an empty one's |
@@ -266,10 +270,12 @@ The policy, its defaults and the measured results: [adaptive_rechunk.md](adaptiv
 | `build_config::threaded` | the library runs threads (`CHUNK_THREADS` `openmp` or `std`) |
 | `build_config::has_ompt` | built with the OMPT tool |
 | `build_config::automatic_phases` | the library makes the phase calls from libgomp's regions and barriers (`CHUNK_PHASES=auto`) |
-| `build_config::needs_explicit_phases` | the program makes the phase calls: neither of the two above |
+| `build_config::needs_explicit_phases` | the program makes the phase calls: neither of the two above (true as well with `CHUNK_PHASES=between`, where an OpenMP program can leave them out) |
 | `build_config::chunk_dynamic` | dynamic geometry (`_dyn` library) |
 | `chunk_config::use_zero`, `chunk_config::use_zero_or_value`, `chunk_config::use_zero_any` | the variant |
 | `chunk_config::use_second_value` | `zero_or_value` or `zero_any`: the arrays have a second value |
+| `chunk_config::embedded_compression` | chunks are compressed during the parallel regions; false with `CHUNK_PHASES=between` (a serial build: always true) |
+| `chunk_config::compress_at_region_end` | `CHUNK_PHASES=between` with GCC's libgomp: the library compresses at the end of the regions |
 | `chunk_config::stats` | `CHUNK_STATS` build |
 
 Environment variables and build options: [environment_variables.md](environment_variables.md).
@@ -292,7 +298,7 @@ advisor applies:
 | `CHUNK_LOG=warn,rechunk=info` | the levels: a bare level for every channel, `channel=level` for one, left to right; `off` writes nothing but the fatal failures |
 | `CHUNK_LOG_FILE=path` | the file the lines are appended to instead of stderr (`%p`: the process id) |
 | `logging::configure("warn,rechunk=debug")` | the same specification from the code, on top of `CHUNK_LOG`; returns the number of items not understood |
-| `logging::set_sink(fn, user)` | hands every record (level, channel, message, source location) to `fn` -- the program's own logger -- instead of stderr; `nullptr` restores stderr. A record can arrive at exit: the sink must outlive it, or be removed first |
+| `logging::set_sink(fn, user)` | hands every record (level, channel, message, source location) to `fn` -- the program's own logger -- instead of stderr; `nullptr` restores the default (stderr, or `CHUNK_LOG_FILE`). A record can arrive at exit: the sink must outlive it, or be removed first |
 
 What a program asks for explicitly -- the diagnostics `print_all_reuse_pool_breakdown()` and
 `gc_mark_report()`, outside the versioned interface (their output and names can change) -- is

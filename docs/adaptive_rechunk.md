@@ -37,7 +37,8 @@ memory (metadata + materialised data).
 The candidates: the powers-of-two ratios (S×2 to S×16, S÷2 and S÷4), and between those
 bounds every multiple of 64 whose C / 64 has at most `Options::grid_bits` significant bits
 (`RechunkPolicy::advisor_grid_bits`, `--rechunk_grid_bits` in the benchmark; 2 by default: 192, 384, 768, 1536...: steps of 50% at most; 3 adds
-320, 448, 640, 896...: steps of 25%).
+320, 448, 640, 896...: steps of 25%). None but the current size is ever below 64
+(`Options::min_size`), and none is above `const_buffer_size`, the largest size `rechunk_to()` accepts.
 Each row cuts the array into windows of C elements, read from the current chunks:
 
 - a window **inside a run of chunks compressed to the same constant** is compressed: counted
@@ -91,7 +92,7 @@ them as options (in brackets):
 | `max_backoff_ticks` | 8 | an array whose verdict is a settled "no move" (already optimal, gain below the threshold) is analysed again after 2, 4, then up to 8 ticks; any other verdict brings it back to every tick (`--rechunk_backoff_max`, 0 or 1 disables) |
 | `advisor_grid_bits` | 2 | the advisor's candidate sizes between the powers of two, see §2 (`--rechunk_grid_bits`) |
 | `trace_array` | empty | the per-array traces (`churn` line of `CHUNK_LOG=rechunk=debug`, advisor table of `CHUNK_LOG=advisor=debug`) for this array only; empty: every array (`--rechunk_trace_array`) |
-| `force_size`, `force_at`, `force_toggle`, `force_alt` | 0, 0, off, 64 | tests: re-chunk every array to `force_size` from iteration `force_at`, whatever the advisor says; `force_toggle` alternates with `force_alt` at every tick (`--force_rechunk`, `--force_rechunk_at`, `--force_rechunk_toggle`, `--force_rechunk_alt`) |
+| `force_size`, `force_at`, `force_toggle`, `force_alt` | 0, 0, off, 64 | tests: re-chunk every array to `force_size` from iteration `force_at`, whatever the advisor says; `force_toggle` alternates with `force_alt` at every tick; ignored under `dry_run` (`--force_rechunk`, `--force_rechunk_at`, `--force_rechunk_toggle`, `--force_rechunk_alt`) |
 
 A coarsening is accepted if **either** of two branches passes: the
 **metadata** branch (metadata gain above its floor, and enough throughput given
@@ -134,31 +135,39 @@ measurement on unchanged data and the ability to go back.
    up to 640 MB of touched pages per array);
 4. **flush+swap**: swap identities between the old and the new storage;
 5. **tmp teardown**: destroy the old storage;
-6. **old-pool drain**: drain the pools of the old size and return the
-   slabs that have become empty to the system.
+6. **old-pool drain**: drain the pools of the old size;
+7. **slab sweep**: hand the slabs that have become empty back to the value arena, still
+   resident: later rechunks and writes reuse them without a page fault.
+   `CHUNK_RECHUNK_SWEEP_ADVISE=1` returns their pages to the system instead
+   ([developer_settings.md](developer_settings.md)).
+
+`rechunk_to()` refuses, with a warning, a call inside a parallel region or an invalid size (neither
+a power of two nor a multiple of 64, or too large). If its tables cannot be allocated it throws
+`std::bad_alloc` and the array keeps its elements and its chunk size; `RechunkDecider` then gives
+the rechunk up with a warning ([api.md](api.md), section 3).
 
 Every variant frees each old chunk as soon as it has been copied (`release_buffer()`: the
 buffer back to the pool, the chunk to the first constant; a chunk at a second constant
-points at a shared array and is left alone) and, with the fast allocator under threads,
-rebuilds **in slices** (16; `BitArray`, bit-packed, keeps one pass). Between
-slices, the pools of the old
-size are drained and the emptied slabs returned to the system, including in the **shared
-pool** when the old storage lives there: without this, the old storage's memory
-stayed allocated until the end of the rebuild (on `rechunk_validation`, rebuild peak
-78 → 22 MB). Measured on `zero` at 64 threads: peak of +6.9 GB in one pass,
-+1.7 GB with 16 slices. On `zero_or_value` (x86-64, 2 threads, 10^8 elements, 1,000
-iterations, three runs each, November 2026) the run's peak goes from 1,772 to 1,724 MB: a
-rechunk of a storage that has its own slabs adds 0 to 60 MB instead of 65 to 196 MB. An
-array's first rechunk still starts from the shared pool (lazy affinity, section 5), whose
-slabs do not empty; the eager mode did no better there (peak 1,732 MB). `zero_any`'s peak,
-on this benchmark, is the initialisation's: its rechunks materialise little.
+points at shared data and is left alone) and, with the fast allocator under threads,
+rebuilds **in slices** (16 at most, fewer for a small array; `BitArray`, bit-packed, keeps one
+pass). Between slices, the pools of the old size are drained and the emptied slabs recycled for the
+next slice, including in the **shared pool** when the old storage lives there: without this, the old
+storage's memory stayed allocated until the end of the rebuild (on `rechunk_validation`, rebuild
+peak 78 → 22 MB). Measured on `zero` at 64 threads: peak of +6.9 GB in one pass, +1.7 GB with 16
+slices. On `zero_or_value` (x86-64, 2 threads, 10^8 elements, 1,000 iterations, three runs each,
+November 2026) the run's peak goes from 1,772 to 1,724 MB: a rechunk of a storage that has its own
+slabs adds 0 to 60 MB instead of 65 to 196 MB. An array's first rechunk still starts from the shared
+pool (lazy affinity, section 5), whose slabs do not empty; the eager mode did no better there (peak
+1,732 MB). `zero_any`'s peak, on this benchmark, is the initialisation's: its rechunks materialise
+little.
 
 ## 5. Per-array allocators (affinity)
 
 An array whose metadata exceeds 16 MiB (`CHUNK_ALLOC_AFFINITY_MIN_BYTES`) can
 have its **own set of allocators** (an affinity key), per rank and per size. Its
 buffers then share no slab with any other array: when it is rebuilt or
-destroyed, its slabs empty completely and are returned to the system.
+destroyed, its slabs empty completely and go back to the value arena, where later allocations
+reuse them.
 
 The price: one partly used slab per (rank, array, size) triple. With the 1 MiB slabs of the
 former sixteen-page floor (64 KiB pages), this was ~780 MiB over the 16 arrays of the benchmark at

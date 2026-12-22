@@ -10,9 +10,9 @@
 > [variables_environnement_fr.md](variables_environnement_fr.md).
 >
 > Sauf mention contraire, une variable est lue une seule fois, et `0` ou une valeur vide équivaut à
-> son absence -- sauf pour les traces du §2 marquées *définie*, actives dès qu'elles sont définies
-> (même à `0`), et pour les variables dont la ligne dit ce que fait `0`. Une variable qui n'est pas
-> lue est ignorée sans message : en cas de doute, vérifier avec
+> son absence -- sauf pour `NO_IO`, `COMPRESS`, `BLK_HUGE` et `CHUNK_VALIDATION_CHILD`, actives dès
+> qu'elles sont définies (même à `0`), et pour les variables dont la ligne dit ce que fait `0`.
+> Une variable qui n'est pas lue est ignorée sans message : en cas de doute, vérifier avec
 > ``grep -rn '"NOM"' chunk fast_allocators examples``.
 >
 > **Dates de retrait.** Un interrupteur qui garde un ancien comportement, ou un choix qu'aucun build
@@ -30,11 +30,11 @@ programme renseigne les champs, et `shrink_bench` les expose en options (§4). V
 
 | variable | défaut | effet |
 |---|---|---|
-| `CHUNK_RECLAIM_THREADS` | 1 | threads qui émettent les `madvise` d'un balayage ; `0` : `omp_get_max_threads()`. Sur Milan (64 threads), `0` est 3,5 % plus rapide pour `zero_or_value` et identique pour les autres variantes ; il reste à 1 tant qu'il n'est pas mesuré sur Grace, où 288 threads les émettraient |
+| `CHUNK_RECLAIM_THREADS` | 1 | threads qui émettent les `madvise` d'un balayage ; `0` : la taille d'équipe du backend (`max_threads()`). Sur Milan (64 threads), `0` est 3,5 % plus rapide pour `zero_or_value` et identique pour les autres variantes ; il reste à 1 tant qu'il n'est pas mesuré sur Grace, où 288 threads les émettraient |
 | `CHUNK_SECOND_VALUE_ID_LIMIT` | non défini | crochet de test : abaisse le nombre d'identifiants du registre des secondes valeurs de `zero_any` (sinon la capacité de la région), et dimensionne la table des valeurs en conséquence, pour qu'un test de validation atteigne la limite du registre avec quelques valeurs (`second_value_registry_validation`, `second_value_reclaim_validation`) ; ne peut que l'abaisser |
-| `CHUNK_RECHUNK_SWEEP_ADVISE` | non défini | géométrie dynamique : un rechunk rend au noyau (`madvise`) les slabs vides de l'ancienne géométrie, au lieu de les garder résidents dans l'arène des valeurs pour les allocations suivantes, comme autrefois. Désactivé par défaut : sur Turin, 128 threads, zero_or_value int64 dyn `--multiply 10`, ce conseil coûtait ~89 M défauts de page pour ~336 Gio par run (un TLB shootdown par suite de slabs, puis un défaut et une mise à zéro par le noyau pour chaque page réutilisée) |
+| `CHUNK_RECHUNK_SWEEP_ADVISE` | non défini | géométrie dynamique : un rechunk rend au noyau (`madvise`) les slabs vides de l'ancienne géométrie, au lieu de les garder résidents dans l'arène des valeurs pour les allocations suivantes. Désactivé par défaut : sur Turin, 128 threads, zero_or_value int64 dyn `--multiply 10`, ce conseil coûtait ~89 M défauts de page pour ~336 Gio par run (un TLB shootdown par suite de slabs, puis un défaut et une mise à zéro par le noyau pour chaque page réutilisée) |
 | `CHUNK_DEFERRED_POOL_KB` | 64 | taille des slabs des pools d'écritures différées, en Kio (les slabs d'opérations ne sont jamais rendus : plus gros, moins d'appels à l'allocateur mais plus de mémoire résidente) |
-| `CHUNK_PMP_JOIN_US` | 5000 | backend std avec les équipes de la bibliothèque sur TBB (`shrink_array::tbb::use_tbb_for_library_teams()`) : combien de temps une équipe attend que ses tâches TBB démarrent, en microsecondes ; celles qui ont démarré font l'équipe (un seul thread, l'appelant, au pire), une tâche plus tardive repart aussitôt. 5 ms plutôt que 200 µs : sinon une tâche en retard est prise puis abandonnée par un worker TBB pendant la région suivante du programme (144 threads : 79,5 s -> 50,9 s sur le banc TBB) |
+| `CHUNK_PMP_JOIN_US` | 5000 | backend std avec les équipes de la bibliothèque sur TBB (`shrink_array::tbb::use_tbb_for_library_teams()`) : combien de temps une équipe attend que ses tâches TBB démarrent, en microsecondes ; celles qui ont démarré font l'équipe (un seul thread, l'appelant, au pire), une tâche plus tardive repart aussitôt ; `0` : pas d'attente. 5 ms plutôt que 200 µs : sinon une tâche en retard est prise puis abandonnée par un worker TBB pendant la région suivante du programme (144 threads : 79,5 s -> 50,9 s sur le banc TBB) |
 | `CHUNK_PMP_SPIN_US` | 1000 | backend std : durée pendant laquelle un thread qui attend à une barrière d'équipe, à sa fin ou l'équipe suivante tourne en attente active avant de s'endormir, en microsecondes (le blocktime d'OpenMP) ; `0` : s'endort tout de suite. Attente active : à 160 threads, le vidage aux frontières de tranches du rechunk est passé de 2,45 s à l'ordre des 0,24 s du build OpenMP |
 
 `python/ab_settings_campaign.py` mesure un tel réglage contre les défauts (temps de calcul,
@@ -58,7 +58,7 @@ active tous, et avec eux les compteurs de l'arène et d'OMPT, qui coûtent un pe
 
 | réglage | ce qu'il affiche |
 |---|---|
-| `CHUNK_LOG=rechunk=info` | les décisions du décideur (``decide <tableau>: re-chunk S=.. -> S'=.. ... [APPLIED]``, ou `[dry-run] would re-chunk`) |
+| `CHUNK_LOG=rechunk=info` | les décisions du décideur (``decide <tableau>: re-chunk S=.. -> S'=.. ... [APPLIED]``, ou `[dry-run] would re-chunk`), la durée de chaque rechunk (`done`) ou le fait qu'il n'a pas été fait, les rechunks forcés, et les tableaux dont le grossissement est désactivé après un gain inférieur à la prévision (`learn`) |
 | `CHUNK_LOG=rechunk=debug` (autrefois `CHUNK_RECHUNK_TRACE`, et `CHUNK_RECHUNK_CHURN` pour le churn) | en plus, les verdicts d'attente, pour chaque rechunk la durée des phases et des tranches, et à chaque passage, par tableau analysé, les matérialisations depuis le passage précédent et une estimation du coût passager qu'elles impliquent (ligne `churn`) ; pour zero_any (et pattern), une ligne `teardown split` découpe la phase `tmp teardown` de chaque rechunk en ses étapes (vidage, candidats, passe terminale, région de rangement, libération du registre, tables de métadonnées, vidage de la clé, retrait du registre, libération de `chunk_list_`, reste) |
 | `CHUNK_LOG=rechunk=trace` (autrefois `CHUNK_RECHUNK_TRACE_SLICES`) | en plus, la mémoire à chaque tranche de la reconstruction de `zero` |
 | `CHUNK_LOG=memory=info` (autrefois `CHUNK_RECHUNK_MEMTRACE`) | à chaque passage de l'advisor : mémoire exacte, dont la part résidente de l'arène des tampons |
@@ -66,7 +66,7 @@ active tous, et avec eux les compteurs de l'arène et d'OMPT, qui coûtent un pe
 | `CHUNK_LOG=advisor=info` | builds de vérification : à la destruction d'un tableau, la taille de chunk qui aurait pris le moins de mémoire, quand elle en économise au moins 10 % |
 | `CHUNK_LOG=advisor=debug` (autrefois `CHUNK_ADVISOR_TABLE`) | en plus, la table complète de l'advisor de chaque tableau analysé, à chaque passage |
 | `CHUNK_LOG=affinity=debug` (autrefois `CHUNK_AFFINITY_TRACE`) | chaque jeu d'allocateurs par tableau créé (clé, taille, budget) |
-| `CHUNK_LOG=compress=info` | builds de vérification : les blocs restant à compresser après le dernier vidage, et les blocs constants de `zero_any` jamais mis en file ; ce que `compress()` a trouvé sans qu'aucune écriture l'ait mis en file (zero_or_value::Array, zero_any::Array) ; `compress=debug` ajoute le détail par chunk de zero_or_value::Array |
+| `CHUNK_LOG=compress=info` | tout build : à la destruction d'un tableau, son bilan de compression (et le nombre de secondes valeurs de `zero_any`) ; les chunks uniformes que `compress()` de `zero_any` a trouvés sans qu'aucune écriture les ait mis en file. Builds de vérification, en plus : les blocs restant à compresser après le dernier vidage, et les blocs constants de `zero_any` jamais mis en file ; ce que `compress()` a trouvé sans qu'aucune écriture l'ait mis en file (zero_or_value::Array, zero_any::Array) ; `compress=debug` ajoute le détail par chunk de zero_or_value::Array et, sous OpenMP, une ligne `dekker:` par phase (sa part passée dans `membarrier()`, la forme de la suivante) |
 | `CHUNK_LOG=arena=info` (autrefois `CHUNK_ARENA_REPORT`) | le bilan de l'arène des tampons à chaque point de vidage (slabs distribués, rendus au système ; sa ligne `partial`, les pages libres rendues des slabs encore utilisés ; ses lignes `freepath`, comptées seulement à ce niveau) |
 | `CHUNK_LOG=recycle=debug` / `recycle=trace` (autrefois `CHUNK_RECYCLE_TRACE`) | builds de vérification : les blocs étrangers que le pool des écritures différées abandonne, à intervalles doublants / une ligne par bloc |
 | `CHUNK_LOG=ledger=info` (autrefois `CHUNK_LEDGER_REPORT`) | le rapport du registre des blocs (builds avec registre), à la sortie |
@@ -74,6 +74,7 @@ active tous, et avec eux les compteurs de l'arène et d'OMPT, qui coûtent un pe
 | `CHUNK_LOG=compress=info` dans `shrink_bench` (autrefois `CHUNK_CST2_PROBE`) | `zero_any` : en plus, le rapport du registre des secondes valeurs à chaque passage de l'advisor (`gc_mark_report()`) |
 | `CHUNK_SECOND_VALUE_RECLAIM` | `zero_any`, `N` : toutes les N itérations, libère les secondes valeurs qu'aucun chunk n'utilise plus (`reclaim_second_values()`) et affiche leur nombre, puis pour chaque type les identifiants en usage face à la capacité, libres, les libérations et les refus (`second_value_stats()`) (banc, tout build) |
 | `ALLOC_TOKEN_REPORT` | les builds `CHUNK_SANITIZER=token` impriment toujours, à la sortie, les allocations par jeton (les 40 plus grosses) ; elle en fixe le nombre : `0` aucune, `N` les N plus grosses, `all` toutes |
+| `CHUNK_LOG=alloc=info` | une ligne quand la bibliothèque démarre avec le fast allocator, avec son seuil d'affinité |
 | `CHUNK_LOG=alloc=trace` (autrefois `FAST_ALLOC_TRACE`) | une ligne `munmap` par slab vidé que la réserve d'un pool ne garde pas et qui est libéré |
 
 Les traces par tableau (la ligne `churn`, la table de l'advisor) couvrent tous les tableaux que
@@ -95,8 +96,14 @@ et `CHUNK_ADVISOR_TABLE`.
 
 | variable ou option | effet |
 |---|---|
+| `--mode check\|perf` | `check` (défaut) : petits tableaux, comparés aux fichiers de référence de la version vector ; `perf` : grands tableaux, chronométrés |
+| `--multiply <x>`, `--divisor <x>` | les tailles des tableaux et des intervalles multipliées, divisées par ce réel (1) |
+| `--iter_max <n>` | nombre d'itérations en mode `perf` (2000) ; le mode `check` en fait toujours 33 |
+| `--checksum_only` | la version vector n'écrit que les checksums de sa référence, pas les données : un run réussit ou échoue alors sur le seul checksum |
+| `--write_trace`, `--read_trace` | écrire dans un fichier l'endroit de la première différence avec la référence ; aller droit à celui qu'un run précédent a écrit |
+| `--test_stl`, `--test_prealloc` | en plus, des vérifications de l'interface STL des tableaux ; de `alloc_chunk()` avant une boucle sur une partie d'un tableau |
 | `--advisor_period <n>` | période des passages de l'advisor, en itérations (défaut `max(10, iter_max / 20)` ; 0 le désactive) |
-| `--advise_five` | seuls les cinq tableaux historiques sont confiés au décideur (défaut : tous les tableaux sauf `array_bool` et `array_bool_bits`) |
+| `--advise_five` | seuls les cinq tableaux historiques sont confiés au décideur, avec `array_mask` dans un build `zero_or_value` (défaut : tous les tableaux sauf `array_bool` et `array_bool_bits`, et sauf `array_mask` dans les autres builds) |
 | `--advise_bool` | `array_bool` et `array_bool_bits` sont aussi confiés au décideur (défaut : ils restent à leur géométrie de naissance, pour que les deux conteneurs de booléens soient comparés tels quels) |
 | `--rechunk_dry_run` | le décideur analyse et journalise, mais n'applique aucun rechunk (`RechunkPolicy::dry_run`) |
 | `--rechunk_max_coarsen <n>` | facteur maximal d'un grossissement (`max_coarsen_factor`, 4 ; 1 = sans limite) |
@@ -123,7 +130,7 @@ et `CHUNK_ADVISOR_TABLE`.
 | `BENCH_TBB_PIN` | Actif par défaut, `0` le coupe. Banc TBB seulement, Linux. L'équivalent TBB de `OMP_PROC_BIND=close` : un thread qui entre dans l'arena du banc (le thread principal compris) est épinglé sur le CPU de son slot, le slot `s` sur le `s`-ième CPU du masque d'affinité du processus à la création de l'arena (cgroup, `taskset`), si bien qu'avec le partitionneur statique le rang `k` tourne sur le même cœur d'une région à l'autre. En sortant de l'arena, un thread reçoit les CPU des slots de l'arena (les `max_concurrency()` premiers du masque), pas tous les CPU du processus : le code série du thread principal entre les régions reste sur le socket de l'arena. Sans épinglage, sur un nœud GH200 à 256 threads, le banc prenait 50 à 70 s contre 14 s épinglé. Mettre `0` sur une machine que le run partage : un thread épinglé ne peut pas fuir un cœur occupé et toute l'équipe l'attend à chaque join (15 à 30 fois plus lent à côté d'un build à 3 jobs, 14 threads). Une ligne sur stderr donne les CPU utilisés ; ignorée, en le disant, ailleurs que sous Linux |
 | `BENCH_TBB_FINALIZE_INSIDE` | `1` : banc TBB seulement. Quand tous les rangs d'une région sont finis, la première tâche qui le voit exécute elle-même `finalize_parallel_phase()`, et les autres tâches de la région servent les équipes de la bibliothèque (elles prennent tout de suite leur place dans l'équipe) au lieu que des tâches TBB soient mises en file une à une puis attendues -- 0,19 ms + 0,33 ms par finalize sur un nœud AArch64 de 72 threads, pour 0,19 ms de travail. Seulement si aucune tâche de la région n'est repartie dans TBB avant (sinon le finalize se fait après les tâches, comme sans l'option) ; attend les rangs jusqu'à `BENCH_TBB_LINGER_US` (20 ms s'il n'est pas défini). Une ligne sur stderr dit qu'elle est active |
 | `BENCH_TBB_TEAM_LOOP` | `1` : banc TBB seulement, pour une comparaison A/B sous `BENCH_RANK_TIMING`. Le lanceur d'équipes du banc met les tâches d'une équipe de la bibliothèque en file l'une après l'autre, comme le faisait la bibliothèque avant son lancement en arbre (`shrink_array::tbb::internal::enqueue_team_tree()`, 8 branches). Absente ou `0` : l'arbre. Une ligne sur stderr quand elle est active |
-| `NO_IO`, `COMPRESS` | équivalents de `--no_io` et `--compress` |
+| `NO_IO`, `COMPRESS` | équivalents de `--no_io` et `--compress` ; actives dès qu'elles sont définies, même à `0` |
 | `--no_mask`, `--mask_scale <x>` | sans `array_mask` ; ou sa taille, `x × sz` (défaut 1/32) |
 | `--no_conn`, `--conn_scale <x>` | sans `array_conn`, la connectivité de maillage (`pattern::Array` dans les builds `zero_or_value` et `zero_any`) ; ou sa taille, environ `x × sz` en rangées entières (défaut 1/32) |
 | `--no_struct` | sans les tableaux de structures (`Point3`, `Cell`) |
@@ -146,6 +153,12 @@ dans [variables_environnement_fr.md](variables_environnement_fr.md) §3.
 | `CHUNK_READ_DEP_ORDER=1` | **expérimental**, AArch64 seulement, inactif sous TSan : une lecture pure charge le pointeur `values` du chunk en relaxed, ordonné avec la lecture de l'élément par leur dépendance d'adresse au lieu d'un acquire (`chunk_config::read_dep_order`, config.h). En évaluation sur Grace (`access_cost`) : à passer dans `CMAKE_CXX_FLAGS` d'un build à part |
 | `CHUNK_TEST_READ_DELAY_EVERY=<n>`, `CHUNK_TEST_READ_DELAY_US=<µs>` | crochet de test : une lecture sur N d'un thread qui l'a demandé attend (50 µs), pour élargir la fenêtre lecteur / récupération (`read_reclaim_validation`) |
 | `CHUNK_TEST_PASS_DELAY_EVERY=<n>`, `CHUNK_TEST_PASS_DELAY_US=<µs>` | crochet de test : délai (200 µs) dans une passe de compression sur N |
+| `CHUNK_LOG_MAX_LEVEL=<n>` | plus haut niveau de journal compilé, de 0 (fatal) à 5 (trace, le défaut) ; les messages au-dessus sont retirés du build |
+| `CHUNK_NO_LEDGER` | pas de registre des blocs (`pool_ledger.h`), quel que soit le build ; l'emporte sur `CHUNK_FORCE_LEDGER` |
+| `CHUNK_NO_FREE_GUARD` | sans la recherche des blocs rangés deux fois, avant leur libération à la destruction |
+| `CHUNK_DIRTY_WORD_ALIGN=<octets>` | alignement, donc taille, d'un mot du bitset dirty des chunks (64 sur aarch64, 128 ailleurs) |
+| `CHUNK_SECOND_VALUE_LOOKUP_LOG2=<n>` | `zero_any` : log2 du nombre initial de cases de l'index d'une seconde valeur vers son tampon, par type d'élément (18) |
+| `CHUNK_MOTIF_REGION_BYTES=<n>`, `CHUNK_MOTIF_SEGMENT_BYTES=<n>` | `pattern` : espace d'adressage réservé aux motifs, par type d'élément (1 Gio), et le segment qu'en possède une taille de chunk (64 Mio) |
 | `CHUNK_GCOV_DUMP` | builds de couverture (`--coverage`) : le rapport fatal écrit les compteurs gcov avant `abort()`, pour que les chemins des tests de mort soient comptés ; posée par le job de couverture du nightly |
 
 Les macros qui fixent une disposition, une table partagée par tous les fichiers ou l'allocation
@@ -165,11 +178,19 @@ Les options de [variables_environnement_fr.md](variables_environnement_fr.md) §
 
 | option | défaut | effet |
 |---|---|---|
+| `CHUNK_DEFAULT_SIZE` | vide | la taille statique des cibles de bibliothèque sans taille (`chunk_zero_any`, ...), que prennent aussi plusieurs exemples ; vide : la première de `CHUNK_STATIC_SIZES` |
+| `CHUNK_WITH_TBB` | `OFF` | builds std et série : construire aussi `tbb_validation` et, dans un build std, le banc TBB ; demande oneTBB, que la bibliothèque elle-même ne lie pas |
+| `CHUNK_WRITE_MARKING` | `ON` | `OFF`, prototype, avec `CHUNK_PHASES=between` et sans OMPT seulement : les écritures ne mettent rien en file, une passe balaie tous les chunks qui ont un tampon |
+| `CHUNK_CHECK_JOBS`, `CHUNK_CHECK_EXCLUDE` | 4, vide | la cible `check` : son nombre de tests à la fois (`ctest -j`), et les tests qu'elle laisse de côté (`ctest -E`) |
+| `CHUNK_DEVICE_CORE_CHECK` | `OFF` | construire `device_core_validation`, qui compare à l'hôte le code partagé avec un device CUDA ; demande un compilateur CUDA |
 | `SHRINK_BENCH_DYN_SIZE` | 64 | taille de départ des cibles `_dyn` |
 | `SHRINK_BENCH_INT64` | `OFF` | cibles à indice 64 bits (`_int64`) |
 | `SHRINK_BENCH_INT64_SIZES` | 1024 | avec `SHRINK_BENCH_INT64` : les tailles de chunk statiques qui reçoivent un jumeau `_int64`, un sous-ensemble de `CHUNK_STATIC_SIZES` (les cibles `_dyn` en ont toujours un) |
 | `SHRINK_INTEL_LIBM` | `ON` | x86-64 : lier la libm d'Intel si elle est trouvée |
+| `CHUNK_INTEL_LIBM_DIR`, `CHUNK_INTEL_ICPX`, `CHUNK_INTEL_ICPX_GLOB` | vide, vide, `$CHUNK_INTEL_ICPX_GLOB` | où `SHRINK_INTEL_LIBM` trouve la libm : son répertoire ; sinon (après `$CMPLR_ROOT/lib` et l'`icpx` du `PATH`) un `icpx`, ou un motif dont la correspondance la plus récente est prise |
 | `SHRINK_ARM_LIBM` | `OFF` | aarch64 : lier `libamath` d'ArmPL (aucun gain mesuré sur Grace) |
+| `CHUNK_ARMPL_LIBM_DIR` | vide | le répertoire où `SHRINK_ARM_LIBM` trouve `libamath.so` ; vide : celui du module armpl |
+| `ARMPL_ROOT` | `$ARMPL_ROOT`, sinon `$ARMPL_DIR` | Clang sur aarch64 : l'installation d'ArmPL dont les cibles fast-math des exemples prennent les fonctions vectorielles |
 | `CHUNK_ICPX_O0_WORKAROUND` | `OFF` | contournement d'une erreur interne d'icpx sur trois fichiers |
 | `CHUNK_MM_PROTECT` | `OFF` | le tampon de la première valeur dans un mappage en lecture seule à lui (`mmap` + `mprotect`) au lieu d'un tableau constant. Tous les builds arrêtent déjà le programme par une erreur de segmentation sur une écriture dans un chunk compressé (`arr(i) = v`) : les tampons de la première valeur et de `bool` sont constants, les blocs de secondes valeurs de `zero_or_value` des mappages en lecture seule, la région des secondes valeurs de `zero_any` inaccessible |
 | `CHUNK_LIB_UNITY` | `ON` | chaque archive de variante (`chunk_zero_any_256`, ...) compilée en une seule unité (unity build, 4 à 6 fois moins de compilation) ; un fichier qui a ses propres options de compilation reste à part |
@@ -235,8 +256,9 @@ transmettant les options communes. `--help` donne la liste complète.
 | `--no-sanitizers` | sans les builds LLVM sous sanitizer |
 | `--with-ledger` | ajouter `cmake-build-omp-gnu-debug-ledger` (Debug OpenMP avec `CHUNK_FORCE_LEDGER=ON`), désactivé par défaut ; un `--target` qui le sélectionne le construit aussi |
 | `--with-token-sanitizer` | ajouter `cmake-build-omp-llvm-debug-std-alloc-token-sanitizer` (`CHUNK_SANITIZER=token`), désactivé par défaut ; un `--target` qui le sélectionne le construit aussi ; `--no-sanitizers` l'en retire |
-| `--target=<glob>` | seulement les configurations dont le nom correspond (`omp-llvm`, ou un motif du shell entre apostrophes) ; un motif qui ne correspond à rien est une erreur |
-| `--exec=<glob>` | seulement les cibles Ninja correspondantes dans chaque build (`shrink_bench_omp_zero_256`, ou un motif du shell entre apostrophes : ``'shrink_bench_*_zero_256'`` la prend quel que soit le backend) |
+| `--std=<n>` | standard C++ des configurations gnu, 20, 23 ou 26 (`CHUNK_CXX_STANDARD=<n>` fait de même) ; par défaut, chaque configuration a le sien. À 26, seuls les builds gnu sont faits |
+| `--target=<glob>` | seulement les configurations dont le nom correspond (`omp-llvm`, un motif du shell entre apostrophes, ou une liste séparée par des virgules) ; un motif qui ne correspond à rien est une erreur |
+| `--exec=<glob>` | seulement les cibles Ninja correspondantes dans chaque build (`shrink_bench_omp_zero_256`, ou un motif du shell entre apostrophes : ``'shrink_bench_*_zero_256'`` la prend quel que soit le backend), ou une liste séparée par des virgules |
 | `--jobs=<n>` | nombre de configurations compilées en même temps (4 par défaut) ; le budget de cœurs est partagé entre elles (par un jobserver avec ninja 1.13 ou plus, voir plus bas) |
 | `--tmp[=<dir>]` | copier les sources (fichiers suivis et non suivis, pas les ignorés) dans `<dir>/src` et compiler dans `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` par défaut), sans ccache ; les logs sont recopiés dans `$CHUNK_BUILD_ROOT/logs`. Refusé si `<dir>` est un lien, appartient à un autre utilisateur ou est modifiable par d'autres, et avec moins de `CHUNK_TMP_MIN_GB` Go libres (200 par défaut, 0 : pas de contrôle) ; un run complet prend environ 170 Go sur x86. Un tmpfs prend de la mémoire : supprimer `<dir>` à la fin |
 | `--no-ccache` | configurer chaque build avec `CHUNK_USE_CCACHE=OFF` (`CHUNK_CCACHE=off` fait de même) : un run complet rate presque toujours le cache |
@@ -261,8 +283,13 @@ pour les builds llvm (`<rép>/bin/clang++`, l'archive de LLVM décompressée, pa
 module llvm n'a pas de runtime OpenMP) ; sur ARM, `CHUNK_ACFL_ROOT=<préfixe>` pour la famille acfl
 (`spack location -i acfl` ; sinon `armclang++` dans le `PATH`, le plus récent
 `$CCCWORKDIR/opt/*/acfl-*`, un module acfl). oneTBB pour les cibles TBB des builds std :
-`TBBROOT`, `CHUNK_TBB_DIR` ou `$CCCWORKDIR/tbb-<arch>` ; `CHUNK_WITH_TBB=0` les écarte,
-`CHUNK_TBB_TSAN_DIR` est le oneTBB construit avec TSan du build std TSan.
+`TBBROOT`, `CHUNK_TBB_DIR`, ou le premier construit pour l'architecture du nœud sous
+`$CCCWORKDIR` (`tbb-<arch>`, `tbb/<arch>`, `tbb`), `~/opt` (`tbb*`, `oneTBB*`) ou `/opt`
+(`tbb*`) ; `CHUNK_WITH_TBB=0` les écarte,
+`CHUNK_TBB_TSAN_DIR` est le oneTBB construit avec TSan du build std TSan. Sans modules,
+`CHUNK_GXX=<g++>` et `CHUNK_CLANGXX=<clang++>` nomment les compilateurs gnu et llvm.
+`CHUNK_SITE=cea` ou `local` remplace la détection du site, `CHUNK_NO_MOLD=1` évite la recherche de
+mold par le script, et un `INT64_OPT=` vide écarte les cibles du banc à indice 64 bits.
 
 `compile_all_gnu.sh` accepte en plus `--no-ipa-icf` (`CHUNK_NO_IPA_ICF=ON`). La mémoire de
 compilation par job se règle par `CHUNK_MEM_PER_JOB_MB` (3 072 Mo par défaut), et pour les
@@ -310,7 +337,8 @@ réserve.
 
 Le backend de threads std (`CHUNK_THREADS=std`) a ses propres builds : `std-gnu`,
 `std-gnu-check` et un build ThreadSanitizer pour `compile_all_gnu.sh`, `std-llvm`,
-`std-llvm-check` et un build ThreadSanitizer pour `compile_all.sh`. Ils allongent la
+`std-llvm-check`, un build ThreadSanitizer, `std-oneapi`, `std-nvhpc`, `std-aocc` et `std-acfl`
+pour `compile_all.sh`. Ils allongent la
 compilation (``--target='omp-*'`` les écarte, ``--target='std-*'`` les construit seuls). Leurs
 exécutables de banc le disent dans leur nom, `shrink_bench_std_*` (`shrink_bench_omp_*` dans les
 builds OpenMP, `shrink_bench_serial_*` dans les builds série) : aucun n'utilise OpenMP. Le banc
@@ -320,20 +348,26 @@ ou `spack load intel-oneapi-tbb`) ou quand `CHUNK_WITH_TBB=1`, et le disent au d
 `CHUNK_WITH_TBB=0` écarte TBB. Les builds std sous ThreadSanitizer ne prennent TBB que de
 `CHUNK_TBB_TSAN_DIR`, le répertoire du paquet CMake d'un oneTBB compilé avec TSan.
 
+Deux builds gnu couvrent les autres valeurs de `CHUNK_PHASES`, avec quelques exécutables du banc
+chacun : `omp-gnu-region-end` (`between`) et `omp-gnu-automatic-phases` (`auto`).
+
 ## 8. Variables des outils et des tests
 
 Lues par les outils Python, les scripts de vérification et quelques tests, pas par la bibliothèque.
 
 | variable | défaut | effet |
 |---|---|---|
-| `CHUNK_BUILD_ROOT` | répertoire courant | où sont les répertoires `cmake-build-<cible>` : défaut de `--build-root` dans `bench_and_test.py`, `multi_launch_stress.py` et `thread_speedup.py` ; `compile_all.sh` y met ses builds, `scripts/site_env.sh` la fixe selon le site. `shrink_gui` l'exporte dans les scripts qu'il soumet |
+| `CHUNK_BUILD_ROOT` | selon l'outil | où sont les répertoires `cmake-build-<cible>` : défaut de `--build-root` dans `bench_and_test.py` (absente : le répertoire courant), `multi_launch_stress.py` (absente : le dépôt, avec `--builds`) et `thread_speedup.py` (absente : `$CCCWORKDIR/shrink-array` s'il existe, sinon le dépôt) ; `compile_all.sh` y met ses builds (absente : `$CCCWORKDIR/shrink-array`, sinon le dépôt, par `scripts/site_env.sh`). `shrink_gui` l'exporte dans les scripts qu'il soumet |
 | `CHUNK_BENCH_EVENTS` | non défini | fichier où les campagnes ajoutent leurs événements, un enregistrement JSON par ligne (défaut de `--events-file`) ; `shrink_gui` le positionne et suit le fichier |
 | `CHUNK_POOL_REF_WAIT` | 21 600 | campagnes `--pool` : secondes pendant lesquelles un job attend la référence qu'un autre job génère, avant de sauter ce qui en dépend |
 | `CHUNK_POOL_DEAD` | 900 | campagnes `--pool` : secondes sans signe de vie (un par minute) au bout desquelles un job est tenu pour mort, et sa référence n'est plus attendue |
+| `CHUNK_POOL_BEAT` | 60 | campagnes `--pool` : secondes entre deux signes de vie d'un job ; à garder bien en dessous de `CHUNK_POOL_DEAD` |
 | `CHUNK_POOL_POLL` | 2 | campagnes `--pool` : secondes entre deux regards sur ce que les autres jobs ont fait |
 | `CATCH_CRASH_EXE` | non défini | défaut de `--exe` dans `python/catch_crash.py` |
 | `CLANG_FORMAT` | non défini | le binaire clang-format que lance `scripts/check_format.py`, avant `clang-format-23` et `clang-format` du PATH (la version 23 est exigée). `ctest` le positionne sur celui que CMake a trouvé |
 | `FK_SECONDS` | 2 | durée, en secondes, du stress de `zero_or_value_foreign_key_validation` |
+| `READ_RECLAIM_SECONDS`, `READ_RECLAIM_POLLUTE` | 2, 4 | `read_reclaim_validation` : sa durée, en secondes ; les chunks remplis pour chaque tampon rendu, pour qu'il soit réemployé |
+| `READ_RECLAIM_DELAY_US`, `READ_RECLAIM_PASS_DELAY_US` | 50, 200 | `read_reclaim_validation` : les délais de ses crochets de test dans une lecture et dans une passe de compression, en microsecondes |
 | `BLK_HUGE` | non défini | défini : `blk_allocator_validation` alloue aussi ses blocs au-delà de 2 Gio et 4 Gio (sautés sinon) |
 | `CHUNK_TEST_FORCE_DEFER_EVERY`, `CHUNK_TEST_START_GIVEUP_EVERY` | non définis | lus par le pilote des tests de validation (`validation_driver.cpp`), dans les builds avec les crochets de test : une écriture sur N par le chemin différé, un `start()` de compression sur N abandonné comme si sa fenêtre d'écrivains ne s'était jamais ouverte. Positionnés par les tests `stress` ; un test qui règle lui-même un crochet les remplace |
 | `CHUNK_VALIDATION_CHILD` | non défini | positionné par un test sur les processus fils qu'il lance pour les regarder échouer : le fils désactive son core dump. À ne pas positionner à la main |

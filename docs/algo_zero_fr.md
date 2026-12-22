@@ -33,10 +33,11 @@ La bibliothèque : `shrink_array::zero` (elle définit `CHUNK_VARIANT_ZERO`). Co
 
 L'objet chunk fait 16 octets (dans les builds à threads, OpenMP ou std, où le compteur de zéros du mode
 séquentiel est un type vide, voir §4), plus un octet « déjà en liste de compression » et deux
-octets du *dirty bitset* (un bit, dans un mot de 64 bits complété à 128 octets). Sans seconde valeur, `zero` n'a **aucune métadonnée de type ou de
-valeur** par chunk : c'est la variante la plus économe en métadonnées, et celle dont la
-mémoire est le plus faite de **données matérialisées**. Sur `shrink_bench` à 64 threads,
-environ 38 Go de ses 40 Go sont des données.
+octets du *dirty bitset* (un bit, dans un mot de 64 bits complété à 128 octets ; un seul octet sur
+AArch64, où il est complété à 64). Sans seconde valeur, `zero` n'a **aucune métadonnée de type ou de
+valeur** par chunk : c'est la variante la plus économe en métadonnées, et celle dont la mémoire est
+le plus faite de **données matérialisées**. Sur `shrink_bench` à 64 threads, environ 38 Go de ses 40
+Go sont des données.
 
 ## 3. Lecture et écriture
 
@@ -66,7 +67,7 @@ flowchart TD
     D -->|oui| D1["end_write + écriture DIFFÉRÉE<br/>(lbd_equal_asynch)"]
     D -->|non| E["corps lbd_equal_core : lire old_value<br/>AVANT toute matérialisation"]
     E --> F{"chunk à first_value_buffer_ ?<br/>(perform_core_assignment)"}
-    F -->|oui| G["create_value : tampon de la items de réutilisation,<br/>déjà à zéro, ou neuf et mis à zéro,<br/>CAS first_value_buffer_ -> tampon, un CAS perdu le recycle"]
+    F -->|oui| G["create_value : tampon de la liste de réutilisation,<br/>déjà à zéro, ou neuf et mis à zéro,<br/>CAS first_value_buffer_ -> tampon, un CAS perdu le recycle"]
     F -->|non| H
     G --> H["store_value_at"]
     H --> I{"ancienne != 0 et nouvelle == 0, ou élément<br/>changé par un autre écrivain ?<br/>(mark_for_compression_core)"}
@@ -129,18 +130,24 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|refusé| D1["steal_unmark de tous, renoncer"]
     D -->|accepté| E["classify_candidate à la taille n_elems de l'entrée :<br/>written et is_constant_to 0 ?<br/>puis queue_flag::hand_back"]
-    E -->|oui| F["items compressible_chunks"]
+    E -->|oui| F["liste compressible_chunks"]
     E -->|non| G["steal_unmark tout de suite"]
     F --> H["compress_to_constant : CAS values -> first_value_buffer_,<br/>free_block_to_pool après une période de grâce,<br/>steal_unmark"]
-    H --> I["chaque candidat : steal_unmark, puis queue_flag::release :<br/>écrit entre-temps -> remis en items"]
+    H --> I["chaque candidat : steal_unmark, puis queue_flag::release :<br/>écrit entre-temps -> remis en liste"]
     G --> I
-    I --> J["chunk déclencheur remis en items s'il est matérialisé,<br/>finish()"]
+    I --> J["chunk déclencheur remis en liste s'il est matérialisé,<br/>finish()"]
 ```
 
 Ce qui diffère de `zero_or_value` : une liste de candidats par rang
 (`zero_candidates_thr`), et non une par seconde valeur, et une seule constante
 cible, donc une seule liste de sortie. Les builds séquentiels n'ont pas de passe
 (`make_block_compression` y est vide) : c'est le compteur de zéros qui compresse (§4).
+
+En fin de phase, plus aucun thread n'écrit : chaque rang compresse sa liste chunk par chunk
+(`compress_sweep_rank`), sans réservation ni `CompressionManager::start()`. Hors région,
+`compress()` vide les listes, puis compresse les chunks nuls qu'aucune écriture n'avait mis en
+liste ; dans une région, il ne prend que les candidats du thread appelant (rien avec
+`CHUNK_PHASES=between`).
 
 ## 6. Le seuil de déclenchement
 
@@ -161,9 +168,9 @@ fréquence des passes.
 Le déroulé général est celui de [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md) §4. Deux
 particularités viennent du volume de données de `zero` :
 
-- **la reconstruction par tranches** (16) : chaque tranche
+- **la reconstruction par tranches** (16 au plus) : chaque tranche
   libère les anciens chunks qu'elle a recopiés, et entre deux tranches, les réserves de
-  l'ancienne taille sont vidées et les slabs vidés rendus au système. Pic de la
+  l'ancienne taille sont vidées et les slabs vidés recyclés pour la tranche suivante. Pic de la
   reconstruction à 64 threads : +6,9 Go en une passe, +1,7 Go en 16 tranches ;
 - **l'affinité immédiate par défaut** : chaque gros tableau a ses propres slabs dès sa
   création, pour que les tranches puissent vraiment les vider. En affinité paresseuse, le

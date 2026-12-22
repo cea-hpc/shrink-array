@@ -37,7 +37,8 @@ La matrice complète (GNU, LLVM, oneAPI, AOCC, NVHPC, sanitizers, statistiques, 
 ## 2. Tests
 
 `ctest` dans un répertoire de build lance les tests de validation et les vérifications des sources ; `ctest -L validation`
-seulement les premiers. `python/bench_and_test.py` les lance sur un ensemble de builds, avec le banc en
+laisse de côté `check_doxygen`, les exemples et les modèles formels et, avec `-E '^check_'`, ne lance
+que les tests de validation. `python/bench_and_test.py` les lance sur un ensemble de builds, avec le banc en
 mode check et le balayage de performance (voir `docs/example_bench_test.txt`).
 
 Les défauts de cette bibliothèque sont surtout des **courses rares**. Une modification d'un chemin concurrent n'est pas
@@ -62,7 +63,7 @@ nœud Turin -- dans un build check (`CHUNK_CHECK_OPTIM` ou Debug, OpenMP) :
 cmake -B build-stress -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_VALIDATION_STRESS=ON \
       -DCHUNK_VALIDATION_STRESS_THREADS="8;<les cœurs du nœud>"
 cmake --build build-stress -j && ctest --test-dir build-stress -L "validation|stress"
-python/multi_launch_stress.py --builds <ce build> --runs 500 --max_threads <les cœurs du nœud>
+python/multi_launch_stress.py --builds <ce build> --regen-ref --runs 500 --max_threads <les cœurs du nœud>
 ```
 
 Que lancer, selon ce que touche la modification :
@@ -84,7 +85,7 @@ Les vérifications des sources tournent avec les autres (`ctest -R check_`) :
 |---|---|
 | `check_includes` | chaque `#include` dit pourquoi il est là ; les en-têtes système et ceux du projet ne sont pas mélangés dans un même bloc |
 | `check_naming` | la convention de nommage de la section 3, pour ce qu'une ligne en montre : constantes, énumérateurs, fonctions et variables en snake_case, types, alias et paramètres de template en PascalCase, aucun nom réservé en `__` |
-| `check_inline_bodies` | aucun corps de méthode de plus de 5 lignes dans une classe de `chunk/` ou `fast_allocators/` : le corps est dans le compagnon `<en-tête>_inline.h` de l'en-tête |
+| `check_inline_bodies` | aucun corps de méthode de plus de 5 lignes dans une classe de `chunk/` ou `fast_allocators/` : le corps est dans le compagnon `<en-tête>_inline.h` de l'en-tête ; un en-tête qui n'en a pas peut garder un ou deux corps de ce genre |
 | `check_headers` | chaque fichier C++ commence par l'en-tête de licence Apache (années à jour) et ne porte pas de tampon `Created by` de l'IDE ; les scripts et fichiers de build (`.py`, `.sh`, `.cmake`, `CMakeLists.txt`) portent `# Copyright ... CEA` et `# SPDX-License-Identifier: Apache-2.0` ; les en-têtes vendorés, la ligne SPDX de leur licence d'origine ; `scripts/check_headers.py --fix` corrige |
 | `check_raw_reads` | chaque lecture brute d'un tampon de chunk dans la bibliothèque dit pourquoi elle est sûre |
 | `check_tracked` | chaque fichier cité par les sources (un `#include` entre guillemets, un import Python relatif, une source ou un test CMake, un lien Markdown) est suivi par git, pas seulement présent sur le disque |
@@ -100,7 +101,8 @@ Les vérifications des sources tournent avec les autres (`ctest -R check_`) :
 - **Aucun commit de fixup n'est poussé.** Un commit `fixup!`, `squash!` ou `amend!` est fusionné
   dans sa cible avant le push (`git rebase -i --autosquash origin/<branche>`) : une fois publié,
   il ne peut plus que rester. La CI refuse un push qui en apporte un.
-- **clang-format** avec le `.clang-format` du dépôt, sur les lignes que vous touchez.
+- **clang-format** avec le `.clang-format` du dépôt, sur le fichier entier : `check_format` veut
+  chaque fichier tel que clang-format 23 le laisse.
 - **Les noms.** Une convention : celle de la bibliothèque standard pour ce qu'elle nomme, et le
   PascalCase pour les types :
 
