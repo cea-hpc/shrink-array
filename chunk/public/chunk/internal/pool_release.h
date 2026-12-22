@@ -33,7 +33,8 @@ namespace shrink_array
 namespace internal
 {
 /// @brief The body of Runtime::shutdown() (chunk/runtime.h), which is what a program calls: when fast allocation is
-///        enabled, TypeStateRegistry::destroy_block_chunk() on the singleton; otherwise nothing. Nothing either while
+///        enabled, TypeStateRegistry::destroy_block_chunk() on the singleton, which acts in serial builds only
+///        (TypeState::destroy_block_chunk()); otherwise nothing. Nothing either while
 ///        an array is alive (see release_chunk_pools()).
 extern void shutdown_runtime();
 } // namespace internal

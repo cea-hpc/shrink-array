@@ -234,10 +234,12 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
     static void init(bool big_chunk_block);
 
     /**
-     * @brief The end of the program's use of the library: the allocation
-     *        blocks of every element type given back. Optional (the process
+     * @brief The end of the program's use of the library. Optional (the process
      *        can simply exit), after release_chunk_pools(), once, outside any
      *        parallel region; nothing while an array is alive.
+     * @details Gives memory back in a serial build with the fast allocator only:
+     *          the slabs of each element type's default allocator (in a dynamic
+     *          build, not those of the other chunk sizes).
      */
     static void shutdown()
     {
