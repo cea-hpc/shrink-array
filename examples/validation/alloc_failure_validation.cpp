@@ -26,6 +26,9 @@
 //              and the array is the one before the call -- size, capacity,
 //              elements -- still writable; the same call then succeeds;
 //   shrink     resize() to fewer elements never throws;
+//   rechunk    (dyn) rechunk_to(): std::bad_alloc, the elements, size and chunk size
+//              those before the call, the active chunk size too; the same call then
+//              succeeds. RechunkDecider gives up without an exception;
 //   construct  std::bad_alloc, and nothing of the array is left registered.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise, 77 without the hooks.
@@ -39,6 +42,7 @@
 #include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
 #include "chunk/phases.h"              // compress_all
 #include "chunk/print.h"               // shrink_array::println
+#include "chunk/rechunk_decider.h"     // RechunkDecider
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name
@@ -222,6 +226,96 @@ int run_construct(const char* type)
     return report(type, "construct", failures, bad);
 }
 
+/// @brief Elements that differ from @p expected at the geometry fill() ran at.
+template <typename T>
+long mismatches_at(const Array<T>& arr, long size, long fill_chunk_size)
+{
+    long bad = static_cast<long>(arr.size()) == size ? 0 : 1;
+    for (long i = 0; i < static_cast<long>(arr.size()); ++i)
+    {
+        bad += static_cast<T>(arr[static_cast<Index<T>>(i)]) == expected<T>(i, fill_chunk_size) ? 0 : 1;
+    }
+    return bad;
+}
+
+/// @brief Fail each allocation of a re-chunk from @p from to @p to elements per chunk in turn.
+/// @param size elements; 0: an empty array with a reserved capacity.
+/// @param by_decider through RechunkDecider, which must not throw.
+template <typename T>
+int run_rechunk(const char* type, const char* what, long size, unsigned from, unsigned to, bool by_decider = false)
+{
+    const unsigned at_entry = active_chunk_size();
+    int            failures = 0;
+    long           bad      = 0;
+    for (unsigned nth = 1;; ++nth)
+    {
+        Array<T> arr;
+        arr.set_chunk_size(from);
+        set_active_chunk_size(from);
+        arr.resize(static_cast<Index<T>>(size));
+        if (size == 0)
+        {
+            arr.reserve(100000);
+        }
+        fill<T>(arr);
+        const unsigned active   = active_chunk_size();
+        const auto     capacity = arr.capacity();
+        RechunkPolicy  policy;
+        policy.force_size = to;
+        policy.force_at   = 0;
+        policy.dry_run    = false;
+        RechunkDecider decider(policy);
+
+        const auto rechunk = [&]
+        {
+            if (by_decider)
+            {
+                (void)decider.template consider<T>(arr, 0, 0, "arr");
+            }
+            else
+            {
+                arr.rechunk_to(to);
+            }
+        };
+        bool threw                = false;
+        test_hooks::fail_alloc_in = nth;
+        try
+        {
+            rechunk();
+        }
+        catch (const std::bad_alloc&)
+        {
+            threw = true;
+        }
+        const bool fired          = test_hooks::fail_alloc_in == 0;
+        test_hooks::fail_alloc_in = 0;
+        bad += active_chunk_size() == active ? 0 : 1;
+        if (fired)
+        {
+            ++failures;
+            bad += threw != by_decider ? 0 : 1;
+            bad += arr.chunk_size() == from ? 0 : 1;
+            bad += arr.capacity() == capacity ? 0 : 1;
+            bad += mismatches_at<T>(arr, size, from);
+            fill<T>(arr); // still writable
+            compress_all();
+            bad += mismatches_at<T>(arr, size, from);
+            rechunk();
+        }
+        bad += arr.chunk_size() == to ? 0 : 1;
+        bad += static_cast<long>(arr.capacity()) >= (size == 0 ? 100000 : size) ? 0 : 1;
+        compress_all();
+        bad += mismatches_at<T>(arr, size, from);
+        if (!fired)
+        {
+            break;
+        }
+    }
+    set_active_chunk_size(at_entry);
+    set_thread_chunk_size(at_entry);
+    return report(type, what, failures, bad);
+}
+
 template <typename T>
 int run_type(const char* type)
 {
@@ -229,6 +323,15 @@ int run_type(const char* type)
     fails += run_grow<T>(type, "resize from empty", 0, 50000, [](auto& arr) { arr.resize(50000); });
     fails += run_grow<T>(type, "reserve", 5000, 0, [](auto& arr) { arr.reserve(100000); });
     fails += run_grow<T>(type, "push_back", 0, 1, [](auto& arr) { arr.push_back(T{}); });
+    if constexpr (build_config::chunk_dynamic)
+    {
+        fails += run_rechunk<T>(type, "rechunk x2", 100000, 64, 128);
+        fails += run_rechunk<T>(type, "rechunk /2", 100000, 128, 64);
+        fails += run_rechunk<T>(type, "rechunk x3/2", 100000, 256, 384);     // sizes that do not divide each other
+        fails += run_rechunk<T>(type, "rechunk, sliced", 3000000, 256, 128); // > 8192 new chunks: several slices
+        fails += run_rechunk<T>(type, "rechunk, reserved", 0, 128, 64);
+        fails += run_rechunk<T>(type, "rechunk by the decider", 100000, 64, 128, /*by_decider=*/true);
+    }
     return fails + run_shrink<T>(type) + run_construct<T>(type);
 }
 

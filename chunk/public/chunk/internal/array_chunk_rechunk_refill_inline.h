@@ -25,6 +25,7 @@
 #include <chrono>      // the slice boundaries' timers
 #include <cstddef>     // std::size_t, std::ptrdiff_t
 #include <cstring>     // std::memcpy / std::memcmp (the bulk read)
+#include <new>         // std::bad_alloc (the read buffers)
 #include <string_view> // the rebuild schedule's text, in the trace
 #include <type_traits> // std::is_same_v, is_trivially_copyable_v, has_unique_object_representations_v
 #include <utility>     // std::as_const
@@ -44,6 +45,7 @@
 #include "chunk/internal/const_slot.h"                 // ConstSlot (zero_any's type-of-constant slot)
 #include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED (the bulk read check)
 #include "chunk/log.h"                                 // CHUNK_LOG (the rebuild schedule, the slices)
+#include "chunk/internal/test_hooks.h"                 // forced_alloc_failure
 #include "chunk/vector_range_ops.h"                    // assume_drained
 
 namespace shrink_array
@@ -68,6 +70,7 @@ RechunkSupport<Derived, true>::Refill::Refill(Derived&     src,
     , src_second_index_(internal::rechunk_second_idx<Derived, ChunkType>(src))
     , inf_new2_(internal::rechunk_second_info<Derived, ChunkType>(tmp))
     , aligned_coarsening_(new_size % old_size == 0)
+    , read_buffers_(static_cast<std::size_t>(CHUNK_PMP_RANK_BOUND))
     , n_slices_(slice_count())
 {
     if constexpr (releases_sources)
@@ -77,6 +80,35 @@ RechunkSupport<Derived, true>::Refill::Refill(Derived&     src,
             old_done_ = std::vector<std::atomic<int>>(static_cast<std::size_t>(src.chunk_count_));
         }
     }
+    if (n_slices_ > 1) // the boundaries run inside a region, where nothing may throw
+    {
+        recycle_held_.assign(static_cast<std::size_t>(CHUNK_PMP_RANK_BOUND), 0);
+        recycle_scratch_.resize(static_cast<std::size_t>(CHUNK_PMP_RANK_BOUND));
+    }
+}
+
+template <typename Derived>
+bool RechunkSupport<Derived, true>::Refill::allocate_read_buffers()
+{
+    std::atomic<bool> failed{false};
+    // By each thread, not by the caller for all: its pages, its node (NUMA).
+    pmp::team(pmp::Options{},
+              [&](pmp::Team& team)
+              {
+                  try
+                  {
+                      if (test_hooks::forced_alloc_failure()) [[unlikely]] // TEST KNOB (test_hooks.h)
+                      {
+                          throw std::bad_alloc{};
+                      }
+                      read_buffers_[static_cast<std::size_t>(team.rank())].resize(static_cast<std::size_t>(new_size_));
+                  }
+                  catch (const std::bad_alloc&)
+                  {
+                      failed.store(true, std::memory_order_relaxed);
+                  }
+              });
+    return !failed.load(std::memory_order_relaxed);
 }
 
 template <typename Derived>
@@ -140,7 +172,13 @@ void RechunkSupport<Derived, true>::Refill::run()
     // flushes at a quiescent point after the refill. g_in_rechunk_rebuild is
     // held across the WHOLE sliced loop, drains included: a slice boundary is
     // precisely "half rebuilt".
-    //
+    g_in_rechunk_rebuild.store(true, std::memory_order_release);
+    if (!allocate_read_buffers()) [[unlikely]]
+    {
+        g_in_rechunk_rebuild.store(false, std::memory_order_release);
+        throw std::bad_alloc{};
+    }
+
     // The rebuild loop is schedule(runtime): set the chosen schedule on this
     // task (the slice regions inherit it) and restore the caller's after the
     // slices. Both calls are no-ops in a serial build (pmp_chunk.h).
@@ -154,7 +192,6 @@ void RechunkSupport<Derived, true>::Refill::run()
             CHUNK_LOG(debug, rechunk, "rebuild schedule: {}", std::string_view{rs.text.data()});
         }
     }
-    g_in_rechunk_rebuild.store(true, std::memory_order_release);
     // rechunk=trace: the RSS after each slice (internal::rechunk_slice_trace_on).
     if (slice_trace_)
     {
@@ -213,8 +250,9 @@ void RechunkSupport<Derived, true>::Refill::run_slice(int slice)
                   // so the bypassed gate guards nothing. Per-thread
                   // (thread_local), so it lives inside the region.
                   const typename CompressionManager<T, ChunkType>::FlushReplayGuard rechunk_replay_guard;
-                  std::vector<T>               buf(static_cast<std::size_t>(new_size_));
-                  Tally                        tally; // this thread's fold counts for this slice
+                  std::vector<T>& buf = read_buffers_[static_cast<std::size_t>(team.rank())];
+                  buf.resize(static_cast<std::size_t>(new_size_)); // done, unless this team is a larger one
+                  Tally                        tally;              // this thread's fold counts for this slice
                   const SliceClock::time_point loop_start = trace_on_ ? SliceClock::now() : SliceClock::time_point{};
                   // schedule(runtime): guided,16 (internal::rebuild_schedule).
                   // nowait + the explicit barrier below: the same closing barrier,
@@ -321,11 +359,6 @@ void RechunkSupport<Derived, true>::Refill::slice_boundary(pmp::Team& team)
                 st.drain_blocks_max += ld(dp.blocks_max);
                 st.drain_blocks_avg += ld(dp.blocks_sum) * inv;
                 dp.armed.store(false, std::memory_order_relaxed);
-            }
-            if (const auto n_ranks = static_cast<std::size_t>(CHUNK_PMP_RANK_BOUND); recycle_held_.size() != n_ranks)
-            {
-                recycle_held_.assign(n_ranks, 0);
-                recycle_scratch_.resize(n_ranks);
             }
             std::ranges::fill(recycle_held_, static_cast<unsigned char>(0));
             // The previous boundary's slabs this slice did not take stay

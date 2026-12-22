@@ -112,7 +112,9 @@ memory is fatal**: a write to a compressed chunk may need a buffer, and when the
 one the program stops with a message, whatever the thread, with no exception to catch.
 `resize()`, `reserve()`, `push_back()` and the constructors throw `std::bad_alloc` when the array's
 own per-chunk tables cannot be allocated; the array then keeps its elements, its size and its
-capacity. Shrinking does not throw.
+capacity. Shrinking does not throw. `rechunk_to()` throws it too, the array keeping its elements,
+its size and its chunk size (an empty array may lose its reserved capacity); a re-chunk decided by
+`RechunkDecider` is given up instead, with a warning.
 
 ## 4. The write proxy
 

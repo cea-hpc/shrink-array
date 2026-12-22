@@ -36,8 +36,8 @@
  *            thread gives up as if its writer window never opened -- the
  *            branch a busy machine takes past CHUNK_COMPRESS_MAX_YIELDS, which
  *            a run at 8 threads hardly ever reaches;
- *          - fail_alloc_in: the N-th allocation of a per-chunk table from now
- *            fails, once (alloc_failure_validation).
+ *          - fail_alloc_in: the N-th allocation of a per-chunk table, or of a
+ *            re-chunk's read buffer, from now fails, once (alloc_failure_validation).
  *
  *          They are COMPILED in only where the harnesses are built
  *          (CHUNK_TEST_HOOKS, defined for the whole tree by the top-level
@@ -215,8 +215,8 @@ inline bool forced_start_giveup() noexcept
 /// @brief The allocation-failure hook is compiled in.
 inline constexpr bool fail_alloc_compiled = compiled;
 
-/// @brief The N-th allocation of a per-chunk table (NoInitAllocator) from now
-///        fails, and the count goes back to 0 (off).
+/// @brief The N-th allocation of a per-chunk table (NoInitAllocator) or of a re-chunk's
+///        read buffer from now fails, and the count goes back to 0 (off).
 inline std::atomic<unsigned> fail_alloc_in{0};
 
 /// @brief Must this allocation fail? Always false when the hook is not compiled in.
@@ -224,8 +224,15 @@ inline bool forced_alloc_failure() noexcept
 {
     if constexpr (fail_alloc_compiled)
     {
-        return fail_alloc_in.load(std::memory_order_relaxed) != 0 &&
-               fail_alloc_in.fetch_sub(1, std::memory_order_relaxed) == 1;
+        // A loop, not a fetch_sub: the threads of a team may count down together, never below 0.
+        unsigned left = fail_alloc_in.load(std::memory_order_relaxed);
+        while (left != 0)
+        {
+            if (fail_alloc_in.compare_exchange_weak(left, left - 1, std::memory_order_relaxed))
+            {
+                return left == 1;
+            }
+        }
     }
     return false;
 }

@@ -547,7 +547,7 @@ foreach(_geom IN LISTS _rt_geometries)
     # destroyed one finds nothing of it. Every variant, default static size and
     # dyn (rechunk_to() builds and destroys a temporary), at 1 and 8 threads.
     list(APPEND _group array_id_reuse_validation)
-    # alloc_failure_validation: resize() and the constructors when a per-chunk
+    # alloc_failure_validation: resize(), rechunk_to() and the constructors when a per-chunk
     # table cannot be allocated (test_hooks.h). Every variant, default static size and dyn.
     list(APPEND _group alloc_failure_validation)
     # deferred_path_validation: every write path through the deferred queue,

@@ -324,6 +324,10 @@ the tag's checksum to the recipe.
   were changed before the allocations: the array's destructor then read past its chunk list and
   crashed. A constructor that throws no longer leaves a dead array registered. New harness
   `alloc_failure_validation`.
+- `rechunk_to()` when memory runs out: `std::bad_alloc` can be caught and the array keeps its
+  elements, size and chunk size. The process stayed at the size not reached, at which every later
+  array was built, and a buffer refused inside the rebuild's parallel region ended the program.
+  `RechunkDecider` gives such a re-chunk up with a warning.
 - `compile_all.sh --tmp` refuses a directory that is a link, belongs to another user or is
   writable by others: it runs scripts from it, under a name anyone can guess in `/tmp`.
 - CI: a GCC build with `CHUNK_PHASES=auto` on every push; `getting_started_ompt` runs wherever it

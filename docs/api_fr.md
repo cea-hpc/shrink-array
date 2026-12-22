@@ -116,7 +116,9 @@ de mémoire est fatal** : une écriture dans un chunk compressé peut demander u
 système le refuse le programme s'arrête avec un message, quel que soit le thread, sans exception à
 attraper. `resize()`, `reserve()`, `push_back()` et les constructeurs lèvent `std::bad_alloc` quand
 les tables par chunk du tableau ne peuvent pas être allouées ; il garde alors ses éléments, sa taille
-et sa capacité. Réduire un tableau ne lève pas d'exception.
+et sa capacité. Réduire un tableau ne lève pas d'exception. `rechunk_to()` la lève aussi, le tableau
+gardant ses éléments, sa taille et sa taille de chunk (un tableau vide peut perdre la capacité
+réservée) ; un rechunk décidé par `RechunkDecider` est abandonné, avec un avertissement.
 
 ## 4. Le proxy d'écriture
 
