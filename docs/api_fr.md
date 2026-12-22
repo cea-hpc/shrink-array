@@ -57,10 +57,10 @@ il invalide les proxys du tableau.
 | référence brute | `operator()(i)` (non const) | un `T&` dans le tampon : **seulement sur un chunk matérialisé**, contourne la bibliothèque |
 | préallocation | `alloc_chunk(i)`, `alloc_chunk(i, rank)` | matérialise le chunk de l'élément `i` s'il est compressé, en gardant ce qu'il lit (`T{}`, ou la seconde valeur à laquelle il était compressé) ; la boucle qui suit peut alors écrire par `operator()(i)`. Sans cet appel, `a(i) = v` sur un chunk compressé est hors contrat : les builds de contrôle (Debug, `CHUNK_CHECK_OPTIM`) s'y arrêtent ; en release, l'écriture provoque une faute, sauf sur un chunk à motif de `pattern::Array`, où elle change en silence tous les chunks de même motif. Appelable dans une région parallèle, chaque thread sur ses propres chunks (`rank` : celui du thread appelant, sa réserve de tampons) |
 | agrandir, réduire **(S)** | `resize(n)`, `reserve(n)`, `clear()`, `shrink_to_fit()` | `shrink_to_fit()` replie aussi chaque chunk devenu constant ; un `n` négatif (ici et au constructeur) lève `std::length_error`, comme `std::vector` |
-| ajout | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** seulement quand il faut un nouveau chunk |
+| ajout | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** seulement au-delà de la capacité, qui double alors |
 | remplacement **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
 | itération | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | itérateurs const à accès aléatoire, par valeur |
-| compression **(S)** | `compress()` | une passe de compression complète, immédiate (`zero::Array`, `zero_or_value::Array`). Celui de `zero_any::Array` ne compresse rien : il signale les chunks constants encore matérialisés (`CHUNK_LOG=compress=info`) ; la passe y est `shrink_to_fit()` |
+| compression **(S)** | `compress()` | une passe de compression complète, immédiate : les chunks en file, puis une relecture de tout le tableau pour les chunks constants qu'aucune écriture n'avait mis en file. Dans une région parallèle (chaque thread sur son propre tableau) : pas de relecture, et pour `zero::Array` et `zero_any::Array` les chunks que ce thread a mis en file. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) prend les chunks en file de tous les tableaux, sans relecture |
 | libérer les secondes valeurs **(S)** | `reclaim_second_values()` (statique) | libère les secondes valeurs qu'aucun chunk d'aucun `zero_any::Array<T>` n'utilise plus, pour que leurs identifiants soient réutilisés ; renvoie leur nombre (`zero_any::Array`) ; un point séquentiel sur **tous** les tableaux du type, voir plus bas |
 | statistiques | `stats()`, `written_chunk_count()` | pourcentage et nombre de chunks qui détiennent un tampon (avec `CHUNK_LOG=compress=info`, chaque tableau journalise aussi une ligne à sa destruction) |
 | géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) |
@@ -109,6 +109,16 @@ les tableaux de l'appelant : dans un code où plusieurs modules ont leurs propre
   d'alerte précoce.
 
 Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un tri en place.
+
+**Erreurs.** `at()` hors bornes, `front()` et `back()` sur un tableau vide lèvent
+`std::out_of_range`, une taille négative `std::length_error` ; le tableau est inchangé. **Manquer
+de mémoire est fatal** : une écriture dans un chunk compressé peut demander un buffer, et quand le
+système le refuse le programme s'arrête avec un message, quel que soit le thread, sans exception à
+attraper. `resize()`, `reserve()`, `push_back()` et les constructeurs lèvent `std::bad_alloc` quand
+les tables par chunk du tableau ne peuvent pas être allouées ; il garde alors ses éléments, sa taille
+et sa capacité. Réduire un tableau ne lève pas d'exception. `rechunk_to()` la lève aussi, le tableau
+gardant ses éléments, sa taille et sa taille de chunk (un tableau vide peut perdre la capacité
+réservée) ; un rechunk décidé par `RechunkDecider` est abandonné, avec un avertissement.
 
 ## 4. Le proxy d'écriture
 
@@ -251,7 +261,7 @@ tous les backends.
 |---|---|---|
 | `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estime la mémoire du tableau à chaque taille candidate ; en lecture seule, à un point de repos |
 | `RechunkDecider` avec `RechunkPolicy` | `chunk/rechunk_decider.h` | décide, tick après tick, si un rechunk en vaut la peine |
-| `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)** |
+| `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)** ; `RechunkPolicy::dry_run` vaut `true` par défaut : seul le verdict est journalisé tant que le programme ne le met pas à `false` |
 | `decider.print_rechunk_log()` | | la table des rechunks effectués |
 | `a.rechunk_to(n)` **(S)** | | rechunke un tableau à `n` éléments par chunk |
 | `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; sans effet dans un build statique |

@@ -465,8 +465,9 @@ from the state of the chunks). The steps:
    mirror is re-read on both sides;
 6. destroy the old storage.
 
-The old storage is destroyed under its own identifier (`array_id`), which nothing reuses:
-everything indexed by it must be **freed**, not just emptied. For `zero_or_value`, these are
+The old storage is destroyed under its own identifier (`array_id`), which goes back to the
+free ones at the very end (`internal/array_ids.h`): everything indexed by it must be **freed**
+first, not just emptied. For `zero_or_value`, these are
 the "in compression list" indicators (one byte per chunk), freed at the end of
 `clear_core()`, after the candidates are purged. The threshold that triggers compression
 passes and the pool budget, which depend on the total number of chunks, are

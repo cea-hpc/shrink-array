@@ -16,14 +16,13 @@
 
 #pragma once
 
-// Out-of-line bodies of the CHUNK_DYNAMIC re-chunk algorithm
-// (RechunkSupport<Derived, true>). Included at the end of array_chunk_base.h,
-// after the class, so the CRTP self() down-cast sees a complete Derived and so
-// the heavy includes below (compression manager, stats) stay out of the
-// container declaration itself. The refill is in array_chunk_rechunk_refill.h,
-// the traces in array_chunk_rechunk_trace.h.
+// CHUNK_DYNAMIC re-chunk bodies (RechunkSupport<Derived, true>). Included at the end
+// of array_chunk_base.h: self() needs a complete Derived, and the heavy includes stay
+// out of the container declaration. Refill: array_chunk_rechunk_refill.h; traces:
+// array_chunk_rechunk_trace.h.
 
 #include <cstddef>     // std::size_t
+#include <new>         // std::bad_alloc (the capacity of an empty array)
 #include <type_traits> // std::remove_reference_t (the sweep's type)
 #include <utility>     // std::swap (the array swap)
 #include <vector>      // std::vector (the recycled slabs, rechunk_all_to's keys)
@@ -46,14 +45,44 @@
 namespace shrink_array
 {
 
+namespace internal
+{
+/// @brief Restores the active chunk size (process-wide and calling thread's) on scope
+///        exit: a re-chunk that throws must not leave later arrays born at the new size.
+class RechunkGeometryScope
+{
+  public:
+    /// @brief Note the process-wide size; @p thread_size is what the thread gets back.
+    explicit RechunkGeometryScope(unsigned int thread_size) noexcept : thread_size_(thread_size) {}
+    ~RechunkGeometryScope()
+    {
+        restore();
+    }
+    RechunkGeometryScope(const RechunkGeometryScope&)            = delete;
+    RechunkGeometryScope& operator=(const RechunkGeometryScope&) = delete;
+    RechunkGeometryScope(RechunkGeometryScope&&)                 = delete;
+    RechunkGeometryScope& operator=(RechunkGeometryScope&&)      = delete;
+
+    /// @brief Put both sizes back now.
+    void restore() const noexcept
+    {
+        set_active_chunk_size(active_size_);
+        set_thread_chunk_size(thread_size_);
+    }
+
+  private:
+    unsigned int active_size_ = active_chunk_size();
+    unsigned int thread_size_;
+};
+} // namespace internal
+
 template <typename Derived>
 void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 {
-    // A sequential-point operation: it swaps the chunk storage, switches the
-    // process geometry and drains every rank's queues. Inside a parallel region
-    // the other threads still read, write and allocate at the old geometry: the
-    // allocators would be corrupted without a word. Refused, with a message in
-    // EVERY build, like a bad size below (RechunkDecider::consider() lands here too).
+    // Sequential point only: it swaps the storage, switches the process geometry and
+    // drains every rank's queues, while other threads of a region still access and
+    // allocate at the old geometry (allocator corruption). Refused with a message in
+    // EVERY build (RechunkDecider::consider() lands here too).
     if (CHUNK_PMP_IN_PARALLEL_REGION) [[unlikely]]
     {
         CHUNK_LOG(warn, rechunk, "rechunk_to({}) refused: called inside a parallel region (a sequential point only)",
@@ -62,172 +91,172 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     }
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     const unsigned int           old_size = self().size_policy_.size();
-    // Captured before the swap below hands `self` tmp's key: the allocator set
-    // holding the OLD geometry's blocks is (old_key, old_size), and it is the
-    // one whose slabs must empty for the re-chunk to give memory back.
+    // Read before the swap gives `self` tmp's key: (old_key, old_size) is the
+    // allocator set whose slabs must empty for memory to come back.
     const unsigned int old_key = self().alloc_key();
     if (new_size == old_size || new_size == 0)
     {
         return;
     }
 
-    // A power of two or a multiple of 64, and at most const_buffer_size: the
-    // shared constant buffers (first_value / second_value) are that wide, and a wider
-    // chunk would read them out of bounds (chunk_size_error). Refused, with a
-    // message in EVERY build: a caller bug, on a cold path.
+    // A power of two or a multiple of 64, at most const_buffer_size: the shared
+    // constant buffers (first_value / second_value) are that wide, a wider chunk
+    // would read out of bounds. Refused with a message in EVERY build.
     if (const auto err = chunk_size_error(new_size)) [[unlikely]]
     {
         warn_chunk_size_refused("rechunk_to", new_size, *err);
         return;
     }
 
-    // Serial fast-alloc builds re-chunk too: the per-size allocator pool
-    // (allocator_pool_serial_) routes each allocation to the right size, so the
-    // old and new geometries coexist during the refill.
+    // Serial fast-alloc builds re-chunk too: allocator_pool_serial_ routes by size,
+    // so both geometries coexist during the refill.
 
     const IndexType total = self().m_size_;
     if (total <= 0)
     {
-        // Nothing to move: the array's own geometry only (legal on an empty array).
-        // A reserve()d array has chunks and no element: set_chunk_size() refuses
-        // a new size while chunks exist, so its storage is released and the
-        // capacity reserved again at new_size (no element to keep; the chunk
-        // count follows the new size). set_chunk_size() also makes new_size
-        // the calling thread's active size -- the size reserve() allocates at
-        // -- so put back the geometry this call found only afterwards, as the
-        // path below does on exit, or every array built afterwards would be
-        // born at new_size.
-        const auto         reserved       = self().capacity();
-        const unsigned int saved_g_active = active_chunk_size();
+        // Nothing to move. A reserve()d array still has chunks, and set_chunk_size()
+        // refuses a new size while chunks exist: release the storage and reserve
+        // again at new_size. set_chunk_size() also makes new_size the thread's
+        // active size (reserve() allocates at it), so the previous geometry is put
+        // back only afterwards, or every later array would be born at new_size.
+        const auto reserved = self().capacity();
+        // The last index, not the count: n elements take n / size + 1 chunks
+        // (chunks_for()), so reserving the capacity itself would add a chunk.
+        const auto                           last_reserved = static_cast<IndexType>(reserved) - 1;
+        const internal::RechunkGeometryScope geometry(old_size);
         if (reserved != 0)
         {
+            // Not an end of life: no census (ArrayChunkBase::exit_census_).
+            const bool census   = self().exit_census_;
+            self().exit_census_ = false;
             self().clear();
+            self().exit_census_ = census;
         }
         self().set_chunk_size(new_size);
         if (reserved != 0)
         {
-            self().reserve(static_cast<IndexType>(reserved));
+            try
+            {
+                self().reserve(last_reserved);
+            }
+            catch (const std::bad_alloc&)
+            {
+                // Back to the old size, with the capacity if its tables can be had again.
+                self().set_chunk_size(old_size);
+                try
+                {
+                    self().reserve(last_reserved);
+                }
+                catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): no element lost
+                {
+                }
+                throw;
+            }
         }
-        set_active_chunk_size(saved_g_active);
-        set_thread_chunk_size(old_size);
         return;
     }
 
-    // A real geometry change is now committed: every no-op / refusal exit
-    // (same size, size 0, invalid or too wide a size, empty array) is above
-    // this point, and nothing below aborts. Count it for the run's stats.
-    ++shrink_array::g_rechunk_count;
+    // All refusal exits are above. Only std::bad_alloc can still stop the re-chunk:
+    // whatever throws is allocated before the refill releases the first source chunk,
+    // so *this still holds every element and tmp dies empty. After that only element
+    // buffers are allocated, whose failure is fatal.
 
     // rechunk=debug: per-phase wall time (tmp creation, refill, flush+swap,
     // tmp teardown); memory=debug: the RSS at the phase boundaries.
     using Mark = internal::RechunkPhaseTrace::Mark;
     internal::RechunkPhaseTrace trace;
 
-    // Drain THIS array's deferred WRITE ops at the OLD geometry, before the
-    // t_active switch. Forced, as flush_pending_deferred_ops() requires before a
-    // re-chunk: the pending counter can read 0 while an op is queued, and an op
-    // left here is missing from the refill below; the forced flush before the
-    // swap would then apply it to the old storage, which the swap discards.
+    // Drain THIS array's deferred writes at the OLD geometry, FORCED (required before
+    // a re-chunk: the pending counter can read 0 while an op is queued). An op left
+    // here misses the refill and is applied to the storage the swap discards.
     self().flush_pending_deferred_ops(/*force=*/true);
     trace.mark(Mark::flushed);
 
-    // Remove THIS array's pending compression CANDIDATES at the OLD geometry
-    // before t_active changes: a perform_compression during tmp's refill
-    // (t_active == new_size) must not meet these OLD-size chunks (over-scan on
-    // shrink, under-scan on grow). Content-neutral: the refill reads
-    // materialised values.
+    // Remove THIS array's compression candidates before t_active changes: a
+    // perform_compression during tmp's refill must not meet OLD-size chunks
+    // (over-scan on shrink, under-scan on grow). The refill reads materialised values.
     self().rechunk_drop_candidates();
-
-    // No dense O(n) snapshot: the refill streams old -> new chunk by chunk.
 
     // Variant state captured BEFORE the geometry switch (zero_or_value's
     // array-level second_value; T{} / ignored for zero & zero_any).
     const InT<T> state = self().rechunk_capture_state();
 
-    // 2) build the fresh array at S'. Set the active geometry around its
-    //    construction + refill only, then restore. g_active is saved (only
-    //    rechunk_to() touches it); t_active is NOT -- see the restore site.
-    const unsigned int saved_g_active = active_chunk_size();
+    // Build the fresh array at S'. The active geometry is set around its
+    // construction and refill only. g_active is saved (only rechunk_to() touches it);
+    // t_active is NOT, see the restore below.
+    const internal::RechunkGeometryScope geometry(old_size);
 
+    // Primes S' pools. First: it may throw, set_active_chunk_size() is noexcept.
+    register_runtime_chunk_size(new_size);
     set_active_chunk_size(new_size);
     set_thread_chunk_size(new_size);
-    register_runtime_chunk_size(new_size); // primes S' pools
 
-    // Drain the S' reuse free-list BEFORE anything allocates at S' (a
-    // buffer of a different geometry parked here would overflow init).
+    // Drain the S' reuse free-list BEFORE allocating at S': a buffer of another
+    // geometry parked there would overflow at init.
     self().rechunk_drain_reuse_list(new_size);
 
     {
         trace.mark(Mark::before_tmp);
-        // Born at S', own array_id, primed pool. The new storage takes its own
-        // allocator set (lazy affinity: an array gets one at its first
-        // re-chunk, see assign_alloc_key()), and is born at exactly S',
-        // whatever the element type; both scopes end once it is built
-        // (guaranteed elision: tmp is the lambda's return object).
+        // Born at S', with its own array_id and allocator set (an array gets one at its
+        // first re-chunk, see assign_alloc_key()), whatever the element type. Both
+        // scopes end once it is built (guaranteed elision).
         Derived tmp = [total]
         {
             const internal::RechunkStorageScope affinity_scope;
             const BirthAtActiveSize             birth_scope;
             return Derived(total);
         }();
+        // Without the end-of-life census, from its birth: tmp's death is not an exit
+        // (ArrayChunkBase::exit_census_), when the re-chunk gives up either.
+        tmp.exit_census_ = false;
 
-        // Seed variant state into tmp BEFORE refill (zero_or_value second_value,
-        // so its compression decisions use the same value).
+        // Seed the variant state BEFORE the refill (zero_or_value second_value,
+        // used by its compression decisions).
         tmp.rechunk_seed_fresh(state);
-        // ... and the array's settings (zero_any's CompressOnly list), by the same token.
+        // ... and the array's settings (zero_any's CompressOnly list).
         self().rechunk_seed_settings(tmp);
 
-        // 3) Refill tmp from *this (OLD -> NEW geometry): rechunk_refill()
-        //    rebuilds chunk by chunk and skips the spans still at the first
-        //    constant (only materialised chunks are written).
-        // CHUNK_STATS: one geometry change, plus the per-chunk work it costs
-        // (counted inside rebuild_one below).
-        inc_chunk_rechunk<ChunkType>();
+        // Refill OLD -> NEW: chunk by chunk, skipping the spans still at the first
+        // constant.
         trace.mark(Mark::refill_start);
         self().rechunk_refill(tmp, old_size, new_size, old_key);
         trace.mark(Mark::refill_end);
+        // Nothing throws from here on: count the change (per-chunk work is counted
+        // in rebuild_one()).
+        ++shrink_array::g_rechunk_count;
+        inc_chunk_rechunk<ChunkType>();
 
         tmp.flush_pending_deferred_ops(); // materialise tmp's deferred writes
 
-        // tmp's refill CANDIDATES are deliberately KEPT. Dropped, every rebuilt
-        // chunk holding a constant stays materialised until teardown (a
-        // zero_or_value/zero_any chunk only re-enters the list on a write that transitions
-        // it to a constant) -- a large memory cost per re-chunk.
-        //
-        // No geometry-mismatch hazard: every candidate tuple carries the
-        // chunk's own geometry (field <3>, captured at enqueue) and all three
-        // variants scan and compress at that size.
-        //
-        // What makes keeping them correct across the swap below:
-        //  - the tuples point into tmp.chunk_list_'s storage, which the
-        //    std::swap hands to *this unchanged (buffer swap, no move);
-        //  - they carry tmp's array_id, and rechunk_swap_identity() makes that
-        //    *this's identity (member swap for zero/zero_any, registry swap for
-        //    zero_or_value), so the sweep's clear_candidate_flag(array_id,
-        //    chunk_index) lands on the row allocated for tmp at new_size;
-        //  - tmp's own destruction removes candidates by ITS post-swap array_id
-        //    (= *this's old identity, already emptied by rechunk_drop_candidates()
-        //    above) and, for zero_any, by the OLD chunk_list_'s pointer range --
-        //    neither touches these.
+        // tmp's refill candidates are deliberately KEPT: dropped, every rebuilt chunk
+        // holding a constant would stay materialised until teardown (a chunk only
+        // re-enters the list on a write that transitions it to a constant), at a large
+        // memory cost per re-chunk. Each tuple carries the chunk's own geometry
+        // (field <3>), and all three variants scan at that size. They stay valid
+        // across the swap below:
+        //  - they point into tmp.chunk_list_'s storage, handed to *this unchanged
+        //    (buffer swap, no move);
+        //  - they carry tmp's array_id, which rechunk_swap_identity() makes *this's
+        //    (member swap for zero/zero_any, registry swap for zero_or_value), so
+        //    clear_candidate_flag(array_id, chunk_index) hits the row allocated at
+        //    new_size;
+        //  - tmp's destruction removes candidates by its post-swap array_id (already
+        //    emptied by rechunk_drop_candidates()) and, for zero_any, by the OLD
+        //    chunk_list_'s pointer range: neither touches these.
         // The next end-of-phase sweep folds the constant ones back.
 
-        // Re-drain THIS array's deferred ops before swapping storage out.
-        // FORCED: the ops are keyed by the OLD chunk_list_'s addresses, about to
-        // be destroyed with tmp, and any_pending_ops() can read 0 while ops are
-        // still queued -- left behind, they would be replayed against a
-        // recycled, wrong-size chunk. Flush while the old geometry is in place.
+        // Drain again before the swap, FORCED: the ops are keyed by the OLD
+        // chunk_list_'s addresses, destroyed with tmp; left queued, they would be
+        // replayed against a recycled, wrong-size chunk.
         self().flush_pending_deferred_ops(/*force=*/true);
 
-        // 4) SWAP the common storage. array_count is static and NOT swapped.
-        //    array_id + registry (+ any variant members) go through the
-        //    identity hook: zero / zero_any swap the array_id member, zero_or_value
-        //    resolves array_id from the registry and must NOT swap it.
+        // Swap the storage (array_count is static, not swapped). array_id, registry
+        // and variant members go through the identity hook: zero / zero_any swap the
+        // array_id member, zero_or_value resolves it from the registry and must not.
         using std::swap;
         swap(self().chunk_list_, tmp.chunk_list_);
-        // The new storage was built under tmp's own affinity key (its slabs);
-        // the key travels with the storage. self keeps tmp's key from here on,
-        // tmp takes the old one and dies with it: its clear_core() drains that
-        // key's lists and the old slabs empty.
+        // The allocator key travels with the storage: tmp takes the old one, and its
+        // clear_core() drains that key's lists so the old slabs empty.
         swap(self().alloc_key_, tmp.alloc_key_);
         self().swap_dirty_bitset(tmp);
         swap(self().m_size_, tmp.m_size_);
@@ -241,49 +270,40 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         {
             if (!ok)
             {
-                // The storage is swapped already, the registry is not: the
-                // per-array_id tables no longer follow the chunks.
+                // The storage is swapped, the registry is not: the per-array_id
+                // tables no longer follow the chunks.
                 CHUNK_INVARIANT_FAILED("[RECHUNK] identity swap failed (this or tmp not registered) -- storage "
                                        "swapped, registry not");
             }
         }
         (void)ok;
 
-        // Variant finalisation after the swap (zero_or_value re-owns its
-        // array_info_map_ entry so it does not dangle when tmp dies).
+        // After the swap: zero_or_value re-owns its array_info_map_ entry so it does
+        // not dangle when tmp dies.
         self().rechunk_reown_after_swap(tmp, state);
 
-        // Restore the active geometry BEFORE tmp is destroyed, so tmp (now
-        // OLD geometry) frees its blocks into the OLD-size pool.
-        //
-        // t_active is restored to old_size, NOT to a value saved at entry:
-        // every write path re-sets t_active to ITS OWN array's chunk_size()
-        // right before materialising (see zero_or_value::Proxy::ensure_writable_storage()),
-        // so a value saved at entry may belong to an unrelated array and would
-        // route free_elem_pow2() (via get_chunk_allocator(), keyed on the
-        // ambient) to the WRONG size pool. old_size comes from this array's
-        // own size_policy_; g_active is touched only by rechunk_to(), so
-        // saved_g_active is a trustworthy baseline.
-        set_active_chunk_size(saved_g_active);
-        set_thread_chunk_size(old_size);
+        // Restore the geometry BEFORE tmp is destroyed, so it frees its blocks into
+        // the OLD-size pool. t_active gets old_size, NOT a value saved at entry: every
+        // write path sets t_active to its own array's chunk_size() before
+        // materialising (ensure_writable_storage()), so a saved value may belong to an
+        // unrelated array and route free_elem_pow2() to the WRONG size pool.
+        geometry.restore();
 
         trace.mark(Mark::swapped);
-        // tmp destroyed here: clear_core drops tmp's candidates by array_id
-        // and parks its OLD-geometry blocks by size. Without the end-of-life
-        // census: tmp's death is not an exit (ArrayChunkBase::exit_census_).
-        tmp.exit_census_ = false;
+        // tmp is destroyed here: clear_core drops its candidates by array_id and parks
+        // its OLD-geometry blocks by size. It holds the OLD allocator set now, retired
+        // below once swept (ArrayChunkBase::retires_alloc_key_).
+        tmp.retires_alloc_key_ = false;
         // Its chunk_list_ (the OLD geometry's) is freed with it.
         // rechunk=debug: split tmp's teardown into its steps (teardown_probe.h).
         trace.arm_teardown();
     }
     trace.tmp_destroyed();
 
-    // Free the OLD-geometry blocks tmp just parked into the old-size reuse
-    // list. Nothing pops them again (the array has moved off old_size), so
-    // without this they are pure RETENTION, ~one array's worth of buffers per
-    // geometry change. Returns them to the OS under std-alloc (under fast
-    // alloc, the slab sweep below does), and a later pop can never grab a
-    // wrong-size block.
+    // Free the OLD-geometry blocks tmp parked in the old-size reuse list: nothing pops
+    // them again, they would be pure retention (~one array of buffers per change), and
+    // a later pop could get a wrong-size block. Under fast alloc the sweep below
+    // returns the memory.
     self().rechunk_drain_reuse_list(old_size);
     trace.mark(Mark::drained);
     sweep_old_geometry(old_key, old_size);
@@ -300,31 +320,24 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 template <typename Derived>
 void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, unsigned int old_size)
 {
-    // The array has left (old_key, old_size) for good: once the drain has run
-    // its slabs there hold nothing, but manage_full_empty() only inspects a
-    // slab at the instant a block is freed, so slabs that became empty
-    // unobserved stay resident. Sweep them now -- key 0 too: the shared
-    // per-type pool every array below CHUNK_ALLOC_AFFINITY_MIN_BYTES falls
-    // back to, where most of that residue sits.
+    // The array has left (old_key, old_size) for good, but manage_full_empty() only
+    // inspects a slab when a block is freed, so slabs that emptied unobserved stay
+    // resident. Sweep them, key 0 too: the shared per-type pool of every array below
+    // CHUNK_ALLOC_AFFINITY_MIN_BYTES holds most of that residue.
     //
-    // Sweeping a SHARED pool means trusting n_live, which the hot path may
-    // not do: manage_full_empty() fires on every free, concurrently, where a
-    // transient zero is possible. This runs at the serial, quiescent end of a
-    // re-chunk, with no concurrent free in flight, so an empty slab is empty.
-    // Emptiness is the whole claim -- a key-0 slab mixes several arrays'
-    // blocks and no ownership is assumed.
+    // Sweeping a SHARED pool trusts n_live, which the hot path may not (concurrent
+    // frees, transient zero). This is the quiescent end of a re-chunk, with no free
+    // in flight: an empty slab is empty, whichever arrays' blocks it held.
     if constexpr (build_config::use_fast_alloc && build_config::threaded)
     {
         const DynChunkSizeGuard at_old{old_size};
-        // By default the empty slabs go to the value arena, resident, as the
-        // slices' do (Refill::run_slice): the next re-chunk and the next writes
-        // allocate about as much at the same slab size and take them back
-        // without a page fault. Advising them away cost, per re-chunk, a
-        // madvise per run of adjacent slabs (a TLB shootdown to every CPU of
-        // the process each) and then one page fault and kernel zeroing per page
-        // when they were allocated again: on Turin, 128 threads, zero_or_value
-        // int64 dyn --multiply 10, ~89 M page faults for ~336 GiB advised per
-        // run. CHUNK_RECHUNK_SWEEP_ADVISE=1 advises them away as before.
+        // By default the empty slabs stay resident in the value arena (as in
+        // Refill::run_slice): the next re-chunk and writes take them back without a
+        // page fault. Advising them away costs a madvise per run of adjacent slabs
+        // (a TLB shootdown on every CPU of the process) then a fault and a zeroed
+        // page per page reused: on Turin, 128 threads, zero_or_value int64 dyn
+        // --multiply 10, ~89 M page faults for ~336 GiB advised per run.
+        // CHUNK_RECHUNK_SWEEP_ADVISE=1 advises them away.
         if (static const bool advise = env_flag("CHUNK_RECHUNK_SWEEP_ADVISE"); !advise)
         {
             std::vector<void*> scratch;
@@ -338,9 +351,8 @@ void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, uns
             }
             return;
         }
-        // Every rank, both keys, into ONE sweep: the abandoned set's slabs were
-        // carved back to back across ranks, so one madvise per contiguous run
-        // instead of one per slab (each one a TLB shootdown on every CPU).
+        // One sweep for every rank and both keys: the abandoned slabs were carved back
+        // to back across ranks, so one madvise per contiguous run, not per slab.
         typename std::remove_reference_t<decltype(ChunkType::get_chunk_allocator(0, 0u))>::SlabSweep sweep;
         for (int r = 0; r < CHUNK_PMP_RANK_BOUND; ++r)
         {
@@ -357,21 +369,17 @@ void RechunkSupport<Derived, true>::sweep_old_geometry(unsigned int old_key, uns
 template <typename Derived>
 void RechunkSupport<Derived, true>::log_old_pool_census(unsigned int old_key, unsigned int old_size)
 {
-    // Occupancy of the allocator set the array just left: after the drain
-    // its slabs should be empty. A non-zero "live" means blocks of that
-    // geometry are still out somewhere, so no slab can empty and the
-    // re-chunk's memory never comes back. Also reported for key 0 (the
-    // shared per-type pool), whose slabs mix several arrays' blocks and
-    // cannot empty on one array's re-chunk.
+    // Occupancy of the set the array left: after the drain its slabs should be empty;
+    // "live" > 0 means blocks of that geometry are still out and the memory does not
+    // come back. Also key 0, the shared per-type pool, whose slabs mix several arrays.
     struct Occupancy
     {
         std::size_t slabs = 0;
         std::size_t live  = 0;
         std::size_t empty = 0;
     };
-    // [&], not [old_size]: old_size is unused where the branch below is
-    // discarded (serial or std-alloc builds), and clang warns of an explicit
-    // capture then (-Wunused-lambda-capture).
+    // [&], not [old_size]: old_size is unused where the branch below is discarded, and
+    // clang then warns of an explicit capture (-Wunused-lambda-capture).
     const auto scan = [&]([[maybe_unused]] unsigned int key)
     {
         Occupancy occ;
@@ -420,10 +428,9 @@ void RechunkSupport<Derived, true>::rechunk_refill(Derived& tmp, int old_size, i
 template <typename Derived>
 void RechunkSupport<Derived, true>::rechunk_all_to(unsigned int new_size)
 {
-    // The keys first, then the re-chunks: each rechunk_to() registers its tmp in this
-    // same registry and erases it again, so walking the registry while they run reads
-    // through iterators the insertion invalidated (a vector, or zero_any's move from
-    // its small table to its large one, reallocates under the loop).
+    // Keys first, then the re-chunks: each rechunk_to() registers and erases its tmp in
+    // this registry, which would invalidate the iterators of a walk in progress (a
+    // vector, or zero_any's small-to-large table move).
     std::vector<ArrayKey<ChunkType>> keys;
     ProxyType::array_registry->for_each_key(
         [&keys](ArrayKey<ChunkType> key)
@@ -435,9 +442,8 @@ void RechunkSupport<Derived, true>::rechunk_all_to(unsigned int new_size)
         });
     for (const ArrayKey<ChunkType> key : keys)
     {
-        // The key is an array's core, and the arrays of this element type may
-        // differ in index type: reach each one's own rechunk_to() through the core
-        // (the registry hands out const keys; a re-chunk rebuilds the array).
+        // The key is an array's core, and index types may differ between arrays: go
+        // through the core (the registry hands out const keys; a re-chunk rebuilds).
         const_cast<ArrayChunkCore<ChunkType>*>(key)->rechunk_erased(new_size); // NOSONAR(cpp:S859)
     }
 }

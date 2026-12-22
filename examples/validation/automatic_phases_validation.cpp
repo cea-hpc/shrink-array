@@ -35,12 +35,13 @@
 #include <utility>    // std::as_const
 #include <vector>     // std::vector
 
-#include "chunk/config.h"       // build_config::needs_explicit_phases
-#include "chunk/print.h"        // println
-#include "chunk/runtime.h"      // Runtime::init
-#include "chunk/threads.h"      // pmp::thread_rank, pmp::team_size: no OpenMP symbol in a serial build
-#include "validation_harness.h" // run() is called by validation_driver.cpp
-#include "validation_variant.h" // Array, maybe_set_second_value, variant_name
+#include "chunk/config.h"              // build_config::needs_explicit_phases
+#include "chunk/internal/test_hooks.h" // force_defer_every
+#include "chunk/print.h"               // println
+#include "chunk/runtime.h"             // Runtime::init
+#include "chunk/threads.h"             // pmp::thread_rank, pmp::team_size: no OpenMP symbol in a serial build
+#include "validation_harness.h"        // run() is called by validation_driver.cpp
+#include "validation_variant.h"        // Array, maybe_set_second_value, variant_name
 
 namespace validation::automatic_phases_validation
 {
@@ -79,6 +80,52 @@ long wrong_inside(const Array<int>& arr, int round)
     for (int i = rank; i < n_items; i += 7 + team)
     {
         bad += arr[i] != value(round, i) ? 1 : 0;
+    }
+    return bad;
+}
+
+/// One write in 7 deferred while it lives, where the hook is compiled in (check builds).
+struct ForcedDeferrals
+{
+    ForcedDeferrals()
+    {
+        test_hooks::force_defer_every = 7;
+    }
+    ~ForcedDeferrals()
+    {
+        test_hooks::force_defer_every = saved;
+    }
+    ForcedDeferrals(const ForcedDeferrals&)            = delete;
+    ForcedDeferrals& operator=(const ForcedDeferrals&) = delete;
+    ForcedDeferrals(ForcedDeferrals&&)                 = delete;
+    ForcedDeferrals& operator=(ForcedDeferrals&&)      = delete;
+
+    unsigned saved = test_hooks::force_defer_every;
+};
+
+/// The active team of a program whose outer region has one thread: writes round r, crosses a
+/// barrier, reads the others' writes if @p read_between, writes round r + 1. Without the reads,
+/// which apply the deferred writes of the chunks they touch, only the barrier does.
+long inner_team(Array<int>& arr, int r, bool read_between)
+{
+    long bad = 0;
+#pragma omp parallel reduction(+ : bad)
+    {
+#pragma omp for schedule(static, 13)
+        for (int i = 0; i < n_items; ++i)
+        {
+            arr[i] = value(r, i);
+        }
+        if (read_between)
+        {
+            bad += wrong_inside(arr, r);
+#pragma omp barrier
+        }
+#pragma omp for schedule(static, 29) nowait
+        for (int i = 0; i < n_items; ++i)
+        {
+            arr[i] = value(r + 1, i);
+        }
     }
     return bad;
 }
@@ -328,7 +375,7 @@ const std::vector<Case>& cases()
                          }
                      }
                      bad += wrong_inside(arr, r);
-                     int token = 0;
+                     [[maybe_unused]] int token = 0;
 #pragma omp task     depend(out : token) shared(arr, token)
                      {
                          for (int i = 0; i < n_items; ++i)
@@ -368,6 +415,45 @@ const std::vector<Case>& cases()
                  {
                      arr[i] = value(r + 1, i);
                  }
+             }
+             return bad;
+         }},
+        {"a team inside a region of one thread",
+         [](Array<int>& arr, int r)
+         {
+             const ForcedDeferrals forced;
+             long                  bad = 0;
+#pragma omp          parallel if (r < 0) reduction(+ : bad)
+             {
+                 bad += inner_team(arr, r, true);
+                 bad += wrong_inside(arr, r + 1); // the inner team has joined
+             }
+             return bad;
+         }},
+        {"its barrier, with no read after it",
+         [](Array<int>& arr, int r)
+         {
+             const ForcedDeferrals forced;
+             long                  bad = 0;
+#pragma omp          parallel if (r < 0) reduction(+ : bad)
+             {
+                 bad += inner_team(arr, r, false);
+             }
+             return bad;
+         }},
+        {"teams and writes in turn inside a region of one thread",
+         [](Array<int>& arr, int r)
+         {
+             const ForcedDeferrals forced;
+             long                  bad = 0;
+#pragma omp parallel num_threads(1) reduction(+ : bad)
+             {
+                 bad += inner_team(arr, r, false);
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r, i);
+                 }
+                 bad += inner_team(arr, r, true);
              }
              return bad;
          }},

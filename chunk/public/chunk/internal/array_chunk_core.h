@@ -21,21 +21,20 @@
  * @brief The part of a chunked array that does not depend on its index type.
  *
  * @details zero::Array*<T, IntType> are distinct types for every IntType, but
- *          the machinery around them -- proxies, chunks, managers, the per-T
- *          registries (<tt>Proxy*\<T\>\::array_registry</tt>) -- is templated on T alone
- *          and reaches the array through a type-erased pointer (the proxy's
- *          ptr_on_array, the registries' keys). Do not cast that pointer back to
+ *          proxies, chunks, managers and the per-T registries
+ *          (<tt>Proxy*\<T\>\::array_registry</tt>) are templated on T alone and reach
+ *          the array through a type-erased pointer (the proxy's ptr_on_array, the
+ *          registries' keys). Do not cast that pointer back to
  *          `zero::Array*<T, int>`: on a `<T, long>` array the fields sit elsewhere.
  *
- *          ArrayChunkCore<ChunkType> is what that code may see: everything it
- *          reads, laid out identically whatever the index type. The pointer
- *          handed out is the address of THIS subobject (registry_key()), so a
- *          static_cast from the void* back to ArrayChunkCore is well-defined.
- *          The index-typed part (m_size, the element API) stays in ArrayChunkBase.
+ *          ArrayChunkCore<ChunkType> is what that code may see, laid out identically
+ *          whatever the index type. The pointer handed out is the address of THIS
+ *          subobject (registry_key()), so a static_cast from the void* back to
+ *          ArrayChunkCore is well-defined. The index-typed part (m_size, the element
+ *          API) stays in ArrayChunkBase.
  *
- *          The per-T counters array_count (source of array_id) and next_alloc_key_ live
- *          here too: they must be shared by `<T, int>` and `<T, long>` arrays, or
- *          two arrays of one process get the same array_id.
+ *          The per-T counter next_alloc_key_ lives here too: it must be shared by
+ *          `<T, int>` and `<T, long>` arrays, as the array_ids are (array_ids.h).
  *
  * @see array_chunk_base.h, which derives from it
  * @see array_chunk_for.h, which maps a chunk type to it for the proxies
@@ -63,21 +62,20 @@ namespace shrink_array
 
 namespace internal
 {
-/// Eager (an allocator set per large array at creation) or lazy (only the
-/// storage a re-chunk builds gets one, see assign_alloc_key()) -- eager by
-/// default for zero, lazy for zero_or_value / zero_any, fixed at build time.
+/// Eager (an allocator set per large array at creation) or lazy (only the storage
+/// a re-chunk builds gets one, see assign_alloc_key()): eager for zero, lazy for
+/// zero_or_value / zero_any, fixed at build time.
 /// zero's memory is mostly data and its rebuild is sliced: from the shared pool,
 /// whose slabs mix several arrays' blocks, no slab empties during the first
 /// re-chunk, so eager lowers its peak. zero_or_value / zero_any are metadata-heavy:
-/// lazy saves them the per-array slabs. Their rebuilds are sliced too, but eager
-/// zero_or_value did no better on x86-64 (2 threads, 10^8 elements, November 2026:
-/// peak 1,732 MB against 1,724 lazy, end 1,495 against 1,511). Measured on Milan
-/// (shrink_bench int64 dyn, 64 threads, three runs each, October 2026): zero lazy
-/// costs +9.8% of time, +14.6% at the peak and +11.8% at the end; zero_any eager
-/// +7.4% at the peak; zero_or_value is the same either way.
+/// lazy saves them the per-array slabs. Eager zero_or_value did no better on x86-64
+/// (2 threads, 10^8 elements: peak 1,732 MB against 1,724 lazy, end 1,495 against
+/// 1,511). On Milan (shrink_bench int64 dyn, 64 threads, three runs each): zero
+/// lazy costs +9.8% of time, +14.6% at the peak and +11.8% at the end; zero_any
+/// eager +7.4% at the peak; zero_or_value is the same either way.
 inline constexpr bool g_eager = chunk_config::use_zero;
 
-/// True while rechunk_to() constructs its new storage (tmp): the storage that
+/// True while rechunk_to() constructs its new storage (tmp), which
 /// assign_alloc_key() gives an allocator set of its own. Set and reset at a
 /// quiescent serial point, around one constructor call.
 inline bool g_building_rechunk_storage = false;
@@ -101,12 +99,6 @@ struct RechunkStorageScope
     RechunkStorageScope& operator=(RechunkStorageScope&&)      = delete;
 };
 } // namespace internal
-
-// chunk_list_'s allocator is NoInitAllocator (parallel_storage_init.h): resize() only
-// reserves, and the init loops construct each chunk (ArrayChunkCore::construct_chunk) on
-// the thread that initialises it -- first touch and NUMA placement there, not a serial
-// value-init sweep on the calling thread. The resize sites and their init loops:
-// zero::Array*::create (through acquire_chunk_list) and zero::Array*::resize.
 
 namespace internal
 {
@@ -154,8 +146,7 @@ class SizeCell // NOSONAR(cpp:S3624): the cell is the unique_ptr's; a copy makes
 
 } // namespace internal
 
-/// @brief The index-type-independent part of a chunked array of ChunkT (see the description at the top of
-///        this file).
+/// @brief The index-type-independent part of a chunked array of ChunkT (see the file comment).
 template <typename ChunkT>
 class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 {
@@ -163,13 +154,14 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     using ChunkType = ChunkT; ///< Chunk type held in chunk_list_.
 
     /// @brief chunk_list_'s type: a std::vector that constructs nothing when it is sized.
-    /// @details std::vector<ChunkType>(n) would run n constructors on one thread: a serial
-    ///          creation, and every page on that thread's NUMA node. Here the init loop
-    ///          (construct_chunk() from for_each_chunk()) is the first write, by a team for a
-    ///          large array, and constructs the chunk and points it at the first constant in
-    ///          one pass. The benchmark's BaselineVector (examples/common/baseline_vector.h)
-    ///          does not fit: it zeroes simple types in parallel, but a type with a
-    ///          constructor, as a chunk, is constructed by the calling thread.
+    /// @details std::vector<ChunkType>(n) would run n constructors on one thread, with every
+    ///          page on that thread's NUMA node. Here resize() only reserves
+    ///          (NoInitAllocator, ArrayChunkBase::resize_storage()), and each variant's init
+    ///          loops (rebuild_storage(), resize()) construct each chunk (construct_chunk())
+    ///          on the thread that initialises it: first touch there, by a team for a large
+    ///          array. The benchmark's BaselineVector (examples/common/baseline_vector.h) does
+    ///          not fit: a type with a constructor, as a chunk, is constructed by the calling
+    ///          thread.
     using ChunkListType = std::vector<ChunkType, NoInitAllocator<ChunkType>>;
 
     using ProxyType   = ChunkTraits<ChunkT>::ProxyType;   ///< Proxy type owning the per-T registry.
@@ -198,14 +190,14 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     }
     /// @brief The elements of chunk @p chunk_index below size(): chunk_size(), except
     ///        for a partial last chunk; a chunk wholly past size() (reserve()'s) also
-    ///        gives chunk_size(), its scan unchanged. ChunkElems::scan_count().
+    ///        gives chunk_size(). ChunkElems::scan_count().
     [[nodiscard]] unsigned int scan_elems(int chunk_index) const noexcept
     {
         return ChunkElems{chunk_size(), size_cell()}.at(chunk_index).scan_count();
     }
     /// @brief size(), as a queued candidate reads it (ChunkElems::at()): the cell
-    ///        moves with chunk_list_ (swap(), rechunk_to()), as the chunks a
-    ///        candidate points to do, and lives as long as they do.
+    ///        moves with chunk_list_ (swap(), rechunk_to()) and lives as long as the
+    ///        chunks a candidate points to.
     [[nodiscard]] const std::atomic<long long>* size_cell() const noexcept
     {
         return elem_count_.get();
@@ -214,9 +206,8 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     /**
      * @brief Name this array in the end-of-life stats line, next to its table
      *        number: `[array_quant #20 double]` instead of `[array_20 double]`.
-     * @details Every re-chunk gives the array a new table number, so the number
-     *          alone does not identify the variable. The name stays with the object
-     *          (re-chunk and swap() move storage, not it). Empty: the number alone.
+     * @details Every re-chunk gives the array a new table number; the name stays
+     *          with the object. Empty: the number alone.
      * @param name the name to print
      */
     void set_debug_name(std::string name)
@@ -232,10 +223,9 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     /**
      * @brief Direct access to one chunk, for bulk range operations.
      *
-     * @details NOT part of the container interface: it exposes the chunked
-     *          representation, for the bulk operations of range_ops.h
-     *          (one decision per chunk, not per element). Everything else goes
-     *          through operator[].
+     * @details NOT part of the container interface: it exposes the chunks for the
+     *          bulk operations of range_ops.h (one decision per chunk, not per
+     *          element). Everything else goes through operator[].
      *
      * @param index chunk index; the caller guarantees 0 <= index < chunk_count
      */
@@ -266,8 +256,7 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
      * @brief The identity under which this array is known outside its own type
      *        (ArrayKey): the proxies' ptr_on_array_ and every
      *        <tt>Proxy*\<T\>\::array_registry</tt> key.
-     * @details Always this subobject, never the derived array: the same core
-     *          for every index type of the array.
+     * @details Always this subobject, never the derived array.
      */
     [[nodiscard]] ArrayKey<ChunkT> registry_key() const noexcept
     {
@@ -277,14 +266,12 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     /**
      * @brief Does the teardown of array @p array_id walk the calling thread's
      *        per-rank structures only?
-     * @details True inside a parallel region (an inactive one too: a team of
-     *          one thread), for an array no other rank has
-     *          queued a chunk of or deferred a write to (internal::ArrayUsers): a
-     *          work array of the calling thread. Its teardown then drains this
-     *          rank's deferred writes and candidate list, and runs no pass over
-     *          the other arrays. False at a sequential point, and for any array
-     *          another rank has used: the teardown walks every rank, which
-     *          requires that no other thread be writing.
+     * @details True inside a parallel region (an inactive one too), for an array
+     *          no other rank has queued a chunk of or deferred a write to
+     *          (internal::ArrayUsers): a work array of the calling thread. Its
+     *          teardown then drains this rank's deferred writes and candidate list,
+     *          and runs no pass over the other arrays. Otherwise the teardown walks
+     *          every rank, which requires that no other thread be writing.
      * @param array_id The array's table number.
      */
     [[nodiscard]] static bool teardown_on_own_rank(int array_id) noexcept;
@@ -292,32 +279,19 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     /**
      * @brief Inside a region, wait until no other thread can still be reading
      *        one of this array's chunks through a pointer it loaded earlier.
-     * @details Call before chunk_list_'s buffer is freed or reallocated. The
-     *          owner no longer writes, so no new pointer to a chunk is
-     *          published; a compressor's start() may still hold the one it read
-     *          from this thread's writer flag (its scan is a read section). One
-     *          grace period of read_reclaim. Nothing at a sequential point.
+     * @details Call before chunk_list_'s buffer is freed or reallocated. The owner
+     *          no longer writes, so no new pointer to a chunk is published; a
+     *          compressor's start() may still hold the one it read from this
+     *          thread's writer flag (its scan is a read section). One grace period
+     *          of read_reclaim. Nothing at a sequential point.
      */
     void await_chunk_readers() const noexcept;
 
     /// @brief Give this array its own allocator set if it is worth a slab per
     ///        rank; registers allocators, reuse lists and their budget with the
-    ///        manager. Call from rebuild_storage() once chunk_count is known
-    ///        (sequential). Idempotent for an array that already has a key.
-    void assign_alloc_key();
-
-    /**
-     * @brief Size chunk_list_ to @p count chunks (reserve only: see construct_chunk()).
-     *
-     * @details Always a buffer of its own: a re-chunk's new storage no longer takes
-     *          the buffer the previous re-chunk's old storage left. That spare (the
-     *          former CHUNK_RECHUNK_REUSE_LIST) outlived the re-chunk, one per chunk
-     *          type, and a coarsening -- which needs a SMALLER list -- took a buffer
-     *          up to four times too large and kept it resident whole: the old
-     *          geometry's chunk_list_ never came back.
-     * @param count the chunk count
-     */
-    void acquire_chunk_list(std::size_t count);
+    ///        manager (sequential). Idempotent for an array that already has a key.
+    /// @param chunk_count The chunk count the array is about to have.
+    void assign_alloc_key(int chunk_count);
 
     /**
      * @brief Construct chunk @p index of chunk_list_ in place, value-initialised.
@@ -331,10 +305,7 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
         return *std::construct_at(&chunk_list_[static_cast<std::size_t>(index)]);
     }
 
-    /**
-     * @brief Empty chunk_list_ at the end of a teardown (its chunks destroyed;
-     *        the buffer goes with the vector).
-     */
+    /// @brief Empty chunk_list_ at the end of a teardown, its chunks destroyed.
     void release_chunk_list();
 
     /**
@@ -342,10 +313,10 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
      *        its own allocator set (alloc_key_) gives its memory back now.
      * @details Every buffer parked by the teardown (own rank) or by another rank
      *          (foreign, under this array's key) goes home to its allocator set,
-     *          whose slabs hold nothing else and so empty -- and the sweep
-     *          madvises them away. At a sequential point only (destructor,
-     *          rechunk_to): the drain opens its own region. Key 0 (the shared
-     *          pool): nothing to give back per array.
+     *          whose slabs hold nothing else, so they empty and the sweep madvises
+     *          them away. At a sequential point only (destructor, rechunk_to): the
+     *          drain opens its own region. Key 0 (the shared pool): nothing to give
+     *          back per array.
      * @param retire destroy the set too (TypeState::retire_alloc_key()). The key stays the
      *          array's: a resize() after a clear() registers it again. False for the old
      *          storage of a re-chunk, whose slabs rechunk_to() sweeps first.
@@ -353,31 +324,23 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     void drain_own_reuse_list(bool retire) noexcept;
 
     /**
-     * @brief Chunk-size policy — the single home for chunk geometry.
-     *
-     * @details Shared by all containers that derive from ArrayChunkBase
-     *          (zero::Array, zero_or_value::Array, zero_any::Array). Geometry use-sites go
-     *          through size_policy_.shift()/modulo()/size().
+     * @brief Chunk-size policy, the single home for chunk geometry: use-sites go
+     *        through size_policy_.shift()/modulo()/size().
      */
     [[no_unique_address]] ActiveSizePolicy size_policy_{};
 
     ChunkListType chunk_list_;     ///< The chunks, in index order.
     int           chunk_count_{0}; ///< Number of live chunks in `chunk_list_`.
     /// size(), index-type free, for the scans of a partial last chunk (size_cell()):
-    /// written next to m_size_ by ArrayChunkBase::set_element_count(), exchanged
-    /// with chunk_list_ (swap(), rechunk_to()). On the heap so that it does not move
-    /// with the array object: a queued candidate keeps its address. Relaxed: a pass
-    /// that reads it is ordered with the write that follows a push_back() by the
-    /// chunk's claim, as the element itself is.
+    /// written next to m_size_ by ArrayChunkBase::set_element_count(), exchanged with
+    /// chunk_list_ (swap(), rechunk_to()). On the heap: a queued candidate keeps its
+    /// address. Relaxed: a pass that reads it is ordered with the write following a
+    /// push_back() by the chunk's claim, as the element itself is.
     internal::SizeCell elem_count_;
 
     int array_id_{0}; ///< Identity of this array in the per-type registries.
     /// This object's number (instance_serial()): never exchanged, never copied.
     internal::InstanceSerial instance_serial_{};
-    /// @brief Number of arrays of this element type created so far (source of
-    ///        array_id), all index types together: array_id indexes the per-T
-    ///        tables of the proxies.
-    static inline int array_count{0};
     /// @brief Slab-affinity key: 0 = the rank's shared allocator pool; otherwise
     ///        this array's own allocator set (rank x size), so re-chunking or
     ///        destroying it empties whole slabs. Assigned by assign_alloc_key()
@@ -399,9 +362,8 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
  * @brief Check builds only: puts ArrayChunkCore at a nonzero offset in the
  *        array, so the derived address and registry_key() differ.
  * @details A key made from the derived `this` instead of registry_key() would
- *          work by accident while the core sits at offset 0. With this in front
- *          it is a different address, and the lookup fails loudly ("key NOT
- *          FOUND") in the check suite.
+ *          work by accident at offset 0; with this in front the lookup fails
+ *          ("key NOT FOUND") in the check suite.
  */
 class RegistryKeyCanary
 {

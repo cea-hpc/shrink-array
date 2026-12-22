@@ -184,6 +184,10 @@ static bool same_bits(const T& a, const T& b)
     }
 }
 
+/// The uniform chunks compress_all() looked at, and those it left materialised.
+static long g_eligible = 0;
+static long g_kept     = 0;
+
 /// Compress from the whole team (the pass every harness uses).
 template <typename Arr>
 static void compress_all(Arr& arr)
@@ -194,6 +198,7 @@ static void compress_all(Arr& arr)
         arr.compress();
     }
     end_phase();
+    g_kept += kept_materialised(arr, g_eligible);
 }
 
 /// Every element's bits against the reference; prints the first mismatch.
@@ -273,8 +278,9 @@ static int run_type(const char* type_name)
         arr.clear();
     }
 
-    // rewrite-chunk: materialised with non-zero values, rewritten with -0.0,
-    // compressed.
+    // rewrite-chunk: materialised with non-zero values, one chunk rewritten with
+    // -0.0 and one with +0.0 (the one zero has to fold: a +0.0 written into a chunk
+    // never materialised allocates nothing), compressed.
     {
         Array<T>       arr(n);
         std::vector<T> ref(static_cast<std::size_t>(n));
@@ -287,6 +293,11 @@ static int run_type(const char* type_name)
         {
             arr[i]                           = V::neg();
             ref[static_cast<std::size_t>(i)] = V::neg();
+        }
+        for (long i = csz; i < 2 * csz; ++i)
+        {
+            arr[i]                           = V::pos();
+            ref[static_cast<std::size_t>(i)] = V::pos();
         }
         compress_all(arr);
         fails += verify(type_name, "rewrite-chunk", arr, ref);
@@ -565,6 +576,12 @@ int run(int argc, char** argv)
     }
     fails += run_nan();
     fails += run_compound_on_zero();
+    if (g_kept != 0 || g_eligible == 0)
+    {
+        println("[{}] FAIL: {} of {} uniform chunks still materialised after compress()", variant_name(), g_kept,
+                g_eligible);
+        ++fails;
+    }
 
     release_chunk_pools();
     Runtime::shutdown();

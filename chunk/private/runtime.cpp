@@ -119,8 +119,7 @@ void Runtime::init(bool big_chunk_block)
     // (EmptySlabSweep), so the floor only cost memory -- on 64 KiB pages it
     // made the slabs 1 MiB at 64 threads instead of 256 KiB: a partly-used
     // slab per (rank, element type, array, size), and a slab kept resident by
-    // its last few live buffers. (The A/B switch CHUNK_SLAB_MIN_PAGES is gone:
-    // on x86 a floor of 16 pages changed nothing measurable.)
+    // its last few live buffers.
 
     set_block_size(sz);
 

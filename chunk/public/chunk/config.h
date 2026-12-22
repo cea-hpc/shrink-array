@@ -39,9 +39,8 @@ namespace shrink_array::build_config
 
 inline constexpr bool use_mm_protect = CHUNK_OPT_MM_PROTECT != 0;
 
-// Runtime-configurable chunk geometry (DynamicChunkSize). Prefer
-// `if constexpr (build_config::chunk_dynamic)` to #ifdef CHUNK_DYNAMIC for statements whose
-// symbols exist in both modes; dynamic-only declarations still need the #ifdef.
+// Runtime-configurable chunk geometry (DynamicChunkSize). Prefer `if constexpr` to #ifdef
+// for statements whose symbols exist in both modes; dynamic-only declarations need #ifdef.
 #ifdef CHUNK_DYNAMIC
 inline constexpr bool chunk_dynamic = true;
 #else
@@ -49,8 +48,8 @@ inline constexpr bool chunk_dynamic = false;
 #endif
 /// @brief Per-array slab affinity: an array whose chunk metadata alone weighs more than this
 ///        gets its own allocator set (rank x size), so a re-chunk or a destruction empties
-///        whole slabs (madvise'd back). Below it the rank's shared pool is used (a small array
-///        would pay one ~240 KB slab per rank for nothing). 0 disables affinity.
+///        whole slabs; below it the rank's shared pool is used (a small array would pay one
+///        ~240 KB slab per rank for nothing). 0 disables affinity.
 #ifndef CHUNK_ALLOC_AFFINITY_MIN_BYTES
     #define CHUNK_ALLOC_AFFINITY_MIN_BYTES (std::size_t(16) << 20U)
 #endif
@@ -63,31 +62,29 @@ inline constexpr bool use_openmp = CHUNK_OPT_OPENMP != 0;
 // For call-site readability.
 inline constexpr bool not_use_openmp = !use_openmp;
 
-/// The library runs threads: every threading backend but serial (CMake
-/// CHUNK_THREADS, docs/threading_backends.md). What the per-rank machinery,
-/// the atomics, the deferred queues and the compression passes test.
-/// use_openmp stays for what only OpenMP gives: the application's team (the
-/// split phase end, the barrier transition), OMPT.
+/// The library runs threads: every threading backend but serial (CMake CHUNK_THREADS,
+/// docs/threading_backends.md). use_openmp stays for what only OpenMP gives: the
+/// application's team (the split phase end, the barrier transition), OMPT.
 inline constexpr bool threaded = CHUNK_OPT_THREADED != 0;
 
 // For call-site readability.
 inline constexpr bool not_threaded = !threaded;
 
 // ── Read-side visibility ────────────────────────────────────────────────────
-// The deferred-op visibility toll is at the READ entry points: writes do not flush; pure
-// reads materialise on demand (ChunkBase::reader_sync); a WAW guard discards a superseded
-// same-offset op queued on the writer's own rank before a direct write; a writer drains its
-// OWN rank once its backlog crosses deferred_drain_threshold.
+// Writes do not flush; pure reads materialise deferred ops on demand
+// (ChunkBase::reader_sync); a WAW guard discards a superseded same-offset op of the
+// writer's own rank before a direct write; a writer drains its OWN rank once its
+// backlog crosses deferred_drain_threshold.
 
-// Backlog bound (see above). Too small re-creates a per-write toll; too big grows memory.
+// Backlog bound. Too small re-creates a per-write toll; too big grows memory.
 // CMake: CHUNK_DEFERRED_DRAIN_THRESHOLD.
 inline constexpr std::int64_t deferred_drain_threshold = CHUNK_OPT_DEFERRED_DRAIN_THRESHOLD;
 
-// TEST KNOB -- force the deferred-write path, which normal runs almost never take (only
-// when a compressor holds the chunk at the instant of a write). N > 0 sends one write in N
-// of every thread down that path, alternating the two exits: check #1 (no writer flag
-// raised) and check #2 (flag raised then dropped). A CHUNK_FORCE_DEFER_EVERY=7 build must
-// pass the file cross-check bit for bit. 0 (default) compiles it out; ignored in a serial build.
+// TEST KNOB: forces the deferred-write path, which normal runs almost never take. N > 0
+// sends one write in N of every thread down it, alternating the exits at check #1 (no
+// writer flag raised) and check #2 (flag raised then dropped). A
+// CHUNK_FORCE_DEFER_EVERY=7 build must pass the file cross-check bit for bit. 0 (default)
+// compiles it out; ignored in a serial build.
 inline constexpr unsigned force_defer_every = threaded ? CHUNK_OPT_FORCE_DEFER_EVERY : 0u;
 
 inline constexpr bool use_fast_alloc = CHUNK_OPT_FAST_ALLOC != 0;
@@ -98,16 +95,15 @@ inline constexpr bool is_debug = CHUNK_OPT_DEBUG != 0;
 
 // Independent from is_debug. A few extra atomic loads / comparisons per write; for MT bugs
 // that do not reproduce in -O0 -g builds.
-
 inline constexpr bool check_optim = CHUNK_OPT_CHECK_OPTIM != 0;
 
 // Convenience predicate: any kind of debug or runtime-check active
 inline constexpr bool any_check = is_debug || check_optim;
 
 /// The non-const operator[], at(), front() and back() return an ElementRef
-/// (internal/element_ref.h): the write proxy, usable as a temporary only, so
-/// that `auto v = a[i];` does not compile. The wrapper is force-inlined and free (same
-/// machine code as the bare proxy). -DCHUNK_LOOSE_ELEMENT_REF returns the bare proxy.
+/// (internal/element_ref.h): the write proxy, usable as a temporary only, so that
+/// `auto v = a[i];` does not compile. The wrapper is free (same machine code as the bare
+/// proxy). -DCHUNK_LOOSE_ELEMENT_REF returns the bare proxy.
 #ifdef CHUNK_LOOSE_ELEMENT_REF
 inline constexpr bool strict_element_ref = false;
 #else
@@ -116,7 +112,6 @@ inline constexpr bool strict_element_ref = true;
 
 inline constexpr bool has_ompt = CHUNK_OPT_OMPT != 0;
 
-// For call-site readability.
 /// The library sees the regions and barriers of GCC's libgomp, and makes the phase calls
 /// itself (chunk/private/gomp_region_end.cpp). CMake: CHUNK_PHASES=auto.
 inline constexpr bool automatic_phases = CHUNK_OPT_AUTOMATIC_PHASES != 0;
@@ -137,8 +132,7 @@ inline constexpr bool do_check = CHUNK_OPT_DO_CHECK != 0;
 
 // Single source of the deferred op / ctx pool slab size, in bytes (deferred_op_pool.h;
 // CHUNK_DEFERRED_POOL_KB overrides it at run time). 64 KiB: 2 MiB slabs were a few percent
-// slower for the same peak RSS. std::size_t{64}: multiply in size_t
-// (bugprone-implicit-widening-of-multiplication-result).
+// slower for the same peak RSS. std::size_t{64}: multiply in size_t.
 inline constexpr std::size_t deferred_pool_granularity = std::size_t{64} * 1024;
 
 inline constexpr bool verbose = false;
@@ -164,13 +158,11 @@ inline constexpr bool free_guard = true;
 inline constexpr bool second_value_indexed = CHUNK_OPT_SECOND_VALUE_INDEXED != 0;
 
 /// Alignment (hence size) of one word of the per-chunk dirty bitset
-/// (array_chunk_dirty_bitset.h): two words must never share the unit
-/// false sharing happens on.
-///  - aarch64 (Neoverse V1/V2, Grace, Graviton): 64-byte lines in L1, L2
-///    and SLC, coherence on 64 bytes -> 64. At 4.2 M chunks this halves the
-///    bitset: 4.2 MB per array instead of 8.4 MB.
-///  - elsewhere (x86): 128. Lines are 64 bytes, but Intel's L2 spatial
-///    prefetcher fetches them by 128-byte pairs.
+/// (array_chunk_dirty_bitset.h): two words must never share the unit of false sharing.
+///  - aarch64 (Neoverse V1/V2, Grace, Graviton): coherence on 64-byte lines -> 64.
+///    At 4.2 M chunks this halves the bitset: 4.2 MB per array instead of 8.4 MB.
+///  - elsewhere (x86): 128. Lines are 64 bytes, but Intel's L2 spatial prefetcher
+///    fetches them by 128-byte pairs.
 /// -DCHUNK_DIRTY_WORD_ALIGN=N overrides it (e.g. 256 on A64FX), for the library and the
 /// program alike (internal/abi_settings.h; link_check.h refuses a difference).
 inline constexpr std::size_t dirty_word_align = CHUNK_DIRTY_WORD_ALIGN;
@@ -181,12 +173,12 @@ static_assert(dirty_word_align >= sizeof(std::uint64_t) && std::has_single_bit(d
 
 namespace shrink_array
 {
-/// Number of threads currently suspending the OMPT callbacks (they run only while it is
-/// zero). A COUNTER, not a flag: several threads suspend at once, and a flag would let the
-/// FIRST to finish resume them while others still compress. See OMPTcc<true>.
+/// Number of threads suspending the OMPT callbacks (they run only while it is zero). A
+/// COUNTER, not a flag: with a flag, the FIRST thread to finish would resume them while
+/// others still compress. See OMPTcc<true>.
 ///
-/// On a cache line of its own: every OMPT callback loads it. alignas on the TYPE (not the
-/// variable) makes sizeof 128, so nothing follows it on the line.
+/// On a cache line of its own (every OMPT callback loads it); alignas on the TYPE makes
+/// sizeof 128, so nothing follows it on the line.
 struct alignas(128) OmptSuspendCounter : public std::atomic<int>
 {
     using std::atomic<int>::atomic;
@@ -201,10 +193,9 @@ extern OmptSuspendCounter g_ompt_suspended;
  */
 namespace shrink_array::chunk_config
 {
-// chunk_config extends build_config: its names are chunk_config's too
-// (chunk_config::chunk_dynamic, chunk_config::has_ompt, ...), one declaration
-// each rather than a using-directive -- a name added to build_config is not
-// part of chunk_config until it is listed here.
+// chunk_config extends build_config: one using-declaration per name rather than a
+// using-directive, so a name added to build_config is not part of chunk_config until
+// listed here.
 using build_config::align_check;
 using build_config::alloc_affinity_min_bytes;
 using build_config::any_check;
@@ -234,8 +225,8 @@ using build_config::use_std_alloc;
 using build_config::verbose;
 
 // --- Array Type Selection ---
-// Per library, from its CMake target (PUBLIC definitions): what a program
-// spells must be what the library it links was built with -- link_check.h.
+// Per library, from its CMake target (PUBLIC definitions): must match the library the
+// program links (link_check.h).
 /// True with CHUNK_VARIANT_ZERO: zero::Array is the selected array type.
 #ifdef CHUNK_VARIANT_ZERO
 inline constexpr bool use_zero = true;
@@ -264,11 +255,10 @@ inline constexpr bool use_second_value = use_zero_or_value || use_zero_any; ///<
 /**
  * @brief zero_or_value's second-value index for an array that has declared none.
  *
- * @details A zero_or_value::Array registers (T{}, this index) at construction and
- *          keeps it until set_second_value(). Every consumer of the index
- *          answers "no second constant" for it: second_value_ptr() is nullptr,
- *          is_second_value() false, written() reduces to "not first_value", and the
- *          compression pass compresses only the runs of first_value.
+ * @details A zero_or_value::Array registers (T{}, this index) until set_second_value().
+ *          Every consumer answers "no second constant" for it: second_value_ptr() is
+ *          nullptr, is_second_value() false, written() is "not first_value", and only
+ *          runs of first_value are compressed.
  */
 inline constexpr int no_second_value_index = -1;
 
@@ -278,14 +268,13 @@ inline constexpr int no_second_value_index = -1;
  * @brief Compression passes run inside the parallel regions too (not with CMake's CHUNK_PHASES=between).
  *
  * @details false, for a program whose OpenMP runtime has no OMPT (GCC's libgomp) and whose
- *          regions cannot be edited: a write still queues the chunk it made uniform, but never
- *          starts a pass. A write is deferred only while a pass runs, so none is, and a bare
- *          `#pragma omp parallel` needs no begin_parallel_phase() / finalize_parallel_phase().
- *          The queues are drained between the regions: at the end of each one with libgomp
- *          (compress_at_region_end) or OMPT, else by the program, outside any region:
- *          compress_all() (phases.h), or an array's compress(). Between two drains the memory
- *          only grows. Threaded builds only: a serial build defers nothing and compresses as
- *          it writes.
+ *          regions cannot be edited: a write queues the chunk it made uniform but never starts
+ *          a pass, so no write is deferred and a bare `#pragma omp parallel` needs no
+ *          begin_parallel_phase() / finalize_parallel_phase(). The queues are drained between
+ *          the regions: at the end of each one with libgomp (compress_at_region_end) or OMPT,
+ *          else by the program, outside any region: compress_all() (phases.h), or an array's
+ *          compress(). Between two drains the memory only grows. A serial build defers
+ *          nothing and compresses as it writes.
  */
 inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0 || !build_config::threaded;
 
@@ -293,9 +282,9 @@ inline constexpr bool embedded_compression = CHUNK_OPT_EMBEDDED_COMPRESSION != 0
  * @brief Does a write test whether its chunk may have become uniform, and queue it?
  *        CMake: CHUNK_WRITE_MARKING (ON); always true with embedded_compression or OMPT.
  * @details false (prototype): a write tests and queues nothing. A pass lists the chunks that
- *          have a buffer from the arrays themselves (CompressCandidates::list_materialised())
- *          and scans them all, uniform or not: it costs more, so the passes at the regions'
- *          ends are spaced out (gomp_region_end.cpp). Not with OMPT, whose pass has no spacing.
+ *          have a buffer (CompressCandidates::list_materialised()) and scans them all: it
+ *          costs more, so the passes at the regions' ends are spaced out
+ *          (gomp_region_end.cpp). Not with OMPT, whose pass has no spacing.
  */
 inline constexpr bool write_marking = CHUNK_OPT_WRITE_MARKING != 0 || embedded_compression || has_ompt;
 
@@ -313,8 +302,8 @@ inline constexpr bool compress_at_region_end = CHUNK_OPT_COMPRESS_AT_REGION_END 
  * @details Everything that protects an access from such a pass hangs on it: the writers'
  *          handshake and the deferred writes (ProxyBase::write_with_optional_lock_impl), the
  *          read gate (DeferredReadGate, ArrayChunkBase::sync_chunk) and the read sections
- *          (read_reclaim.h). false: a write stores and queues its chunk, a read loads. What
- *          the threads owe each other stays: a chunk is materialised by a CAS.
+ *          (read_reclaim.h). false: a write stores and queues its chunk, a read loads; a
+ *          chunk is still materialised by a CAS.
  */
 inline constexpr bool concurrent_passes = build_config::threaded && embedded_compression;
 
@@ -324,15 +313,13 @@ inline constexpr bool concurrent_passes = build_config::threaded && embedded_com
  * false (default): the deferred sweep runs at end-of-parallel-phase boundaries via
  * run_compress_pass(true): fewer, grouped events, faster.
  *
- * true: no sweep between phases; compression happens during the parallel sections,
- * on the in-loop path only. Slower, but stresses the concurrent compression paths
- * (MT-bug detection): a validation mode, not a production one.
+ * true: no sweep between phases; compression happens during the parallel sections, on the
+ * in-loop path only. Slower, but stresses the concurrent compression paths: a validation
+ * mode, not a production one.
  *
- * CHUNK_AGGRESSIVE_COMPRESSION=1 (or 0) in the environment sets it for the run; the
- * CMake option CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT only changes its default. It used to be a
- * compile-time switch, hence builds of their own: every site that reads it is a
- * phase boundary, a teardown or a check-build audit, never a per-element path, so
- * the run-time test costs nothing measurable.
+ * CHUNK_AGGRESSIVE_COMPRESSION=1 (or 0) in the environment sets it for the run; the CMake
+ * option CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT only changes its default. It costs nothing
+ * measurable: it is never read on a per-element path.
  */
 inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMPRESSION != 0;
 
@@ -365,17 +352,16 @@ inline constexpr bool aggressive_compression_default = CHUNK_OPT_AGGRESSIVE_COMP
  *
  * A writer is kept off a chunk only while a compressor has it marked, and the compressor's
  * writer window (CompressionManager::start()) waits only for writers whose flag points to a
- * marked chunk -- nothing global on the write path. In a serial build neither field exists and
- * there is no write gate: a single thread never writes while it compresses.
+ * marked chunk -- nothing global on the write path. In a serial build neither field exists.
  *
  * An 8-byte chunk with these gates is not achievable cleanly: a count cannot be bit-packed
  * into the `values` pointer, and an external per-array counter needs a chunk*->index lookup on
  * the flush side (which only holds the pointer). The 8-byte build without them
- * (SHRINK_SMALL_CHUNK: coarse read gate, global write gate) was removed (CHANGELOG).
+ * (SHRINK_SMALL_CHUNK) was removed (CHANGELOG).
  */
 inline constexpr bool use_chunk_steal_mark = build_config::threaded;
 
-// Debug ring log: two independent switches (CMake options).
+// Debug ring log: two independent CMake options.
 //   CHUNK_RING_LOG_DEBUG -> ALL events, hot path included. Heavy: can mask timing bugs.
 //   CHUNK_RING_LOG_OP    -> ONLY the op and value-buffer lifecycle events (OP_ALLOC/FREE/FLUSH_ONE,
 //                           VALUE_ALLOC/FREE).
@@ -392,14 +378,14 @@ inline constexpr bool ring_log_op_only = CHUNK_OPT_RING_LOG_OP != 0;
 
 /**
  * @brief Block compression with deferred writes: true in a threaded build (any backend but
- * serial), the only mode that needs them. The primary compression-mode flag; the two aliases below derive from it.
+ * serial). The primary compression-mode flag; the two aliases below derive from it.
  */
 inline constexpr bool use_fast_block_compression = threaded;
 
-// A ThreadSanitizer build (CHUNK_TSAN_BUILD, detected in internal/abi_settings.h). TSan does
-// not model membarrier(), so such a build keeps the symmetric handshake below; the library
-// and the program must agree on it (link_check.h).
-/// True in a ThreadSanitizer build (detected above): selects the symmetric handshake TSan can model.
+// A ThreadSanitizer build (CHUNK_TSAN_BUILD, internal/abi_settings.h). TSan does not model
+// membarrier(): such a build keeps the symmetric handshake; the library and the program
+// must agree on it (link_check.h).
+/// True in a ThreadSanitizer build: selects the symmetric handshake.
 #ifdef CHUNK_TSAN_BUILD
 inline constexpr bool tsan_build = true;
 #else
@@ -413,9 +399,9 @@ inline constexpr bool tsan_build = false;
  *        reads back zeros), as does one an EmptySlabSweep gives back.
  * @details Two things depend on it: the optimistic reads (optimistic_reads, below),
  *          whose losing read loads from a buffer a pass has just released, and must
- *          not fault there; and the deferred-op pool, which shares the arena and
- *          must never reobtain a freed value slab's address. A positive reserve
- *          would munmap the slabs past it (sl_manage_full_empty).
+ *          not fault; and the deferred-op pool, which shares the arena and must never
+ *          reobtain a freed value slab's address. A positive reserve would munmap the
+ *          slabs past it (sl_manage_full_empty).
  */
 inline constexpr int value_slab_reserve = -1;
 static_assert(value_slab_reserve < 0, "optimistic_reads and the op pool need value slabs that are never unmapped");
@@ -428,8 +414,8 @@ static_assert(value_slab_reserve < 0, "optimistic_reads and the op pool need val
  *            address dependency, which the hardware honours and C++ does not
  *            (formal/optimistic_read.c: correct under ARMv8 and TSO, not under RC11 / IMM);
  *          - the fast allocator: a released value buffer stays mapped
- *            (value_slab_reserve), so a read that loses the race returns garbage the
- *            re-check discards, never a fault;
+ *            (value_slab_reserve), so a losing read returns garbage the re-check
+ *            discards, never a fault;
  *          - no ThreadSanitizer: the losing read is a data race, which TSan reports.
  *          Elsewhere every pure read announces itself (a store and a fence each).
  */
@@ -444,22 +430,21 @@ inline constexpr bool optimistic_reads = false;
  * @brief Optimistic reads, under clang: element_at's entry loads the epoch RELAXED and
  *        the chunk's `values` relaxed at an address that depends on it, instead of two
  *        acquire loads (read_reclaim::ReadSection(DepEntry)).
- * @details clang keeps an escaped local -- the private copy of an OpenMP reduction
- *          variable -- in memory across an acquire load: `sum += a[i]` then reloads and
- *          stores `sum` every element. The address dependency orders the same loads on
- *          AArch64 and x86 (formal/optimistic_read.c, ENTRY_DEP: correct under ARMv8 and
- *          TSO). Measured with the optimistic reads: Grace, llvm 22, an element read
- *          2.40 -> 1.17 ns; x86, clang 23, zero_or_value read-varied 2.19 -> 1.09 ns.
- *          gcc keeps the acquire entry: it keeps `sum` in a register regardless, and
- *          reads faster with it (Grace 1.38 against 1.53 ns).
+ * @details clang keeps an escaped local (the private copy of an OpenMP reduction variable)
+ *          in memory across an acquire load: `sum += a[i]` then reloads and stores `sum`
+ *          every element. The address dependency orders the same loads on AArch64 and x86
+ *          (formal/optimistic_read.c, ENTRY_DEP: correct under ARMv8 and TSO). Measured:
+ *          Grace, llvm 22, an element read 2.40 -> 1.17 ns; x86, clang 23, zero_or_value
+ *          read-varied 2.19 -> 1.09 ns. gcc keeps the acquire entry: it keeps `sum` in a
+ *          register regardless, and reads faster with it (Grace 1.38 against 1.53 ns).
  *          Its price is the random reads: the element's address waits for the epoch's
- *          load, where an acquire entry lets the core issue it early, so fewer misses are
- *          in flight. Grace, llvm 22, access_cost against the announce: read-random +6 %
- *          (zero, zero_or_value), +1 % (zero_any); with the acquire entry -1 % and -8 %,
- *          but element reads back at the announce's (-54 % -> -1 %). x86, clang 23, one
- *          thread: read-random +9 / +10 / +3 %, with the acquire entry +5 / +4 / +1 % (an
- *          acquire load is a plain load there: the rest is the re-check after the miss),
- *          element reads -35..-38 % against about 0 %. Kept for that.
+ *          load, so fewer misses are in flight. Grace, llvm 22, access_cost against the
+ *          announce: read-random +6 % (zero, zero_or_value), +1 % (zero_any); with the
+ *          acquire entry -1 % and -8 %, but element reads back at the announce's
+ *          (-54 % -> -1 %). x86, clang 23, one thread: read-random +9 / +10 / +3 %, with
+ *          the acquire entry +5 / +4 / +1 % (an acquire load is a plain load there: the
+ *          rest is the re-check after the miss), element reads -35..-38 % against about
+ *          0 %. Kept for that.
  */
 #if defined(__clang__)
 inline constexpr bool optimistic_dep_entry = optimistic_reads;
@@ -488,20 +473,18 @@ inline constexpr bool optimistic_int_load = optimistic_reads;
  *        read's load of a chunk's `values` (ChunkBase::element_at) is RELAXED, ordered with
  *        the loads through it by their address dependency instead of an acquire.
  *
- * @details An acquire load (LDAPR) keeps every later load of the thread after it: on a read
- *          loop, the next element's loads wait for this one's `values`, which serialises the
- *          loop on load latency (Grace: 2.4 ns per read whatever the chunk's state, against
- *          1.1 to 1.8 on x86, where an acquire load costs nothing). What the acquire orders
- *          after the `values` load on that path is reached THROUGH the pointer -- the
- *          element (vals[offset]), the second value (value_by_id[id], id computed from it)
- *          -- and the Arm memory model orders a load after the load its address depends on.
+ * @details An acquire load (LDAPR) keeps every later load of the thread after it, which
+ *          serialises a read loop on load latency (Grace: 2.4 ns per read whatever the
+ *          chunk's state, against 1.1 to 1.8 on x86, where an acquire load costs nothing).
+ *          What it orders after the `values` load on that path is reached THROUGH the
+ *          pointer -- the element (vals[offset]), the second value (value_by_id[id]) --
+ *          and the Arm memory model orders a load after the load its address depends on.
  *          The read gate (pending_any(), an acquire) still precedes it.
- *          Not C++: the standard's dependency ordering is memory_order_consume, which
- *          compilers implement as acquire. The dependency is kept by hiding the loaded value
- *          from the compiler (an empty asm, ChunkBase::values_load_for_read) so that it cannot
- *          be replaced by a value it compared equal to. Off under TSan (which does not model
- *          it) and on other architectures (x86: the acquire is a plain load already).
- *          Measurement first: access_cost with and without it, on Grace.
+ *          Not C++: memory_order_consume is implemented as acquire. The dependency is kept
+ *          by hiding the loaded value from the compiler (an empty asm,
+ *          ChunkBase::values_load_for_read) so that it cannot be replaced by a value it
+ *          compared equal to. Off under TSan (which does not model it) and on other
+ *          architectures. Measurement first: access_cost with and without it, on Grace.
  */
 #if defined(CHUNK_READ_DEP_ORDER) && CHUNK_READ_DEP_ORDER && defined(__aarch64__) && !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool read_dep_order = true;
@@ -512,9 +495,9 @@ inline constexpr bool read_dep_order = false;
 /**
  * @brief The write/compress handshake's shape (WriteCompressSyncPolicy).
  *
- * @details Two sides must never run together: an element WRITE inside its critical section,
- *          and a COMPRESSOR stealing that chunk's buffer (or a cross-rank flush). Writes are
- *          the hot path; the other side is rare.
+ * @details An element WRITE inside its critical section and a COMPRESSOR stealing that
+ *          chunk's buffer (or a cross-rank flush) must never run together. Writes are the
+ *          hot path; the other side is rare.
  *
  *          - symmetric (false): both sides announce with a seq_cst store and a full fence,
  *            then look at the other. Correct everywhere, but the writer pays `stlr` +
@@ -523,18 +506,17 @@ inline constexpr bool read_dep_order = false;
  *          - asymmetric (true): the writer's announce is a plain store and a COMPILER barrier
  *            only; the rare side, after its own seq_cst announce, calls
  *            membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED), a full barrier on every CPU running
- *            a thread of this process. Each writer's store->load pair is then split by that
- *            barrier, or entirely before or after it -- in every case one side sees the other
- *            (as JVM safepoints / .NET FlushProcessWriteBuffers). See announce_write() for the
- *            argument and heavy_barrier() for the call.
+ *            a thread of this process, so one side always sees the other (as .NET
+ *            FlushProcessWriteBuffers). See announce_write() for the argument and
+ *            heavy_barrier() for the call.
  *
- *          Asymmetric is the shape of every build that can (no option): it removes the fence
- *          from every write. It relies on the rare side staying rare: do not send every write
- *          of a rank through the slow path (one announce each) -- membarriers then become a
- *          feedback loop, an order of magnitude slower. Symmetric only on non-Linux (the
- *          syscall) and under ThreadSanitizer (which does not model membarrier). An
- *          asymmetric build falls back to symmetric AT RUN TIME if membarrier registration
- *          fails (kernel < 4.14, seccomp); Runtime::chunk_stats() says which one ran.
+ *          Every build that can is asymmetric (no option). It relies on the rare side staying
+ *          rare: do not send every write of a rank through the slow path (one announce each) --
+ *          membarriers then become a feedback loop, an order of magnitude slower. Symmetric
+ *          only on non-Linux (the syscall) and under ThreadSanitizer (which does not model
+ *          membarrier). An asymmetric build falls back to symmetric AT RUN TIME if membarrier
+ *          registration fails (kernel < 4.14, seccomp); Runtime::chunk_stats() says which
+ *          one ran.
  *
  *          Under OpenMP the shape is chosen PER PHASE (dekker::choose_next_phase_protocol):
  *          a phase whose membarrier() calls took more than 10 % of it -- the bulk fills at
@@ -542,16 +524,14 @@ inline constexpr bool read_dep_order = false;
  *          the asymmetric shape comes back once the rare side is rare again. CHUNK_DEKKER=
  *          asymmetric / symmetric pins one shape for the run.
  *
- *          Std and TBB backends: no choice per phase, the shape registered at start-up
- *          (asymmetric) is kept for the run -- an assumed limitation. Their phase ends
- *          are not points where nothing reads through the handshake: the application's
- *          threads outlive the phase, and one that READS outside it (allowed: the
- *          contract binds the writers only) may be inside an announced section when the
- *          shape would change (non-optimistic reads; read_reclaim.h, announce_fence()).
- *          Measured, it costs nothing: on GH200 (64, 256 threads) and Grace (72, 144),
- *          shrink_bench under std and TBB shows no membarrier() storm, and
- *          CHUNK_DEKKER=symmetric was 1 to 15 % slower in every case. The
- *          setting stays there for a workload that would show one.
+ *          Std and TBB backends: no choice per phase (an assumed limitation). Their phase
+ *          ends are not points where nothing reads through the handshake: a thread that
+ *          READS outside the phase (allowed: the contract binds the writers only) may be
+ *          inside an announced section when the shape would change (non-optimistic reads;
+ *          read_reclaim.h, announce_fence()). Measured, it costs nothing: on GH200 (64, 256
+ *          threads) and Grace (72, 144), shrink_bench under std and TBB shows no
+ *          membarrier() storm, and CHUNK_DEKKER=symmetric was 1 to 15 % slower in every
+ *          case.
  */
 #if defined(__linux__) && !defined(CHUNK_TSAN_BUILD)
 inline constexpr bool asymmetric_dekker = true;
@@ -682,22 +662,20 @@ class CheckNaN<true>
 };
 
 } // namespace shrink_array::chunk_config
-// Rechunk rebuild suppresses the OMPT parallel-end finalize. The rebuild
-// (Refill::run, array_chunk_rechunk_refill_inline.h) drives the deferred write path inside
-// its OWN parallel region; its on_parallel_end would flush + compress MID-REBUILD, before
-// every new chunk is consistently written (corrupting grow regions spanning several old
-// chunks). rechunk_to flushes afterwards at a quiescent point.
+// Rechunk rebuild suppresses the OMPT parallel-end finalize. The rebuild (Refill::run,
+// array_chunk_rechunk_refill_inline.h) drives the deferred write path inside its OWN
+// parallel region; its on_parallel_end would flush + compress MID-REBUILD, before every new
+// chunk is consistently written (corrupting grow regions spanning several old chunks).
+// rechunk_to flushes afterwards at a quiescent point.
 // WRITTEN by the master only, outside any region (release). READ by the OMPT callbacks
-// (acquire): on_parallel_end on the master, on_barrier_end on EVERY team thread. The fork and
-// closing barrier order the reads inside the region; the one that could cross the master's
-// `false` (a worker leaving the closing barrier) is filtered by on_barrier_end's early
-// return. Atomic so correctness does not rest on that guard.
+// (acquire): on_parallel_end on the master, on_barrier_end on EVERY team thread. The one
+// read that could cross the master's `false` (a worker leaving the closing barrier) is
+// filtered by on_barrier_end's early return; atomic so correctness does not rest on it.
 namespace shrink_array
 {
 inline std::atomic g_in_rechunk_rebuild{false};
 
-// Monotonic count of committed rechunk_to() calls (no-op/empty/refused ones do NOT count),
-// bumped in ArrayChunkBase::rechunk_to before the rebuild. Process-wide, never reset: a
-// harness wanting a per-phase delta snapshots it.
+// Count of committed rechunk_to() calls (not no-op/empty/refused ones), bumped before the
+// rebuild. Process-wide, never reset: a harness snapshots it for a per-phase delta.
 inline unsigned long g_rechunk_count = 0;
 } // namespace shrink_array

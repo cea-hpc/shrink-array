@@ -626,8 +626,13 @@ def _pool_stop(why):
 
 def _ref_claim(build):
     """The pool's claim of a build's reference: its binary directory is shared
-    by the nodes, so is the oracle --regen-ref writes there."""
-    return "ref_" + (build or "cwd")
+    by the nodes, so is the oracle --regen-ref writes there. Named after the
+    physical build: a run-time mode (-have-aggressive-compression) runs in its
+    base build's directory, so the two share one reference and one claim."""
+    if not build:
+        return "ref_cwd"
+    from bench_runner.builds import physical_config
+    return "ref_" + physical_config(build_root, build)
 
 
 # --regen-ref under --pool: the builds whose reference another job claimed,
@@ -740,8 +745,18 @@ if args.regen_ref:
     # exercise, and at the top of the range its memory bandwidth, not its
     # thread count, is what bounds it.
     ref_threads = str(max(1, min(max_threads // 2, os.cpu_count() or 1)))
+    first_of_dir = {}  # directory -> the build whose reference this job wrote (or waits for) there
     for build in builds:
         ref_dir = ref_dir_of[build] or os.getcwd()
+        # A run-time mode shares its base build's directory, so its reference:
+        # written once, not removed and written again -- and, when another job
+        # of the pool writes it, waited for like the base build's.
+        first = first_of_dir.setdefault(os.path.realpath(ref_dir), build)
+        if first != build:
+            if first in ref_pending:
+                ref_pending.add(build)
+            print(f"🧬 Reference for {build}: {first}'s, in {ref_dir}")
+            continue
         if pool and not pool.claim(_ref_claim(build)):
             # Another job of the pool regenerates it: waited for before the
             # build's first run here, the other builds' references meanwhile.

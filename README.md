@@ -143,7 +143,7 @@ fill(a, n);                          // the same loop: no parallel_phase(), no p
 is that program, which then compares the two arrays element by element. It runs with
 **Clang or oneAPI** (OMPT), and with **GCC** if the library is built with `CHUNK_PHASES=auto`:
 libgomp has no OMPT, so the library then puts itself in front of libgomp's entry points, which carries
-[some risks](docs/getting_started.md). Against any other OpenMP build it does not compile: the
+[some risks](docs/getting_started.md#gcc-as-with-ompt). Against any other OpenMP build it does not compile: the
 phases would never be marked.
 
 **With TBB: `shrink_array::tbb::parallel_for`.** Built with the std backend
@@ -355,6 +355,8 @@ formats, hash tables, zfp / Blosc2 or OpenVDB may fit better:
 
 Requirements: **Linux** (x86-64 or aarch64), a **C++20** compiler (GCC 13 or 14 and Clang 18
 tested; oneAPI, AOCC and NVHPC built), **CMake 3.20**, and optionally **OpenMP**.
+The benchmark, built by default with the examples, needs the **bzip2** headers (`libbz2-dev`,
+`bzip2-devel`); `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` builds the libraries alone, without them.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array
@@ -496,8 +498,8 @@ programs, a project that consumes the library with `FetchContent`
 AArch64 builds too slow for a push -- the std backend under ThreadSanitizer, the `_dyn` build --
 and, on x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, the oldest compilers
 supported (GCC 13, Clang 18) and the Spack recipe installed from the checkout
-([nightly](.github/workflows/nightly.yml)). GenMC itself is run by hand, when a change touches a
-handshake (`formal/run_genmc.sh`): neither workflow installs it.
+([nightly](.github/workflows/nightly.yml)). The CI of every push also checks the models under
+GenMC itself (`formal/run_genmc.sh`).
 
 Trying it on your own data is the most useful feedback: if it saves memory in your code -- or
 does not -- [open an issue](https://github.com/cea-hpc/shrink-array/issues) with the type, the

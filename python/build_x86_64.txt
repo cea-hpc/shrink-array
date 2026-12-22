@@ -8,6 +8,10 @@
 # (--llvm-cs=<size>). No debug, no sanitizer build: those have runners of
 # their own (bench_and_test.py --sanitizers). The serial builds are not in:
 # the random thread count is what this runner is for.
+# The -have-aggressive-compression lines are not builds: compile_all.sh makes
+# no such directory any more. They run the base build (omp-gnu, omp-llvm) with
+# CHUNK_AGGRESSIVE_COMPRESSION=1, in its directory and with its reference
+# (bench_runner/settings.py, VIRTUAL_CONFIG_ENV).
 # The runs cycle through this list, in this order.
 omp-gnu
 omp-gnu-have-aggressive-compression

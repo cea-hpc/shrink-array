@@ -120,6 +120,20 @@ the written element) already hold the written value. Without this filter, a chun
 was put in the list, re-read, found non-uniform, removed, then put back in the list by the next
 write: ~3 µs per write on `shrink_bench_omp_zero_any_256` at 64 threads.
 
+**A known limit, left alone on purpose.** The filter is asked before the store. Two threads that
+complete a chunk at the same moment, one on its first element and one on its last, can each miss the
+other's store: neither queues the chunk, which stays materialised although uniform. The values are
+right, and `compress()` called outside a region folds it. A fix was measured on 2026-12-22 (the write
+of one of these two elements asks again after its store, behind a full fence) and not kept:
+
+- *what is lost without it*: on Turin, filling 65,536 chunks with one value, at most 2 stayed
+  materialised (4 KiB out of 128 MiB) and the median was 0, over six loop schedules at 32, 160 and 320
+  threads and with 64 threads on 32 cores; only `schedule(dynamic, 100)`, which cuts across the chunks,
+  lost any. `shrink_bench_omp_zero_any_256` ends with the same memory with and without the fix, and no
+  gain shows on its peak (12 runs of each at 32 and 160 threads);
+- *what the fix costs*: `a[i] += x` 4 to 7 % slower on Turin (32 and 160 threads), about 7 % on Grace
+  (144 threads), on `access_cost_zero_any_256`.
+
 ## 5. The compression pass
 
 Same sequence as for the other variants (reservation of the candidates, compression window,

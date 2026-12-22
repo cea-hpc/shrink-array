@@ -38,10 +38,32 @@ void zero_or_value::RechunkHooks<Derived, true>::rechunk_drop_candidates()
     // array_id from the registry, never the member. The drop happens at the
     // owning geometry (see RechunkSupport::rechunk_to). COMPRESS the candidates
     // first (see RechunkHooks): a dropped one would stay materialised and never
-    // be re-queued. bool has no second value and is only dropped.
+    // be re-queued. bool has no second value and is only dropped. Their "queued"
+    // flags are cleared in both cases (see RechunkHooks: a re-chunk that gives up
+    // keeps this flag row).
     if constexpr (chunk_config::use_fast_block_compression)
     {
         const int array_id = ProxyType::array_registry->get_array_id(self().registry_key());
+        if constexpr (build_config::threaded)
+        {
+            for (const auto& per_rank : ManagerType::zero_or_value_candidates_map_thr)
+            {
+                for (const auto& kv : per_rank)
+                {
+                    if (!kv.second)
+                    {
+                        continue;
+                    }
+                    for (const auto& tup : *kv.second)
+                    {
+                        if (std::get<2>(tup) == array_id)
+                        {
+                            ProxyType::clear_candidate_flag(array_id, std::get<1>(tup));
+                        }
+                    }
+                }
+            }
+        }
         if constexpr (Derived::is_not_bool && build_config::threaded)
         {
             const auto array_info = self().get_info_second_value();

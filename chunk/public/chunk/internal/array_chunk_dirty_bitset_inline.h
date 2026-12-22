@@ -71,6 +71,8 @@ void DirtyBitsetSupport<Derived, true>::reallocate_dirty_bitset(int old_chunk_co
         return;
     }
 
+    // The bitset may be longer than that (a resize() that ran out of memory, a
+    // clear()): the flag is read where it is, any_marked_word().
     const int old_n_words = words_for(old_chunk_count);
     const int new_n_words = words_for(new_chunk_count);
 
@@ -86,9 +88,8 @@ void DirtyBitsetSupport<Derived, true>::reallocate_dirty_bitset(int old_chunk_co
         }
         // Carry the "some bit was set" flag (conservatively: it may now
         // cover only bits that were cut off, which costs one useless clear).
-        new_bitset[static_cast<std::size_t>(new_n_words)].word.store(
-            bitset_[static_cast<std::size_t>(old_n_words)].word.load(std::memory_order_relaxed),
-            std::memory_order_relaxed);
+        new_bitset[static_cast<std::size_t>(new_n_words)].word.store(any_marked_word().load(std::memory_order_relaxed),
+                                                                     std::memory_order_relaxed);
     }
     bitset_  = std::move(new_bitset);
     n_words_ = new_n_words;

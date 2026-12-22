@@ -95,6 +95,13 @@ class ArrayUsers
         }
     }
 
+    /// @brief Array @p array_id is destroyed: the next array to take its id starts with no rank.
+    /// @details Left at `several`, a work array would lose the own-rank teardown.
+    static void forget(int array_id) noexcept
+    {
+        table[static_cast<std::size_t>(array_id)].store(none, std::memory_order_relaxed);
+    }
+
     /// @brief Has no rank other than @p rank queued a chunk of array @p array_id
     ///        or deferred a write to it?
     [[nodiscard]] static bool only(int array_id, int rank) noexcept

@@ -25,6 +25,7 @@
 #include <cstddef>   // std::size_t
 #include <cstdio>    // std::fprintf (print_rechunk_log)
 #include <format>    // std::format_to_n (the advisor table's title)
+#include <new>       // std::bad_alloc (a re-chunk given up)
 #include <string>    // std::string
 
 #include "chunk/rechunk_decider.h"             // the declarations these bodies belong to
@@ -218,6 +219,21 @@ inline int& rechunk_memtrace_last_tick() noexcept
     return last_tick;
 }
 
+/// @brief rechunk_to() for the decider: nobody asked for this re-chunk, so one that lacks
+///        memory is given up with a warning, the array as it was (its chunk_size() tells).
+template <typename Arr>
+void rechunk_or_give_up(Arr& arr, unsigned new_size, const char* name)
+{
+    try
+    {
+        arr.rechunk_to(new_size);
+    }
+    catch (const std::bad_alloc&)
+    {
+        CHUNK_LOG(warn, rechunk, "{}: re-chunk {} -> {} given up, out of memory", name, arr.chunk_size(), new_size);
+    }
+}
+
 // One-call convenience: analyse `arr`, apply the memory + hysteresis policy,
 // and actually re-chunk it when warranted. The advisor run, the decision and
 // the rechunk_to all happen here, so a caller needs nothing else. No-op in
@@ -246,7 +262,7 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             {
                 CHUNK_LOG(info, rechunk, "force {}: {} -> {}", name, cur_sz, tgt);
                 const auto t0 = std::chrono::steady_clock::now();
-                arr.rechunk_to(tgt);
+                rechunk_or_give_up(arr, tgt, name);
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
                 if (arr.chunk_size() != tgt) [[unlikely]]
                 {
@@ -434,7 +450,7 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             const unsigned new_sz        = best_e.size;
 
             const auto t0 = std::chrono::steady_clock::now();
-            arr.rechunk_to(new_sz);
+            rechunk_or_give_up(arr, new_sz, name);
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             if (arr.chunk_size() != new_sz) [[unlikely]]
             {

@@ -185,17 +185,23 @@ class Region
         : body_(body)
         , data_(data)
         , is_phase_(build_config::automatic_phases && omp_get_level() == 0 && region_events::region_may_be_phase())
+        , in_open_phase_(build_config::automatic_phases && in_phase && omp_get_active_level() == 0 &&
+                         region_events::region_may_be_phase())
     {
     }
 
     /// @brief What the runtime's threads run, and its argument.
     [[nodiscard]] Body body() const noexcept
     {
-        return is_phase_ ? &run_phase : body_;
+        if (is_phase_)
+        {
+            return &run_phase;
+        }
+        return in_open_phase_ ? &run_in_open_phase : body_;
     }
     [[nodiscard]] void* data() noexcept
     {
-        return is_phase_ ? this : data_;
+        return is_phase_ || in_open_phase_ ? this : data_;
     }
 
     /// @brief The team has joined.
@@ -222,9 +228,21 @@ class Region
         region_events::thread_ends();
     }
 
+    /// @brief A region inside a phase whose region has one thread (`if(0)`, `num_threads(1)`): its
+    ///        team is the active one, and its workers have begun nothing yet. The phase ends with
+    ///        the outer region.
+    static void run_in_open_phase(void* self)
+    {
+        const auto& region = *static_cast<const Region*>(self);
+        region_events::thread_begins();
+        region.body_(region.data_);
+        region_events::thread_ends();
+    }
+
     Body  body_;
     void* data_;
-    bool  is_phase_;
+    bool  is_phase_;      ///< an outermost region: a phase
+    bool  in_open_phase_; ///< nested in one, no team of several threads around it
 };
 
 } // namespace

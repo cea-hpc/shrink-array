@@ -357,7 +357,7 @@ def act_check(a):
         r["git"] = git_info(a[0])
     print(json.dumps(r))
 
-HELP_RE = re.compile(r"^\s{1,8}(?:-\w,\s*)?(--[A-Za-z][\w-]*)(=\S+)?(?=\s|$)\s*(.*)$")
+HELP_RE = re.compile(r"^\s{1,8}(?:-\w,\s*)?(--[A-Za-z][\w-]*)(\[=\S+\]|=\S+)?(?=\s|$)\s*(.*)$")
 
 USAGE_RE = re.compile(r"^usage\(\)\s*\{[^\n]*\n\s*cat\b[^\n]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\1\s*$",
                       re.M | re.S)
@@ -365,6 +365,8 @@ USAGE_RE = re.compile(r"^usage\(\)\s*\{[^\n]*\n\s*cat\b[^\n]*<<-?\s*['\"]?(\w+)[
 def scan_help(path, interp):
     """The options of a shell script, from its help text: lines
     "  --flag[=<value>]   description", continued by deeper-indented lines.
+    "--flag[=<value>]", brackets included (an optional value: --tmp), is a
+    checkbox; another value than the default goes in the free arguments.
 
     The text is READ from the script's usage() here-document, never obtained
     by running it: this runs on the login node, and compile_all.sh loads its
@@ -384,6 +386,8 @@ def scan_help(path, interp):
         m = HELP_RE.match(ln)
         if m and m.group(1) not in ("--help",):
             flag, val, desc = m.group(1), m.group(2), m.group(3)
+            if val and val.startswith("["):
+                val = None
             if flag in seen:
                 cur = None
                 continue

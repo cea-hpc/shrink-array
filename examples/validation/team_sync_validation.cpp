@@ -34,7 +34,9 @@
 //      exactly once (a fast thread may be many singles ahead of a slow one);
 //   4. singles mixed with nowait dynamic loops (the constructs share one
 //      count): each single once, each iteration of each loop once;
-//   5. many teams in a row: each runs every rank once.
+//   5. many teams in a row: each runs every rank once;
+//   6. std backend: workers that cannot be started (RLIMIT_NPROC) -- the
+//      team runs on one thread, and at full size once they can be.
 //
 // `--storm [seconds]`: barriers in a row by a team of 8, for that time (10 s by
 // default). With CHUNK_PMP_SPIN_US=0 a wake-up lost by the barrier leaves the
@@ -52,6 +54,9 @@
 #include <cstdlib> // std::atoi
 #include <cstring> // std::strcmp
 #include <vector>  // std::vector
+
+#include <sys/resource.h> // setrlimit (6)
+#include <unistd.h>       // geteuid
 
 #include "fast_allocators/internal/pmp_loops.h"   // fast_alloc::pmp::team, Team, Options, WaitMode
 #include "fast_allocators/internal/pmp_runtime.h" // fast_alloc::pmp::max_threads
@@ -316,6 +321,32 @@ int bench(int nt)
 
 } // namespace
 
+/// @brief 6. Before any other team: the pool has no worker yet.
+void check_no_worker()
+{
+    if constexpr (pmp::backend == pmp::BackendKind::std_threads)
+    {
+        const auto ranks_run = []
+        {
+            std::atomic<int> ran{0};
+            pmp::team({.num_threads = 4}, [&ran](auto&) { ran.fetch_add(1); });
+            return ran.load();
+        };
+        rlimit saved{};
+        if (getrlimit(RLIMIT_NPROC, &saved) != 0 || geteuid() == 0)
+        {
+            return; // root is not limited
+        }
+        rlimit none   = saved;
+        none.rlim_cur = 1;
+        setrlimit(RLIMIT_NPROC, &none);
+        const int alone = ranks_run();
+        setrlimit(RLIMIT_NPROC, &saved);
+        check(alone == 1, "no worker can start: a team of one", 4);
+        check(ranks_run() == 4, "workers can start again: the full team", 4);
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc > 1 && std::strcmp(argv[1], "--storm") == 0)
@@ -326,6 +357,7 @@ int main(int argc, char** argv)
     {
         return bench(argc > 2 ? std::atoi(argv[2]) : 0);
     }
+    check_no_worker();
     for (const int nt : {2, 3, 8, 0})
     {
         check_barrier(nt);

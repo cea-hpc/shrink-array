@@ -22,47 +22,41 @@
  *        CHUNK_LOG (the environment variable) says which get through, and
  *        every one that does reaches a single sink.
  *
- * Here, in fast_allocators, because both libraries log and fast_allocators
- * must build without chunk; chunk's headers always see this directory (as
- * they do svalloc.h), and chunk/log.h spells the namespace
- * shrink_array::logging.
+ * In fast_allocators because both libraries log and fast_allocators must build
+ * without chunk; chunk/log.h spells the namespace shrink_array::logging.
  *
  *     CHUNK_LOG(warn, env, "{}=\"{}\" is not a valid value: ignored", name, value);
  *     CHUNK_LOG_FIRST_N(16, error, drain, "thr={} has {} chunks with deferred ops", rank, n);
  *     CHUNK_LOG_POW2(warn, recycle, "dropped FOREIGN block {}", ptr);
  *     CHUNK_LOG_ALWAYS(pool, "{} size {}: {} block(s)", label, size, n); // a report asked for
  *
- * - Filtering: CHUNK_LOG=warn,rechunk=info (the default: a re-chunk the
- *   decider applies says so), CHUNK_LOG=warn,rechunk=debug,
- *   CHUNK_LOG=off. Items apply left to right: a bare level sets every
- *   channel, `channel=level` one. Read once, at the first message;
- *   configure() applies a specification on top of it.
+ * - Filtering: CHUNK_LOG=warn,rechunk=info (the default), CHUNK_LOG=warn,rechunk=debug,
+ *   CHUNK_LOG=off. Items apply left to right: a bare level sets every channel,
+ *   `channel=level` one. Read once, at the first message; configure() applies a
+ *   specification on top of it.
  * - Cost: a message filtered out is one relaxed load and a compare; its
  *   arguments are not evaluated. CHUNK_LOG_MAX_LEVEL (0 fatal .. 5 trace, 5
- *   by default) removes the levels above it from the build altogether.
- * - Output: the message is formatted on the stack (std::format_to_n into
- *   line_max bytes, "..." when cut): no allocation, so a message can come
- *   from an allocator or from the teardown. It goes to the sink of
- *   set_sink(), or by default to stderr (CHUNK_LOG_FILE=path: to that file,
- *   %p replaced by the pid) as one line, written by one fwrite:
+ *   by default) removes the levels above it from the build.
+ * - Output: formatted on the stack (std::format_to_n into line_max bytes, "..."
+ *   when cut): no allocation, so a message can come from an allocator or from
+ *   the teardown. It goes to the sink of set_sink(), or by default to stderr
+ *   (CHUNK_LOG_FILE=path: to that file, %p replaced by the pid) as one line,
+ *   written by one fwrite so lines from many threads do not interleave:
  *       [shrink_array][rechunk][W][12345] message
- *   (channel, level letter, kernel thread id), so lines from many threads
- *   do not interleave.
+ *   (channel, level letter, kernel thread id).
  * - Arguments: anything std::format spells (a floating-point value with no
  *   format spec through std::to_chars: libc++ allocates to print the shortest
- *   form), plus std::complex, "(re+imi)",
- *   a pointer to any object as its address (no static_cast<const void*> at
- *   the call), and any other type as its bytes in hex (fmt_arg): a message
- *   can print an element value of any type. A char pointer stays a string.
- * - Traces and reports: a trace is a flow CHUNK_LOG switches on (CHUNK_LOG);
- *   a report is a summary -- the arena's (arena=info), the block ledger's
- *   (ledger=info), the OMPT statistics (ompt=info), a print_* function the
- *   program called, a trace build option. The level of its channel switches
- *   a report on (a print_* call, or a build option, is the request itself);
- *   once on, it is written in full (CHUNK_LOG_ALWAYS, level info), through
- *   the same sink.
- *   A report can run at exit: a sink installed with set_sink() must outlive
- *   it, or be removed (set_sink(nullptr)) before its state goes.
+ *   form), plus std::complex, "(re+imi)", a pointer to any object as its
+ *   address, and any other type as its bytes in hex (fmt_arg). A char pointer
+ *   stays a string.
+ * - Traces and reports: a trace is a flow CHUNK_LOG switches on; a report is a
+ *   summary: the arena's (arena=info), the block ledger's (ledger=info), the
+ *   OMPT statistics (ompt=info), a print_* function the program called, a trace
+ *   build option. The level of its channel switches a report on (a print_* call,
+ *   or a build option, is the request itself); once on, it is written in full
+ *   (CHUNK_LOG_ALWAYS, level info). A report can run at exit: a sink installed
+ *   with set_sink() must outlive it, or be removed (set_sink(nullptr)) before
+ *   its state goes.
  * - Not here: the fatal level. An invariant failure is CHUNK_INVARIANT_FAILED
  *   (chunk/internal/invariant_check.h), which no setting can turn off.
  */
@@ -170,24 +164,21 @@ struct Record
 
 /// @brief A replacement for the default sink (see set_sink()). Called under
 ///        the log's lock, one record at a time; a message it logs itself goes
-///        to the default sink.
+///        to the default sink. A fatal record can come from a thread that
+///        holds a lock of the library (the slab arena's): for that level, a
+///        sink writes the record and uses neither the arrays nor the allocators.
 using Sink = void (*)(const Record& record, void* user) noexcept;
 
 namespace detail
 {
 // --- The arguments: what std::format sees for each ---------------------------
-// The messages print element values ("expected={} readback={}"). An element
-// type is anything trivially copyable with an operator== -- a struct of
-// doubles, an enum class, a std::array -- and most of those have no
-// std::formatter. Rather than ask every such type for one, or drop the value
-// from the message, the byte dump is what a type with no better spelling
-// gets: enough to tell two values apart in a post-mortem. std::complex is
-// spelled here too, and not by a std::formatter<std::complex<T>>
-// specialisation: adding one to namespace std is undefined unless it depends
-// on a program-defined type ([namespace.std]), it would leak from this header
-// into every user's code, and it would clash with a standard library that
-// ships one (C++26, P2197). Both are wrappers formatted in place: no
-// allocation.
+// An element value may be of any trivially copyable type with an operator==,
+// most with no std::formatter: the byte dump is enough to tell two values apart
+// in a post-mortem. std::complex is wrapped, not given a std::formatter
+// specialisation: adding one to namespace std is undefined unless it depends on
+// a program-defined type ([namespace.std]), it would leak into users' code and
+// clash with a standard library that ships one (C++26, P2197). Both wrappers are
+// formatted in place: no allocation.
 
 /// @brief True for std::complex<T>.
 template <typename V>
@@ -195,8 +186,8 @@ inline constexpr bool is_complex = false;
 template <typename T>
 inline constexpr bool is_complex<std::complex<T>> = true;
 
-/// @brief True when std::format has a formatter for V (C++20 spelling of
-///        C++23's std::Formattable: a disabled formatter has no format()).
+/// @brief True when std::format has a formatter for V (C++23's std::formattable
+///        in C++20: a disabled formatter has no format()).
 template <typename V>
 concept Formattable =
     requires(std::formatter<V, char> fmt, const V& value, std::format_context& fmt_ctx) { fmt.format(value, fmt_ctx); };
@@ -378,10 +369,9 @@ struct Spec
     return out;
 }
 
-/// @brief What a program logs with CHUNK_LOG unset: every channel at warn,
-///        rechunk at info -- the line of each re-chunk the decider applies
-///        (one per move, a sequential point), as before the log existed. The
-///        channel's other info lines need their policy field
+/// @brief With CHUNK_LOG unset: every channel at warn, rechunk at info (the line
+///        of each re-chunk the decider applies, one per move, at a sequential
+///        point). The channel's other info lines need their policy field
 ///        (RechunkPolicy::force_size). A bare level in CHUNK_LOG sets rechunk too.
 inline constexpr std::array<Level, n_channels> default_max = []
 {
@@ -501,9 +491,9 @@ inline void ensure_configured() noexcept;
 /**
  * @brief The record of an invariant failure (CHUNK_INVARIANT_FAILED, which
  *        has already written it on stderr): to the sink of set_sink(), or to
- *        CHUNK_LOG_FILE when the default sink writes there. Never waits for
- *        long: the lock is tried for a while, then given up; a failure inside
- *        the sink skips it.
+ *        CHUNK_LOG_FILE when the default sink writes there. Never waits long:
+ *        the lock is tried for a while, then given up; a failure inside the
+ *        sink skips it.
  */
 inline void emit_fatal(const Record& record) noexcept
 {
@@ -608,7 +598,8 @@ inline void read_environment() noexcept
     {
         char        expanded[4096];
         std::size_t used = 0;
-        for (const char* p = path; *p != '\0' && used + 24 < sizeof(expanded); ++p)
+        const char* p    = path;
+        for (; *p != '\0' && used + 24 < sizeof(expanded); ++p)
         {
             if (p[0] == '%' && p[1] == 'p')
             {
@@ -624,9 +615,17 @@ inline void read_environment() noexcept
             }
         }
         expanded[used]          = '\0';
-        std::FILE* const opened = std::fopen(expanded, "a");
+        const bool       whole  = *p == '\0';
+        std::FILE* const opened = whole ? std::fopen(expanded, "a") : nullptr; // never under a cut name
         out.store(opened, std::memory_order_release);
-        if (opened == nullptr)
+        if (!whole)
+        {
+            char       msg[line_max];
+            const auto len =
+                format_message(msg, "CHUNK_LOG_FILE is too long (over {} characters): the log stays on stderr", used);
+            emit_direct(Level::warn, Channel::env, std::string_view{msg, len});
+        }
+        else if (opened == nullptr)
         {
             char       msg[line_max];
             const auto len = format_message(msg, "CHUNK_LOG_FILE=\"{}\" cannot be opened: the log stays on stderr",
@@ -681,7 +680,7 @@ void write(Level                                lvl,
 
 /**
  * @brief Apply the specification @p spec (CHUNK_LOG's syntax) on top of the
- *        current one -- CHUNK_LOG itself is read first. The items not
+ *        current one (CHUNK_LOG itself is read first). The items not
  *        understood are reported on channel env.
  * @return The number of items not understood.
  */
@@ -696,9 +695,8 @@ inline int configure(std::string_view spec) noexcept
 
 /**
  * @brief Send every record to @p sink (with @p user) instead of the default
- *        sink; nullptr goes back to the default. For a program with a logger
- *        of its own: install it before the first array, it holds for the rest
- *        of the run.
+ *        sink; nullptr goes back to the default. Install it before the first
+ *        array; it holds for the rest of the run.
  */
 inline void set_sink(Sink sink, void* user = nullptr) noexcept
 {
@@ -802,7 +800,7 @@ struct std::formatter<fast_alloc::logging::detail::BytesArg<V>, char>
 
 /// @brief Log a message of level @p lvl (error, warn, info, debug, trace) on
 ///        channel @p chan: a std::format string, checked at compile time, and
-///        its arguments -- evaluated only when the message gets through.
+///        its arguments, evaluated only when the message gets through.
 #define CHUNK_LOG(lvl, chan, fmt, ...)                                                                     \
     do                                                                                                     \
     {                                                                                                      \

@@ -29,6 +29,10 @@ which of those that ninja started may run:
     (the cores), each time they are all taken and no compiler waits, and those
     left in the pool are taken out again while several wait. A waiting compiler
     is memory too;
+  - CHUNK_MEM_GATE_GROWTH=<10..100> (percent, 100 by default) is the share of
+    what the compilers are still expected to grow that is held for them: they
+    do not all reach their peak at once. Under 100 the default reserve is a
+    tenth of the memory, at most 64 GB, so that the next rule has room to act;
   - if the free memory falls under half the reserve all the same, the youngest
     compilers are stopped one after the other, so that the oldest can end.
 
@@ -222,7 +226,7 @@ def growth(job):
     return job["expected"] - job["rss"]
 
 
-def decide(jobs, available, reserve, brake=False):
+def decide(jobs, available, reserve, brake=False, share=1.0):
     """Which compilers change state: (pids to continue or let run, pids to stop).
 
     jobs: dicts with pid, start, rss, expected, admitted. Those not admitted
@@ -234,15 +238,32 @@ def decide(jobs, available, reserve, brake=False):
     if brake and len(admitted) > 1:
         youngest = max(admitted, key=lambda j: (j["start"], j["pid"]))
         return [], [youngest["pid"]] + [j["pid"] for j in waiting]
-    room = available - reserve - sum(growth(j) for j in admitted)
+    room = available - reserve - share * sum(growth(j) for j in admitted)
     run = []
     for j in waiting:
-        need = growth(j)
+        need = share * growth(j)
         if need > room and (admitted or run):
             break
         room -= need
         run.append(j["pid"])
     return run, [j["pid"] for j in waiting if j["pid"] not in run]
+
+
+def growth_share(value):
+    """CHUNK_MEM_GATE_GROWTH as a factor: 1 when unset or not 10..100."""
+    if value.isdigit() and 10 <= int(value) <= 100:
+        return int(value) / 100.0
+    if value:
+        print("[MEM] CHUNK_MEM_GATE_GROWTH=%s ignored: expected 10..100 (percent)" % value, flush=True)
+    return 1.0
+
+
+def default_reserve(total_mb, share):
+    """MB left free without --reserve: 5 % of the memory, between 1 and 8 GB;
+    a tenth, up to 64 GB, when less than the whole growth is held."""
+    if share < 1:
+        return min(max(total_mb // 10, 1024), 65536)
+    return min(max(total_mb // 20, 1024), 8192)
 
 
 class Pool:
@@ -282,7 +303,8 @@ class Pool:
 
 
 class Gate:
-    def __init__(self, ident, history, reserve, pool=None):
+    def __init__(self, ident, history, reserve, pool=None, share=1.0):
+        self.share = share
         self.pool = pool
         self.ident = ident
         self.history = history
@@ -441,7 +463,7 @@ class Gate:
         room = available - sum(growth(j) for j in foreign)
         # One stop per second: it takes that long to show in the free memory.
         brake = available < self.reserve / 2 and time.time() >= self.brake_at
-        run, stop = decide(mine, room, self.reserve, brake)
+        run, stop = decide(mine, room, self.reserve, brake, self.share)
         if brake:
             self.brake_at = time.time() + 1
         by_pid = {j["pid"]: j for j in mine}
@@ -494,17 +516,21 @@ def main():
         return 0 if mem_available_mb() and parse_stat(read("/proc/self/stat")) and read("/proc/self/environ") else 1
     if not (a.id and a.root and a.history):
         ap.error("--id, --root and --history are required")
+    share = growth_share(os.environ.get("CHUNK_MEM_GATE_GROWTH", ""))
     reserve = a.reserve
     if reserve <= 0:
-        # 5 % of the memory, between 1 and 8 GB
         m = re.search(rb"^MemTotal:\s+(\d+)", read("/proc/meminfo"), re.M)
-        reserve = min(max(int(m.group(1)) // 1024 // 20 if m else 2048, 1024), 8192)
+        reserve = default_reserve(int(m.group(1)) // 1024 if m else 40960, share)
+    if share < 1:
+        print("[MEM] %d %% of the expected growth held (CHUNK_MEM_GATE_GROWTH), %.0f GB reserved"
+              % (round(share * 100), reserve / 1024.0), flush=True)
 
     ending = []
     signal.signal(signal.SIGTERM, lambda *_: ending.append(1))
     signal.signal(signal.SIGINT, signal.SIG_IGN)     # ^C is for the builds; compile_all.sh ends us
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    gate = Gate(a.id, History(a.history), reserve, Pool(a.pool, a.size, a.most) if a.pool else None)
+    gate = Gate(a.id, History(a.history), reserve, Pool(a.pool, a.size, a.most) if a.pool else None,
+                share)
     saved = time.time()
     try:
         while not ending and os.path.exists("/proc/%d" % a.root):

@@ -58,8 +58,9 @@
 #include <sys/mman.h>  // mmap, munmap, madvise: the large per-chunk vectors
 #include <unistd.h>    // sysconf(_SC_PAGESIZE)
 
-#include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_MAX_THREADS / CHUNK_PMP_IN_PARALLEL_REGION, pmp loops
-#include "chunk/config.h"             // build_config::threaded
+#include "chunk/internal/pmp_chunk.h"  // CHUNK_PMP_MAX_THREADS / CHUNK_PMP_IN_PARALLEL_REGION, pmp loops
+#include "chunk/config.h"              // build_config::threaded
+#include "chunk/internal/test_hooks.h" // forced_alloc_failure
 
 namespace shrink_array
 {
@@ -132,6 +133,10 @@ struct NoInitAllocator : std::allocator<T>
     /// @throws std::bad_alloc when the mapping fails.
     [[nodiscard]] T* allocate(std::size_t n)
     {
+        if (test_hooks::forced_alloc_failure()) [[unlikely]] // TEST KNOB (test_hooks.h)
+        {
+            throw std::bad_alloc{};
+        }
         if (!mapped(n))
         {
             return std::allocator<T>::allocate(n);

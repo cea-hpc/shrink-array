@@ -253,8 +253,10 @@ inline void* BlkAllocator::alloc_array(size_t size)
     }
     const std::size_t total = size + fast_alloc::alignment;
 
-    auto* ptr = static_cast<std::byte*>(
-        total <= max_const_block_size ? get_block_alloc(static_cast<unsigned int>(total)) : nullptr);
+    // Std-alloc: the ladder is plain malloc there, aligned for no SIMD type.
+    constexpr bool ladder = !alloc_config::use_std_alloc;
+    auto*          ptr    = static_cast<std::byte*>(
+        ladder && total <= max_const_block_size ? get_block_alloc(static_cast<unsigned int>(total)) : nullptr);
 
     if (ptr == nullptr)
     {
@@ -278,7 +280,7 @@ inline void BlkAllocator::free_array(void* user_ptr)
     const std::size_t total = fast_alloc::load_from_bytes<std::size_t>(m_ptr) + fast_alloc::alignment;
 
     // Same routing as alloc_array(), decided in size_t.
-    if (total > max_const_block_size || !try_free_block(static_cast<int>(total), m_ptr))
+    if (alloc_config::use_std_alloc || total > max_const_block_size || !try_free_block(static_cast<int>(total), m_ptr))
     {
         int_free_align(m_ptr);
     }

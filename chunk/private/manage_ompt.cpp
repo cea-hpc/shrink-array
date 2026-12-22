@@ -18,15 +18,12 @@
  * @file manage_ompt.cpp
  * @brief OMPT tool wiring the chunk library into the OpenMP runtime.
  *
- * Compiled as a real tool only under `CHUNK_OPT_OMPT`.
- * The runtime discovers it through ompt_start_tool(), which registers four
- * callbacks; each of them maps a point of the OpenMP lifecycle onto one of the
- * phase transitions declared in chunk/phases.h, so an application built
- * this way needs no explicit call at all.
+ * Compiled as a real tool only under `CHUNK_OPT_OMPT`: the runtime discovers it
+ * through ompt_start_tool(), which registers four callbacks mapping points of
+ * the OpenMP lifecycle onto the phase transitions of chunk/phases.h.
  *
- * In any other build this file only defines `g_ompt_suspended{1}` (callbacks
- * permanently suspended: none exists); the application drives the phase
- * transitions itself (see phases.h).
+ * In any other build this file only defines `g_ompt_suspended` and an empty
+ * check_ompt_tool_loaded().
  *
  * @see chunk/phases.h for the semantics of the phase transitions.
  */
@@ -53,9 +50,8 @@
     #include <omp-tools.h> // ompt_set_callback, ompt_start_tool_result_t
 #endif
 
-// Stays a directive: it gates the WHOLE translation unit -- the global switch
-// below and every callback -- so there is no statement for an `if constexpr` to
-// sit in. A build without OMPT compiles only the stand-ins of the #else branch.
+// Stays a directive: it gates the whole translation unit, so there is no
+// statement for an `if constexpr`.
 #if CHUNK_OPT_OMPT
 
     #include "region_events.h" // thread_begins, barrier_of_phase, region_ends
@@ -64,10 +60,9 @@
  * @brief Suspension counter of the OMPT callbacks, 0 (active) at start in
  *        this build.
  *
- * Every callback returns immediately while it is non-zero, which lets a
- * program suspend the embedded compression hooks at runtime (e.g. around a
- * region that must not trigger a flush) without unregistering the tool. A
- * counter, not a flag: see its declaration in chunk/config.h.
+ * Every callback returns immediately while it is non-zero, so a program can
+ * suspend the embedded compression hooks at runtime without unregistering the
+ * tool. A counter, not a flag: see its declaration in chunk/config.h.
  */
 shrink_array::OmptSuspendCounter shrink_array::g_ompt_suspended{0}; // 0 = callbacks active
 
@@ -84,12 +79,11 @@ char g_ompt_refused[128] = "";
 
 // ── ompt=info: what the sync-region callback does, counted ───────────────────
 //
-// Measurement only. Off unless CHUNK_LOG sets ompt to info (read once, in
+// Measurement only, off unless CHUNK_LOG sets ompt to info (read once, in
 // ompt_initialize, before any team exists): one load of a plain bool per
-// callback. On: each thread owns one 128-byte-aligned slot, claimed once, and
-// is its only writer -- no shared cache line, no read-modify-write, and no
-// OpenMP API call from inside a callback. Read at ompt_finalize, after the
-// runtime has shut its threads down.
+// callback. On: each thread claims one 128-byte-aligned slot and is its only
+// writer (no shared cache line, no read-modify-write, no OpenMP call inside a
+// callback). Read at ompt_finalize, after the runtime has shut its threads down.
 namespace
 {
 constexpr int ompt_kinds     = 11; // ompt_sync_region_t values 1..10
@@ -203,25 +197,23 @@ void ompt_finalize(ompt_data_t*)
 /**
  * @brief `ompt_callback_implicit_task`: start/end of a thread's implicit task.
  *
- * Runs on EVERY thread of the team (as the sync-region callback does). The
- * `ompt_scope_begin` endpoint seeds the thread-local rank cache via
- * shrink_array::begin_parallel_phase(). The `ompt_scope_end` endpoint, and a
- * begin while the callbacks are suspended, clear it (-1): the next
- * get_thr_rank_fast() recomputes it. Otherwise a thread coming back from a
- * nested (serialised) region would keep the inner rank 0, and a region run
- * while suspended the previous region's rank -- sharing another rank's
- * candidate list and deferred-op queue.
+ * Runs on EVERY thread of the team. The `ompt_scope_begin` endpoint seeds the
+ * thread-local rank cache via shrink_array::begin_parallel_phase(). The
+ * `ompt_scope_end` endpoint, and a begin while the callbacks are suspended,
+ * clear it (-1): the next get_thr_rank_fast() recomputes it. Otherwise a thread
+ * coming back from a nested (serialised) region would keep the inner rank 0, and
+ * a region run while suspended the previous region's rank, sharing another
+ * rank's candidate list and deferred-op queue.
  *
  * @param endpoint Which side of the implicit task is being reported.
  */
 void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*, unsigned int, unsigned int, int flags)
 {
-    // The INITIAL task is the program's own thread, not a parallel region: no
-    // phase to begin, and the rank cache is recomputed on demand. Do not seed
-    // it here: libomp reports it from inside the program's first OpenMP call,
-    // which can be the omp_get_max_threads() of chunk_thread_capacity()'s
-    // static initialiser; begin_parallel_phase() -> CHUNK_PMP_THREAD_RANK ->
-    // chunk_thread_capacity() would re-enter that initialisation
+    // The INITIAL task is the program's own thread: no phase to begin. Do not
+    // seed the rank cache here: libomp reports it from inside the program's first
+    // OpenMP call, which can be the omp_get_max_threads() of
+    // chunk_thread_capacity()'s static initialiser; begin_parallel_phase() ->
+    // CHUNK_PMP_THREAD_RANK -> chunk_thread_capacity() would re-enter it
     // (recursive_init_error at start-up).
     if ((flags & ompt_task_initial) != 0)
     {
@@ -232,7 +224,6 @@ void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*
         shrink_array::region_events::thread_ends();
         return;
     }
-    // The start of the thread's work in the parallel region.
     shrink_array::region_events::thread_begins();
 }
 
@@ -245,24 +236,21 @@ thread_local int t_outer_depth = 0;
 /**
  * @brief `ompt_callback_parallel_begin`: a team is about to start.
  *
- * Counts the TOP-LEVEL regions (the encountering task at level 0), which the
- * library allows one at a time (phase_guard::teams): a second one, begun by
- * another host thread while the first runs, stops the program. Counted whatever
- * the suspension (the library's own regions start at serial points, when no
- * other top-level region runs), tagged in the region's tool data so that
- * on_parallel_end uncounts exactly those.
+ * Counts the TOP-LEVEL regions (encountering task at level 0), which the library
+ * allows one at a time (phase_guard::teams): a second one, begun by another host
+ * thread while the first runs, stops the program. Counted whatever the
+ * suspension (the library's own regions start at serial points), and tagged in
+ * the region's tool data so that on_parallel_end uncounts exactly those.
  *
  * A host `teams` region is not a level: the league, the region libomp opens for
  * each team and the `parallel` regions inside it all begin at level 0, on the
  * team's initial thread, which is the encountering thread for team 0. Only a
  * thread's outermost one is counted, so that a league of one team runs; the
- * second team of a larger league, on another thread, is refused as any second
- * top-level team. All are tagged: the end of a `parallel` inside the league is
- * a phase boundary like another.
+ * second team of a larger league, on another thread, is refused. All are tagged:
+ * the end of a `parallel` inside the league is a phase boundary like another.
  *
- * Pre-reserving the candidate lists
- * here would be useless: the passes empty them with clear(), which keeps their
- * capacity.
+ * No pre-reserving of the candidate lists here: the passes empty them with
+ * clear(), which keeps their capacity.
  */
 void on_parallel_begin(ompt_data_t*, const ompt_frame_t*, ompt_data_t* parallel_data, unsigned int, int, const void*)
 {
@@ -283,8 +271,8 @@ void on_parallel_begin(ompt_data_t*, const ompt_frame_t*, ompt_data_t* parallel_
  */
 void on_parallel_end(ompt_data_t* parallel_data, ompt_data_t*, int, const void*)
 {
-    // Before the suspension check: every top-level region counted at its
-    // begin is uncounted at its end (phase_guard::teams).
+    // Before the suspension check: every region counted at its begin is
+    // uncounted at its end (phase_guard::teams).
     const bool top_level = parallel_data != nullptr && parallel_data->value == outer_region_tag;
     if (top_level)
     {
@@ -298,18 +286,16 @@ void on_parallel_end(ompt_data_t* parallel_data, ompt_data_t*, int, const void*)
     {
         return;
     }
-    // A NESTED region's end is not a phase boundary: the enclosing team may
-    // still be writing, and the phase end drains every rank's deferred queue
-    // with no lock (finalize_parallel_phase, serial) -- a solver or BLAS call
-    // opening its own region inside a phase lost writes that way
-    // (nested_region_validation C). Nested is "not tagged top-level by
-    // on_parallel_begin", not omp_in_parallel(): inside a region of one thread
-    // (OMP_NUM_THREADS=1, inactive) omp_in_parallel() is false, so a nested
-    // region -- the teardown's census of an array destroyed under `omp single`
-    // -- passed for a phase end, and its compression pass emptied the other
-    // arrays' candidate lists mid-region (zero_or_value_shared_state_validation,
-    // bool-construct). The one-thread region itself is tagged, and still ends
-    // the phase. Without tool data, the former test.
+    // A NESTED region's end is not a phase boundary: the enclosing team may still
+    // be writing, and the phase end drains every rank's deferred queue with no
+    // lock, so writes are lost (nested_region_validation C). Nested means "not
+    // tagged by on_parallel_begin", not omp_in_parallel(): inside an inactive
+    // region of one thread omp_in_parallel() is false, so a nested region (the
+    // teardown's census of an array destroyed under `omp single`) would pass for a
+    // phase end and empty the other arrays' candidate lists mid-region
+    // (zero_or_value_shared_state_validation, bool-construct). The one-thread
+    // region itself is tagged and still ends the phase. Without tool data:
+    // omp_in_parallel().
     if (parallel_data != nullptr ? !top_level : omp_in_parallel())
     {
         return;
@@ -323,12 +309,12 @@ void on_parallel_end(ompt_data_t* parallel_data, ompt_data_t*, int, const void*)
  *
  * Makes the values written before the barrier visible after it, by flushing the
  * deferred write queues through shrink_array::finalize_barrier_phase().
- * Suppressed during a rechunk rebuild for the same reason as on_parallel_end().
+ * Suppressed during a rechunk rebuild (region_events::barrier_of_phase()).
  */
 //
-// The signature is the runtime's ompt_callback_sync_region_t. The runtime
-// calls this at BOTH the begin and the end of EVERY sync region, whatever its
-// kind (barriers, taskwait, taskgroup, reductions). CHUNK_LOG=ompt=info counts them.
+// The runtime calls this at BOTH the begin and the end of EVERY sync region,
+// whatever its kind (barriers, taskwait, taskgroup, reductions).
+// CHUNK_LOG=ompt=info counts them.
 void on_barrier_end(ompt_sync_region_t    kind,
                     ompt_scope_endpoint_t endpoint,
                     ompt_data_t*          parallel_data,
@@ -354,19 +340,17 @@ void on_barrier_end(ompt_sync_region_t    kind,
         }
     }
 
-    // The end of the implicit barrier that closes a parallel region: a worker
-    // has LEFT the team by then (libomp passes parallel_data null; older
-    // runtimes spell the kind ompt_sync_region_barrier_implicit), and the rank
-    // lookup of the flush below (omp_get_level()) would read a team that is
-    // gone. Skipping loses nothing: the master's on_parallel_end() runs
-    // finalize_parallel_phase() right after, for EVERY rank.
+    // End of the implicit barrier closing a parallel region: a worker has LEFT
+    // the team by then (libomp passes parallel_data null; older runtimes spell
+    // the kind ompt_sync_region_barrier_implicit), and the flush's rank lookup
+    // (omp_get_level()) would read a team that is gone. Skipping loses nothing:
+    // the master's on_parallel_end() finalizes right after, for EVERY rank.
     if (endpoint == ompt_scope_end && (kind == ompt_sync_region_barrier_implicit_parallel || parallel_data == nullptr))
     {
         return;
     }
 
-    // After the return above: here the thread is still in its team, so omp_get_level() reads a
-    // live one.
+    // Here the thread is still in its team, so omp_get_level() reads a live one.
     if (!shrink_array::region_events::barrier_of_phase())
     {
         return;
@@ -394,8 +378,8 @@ void on_barrier_end(ompt_sync_region_t    kind,
     }
     else if (slot) [[unlikely]]
     {
-        // Skipped because ANOTHER thread's flush_all_deferred() had cleared
-        // the flag for the duration of its own pass.
+        // ANOTHER thread's flush_all_deferred() had cleared the flag for the
+        // duration of its pass.
         ompt_bump(slot->skipped_flag[count][ep]);
     }
 }
@@ -405,8 +389,8 @@ void on_barrier_end(ompt_sync_region_t    kind,
  * @brief OMPT tool initialiser, called once by the runtime at startup.
  *
  * Looks up `ompt_set_callback` and registers the four callbacks above. If the
- * lookup fails the tool stays inert (an error is printed): no phase transition
- * happens at all, which shows up as retained memory rather than as a crash.
+ * lookup fails the tool stays inert (a warning is logged): no phase transition
+ * happens, which shows up as retained memory rather than as a crash.
  *
  * @param lookup Runtime-provided entry-point lookup function.
  * @return 1 to keep the tool active for the whole program run.
@@ -526,11 +510,11 @@ void shrink_array::check_ompt_tool_loaded()
 #else
 
 /**
- * @brief Suspension counter of the OMPT callbacks, held at 1 in a build
- *        without OMPT (they run only while it is zero, and none exists here).
+ * @brief Suspension counter in a build without OMPT: it starts at 0 (active) if
+ *        the library observes regions another way (build_config::observes_regions),
+ *        at 1 otherwise.
  *
- * The symbol is still defined so that code testing it links in every variant;
- * here no callback exists and the application drives the phase transitions.
+ * Defined in every variant so that code testing it links.
  */
 shrink_array::OmptSuspendCounter shrink_array::g_ompt_suspended{
     shrink_array::build_config::observes_regions ? 0 : 1}; // no callback in this build; gomp_region_end.cpp reads it

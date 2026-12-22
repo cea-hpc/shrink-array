@@ -28,10 +28,6 @@ class ChunkDef
     // per-thread "to compress" list grows past szm/2, szm derived from the two
     // constants below. A higher threshold amortizes start()'s atomic CAS and
     // cross-thread flush scan over many writes.
-    //
-    // A single set of thresholds: the levels 1 to 3 of the former
-    // CHUNK2A_COMPRESS_LEVEL macro (stress, intermediate, rare) were never
-    // built or tested.
 
     /// Floor of the per-thread "to compress" list threshold (entries).
     constexpr static int size_min_list_chunk_to_check_compress = 500;

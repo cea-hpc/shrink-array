@@ -464,7 +464,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/map_helper.h
         public/chunk/internal/phase_guard.h
         public/chunk/internal/zero_or_value_pointer_map.h
-        public/chunk/internal/pointer_map_linear.h
+        public/chunk/internal/pointer_map_base.h
         public/chunk/internal/pool_ledger.h
         public/chunk/internal/zero_proxy.h
         public/chunk/internal/zero_or_value_proxy.h
@@ -519,7 +519,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/parallel_storage_init.h
         public/chunk/internal/pattern_array_inline.h
         public/chunk/internal/pattern_chunk_inline.h
-        public/chunk/internal/pointer_map_linear_inline.h
+        public/chunk/internal/pointer_map_base_inline.h
         public/chunk/internal/process_verbs.h
         public/chunk/internal/queue_flag.h
         public/chunk/internal/read_reclaim.h
@@ -530,6 +530,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/stable_table.h
         public/chunk/internal/stable_table_inline.h
         public/chunk/internal/second_value_registry_inline.h
+        public/chunk/internal/array_ids.h
         public/chunk/internal/array_users.h
         public/chunk/internal/teardown_park.h
         public/chunk/internal/teardown_probe.h

@@ -64,7 +64,7 @@ arena's and OMPT's counters with them, which cost a little time.
 | `CHUNK_LOG=advisor=info` | check builds: at an array's destruction, the chunk size that would have used the least memory, when it saves at least 10 % |
 | `CHUNK_LOG=advisor=debug` (formerly `CHUNK_ADVISOR_TABLE`) | in addition, the full advisor table of each array analysed, at each pass |
 | `CHUNK_LOG=affinity=debug` (formerly `CHUNK_AFFINITY_TRACE`) | each per-array set of allocators created (key, size, budget) |
-| `CHUNK_LOG=compress=info` | check builds: the blocks left to compress after the final flush, and `zero_any`'s constant blocks never queued; the compression residual of an audit (`compress()` on zero_or_value::Array / zero_any::Array); `compress=debug` adds zero_or_value::Array's per-chunk detail |
+| `CHUNK_LOG=compress=info` | check builds: the blocks left to compress after the final flush, and `zero_any`'s constant blocks never queued; what `compress()` found that no write had queued (zero_or_value::Array, zero_any::Array); `compress=debug` adds zero_or_value::Array's per-chunk detail |
 | `CHUNK_LOG=arena=info` (formerly `CHUNK_ARENA_REPORT`) | the summary of the buffer arena at each drain point (slabs handed out, given back to the system; its `partial` line, the free pages given back from the slabs still in use; its `freepath` lines, counted only at this level) |
 | `CHUNK_LOG=recycle=debug` / `recycle=trace` (formerly `CHUNK_RECYCLE_TRACE`) | check builds: the foreign blocks the deferred-write pool drops, on a doubling schedule / one line per block |
 | `CHUNK_LOG=ledger=info` (formerly `CHUNK_LEDGER_REPORT`) | the report of the block registry (builds with the registry), at exit |
@@ -154,8 +154,7 @@ AddressSanitizer. A program built otherwise does not link, and the undefined sym
 setting (`chunk/internal/link_check.h`). Their defaults are in `internal/abi_settings.h` of chunk
 and of fast_allocators.
 
-The thresholds of `zero_any`'s compression passes are constants of `zero_any_chunk_def.h` (the levels
-1 to 3 of the former `CHUNK2A_COMPRESS_LEVEL` were never built or tested).
+The thresholds of `zero_any`'s compression passes are constants of `zero_any_chunk_def.h`.
 
 ## 6. CMake options
 
@@ -236,7 +235,7 @@ the common options. `--help` gives the full list.
 | `--target=<glob>` | only the configurations whose name matches (`omp-llvm`, or a quoted shell glob); a pattern that matches nothing is an error |
 | `--exec=<glob>` | only the matching Ninja targets in each build (`shrink_bench_omp_zero_256`, or a quoted shell glob: ``'shrink_bench_*_zero_256'`` matches it regardless of the backend) |
 | `--jobs=<n>` | number of configurations compiled at the same time (4 by default); the core budget is shared between them (a jobserver with ninja 1.13 or later, see below) |
-| `--tmp[=<dir>]` | copy the sources (tracked and untracked files, not the ignored ones) to `<dir>/src` and build in `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` by default), without ccache; the logs are copied back to `$CHUNK_BUILD_ROOT/logs`. Refused with less than `CHUNK_TMP_MIN_GB` (200 by default, 0: no check) GB free; a full run takes about 170 GB on x86. A tmpfs takes memory: remove `<dir>` when done |
+| `--tmp[=<dir>]` | copy the sources (tracked and untracked files, not the ignored ones) to `<dir>/src` and build in `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` by default), without ccache; the logs are copied back to `$CHUNK_BUILD_ROOT/logs`. Refused when `<dir>` is a link, belongs to another user or is writable by others, and with less than `CHUNK_TMP_MIN_GB` (200 by default, 0: no check) GB free; a full run takes about 170 GB on x86. A tmpfs takes memory: remove `<dir>` when done |
 | `--no-ccache` | configure every build with `CHUNK_USE_CCACHE=OFF` (`CHUNK_CCACHE=off` does the same): a full run mostly misses the cache |
 | `--lto` | link-time optimisation (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`) on the optimised builds, not on the Debug, sanitizer or nvhpc ones; forwarded to `compile_all_gnu.sh`. The setting stays in each build dir's cache: give an LTO run its own `CHUNK_BUILD_ROOT` to keep the non-LTO builds for comparison |
 | `--pgo=<pass>` | profile-guided optimisation in two passes on the same build dirs (the optimised builds, as `--lto`): `generate` instruments them; run their executables (a shrink_bench run with `--iter_max 200` is enough, an instrumented run is several times slower in parallel), which write the profiles into `<build dir>/pgo-profile`; `use` recompiles with them (`CHUNK_PGO`). Give these runs their own `CHUNK_BUILD_ROOT` too |
@@ -296,6 +295,11 @@ number of compilers rises as the files get compiled, and is higher from the star
 runs. The run ends with a `[MEM]` line: the most compilers at once, and the lowest free memory.
 `CHUNK_MEM_RESERVE_MB` is what it leaves free (5 % of the memory, between 1 and 8 GB);
 `CHUNK_MEM_GATE=off` goes back to the budgets alone, as without `python3`.
+The gate holds for each running compiler all it is still expected to grow, as if all of them reached
+their peak at once. `CHUNK_MEM_GATE_GROWTH=50` (percent, 10 to 100, default 100) holds half of it:
+more compilers at once, at the risk of compilers killed for lack of memory. Under 100 the default
+reserve is a tenth of the memory, at most 64 GB, and the youngest compilers are stopped when the
+free memory falls under half of it.
 
 The std threading backend (`CHUNK_THREADS=std`) has its own builds: `std-gnu`, `std-gnu-check`
 and a ThreadSanitizer one from `compile_all_gnu.sh`, `std-llvm`, `std-llvm-check` and a

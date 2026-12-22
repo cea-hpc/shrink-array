@@ -7,7 +7,7 @@ attributes."""
 import html
 import os
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from shrink_gui.i18n import T
 from shrink_gui.widgets import ask
@@ -108,9 +108,20 @@ class GitPanel:
 
         self.remote.helper("git_pull", [self.repo.text().strip(), "rebase" if rebase else "merge"], done)
 
-    def load_branches(self):
+    def watch_git(self):
+        """Every FETCH_MS (app.Main): fetch, and refresh the row and the list.
+        Not while the cluster does not answer, nor under an open dialog (its
+        Yes would find git busy) or an open branch list."""
+        if (not getattr(self, "inti_git", None) or getattr(self, "git_busy", 0)
+                or not (self.is_local() or self.conn_ok)
+                or QApplication.activeModalWidget() or self.branch.view().isVisible()):
+            return
+        self.load_branches(keep_choice=True)
+
+    def load_branches(self, *_, keep_choice=False):
         """git fetch on inti, then the "Branche (inti)" list: the local branches,
-        then the remote ones without a local branch; the current one selected.
+        then the remote ones without a local branch; the current one selected,
+        or with keep_choice the one chosen in the list, if it still exists.
         Asked again while a fetch is pending (the repository changed), it runs
         again once that one answers, whose list is then dropped."""
         if not getattr(self, "inti_git", None):
@@ -133,6 +144,7 @@ class GitPanel:
             if r.get("git"):
                 self.inti_git = r["git"]
             cur = self.inti_git["branch"]
+            chosen = self.branch.currentData() if keep_choice else None
             self.branch.blockSignals(True)
             self.branch.clear()
             for b in r.get("local", []):
@@ -141,7 +153,9 @@ class GitPanel:
                 self.branch.insertSeparator(self.branch.count())
                 for b in r["remote"]:
                     self.branch.addItem(b, b)
-            i = self.branch.findData(cur)
+            i = self.branch.findData(chosen) if chosen else -1
+            if i < 0:
+                i = self.branch.findData(cur)
             if i >= 0:
                 self.branch.setCurrentIndex(i)
             self.branch.blockSignals(False)

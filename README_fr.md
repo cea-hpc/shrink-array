@@ -145,7 +145,7 @@ fill(a, n);                          // la même boucle : ni parallel_phase(), n
 est ce programme, qui compare ensuite les deux tableaux élément par élément. Il tourne avec
 **Clang ou oneAPI** (OMPT), et avec **GCC** si la bibliothèque est construite avec
 `CHUNK_PHASES=auto` : la libgomp n'a pas OMPT, la bibliothèque se place donc devant ses
-points d'entrée, ce qui comporte [quelques risques](docs/getting_started_fr.md). Contre tout autre
+points d'entrée, ce qui comporte [quelques risques](docs/getting_started_fr.md#gcc-comme-avec-ompt). Contre tout autre
 build OpenMP il ne compile pas : les phases ne seraient jamais marquées.
 
 **Avec TBB : `shrink_array::tbb::parallel_for`.** Construite avec le backend std
@@ -366,6 +366,8 @@ peuvent mieux convenir : [docs/alternatives_fr.md](docs/alternatives_fr.md) les 
 
 Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++20** (GCC 13 ou 14 et Clang 18
 testés ; oneAPI, AOCC et NVHPC compilés), **CMake 3.20**, et en option **OpenMP**.
+Le banc, construit par défaut avec les exemples, demande les en-têtes de **bzip2** (`libbz2-dev`,
+`bzip2-devel`) ; `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` ne construit que les bibliothèques, sans eux.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array
@@ -512,8 +514,8 @@ en programmes natifs, un projet qui consomme la bibliothèque par `FetchContent`
 builds AArch64 trop longs pour un push -- le backend std sous ThreadSanitizer, le build `_dyn` --
 et, sur x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, les plus anciens
 compilateurs pris en charge (GCC 13, Clang 18) et la recette Spack installée depuis le dépôt
-([nightly](.github/workflows/nightly.yml)). GenMC lui-même se lance à la main, quand une
-modification touche un protocole (`formal/run_genmc.sh`) : aucun des deux workflows ne l'installe.
+([nightly](.github/workflows/nightly.yml)). La CI de chaque push vérifie aussi les modèles sous
+GenMC lui-même (`formal/run_genmc.sh`).
 
 Le retour le plus utile est un essai sur vos données : si la bibliothèque économise de
 la mémoire dans votre code -- ou n'en économise pas --

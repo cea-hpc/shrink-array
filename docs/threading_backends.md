@@ -145,8 +145,9 @@ one, on a team of the backend. `phases.h` states the contract.
    (lowest free rank first, -1 when full, lock-free), the process-wide
    `thread_rank_registry()` (capacity fixed by
    `configure_thread_rank_registry` before its first use), `registered_rank()`
-   (taken at the first call, given back by a `thread_local` destructor when
-   the thread exits, or by `release_registered_rank()`); tested in isolation from
+   (taken at the first call, given back when the thread exits, by a pthread
+   key's destructor -- after its last `thread_local` destructor, which may
+   still use an array --, or by `release_registered_rank()`); tested in isolation from
    `std::thread`s by `rank_registry_validation`. Nothing in the library calls
    it yet: the OpenMP backend numbers its threads itself, and the serial
    backend has one rank. Left for step 7: wiring it into the std backend's
@@ -258,11 +259,13 @@ one, on a team of the backend. `phases.h` states the contract.
      byte allocator gave its slabs back to the Op / Ctx arena on exit,
      where another thread's next slab took them and overwrote the queued ops
      (`[DEFERRED_LIFECYCLE] op magic corrupt/poisoned`, found by the harness
-     below). Under the std backend (`deferred_pools_outlive_thread`) the
+     below). In a threaded build (`deferred_pools_outlive_thread`) the
      allocator lives on the heap, the exiting thread hands it to
-     `detail::exited_thread_pools()`, and `finalize_parallel_phase()`
+     `internal::exited_thread_pools()`, and `finalize_parallel_phase()`
      destroys those after its flush (`retire_exited_thread_pools()`).
-     OpenMP and serial keep the allocator inside the `thread_local`.
+     OpenMP too: libgomp ends the threads a smaller team does not need,
+     which a region between the writes and the finalize can be. Serial
+     keeps the allocator inside the `thread_local`.
    - Harness: `std_thread_validation` (std builds, every variant and
      geometry, 1 and 8 threads): fresh `std::thread`s every phase with the
      main thread writing too, then long-lived ones on a `std::barrier`, then

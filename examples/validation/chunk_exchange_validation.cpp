@@ -356,6 +356,12 @@ long round_trip()
                                            {
                                                if (written_by_elements(i / chunk_size))
                                                {
+                                                   // Chunk 4 materialised first: the first value
+                                                   // alone allocates nothing, nothing to compress.
+                                                   if (i / chunk_size == 4)
+                                                   {
+                                                       src[i] = value_a<T>();
+                                                   }
                                                    src[i] = source_value<T>(i, chunk_size);
                                                }
                                            });
