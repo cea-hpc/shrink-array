@@ -177,6 +177,9 @@ static int round_trip(const char* label, long count, const Scenario<T>& sc, bool
     }
     end_phase();
 
+    long       eligible = 0;
+    const long kept     = kept_materialised(arr, eligible, declare_second ? &sc.second : nullptr);
+
     // Re-materialise: the first quarter gets a value that is neither constant.
 #pragma omp parallel
     {
@@ -237,8 +240,14 @@ static int round_trip(const char* label, long count, const Scenario<T>& sc, bool
                 csz);
     }
 
+    if (kept != 0 || eligible == 0)
+    {
+        println("[{}/{}] FAIL: {} of {} uniform chunks still materialised after compress()", variant_name(), label,
+                kept, eligible);
+    }
+
     arr.clear();
-    return bad ? 1 : 0;
+    return (bad || kept != 0 || eligible == 0) ? 1 : 0;
 }
 
 /// third-value (zero_any; the scalars, std::complex and a CHUNK_VALUE_IDENTITY

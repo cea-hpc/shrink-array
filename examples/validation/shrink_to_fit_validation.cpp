@@ -102,6 +102,9 @@ int one_case(int n_chunks)
                                            [&](int chunk)
                                            {
                                                const double value = chunk_value(chunk);
+                                               // Materialised first: a zero written into a chunk
+                                               // never written would leave nothing to fold.
+                                               arr[chunk * chunk_size] = value + 1.0;
                                                for (int offset = 0; offset < chunk_size; ++offset)
                                                {
                                                    arr[(chunk * chunk_size) + offset] = value;
@@ -143,7 +146,16 @@ int tail_case(int n_full)
     {
         arr.set_second_value(value, /*message=*/false);
     }
-    parallel_phase([&] { pmp::current_team().for_static(0, count, [&](int index) { arr[index] = value; }); });
+    parallel_phase(
+        [&]
+        {
+            pmp::current_team().for_static(0, count,
+                                           [&](int index)
+                                           {
+                                               arr[index] = value + 1.0; // materialised first, as in one_case()
+                                               arr[index] = value;
+                                           });
+        });
     arr.shrink_to_fit();
 
     const int   written = arr.written_chunk_count();
