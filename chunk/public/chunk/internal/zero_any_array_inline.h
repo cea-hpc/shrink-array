@@ -409,12 +409,11 @@ void zero_any::ArrayImpl<Derived>::clear_core()
                 }
                 if (stuck != 0)
                 {
-                    CHUNK_LOG(
-                        info, compress,
-                        "audit: zero_any array={}: {} block(s) constant at a value other than their second value: "
-                        "stuck, not a marking miss (zero_any keeps a chunk's second value until it passes "
-                        "through first_value).",
-                        array_id_, stuck);
+                    CHUNK_LOG(info, compress,
+                              "audit: zero_any array={}: {} block(s) constant at a value that is neither first_value "
+                              "nor their "
+                              "second value, never queued for compression.",
+                              array_id_, stuck);
                 }
             }
         }

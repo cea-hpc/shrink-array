@@ -379,6 +379,15 @@ the tag's checksum to the recipe.
 - `examples/multi_mat/manage_ompt.cpp`, the OMPT tool given as a model: a nested region of several
   threads that never touches the arrays (a solver's inner team) no longer stops the program. The
   tool also clears the cached rank at the end of a region, as the library's.
+- Serial builds: an element type so large that a chunk's buffer does not fit in the allocation block
+  (2 MiB after `Runtime::init(false)`, 15 MiB otherwise) no longer stops the program at the first
+  write. The slabs grow to hold it, as in threaded builds. `alloc_chunk_validation` covers it.
+- `fast_alloc::SlabArena::resident_bytes()`, which is `noexcept`, no longer allocates memory: out of
+  memory, it ended the program without a message.
+- shrink_bench: the reference files of the `double` arrays are removed after the tests with the
+  others; `--read_trace` reads back the trace of a `bool` array; the compression audit of the `zero`
+  and `zero_any` builds, run inside a parallel region, did not look for the uniform chunks that no
+  write had queued.
 - `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
   number of elements to bytes, and a type's slabs always hold its largest buffer.
 - `Runtime::force_compression()`: a thread reading while it ran could get a value the element

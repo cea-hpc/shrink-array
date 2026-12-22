@@ -67,8 +67,7 @@
 //   census   (zero_or_value; double, int) the census of an array that dies: a
 //            chunk constant to a third value is not counted as compressed, a
 //            constant partial last chunk is;
-//   compress() (zero, zero_or_value) chunks written then put back to T{}: the
-//            call folds them, no chunk stays materialised;
+//   compress() chunks written then put back to T{}: the call folds them, no chunk stays materialised;
 //   noop writes  writes that change nothing (T{} over T{}, += 0, a range of
 //            T{}...) leave no chunk materialised after the pass;
 //   noop compound (zero; int) the same for the compound operations that leave
@@ -76,6 +75,8 @@
 //            still writes;
 //   nonzero T{} a class type whose T{} is not all-zero bytes (int v = 7): a
 //            fresh buffer holds T{}, whatever the allocator;
+//   large element (serial builds) a type whose chunk buffer is larger than the
+//            allocation block: the slab grows to hold it;
 //   mixed    a raw store of another value into a chunk preallocated from its
 //            constant, then the constant through operator[] over the rest of
 //            the chunk: the raw value survives. A serial build counts the
@@ -84,7 +85,9 @@
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
+#include <array>       // std::array (case_large_element)
 #include <cstddef>     // std::size_t
+#include <memory>      // std::make_unique (case_large_element)
 #include <string>      // std::string
 #include <string_view> // std::string_view
 #include <type_traits> // std::conditional_t, std::is_same_v
@@ -865,16 +868,9 @@ int case_noop_writes()
         op(arr, other, zeros, chunk_size);
         if (const auto written = arr.written_chunk_count(); written != 0)
         {
-            // Queued: the pass folds it back. zero_any: shrink_to_fit(), which drains the queues
-            // and does not scan the array as compress() does, so that a chunk not queued shows.
-            if constexpr (chunk_config::use_zero_any)
-            {
-                arr.shrink_to_fit();
-            }
-            else
-            {
-                arr.compress();
-            }
+            // Queued: the pass folds it back. shrink_to_fit(), which drains the queues and does
+            // not scan the array as compress() does, so that a chunk not queued shows.
+            arr.shrink_to_fit();
             const auto kept = arr.written_chunk_count();
             println("[{}/alloc-chunk/{}]   noop write {:<14} materialised {} chunk(s), {} after the pass",
                     variant_name(), type_name<T>(), name, written, kept);
@@ -915,7 +911,7 @@ int case_noop_writes()
     }
     if constexpr (!std::is_same_v<T, bool>)
     {
-        check("*= 3", [](auto& a, auto&, auto&, int c) { a[c + 3] *= static_cast<T>(1); });
+        check("*= 1", [](auto& a, auto&, auto&, int c) { a[c + 3] *= static_cast<T>(1); });
     }
     check("fill_range 0", [](auto& a, auto&, auto&, int c) { fill_range(a, c, 2 * c, T{}); });
     check("copy_range 0", [](auto& a, auto&, auto& z, int c) { copy_range(a, c, 2 * c, z.begin()); });
@@ -933,6 +929,34 @@ int case_noop_writes()
     return report(type_name<T>(), "noop writes", bad == 0, bad, 0, 0);
 }
 
+/// An element type so large that a chunk's buffer (16 MiB at 256 elements per chunk) is bigger
+/// than the allocation block of Runtime::init(true), 15 MiB: the slabs must grow to hold it.
+/// Serial builds only: each rank of a threaded one would map its own.
+inline int case_large_element()
+{
+    if constexpr (!build_config::not_threaded)
+    {
+        return 0;
+    }
+    else
+    {
+        using Large = std::array<double, 8192>;
+        Arr<Large> arr(0);
+        const auto chunk_size = static_cast<int>(arr.chunk_size());
+        arr.resize(chunk_size);
+        const auto value = std::make_unique<Large>();
+        value->back()    = 3.;
+        arr[1]           = *value;
+        int bad          = arr.written_chunk_count() == 1 ? 0 : 1;
+        for (int index = 0; index < chunk_size; ++index)
+        {
+            *value = arr[index];
+            bad += value->front() == 0. && value->back() == (index == 1 ? 3. : 0.) ? 0 : 1;
+        }
+        return report("64 KiB", "large element", bad == 0, bad, 0, 0);
+    }
+}
+
 template <typename T>
 int all_cases()
 {
@@ -948,10 +972,7 @@ int all_cases()
     {
         fails += case_noop_compound<T>();
     }
-    if constexpr (!chunk_config::use_zero_any)
-    {
-        fails += case_compress_call<T>();
-    }
+    fails += case_compress_call<T>();
     if constexpr (chunk_config::use_zero_or_value && !std::is_same_v<T, bool>)
     {
         fails += case_redeclare<T>("redeclare", static_cast<T>(9));
@@ -985,6 +1006,7 @@ int run(int /*argc*/, char** /*argv*/)
     fails += all_cases<int>();
     fails += all_cases<bool>();
     fails += case_nonzero_default();
+    fails += case_large_element();
     println("{}", fails ? "alloc_chunk_validation: FAILED" : "alloc_chunk_validation: OK");
     return fails ? 1 : 0;
 }

@@ -57,4 +57,15 @@ template <typename T>
     return std::max(bytes, max_element_bytes + sizeof(void*));
 }
 
+/**
+ * @brief Slab request, in bytes, of a serial build's value allocators: @p block_size as
+ *        it is, floored at the largest buffer plus the slab's back-pointer.
+ * @param block_size Runtime's block size.
+ * @param max_element_bytes As for value_slab_request().
+ */
+[[nodiscard]] inline std::size_t value_slab_request_serial(int block_size, std::size_t max_element_bytes) noexcept
+{
+    return std::max(static_cast<std::size_t>(block_size), max_element_bytes + sizeof(void*));
+}
+
 } // namespace shrink_array

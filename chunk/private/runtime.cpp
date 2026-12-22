@@ -74,9 +74,9 @@ template struct RuntimeParallelInterface<build_config::threaded, TypeStateRegist
  * @copydoc Runtime::init
  *
  * @details Block size = 2 MiB (15 MiB with @p big_chunk_block) divided by the
- *          thread count, floored at 240 KiB. In a threaded build each element type
- *          scales it to its width and floors it at one page and at its largest
- *          buffer (value_slab_request).
+ *          thread count, floored at 240 KiB. Each element type floors it at
+ *          its largest buffer; a threaded build also scales it to the element's
+ *          width and floors it at one page (value_slab.h).
  */
 void Runtime::init(bool big_chunk_block)
 {

@@ -116,7 +116,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
             // skips the claim loop by design.
             if (claimed && !Base::steal_marked()) [[unlikely]]
             {
-                CHUNK_INVARIANT_FAILED("classify_candidate on an unclaimed chunk (chunk_index=%d array_id=%d)",
+                CHUNK_INVARIANT_FAILED("classify_candidate on an unclaimed chunk (chunk_index={} array_id={})",
                                        chunk_index, array_id);
             }
         }

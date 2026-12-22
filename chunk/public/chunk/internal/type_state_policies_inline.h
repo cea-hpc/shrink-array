@@ -37,7 +37,7 @@
 #include "fast_allocators/internal/svalloc.h"    // svfree
 #include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_*, pmp::
 #include "chunk/internal/chunk_size_policy.h"    // alloc_chunk_count, const_buffer_size
-#include "chunk/internal/value_slab.h"           // value_slab_request
+#include "chunk/internal/value_slab.h"           // value_slab_request, value_slab_request_serial
 #include "chunk/internal/compression_manager.h"  // CompressionManager
 #include "chunk/internal/deferred_op_pool.h"     // fast_alloc::ArenaKind
 #include "chunk/internal/deferred_ops_storage.h" // DeferredOpsStorage
@@ -323,8 +323,11 @@ void TypeStateParallelImpl<ChunkT, T, false>::init_allocator(int block_size) con
     // value pool never shares slabs with the deferred-op pool (see register_chunk_size_serial
     // in chunk_base.h; this is the static / unregistered-size fallback allocator).
     ChunkT<T>::allocator_data->set_arena(fast_alloc::ArenaKind::value);
-    ChunkT<T>::allocator_data->init(ChunkT<T>::storage_units(shrink_array::alloc_chunk_count()), block_size,
-                                    chunk_config::value_slab_reserve);
+    ChunkT<T>::allocator_data->init(
+        ChunkT<T>::storage_units(shrink_array::alloc_chunk_count()),
+        static_cast<uintptr_t>(value_slab_request_serial(
+            block_size, ChunkT<T>::storage_units(shrink_array::const_buffer_size) * sizeof(T))),
+        chunk_config::value_slab_reserve);
 }
 
 /**

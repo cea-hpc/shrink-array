@@ -16,7 +16,8 @@
 
 #pragma once
 #include <ranges>     // std::views::reverse (the recycled list, from the back)
-#include <algorithm>  // std::max, std::ranges::sort, std::stable_partition
+#include <algorithm>  // std::max, std::min, std::ranges::sort, std::stable_partition
+#include <array>      // std::array (resident_bytes)
 #include <atomic>     // std::memory_order_relaxed
 #include <bit>        // std::has_single_bit, std::countr_zero (live_'s size tags)
 #include <chrono>     // std::chrono::duration_cast, std::chrono::nanoseconds, std::chrono::steady_clock
@@ -593,21 +594,25 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
     {
         return 0;
     }
-    const auto                 psz = static_cast<std::size_t>(page);
-    std::size_t                res = 0;
-    std::vector<unsigned char> vec;
+    const auto  psz = static_cast<std::size_t>(page);
+    std::size_t res = 0;
+    // A window of pages at a time, on the stack: this function is noexcept, no allocation.
+    std::array<unsigned char, 4096> states{};
+    const std::size_t               window = states.size() * psz;
     for (const auto& region : regions_)
     {
-        const std::size_t len   = region.end - region.begin;
-        const std::size_t pages = (len + psz - 1) / psz;
-        vec.resize(pages);
-        if (::mincore(detail::addr_ptr(region.begin), len, vec.data()) != 0)
+        for (auto begin = region.begin; begin < region.end; begin += window)
         {
-            continue;
-        }
-        for (const unsigned char page_state : vec)
-        {
-            res += (page_state & 1u) != 0u ? psz : 0;
+            const std::size_t len = std::min<std::size_t>(region.end - begin, window);
+            if (::mincore(detail::addr_ptr(begin), len, states.data()) != 0)
+            {
+                continue;
+            }
+            const std::size_t pages = (len + psz - 1) / psz;
+            for (std::size_t i = 0; i < pages; ++i)
+            {
+                res += (states[i] & 1u) != 0u ? psz : 0;
+            }
         }
     }
     return res;
