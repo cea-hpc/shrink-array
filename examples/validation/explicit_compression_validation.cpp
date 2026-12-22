@@ -220,21 +220,23 @@ int check_uniform_later(const char* what, Step step)
 /// A pass that ran would swap a buffer away under a writer, whose value is lost.
 int check_compress_in_region()
 {
+    long bad = 0;
+#ifdef _OPENMP
     constexpr int n        = 1 << 16;
     constexpr int n_arrays = 200;
-    long          bad      = 0;
-#ifdef _OPENMP
     for (int k = 0; k < n_arrays; ++k)
     {
         Array<int> arr(n);
         maybe_set_second_value(arr, second);
         std::atomic<int> done{0};
+        int              team = 1;
     #pragma omp parallel num_threads(8)
         {
             const int rank    = omp_get_thread_num();
             const int writers = omp_get_num_threads() - 1;
             if (rank == 0)
             {
+                team = omp_get_num_threads();
                 while (done.load(std::memory_order_acquire) < writers)
                 {
                     arr.compress();
@@ -253,6 +255,10 @@ int check_compress_in_region()
                 }
                 done.fetch_add(1, std::memory_order_release);
             }
+        }
+        if (team < 2)
+        {
+            continue; // a team of one thread: no writer, nothing written
         }
         for (int i = 0; i < n; ++i)
         {
