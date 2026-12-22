@@ -341,6 +341,7 @@ only from `CHUNK_TBB_TSAN_DIR`, the CMake package directory of a oneTBB built wi
 
 Two gnu builds cover the other values of `CHUNK_PHASES`, with a few bench executables each:
 `omp-gnu-region-end` (`between`) and `omp-gnu-automatic-phases` (`auto`).
+`omp-gnu-debug-region-end` is the first of them in Debug.
 
 ## 8. Variables of the tools and of the tests
 

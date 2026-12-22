@@ -87,6 +87,7 @@ the tag's checksum to the recipe.
   `shrink_bench_omp_zero_any_256` and the two `vector` ones, its reference and its baseline: about
   80 s on a Turin node. `compile_with_cmake` takes the targets to build after the compiler.
   `bench_and_test.py` checks and times it by default, `zero_any@256` alone.
+- `compile_all_gnu.sh`: configuration `omp-gnu-debug-region-end`, the same in Debug.
 - `compile_all_gnu.sh`: configuration `omp-gnu-automatic-phases` (`CHUNK_PHASES=auto`),
   `zero_any` and `zero_or_value` in 256 with the two `vector` ones. `multi_launch_stress.py --builds`
   runs the binaries such a partly built configuration has, instead of skipping it.

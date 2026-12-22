@@ -441,6 +441,13 @@ compile_with_cmake "$build_root/cmake-build-omp-gnu-debug${ICF_SUFFIX}/$arch" \
   "-DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=Debug $ARCH_FLAGS $ICF_CMAKE_OPT" \
   "gnu debug openmp"
 
+# The regions'-end configuration above (CHUNK_PHASES=between) in Debug: the
+# invariant checks of that mode. The same three executables.
+compile_with_cmake "$build_root/cmake-build-omp-gnu-debug-region-end${ICF_SUFFIX}/$arch" \
+  "-DCHUNK_PHASES:STRING=between -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=Debug $ARCH_FLAGS $ICF_CMAKE_OPT" \
+  "gnu debug openmp, compression at the regions' ends" "" \
+  shrink_bench_omp_zero_any_256 shrink_bench_omp_vector_check shrink_bench_omp_vector_perf
+
 # Debug OpenMP WITH the pool ledger forced on. The ledger is off by default
 # under OpenMP (its global mutex serialises every alloc/free and distorts the
 # concurrency a debug build is meant to exercise -- see pool_ledger.h), so

@@ -350,6 +350,7 @@ ou `spack load intel-oneapi-tbb`) ou quand `CHUNK_WITH_TBB=1`, et le disent au d
 
 Deux builds gnu couvrent les autres valeurs de `CHUNK_PHASES`, avec quelques exécutables du banc
 chacun : `omp-gnu-region-end` (`between`) et `omp-gnu-automatic-phases` (`auto`).
+`omp-gnu-debug-region-end` est la première en Debug.
 
 ## 8. Variables des outils et des tests
 
