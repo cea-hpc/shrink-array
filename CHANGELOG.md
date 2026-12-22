@@ -327,6 +327,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Threaded builds: a compound write that changes nothing (`a[i] += 0` on a zero) no longer gives a
+  compressed chunk a buffer because the thread has, or had, a deferred write on another chunk.
+  `compress_all()` did not free these buffers, only `a.compress()` did.
 - `CHUNK_PHASES=auto` (GCC's libgomp): a parallel region opened inside a region of one thread
   (`if(0)`, `num_threads(1)`) no longer stops the program at its first deferred write. Its threads now
   begin the phase, as they do with OMPT.

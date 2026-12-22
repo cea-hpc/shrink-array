@@ -366,19 +366,6 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     static void erase_own_rank_op(int thr, ChunkT* chunk, int elem_offset) noexcept;
 
     /**
-     * @brief Might the calling rank hold deferred ops?
-     * @return false only when it certainly holds none
-     * @warning Do not replace with an .empty() check on the deferred table: an unlocked
-     *          read races its erase. The per-thread flag has no false negatives, may only
-     *          lag a cross-thread drain (which defers a compression, never skips a needed
-     *          flush), and keeps the hot write path off the shard lock.
-     */
-    [[nodiscard]] static bool have_deferred_queue() noexcept
-    {
-        return thread_may_have_ops();
-    }
-
-    /**
      * @brief Hot write-path gate: must this write keep off @p chunk?
      * @param chunk The chunk about to be written.
      * @return true if a compressor's pass has this chunk marked
@@ -590,14 +577,6 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
         get_thread_ops_flag_tls().v = false;
     }
 
-    /// @brief Conservative check: might this thread hold deferred ops?
-    /// @note No rank argument: the flag is thread-local, not rank-indexed.
-    /// @return false only when the calling thread certainly holds none
-    [[nodiscard]] static bool thread_may_have_ops() noexcept
-    {
-        return get_thread_ops_flag_tls().v;
-    }
-
     /**
      * @brief Allocate the per-rank deferred-op structures.
      * @post The chunk sets, pending-op shards and flush locks are all sized to
@@ -726,21 +705,6 @@ template <typename T, typename ChunkT>
 class CompressionManagerThreadPolicy<T, ChunkT, false> : public FlushReplayState<T, ChunkT>
 {
   public:
-    /**
-     * @brief Serial builds queue nothing, so no rank can hold deferred ops.
-     *
-     * @details The write path calls it unconditionally (Proxy::apply_compound_operation:
-     *          `v_old != zero || CompressionManagerType::have_deferred_queue()`), in a
-     *          plain `else`, so the name must exist in every configuration: clang and icpx
-     *          resolve this non-dependent name at phase 1 (gcc does not).
-     *
-     * @return always false: nothing is ever deferred without OpenMP.
-     */
-    [[nodiscard]] static constexpr bool have_deferred_queue() noexcept
-    {
-        return false;
-    }
-
     /// @brief Nothing to size serially.
     static void ensure_initialised() noexcept {}
 };

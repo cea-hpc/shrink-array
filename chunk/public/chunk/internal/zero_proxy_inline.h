@@ -748,11 +748,10 @@ void zero::Proxy<T>::apply_compound_operation(InT<U> operand, BinaryOp op)
         // and still reads v_old (in_t.h). Read under a ReadSection (see
         // ProxyBase::read_values_outside_session).
         const T v_old = Base::read_values_outside_session();
-        // A zero v_old is not enough to skip: a queued deferred op may change
-        // it, and the operation may not keep it (0 / 0, 0 * inf, 0 * -1).
-        if (!same_value(v_old, zero) ||
-            (chunk_config::concurrent_passes && CompressionManagerType::have_deferred_queue()) ||
-            !op_keeps_value(op, zero, operand))
+        // A zero v_old is not enough to skip: a deferred op queued on this chunk may
+        // change it (write_leaves_zero_alone()), and the operation may not keep it
+        // (0 / 0, 0 * inf, 0 * -1).
+        if (!same_value(v_old, zero) || chunk_.pending_any() || !op_keeps_value(op, zero, operand))
         {
             Base::apply_atomic_op(op, static_cast<T>(operand), v_old);
 

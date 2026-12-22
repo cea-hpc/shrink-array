@@ -942,7 +942,10 @@ bool ProxyBase<Derived, T, ChunkT>::write_leaves_zero_alone([[maybe_unused]] con
                            (std::is_same_v<ChunkT, zero::Chunk<T>> && chunk_config::use_fast_block_compression);
     if constexpr (probe)
     {
-        if (!CompressionManagerType::have_deferred_queue())
+        // The callers have run reader_sync(): no op on this element is queued, unless one was
+        // published on the chunk since. The chunk's own count, not "this thread has ops": an op
+        // queued on another chunk would materialise every folded chunk written meanwhile.
+        if (!chunk_.pending_any())
         {
             const T v_old = read_values_outside_session();
             return same_value(
