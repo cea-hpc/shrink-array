@@ -13,7 +13,7 @@
 #            <backend> the one the config was built with (omp, std or serial: each
 #            name is tried, a build dir holding one; never the old name without it)
 #            (zero_or_value@1024, zero_any@dyn, ...). The rebuild's slab recycling, this
-#            script's first purpose, is always on now (CHUNK_RECHUNK_RECYCLE is gone).
+#            script's first purpose, is always on.
 #   MULTIPLY [2]: --multiply of the workload
 #   NUMA ["auto"]: auto = numactl --interleave over the nodes the run spans, as
 #                  bench_and_test.py does; off = no numactl; "auto off" = both

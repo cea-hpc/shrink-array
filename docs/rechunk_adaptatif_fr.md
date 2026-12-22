@@ -175,7 +175,7 @@ D'où deux modes, fixés par variante :
 Ce choix a été mesuré contre l'autre mode (Milan, `shrink_bench` int64 dyn, 64 threads, trois
 runs chacun, octobre 2026) : `zero` en mode paresseux prend +9,8 % de temps, +14,6 % au pic et
 +11,8 % en fin ; `zero_any` en mode immédiat +7,4 % au pic ; `zero_or_value` est identique dans
-les deux. Le mode n'est plus une variable d'environnement (`CHUNK_ALLOC_AFFINITY_EAGER` a disparu).
+les deux.
 
 ## 6. Ce qui doit disparaître avec l'ancien stockage
 

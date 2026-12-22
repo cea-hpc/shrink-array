@@ -174,7 +174,7 @@ Hence two modes, fixed per variant:
 The choice was measured against the other mode (Milan, `shrink_bench` int64 dyn, 64 threads,
 three runs each, October 2026): `zero` in lazy mode costs +9.8% in time, +14.6% at the peak and
 +11.8% at the end; `zero_any` in eager mode +7.4% at the peak; `zero_or_value` is the same either
-way. The mode is no longer an environment variable (`CHUNK_ALLOC_AFFINITY_EAGER` is gone).
+way.
 
 ## 6. What must disappear with the old storage
 

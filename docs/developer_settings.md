@@ -154,8 +154,7 @@ AddressSanitizer. A program built otherwise does not link, and the undefined sym
 setting (`chunk/internal/link_check.h`). Their defaults are in `internal/abi_settings.h` of chunk
 and of fast_allocators.
 
-The thresholds of `zero_any`'s compression passes are constants of `zero_any_chunk_def.h` (the levels
-1 to 3 of the former `CHUNK2A_COMPRESS_LEVEL` were never built or tested).
+The thresholds of `zero_any`'s compression passes are constants of `zero_any_chunk_def.h`.
 
 ## 6. CMake options
 

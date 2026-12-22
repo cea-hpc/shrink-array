@@ -157,8 +157,7 @@ que ThreadSanitizer ou AddressSanitizer. Un programme construit autrement ne se 
 symbole manquant nomme le réglage (`chunk/internal/link_check.h`). Leurs valeurs par défaut sont
 dans `internal/abi_settings.h` de chunk et de fast_allocators.
 
-Les seuils des passes de compression de `zero_any` sont des constantes de `zero_any_chunk_def.h`
-(les niveaux 1 à 3 de l'ancienne `CHUNK2A_COMPRESS_LEVEL` n'ont jamais été construits ni testés).
+Les seuils des passes de compression de `zero_any` sont des constantes de `zero_any_chunk_def.h`.
 
 ## 6. Options CMake
 
