@@ -216,6 +216,24 @@ void TypeState<ChunkT, T>::retire_alloc_key([[maybe_unused]] unsigned int key, [
     }
 }
 
+template <template <typename> typename ChunkT, typename T>
+void TypeState<ChunkT, T>::retire_alloc_key_later([[maybe_unused]] unsigned int key, [[maybe_unused]] unsigned int size)
+{
+    if constexpr (build_config::chunk_dynamic && build_config::use_fast_alloc && build_config::threaded)
+    {
+        if (key == 0)
+        {
+            return;
+        }
+        const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
+        if (const auto index = Pools::keyed_index(key, size);
+            std::find(keys_to_retire_->begin(), keys_to_retire_->end(), index) == keys_to_retire_->end())
+        {
+            keys_to_retire_->push_back(index);
+        }
+    }
+}
+
 // compute_max_parked_buffers (documented in type_state.h): derives ReusePools' reuse
 // budget from the number of chunks alive, so a program with more of them keeps
 // proportionally more buffers parked for reuse.

@@ -76,6 +76,7 @@
 #include <algorithm>   // std::max
 #include <array>       // std::array (case 7)
 #include <cstddef>     // std::byte (case 7)
+#include <optional>    // std::optional (case 6: an array destroyed inside a region)
 #include <type_traits> // std::conditional_t
 
 #include "chunk/internal/chunk_traits.h"            // forward decls + default IntType = int
@@ -275,6 +276,27 @@ static void check_keyed_sets()
             write();
         }
         expect(sets() == before, "the keyed set retired by the destructor", sets() - before, 0);
+
+        // Destroyed inside a region (the team waits), the set cannot be retired there: the next
+        // retire at a sequential point takes it.
+        const auto build_keyed = [](Arr& arr)
+        {
+            arr.set_chunk_size(16U);
+            arr.resize(count);
+            maybe_set_second_value(arr, 3.5);
+            arr[0] = 1.0;
+            arr.rechunk_to(32U);
+        };
+        {
+            std::optional<Arr> in_region(std::in_place);
+            build_keyed(*in_region);
+            expect(sets() == before + 1, "a second keyed array, one set", sets() - before, 1);
+            parallel_phase([&] { pmp::current_team().single([&] { in_region.reset(); }); });
+            Arr outside;
+            build_keyed(outside);
+        }
+        expect(sets() == before, "the set of an array destroyed in a region retired at the next sequential retire",
+               sets() - before, 0);
     }
 }
 

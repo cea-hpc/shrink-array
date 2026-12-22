@@ -330,6 +330,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- A large array destroyed inside a parallel region (dynamic geometry, its own allocators) no longer
+  leaves its set of allocators and reuse lists registered for the life of the process: the set is
+  destroyed at the next array destruction or re-chunk outside a region.
 - A `zero::Array` that owns its allocators (a large array in a dynamic-geometry build) takes back the
   buffers its compressions release. They were parked on the shared list of the size, where the array
   never looks: each chunk written again after a compression took a new block and left the old one

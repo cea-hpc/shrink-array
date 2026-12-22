@@ -353,8 +353,9 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
      *          (foreign, under this array's key) goes home to its allocator set,
      *          whose slabs hold nothing else, so they empty and the sweep madvises
      *          them away. At a sequential point only (destructor, rechunk_to): the
-     *          drain opens its own region. Key 0 (the shared pool): nothing to give
-     *          back per array.
+     *          drain opens its own region; inside a region nothing is drained, and the
+     *          set waits for the next retire outside one. Key 0 (the shared pool):
+     *          nothing to give back per array.
      *          The drain works by size: it empties the shared list and every other
      *          array's keyed lists at this array's chunk size too (the teardown
      *          parks on the shared list).
