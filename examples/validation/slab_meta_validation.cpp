@@ -38,7 +38,8 @@
 //     not in a std::bad_alloc through noexcept callers; deallocate() on a
 //     thread without a cache gives the object up and goes on.
 // AddressSanitizer builds serve every object from the global operator new
-// (slab_meta::use_global): nothing to check there, exit 0.
+// (slab_meta::use_global): nothing to check there, exit 77
+// (skipped).
 //
 // Exit 0 = every check holds, 1 otherwise.
 
@@ -399,7 +400,7 @@ int main(int argc, char** argv)
     if (meta::use_global)
     {
         std::printf("slab_meta_validation: AddressSanitizer build, objects come from operator new: skipped\n");
-        return 0;
+        return 77;
     }
     check_sequential_churn();
     check_allocate_only_churn();

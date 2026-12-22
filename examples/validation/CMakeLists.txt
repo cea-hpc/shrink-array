@@ -39,7 +39,8 @@
 #   signed_zero_validation  -0.0 (double, float, std::complex, an aggregate
 #                           with a ValueIdentity) and a NaN payload read back
 #                           bit for bit through element writes, fill_range(_mt),
-#                           a -0.0 second value and compression passes: the
+#                           compound operations on a zero, a -0.0 or NaN
+#                           second value and compression passes: the
 #                           library decides with same_value(), not ==.
 #   deferred_path_validation a write parked in a rank queue (the deferred
 #                           path: enqueue, replay, backlog drain, read gate, WAW
@@ -109,8 +110,8 @@
 #                           value), shrunk and regrown by ONE thread inside a
 #                           parallel region (`omp single`, `omp masked`)
 #                           reads back what std::vector would, and counts its
-#                           written chunks right. The storage paths once fell
-#                           back on an orphaned `omp for` there, and hung.
+#                           written chunks right (an orphaned `omp for` in the
+#                           storage paths would hang there).
 #                           And the whole team at once: each thread builds,
 #                           fills and destroys work arrays of its own while
 #                           the team writes a shared one (the cold-path lock).
@@ -150,8 +151,8 @@
 #                           the constant around them (serial counters); at
 #                           dyn, its buffer has the array's chunk size.
 #   shrink_to_fit_validation a few uniform chunks, then shrink_to_fit(): none
-#                           keeps a buffer, in every build (a serial zero_any
-#                           left its last partial batch of candidates); and a
+#                           keeps a buffer, in every build (a serial zero_any's
+#                           last partial batch of candidates included); and a
 #                           partial last chunk made uniform folds (its scan
 #                           stops at size()), then a resize() up reads T{}.
 #   chunk_exchange_validation  export_chunk() / import_chunk() and
@@ -184,8 +185,7 @@
 #                           The one harness that is not variant-agnostic.
 #   second_value_registry_validation  zero_any's second-value registry is freed by the
 #                           last array of every generation, not only the
-#                           first (its reinstall took a phantom reference),
-#                           and overlapping arrays free nothing early.
+#                           first, and overlapping arrays free nothing early.
 #                           zero_any only, default static size.
 #   second_value_reclaim_validation  zero_any::Array::reclaim_second_values() frees
 #                           exactly the second values nothing refers to,
@@ -431,36 +431,24 @@ function(validation_add_test name exe harness nthreads)
     foreach(_nthr IN LISTS nthreads)
       add_test(NAME ${name}_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
       set(_env OMP_NUM_THREADS=${_nthr})
-      # nested_region_validation opens its outer team with num_threads(4),
-      # whatever OMP_NUM_THREADS says. At 1 thread the per-thread capacity is
-      # max(omp_get_max_threads(), omp_get_num_procs()): 1 on a node that grants
-      # the job one core, and rank 3 is then (rightly) refused. The harness
-      # declares the team it uses.
-      if (harness STREQUAL "nested_region_validation")
-        list(APPEND _env CHUNK_THREAD_CAPACITY=4)
-      endif()
       set_property(TEST ${name}_${_nthr}thr PROPERTY ENVIRONMENT ${_env})
       set_property(TEST ${name}_${_nthr}thr PROPERTY LABELS validation)
     endforeach()
     if (CHUNK_VALIDATION_STRESS)
-      set(_cap)
-      if (harness STREQUAL "nested_region_validation")
-        set(_cap CHUNK_THREAD_CAPACITY=4)
-      endif()
       set(_stress_threads ${CHUNK_VALIDATION_STRESS_THREADS})
       if (NOT CHUNK_THREADED)
         set(_stress_threads "")
       endif()
       foreach(_nthr IN LISTS _stress_threads)
         add_test(NAME ${name}_stress_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
-        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr} ${_cap})
+        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY LABELS stress)
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
       endforeach()
       if (NOT harness IN_LIST _validation_no_stress_hooks)
         add_test(NAME ${name}_stress_hooks_8thr COMMAND ${exe} ${harness} ${ARGN})
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY ENVIRONMENT
-                     OMP_NUM_THREADS=8 CHUNK_TEST_FORCE_DEFER_EVERY=5 CHUNK_TEST_START_GIVEUP_EVERY=3 ${_cap})
+                     OMP_NUM_THREADS=8 CHUNK_TEST_FORCE_DEFER_EVERY=5 CHUNK_TEST_START_GIVEUP_EVERY=3)
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY LABELS stress)
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY SKIP_RETURN_CODE 77)
       endif()
@@ -594,7 +582,8 @@ foreach(_geom IN LISTS _rt_geometries)
     # phase_protocol_validation: the guard of the phase protocol (phase_guard.h)
     # stops a forgotten finalize / begin and lets the correct uses run, each
     # case in a child. OpenMP builds only, default static size, at 8 threads;
-    # 77 = skipped (OMPT: the protocol is not manual there).
+    # 77 = skipped (OMPT, CHUNK_PHASES=auto: the protocol is not manual there;
+    # CHUNK_PHASES=between: no pass inside the regions).
     if (CHUNK_OPENMP AND NOT _geom STREQUAL "dyn")
       list(APPEND _group phase_protocol_validation)
     endif()
@@ -677,7 +666,7 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "shrink_to_fit_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
         # With the end-of-phase pass off, shrink_to_fit() alone must fold every
-        # rank's candidates (it folded the calling rank's only).
+        # rank's candidates.
         validation_add_test(${_base}_aggressive ${_exe} ${_h} "8")
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
       elseif (_h STREQUAL "deferred_path_validation")
@@ -960,6 +949,7 @@ target_link_libraries(slab_meta_validation PRIVATE Threads::Threads)
 chunk_require_cxx20(slab_meta_validation PRIVATE)
 add_test(NAME slab_meta_validation COMMAND slab_meta_validation)
 set_property(TEST slab_meta_validation PROPERTY LABELS validation)
+set_property(TEST slab_meta_validation PROPERTY SKIP_RETURN_CODE 77) # AddressSanitizer: nothing to check
 
 # --- log_validation: the library's log (fast_allocators/internal/log_core.h)
 # alone -- CHUNK_LOG / CHUNK_LOG_FILE, the filter, a sink, the rate-limited

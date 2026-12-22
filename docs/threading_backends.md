@@ -148,10 +148,10 @@ one, on a team of the backend. `phases.h` states the contract.
    (taken at the first call, given back when the thread exits, by a pthread
    key's destructor -- after its last `thread_local` destructor, which may
    still use an array --, or by `release_registered_rank()`); tested in isolation from
-   `std::thread`s by `rank_registry_validation`. Nothing in the library calls
-   it yet: the OpenMP backend numbers its threads itself, and the serial
-   backend has one rank. Left for step 7: wiring it into the std backend's
-   rank (a full registry is the invariant failure of a rank past
+   `std::thread`s by `rank_registry_validation`. The std backend takes the rank
+   of the application's threads from it; the OpenMP backend numbers its threads
+   itself, and the serial backend has one rank. Left for step 7 at this
+   stage: wiring it into the std backend's rank (a full registry is the invariant failure of a rank past
    `chunk_thread_capacity()`), the meaning of `in_parallel()` there (the
    ladder of `static_const_array_inline.h` takes its lock only when it is
    true: with application threads no runtime sees, it must answer "other
