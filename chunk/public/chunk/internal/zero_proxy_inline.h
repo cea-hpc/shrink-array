@@ -843,33 +843,6 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::set_array_id() noexcept
     array_id_ = Derived::get_array_id(ptr_on_array_);
 }
 
-template <typename Derived, typename T, bool Enabled>
-[[nodiscard]] int
-zero::ProxyFastCompPolicy<Derived, T, Enabled>::get_array_id_async(auto*                               ctx,
-                                                                   [[maybe_unused]] ArrayKey<Chunk<T>> ptr) noexcept
-{
-    // The context's array_id, captured at enqueue, the one the replay proxy is
-    // armed with (make_proxy_with_info): no registry scan per replayed op. Check
-    // builds compare it with the registry while the array is still registered.
-    if constexpr (build_config::any_check)
-    {
-        // Once per (array, array_id) and registry generation: see
-        // verify_once_per_generation().
-        const int array_id = ctx->array_id;
-        internal::verify_once_per_generation(
-            ptr, std::pair{ptr, array_id},
-            [ptr, array_id]
-            {
-                if (Derived::array_registry->exists(ptr) && Derived::array_registry->get_array_id(ptr) != array_id)
-                {
-                    CHUNK_INVARIANT_FAILED("[Proxy get_array_id_async] ctx array_id={} but the registry says {} for {}",
-                                           array_id, Derived::array_registry->get_array_id(ptr), ptr);
-                }
-            });
-    }
-    return ctx->array_id;
-}
-
 // ---------------------------------------------------------------------------
 // zero::Proxy<T>
 // ---------------------------------------------------------------------------

@@ -203,15 +203,6 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
     }
 
     /**
-     * @brief Async-context version of the table-number lookup: resolves
-     *        which array a given chunk pointer belongs to.
-     * @param ctx The async context, which holds the table number captured at enqueue.
-     * @param ptr The array the context was enqueued from.
-     * @return The table number @p ptr belongs to.
-     */
-    [[nodiscard]] static int get_array_id_async(auto* ctx, [[maybe_unused]] ArrayKey<Chunk<T>> ptr) noexcept;
-
-    /**
      * @brief Async-context counterpart of execute_inplace_operation().
      * @tparam Lambda Callable performing the actual in-place modification.
      * @param ctx Async write context.

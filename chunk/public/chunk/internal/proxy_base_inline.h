@@ -98,34 +98,6 @@ void push_candidate(Vec& vec, ChunkPtr chunk, int chunk_index, int array_id, Chu
 // ============================================================================
 
 /**
- * @brief Resolves the table number of a chunk from an async (replay) context.
- *
- * Proxy looks it up from the array pointer, so it takes the context and the pointer; a
- * proxy that already carries the number needs the context alone.
- *
- * @param ctx   Deferred-operation context being replayed.
- * @param proxy Proxy rebuilt from that context.
- * @param ptr     Array pointer recorded at enqueue time.
- * @return The table number of the chunk.
- *
- * @note The detection probes the synchronous `get_array_id(p)`, which identifies the
- *       family that has the two-argument async one. Only Proxy reaches this helper, so
- *       the one-argument branch is never instantiated.
- */
-template <typename ProxyT>
-constexpr int get_array_id_async_helper(auto* ctx, const ProxyT& proxy, auto ptr) noexcept
-{
-    if constexpr (requires { proxy.get_array_id(ptr); })
-    {
-        return proxy.get_array_id_async(ctx, ptr);
-    }
-    else
-    {
-        return proxy.get_array_id_async(ctx);
-    }
-}
-
-/**
  * @brief Arms the "already queued" flag pointer from a replay context.
  *
  * Async counterpart of bind_candidate_flag(): (array_id, chunk_index) come from the
@@ -348,56 +320,6 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
     proxy.Base::bind_candidate_flag_async(ctx);
 
     return proxy;
-}
-
-/**
- * @brief Flags a chunk as a compression candidate from a replayed deferred op.
- *
- * Async counterpart of queue_as_candidate(): everything comes from the context, the
- * write being applied long after it was issued. zero_or_value picks its per-thread list
- * from the context, hence the `IsZeroOrValue` branch.
- *
- * @param ctx  Deferred-operation context being replayed.
- */
-template <typename Derived, typename T, typename ChunkT, bool Enabled>
-void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::queue_as_candidate_async(auto* ctx) const
-{
-    auto&     chunk       = ctx->chunk;
-    const int elem_offset = ctx->elem_offset;
-
-    using ProxyType = std::remove_cvref_t<decltype(derived())>;
-
-    std::atomic<T*>& atomic_values = chunk.values;
-    ProxyType        proxy(atomic_values, elem_offset, chunk);
-
-    const int array_id = get_array_id_async_helper(ctx, proxy, ctx->ptr_on_array);
-
-    auto& flag = Derived::candidate_flags[array_id][ctx->chunk_index];
-
-    // The queue flag's protocol (queue_flag.h): a relaxed probe, then the CAS.
-    if (queue_flag::try_queue(flag))
-    {
-        const int thr = get_thr_rank_fast();
-
-        auto& vec = [&]() -> auto&
-        {
-            if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
-            {
-                return derived().candidates_of_thread_async(ctx, thr);
-            }
-            else
-            {
-                return derived().candidates_of_thread(thr);
-            }
-        }();
-
-        internal::ArrayUsers<ChunkT>::note(array_id, thr); // a replay queues on the replaying rank
-        push_candidate(vec, &ctx->chunk, ctx->chunk_index, array_id, derived().chunk_size());
-        if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
-        {
-            Derived::note_candidate_pushed(vec); // the threshold test (zero_or_value::Proxy trigger)
-        }
-    }
 }
 
 /**

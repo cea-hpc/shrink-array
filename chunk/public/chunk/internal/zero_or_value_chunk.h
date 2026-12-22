@@ -228,16 +228,6 @@ class ChunkCounterPolicy
         n_val_eq_second_value_ = count;
     }
 
-    /// @brief Whether every element in the chunk currently equals the second
-    ///        constant (the chunk is a candidate for type-2 compression).
-    /// @param size Chunk geometry; defaults to the compile-time size (callers that know the
-    ///             runtime geometry, e.g. under DynamicChunkSize, pass it).
-    /// @return true if n_val_eq_second_value_ == size.
-    [[nodiscard]] bool is_full_second_value(unsigned int size = static_chunk_size) const noexcept
-    {
-        return static_cast<CounterValueT>(n_val_eq_second_value_) == size;
-    }
-
     /// @brief Increment the second-value counter (one more element now
     ///        equals the second constant).
     void inc_n_val_eq_second_value() noexcept
@@ -277,15 +267,6 @@ class ChunkCounterPolicy
     void set_n_val_eq_first_value(CounterValueT count) noexcept
     {
         n_val_eq_first_value_ = count;
-    }
-
-    /// @brief Whether every element in the chunk currently equals the first
-    ///        constant (the chunk is a candidate for type-1 compression).
-    /// @param size Chunk geometry; see is_full_second_value().
-    /// @return true if n_val_eq_first_value_ == size.
-    [[nodiscard]] bool is_full_first_value(unsigned int size = static_chunk_size) const noexcept
-    {
-        return static_cast<CounterValueT>(n_val_eq_first_value_) == size;
     }
 
     /// @brief Current first-value counter.

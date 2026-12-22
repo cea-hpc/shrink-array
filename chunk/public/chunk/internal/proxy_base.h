@@ -198,10 +198,6 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
     ///        taking the array/chunk indices from @p ctx.
     void bind_candidate_flag_async(auto* ctx);
 
-    /// @brief Queue the chunk @p ctx names as a compression candidate, on the
-    ///        replay path.
-    void queue_as_candidate_async(auto* ctx) const;
-
     /**
      * @brief Grow the per-array table of candidate-flag arrays to @p array_count entries.
      * @param array_count Number of arrays to make room for.

@@ -447,14 +447,6 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     CandidateList<Chunk, T>& candidates_of_thread(int thr) const noexcept;
 
     /**
-     * @brief Async-context counterpart of candidates_of_thread().
-     * @param ctx Async write context (supplies the second_value key).
-     * @param thr Thread rank [0, MAX_THREADS).
-     * @return Reference to the CandidateList: (chunk*, chunk_index, array_id, ChunkElems) tuples.
-     */
-    CandidateList<Chunk, T>& candidates_of_thread_async(auto* ctx, int thr) const;
-
-    /**
      * @brief Mark for compression with explicit old value
      * @param old_value Previous value at this location
      * @param new_value New value being written
@@ -512,14 +504,6 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     {
         candidate_flags[array_id][chunk_index].store(0, std::memory_order_release);
     }
-
-    /**
-     * @brief Async-context counterpart of get_second_value(): the second
-     *        constant for the chunk referenced by `ctx`. Bool: always true.
-     * @param ctx Async write context.
-     * @return The second constant value.
-     */
-    [[nodiscard]] static auto get_second_value(auto* ctx) noexcept;
 
     /**
      * @brief Checks if a value change should trigger compression consideration

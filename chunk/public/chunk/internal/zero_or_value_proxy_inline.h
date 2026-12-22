@@ -1174,34 +1174,6 @@ zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::candidates_of_t
     return *it->second;
 }
 
-template <typename Derived, typename T, typename ChunkT, bool Enabled>
-CandidateList<zero_or_value::Chunk, T>&
-zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::candidates_of_thread_async(auto* ctx, int thr) const
-{
-    const auto second_value = get_second_value(ctx);
-    // find(), not operator[], which inserts a null entry has_queued() would dereference.
-    auto&      candidates = Manager::zero_or_value_candidates_map_thr[thr];
-    const auto it         = candidates.find(second_value);
-    if (it == candidates.end() || it->second == nullptr) [[unlikely]]
-    {
-        zero_or_value_missing_candidate_list(thr);
-    }
-    return *it->second;
-}
-
-template <typename Derived, typename T, typename ChunkT, bool Enabled>
-[[nodiscard]] auto zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::get_second_value(auto* ctx) noexcept
-{
-    if constexpr (is_not_bool)
-    {
-        return ctx->second_value;
-    }
-    else
-    {
-        return true;
-    }
-}
-
 // ---------------------------------------------------------------------------
 // zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>
 // ---------------------------------------------------------------------------
