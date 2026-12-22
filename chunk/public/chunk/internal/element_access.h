@@ -26,8 +26,8 @@
  *          words of bits -- runs the same code. For every other T they are
  *          `values[i]`, inlined: no cost, no change.
  *
- *          Writes of Bit are an atomic read-modify-write of the word in an
- *          OpenMP build (bits::set_bit_atomic): two threads writing
+ *          Writes of Bit are an atomic read-modify-write of the word in a
+ *          threaded build, OpenMP or std (bits::set_bit_atomic): two threads writing
  *          neighbouring elements write the same word. A serial build has no
  *          such neighbour and uses the plain one.
  */

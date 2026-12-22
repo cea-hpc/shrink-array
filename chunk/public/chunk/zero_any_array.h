@@ -372,8 +372,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *         second_value_stats(), which tells it from a call with nothing to free.
      *
      * @pre   A sequential point over the whole TYPE, not one array: no thread writes to or
-     *        compresses any zero_any::Array<T> of the program from the call to its return,
-     *        nor holds the result of a second-value lookup it has not recorded yet.
+     *        compresses any zero_any::Array<T> or pattern::Array<T> of the program from the
+     *        call to its return, nor holds the result of a second-value lookup it has not recorded yet.
      *        Guarded by contract only (no epoch, no reader count): docs/api.md, section 3.
      * @warning Out of contract the failure is SILENT: the mark misses a slot a chunk is
      *          about to adopt, its identifier goes to another value, and that chunk reads
