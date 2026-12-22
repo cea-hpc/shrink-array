@@ -41,9 +41,10 @@
 #endif
 
 // ---------------------------------------------------------------------------
-// CHUNK_ASSUME(expr) — C++23 [[assume(expr)]] (the library requires C++23). NOTE:
-// expr MUST be side-effect free -- no function call either: clang drops an
-// assumption it cannot prove side-effect free (-Wassume) -- and the compiler
-// treats it as UB-if-false and may choose not to evaluate it.
+// CHUNK_ASSUME(expr) — C++23 [[assume(expr)]], only from C++23 on (__cplusplus >=
+// 202302L) and only where the compiler advertises the attribute; a no-op
+// otherwise. Also excluded for nvc++ (__NVCOMPILER) as a safety measure.
+// expr must be side-effect free; the compiler treats it as UB-if-false and may
+// choose not to evaluate it.
 // ---------------------------------------------------------------------------
 #define CHUNK_ASSUME(expr) [[assume(expr)]]

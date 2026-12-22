@@ -46,7 +46,7 @@ std::array<std::array<ChunkStatsThr, CHUNK_STATS_MAX_THR>, chunk_stats_n_variant
 // the calls must stay dependent, or phase-1 lookup resolves them against the
 // concrete type at definition time and the other model fails to compile.
 
-// --- OpenMP: the pools are per-rank -------------------------------------
+// --- Threaded: the pools are per-rank -----------------------------------
 
 template <typename Registry>
 bool ChunkPoolParallelInterface<true, Registry>::need_load_balance_reuse_list()
@@ -218,14 +218,14 @@ std::size_t compress_now_and_trim_pools()
     // Every rank's candidates (the threaded builds; outside a region, one region
     // in which each rank sweeps its own list): the pass that ends a phase, which
     // CHUNK_AGGRESSIVE_COMPRESSION skips -- force_compress_all() alone
-    // folded the calling rank's list only. A no-op in a serial build.
+    // folds the calling rank's list only. A no-op in a serial build.
     if (type_registry.has_candidates())
     {
         type_registry.run_compress_pass(true);
     }
     // Then the calling rank's sweep, in every build: a serial zero_any queues
-    // its candidates too, and folds them in batches of half the list
-    // (perform_compression); the last, partial batch waited here for good
+    // its candidates too, and folds them only past half the list maximum
+    // (perform_compression): what is left of the list is folded here
     // (nothing for a serial zero or zero_or_value: their counters compress on
     // the write).
     type_registry.force_compress_all();

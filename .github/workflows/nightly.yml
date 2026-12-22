@@ -25,7 +25,7 @@
 # (CHUNK_OPTIMISTIC_READS=OFF).
 # The reader-vs-reclaim race widened by the read-delay hook (read-delay), on
 # AArch64 and x86: the one test that makes an optimistic read lose its race.
-# GenMC itself can join here when it is needed.
+# GenMC itself runs on every push (ci.yml).
 
 name: Nightly
 

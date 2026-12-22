@@ -19,9 +19,8 @@ endif()
 
 @PACKAGE_INIT@
 
-# The package is shrink_array since 0.3: find_package(shrink_array), targets
-# shrink_array::zero_any (for chunk::chunk_zero_any), ... This name goes at the
-# next minor version.
+# Deprecated name: the package is shrink_array -- find_package(shrink_array), targets
+# shrink_array::zero_any (for chunk::chunk_zero_any), ...
 if(NOT _shrink_array_loads_chunk)
   message(DEPRECATION "find_package(chunk) is find_package(shrink_array) now: shrink_array::zero_any for chunk::chunk_zero_any, shrink_array_STATIC_SIZES for chunk_STATIC_SIZES, ...")
 endif()

@@ -25,13 +25,12 @@
  * "is any thread flushing its deferred writes?". When it is, start() declines
  * and the pass unmarks every candidate -- and the rank's next write, its list
  * still above the threshold, does it all again: two stores per candidate into
- * Chunk objects other threads read, millions of times per run. On a
- * two-socket machine that dominated remote-socket traffic and slowed the
- * run several-fold.
+ * Chunk objects other threads read, millions of times per run: on a
+ * two-socket machine, several times slower.
  *
  * block_pass_yields_to_flush() asks start()'s first question first: one seq_cst
  * load of the flush counter. start() still asks it too (and again after its
- * writer wait), so a flush beginning after this check is caught as before.
+ * writer wait), so a flush beginning after this check is caught there.
  */
 
 #include "chunk/config.h"                              // build_config::threaded

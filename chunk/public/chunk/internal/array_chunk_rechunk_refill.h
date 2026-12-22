@@ -21,11 +21,8 @@
  * @brief The re-chunk's refill: RechunkSupport<Derived, true>::Refill rebuilds
  *        the fresh array, chunk by chunk, from the array being re-chunked.
  *
- * @details One Refill per re-chunk, built and run by rechunk_refill(). It holds
- *          what the rebuild of every new chunk shares (the two arrays, the two
- *          geometries, the second-value lookups, the per-old-chunk release
- *          counters, the slice state), so each step of rebuild_one() is a
- *          method of its own:
+ * @details One Refill per re-chunk, built and run by rechunk_refill(). It holds what
+ *          the rebuild of every new chunk shares; each step of rebuild_one() is a method:
  *
  *            scan_sources     what the old chunks under the new one hold
  *            install_second_value     zero_any: one shared constant, installed, no buffer
@@ -34,13 +31,12 @@
  *            copy_range       fill the new chunk (the public bulk API)
  *            fold_back        zero_any / zero_or_value: compress it at once
  *
- *          run() drives the slices (16 with the fast allocator and threads, 1
- *          otherwise or for BitArray), each a pmp::team region whose closing slice_boundary()
- *          sends the slice's released blocks home and recycles the slabs they
- *          emptied.
+ *          run() drives the slices (16 with the fast allocator and threads, 1 otherwise or
+ *          for BitArray), each a pmp::team region whose closing slice_boundary() sends the
+ *          slice's released blocks home and recycles the slabs they emptied.
  *
- *          Nested in RechunkSupport<Derived, true>, so it has the access the
- *          array's friendship gives the mixin (chunk_list_, m_size_, array_id_...).
+ *          Nested in RechunkSupport<Derived, true>, it has the access the array's
+ *          friendship gives the mixin (chunk_list_, m_size_, array_id_...).
  *
  * @see array_chunk_rechunk.h, rechunk_refill() for the contract
  * @see array_chunk_rechunk_refill_inline.h for the bodies
@@ -62,13 +58,11 @@
 
 namespace shrink_array::internal
 {
-/// @brief The rebuild loop's schedule: guided,16. Slightly faster than
-///        dynamic,64 on Grace, and large dynamic chunks are much slower on
-///        small re-chunks; on Milan (64 threads) guided,16, static and
-///        dynamic,64 are within 1% for zero and zero_any, static is 7.6%
-///        slower for zero_or_value. Fixed: the former CHUNK_RECHUNK_SCHEDULE
-///        is gone. A serial build ignores it (chunk_pmp_set_schedule() is then
-///        a no-op).
+/// @brief The rebuild loop's schedule: guided,16. Slightly faster than dynamic,64 on Grace,
+///        large dynamic chunks being much slower on small re-chunks; on Milan (64 threads)
+///        guided,16, static and dynamic,64 are within 1% for zero and zero_any, static is
+///        7.6% slower for zero_or_value. A serial build ignores it (chunk_pmp_set_schedule()
+///        is then a no-op).
 struct RebuildSchedule
 {
     ChunkPmpSchedule     schedule{.kind = ChunkPmpSched::sched_guided, .chunk = 16}; ///< the loop's schedule
@@ -82,14 +76,12 @@ inline const RebuildSchedule& rebuild_schedule() noexcept
     return schedule;
 }
 
-/// @brief The refill folds through zero_or_value's second-value index: a
-///        zero_or_value chunk (the type, not chunk_config::use_zero_or_value: a
-///        build may hold zero::Array too) and a non-bool element (bool registers no second
-///        value: get_idx_second_value() aborts).
-/// @details The test on Derived::is_not_bool is NESTED in a discarded branch:
-///          `&&` short-circuits evaluation, never name lookup, and zero::Array
-///          has no is_not_bool. Instantiated in the bodies only, where Derived
-///          is complete.
+/// @brief The refill folds through zero_or_value's second-value index: a zero_or_value chunk
+///        (the type, not chunk_config::use_zero_or_value: a build may hold zero::Array too)
+///        and a non-bool element (bool registers no second value: get_idx_second_value() aborts).
+/// @details The test on Derived::is_not_bool is NESTED in a discarded branch: `&&` does not
+///          short-circuit name lookup, and zero::Array has no is_not_bool. Instantiated in
+///          the bodies only, where Derived is complete.
 template <typename Derived, typename ChunkType>
 inline constexpr bool rechunk_second_index_v = []
 {
@@ -103,8 +95,8 @@ inline constexpr bool rechunk_second_index_v = []
     }
 }();
 
-/// @brief The SOURCE array's second-value index (the scan reads it), or 0 when
-///        the refill does not fold through one (rechunk_second_index_v).
+/// @brief The source array's second-value index (read by the scan), or 0 without one
+///        (rechunk_second_index_v).
 template <typename Derived, typename ChunkType>
 [[nodiscard]] int rechunk_second_idx(const Derived& array) noexcept
 {
@@ -118,10 +110,9 @@ template <typename Derived, typename ChunkType>
     }
 }
 
-/// @brief The FRESH array's second-value record (the fold writes it;
-///        rechunk_seed_fresh() has declared it), or 0 as above. Deduced, not
-///        named: only zero_or_value::Array has ArrayInfo, and a discarded
-///        branch is never instantiated.
+/// @brief The fresh array's second-value record (written by the fold; rechunk_seed_fresh()
+///        has declared it), or 0 as above. Deduced, not named: only zero_or_value::Array
+///        has ArrayInfo, and a discarded branch is never instantiated.
 template <typename Derived, typename ChunkType>
 [[nodiscard]] auto rechunk_second_info(const Derived& array) noexcept
 {
@@ -143,17 +134,11 @@ namespace shrink_array
  * @brief The refill of one re-chunk: the fresh array @c tmp (new geometry)
  *        rebuilt from @c src (old geometry), chunk by chunk.
  *
- * @details Pure read of @c src (quiescent: rechunk_to() has flushed its
- *          deferred ops and dropped its candidates) and armed writes of @c tmp.
- *          rebuild_one() is independent across new chunks: each is written by
- *          exactly one thread, the reads are const, and the write path
- *          partitions allocator / compression state by thread rank.
- *
- *          Materialisation is tracked with is_first_value() (values == the first value
- *          sentinel), universal and index-free -- unlike written()/is_constant()
- *          on zero_or_value, which need the second_value index. While filled,
- *          a chunk only goes first value -> real buffer (never second value, a compression
- *          result), so "still first value" == "not yet materialised" for every variant.
+ * @details Pure read of @c src (quiescent: rechunk_to() has flushed its deferred ops
+ *          and dropped its candidates) and armed writes of @c tmp. rebuild_one() is
+ *          independent across new chunks: each is written by exactly one thread, the
+ *          reads are const, and the write path partitions allocator / compression
+ *          state by thread rank.
  */
 template <typename Derived>
 class RechunkSupport<Derived, true>::Refill
@@ -189,19 +174,17 @@ class RechunkSupport<Derived, true>::Refill
     /// zero_or_value folds through its second-value index; the zero_any
     /// family carries its constants implicitly.
     static constexpr bool has_second_index = internal::rechunk_second_index_v<Derived, ChunkType>;
-    /// The refill frees each old chunk once transcribed (release_sources()):
-    /// threaded builds, every variant and element type but Bit. An
-    /// BitArray (zero_or_value::Array<Bit>) packs 8 elements per byte
-    /// and has a geometry of its own (packed_bit_birth_factor): its rebuild
-    /// stays one pass that frees nothing early. Array<bool> is one byte per
-    /// bool, released like any other type.
+    /// The refill frees each old chunk once transcribed (release_sources()): threaded
+    /// builds, every variant and element type but Bit. A BitArray
+    /// (zero_or_value::Array<Bit>) packs 8 elements per byte and has its own geometry
+    /// (packed_bit_birth_factor): its rebuild is one pass that frees nothing early.
+    /// Array<bool> (a byte per bool) is released like any other type.
     static constexpr bool releases_sources = build_config::threaded && !is_packed_bit_v<T>;
     /// The fresh array's second-value record (zero_or_value), int otherwise.
     using SecondInfo = decltype(internal::rechunk_second_info<Derived, ChunkType>(std::declval<const Derived&>()));
 
-    /// Per-thread fold counters, merged once per thread and slice after the
-    /// loop (merge()): ++ on the shared atomics, per chunk, would bounce a
-    /// cache line every thread also reads at each call.
+    /// Per-thread fold counters, merged once per thread and slice (merge()): ++ on the
+    /// shared atomics, per chunk, would bounce a cache line.
     struct Tally
     {
         long folded    = 0; ///< spans the rebuild tried to fold back
@@ -223,10 +206,9 @@ class RechunkSupport<Derived, true>::Refill
     {
         /// Every source is still the first constant: nothing to rebuild.
         bool all_first_value = true;
-        /// Every source is a compressed constant (first value or second value): the new chunk,
-        /// once filled, holds only constants and can be folded back at once.
-        /// Tracked for zero_any and zero_or_value (non-bool); zero has the first value
-        /// only (covered by all_first_value).
+        /// Every source is a compressed constant (first or second value): the new chunk
+        /// holds only constants and can be folded back at once. Tracked for zero_any and
+        /// non-bool zero_or_value; zero has all_first_value only.
         bool all_folded = true;
         /// zero_any: some source is at the first value.
         bool any_first_value = false;
@@ -240,16 +222,16 @@ class RechunkSupport<Derived, true>::Refill
     ///        on a small array), 1 otherwise.
     [[nodiscard]] int slice_count() const noexcept;
 
-    /// @brief Give each thread of the team its read buffer (read_buffers_), before the first
-    ///        slice releases a source: an exception could not leave the slice's region.
+    /// @brief Give each team thread its read buffer (read_buffers_), before the first slice
+    ///        releases a source: an exception could not leave the slice's region.
     /// @return false when one of them could not be allocated.
     [[nodiscard]] bool allocate_read_buffers();
 
     /// @brief One slice: a team region over the new chunks of slice @p slice.
     void run_slice(int slice);
 
-    /// @brief The slice boundary, inside the region: team drain of the old
-    ///        size's reuse lists, then the emptied slabs recycled.
+    /// @brief The slice boundary, inside the region: team drain of the old size's reuse
+    ///        lists, then recycle the emptied slabs.
     void slice_boundary(pmp::Team& team);
 
     /// @brief Rebuild new chunk @p new_chunk through @p buf (one per thread).
@@ -279,9 +261,8 @@ class RechunkSupport<Derived, true>::Refill
     /// @brief Add one thread's @p tally to the census totals.
     void merge(const Tally& tally) noexcept;
 
-    /// @brief Every rank's new-geometry pool hands its spare slabs back to
-    ///        the arena (TCSlabPool::recycle_spares). Serial: nothing may
-    ///        allocate meanwhile.
+    /// @brief Every rank's new-geometry pool hands its spare slabs back to the arena
+    ///        (TCSlabPool::recycle_spares). Serial: nothing may allocate meanwhile.
     void recycle_new_spares() const noexcept;
 
     /// @brief CHUNK_LOG=memory=debug: what the new geometry actually holds.
@@ -302,9 +283,8 @@ class RechunkSupport<Derived, true>::Refill
     const bool trace_mem_on_; ///< memory=debug
     const bool slice_trace_;  ///< rechunk=trace
 
-    // zero_or_value's second-value predicate and its compress() both need the array's
-    // second-value registry entry; the lookups are hoisted here, once per
-    // re-chunk.
+    // zero_or_value's second-value predicate and compress() need the array's registry
+    // entry: looked up once per re-chunk.
     [[maybe_unused]] const int        src_second_index_; ///< src_'s second-value index (the scan)
     [[maybe_unused]] const SecondInfo inf_new2_;         ///< tmp_'s second-value record (the fold)
 

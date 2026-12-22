@@ -120,7 +120,7 @@ par rapport à un moteur sans protocole, contre −7 % pour la version asymétri
 La forme symétrique reste celle des builds **ThreadSanitizer** (TSan ne modélise pas
 `membarrier` et signalerait des courses qui n'existent pas) et des systèmes qui ne sont pas
 Linux. Elle sert aussi de **repli à l'exécution** quand l'enregistrement de `membarrier`
-échoue (§4.3).
+échoue et, sous OpenMP, de forme aux phases denses en compressions (§4.3).
 
 ---
 
@@ -201,17 +201,25 @@ La commande « expedited » doit être enregistrée une fois par processus
 (`MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED`). `dekker::register_membarrier()` le fait depuis
 `WriteCompressSyncPolicy::ensure_initialized()`, c'est-à-dire au constructeur du premier
 tableau de chaque variante, avant toute écriture parallèle. Le résultat est rangé dans
-`dekker::membarrier_ready`, et **chaque annonce d'écrivain le consulte** :
+`dekker::membarrier_ready`. **Chaque annonce d'écrivain lit `dekker::asymmetric_active()`**, la
+forme de la phase en cours, qui ne change pas tant que la phase dure :
 
 | situation | forme utilisée |
 |---|---|
-| Linux, enregistrement réussi | asymétrique |
+| Linux, enregistrement réussi | asymétrique ; sous OpenMP, choisie **à chaque phase** |
 | Linux, enregistrement refusé (noyau < 4.14, seccomp) | symétrique, choisie **à l'exécution** |
 | build TSan (`CHUNK_TSAN_BUILD`), ou système non Linux | symétrique, choisie **à la compilation** (`chunk_config::asymmetric_dekker = false`) |
 
+Sous OpenMP, `dekker::choose_next_phase_protocol()` fait ce choix à la fin de chaque phase, d'après
+la part de cette phase passée dans `membarrier()` : au-delà de 10 %, la phase suivante est
+symétrique ; une phase symétrique dont les appels auraient pris moins de 5 % est suivie d'une phase
+asymétrique. Avec les backends std et TBB, la forme est asymétrique pour tout le run.
+`CHUNK_DEKKER=asymmetric` ou `symmetric` impose la forme
+([variables_environnement_fr.md](variables_environnement_fr.md)).
+
 Le protocole n'est donc jamais plus faible que la forme symétrique : il est seulement plus
-rapide quand il peut l'être. `Runtime::chunk_stats()` indique la forme qui a tourné
-(`dekker::protocol_name()`).
+rapide quand il peut l'être. `Runtime::chunk_stats()` indique la forme utilisée, ou qu'elle est
+choisie à chaque phase (`dekker::protocol_name()`).
 
 Un cas n'a pas de repli : l'enregistrement a réussi, les écrivains annoncent donc sans barrière,
 et un appel `membarrier` ultérieur échoue (un filtre seccomp installé après l'enregistrement).
@@ -233,6 +241,8 @@ bibliothèque qui n'ont pas d'autre raison d'être :
   des compressions qui n'avaient pas lieu) ;
 - un vidage annonce **une fois pour toute sa boucle**, pas une fois par chunk : les phases
   d'initialisation vident des dizaines de milliers de chunks par seconde et par rang ;
+- les appels simultanés à `heavy_barrier()` sont **combinés** : un seul thread à la fois émet un
+  `membarrier`, qui sert à tous les threads qui se sont annoncés avant le début de l'appel ;
 - un rang « dangereux » **écrit** normalement, et ne lance sa passe de compression qu'**après**
   son écriture (§5.2).
 
@@ -247,6 +257,10 @@ La même brique sert trois fois, entre des acteurs différents :
 | l'écrivain d'un élément | le compresseur | le tampon que le compresseur vole et rend |
 | — (le vidage est lui-même rare) | le compresseur ↔ le vidage des écritures différées | l'application d'une écriture différée pendant une passe |
 | le lecteur d'un élément | la passe qui libère des tampons dans une région | le tampon qu'un lecteur est en train de lire |
+
+Avec `CHUNK_PHASES=between`, aucune passe ne tourne en même temps que les lectures et les écritures
+du programme (`chunk_config::concurrent_passes` est faux) : les annonces des écrivains, le report
+des écritures et les sections de lecture ne sont pas compilés.
 
 ### 5.1 Qui annonce quoi, qui regarde quoi
 
@@ -275,7 +289,7 @@ sequenceDiagram
 
 | acteur | son drapeau (l'annonce) | ce qu'il regarde ensuite |
 |---|---|---|
-| écrivain | `per_thread_writing[rang]` = adresse du chunk écrit | la **marque** du chunk (`steal_marked()`) ; sans marques, `hard_inflight_ > 0` |
+| écrivain | `per_thread_writing[rang]` = adresse du chunk écrit | la **marque** du chunk (`steal_marked()`) |
 | compresseur | la marque de chaque candidat, puis `hard_inflight_` | les drapeaux d'écrivain qui pointent un chunk **marqué** |
 | vidage | `num_thread_flushing` (compteur) | `stealing_inflight_` |
 | compresseur (2e regard) | `stealing_inflight_` | `num_thread_flushing` |
@@ -305,7 +319,9 @@ Le drapeau d'écrivain contient **l'adresse du chunk**, pas un booléen. C'est c
 compresseur de n'attendre que les écrivains des chunks **qu'il a marqués** : les autres
 continuent d'écrire pendant qu'il balaye. Avec un simple « quelqu'un écrit-il ? », il fallait
 écarter tous les écrivains pour ouvrir la fenêtre à 64 threads : 350 000 attentes d'une
-quarantaine de *yields* par run de référence.
+quarantaine de *yields* par run de référence. Un thread qui met une opération dans une file différée
+lève son drapeau sans désigner de chunk (`enqueue_tag()`) : les vidages le voient, la fenêtre du
+compresseur l'ignore.
 
 Chaque drapeau est seul sur sa ligne de cache (`alignas(128)`) : un compteur partagé
 d'écrivains, modifié à chaque écriture, provoquait une tempête de lignes de cache entre cœurs.
@@ -398,7 +414,7 @@ chargement et sa lecture pouvait lire un tampon déjà rendu et réutilisé.
 grâce** (la technique de RCU et des schémas à époques) :
 
 - **lecteur** (`ReadSection`) : un numéro de séquence par thread, **impair** pendant une
-  lecture. Entrée : store ordinaire de la valeur impaire, puis le côté **léger** (barrière de
+  lecture. Entrée : store *release* de la valeur impaire, puis le côté **léger** (barrière de
   compilateur, ou barrière complète en forme symétrique) ; sortie : store *release* de la valeur
   paire suivante ;
 - **récupérateur** (`PassScope`, autour d'une passe dans une région) : les tampons rendus sont
@@ -454,7 +470,7 @@ Matérialiser un chunk (`create_value`) ne demande pas de protocole : le tampon 
 tampon. Un lecteur voit l'ancienne constante ou le tampon complet, jamais un tampon à moitié
 rempli ; le perdant du CAS recycle son tampon. La seule précaution, pour un appelant qui ne
 tient pas de drapeau d'écrivain (`alloc_chunk`, l'application d'un flush) : attendre qu'aucun
-compresseur ne puisse voler **ce** chunk (sa marque, ou `stealing_inflight_` sans marques),
+compresseur ne puisse voler **ce** chunk (sa marque),
 sans quoi l'allocation pourrait reprendre le bloc qu'une passe est en train de rendre. Un
 écrivain du chemin rapide n'attend pas : une marque qu'il voit après son regard n° 2 appartient
 à une passe **garée** sur son propre drapeau, qui ne vole rien avant `end_write` ; attendre
@@ -501,6 +517,8 @@ est une violation du protocole.
 | `CHUNK_COMPRESS_MAX_YIELDS` | 10 000 | attente d'un compresseur garé avant de renoncer à sa passe (0 : renoncer au premier écrivain vu) |
 | `CHUNK_DEFERRED_DRAIN_THRESHOLD` | 4 096 | nombre d'écritures différées d'un rang au-delà duquel il vide sa file lui-même |
 | `CHUNK_READ_RECLAIM_SLOTS` | 1 024 | nombre de threads lecteurs ayant chacun leur numéro de séquence |
+
+La variable d'environnement `CHUNK_DEKKER` (`auto` par défaut) règle la forme du protocole (§4.3).
 
 Les compteurs de la porte (passes démarrées, abandons pour un vidage, abandons sur attente
 trop longue, écritures différées) sont dans le rapport `CHUNK_STATS` (`Runtime::chunk_stats()`),

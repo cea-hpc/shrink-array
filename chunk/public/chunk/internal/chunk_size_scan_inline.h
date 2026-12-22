@@ -238,7 +238,7 @@ void ChunkSizeScan<Arr>::add_counts(std::vector<int64_t>& to, const std::vector<
     {
         if (from[i] != 0)
         {
-            // Relaxed, as `omp atomic` was.
+            // Relaxed: only the sums matter, read once the team has met.
             std::atomic_ref<int64_t>(to[i]).fetch_add(from[i], std::memory_order_relaxed);
         }
     }
@@ -373,7 +373,7 @@ void ChunkSizeScan<Arr>::merge_parts()
     sampling_ = any_sampled_ && mat0_ > 0;
     if (sampling_)
     {
-        // At least one chunk read: max_mat_scans = 0 (or less) divided by zero here.
+        // At least one chunk read: max_mat_scans = 0 (or less) would divide by zero.
         const int64_t max_scans = std::max<int64_t>(opt_.max_mat_scans, 1);
         stride_                 = mat0_ > max_scans ? (mat0_ + max_scans - 1) / max_scans : 1;
     }
@@ -582,7 +582,7 @@ bool ChunkSizeScan<Arr>::window_value(int64_t a0, int64_t a1, int64_t chunk_idx,
         ok = part_value(cc, p0, p1, chunk_idx, runs, part);
         if (ok && has_v)
         {
-            ok = part == val;
+            ok = same_value(part, val);
         }
         val   = part;
         has_v = true;

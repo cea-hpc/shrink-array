@@ -24,7 +24,7 @@
  *          map an array (its ArrayKey) to its metadata: a table number (zero), a
  *          (second_value, second_index, array_id) record (zero_or_value). A hash map:
  *          building, resizing and destroying an array each look it up several times,
- *          and a walk over every live array made 10,000 of them cost up to 15 times more each.
+ *          and with 10,000 live arrays a walk over them costs up to 15 times more.
  *
  * @note Every change moves entries, so a lookup copies what it returns under the
  *       registries' lock (cold_path_lock.h).

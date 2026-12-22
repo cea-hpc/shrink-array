@@ -46,7 +46,7 @@ change :
 ```
 
 (Le `#pragma omp parallel for` seul demande un build OMPT ou, avec le `libgomp` de GCC, une bibliothèque
-construite avec `CHUNK_PHASES=auto` ; sinon, ouvrez la région avec `parallel_phase()`, voir [Un premier programme, parallèle et multi-thread](#un-premier-programme-parallèle-et-multi-thread).)
+construite avec `CHUNK_PHASES=auto` ou `between` ; sinon, ouvrez la région avec `parallel_phase()`, voir [Un premier programme, parallèle et multi-thread](#un-premier-programme-parallèle-et-multi-thread).)
 
 ![Mémoire du process au banc de référence : std::vector 125,9 Go, zero 40,2 Go, zero_or_value 17,3 Go, zero_any 7,26 Go](docs/images/memory_bench_fr.png)
 
@@ -82,7 +82,7 @@ int main()
         a.shrink_to_fit();                    // replier les chunks devenus constants
         std::printf("chunks holding a buffer: %.1f %%\n", a.stats());
     }                                         // le tableau rend ses chunks ici
-    sa::release_chunk_pools();                // facultatif : rendre les pools avant la end
+    sa::release_chunk_pools();                // facultatif : rendre les pools avant la fin
     sa::Runtime::shutdown();
 }
 ```
@@ -172,10 +172,10 @@ sa::tbb::parallel_for(n / 2, n, [&](long i) { a[i] = 2.0; });   // la forme par 
 a.shrink_to_fit();                   // la phase est close : un point séquentiel
 ```
 
-Les partitionneurs et les `task_arena` s'utilisent comme avec TBB lui-même ; une arène plus
-large que la machine demande `CHUNK_THREAD_CAPACITY`. Un `oneapi::tbb::parallel_for` imbriqué
-dans le corps prend `sa::tbb::phase_body(inner)`. L'en-tête est fourni avec la bibliothèque, qui
-ne dépend pas de TBB : c'est au programme de se lier à TBB.
+Les partitionneurs et les `task_arena` s'utilisent comme avec TBB lui-même ; une arène de plus
+de 256 threads et de plus de threads que de cœurs demande `CHUNK_THREAD_CAPACITY`. Un
+`oneapi::tbb::parallel_for` imbriqué dans le corps prend `sa::tbb::phase_body(inner)`. L'en-tête
+est fourni avec la bibliothèque, qui ne dépend pas de TBB : c'est au programme de se lier à TBB.
 
 ```cmake
 find_package(shrink_array 0.4 REQUIRED)
@@ -265,8 +265,9 @@ motif lui redonne un tampon.
 [docs/algo_pattern_fr.md](docs/algo_pattern_fr.md) décrit le registre des motifs, la compression
 et les lectures.
 
-**Sans verrou, et vérifié plutôt que seulement testé.** Aucun thread ne prend de verrou pour
-lire ou écrire un élément. Les écrivains, la passe de compression qui reprend le tampon d'un
+**Sans verrou, et vérifié plutôt que seulement testé.** Lire ou écrire un élément ne prend pas
+de verrou ; seules de rares étapes en prennent un, comme l'enregistrement d'une constante vue
+pour la première fois. Les écrivains, la passe de compression qui reprend le tampon d'un
 chunk, le flush des écritures différées et les lecteurs se coordonnent uniquement par des
 atomiques et des barrières : des protocoles d'échange à la Dekker
 ([docs/synchronisation_dekker_fr.md](docs/synchronisation_dekker_fr.md)). C'est de là que
@@ -281,14 +282,17 @@ contre passe de compression, passe contre flush des écritures différées, lect
 réemploi des tampons -- sont vérifiés par model checking : des modèles réduits ([formal/](formal/))
 en sont explorés exhaustivement par [GenMC](https://github.com/MPI-SWS/genmc) sous le modèle
 mémoire C11 (RC11 et IMM), sans écriture perdue, sans accès à un tampon rendu, sans course de
-données et sans attente non bornée, et les modèles refusent douze mutations, dont six états
-passés de la bibliothèque. La forme à `membarrier()` repose sur l'argument de la section 4.2 de
+données et sans attente non bornée, et les modèles refusent toutes les variantes fautives qu'on
+leur soumet, dont d'anciens défauts de la bibliothèque. Les lectures optimistes, le défaut,
+reposent sur un ordre que le C++ ne garantit pas et que les processeurs garantissent : leur modèle
+est vérifié sous ARMv8 et TSO (x86), et n'est pas correct sous C11 seul. La forme à `membarrier()`
+repose sur l'argument de la section 4.2 de
 [docs/synchronisation_dekker_fr.md](docs/synchronisation_dekker_fr.md) ; tout le reste relève du
 vérificateur ([docs/formal_models_fr.md](docs/formal_models_fr.md)). Ce que cela couvre,
-précisément : toutes les exécutions que le modèle mémoire autorise, pour de petites
-configurations (jusqu'à 5 écrivains ou 3 lecteurs, un chunk, une passe). Ce n'est pas une
-preuve pour un nombre quelconque de threads, et un modèle est une réduction du source écrite à
-la main, dont les mutations qu'il doit refuser garantissent la fidélité.
+précisément : toutes les exécutions que le modèle mémoire autorise, pour de petites configurations
+(jusqu'à 5 écrivains ou 3 lecteurs, un chunk, une ou deux passes). Ce n'est pas une preuve pour un
+nombre quelconque de threads, et un modèle est une réduction du source écrite à la main, dont les
+mutations qu'il doit refuser contrôlent la fidélité.
 
 ## En chiffres
 
@@ -390,7 +394,7 @@ target_link_libraries(my_app PRIVATE shrink_array::zero_any)
 ```
 
 `add_subdirectory(shrink-array)` marche aussi, et `FetchContent` aussi, sans rien installer
-(bibliothèques seulement, rien d'écrit dans votre cache) :
+(bibliothèques seulement, votre type de build et vos options de compilation intacts) :
 
 ```cmake
 include(FetchContent)
@@ -416,7 +420,7 @@ spack install shrink-array threads=openmp sizes=256,1024 %gcc@15   # threads=std
 ```
 
 Les options CMake (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK_VARIANTS`, `CHUNK_BUILD_DYN`,
-`CHUNK_STD_ALLOC`...) et les variables d'environnement :
+`CHUNK_PHASES`, `CHUNK_STD_ALLOC`...) et les variables d'environnement :
 [docs/variables_environnement_fr.md](docs/variables_environnement_fr.md).
 
 ## Bon à savoir
@@ -425,11 +429,12 @@ Les options CMake (`CHUNK_OPENMP`, `CHUNK_THREADS`, `CHUNK_STATIC_SIZES`, `CHUNK
   passer `double(a[i])` à `printf`, `std::format` ou `std::max`.
 - **Threads** : des éléments différents n'ont besoin d'aucune synchronisation, même dans le même
   chunk ; tout ce qui reconstruit le stockage (`resize`, `shrink_to_fit`, `assign`, un rechunk)
-  est un point séquentiel. Utiliser les tableaux depuis des threads OpenMP ; une équipe de plus
-  de 256 threads et de plus que les cœurs demande `CHUNK_THREAD_CAPACITY` fixé avant le premier
-  tableau ; sans OMPT (le `libgomp` de GCC), ouvrir les
+  est un point séquentiel. Écrire les tableaux depuis des threads OpenMP ou, avec le backend std
+  (`CHUNK_THREADS=std`), depuis ses propres `std::thread` ou des tâches TBB ; plus de 256 threads
+  et plus que les cœurs demandent `CHUNK_THREAD_CAPACITY` fixé avant le premier
+  tableau. Avec OpenMP mais sans OMPT (le `libgomp` de GCC), ouvrir les
   régions par `parallel_phase()` ou, si on ne peut pas les modifier, construire la bibliothèque avec
-  `CHUNK_PHASES=auto` ([getting_started_fr.md](docs/getting_started_fr.md), section 5,
+  `CHUNK_PHASES=auto` ou `between` ([getting_started_fr.md](docs/getting_started_fr.md), section 5,
   compare les options).
 - **Un seul état par processus** : l'état de la bibliothèque -- registres de types, allocateurs,
   structures par thread, la phase -- est celui du processus, partagé par toutes les parties du
@@ -477,7 +482,7 @@ aussi une version Spack (`spack install shrink-array@cpp23`).
 
 | je veux… | lire |
 |---|---|
-| installer, lier, écrire un premier programme, suivre les règles OpenMP | [docs/getting_started_fr.md](docs/getting_started_fr.md) |
+| installer, lier, écrire un premier programme, suivre les règles des threads | [docs/getting_started_fr.md](docs/getting_started_fr.md) |
 | trouver un appel | [docs/api_fr.md](docs/api_fr.md) |
 | comprendre comment elle est construite : parties, décisions, modèle de concurrence | [docs/conception_fr.md](docs/conception_fr.md) |
 | choisir une variante | [docs/variantes_fr.md](docs/variantes_fr.md) |
@@ -508,9 +513,9 @@ en programmes natifs, un projet qui consomme la bibliothèque par `FetchContent`
 ([CI](.github/workflows/ci.yml)) ; chaque nuit, les
 builds AArch64 trop longs pour un push -- le backend std sous ThreadSanitizer, le build `_dyn` --
 et, sur x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, les plus anciens
-compilateurs que `develop` prend en charge (GCC 13, Clang 18) et la recette Spack installée depuis
-le dépôt ([nightly](.github/workflows/nightly.yml)). GenMC lui-même se lance à la main, quand une
-modification touche un protocole (`formal/run_genmc.sh`) : aucun des deux workflows ne l'installe.
+compilateurs pris en charge (GCC 13, Clang 18) et la recette Spack installée depuis le dépôt
+([nightly](.github/workflows/nightly.yml)). La CI de chaque push vérifie aussi les modèles sous
+GenMC lui-même (`formal/run_genmc.sh`).
 Le nightly tourne sur `develop` ; cette branche, `cpp23`, demande le C++23 : GCC 14 ou Clang 18 au
 moins.
 

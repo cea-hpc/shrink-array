@@ -41,13 +41,16 @@
 #include <type_traits> // std::conditional_t
 #include <utility>     // std::as_const, std::move
 
-#include "chunk/zero_array.h"          // zero::Array
-#include "chunk/zero_or_value_array.h" // zero_or_value::Array
-#include "chunk/zero_any_array.h"      // zero_any::Array
-#include "chunk/runtime.h"             // Runtime::init
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
-#include "chunk/config.h"              // chunk_config::use_zero_any, use_zero_or_value
-#include "chunk/print.h"               // shrink_array::println
+#include "chunk/zero_array.h"                   // zero::Array
+#include "chunk/zero_or_value_array.h"          // zero_or_value::Array
+#include "chunk/zero_any_array.h"               // zero_any::Array
+#include "chunk/runtime.h"                      // Runtime::init
+#include "chunk/internal/zero_chunk.h"          // release_chunk_pools, Runtime::shutdown
+#include "chunk/config.h"                       // chunk_config::use_zero_any, use_zero_or_value
+#include "chunk/phases.h"                       // compress_all
+#include "chunk/internal/singleton.h"           // Singleton
+#include "chunk/internal/type_state_registry.h" // TypeStateRegistry::queued_candidates
+#include "chunk/print.h"                        // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, run_empty_phase
@@ -367,6 +370,63 @@ int run_queued(Queue q)
     return 0;
 }
 
+// ── the same, with a temporary of another family ───────────────────────────
+//
+// The candidate lists of every family are walked by one registry pass. `e`, a
+// zero_or_value array, has every chunk queued (written to 5, then back to 0) at
+// a sequential point; a temporary of family Tmp dies; the next phase end must
+// still find `e`'s chunks. zero_any's teardown ran a pass that scanned them,
+// left them as they were and emptied their lists.
+
+template <typename Tmp>
+long cross_run(bool with_temporary)
+{
+    zero_or_value::Array<double> e;
+    using Idx           = zero_or_value::Array<double>::IndexType;
+    const auto chunk_sz = static_cast<long>(e.chunk_size());
+    const long count    = n_chunks * chunk_sz;
+    e.resize(static_cast<Idx>(count));
+    for (const double value : {5.0, 0.0})
+    {
+        for (long i = 0; i < count; ++i)
+        {
+            e[static_cast<Idx>(i)] = value;
+        }
+    }
+    if (with_temporary)
+    {
+        Tmp tmp;
+        tmp.resize(static_cast<typename Tmp::IndexType>(chunk_sz));
+        tmp[0] = 4.0;
+    }
+    compress_all();
+    // Nothing is queued any more: the lists the second values are registered with are
+    // not candidates.
+    if (const auto queued = Singleton<TypeStateRegistry>::get_ref().queued_candidates(); queued != 0)
+    {
+        println("[bystander/queued] FAIL: {} candidate(s) counted after compress_all()", queued);
+        return -1;
+    }
+    long folded = 0;
+    for (long c = 0; c < n_chunks; ++c)
+    {
+        folded += std::as_const(e).written(static_cast<Idx>(c * chunk_sz)) ? 0 : 1;
+    }
+    return folded;
+}
+
+template <typename Tmp>
+int run_cross(const char* family)
+{
+    const long control = cross_run<Tmp>(false);
+    const long tested  = cross_run<Tmp>(true);
+    const bool fine    = control == n_chunks && tested == n_chunks;
+    println("[bystander/queued, a {} temporary] a zero_or_value array compressed: {}/{} in the control run, {}/{} "
+            "with the temporary destroyed {}",
+            family, control, n_chunks, tested, n_chunks, fine ? "OK" : "FAIL");
+    return fine ? 0 : 1;
+}
+
 } // namespace
 
 int run(int /*argc*/, char** /*argv*/)
@@ -381,6 +441,8 @@ int run(int /*argc*/, char** /*argv*/)
     }
     fails += run_queued(Queue::sequential);
     fails += run_queued(Queue::in_region);
+    fails += run_cross<zero_any::Array<double>>("zero_any");
+    fails += run_cross<zero::Array<double>>("zero");
     release_chunk_pools();
     Runtime::shutdown();
     println("\n[{}] {}", variant_name(), fails ? "=== BYSTANDER FAILED ===" : "=== BYSTANDER OK ===");

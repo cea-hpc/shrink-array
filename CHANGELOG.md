@@ -91,6 +91,7 @@ the tag's checksum to the recipe.
   `shrink_bench_omp_zero_any_256` and the two `vector` ones, its reference and its baseline: about
   80 s on a Turin node. `compile_with_cmake` takes the targets to build after the compiler.
   `bench_and_test.py` checks and times it by default, `zero_any@256` alone.
+- `compile_all_gnu.sh`: configuration `omp-gnu-debug-region-end`, the same in Debug.
 - `compile_all_gnu.sh`: configuration `omp-gnu-automatic-phases` (`CHUNK_PHASES=auto`),
   `zero_any` and `zero_or_value` in 256 with the two `vector` ones. `multi_launch_stress.py --builds`
   runs the binaries such a partly built configuration has, instead of skipping it.
@@ -151,6 +152,8 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `compile_all.sh --exec="*int64*"` builds the 64-bit-index benches in `omp-gnu-region-end`
+  (`CHUNK_PHASES=between`) too; without `--exec` that configuration builds its three benches, as before.
 - `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
   each time an array is built, resized or destroyed. With 10,000 live `zero_or_value` arrays a
   `resize()` took 28.7 us, now 1.1. No change with a few arrays; `zero_any` had such a map.
@@ -321,8 +324,80 @@ the tag's checksum to the recipe.
   (`--multiply 3`), and its compute time from 15.9-16.3 s to 12.2-12.4 s (std: 8.6-8.8 s); at
   128 threads, finalize 2.2-2.4 s to 1.5-1.6 s.
 
+### Removed
+
+- `Runtime`'s private no-op geometry setters, `set_chunk_size()`, `set_chunk_shift()` and
+  `set_modulo_chunk()`, kept "so existing call sites keep compiling" after the chunk size became a
+  compile-time constant: private since the interface freeze, no call site in the tree could reach
+  them. An array's own `set_chunk_size()` (an empty array's geometry) is another method, untouched.
+  Not an interface change: the names were not public.
+
 ### Fixed
 
+- Destroying a `zero_any::Array` no longer empties the candidate lists of the `zero_or_value` arrays
+  of the program: their queued chunks were scanned, left as they were, and never compressed by
+  `compress_all()` or a phase end afterwards. Threaded builds without OMPT.
+- A direct write by rank 4094 (`CHUNK_THREAD_CAPACITY` of 4095 or more) applies first the deferred
+  writes other ranks queued on the chunk: it took them for its own, and one of them could replay
+  over the newer value.
+- `CHUNK_PHASES=between` with libgomp: the candidates counted to decide a pass at a region's end no
+  longer include one per second value and rank of the `zero_or_value` arrays, which made the pass due
+  at every look from four second values on.
+- `CHUNK_AGGRESSIVE_COMPRESSION=1` where the library ends the phases itself (OMPT,
+  `CHUNK_PHASES=auto`): the pass between two phases is skipped, as documented and as where the
+  program makes the phase calls. It still ran at every region end.
+- `finalize_parallel_phase_after_flush()` inside an active region does nothing, as
+  `finalize_parallel_phase()`: it ended the enclosing phase under the team's other threads, which
+  stopped at their next deferred write or wrote to queues just destroyed.
+- `CHUNK_STATS`, serial builds: `zero_any` counts the bytes its compressions free, and the buffers
+  released with an array. It counted neither: the report showed no byte freed.
+  `pool_accounting_validation` compares the bytes freed with those taken, on every variant.
+- `CHUNK_LOG=rechunk=debug`: the churn trace divides by the phases that ran. The phases ended by
+  `finalize_parallel_phase()`, hence by `parallel_phase()`, were not counted, and the trace gave the
+  chunks of several phases as those of one.
+- `ChunkSizeAdvisor`: a candidate chunk that would hold -0.0 beside +0.0 is no longer forecast as
+  compressed, and one full of the same NaN is. The advisor compared with `==`, a compression
+  compares the bits.
+- `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
+  number of elements to bytes, and a type's slabs always hold its largest buffer.
+- `Runtime::force_compression()`: a thread reading while it ran could get a value the element
+  never held (audit C4). The buffers it releases now wait for the readers.
+- Threaded builds: a compound write that changes nothing (`a[i] += 0` on a zero) no longer gives a
+  compressed chunk a buffer because the thread has, or had, a deferred write on another chunk.
+  `compress_all()` did not free these buffers, only `a.compress()` did.
+- `CHUNK_PHASES=auto` (GCC's libgomp): a parallel region opened inside a region of one thread
+  (`if(0)`, `num_threads(1)`) no longer stops the program at its first deferred write. Its threads now
+  begin the phase, as they do with OMPT.
+- `zero_or_value::Array::compress()` inside a parallel region, `CHUNK_PHASES=between`: it does nothing
+  there, as `zero`'s and `zero_any`'s and as documented. It compressed, where nothing protects the
+  other threads' writes in that mode, and lost some of them without a message.
+  `explicit_compression_validation` calls it beside seven writers.
+- `rechunk_to()` given up for lack of memory (`std::bad_alloc`), threaded builds: the chunks that
+  were queued for compression before the call can be queued again. They stayed flagged as queued,
+  in no list, and were never compressed afterwards.
+- The compression statistics (`CHUNK_LOG=compress=info`, `CHUNK_STATS`) no longer count the temporary
+  array of a `rechunk_to()` given up, nor an empty array with a reserved capacity at each re-chunk.
+- Std backend, and the application's own threads: a thread keeps its rank until its last
+  `thread_local` destructor. An array that is a `thread_local` object of the program could be
+  destroyed under a rank already given to another thread: two threads then used the same per-rank
+  structures, which have no lock.
+- Std backend: a team's size and the schedule of its `for_runtime` loops are read once. Changed by
+  another thread meanwhile, they made a reduction write past its results, or a loop run some
+  iterations twice. A team is capped at 65535 threads.
+- The slab arena writes its warnings and its report outside its lock: a sink (`logging::set_sink`)
+  that uses an array there no longer blocks for ever. `Sink` documents the case left, a fatal record.
+- `CHUNK_LOG_FILE` longer than the path buffer (4 KiB) is refused with a warning; the log was written
+  to a file of the cut name.
+- Serial builds: `compute_sum_allocated_size_tc_alloc()` counts bytes throughout; the slabs of
+  `TCTypeAllocator` were counted in elements. An element size whose product with the type's size
+  wraps is refused, and a value slab of 2 GiB or more no longer gets a negative capacity.
+- Ring log (`CHUNK_RING_LOG_*`): usable from static arrays, and past 2^32 events.
+- `zero_or_value::Array::set_second_value()` on an array already written, serial builds: the chunks
+  fold to the new value once filled with it. Their counters still counted the old one, and the
+  chunks stayed uncompressed until `compress()`.
+- `zero_or_value`'s compression statistics (`CHUNK_LOG=compress=info`, `CHUNK_STATS`): a chunk
+  constant to a value that is neither `T{}` nor the array's second value is no longer counted as
+  compressed, and a constant partial last chunk is.
 - `resize()`, `reserve()` and `push_back()` past the capacity, when memory runs out: the array keeps
   its elements, size and capacity, and `std::bad_alloc` can be caught. The size and the chunk count
   were changed before the allocations: the array's destructor then read past its chunk list and

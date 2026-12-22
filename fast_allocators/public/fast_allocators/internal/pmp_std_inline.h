@@ -331,9 +331,9 @@ void pmp::Team::for_dynamic(Index first, Index last, int chunk, Body&& body, Wai
 template <typename Index, typename Body>
 void pmp::Team::for_runtime(Index first, Index last, Body&& body, WaitMode w)
 {
-    const auto& s     = std_backend::settings();
-    const int   kind  = s.sched_kind.load(std::memory_order_relaxed) & 0x7FFFFFFF; // monotonic bit off
-    const int   chunk = s.sched_chunk.load(std::memory_order_relaxed);
+    // A team of one shares nothing: the whole loop, in order, under any schedule.
+    const int kind  = ctx_ != nullptr ? ctx_->sched_kind & 0x7FFFFFFF : 1; // monotonic bit off
+    const int chunk = ctx_ != nullptr ? ctx_->sched_chunk : 0;
     if (kind == 2 || kind == 3)
     {
         for_dynamic(first, last, chunk, std::forward<Body>(body), w);

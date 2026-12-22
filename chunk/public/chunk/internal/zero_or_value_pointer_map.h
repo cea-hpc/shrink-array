@@ -22,8 +22,8 @@
 //
 // zero_or_value compresses a chunk to one of TWO constants: first_value is fixed for the
 // type, the second is chosen per array at run time and a chunk folded to it stores
-// only an index. This header holds that lookup, keyed by the array's identity
-// (a void* handle) and by the value:
+// only the address of the value's shared block. This header holds the lookups, keyed
+// by the array's identity (its ArrayKey) and by the value:
 //
 //   zero_or_value::PointerMap<T>                  the map itself (key -> SecondValueInfo).
 //   ZeroOrValueArrayInfoPolicy<T,B>  the value -> array_info side, as a policy:
@@ -80,7 +80,7 @@ struct ValueToInfTupleMapHelper
  *
  * @tparam T       Element type zero_or_value::PointerMap is keyed on.
  * @tparam Enabled Whether the map actually exists (fast-block-compression
- *                 builds) or is a zero-overhead no-op (counter-mode builds):
+ *                 builds) or is a zero-overhead no-op (serial builds):
  *                 chunk_config::use_fast_block_compression.
  */
 template <typename T, bool Enabled>
@@ -114,12 +114,9 @@ class ZeroOrValueArrayInfoPolicy
 
     /**
      * @brief Register second value @p key with the (value, index) of @p info.
-     * @details A copy, not the array's member: the record belongs to the value,
-     *          and every array declaring it shares it. It was a pointer to the
-     *          member of the LAST array that declared the value, erased with
-     *          that array or left on its new value when it took another (copy,
-     *          move-assign, swap): the other arrays declaring the value were no
-     *          longer drained. A value keeps its index for the registry's life
+     * @details A copy, not a pointer to the array's member: the record belongs to
+     *          the value, every array declaring it shares it, and it must outlive
+     *          each of them. A value keeps its index for the registry's life
      *          (second_value_idx_map_ never erases), so re-registering it only
      *          rewrites the same record.
      * @param key  Second value to register.
@@ -135,7 +132,7 @@ class ZeroOrValueArrayInfoPolicy
 };
 
 /**
- * @brief Specialization for counter-mode builds: no map, zero overhead.
+ * @brief Specialisation for serial builds: no map, zero overhead.
  *
  * @details The entry points stay declared so callers need no `if constexpr`
  *          of their own; they simply do nothing and report an empty registry.
@@ -176,7 +173,6 @@ class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, SecondValueInfo<T>>
                    public ZeroOrValueArrayInfoPolicy<T, chunk_config::use_fast_block_compression>
 {
   private:
-    /// Internal alias for tuple representing a value with index and table number.
     using ArrayInfo = SecondValueInfo<T>;
 
     using MapBase = PointerMapBase<ArrayKey<Chunk<T>>, ArrayInfo>;
@@ -199,8 +195,8 @@ class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, SecondValueInfo<T>>
 
     // Keys are inserted when an array is created (possibly inside a region, for a
     // thread's work array, under the registry lock), so a miss is either a GARBAGE
-    // key or a VALID key that vanished (container raced). Printing
-    // the searched key beside every stored one tells the two apart.
+    // key or a VALID key that vanished (container raced). Printing the searched
+    // key beside every stored one tells the two apart.
     /// @brief Check-only: write the searched @p key and every stored
     ///        (key, array_id) on the log (an error) before a lookup from @p
     ///        site fails.

@@ -33,11 +33,9 @@
 #include <mutex>     // std::scoped_lock (CHUNK_STATS report only: the size distribution)
 #include <print>     // std::println (the CHUNK_STATS report)
 #include <string>    // std::to_string (CHUNK_STATS report only: the size distribution)
-#include <utility>   // std::cmp_greater
 
 #include "chunk/config.h"                              // build_config::chunk_dynamic, threaded
 #include "chunk/internal/singleton.h"                  // Singleton
-#include "chunk/internal/chunk_size_config.h"          // static_chunk_size
 #include "chunk/internal/chunk_size_policy.h"          // active_chunk_size
 #include "chunk/internal/chunk_stats.h"                // per-variant stats reduce/print
 #include "chunk/runtime.h"                             // the declarations defined here
@@ -78,8 +76,8 @@ template struct RuntimeParallelInterface<build_config::threaded, TypeStateRegist
  *          thread count, floored at 240 KiB. Each element type scales it to its
  *          width and floors it at one page (value_slab_request).
  *
- * @warning A chunk larger than one block cannot be allocated; only a warning,
- *          as the caller cannot fix the compile-time geometry at run time.
+ * @note A chunk larger than the block is no issue: a type's slabs hold at least
+ *       its largest buffer (value_slab_request).
  */
 void Runtime::init(bool big_chunk_block)
 {
@@ -118,15 +116,9 @@ void Runtime::init(bool big_chunk_block)
     // (EmptySlabSweep), so the floor only cost memory -- on 64 KiB pages it
     // made the slabs 1 MiB at 64 threads instead of 256 KiB: a partly-used
     // slab per (rank, element type, array, size), and a slab kept resident by
-    // its last few live buffers. (The A/B switch CHUNK_SLAB_MIN_PAGES is gone:
-    // on x86 a floor of 16 pages changed nothing measurable.)
+    // its last few live buffers.
 
     set_block_size(sz);
-
-    if (std::cmp_greater(static_chunk_size, sz))
-    {
-        CHUNK_LOG(warn, general, "chunk sizes can't be larger than one page");
-    }
 
     // Per-type structures are built when each type registers its manager (first
     // array, or init<Types>()), with the block size published here.

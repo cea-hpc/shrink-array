@@ -185,6 +185,10 @@ ALLOWED = {
     "CHUNK_REUSE_SHARE_DIV", "CHUNK_REUSE_FLOOR_KB", "CHUNK_RECLAIM_MIN_SLABS",
     "TCTypeCAllocator::order_fullest_first", "ManagerChunk::sweep_empty_slabs_int",
     "ManagerChunk::reuse_floor_buffers",
+    # cited by the CHANGELOG only, their last mentions in the sources removed
+    "CHUNK_TUNING_LEVEL", "CHUNK_SLAB_MIN_PAGES", "CHUNK_RECHUNK_KEEP_RECYCLED", "set_chunk_shift()",
+    "set_modulo_chunk()", "CHUNK_RECHUNK_RECYCLE", "CHUNK_RECHUNK_SCHEDULE", "CHUNK_RECHUNK_SLICES", "dyn_static1",
+    "dyn_norecycle", "dyn_lazy",
     # removed at (or before) their planned date: zero_any's compression levels, the reclaim option
     "CHUNK2A_COMPRESS_LEVEL", "CHUNK_RECLAIM_EMPTY_SLABS", "FAST_ALLOC_OPT_RECLAIM_EMPTY_SLABS",
     "CHUNK_OPT_RECLAIM_EMPTY_SLABS", "alloc_config::reclaim_empty_slabs", "build_config::reclaim_empty_slabs",

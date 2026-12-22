@@ -105,6 +105,11 @@
 // Under optimistic reads (chunk_config::optimistic_reads) the reads retried
 // are printed: a run whose passes ran inside the region retries some.
 //
+// MODE `force` (argument): Runtime::force_compression() is a pass too. One
+//   thread folds a few constant chunks with it (too few for an in-region
+//   trigger), then materialises another array, which takes their buffers back;
+//   the other threads only read the first array. Every value 0.
+//
 // MODE `remark` (argument): a pass must not erase another pass's claim
 //
 //   A compression pass marks its candidates (ChunkBase::steal_mark) so that
@@ -454,6 +459,96 @@ int run_remark(int team, double seconds)
     return rc;
 }
 
+/// @brief The `force` mode (see the file header). @return the exit status.
+int run_force(int team, double seconds)
+{
+    // Below every in-region trigger floor: only force_compression() releases.
+    constexpr long n_forced = 64;
+
+    long bad_total = 0;
+    long rounds    = 0;
+    {
+        Arr        victims;
+        Arr        refill;
+        const auto chunk_sz = static_cast<long>(victims.chunk_size());
+        victims.resize(static_cast<Index>(n_forced * chunk_sz));
+        refill.resize(static_cast<Index>(n_forced * chunk_sz));
+        const Arr& ca = victims;
+
+        println("=== read_reclaim_validation force [variant = {}]  threads={}  chunk_size={}  read_delay_every={} "
+                "({} us)  {:.0f} s ===",
+                variant_name(), team, chunk_sz, test_hooks::read_delay_every, test_hooks::read_delay_us, seconds);
+
+        std::atomic<bool> done{false};
+        std::atomic<long> bad{0};
+
+#pragma omp parallel num_threads(team)
+        {
+            begin_phase();
+            const int me = omp_get_thread_num();
+            if (me == 0)
+            {
+                // ── The one writer: fold the victims, then take their buffers back ──
+                const auto t0 = std::chrono::steady_clock::now();
+                while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < seconds)
+                {
+                    for (long c = 0; c < n_forced; ++c)
+                    {
+                        const auto v0 = static_cast<Index>(c * chunk_sz);
+                        victims[v0]   = 1.0; // materialise
+                        victims[v0]   = 0.0; // constant again: a candidate
+                    }
+                    Runtime::force_compression();
+                    for (long c = 0; c < n_forced; ++c)
+                    {
+                        const auto p0 = static_cast<Index>(c * chunk_sz);
+                        refill[p0]    = pollute_value + 1.0; // not constant: stays materialised
+                        for (long k = 1; k < chunk_sz; ++k)
+                        {
+                            refill[p0 + static_cast<Index>(k)] = pollute_value;
+                        }
+                    }
+                    for (long i = 0; i < n_forced * chunk_sz; ++i)
+                    {
+                        refill[static_cast<Index>(i)] = 0.0;
+                    }
+                    Runtime::force_compression(); // the refilled buffers, for the next victims
+                    ++rounds;
+                }
+                done.store(true, std::memory_order_release);
+            }
+            else
+            {
+                test_hooks::read_delay_enabled = true;
+                Xorshift rng{0x9E3779B97F4A7C15ULL ^ (static_cast<std::uint64_t>(me) * 0xBF58476D1CE4E5B9ULL)};
+                long     local_reads = 0;
+                while (!done.load(std::memory_order_acquire))
+                {
+                    const auto   chunk  = static_cast<long>(rng.next() % static_cast<std::uint64_t>(n_forced));
+                    const long   offset = 1 + static_cast<long>(rng.next() % static_cast<std::uint64_t>(chunk_sz - 1));
+                    const auto   idx    = static_cast<Index>(chunk * chunk_sz + offset);
+                    const double value  = (local_reads & 1) ? ca[idx] : static_cast<double>(victims[idx]);
+                    ++local_reads;
+                    if (value != 0.0) [[unlikely]]
+                    {
+                        if (bad.fetch_add(1, std::memory_order_relaxed) < 8)
+                        {
+                            println("[{}/read-reclaim force] FAIL stale read: chunk {}, offset {} = {:g}, expected 0",
+                                    variant_name(), chunk, offset, value);
+                        }
+                    }
+                }
+                test_hooks::read_delay_enabled = false;
+            }
+        }
+        end_phase();
+        bad_total = bad.load();
+    }
+    println("[{}/read-reclaim force] {}: {} round(s), {} stale read(s)", variant_name(), bad_total ? "FAIL" : "PASS",
+            rounds, bad_total);
+    return bad_total ? 1 : 0;
+}
+
 } // namespace
 
 int run(int argc, char** argv)
@@ -495,6 +590,10 @@ int run(int argc, char** argv)
     if (argc > 1 && std::string_view(argv[1]) == "compound")
     {
         return run_compound(team, writers, seconds, pollute);
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "force")
+    {
+        return run_force(team, seconds);
     }
     if (argc > 1 && std::string_view(argv[1]) == "remark")
     {

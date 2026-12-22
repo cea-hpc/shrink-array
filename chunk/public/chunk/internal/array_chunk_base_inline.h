@@ -52,8 +52,7 @@ namespace shrink_array
 template <typename Derived>
 void ArrayChunkBase<Derived>::check_length(IndexType count, const char* who)
 {
-    // A negative count used to go through: resize(-1) left size() == -1,
-    // reserve(-1) a capacity of 2^32 (the count cast to size_type).
+    // Refused here: cast to size_type, a negative count is a huge one.
     if constexpr (std::is_signed_v<IndexType>)
     {
         if (count < 0) [[unlikely]]
@@ -97,8 +96,8 @@ void ArrayChunkBase<Derived>::create_common(this Derived& self)
         internal::ArrayUsers<ChunkType>::resize(internal::ArrayIds<ChunkType>::count());
 
         // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
-        // its array_* containers (array_second_value, ...) even without OpenMP; for
-        // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
+        // its array_* containers (array_second_value, ...) in a serial build too; for
+        // zero::Proxy / zero_or_value::Proxy it is a no-op stub there.
         ProxyType::resize_chunk_tables(internal::ArrayIds<ChunkType>::count());
         self.pre_create_hook(array_id);
     }
@@ -445,8 +444,7 @@ ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::back(this Derived& s
 // ---------------------------------------------------------------------------
 
 // `inline` is not needed for the ODR (a template), but it is GCC's and Clang's
-// inlining hint: in class, the body had it implicitly, and lost it when it was
-// moved out of class. Kept on purpose for the iterator read (02fffc622).
+// inlining hint: keep it for the iterator read.
 template <typename Derived>
 [[nodiscard]] inline ArrayChunkBase<Derived>::const_iterator::reference
 ArrayChunkBase<Derived>::const_iterator::operator*() const noexcept
@@ -867,14 +865,14 @@ CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType ArrayChunkBase<Derived>::e
     ProxyType val = chunk_t[elem_offset];
 
     // Arm ptr_on_array / chunk_index in ALL modes, not only under fast block
-    // compression: in non-OpenMP builds too, set_array_id() and
+    // compression: in serial builds too, set_array_id() and
     // get_info_second_value() look ptr_on_array up in array_registry.
     val.set_this_and_chunk_index(self.registry_key(), chunk_index, self.array_id_);
     val.arm_storage_generation(&self.storage_generation_); // check builds only
 
     // zero_or_value only: arm the proxy with this array's registry mirror, so the
-    // write path copies (second_value, second_index, array_id) instead of scanning
-    // array_registry. Tested on the DECLARED proxy type, not a `requires`:
+    // write path copies (second_value, second_index, array_id) instead of looking
+    // it up in array_registry. Tested on the DECLARED proxy type, not a `requires`:
     // a renamed member must fail to compile, not fall back silently.
     if constexpr (std::is_same_v<ProxyType, zero_or_value::Proxy<T>>)
     {
@@ -885,8 +883,8 @@ CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType ArrayChunkBase<Derived>::e
     // (ChunkBase::reader_sync), and a same-offset WAW is handled on the
     // direct write path. The const accessors and T& operator() keep sync_chunk.
     // No NaN check here: the written values are checked where they are stored
-    // (ProxyBase::check_nan_written). A check of `val` -- the proxy -- picked
-    // global_check_nan's do-nothing template and never fired.
+    // (ProxyBase::check_nan_written). A check of `val` -- the proxy -- would
+    // pick global_check_nan's do-nothing template and never fire.
 
     return val;
 }
@@ -1003,9 +1001,9 @@ CHUNK_FORCE_INLINE void ArrayChunkBase<Derived>::sync_chunk(this const Derived& 
     {
         // Coarse pre-filter: the deferred-enqueue path marks this bit with
         // the CHUNK index (proxy_base_inline.h), so a clear bit means no
-        // deferred op was ever queued for this chunk: skip the gate. This
-        // keeps the hot read path cheap. The bit is sticky until
-        // clear_dirty_bitset(); the authoritative gate is the chunk's own
+        // deferred op was queued for this chunk since the last
+        // clear_dirty_bitset(): skip the gate. This keeps the hot read
+        // path cheap. The authoritative gate is the chunk's own
         // pending counter, in sync_chunk_dirty(). The test is the relaxed
         // hint: no ordered operation in the caller's loop.
         if (self.is_chunk_dirty_hint(chunk_index)) [[unlikely]]

@@ -43,7 +43,8 @@ An array is cut into **chunks** of `S` consecutive elements (`S` a power of two 
 64). Each chunk holds one atomic pointer, `values`, which names either a **buffer of its own**
 (the chunk is *materialised*) or **shared, read-only data** from which every element can be
 recomputed (the chunk is *compressed*): the constant buffer of `T{}`, a buffer filled with a
-second value, or, for `pattern`, a motif to which the chunk adds its offset.
+second value (`zero_or_value`), the identifier of a second value (`zero_any`) or, for `pattern`,
+a motif to which the chunk adds its offset.
 
 ```mermaid
 stateDiagram-v2
@@ -56,9 +57,11 @@ stateDiagram-v2
 
 Four consequences shape the whole library:
 
-1. **A read is a load of `values` and an indexed load.** It never branches on the chunk's state:
-   a compressed chunk's shared data hold at least as many elements as a chunk, so `chunk[elem_offset]`
-   is the same instruction for every state. Only `pattern` adds the offset, in a branch compiled for it alone.
+1. **A read is a load of `values` and an indexed load.** For `zero` and `zero_or_value` it never
+   branches on the chunk's state: a compressed chunk's shared data hold at least as many elements as
+   a chunk, so `chunk[elem_offset]` is the same instruction for every state. `zero_any` adds one test,
+   does `values` point into the second-value registry, and then reads the value from the registry's
+   table; `pattern` adds a second one, for its motifs, and the offset.
 2. **A write goes through a proxy.** The non-const `operator[]` returns a proxy that knows the
    array, the chunk and the position. The proxy sees the value *before* storing it: writing the
    constant a chunk already holds costs a comparison and allocates nothing.
@@ -122,9 +125,10 @@ the arrays of one type -- the pools a compressed buffer goes back to, the candid
 pass drains, the registry of second values -- lives in that type's manager, and nothing is
 shared across types.
 
-What a program sees is much narrower: the 18 headers of `chunk/public/chunk/` outside `internal/`
-(the arrays, the range operations, the export and import of chunk states, the start and stop of
-the library, the phases, the dynamic geometry, the configuration, the log, the threads and the output). They and the names
+What a program sees is much narrower: the headers of `chunk/public/chunk/` outside `internal/`
+(the arrays, the range operations, the export and import of chunk states, the value identity, the
+start and stop of the library, the phases, the dynamic geometry, the configuration, the log, the
+threads and the output). They and the names
 of [api.md](api.md) are the interface, frozen in `scripts/public_api.txt` and checked by
 `check_public_api`; everything else, including the members of the public classes that name the
 machinery (`ManagerType`, `ChunkListType`...), can change in any release.
@@ -174,8 +178,8 @@ What decides the cost of an access is fixed when the library is built, not when 
 |---|---|---|
 | variant | one library per variant (`shrink_array::zero`, `shrink_array::zero_or_value`, `shrink_array::zero_any`), which defines `CHUNK_VARIANT_ZERO`, `CHUNK_VARIANT_ZERO_OR_VALUE` or `CHUNK_VARIANT_ZERO_ANY`; `CHUNK_VARIANTS` | the variant changes the chunk layout and the write path |
 | geometry | static sizes (`CHUNK_STATIC_SIZES`, libraries `_256`, `_1024`...) or dynamic (`CHUNK_BUILD_DYN`, libraries `_dyn`, `CHUNK_DYNAMIC`) | a static size makes `i >> shift` and `i & mask` immediates; a dynamic one reads them from the array |
-| threading backend | `CHUNK_THREADS`: `openmp`, `std` or `serial` | the per-rank structures, the handshakes and the counters exist only in threaded builds |
-| phase driver | `CHUNK_OPT_OMPT` | with OMPT the runtime marks the phases; without it the program does |
+| threading backend | `CHUNK_THREADS`: `openmp`, `std` or `serial` | the per-rank structures, the handshakes and the counters of pending operations exist only in threaded builds, the counters of constant elements only in serial ones |
+| phases | `CHUNK_PHASES`: `manual`, `auto` or `between`; OMPT is detected | who marks the phases (the program, or the library, through OMPT or libgomp), and whether passes run inside the regions: with `between` none does, so an access needs no handshake, deferred write or read gate |
 | allocator | fast allocators (default) or `CHUNK_STD_ALLOC` | the standard allocator is what AddressSanitizer understands; the fast allocators never unmap a value slab, which the optimistic reads need (a read that loses the race loads from a released buffer and must not fault), so under `CHUNK_STD_ALLOC` every pure read announces itself, a store and a fence: element reads take 27 to 54 % less time with the fast allocators on Grace |
 | checks | the check builds (`any_check`, `CHUNK_DO_CHECK`) | invariant checks and protocol assertions cost time on every access |
 
@@ -229,8 +233,10 @@ differently.
 A pass takes one rank's candidate list, announces itself to the writers (section 7.3), scans each
 candidate chunk against the constants the variant can express, swings `values` of the uniform
 ones to the shared data, and returns their buffers to the reuse pools **at the chunk's own size**.
-In serial builds the same decision is taken inline from per-chunk counters
-(`chunk_config::use_compression_with_counter`), since no other thread can interfere.
+In serial builds `zero` and `zero_or_value` take the same decision inline from per-chunk counters
+(`chunk_config::use_compression_with_counter`), since no other thread can interfere; `zero_any` and
+`pattern` keep the candidate list, which the writes drain past half the threshold and
+`finalize_parallel_phase()` empties.
 
 ## 7. Concurrency model
 
@@ -263,10 +269,13 @@ array's candidates alone, the others set aside for its duration (`internal/own_c
 The **phase contract** (`chunk/phases.h`): every thread that writes calls
 `begin_parallel_phase()` before its first write (it caches its rank), and one thread calls
 `finalize_parallel_phase()` once all writers have stopped: it drains every rank's deferred
-queue and runs the remaining passes. An OMPT build has the OpenMP runtime make these calls;
-otherwise `parallel_phase()`, the TBB adaptor (`chunk/tbb_adaptor.h`) or the program makes them.
-Progress of everything deferred is guaranteed there, at a point without concurrency: this is
-what lets every wait inside a phase be bounded.
+queue and runs the remaining passes. An OMPT build has the OpenMP runtime make these calls, and
+`CHUNK_PHASES=auto` does the same with GCC's libgomp; otherwise `parallel_phase()`, the TBB adaptor
+(`chunk/tbb_adaptor.h`) or the program makes them. With `CHUNK_PHASES=between` no pass runs inside a
+region, so no write is deferred and no call is needed: the passes run at the regions' ends with
+libgomp, at `compress_all()` elsewhere ([getting_started.md](getting_started.md), section 5).
+Progress of everything deferred is guaranteed at the end of the phase, at a point without
+concurrency: this is what lets every wait inside a phase be bounded.
 
 One top-level team writes arrays at a time (two concurrent teams would share ranks, hence
 queues): `phase_guard` refuses it once an array exists. Nested regions are fine; two **active**
@@ -297,7 +306,10 @@ sides pay:
 | compressor ↔ flush | flush: `announce_flush`, then waits while `stealing_inflight_` is set; never backs off | pass: after `stealing_inflight_`, a second look at the flushes; backs off if it sees one | a replay into a chunk the pass is folding back to its constant |
 | readers ↔ reclamation | reader: `ReadSection` -- optimistic on x86-64 and AArch64, with the fast allocators, outside ThreadSanitizer (re-checks the reclaim epoch after its loads, reads again if it moved; section 5.5 of [synchronisation_dekker.md](synchronisation_dekker.md) says why each condition), otherwise an odd sequence number during a read | pass inside a region: `PassScope`, bumps the epoch, a `seq_cst` fence (`heavy_barrier()` when reads announce), waits for odd (announced) readers | a reader loading from a buffer already reused |
 
-Without `membarrier` (old kernel, seccomp, TSan) both sides fall back to `seq_cst` fences. Every
+Without `membarrier` (old kernel, seccomp, TSan) both sides fall back to `seq_cst` fences. Under
+OpenMP the shape is also chosen per phase: a phase that spent more than 10 % of its time in
+`membarrier` calls is followed by a symmetric one (`CHUNK_DEKKER` pins one shape). With
+`CHUNK_PHASES=between` there is no handshake. Every
 wait is bounded and every side has a way out -- a writer defers, a pass gives up, a reader is
 waited for only while its read is in flight -- so no thread can block another for long.
 Materialisation needs no handshake: fill, then publish by CAS.
@@ -327,7 +339,7 @@ A change to an atomic or to an order in a handshake is a change to its model too
 
 | kind | where | proportional to |
 |---|---|---|
-| **metadata** | the chunk object (16 bytes in an OpenMP build), the candidate flag, the dirty bitset, and for `zero_any` the constant-type byte and the second-value slot | the number of chunks, compressed or not |
+| **metadata** | the chunk object (16 bytes in a threaded build), the candidate flag, the dirty bitset, and for `zero_any` the constant-type byte and the second-value slot | the number of chunks, compressed or not |
 | **buffers** | one per materialised chunk, from the fast allocators | the number of materialised chunks × `S` |
 | **shared data** | the `T{}` buffer, the second-value registry, the motif region | the number of distinct constants or motifs, per element type |
 
@@ -341,13 +353,14 @@ trade-off is why the geometry can change at run time (section 9).
 operations, their contexts: `ArenaKind`), never unmapped. Disjoint arenas make it impossible for
 a freed operation's memory to come back as a value buffer while the operation still lives there;
 never unmapping them makes the arenas outlive every static and `thread_local` that may free into
-them at teardown. The price is that freed memory stays resident until `EmptySlabSweep` drops the
-pages of emptied slabs.
+them at teardown. The price is that freed memory stays resident, for later allocations to reuse,
+until a sweep (`EmptySlabSweep`) drops the pages of emptied slabs; a rechunk does not run one unless
+`CHUNK_RECHUNK_SWEEP_ADVISE=1`.
 
 Around them, the manager's **reuse pools** keep the buffers a pass returned, per rank, **keyed by
 geometry** (a buffer sized for one chunk size is never popped at another). A buffer freed by a
-rank other than its owner is parked and returned to its owner's pool. An array above
-`CHUNK_ALLOC_AFFINITY_MIN_BYTES` (16 MiB by default) can get its own allocator set (an
+rank other than its owner is parked and returned to its owner's pool. An array whose chunk objects
+take at least `CHUNK_ALLOC_AFFINITY_MIN_BYTES` (16 MiB by default) can get its own allocator set (an
 *affinity key*), so that its memory leaves in whole slabs when it is rebuilt or destroyed --
 eagerly for `zero`, lazily (at its first rechunk) for `zero_or_value` and `zero_any`, whose memory is
 mostly metadata.
@@ -359,7 +372,8 @@ mostly metadata.
   per-type registry and mirrored in the array.
 - `zero_any`: the **second-value registry** of the element type, chained segments of 64 slots
   (registering a value never moves another), a lock-free hashed lookup for a known value, an
-  insertion lock for a new one; values are filled before they are published.
+  insertion lock for a new one; a chunk points at an identifier, whose value is written in the
+  registry's table before it is published.
   `reclaim_second_values()`, at a serial point, frees the values no chunk refers to any more.
 - `pattern`: the **motif region**, the motifs shared by every chunk of that shape, admitted when
   a second chunk shows the same motif.
@@ -377,7 +391,8 @@ kept apart so that the library itself takes no decision from the environment:
 - `rechunk_to()` rebuilds the storage at a serial point: compress the pending candidates, build
   a new storage at the new size, refill it in parallel by slices, fold the chunks whose sources
   were all compressed, swap identities (`array_id`, registry keys), destroy the old storage --
-  freeing, not emptying, everything indexed by its identity.
+  freeing, not emptying, everything indexed by its identity. It refuses, with a warning, a call
+  inside a parallel region or an invalid size; [api.md](api.md) section 3 covers running out of memory.
 
 The memory of the old geometry leaves only by whole slab: this is why the affinity keys exist,
 and why a rechunk should cover every large array of a type. [adaptive_rechunk.md](adaptive_rechunk.md)
@@ -392,7 +407,7 @@ backends implement it:
 
 | backend | `CHUNK_THREADS` | the library's threads | the application's threads |
 |---|---|---|---|
-| OpenMP | `openmp` | OpenMP's | OpenMP's (OMPT build: phases marked automatically) |
+| OpenMP | `openmp` | OpenMP's | OpenMP's (OMPT or `CHUNK_PHASES=auto`: phases marked automatically) |
 | std | `std` | `std::jthread` workers of its own | any: `std::thread`, a pool, TBB through `chunk/tbb_adaptor.h` |
 | serial | `serial` | none | one |
 
@@ -420,7 +435,7 @@ the phase contract in force is that of [chunk/phases.h](../chunk/public/chunk/ph
 
 | need | mechanism |
 |---|---|
-| warnings and errors | one line each on stderr; `CHUNK_LOG` raises a channel (`rechunk`, `memory`, `advisor`, `compress`, `ompt`), `CHUNK_LOG_FILE` redirects, `shrink_array::logging::set_sink()` hands them to the program |
+| warnings and errors | one line each on stderr; `CHUNK_LOG` raises a channel (`rechunk`, `memory`, `advisor`, `compress`, `ompt`, among others), `CHUNK_LOG_FILE` redirects, `shrink_array::logging::set_sink()` hands them to the program |
 | counters | the `CHUNK_STATS` build and `Runtime::chunk_stats()`: passes, aborts, deferred writes, reuse, parked bytes |
 | memory | measured exactly, not through `VmRSS` alone ([performance_measurement.md](performance_measurement.md)) |
 | post-mortem of a race | the ring log of the debug builds (`chunk/internal/ring_log_debug.h`) |

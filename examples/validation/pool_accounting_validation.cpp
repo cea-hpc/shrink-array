@@ -61,6 +61,10 @@
 //      registry (every phase end does one), is reused by the next op of type B,
 //      of the same size. The pool was keyed on the first type: B then bound a
 //      new pool and cut a new slab, while A's free list kept its blocks.
+//   8. CHUNK_STATS builds: the bytes counted as freed. Every chunk of an array compressed
+//      to a constant counts its buffer once, and once the array is gone, its other
+//      buffers released by the teardown, the bytes freed equal those allocated or reused.
+//      The serial zero_any counted neither.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -78,6 +82,7 @@
 #include "chunk/runtime.h"                          // Runtime::init
 #include "chunk/internal/zero_chunk.h"              // release_chunk_pools, *_reuse_list(s)
 #include "chunk/internal/chunk_size_policy.h"       // const_buffer_size
+#include "chunk/internal/chunk_stats.h"             // ChunkStatsThr, reduce_chunk_stats (case 8)
 #include "chunk/config.h"                           // chunk_config::use_zero*
 #include "chunk/internal/pmp_chunk.h"               // CHUNK_PMP_MAX_THREADS, pmp::current_team
 #include "chunk/phases.h"                           // parallel_phase
@@ -250,6 +255,50 @@ static void check_keyed_sets()
     }
 }
 
+#if CHUNK_OPT_STATS
+/// The totals of every variant: a build holds arrays of one here.
+static ChunkStatsThr stats_now()
+{
+    ChunkStatsThr all{};
+    for (int v = 0; v < chunk_stats_n_variant; ++v)
+    {
+        const ChunkStatsThr stats = reduce_chunk_stats(v);
+        all.bytes_alloc += stats.bytes_alloc;
+        all.bytes_reused += stats.bytes_reused;
+        all.bytes_freed += stats.bytes_freed;
+        all.compress += stats.compress;
+    }
+    return all;
+}
+
+/// Case 8. Whole chunks only: half of them compressed, the others left to the teardown.
+static void check_freed_bytes()
+{
+    const ChunkStatsThr before = stats_now();
+    {
+        Array<double> arr(1 << 14);
+        const auto    csz    = static_cast<long>(arr.chunk_size());
+        const long    count  = (static_cast<long>(arr.size()) / csz) * csz;
+        const long    zeroed = (count / csz / 2) * csz;
+        materialise_all(arr, count);
+        const ChunkStatsThr full = stats_now();
+        parallel_phase([&] { pmp::current_team().for_static(0L, zeroed, [&](long i) { arr[i] = 0.0; }); });
+        arr.compress();
+        const ChunkStatsThr half  = stats_now();
+        const long          folds = half.compress - full.compress;
+        expect(folds == zeroed / csz, "CHUNK_STATS: one compression per zeroed chunk", folds, zeroed / csz);
+        const long freed = half.bytes_freed - full.bytes_freed;
+        const long want  = zeroed * static_cast<long>(sizeof(double));
+        expect(freed == want, "CHUNK_STATS: the bytes those compressions freed", freed, want);
+    }
+    const ChunkStatsThr after = stats_now();
+    const long          taken = after.bytes_alloc + after.bytes_reused - before.bytes_alloc - before.bytes_reused;
+    const long          freed = after.bytes_freed - before.bytes_freed;
+    expect(taken > 0, "CHUNK_STATS: the array took buffers", taken, taken);
+    expect(freed == taken, "CHUNK_STATS: array gone, as many bytes freed as taken", freed, taken);
+}
+#endif
+
 int run(int argc, char** argv)
 {
     const long count = argc > 1 ? shrink_array::arg_number<long>(argv[1], 1L << 20, "N") : (1L << 20);
@@ -349,6 +398,11 @@ int run(int argc, char** argv)
            base);
 
     check_keyed_sets<Array<double>>();
+
+#if CHUNK_OPT_STATS
+    // --- 8. the bytes the statistics count as freed --------------------------
+    check_freed_bytes();
+#endif
 
     // --- 7. one deferred-op pool per size, whatever type comes first ----------
     check_pool_type_order<OpRegistry>("op pool: a type of the same size reuses the block after reset");

@@ -43,11 +43,10 @@ ScopedRingLog<BeginEvent, EndEvent, Manual>::~ScopedRingLog() noexcept
     {
         if constexpr (!Manual)
         {
-            ring_log_end(tid_, EndEvent, payload_); // end, not start
+            ring_log_end(tid_, EndEvent, payload_);
         }
         else
         {
-            // Manual mode: stop (in check builds only) if the user forgot to call .end()
             if constexpr (build_config::any_check)
             {
                 if (!ended_)

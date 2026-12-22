@@ -37,7 +37,8 @@ The whole matrix (GNU, LLVM, oneAPI, AOCC, NVHPC, sanitizers, statistics, std-al
 ## 2. Test
 
 `ctest` in a build directory runs the harnesses and the source checks; `ctest -L validation`
-only those. `python/bench_and_test.py` runs them over a set of builds, with the benchmark in
+leaves out `check_doxygen`, the examples and the formal models, and with `-E '^check_'` runs the
+harnesses only. `python/bench_and_test.py` runs them over a set of builds, with the benchmark in
 check mode and the performance sweep (see `docs/example_bench_test.txt`).
 
 This library's defects are mostly **rare races**. A change to a concurrent path is not
@@ -61,7 +62,7 @@ node -- in a check build (`CHUNK_CHECK_OPTIM` or Debug, OpenMP):
 cmake -B build-stress -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_VALIDATION_STRESS=ON \
       -DCHUNK_VALIDATION_STRESS_THREADS="8;<the node's cores>"
 cmake --build build-stress -j && ctest --test-dir build-stress -L "validation|stress"
-python/multi_launch_stress.py --builds <that build> --runs 500 --max_threads <the node's cores>
+python/multi_launch_stress.py --builds <that build> --regen-ref --runs 500 --max_threads <the node's cores>
 ```
 
 What to run, depending on what the change touches:
@@ -83,7 +84,7 @@ The source checks run with the others (`ctest -R check_`):
 |---|---|
 | `check_includes` | every `#include` says why it is there; system and project headers are not mixed in one block |
 | `check_naming` | the naming convention of section 3, as far as a line shows it: snake_case constants, enumerators, functions and variables, PascalCase types, aliases and template parameters, no reserved `__` name |
-| `check_inline_bodies` | no member function body longer than 5 lines inside a class of `chunk/` or `fast_allocators/`: the body is in the header's `<header>_inline.h` companion |
+| `check_inline_bodies` | no member function body longer than 5 lines inside a class of `chunk/` or `fast_allocators/`: the body is in the header's `<header>_inline.h` companion; a header without one may keep one or two such bodies |
 | `check_headers` | every C++ file opens with the Apache license header (years up to date) and carries no IDE `Created by` stamp; scripts and build files (`.py`, `.sh`, `.cmake`, `CMakeLists.txt`) carry `# Copyright ... CEA` and `# SPDX-License-Identifier: Apache-2.0`; the vendored headers, their upstream SPDX line; `scripts/check_headers.py --fix` repairs |
 | `check_raw_reads` | every raw read of a chunk buffer in the library says why it is safe |
 | `check_tracked` | every file the sources name (a quoted `#include`, a relative Python import, a CMake source or harness, a Markdown link) is tracked by git, not only present on disk |
@@ -99,7 +100,8 @@ The source checks run with the others (`ctest -R check_`):
 - **No fixup commit is pushed.** A `fixup!`, `squash!` or `amend!` commit is squashed into its
   target before the push (`git rebase -i --autosquash origin/<branch>`): once published it can
   only stay. The CI refuses a push that brings one.
-- **clang-format** with the repository's `.clang-format`, on the lines you touch.
+- **clang-format** with the repository's `.clang-format`, on the whole file: `check_format` wants every
+  file as clang-format 23 leaves it.
 - **Names.** One convention, the standard library's for what it names and PascalCase for the
   types:
 

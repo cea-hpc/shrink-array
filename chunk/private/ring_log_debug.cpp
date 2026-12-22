@@ -46,9 +46,17 @@ namespace
 {
 constexpr size_t ring_size = 1uz << 24U;
 
-std::vector<RingEntry> ring_buf(ring_size);
+/// The ring. Built at the first event, which can come from the constructor of
+/// a static array of another file; never destroyed, so the last one can come
+/// from its destructor.
+std::vector<RingEntry>& ring_buf()
+{
+    static auto* const entries = new std::vector<RingEntry>(ring_size); // NOLINT(cppcoreguidelines-owning-memory)
+    return *entries;
+}
 
-std::atomic<uint32_t> ring_head{0};
+/// Events ever logged. 64 bits: 32 would lose the ring in the dumps after 2^32 events.
+constinit std::atomic<uint64_t> ring_head{0};
 
     #if defined(__aarch64__)
 
@@ -112,43 +120,42 @@ void ring_init()
 
 void ring_log(uint32_t tid, EventCode ev, uint32_t info)
 {
-    const uint32_t idx = ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1);
-    ring_buf[idx].ts   = now_cycles();
-    ring_buf[idx].tid  = tid;
-    ring_buf[idx].ev   = ev;
-    ring_buf[idx].info = info;
-    ring_buf[idx].addr = 0;
+    RingEntry& entry = ring_buf()[ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1)];
+    entry.ts         = now_cycles();
+    entry.tid        = tid;
+    entry.ev         = ev;
+    entry.info       = info;
+    entry.addr       = 0;
 }
 
-// Record an op-lifecycle event with the op's full address.
 void ring_log_op(uint32_t tid, EventCode ev, uint32_t elem_offset, const void* addr)
 {
-    const uint32_t idx = ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1);
-    ring_buf[idx].ts   = now_cycles();
-    ring_buf[idx].tid  = tid;
-    ring_buf[idx].ev   = ev;
-    ring_buf[idx].info = elem_offset;
-    ring_buf[idx].addr = static_cast<uint64_t>(::fast_alloc::address_bits(addr));
+    RingEntry& entry = ring_buf()[ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1)];
+    entry.ts         = now_cycles();
+    entry.tid        = tid;
+    entry.ev         = ev;
+    entry.info       = elem_offset;
+    entry.addr       = static_cast<uint64_t>(::fast_alloc::address_bits(addr));
 }
 
 void ring_log_start(uint32_t tid, EventCode ev, uint32_t info)
 {
-    const uint32_t idx = ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1);
-    ring_buf[idx].ts   = rdtsc_start();
-    ring_buf[idx].tid  = tid;
-    ring_buf[idx].ev   = ev;
-    ring_buf[idx].info = info;
-    ring_buf[idx].addr = 0;
+    RingEntry& entry = ring_buf()[ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1)];
+    entry.ts         = rdtsc_start();
+    entry.tid        = tid;
+    entry.ev         = ev;
+    entry.info       = info;
+    entry.addr       = 0;
 }
 
 void ring_log_end(uint32_t tid, EventCode ev, uint32_t info)
 {
-    const uint32_t idx = ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1);
-    ring_buf[idx].ts   = rdtsc_end();
-    ring_buf[idx].tid  = tid;
-    ring_buf[idx].ev   = ev;
-    ring_buf[idx].info = info;
-    ring_buf[idx].addr = 0;
+    RingEntry& entry = ring_buf()[ring_head.fetch_add(1, std::memory_order_relaxed) & (ring_size - 1)];
+    entry.ts         = rdtsc_end();
+    entry.tid        = tid;
+    entry.ev         = ev;
+    entry.info       = info;
+    entry.addr       = 0;
 }
 const char* event_color(EventCode ev)
 {
@@ -230,13 +237,13 @@ const char* event_name(EventCode ev)
 
 void dump_ring()
 {
-    const uint32_t head  = ring_head.load(std::memory_order_relaxed);
-    const uint32_t start = (head > ring_size) ? (head - ring_size) : 0;
+    const uint64_t head  = ring_head.load(std::memory_order_relaxed);
+    const uint64_t start = (head > ring_size) ? (head - ring_size) : 0;
 
     std::cout << "\033[1m---- ring dump (last " << (head - start) << " entries) ----\033[0m\n";
-    for (uint32_t i = start; i < head; ++i)
+    for (uint64_t i = start; i < head; ++i)
     {
-        const RingEntry& entry = ring_buf[i & (ring_size - 1)];
+        const RingEntry& entry = ring_buf()[i & (ring_size - 1)];
         const char*      color = event_color(entry.ev);
         const char*      name  = event_name(entry.ev);
 
@@ -256,13 +263,13 @@ void dump_ring_for_addr(const void* target)
 {
     const uint64_t target_addr = static_cast<uint64_t>(::fast_alloc::address_bits(target));
     const uint64_t bmask       = ~static_cast<uint64_t>(0xffffULL);
-    const uint32_t head        = ring_head.load(std::memory_order_relaxed);
-    const uint32_t start       = (head > ring_size) ? (head - ring_size) : 0;
+    const uint64_t head        = ring_head.load(std::memory_order_relaxed);
+    const uint64_t start       = (head > ring_size) ? (head - ring_size) : 0;
 
     std::cout << "\033[1m---- ring dump: EXACT op addr 0x" << std::hex << target_addr << std::dec << " ----\033[0m\n";
-    for (uint32_t i = start; i < head; ++i)
+    for (uint64_t i = start; i < head; ++i)
     {
-        const RingEntry& entry = ring_buf[i & (ring_size - 1)];
+        const RingEntry& entry = ring_buf()[i & (ring_size - 1)];
         if (entry.addr != target_addr)
         {
             continue;
@@ -273,9 +280,9 @@ void dump_ring_for_addr(const void* target)
     }
     std::cout << "\033[1m---- ring dump: block context 0x" << std::hex << (target_addr & bmask) << std::dec
               << " (other offsets in same slab) ----\033[0m\n";
-    for (uint32_t i = start; i < head; ++i)
+    for (uint64_t i = start; i < head; ++i)
     {
-        const RingEntry& entry = ring_buf[i & (ring_size - 1)];
+        const RingEntry& entry = ring_buf()[i & (ring_size - 1)];
         if (entry.addr == 0)
         {
             continue;
@@ -368,8 +375,6 @@ void print_progress_line(const std::string& icon,
     }
     else
     {
-        // In non-interactive output (e.g. redirected to file), avoid flooding logs:
-        // print only every progress_percent_step percent or at completion
         static int last_logged_pct = -1;
         bool       should_log      = false;
 
@@ -379,7 +384,6 @@ void print_progress_line(const std::string& icon,
         }
         else if (progress_percent_step > 0)
         {
-            // Log when crossing multiples of progress_percent_step
             const int bucket = (pct / progress_percent_step) * progress_percent_step;
             if (bucket != last_logged_pct)
             {
@@ -408,11 +412,10 @@ void print_progress_line(const std::string& icon,
 // Analyze the ring buffer with a sweep line and report every fast-path interval that
 // overlaps a compression. Another thread's compression is reported only; one on the
 // same thread is an invariant violation (the return value).
-
 bool analyze_ring_sweep()
 {
-    const uint32_t head          = ring_head.load(std::memory_order_relaxed);
-    const uint32_t start         = (head > ring_size) ? (head - ring_size) : 0;
+    const uint64_t head          = ring_head.load(std::memory_order_relaxed);
+    const uint64_t start         = (head > ring_size) ? (head - ring_size) : 0;
     const uint64_t total_entries = (head > start) ? (head - start) : 0;
 
     // Stage 1: scan ring and build intervals
@@ -434,9 +437,9 @@ bool analyze_ring_sweep()
     size_t       seen          = 0;
     size_t       spinner       = 0;
 
-    for (uint32_t i = start; i < head; ++i)
+    for (uint64_t i = start; i < head; ++i)
     {
-        const RingEntry& entry = ring_buf[i & (ring_size - 1)];
+        const RingEntry& entry = ring_buf()[i & (ring_size - 1)];
         last_ts                = std::max(last_ts, entry.ts);
 
         ThreadState& thr_state = state[entry.tid];

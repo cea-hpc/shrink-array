@@ -104,9 +104,9 @@ void DirtyBitsetSupport<Derived, true>::clear_dirty_bitset() noexcept
     }
     // Nothing marked since the last clear: the words are already zero.
     // The common case (only the deferred-enqueue path marks), and do not
-    // drop it: clear_all_dirty_bitsets() runs serially at every phase end
-    // of a non-OMPT build, and rewriting every line of every array then
-    // dominates the run time of a benchmark.
+    // drop it: clear_all_dirty_bitsets() runs on one thread at every phase
+    // end, and rewriting every line of every array there can dominate the
+    // run time.
     if (any_marked_word().exchange(0, std::memory_order_acq_rel) == 0)
     {
         return;

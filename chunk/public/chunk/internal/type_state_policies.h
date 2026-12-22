@@ -97,7 +97,7 @@ class TypeStateParallelImpl<ChunkT, T, true> : public virtual TypeStateParallelI
         load_balance_reuse_lists<ChunkT, T>();
     }
     void flush_all_deferred(bool in_parallel, bool& have_flushed) override;
-    void destroy_after_flush(bool in_parallel) override;
+    void destroy_after_flush() override;
 
     void delete_list_block_chunk_free_itself() override;
 

@@ -24,19 +24,15 @@ class ChunkDef
 {
   public:
     // --- Compression List Settings ---
-    // The compression pass (make_block_compression -> start()) runs only once the
-    // per-thread "to compress" list grows past szm/2, szm derived from the two
-    // constants below. A higher threshold amortizes start()'s atomic CAS and
-    // cross-thread flush scan over many writes.
-    //
-    // A single set of thresholds: the levels 1 to 3 of the former
-    // CHUNK2A_COMPRESS_LEVEL macro (stress, intermediate, rare) were never
-    // built or tested.
+    // A thread's "to compress" list longer than szm, derived from the two constants
+    // below, is flagged and a next write runs the pass (perform_compression(), which
+    // does nothing up to szm/2 entries). A higher threshold amortises start()'s heavy
+    // barrier and scan of the writers over more writes.
 
     /// Floor of the per-thread "to compress" list threshold (entries).
     constexpr static int size_min_list_chunk_to_check_compress = 500;
 
-    /// List threshold = chunks created / (this * max threads), floored by size_min_list_chunk_to_check_compress.
+    /// List threshold = chunks alive / (this * max threads), floored by size_min_list_chunk_to_check_compress.
     constexpr static int factor_div_chunk_count_for_compress = 50;
 
     /// Floor of the global (unsized) free-list reuse budget, in buffers per thread.

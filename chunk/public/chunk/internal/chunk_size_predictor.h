@@ -17,14 +17,14 @@
 #pragma once
 
 // ============================================================================
-// Chunk-size predictor (observation phase — log only, no re-chunk)
+// Chunk-size predictor (log only, no re-chunk)
 // ============================================================================
 //
 // For a given array, estimate the memory it WOULD occupy at chunk sizes larger
 // than the current one, to see whether a bigger chunk would compress better
 // (fewer materialised buffers, fewer metadata records).
 //
-// Nothing is re-chunked. The owning array collects a per-chunk summary and
+// The owning array collects a per-chunk summary and
 // calls report_size_prediction with it, which logs current vs optimal.
 //
 // Method (sizes >= current only, cheap):
@@ -100,7 +100,7 @@ template <typename T>
 }
 
 // Predict memory for S' in {S,2S,4S,...} from a summary the array collected,
-// and log current vs predicted-optimal. Log only — no re-chunk.
+// and log current vs predicted-optimal.
 template <typename T>
 void report_size_prediction(const std::vector<std::optional<T>>& summary,
                             unsigned                             chunk_sz,

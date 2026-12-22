@@ -51,7 +51,7 @@ namespace shrink_array
 //
 //     Proxy::operator=/+=/-=/*=//=/%=                 (zero_proxy.h)
 //     zero_or_value::Proxy::operator=                (zero_or_value_proxy.h)
-//     zero_any::Proxy::operator=                      (zero_any_proxy.h)
+//     zero_any::ProxyImpl::operator=                  (zero_any_proxy.h)
 //     SecondValueProxyBase::operator*=///=/%=         (second_value_proxy_base.h)
 //     ProxyBase::operator+=/-=/&=/|=/^=/<<=/>>=       (proxy_base.h)
 //     ProxyBase::enqueue_async_arithmetic             (proxy_base.h)

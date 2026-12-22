@@ -109,10 +109,22 @@ class SpinBarrier
 /// @brief What the threads of one team share.
 struct TeamCtx
 {
-    explicit TeamCtx(int n) : size(n), bar(n), met(static_cast<std::size_t>(n), 0) {}
+    explicit TeamCtx(int n)
+        : size(n)
+        , sched_kind(settings().sched_kind.load(std::memory_order_relaxed))
+        , sched_chunk(settings().sched_chunk.load(std::memory_order_relaxed))
+        , bar(n)
+        , met(static_cast<std::size_t>(n), 0)
+    {
+    }
 
-    const int   size; ///< Threads in the team.
-    SpinBarrier bar;  ///< Team::barrier().
+    const int size; ///< Threads in the team.
+    /// The run-time loops' schedule, read once when the team opens: read by
+    /// each thread, a change between two reads would have them share one loop
+    /// in two ways.
+    const int   sched_kind;
+    const int   sched_chunk; ///< Its chunk.
+    SpinBarrier bar;         ///< Team::barrier().
     /// Team::single(): every single numbered below this has been claimed; the
     /// thread that moves it past construct s runs single s (pmp_std_inline.h).
     alignas(64) std::atomic<std::uint64_t> single_mark{0};
@@ -230,7 +242,7 @@ inline void static_block(long long n, int nt, int rank, long long& b, long long&
  * @brief Open a team of @p nt threads (fewer: a team of one, see below) and
  *        run @p body(Team&) on each.
  * @details A team of one when @p on is false, @p nt is 1, the calling
- *          thread is already in max_active_levels active teams, or an
+ *          thread is already in a team of more than one thread, or an
  *          application phase is open (application threads hold the ranks the
  *          workers would take), or the pool runs another thread's team or
  *          cannot start its workers; it
@@ -253,7 +265,10 @@ void open_team(bool on, int nt, Body& body)
         TeamT            t(nullptr, 0);
         body(t);
     };
-    if (!on || nt <= 1 || s.active_level >= settings().max_active_levels.load(std::memory_order_relaxed) ||
+    // In a team already: the pool runs it, and its mutex may be this thread's
+    // own (rank 0), which must not try to lock it again.
+    if (!on || nt <= 1 || s.active_level > 0 ||
+        s.active_level >= settings().max_active_levels.load(std::memory_order_relaxed) ||
         settings().application_phase.load(std::memory_order_acquire))
     {
         serial();
@@ -397,6 +412,14 @@ void team(const Options& opt, Body&& body)
 
 namespace detail
 {
+/// @brief @p opt with its team size settled: a result per rank is sized for
+///        the team that runs, whatever another thread sets meanwhile.
+[[nodiscard]] inline Options sized(Options opt) noexcept
+{
+    opt.num_threads = team_size(opt);
+    return opt;
+}
+
 /// @brief One thread's share of a loop of @p opt's schedule, on @p t.
 template <typename Index, typename Body>
 void share(Team& t, Index first, Index last, const Options& opt, Body&& body)
@@ -445,8 +468,9 @@ template <typename T, std::size_t N, typename Index, typename Body>
 {
     static_assert(std::is_integral_v<Index>, "the loop index is an integer");
     static_assert(std::is_arithmetic_v<T> && N > 0, "N arithmetic counters");
-    std::vector<std::array<T, N>> parts(static_cast<std::size_t>(detail::team_size(opt)));
-    team(opt,
+    const Options                 sized = detail::sized(opt);
+    std::vector<std::array<T, N>> parts(static_cast<std::size_t>(sized.num_threads));
+    team(sized,
          [&](Team& t)
          {
              T acc[N] = {}; // NOLINT(cppcoreguidelines-avoid-c-arrays): the body's `T (&)[N]`
@@ -473,8 +497,9 @@ template <typename T, std::size_t N, typename Body>
 [[nodiscard]] std::array<T, N> team_sum(const Options& opt, Body&& body)
 {
     static_assert(std::is_arithmetic_v<T> && N > 0, "N arithmetic counters");
-    std::vector<std::array<T, N>> parts(static_cast<std::size_t>(detail::team_size(opt)));
-    team(opt,
+    const Options                 sized = detail::sized(opt);
+    std::vector<std::array<T, N>> parts(static_cast<std::size_t>(sized.num_threads));
+    team(sized,
          [&](Team& t)
          {
              T acc[N] = {}; // NOLINT(cppcoreguidelines-avoid-c-arrays): the body's `T (&)[N]`
@@ -500,8 +525,9 @@ template <typename T, std::size_t N, typename Body>
 template <typename Body>
 [[nodiscard]] bool team_any(const Options& opt, Body&& body)
 {
-    std::vector<char> flags(static_cast<std::size_t>(detail::team_size(opt)), 0);
-    team(opt,
+    const Options     sized = detail::sized(opt);
+    std::vector<char> flags(static_cast<std::size_t>(sized.num_threads), 0);
+    team(sized,
          [&](Team& t)
          {
              bool flag = false;

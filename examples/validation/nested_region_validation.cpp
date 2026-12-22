@@ -50,6 +50,12 @@
 //      fix: writes lost ("deferred ops still queued"), a crash, or wrong values.
 //   D. C with the nested regions opened by parallel_phase(2, ...), as a
 //      component that knows nothing of the enclosing phase would.
+//   G. C with the nested regions ended by the split pair
+//      (finalize_parallel_phase_only_flush() in them,
+//      finalize_parallel_phase_after_flush() after them), where the program
+//      makes the phase calls. The second half ended the enclosing phase: its
+//      other threads stopped at their next deferred write, or wrote to queues
+//      just destroyed.
 //   E. the team of 4 shares every chunk (schedule(static, 1)): each thread
 //      writes its elements, reads them back and zeroes them, round after
 //      round, so that the compression passes the writes trigger run against
@@ -120,9 +126,27 @@ static void inner_writes(Array<int>& arr, long block)
 /// How the nested regions are opened.
 enum class Inner
 {
-    pragma,        ///< `#pragma omp parallel num_threads(2)`, begin_phase() in it (A, B, C)
-    parallel_phase ///< shrink_array::parallel_phase(2, ...) (D)
+    pragma,         ///< `#pragma omp parallel num_threads(2)`, begin_phase() in it (A, B, C)
+    parallel_phase, ///< shrink_array::parallel_phase(2, ...) (D)
+    split_end       ///< the pragma, ended by the split pair of phases.h (G)
 };
+
+/// The scenario's name in the report.
+constexpr const char* label(Inner inner)
+{
+    switch (inner)
+    {
+        case Inner::pragma:
+            return "C omp parallel";
+        case Inner::parallel_phase:
+            return "D parallel_phase";
+        default:
+            return "G split end";
+    }
+}
+
+/// The split end of a phase exists where the program makes the phase calls, under OpenMP.
+constexpr bool has_split_end = build_config::use_openmp && build_config::needs_explicit_phases;
 
 /// Scenario A (and B, C, D's body): each thread of the outer team writes its
 /// share, opens a nested region that writes again, then writes after it.
@@ -156,6 +180,14 @@ static long run_nested(Array<int>& arr, std::vector<int>& ref, int rounds, Inner
                     {
                         begin_phase();
                         inner_body();
+                        if (has_split_end && inner == Inner::split_end)
+                        {
+                            finalize_parallel_phase_only_flush();
+                        }
+                    }
+                    if (has_split_end && inner == Inner::split_end)
+                    {
+                        finalize_parallel_phase_after_flush();
                     }
                 }
                 // Back in the outer region: writes go to THIS thread's rank.
@@ -314,15 +346,18 @@ static int run_body(int argc, char** argv)
     {
         const unsigned saved          = test_hooks::force_defer_every;
         test_hooks::force_defer_every = 7;
-        for (const Inner inner : {Inner::pragma, Inner::parallel_phase})
+        for (const Inner inner : {Inner::pragma, Inner::parallel_phase, Inner::split_end})
         {
+            if (inner == Inner::split_end && !has_split_end)
+            {
+                continue;
+            }
             const unsigned long before = test_hooks::forced_deferrals.load();
             Array<int>          arr_c(count);
             std::vector         ref_c(count, 0);
             const long          nfail  = run_nested(arr_c, ref_c, 3, inner);
             const unsigned long forced = test_hooks::forced_deferrals.load() - before;
-            println("[{}] deferred writes queued at the nested ends: {} forced, {} wrong",
-                    inner == Inner::pragma ? "C omp parallel" : "D parallel_phase", forced, nfail);
+            println("[{}] deferred writes queued at the nested ends: {} forced, {} wrong", label(inner), forced, nfail);
             fails += nfail;
             if (forced == 0)
             {

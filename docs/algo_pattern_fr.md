@@ -26,7 +26,7 @@ chunk.
 | état | `values` pointe vers | l'élément `j` |
 |---|---|---|
 | compressé à zéro | le tampon constant partagé de `zero_any` | 0 |
-| compressé à une seconde valeur | le tableau du registre de `zero_any` pour cette valeur | la valeur |
+| compressé à une seconde valeur | l'identifiant de la valeur dans le registre de `zero_any` | la valeur |
 | compressé à un motif | une entrée de la **région des motifs** (§3) | `motif[j] + offset` |
 | matérialisé | un tampon propre au chunk | celui du tampon |
 
@@ -133,7 +133,7 @@ Le déroulé de la passe ; les étapes jusqu'au parcours sont celles de `zero_an
 flowchart TD
     A["passe de zero_any jusqu'au parcours :<br/>test du vidage, steal_mark, start"] --> E["classify_candidate à la taille de l'entrée :<br/>scan_constants contre 0 et l'élément 0"]
     E -->|"tout = 0"| F["type 0 : reset_release de la case,<br/>CAS values -> first_value_buffer_"]
-    E -->|"tout = élément 0"| G["type 1 : find_or_register_second_value_release,<br/>CAS values -> le tableau du registre"]
+    E -->|"tout = élément 0"| G["type 1 : find_or_register_second_value_release,<br/>CAS values -> l'identifiant de la valeur"]
     E -->|"ni l'un ni l'autre"| M["classify_motif : read_block,<br/>soustraire l'élément 0, hacher, find_or_admit"]
     M -->|"motif enregistré"| MC["motif_candidates(), réservation gardée"]
     M -->|"non admis"| N["steal_unmark : reste matérialisé"]
@@ -209,7 +209,7 @@ marqué le chunk reste garée sur le drapeau de l'écrivain (protocole 1) jusqu'
 les appelants sans drapeau (`alloc_chunk`, l'application d'un vidage). L'offset reste dans la
 case (§2).
 
-Le déroulé d'une écriture dans un build OpenMP : les étapes du moteur sont celles du §7.2 de
+Le déroulé d'une écriture dans un build à threads (OpenMP ou std) : les étapes du moteur sont celles du §7.2 de
 [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md), le corps celui de `zero_any` (§6 de
 [algo_zero_any_fr.md](algo_zero_any_fr.md)), résumés ici ; le diagramme montre où `pattern`
 diffère.
@@ -247,7 +247,7 @@ et la passe compresse chaque candidat à sa propre taille.
 - **Rechunk.** `rechunk_to()` reconstruit le tableau depuis les valeurs des anciens chunks : un
   chunk motif est lu comme son motif plus son offset, jamais comme le raccourci « même seconde
   constante » de `zero_any` (`is_second_value()` est vrai pour un chunk motif, compressé pour le
-  moteur d'écriture). Les chunks reconstruits, écrits par les proxies, sont mis en file par la
+  moteur d'écriture). Les chunks reconstruits, écrits par `copy_range()`, sont mis en file par la
   règle de complétion et compressés en motifs de la nouvelle taille par la passe suivante.
 - **Conseiller.** `ChunkSizeAdvisor` compte à part les chunks motifs
   (`ChunkSizeEstimate::motif`), exactement à la taille courante, avec une entrée de motif par

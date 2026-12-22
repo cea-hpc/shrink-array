@@ -830,6 +830,38 @@ int check_debuggers(const char* self, std::string_view gdb, std::string_view str
     return g_fails == 0 ? 0 : 1;
 }
 
+/// Check 1, a CHUNK_LOG_FILE too long for the path buffer: refused with a
+/// warning, not opened under a cut name. Last: it reads the environment again.
+void check_long_path()
+{
+    // Its first 4071 characters name a file that can be created: "/./././...".
+    std::string path = private_temp_dir();
+    while (path.size() < 4060)
+    {
+        path += "/.";
+    }
+    path += "/cut_";
+    path.append(200, 'x');
+    setenv("CHUNK_LOG_FILE", path.c_str(), 1);
+    g_captured.clear();
+    logging::set_sink(capture);
+    logging::detail::read_environment();
+    logging::set_sink(nullptr);
+    bool refused = false;
+    for (const auto& record : g_captured)
+    {
+        refused |= record.channel == Channel::env && record.message.find("CHUNK_LOG_FILE") != std::string::npos &&
+                   record.message.find("too long") != std::string::npos;
+    }
+    check(refused, "env: a CHUNK_LOG_FILE too long is reported");
+    bool cut = false;
+    for (const auto& entry : std::filesystem::directory_iterator(private_temp_dir()))
+    {
+        cut |= entry.path().filename().string().starts_with("cut_");
+    }
+    check(!cut, "env: no file is opened under the cut name");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -861,6 +893,7 @@ int main(int argc, char** argv)
     check_threads();
     check_fatal(argv[0]);
     check_debugger_detection();
+    check_long_path();
 
     std::remove(g_log_path.c_str());
     println("{}", g_fails == 0 ? "PASS" : "FAILED");

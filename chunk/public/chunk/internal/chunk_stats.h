@@ -18,20 +18,16 @@
 
 /**
  * @file chunk_stats.h
- * @brief Optional instrumentation counters (enabled with -DCHUNK_STATS). OFF
- *        by default: every increment/query below compiles to nothing, so
- *        there is no cost in a normal build.
+ * @brief Instrumentation counters (-DCHUNK_STATS). OFF by default: every
+ *        increment/query below then compiles to nothing.
  *
  * Design:
- *   - PER VARIANT: counters are kept separately for zero / zero_or_value / zero_any
- *     (indexed by \<ChunkType\>\::stat_variant == 0 / 1 / 2), so the
- *     end-of-run report shows one block per variant.
- *   - PER THREAD: each thread bumps its OWN slot (indexed by the current
- *     thread rank), so the hot path needs NO atomics and suffers no false
- *     sharing (each slot is cache-line aligned). A reduction over threads is
- *     done once, at display time.
- *   - Increments are TEMPLATED on the chunk type: inc_chunk_read<C>()
- *     routes to g_chunk_stats[C::stat_variant][rank].
+ *   - Per variant: counters are indexed by \<ChunkType\>\::stat_variant (0 zero,
+ *     1 zero_or_value, 2 zero_any); the end-of-run report shows one block each.
+ *   - Per thread: each thread bumps its own cache-line aligned slot (indexed by
+ *     rank): no atomics, no false sharing. Summed once, at display time.
+ *   - Increments are templated on the chunk type: inc_chunk_read<C>() routes to
+ *     g_chunk_stats[C::stat_variant][rank].
  */
 
 // All of these serve the CHUNK_STATS half of the file only.
@@ -54,17 +50,15 @@ namespace shrink_array
 /// @brief Number of chunk variants tracked: zero (0), zero_or_value (1), zero_any (2).
 inline constexpr int chunk_stats_n_variant = 3;
 
-// Upper bound on threads, CHUNK_STATS_MAX_THR (internal/abi_settings.h). Generous fixed size
-// so the counter table is a plain static array (no init-order/alloc concerns).
+// Threads are bounded by CHUNK_STATS_MAX_THR (internal/abi_settings.h): a plain static table.
 
 /// @brief Display name for each variant, indexed by stat_variant.
 inline constexpr std::array<std::string_view, chunk_stats_n_variant> chunk_variant_name = {"zero", "zero_or_value",
                                                                                            "zero_any"};
 
-/// @brief Bytes of one value buffer of @p n_elems elements of the chunk type @p C, as the
-///        allocation counts them (ChunkBase::storage_units: whole words for a packed Bit
-///        chunk, @p n_elems elements otherwise). Every release must count the same bytes,
-///        or the live figure (alloc + reused - freed) drifts.
+/// @brief Bytes of a value buffer of @p n_elems elements of chunk type @p C, as allocated
+///        (C::storage_units: whole words for a packed Bit chunk). Every release must count
+///        the same bytes, or the live figure (alloc + reused - freed) drifts.
 template <typename C, typename T>
 [[nodiscard]] constexpr long chunk_buffer_bytes(std::size_t n_elems) noexcept
 {
@@ -74,8 +68,7 @@ template <typename C, typename T>
 #if CHUNK_OPT_STATS
 
 /**
- * @brief Per-(variant, thread) event counters. One cache line per slot, so
- *        concurrent writers from different threads never share a line.
+ * @brief Per-(variant, thread) event counters, each slot on cache lines of its own.
  */
 struct alignas(64) ChunkStatsThr
 {
@@ -93,9 +86,9 @@ struct alignas(64) ChunkStatsThr
     long bytes_reused    = 0; ///< bytes handed out from the reuse list (list events)
     long bytes_freed     = 0; ///< bytes returned by a real compression (compress events)
     long teardown_clear  = 0; ///< chunks released by the teardown sweep (NOT a compression)
-    /// buffers released WITHOUT a compression (a re-chunk's old storage, the
-    /// teardown sweeps); their bytes are in bytes_freed too, so the live
-    /// figures (alloc + reused - freed, create - compress - released) stay
+    /// buffers released without a compression (a re-chunk's old storage, teardown
+    /// sweeps, a buffer that lost the install CAS); their bytes are in bytes_freed too,
+    /// so the live figures (alloc + reused - freed, create - compress - released) stay
     /// right across re-chunks
     long released = 0;
     /// chunks found at the constant when the array is destroyed (born-compressed +
@@ -112,18 +105,16 @@ struct alignas(64) ChunkStatsThr
     long rechunk                  = 0; ///< rechunk_to() operations (geometry changes)
     long rechunk_rebuilt          = 0; ///< new chunks actually rebuilt by those rechunks
     long rechunk_skipped          = 0; ///< new chunks left compressed (nothing to rebuild)
-    /// Write/compress handshake, the rare side: how often the code that would pay
-    /// the heavy barrier of an asymmetric Dekker runs. Each gate_start, gate_flush
-    /// and gate_driver would be ONE membarrier(), so their rate against the wall
-    /// time decides whether that design pays (it is not implemented).
+    /// Write/compress handshake, the rare side. A gate_start past its first flush check and
+    /// a gate_flush each run one heavy_barrier() (a membarrier() in an asymmetric phase); a
+    /// gate_driver runs none.
     long gate_start             = 0; ///< CompressionManager::start() entered
     long gate_start_flush_yield = 0; ///< ... of which yielded to a flush (either check)
     long gate_start_yield_late =
         0; ///< ... of those, at the re-check AFTER the writer wait (hard held, writers deferred for nothing)
     long gate_start_deferred = 0; ///< ... of which gave up after the writer-wait budget
-    /// start()'s writer window, timed: the scans of the writer flags
-    /// (any_thread_writing*, O(ranks)) and the whole wait they sit in -- the
-    /// cost of the scan against what a cheaper one could save.
+    /// start()'s writer window, timed: the writer-flag scans (any_thread_writing*,
+    /// O(ranks)) within the whole wait, i.e. what a cheaper scan could save.
     long gate_scan        = 0; ///< writer-flag scans start() made
     long gate_scan_ns     = 0; ///< ... nanoseconds inside them
     long gate_window_ns   = 0; ///< nanoseconds start() spent in its writer window (scans, pauses, yields)
@@ -148,10 +139,9 @@ extern std::array<std::array<ChunkStatsThr, CHUNK_STATS_MAX_THR>, chunk_stats_n_
  * @return Reference to this thread's slot. Bounds-guarded: a rank past the
  *         table falls back to slot 0 rather than corrupting memory.
  *
- * Use the cached rank (get_thr_rank_fast), as on the write path, not the raw
- * CHUNK_PMP_THREAD_RANK (an omp_get_thread_num() call through the PLT plus a
- * TLS lookup): an increment runs on every read and write, and the raw call
- * costs a noticeable share of a stats build, skewing what is measured.
+ * Uses the cached rank (get_thr_rank_fast): an increment runs on every read and
+ * write, and the raw CHUNK_PMP_THREAD_RANK call is a noticeable share of a stats
+ * build's cost.
  */
 inline ChunkStatsThr& chunk_stats_slot(int variant) noexcept
 {
@@ -465,11 +455,10 @@ inline void init_all_stats() noexcept
 }
 
 /**
- * @brief Dyn-only, end-of-life state: how many arrays are currently at each
- *        chunk size, per variant ([chunk size] -> [array count]).
- * @details Written only when an array is destroyed (rare), so a mutex-protected
- *          map is fine. Static builds (chunk_dynamic == false) never touch it:
- *          every array has the same compile-time size.
+ * @brief Dyn-only, end-of-life state: how many arrays had each chunk size when
+ *        they were destroyed, per variant ([chunk size] -> [array count]).
+ * @details Written only when an array is destroyed (rare), hence a mutex. Static
+ *          builds (chunk_dynamic == false) never touch it: one compile-time size.
  */
 inline std::array<std::mutex, chunk_stats_n_variant> g_chunk_size_dist_mutex;
 /// @brief See g_chunk_size_dist_mutex.
@@ -551,18 +540,15 @@ inline ChunkStatsThr reduce_chunk_stats(int variant) noexcept
 }
 
 // record_chunk_size_at_exit() and reduce_chunk_stats() have no no-op mirror on
-// purpose: every call to the former is wrapped in `if constexpr
-// (chunk_config::stats)` (zero_array_inline.h, zero_or_value_array_inline.h,
-// zero_any_array_inline.h), and the latter returns
-// ChunkStatsThr, which exists only in this branch, so its caller
-// (runtime.cpp) is gated behind `#if CHUNK_OPT_STATS` anyway.
+// purpose: every call to the former is under `if constexpr (chunk_config::stats)`
+// (zero*_array_inline.h); the latter returns ChunkStatsThr, which exists only
+// here, so its caller (runtime.cpp) is under `#if CHUNK_OPT_STATS`.
 
 #else // !CHUNK_STATS
 
 /**
- * @brief No-op mirrors of every counter function above, active when
- *        CHUNK_STATS is undefined: same names and signatures, empty bodies,
- *        so every call site compiles to nothing at zero cost.
+ * @brief No-op mirrors of the counter functions above (CHUNK_STATS off):
+ *        same names and signatures, empty bodies.
  */
 ///@{
 template <typename C>

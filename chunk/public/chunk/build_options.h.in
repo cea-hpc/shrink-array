@@ -25,10 +25,11 @@
 // still read from the command line or the compiler (a sanitizer, a -D that
 // sets a layout or a shared table: internal/abi_settings.h) are checked at
 // link time instead (chunk/internal/link_check.h). What a header cannot
-// adapt to -- OpenMP, which the compiler decides -- is checked below and
-// refused with a message. The per-library settings (variant, chunk size,
-// dynamic geometry) come with the CMake target; a program that spells them
-// differently from the library it links does not link
+// adapt to -- OpenMP, which the compiler decides, and the std backend's
+// macro -- is checked below and refused with a message. The
+// per-library settings (variant, chunk size, dynamic geometry) come with the
+// CMake target; a program that spells them differently from the library it
+// links does not link
 // (chunk/internal/link_check.h).
 
 // clang-format off

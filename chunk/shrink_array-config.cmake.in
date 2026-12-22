@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # find_package(shrink_array): the package under the project's name. The
-# libraries are those of the chunk package installed beside it (its former and
-# only name until 0.3); each gets its shrink_array:: name here:
+# libraries are those of the chunk package installed beside it; each gets its
+# shrink_array:: name here:
 #   shrink_array::zero_any_256  shrink_array::zero_any_dyn  shrink_array::zero_any
 #   (zero and zero_or_value alike), shrink_array::vector, shrink_array::chunk
 @PACKAGE_INIT@

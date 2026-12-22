@@ -160,7 +160,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::set_second_value_slot() noexcept
 }
 
 // Re-reads the slot: prefer the explicit-old-value variant below. bool carries no
-// per-chunk second value, so it routes to the plain ProxyBase form.
+// per-chunk second value, so it routes to the form without one.
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(this const Derived&       self,
                                                                              InT<T>                    new_value,
@@ -179,8 +179,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(thi
     }
 }
 
-// Preferred: does not re-read the slot (which could race with another writer). The
-// bool arm is not instantiated today, so a wrong qualifier would not be caught.
+// Preferred: does not re-read the slot (which could race with another writer).
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_with_value(this const Derived& self,
                                                                                         InT<T>              old_value,
@@ -271,9 +270,9 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::trigger_compression_if_needed(int 
 /**
  * @brief Compresses this thread's candidate chunks, if there are enough of them.
  *
- * The write engine's slow path and the sequential build's only compression driver.
- * Does nothing below half the configured maximum; above, drains the thread's
- * deferred ops first (they must be applied before compressing).
+ * The write path's compression driver, serial builds included. Does nothing below half
+ * the configured maximum; above, drains the thread's deferred ops first (they must be
+ * applied before compressing).
  */
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_compression() noexcept
@@ -338,7 +337,6 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
     // The cached per-chunk pointers are armed here, never earlier. Under fast block
     // compression the write engine already armed array_id and the queued-flag pointer:
     // only the type-of-constant slot and the second value are left.
-    // and the second value are left -- set_info_on_chunk() redid both lookups.
     if constexpr (chunk_config::use_fast_block_compression)
     {
         const_slot_ = &const_slots[array_id_][chunk_index_];
@@ -350,8 +348,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
     }
 
     // Allocate from THIS array's chunk-size pool: the per-thread size may be stale, and
-    // a smaller buffer overflows. zero_any::Proxy::create_value does the same.
-    // the direct-assignment path.
+    // a smaller buffer overflows. ProxyImpl::create_value() does the same.
     if constexpr (build_config::chunk_dynamic)
     {
         shrink_array::set_thread_chunk_size(this->chunk_size());
@@ -433,7 +430,8 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::ensure_writable
  *
  * Three outcomes, cheapest first:
  *  -# the second value onto a chunk that already reads it back: no-op;
- *  -# from first_value to the second value: materialise, then store;
+ *  -# the second value onto a first_value chunk: materialise, then store;
+ *  -# any other write: materialise if the chunk is at a constant, then store.
  *
  * @param vals The chunk's values pointer, loaded by the caller inside the write
  *        session; every state test reads it instead of reloading `values`.
@@ -606,8 +604,8 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_bool_assignment(this Derive
 }
 
 // Entry of every assignment. The deferred body does not reuse handle_*_assignment:
-// a replay cannot trust the cached metadata.
-// cached metadata, so it works off a fresh values pointer under the retry protocol.
+// a replay cannot trust the cached metadata, so it works off a fresh values pointer
+// under the retry protocol.
 template <typename T, typename Derived, typename ChunkT>
 template <typename U>
 T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U> value) noexcept
@@ -650,7 +648,6 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U
                 const auto proxy       = Base::template make_proxy_with_info<Derived>(ctx);
 
                 // Pin the frozen per-op geometry (the flusher's ambient size is unrelated).
-                // flusher's own in-flight write.
                 [[maybe_unused]] const DynChunkSizeGuard sz_guard{proxy.chunk_size()};
 
                 int retry_count = 0;
@@ -1078,8 +1075,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
         }
         else
         {
-            // bool: same protocol, second value = true (unreachable today, kept complete).
-            // does not skip the protocol.
+            // bool: same protocol, second value = true.
             if (const bool will_be_not_second_value = !v_new_truncated && second_value; will_be_not_second_value)
             {
                 ctx->chunk.create_value_bool(true);
@@ -1179,7 +1175,6 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
         self.ensure_writable_storage_async(proxy);
 
         // After the materialisation: a motif chunk read raw would miss its offset.
-        // by the post-store test.
         const InT<T> v_old = Base::read_values_async(ctx);
 
         T* const values_before = ctx->chunk.values_load();
@@ -1258,7 +1253,6 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(this Deri
     {
         // Not kept (0 / 0, 0 * inf, 0 * -1: see op_keeps_value): written as an assignment.
         // Not apply_atomic_op(): it would write into the shared constant.
-        // chunk for materialised, and would write into the shared constant.
         if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
         {
             if (!op_keeps_value(op, first, operand))
@@ -1288,7 +1282,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(this Deri
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::PointerMap<ChunkT, SmallN>
+// zero_any::PointerMap<ChunkT, SmallN>
 // ---------------------------------------------------------------------------
 
 template <typename ChunkT, size_t SmallN>
@@ -1469,7 +1463,7 @@ void zero_any::PointerMap<ChunkT, SmallN>::for_each_key(F&& func) const
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxySpec<T, Derived, ChunkT>
+// zero_any::ProxySpec<T, Derived, ChunkT>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, typename ChunkT>
@@ -1499,7 +1493,7 @@ void zero_any::ProxySpec<T, Derived, ChunkT>::clear([[maybe_unused]] int array_i
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxySpec<bool, Derived, ChunkT>
+// zero_any::ProxySpec<bool, Derived, ChunkT>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename ChunkT>
@@ -1516,7 +1510,7 @@ void zero_any::ProxySpec<bool, Derived, ChunkT>::resize(int array_count, int chu
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyImpl<T, Derived, ChunkT>
+// zero_any::ProxyImpl<T, Derived, ChunkT>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, typename ChunkT>

@@ -198,7 +198,7 @@ static uint_fast64_t read_enter(int r)
 {
     const uint_fast64_t s = atomic_load_explicit(&rslot[r].seq, memory_order_relaxed) + 1;
     atomic_store_explicit(&rslot[r].seq, s, memory_order_release);
-    atomic_thread_fence(memory_order_seq_cst);           /* light_fence(), symmetric shape */
+    atomic_thread_fence(memory_order_seq_cst);           /* announce_fence(), symmetric shape */
     return s;
 }
 

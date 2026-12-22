@@ -286,7 +286,7 @@ template <template <typename> class ChunkT, typename T>
 std::size_t ReusePools<ChunkT, T>::sweep_empty_slabs() noexcept
 {
     std::size_t collected = 0;
-    // OpenMP builds only, like the re-chunk's sweep: the serial
+    // Threaded builds only, like the re-chunk's sweep: the serial
     // TCTypeAllocator has no SlabSweep / collect_empty_slabs.
     if constexpr (chunk_config::use_fast_alloc && build_config::threaded)
     {
@@ -428,28 +428,6 @@ std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank, unsigned in
         }
     }
     return get_reuse_list(thr_rank);
-}
-
-template <template <typename> class ChunkT, typename T>
-[[nodiscard]] size_t ReusePools<ChunkT, T>::get_reuse_list_size(int thr_rank) noexcept
-{
-    // Bounds-checked on purpose: the legacy store may still be unsized here
-    // (fast-alloc never parks in it; a geometry born from a re-chunk has no
-    // per-size list and falls back to it). Do not index blindly: UB. A
-    // missing slot answers 0, which every caller handles.
-    if (static_cast<size_t>(thr_rank) >= reuse_list.size())
-    {
-        if constexpr (chunk_config::chunk_dynamic)
-        {
-            const auto it = reuse_lists_by_size_->find(thread_chunk_size());
-            if (it != reuse_lists_by_size_->end() && static_cast<size_t>(thr_rank) < it->second.size())
-            {
-                return it->second[thr_rank].list.size();
-            }
-        }
-        return 0;
-    }
-    return get_reuse_list(thr_rank).size();
 }
 
 template <template <typename> class ChunkT, typename T>

@@ -31,7 +31,8 @@
 // build add: the queries read the calling thread's frames, pmp_std_state.h)
 // and serial (one thread, rank 0, no region).
 
-#include <algorithm> // std::max (the registry's default capacity)
+#include <pthread.h> // pthread_key_create, pthread_setspecific (a rank given back at the thread's exit)
+#include <algorithm> // std::max (the registry's default capacity), std::clamp
 #include <atomic>    // std::atomic (the rank registry)
 #include <memory>    // std::unique_ptr (the registry's slots)
 #include <thread>    // std::thread::hardware_concurrency (the registry's default capacity)
@@ -306,7 +307,8 @@ inline void set_num_threads([[maybe_unused]] int nthreads) noexcept
 #ifdef _OPENMP
     omp_set_num_threads(nthreads);
 #elif FAST_ALLOC_PMP_BACKEND_STD
-    std_backend::settings().nthreads.store(nthreads > 0 ? nthreads : 0, std::memory_order_relaxed);
+    std_backend::settings().nthreads.store(std::clamp(nthreads, 0, std_backend::max_team_size),
+                                           std::memory_order_relaxed);
 #endif
 }
 
@@ -472,9 +474,8 @@ inline bool configure_thread_rank_registry(int capacity) noexcept
  * @brief The process-wide registry registered_rank() draws from.
  * @details Built at its first call, with the capacity of
  *          configure_thread_rank_registry() or, by default, the hardware
- *          threads. Immortal (never destroyed): the threads give their rank
- *          back from their thread_local destructors, which can run after the
- *          static destructors at exit.
+ *          threads. Immortal (never destroyed): a thread can give its rank
+ *          back after the static destructors, at exit.
  */
 [[nodiscard]] inline RankRegistry& thread_rank_registry()
 {
@@ -501,59 +502,18 @@ inline bool configure_thread_rank_registry(int capacity) noexcept
 
 namespace detail
 {
-/// The calling thread's registered rank (-1: none), given back when the thread exits.
-struct RegisteredRank
-{
-    int rank = -1;
+/// The calling thread's registered rank (-1: none). Trivially destructible on
+/// purpose: the program's thread_local objects, an array among them, may call
+/// the library from their destructors, in any order.
+inline thread_local constinit int t_registered_rank = -1;
 
-    RegisteredRank()                                 = default;
-    RegisteredRank(const RegisteredRank&)            = delete;
-    RegisteredRank& operator=(const RegisteredRank&) = delete;
-    RegisteredRank(RegisteredRank&&)                 = delete;
-    RegisteredRank& operator=(RegisteredRank&&)      = delete;
-    ~RegisteredRank()
+/// @brief Give the calling thread's registered rank back, if it has one.
+inline void give_rank_back() noexcept
+{
+    if (t_registered_rank >= 0)
     {
-        if (rank >= 0)
-        {
-            thread_rank_registry().release(rank);
-        }
-    }
-};
-
-[[nodiscard]] inline RegisteredRank& registered_rank_slot() noexcept
-{
-    thread_local RegisteredRank slot;
-    return slot;
-}
-} // namespace detail
-
-/**
- * @brief The calling thread's rank in thread_rank_registry(): taken at the
- *        first call, the same afterwards, given back when the thread exits
- *        (or at release_registered_rank()).
- * @return The rank, or -1 when the registry is full: the caller reports it (a
- *         thread past the capacity the per-rank structures were sized for). A
- *         later call tries again.
- */
-[[nodiscard]] inline int registered_rank() noexcept
-{
-    auto& slot = detail::registered_rank_slot();
-    if (slot.rank < 0) [[unlikely]]
-    {
-        slot.rank = thread_rank_registry().acquire();
-    }
-    return slot.rank;
-}
-
-/// @brief Give the calling thread's registered rank back before it exits; the
-///        next registered_rank() takes one again.
-inline void release_registered_rank() noexcept
-{
-    auto& slot = detail::registered_rank_slot();
-    if (slot.rank >= 0)
-    {
-        thread_rank_registry().release(slot.rank);
-        slot.rank = -1;
+        thread_rank_registry().release(t_registered_rank);
+        t_registered_rank = -1;
         if constexpr (backend == BackendKind::std_threads)
         {
             if (std_backend::tls().active_rank < 0)
@@ -562,6 +522,67 @@ inline void release_registered_rank() noexcept
             }
         }
     }
+}
+
+/// @brief A thread exits: its rank goes back. The destructor of
+///        rank_exit_key(), which runs after every thread_local destructor of
+///        the thread: given back from one of those, the rank would go to
+///        another thread while the later ones still use it.
+extern "C" inline void fast_alloc_rank_thread_exit(void* /*slot*/) noexcept
+{
+    give_rank_back();
+}
+
+/// @brief The key whose destructor runs at a thread's exit.
+struct RankExitKey
+{
+    pthread_key_t key{};         ///< The key, when #valid.
+    bool          valid = false; ///< pthread_key_create() succeeded.
+};
+
+/// @brief The process's exit key, created at the first rank. Without one (no
+///        key left) a thread keeps its rank until release_registered_rank().
+[[nodiscard]] inline const RankExitKey& rank_exit_key() noexcept
+{
+    static const RankExitKey made = []() noexcept
+    {
+        RankExitKey out;
+        out.valid = ::pthread_key_create(&out.key, &fast_alloc_rank_thread_exit) == 0;
+        return out;
+    }();
+    return made;
+}
+} // namespace detail
+
+/**
+ * @brief The calling thread's rank in thread_rank_registry(): taken at the
+ *        first call, the same afterwards, given back when the thread exits,
+ *        after its last thread_local destructor (or at release_registered_rank()).
+ * @return The rank, or -1 when the registry is full: the caller reports it (a
+ *         thread past the capacity the per-rank structures were sized for). A
+ *         later call tries again.
+ */
+[[nodiscard]] inline int registered_rank() noexcept
+{
+    int& rank = detail::t_registered_rank;
+    if (rank < 0) [[unlikely]]
+    {
+        rank = thread_rank_registry().acquire();
+        if (const detail::RankExitKey& exit = detail::rank_exit_key(); rank >= 0 && exit.valid)
+        {
+            // Any non-null value: it makes the key's destructor run, again if
+            // the rank is taken from another key's destructor.
+            (void)::pthread_setspecific(exit.key, &rank);
+        }
+    }
+    return rank;
+}
+
+/// @brief Give the calling thread's registered rank back before it exits; the
+///        next registered_rank() takes one again.
+inline void release_registered_rank() noexcept
+{
+    detail::give_rank_back();
 }
 
 /**

@@ -145,8 +145,9 @@ one, on a team of the backend. `phases.h` states the contract.
    (lowest free rank first, -1 when full, lock-free), the process-wide
    `thread_rank_registry()` (capacity fixed by
    `configure_thread_rank_registry` before its first use), `registered_rank()`
-   (taken at the first call, given back by a `thread_local` destructor when
-   the thread exits, or by `release_registered_rank()`); tested in isolation from
+   (taken at the first call, given back when the thread exits, by a pthread
+   key's destructor -- after its last `thread_local` destructor, which may
+   still use an array --, or by `release_registered_rank()`); tested in isolation from
    `std::thread`s by `rank_registry_validation`. Nothing in the library calls
    it yet: the OpenMP backend numbers its threads itself, and the serial
    backend has one rank. Left for step 7: wiring it into the std backend's

@@ -59,7 +59,7 @@ using ZeroAnyComp = CandidateList<ChunkTemplate, T>;
 template <typename ChunkType>
 using ZeroAnyCompOf = std::vector<std::tuple<ChunkType*, int, int, ChunkElems>>;
 
-/// @brief Chunk's candidate list (tuples: see CandidateList).
+/// @brief zero's candidate list (tuples: see CandidateList).
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroComp = CandidateList<ChunkTemplate, T>;
 
@@ -89,12 +89,12 @@ using ZeroAnyCompThr = std::vector<PerThreadSlot<ZeroAnyComp<ChunkTemplate, T>>>
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroOrValueCompThr = std::vector<PerThreadSlot<ZeroOrValueComp<ChunkTemplate, T>>>;
 
-/// @brief Chunk's candidate lists, one slot per thread.
+/// @brief zero's candidate lists, one slot per thread.
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroCompThr = std::vector<PerThreadSlot<CandidateList<ChunkTemplate, T>>>;
 
 /// @brief zero_or_value's candidate store: one map keyed by second value per thread.
-/// @details Only the OpenMP fast-block code reaches it; a serial build keeps
+/// @details Only the fast-block code of a threaded build reaches it; a serial build keeps
 ///          it empty.
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroOrValueCompMap = std::vector<PerThreadSlot<ZeroOrValueCompByValue<ChunkTemplate, T>>>;

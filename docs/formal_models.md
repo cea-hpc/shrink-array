@@ -4,8 +4,9 @@
 
 [synchronisation_dekker.md](synchronisation_dekker.md) explains the three handshakes of the
 library and argues their correctness on paper. `formal/` holds the same protocols as **reduced
-models**: small C11 programs, one per handshake (and a fourth, pattern::Array's offset slot,
-section 7), that keep nothing but the atomics of the source
+models**: small C11 programs, one per handshake, and others for pattern::Array's offset slot
+(section 7) and for narrower points (the optimistic readers, the bound of a scan, the queue
+hand-back, the shared edge of two fills), that keep nothing but the atomics of the source
 with their exact memory orders, and that a model checker -- [GenMC](https://github.com/MPI-SWS/genmc)
 -- explores exhaustively under the C11 memory model (RC11, and IMM as a second opinion). This
 document says what the models are, how to run them, what they proved, and what they found.
@@ -43,14 +44,15 @@ per-component libraries, without RTTI) got 38 of its 110 verdicts wrong, mutatio
 C11 seqlock refused, in every model. Then, from the repository:
 
 ```shell
-formal/run_genmc.sh            # every configuration and mutation, RC11; exit 1 on a verdict not expected
-formal/run_genmc.sh --imm      # the same under IMM
+formal/run_genmc.sh            # every configuration and mutation, RC11 or the case's own model; exit 1 on a verdict not expected
+formal/run_genmc.sh --imm      # the same under IMM, but for the cases that name their own model
 genmc --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT formal/writer_compressor.c   # one case by hand
 ```
 
 With CMake, `ctest -L formal` runs `formal_genmc` (when `genmc` is on the PATH or
-`-DGENMC_EXECUTABLE=` names it) and `formal_native_*`: each model compiled as an ordinary program
-and run 300 times, which proves the model is a real program and is a weak oracle for the protocol.
+`-DGENMC_EXECUTABLE=` names it) and `formal_native_*`: each model but `rank_bound.c`
+compiled as an ordinary program and run repeatedly (300 times, less for the programs that loop
+themselves), which proves the model is a real program and is a weak oracle for the protocol.
 They are compiled with `-UNDEBUG` whatever the build type: their `assert()` are the test.
 Nothing in `formal/` is built into the library or installed.
 
@@ -163,7 +165,8 @@ the second look in place it is never needed, and without the second look it does
 `formal/reader_reclaim.c` is section 5.5 (`internal/read_reclaim.h`). One chunk holding an
 all-zero buffer; NREADERS readers (2 by default, 3 checked) each doing NREADS pure reads (1 by
 default; 2 and 3 exercise the "wait for the sequence to move, not to be even" rule), through
-`ReadSection` as `element_at()` does: the odd entry store and the light fence, `values_load()`,
+the announce that the compressor's scans always make, and the pure reads in a build without
+optimistic reads (section 6.1): the odd entry store and its fence, `values_load()`,
 the element load, the even exit store (release). One pass run inside a region steals the buffer
 (CAS to the constant), waits the grace period out as `PassScope` does -- heavy barrier, then each
 slot, odd ones until they move, then the overflow counter -- and recycles the block, modelled as a
@@ -249,7 +252,7 @@ difference. GenMC 0.20, 2026-11-25 (on branch exp/optimistic-read, the same prot
 there): it passes, with the block reused by the pass's thread (8 executions) or by another one (13),
 GenMC 0.20 against LLVM 19, 2026-11-27, every other verdict of `run_genmc.sh` as expected (110
 cases). Its native build (`formal/CMakeLists.txt`) runs on every push, on x86
-and AArch64 (`ctest -L formal`, ci.yml).
+and AArch64 (`ctest -L formal`, ci.yml); the `genmc` job of ci.yml runs `run_genmc.sh` as well.
 
 ## 7. The model of handshake 4: motif readers against the rewrites of the offset slot
 
@@ -390,10 +393,10 @@ RMW followed by an acquire load is not a Dekker announce in C11: nothing puts th
 pass's fence in one order with the two loads, and the checker finds the store-buffering execution
 -- the reader loads the old buffer while the pass reads the counter at zero and frees it. On
 AArch64 an `ldaddal` keeps a later `ldar` behind it and on x86 a locked RMW is a full barrier, so,
-like F3, the hole is the standard's; unlike F3 the fix is free: `light_fence()` after the increment,
-as on the slot path (a compiler barrier under `membarrier()`, a fence otherwise, on a path a
-program takes only with more than a thousand reader threads). Applied; `MUT_OVERFLOW_NO_FENCE` is
-the line as it was.
+like F3, the hole is the standard's; unlike F3 the fix is free: `announce_fence()` after the increment,
+as on the slot path (a `seq_cst` fence with optimistic reads; without them, a compiler barrier under
+`membarrier()`, a fence otherwise), on a path a program takes only with more than a thousand
+reader threads. Applied; `MUT_OVERFLOW_NO_FENCE` is the line as it was.
 
 ### 8.6 F5: a motif reader could add another state's slot to its motif (fixed before release)
 
@@ -625,8 +628,8 @@ Cost: one grace period per in-region pass that compresses at least one chunk to 
   readers and 3 reads each for handshake 3; 3 readers, or 2 readers of 2 reads, and one
   materialisation then one compression for handshake 4, or two cycles with `TWO_PASSES`), one
   chunk, one pass, one write each (5 writers with materialisation: 9,637 executions, 7 s). Apart
-  from handshake 4's `TWO_PASSES`, a bug that needs two passes or a chunk recycled twice is out of
-  scope.
+  from the `TWO_PASSES` cases of handshake 4 and of the queue hand-back (section 8.7), a bug that needs
+  two passes or a chunk recycled twice is out of scope.
 - **`membarrier()`.** No language memory model has it. The checker verifies the symmetric shape;
   the asymmetric one rests on section 4.2 and on `membarrier(2)`'s contract. GenMC also treats
   `atomic_signal_fence()` as a thread fence, so the compiler barrier of the asymmetric shape is
@@ -643,7 +646,7 @@ Cost: one grace period per in-region pass that compresses at least one chunk to 
 
 ## 10. Next steps
 
-- Dartagnan on the same three files, under the official AArch64 model: the last limit above
+- Dartagnan on the models of the handshakes, under the official AArch64 model: the last limit above
   falls for the machine the library targets.
 - A reader in `formal/switch_mt.c` (`values_load()`, then the second-value slot): it would calibrate
   P1 and P2 and say whether the release store and the order of the three writes of

@@ -44,7 +44,7 @@ a compressed chunk costs no data in either. They differ in what a **materialised
 | container | header | a materialised chunk of S elements | a write | neighbouring writes from two threads |
 |---|---|---|---|---|
 | `zero_or_value::Array<bool>` | `chunk/zero_or_value_array.h` | S bytes, one per `bool` | a plain byte store | safe, as for any element |
-| `BitArray<>` (`zero_or_value::Array<Bit>`) | `chunk/bit_array.h` | S/8 bytes, 8 `bool` per byte -- the layout of `std::vector<bool>` | an atomic read-modify-write of the 64-bit word holding the bit (OpenMP builds) | safe: the word is updated atomically, no write is lost |
+| `BitArray<>` (`zero_or_value::Array<Bit>`) | `chunk/bit_array.h` | S/8 bytes, 8 `bool` per byte -- the layout of `std::vector<bool>` | an atomic read-modify-write of the 64-bit word holding the bit (threaded builds) | safe: the word is updated atomically, no write is lost |
 | `std::vector<bool>`, for comparison | `<vector>` | the whole array, bit-packed, no compression | a read-modify-write of a word, not atomic | **a data race**: two writes in one word may lose one |
 
 `BitArray` takes 8 times less memory per element of a materialised chunk, for a costlier
@@ -78,13 +78,13 @@ See [algo_pattern.md](algo_pattern.md).
 ## 3. What a chunk costs
 
 Every chunk costs its **metadata**, whether it is compressed or not. For all three variants,
-the chunk object itself is 16 bytes in an OpenMP build (the pointer, then the per-chunk read and
+the chunk object itself is 16 bytes in a threaded build (the pointer, then the per-chunk read and
 write gates). On top of that, per chunk:
 
 - one "already in compression list" byte (block compression);
-- two bytes for the array's *dirty bitset* (one bit per chunk, in 64-bit words each padded to
-  128 bytes against false sharing), and a share of the tracking lists (the advisor counts
-  about 3 bytes for all of these);
+- two bytes for the array's *dirty bitset*, one on AArch64 (one bit per chunk, in 64-bit words
+  each padded to 128 bytes, 64 on AArch64, against false sharing), and a share of the tracking
+  lists (the advisor counts about 3 bytes for all of these);
 - for **`zero_any`**: one constant-type byte and a slot for the chunk's second value,
   of `sizeof(T)` bytes (8 for a `double`), or of 4 bytes with the CMake option
   `CHUNK_SECOND_VALUE_INDEXED`.

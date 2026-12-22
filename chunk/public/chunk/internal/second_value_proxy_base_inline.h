@@ -25,11 +25,6 @@
 namespace shrink_array
 {
 
-/**
- * @brief Core unified logic for 2-value compression marking.
- * Handles both standard and 'pre' checks using variadic args for second_value/first_value.
- */
-
 template <typename Derived, typename T, typename ChunkT>
 template <typename... Args>
 void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_core(this const Derived& self,
@@ -43,8 +38,7 @@ void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_core(this co
     {
         return;
     }
-    // Check if transition is valid for compression OR if memory changed unexpectedly (Race)
-    // passes_pre_check (Is Valid) guards the entire check for performance.
+    // The transition qualifies, or memory changed under the write (a race).
     if (passes_pre_check &&
         (self.should_mark_for_compression(old_value, new_value, std::forward<Args>(compression_args)...) ||
          !same_value(static_cast<T>(self.Base::load_value()), static_cast<T>(expected_in_memory)))) [[unlikely]]
@@ -61,10 +55,7 @@ template <typename Derived, typename T, typename ChunkT>
 void SecondValueProxyBase<Derived, T, ChunkT>::mark_for_compression_if_needed(this const Derived& self, bool new_value)
 {
     const bool passes_pre_check = self.passes_mark_pre_check(new_value, false, true);
-    // Base::read_values() (qualified: dependent base), never values[elem_offset]:
-    // it is the write path's read entry and the only one that resolves a
-    // compressed chunk's constant (an unbacked identifier slot); indexing
-    // reads a zero page and the decision below is taken against 0.
+    // Base::read_values() (qualified: dependent base): the write path's read entry.
     self.mark_for_compression_impl(self.Base::read_values(), new_value, passes_pre_check, false, true);
 }
 
@@ -126,9 +117,8 @@ template <typename Derived, typename T, typename ChunkT>
 {
     // CRTP dispatch: each variant owns its fast pre-check. zero_or_value narrows the
     // "a constant is written" test (an array with a candidate list for the value);
-    // zero_any widens it (see
-    // zero_any::Proxy::pre_check_mark_for_compression) because its
-    // should_mark_for_compression() accepts a case this test would reject.
+    // zero_any widens it (zero_any::ProxyImpl::pre_check_mark_for_compression()) because
+    // its should_mark_for_compression() accepts a case this test would reject.
     //
     // INVARIANT: pre_check_mark_for_compression() must never return false
     // for a write that should_mark_for_compression() would accept. `passes_pre_check` is

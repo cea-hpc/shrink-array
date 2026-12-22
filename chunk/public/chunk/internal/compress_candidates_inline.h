@@ -23,13 +23,14 @@
  *        once TypeState is complete.
  *
  * Almost every body here has the same shape: an `if constexpr` ladder on which
- * chunk variant ChunkT is. That is not incidental — the three variants keep
- * their candidates in genuinely different containers:
- *  - **Chunk** : one list per rank;
+ * chunk variant ChunkT is: the variants keep their candidates in different
+ * containers:
+ *  - **zero**: one list per rank;
  *  - **zero_or_value**: a map per rank, KEYED BY SECOND VALUE, so anything that walks
  *    the candidates has to iterate the array's registered second values first
  *    (and `bool`, whose second value is always `true`, takes a separate branch);
- *  - **zero_any**: one list per rank again, since its second value is per chunk.
+ *  - **zero_any**: one list per rank again, since its second value is per chunk
+ *    (pattern, of the same family, too).
  *
  * @warning have_candidates() must mirror compress_pass()'s dispatch EXACTLY.
  *          They are the predicate and the action of the same decision: if the
@@ -99,7 +100,6 @@ void CompressCandidates<ChunkT, T>::resize_lists()
     // --- Standard Chunk case ---
     if constexpr (chunk_config::use_fast_block_compression && IsChunk<ChunkT, T>)
     {
-        // Resize the list of chunks potentially needing compression
         zero_candidates_thr.resize(nthr);
     }
 
@@ -131,7 +131,7 @@ void CompressCandidates<ChunkT, T>::resize_lists()
  * @param n_thr   Number of per-rank lists to examine.
  * @return True as soon as one list holds a candidate.
  *
- * @warning This predicate and run_compress_pass() must agree
+ * @warning This predicate and compress_pass() must agree
  *          branch for branch — see the @warning in the file header.
  */
 template <template <typename> typename ChunkT, typename T>
@@ -145,8 +145,8 @@ bool CompressCandidates<ChunkT, T>::have_candidates(int n_thr)
                                                                         { has_array = has_array || arr != nullptr; });
         return has_array;
     }
-    // Mirror run_compress_pass's dispatch exactly (zero_or_value is handled
-    // whenever use_fast_block_compression is on, GNU included, not only under OMPT): see the
+    // Mirror compress_pass()'s dispatch exactly (zero_or_value is handled
+    // whenever use_fast_block_compression is on, not only under OMPT): see the
     // file header's @warning.
     if constexpr (chunk_config::use_fast_block_compression)
     {
@@ -185,7 +185,7 @@ std::size_t CompressCandidates<ChunkT, T>::count_candidates([[maybe_unused]] int
     std::size_t count = 0;
     if constexpr (build_config::threaded)
     {
-        const auto add = [&count, n_thr](const auto& lists)
+        [[maybe_unused]] const auto add = [&count, n_thr](const auto& lists)
         {
             const std::size_t ranks = std::min(static_cast<std::size_t>(n_thr), lists.size());
             for (std::size_t rank = 0; rank < ranks; ++rank)
@@ -204,7 +204,8 @@ std::size_t CompressCandidates<ChunkT, T>::count_candidates([[maybe_unused]] int
                     count += list ? list->size() : 0;
                 }
             }
-            add(zero_or_value_candidates_thr);
+            // Not zero_or_value_candidates_thr: its lists are the empty ones the map's are
+            // copied from, one per second-value index, and would be counted as candidates.
         }
         else if constexpr (IsZeroAnyFamily<ChunkT, T>)
         {
@@ -305,12 +306,13 @@ void CompressCandidates<ChunkT, T>::list_materialised([[maybe_unused]] int thr, 
 /**
  * @brief Drain this type's compression-candidate backlog.
  *
- * The action whose predicate is has_candidates(). zero_or_value is
+ * The action whose predicate is have_candidates(). zero_or_value is
  * driven once per registered second value; the other variants have a single
  * entry point.
  *
- * @param apply true: compress the candidates found constant; false: walk the
- *        lists without compressing (the dying array's purge).
+ * @param apply true: compress the candidates found constant, what every caller asks.
+ *        false is not one meaning: zero compresses all the same, zero_any does nothing,
+ *        and zero_or_value empties its lists without compressing.
  */
 template <template <typename> typename ChunkT, typename T>
 void CompressCandidates<ChunkT, T>::compress_pass([[maybe_unused]] bool apply)

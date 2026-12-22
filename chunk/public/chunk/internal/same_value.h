@@ -21,32 +21,27 @@
  * @brief The equality every compression and skipped-write decision uses:
  *        "reading back the one gives the other", not operator==.
  *
- * @details operator== on floating point says -0.0 == +0.0 (and NaN != NaN). A
- *          chunk compared that way compresses a run of -0.0 to the constant
- *          +0.0, and a write of -0.0 onto a +0.0 is skipped as a no-op: the sign
- *          is lost, and 1/x, std::signbit, std::copysign, std::atan2 and the
- *          branch cuts of std::complex change result. The library promises that
- *          an element reads back what was written, so every decision of the
- *          form "this value is already there / this run is the constant" goes
- *          through same_value(), never through ==:
+ * @details operator== on floating point says -0.0 == +0.0 and NaN != NaN. Compared
+ *          that way, a run of -0.0 compresses to +0.0 and a write of -0.0 onto
+ *          +0.0 is skipped: the sign is lost, and 1/x, std::signbit,
+ *          std::copysign, std::atan2 and std::complex branch cuts change result.
+ *          An element must read back what was written, so every "already there /
+ *          run is the constant" decision goes through same_value():
  *           - float, double: equal object representations (std::bit_cast to the
- *             unsigned integer of the same size). -0.0 and +0.0 differ; two NaNs
- *             with the same payload are the same value (a run of them compresses
- *             and reads back bit for bit). Same cost as the floating-point
+ *             same-size unsigned integer). -0.0 and +0.0 differ; NaNs with the
+ *             same payload are the same value. Same cost as the floating-point
  *             compare, vectorised as an integer one.
- *           - long double (and any other floating-point type): == and the same
- *             sign bit; two NaNs are the same value when their sign and value
- *             bytes match (internal::nan_order(), padding ignored). The x87
- *             format has padding bytes, so no bit_cast.
- *           - std::complex<F>, std::array<E, N>: part by part, element by element.
+ *           - long double (and other floating-point types): == and the same sign
+ *             bit; NaNs match on sign and value bytes (internal::nan_order(),
+ *             padding ignored). The x87 format has padding, so no bit_cast.
+ *           - std::complex<F>, std::array<E, N>: part by part.
  *           - anything else: operator==. An aggregate of floating-point members
- *             with a defaulted operator== compares them with ==, so it keeps
- *             losing the sign of a zero member; specialise ValueIdentity<T> for
- *             it (see below) to make it exact.
+ *             with a defaulted operator== therefore loses the sign of a zero
+ *             member; specialise ValueIdentity<T> (below) to make it exact.
  *
  *          ValueLess<T> (value_less.h), built on identity_less() /
- *          internal::identity_order(), is the strict weak order that agrees
- *          with it, for the containers keyed by value.
+ *          internal::identity_order(), is the strict weak order that agrees with
+ *          it, for containers keyed by value.
  */
 
 #include <array>       // std::array
@@ -79,7 +74,7 @@ template <typename F>
     using U = std::conditional_t<sizeof(F) == 4, std::uint32_t, std::uint64_t>;
     static_assert(sizeof(U) == sizeof(F));
     // std::bit_cast is a host function to nvcc (constexpr, without --expt-relaxed-constexpr):
-    // the memcpy, which the device compilers turn into a register move, there.
+    // device compilers use the memcpy, which they turn into a register move.
 #if defined(__cpp_lib_bit_cast) && !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
     return std::bit_cast<U>(v);
 #else
@@ -96,8 +91,9 @@ inline constexpr std::size_t value_bytes_v = std::numeric_limits<F>::digits == 6
                                              : std::numeric_limits<F>::digits == 113 ? 16
                                                                                      : 0;
 
-/// @brief Three-way order of two NaNs of a non-bitwise floating point type: sign, then payload bytes.
-///        Zero exactly when same_value() holds, so that NaN is an equivalence class of its own.
+/// @brief Three-way order of two NaNs of a non-bitwise floating point type: by their value bytes
+///        in memory order, or by the sign alone when these are unknown (value_bytes_v). Zero
+///        exactly when same_value() holds, so that NaN is an equivalence class of its own.
 template <typename F>
 [[nodiscard]] CHUNK_HD inline int nan_order(const F& a, const F& b) noexcept
 {
@@ -150,10 +146,9 @@ template <typename T>
 /**
  * @brief Part @p i of a std::complex (0 real, 1 imaginary) or of a std::array.
  * @details real(), imag() and std::array::operator[] are constexpr host functions to nvcc
- *          (without --expt-relaxed-constexpr): device code reads the parts through the
- *          array view instead. For std::complex the standard guarantees it
- *          ([complex.numbers.general]); a std::array is an aggregate holding a built-in
- *          array, so its first element sits at its address.
+ *          (without --expt-relaxed-constexpr): device code reads the parts through an
+ *          array view. The standard guarantees it for std::complex
+ *          ([complex.numbers.general]); a std::array's first element sits at its address.
  */
 template <typename T>
 [[nodiscard]] CHUNK_HD inline const typename T::value_type& part(const T& a, std::size_t i) noexcept
@@ -176,9 +171,9 @@ template <typename T>
 /**
  * @brief Customisation point of same_value() for an element type.
  *
- * The primary template covers the arithmetic types, bool, enums, std::complex
- * and std::array (see the file comment). For an aggregate of floating-point
- * members, specialise it to compare the members with same_value():
+ * The primary template covers arithmetic types, bool, enums, std::complex and
+ * std::array (see the file comment). For an aggregate of floating-point members,
+ * specialise it to compare them with same_value():
  * @code
  * template <> struct shrink_array::ValueIdentity<Point3> {
  *     static bool same(const Point3& a, const Point3& b) noexcept {
@@ -186,18 +181,17 @@ template <typename T>
  *     }
  * };
  * @endcode
- * A specialisation used in device code (CUDA, HIP) marks same() CHUNK_HD too.
- * A specialisation must be an equivalence relation that implies operator==
- * (the library still uses == nowhere for its decisions, but a value it calls
- * "the same" is read back in place of the other).
+ * For device code (CUDA, HIP) same() is CHUNK_HD too. A specialisation must be
+ * an equivalence relation that implies operator== (a value it calls "the same"
+ * is read back in place of the other).
  *
- * zero_or_value keys its second values by an order (ValueLess, value_less.h),
+ * zero_or_value keys its second values by an order (ValueLess, value_less.h)
  * whose equivalence must be same(): a specialisation used there also defines
  * `static bool less(const T&, const T&) noexcept`, a strict weak order in which
- * neither of two values orders before the other exactly when same() holds.
- * operator< does not do: it takes {-0.0} and {+0.0} for one key, and a second
- * array's -0.0 chunks went unmatched (80 % of its buffers kept, measured).
- * Without less() such an array does not compile. CHUNK_VALUE_IDENTITY writes both.
+ * neither value orders before the other exactly when same() holds. operator<
+ * takes {-0.0} and {+0.0} for one key: the chunks of an array whose second value
+ * is the other zero would never match it, and stay materialised. Without less()
+ * such an array does not compile. CHUNK_VALUE_IDENTITY writes both.
  */
 template <typename T>
 struct ValueIdentity
@@ -221,10 +215,10 @@ template <typename T>
 }
 
 /**
- * @brief same_value() across two types: the packed bool (Bit) against bool, a
- *        value against a constant of another type. @p b is converted to the
- *        type of @p a when same_value() differs from == for it (floating
- *        point, std::complex), compared with == otherwise.
+ * @brief same_value() across two types: packed bool (Bit) against bool, a value
+ *        against a constant of another type. Where same_value() differs from ==
+ *        for the type of @p a (floating point, std::complex, std::array), @p b
+ *        is converted to it; else compared with ==.
  */
 template <typename T, typename U>
     requires(!std::is_same_v<T, U>)
@@ -287,16 +281,14 @@ template <typename Tuple, std::size_t... I>
 
 namespace internal
 {
-/// @brief The 64 bits a hash of a value mixes: a function of the value that agrees with same_value()
-///        (two values same_value() calls the same give the same bits), over the WHOLE value.
-///        float, double: the object representation. long double: the bytes that carry its value
-///        (value_bytes_v, the padding left out), or the double it converts to where they are not
-///        known. std::complex, std::array: the parts, folded. A type whose ValueIdentity has a
-///        `static std::uint64_t hash(const T&)` (CHUNK_VALUE_IDENTITY writes it: its members,
-///        folded): that one. A type without padding nor floating-point member (integers, enums,
-///        aggregates of them): every byte. Anything else (an aggregate with one, or with padding,
-///        and no hash()): the first 8 bytes, the padding among them cleared where the compiler can
-///        (hash_clears_padding).
+/// @brief The 64 bits a hash of a value mixes, over the whole value; values same_value() calls the
+///        same give the same bits.
+///        float, double: the object representation. long double: its value bytes (value_bytes_v,
+///        padding left out), or the double it converts to where they are unknown. std::complex,
+///        std::array: the parts, folded. A ValueIdentity with `static std::uint64_t hash(const T&)`
+///        (CHUNK_VALUE_IDENTITY writes it): that one. A type without padding nor floating-point
+///        member (integers, enums, aggregates of them): every byte. Anything else: the first 8
+///        bytes, padding cleared where the compiler can (hash_clears_padding).
 template <typename T>
 inline std::uint64_t value_hash_bits(const T& value) noexcept;
 
@@ -332,8 +324,8 @@ template <std::size_t Bytes, typename T>
     return acc;
 }
 
-// GCC 11, Clang 23 have it; without it, two equal values whose padding differs hash apart, and
-// the second takes an identifier of its own (CHUNK_VALUE_IDENTITY avoids it with any compiler).
+// GCC 11 and Clang 23 have it; without it, equal values whose padding differs hash apart and the
+// second takes its own identifier (CHUNK_VALUE_IDENTITY avoids it with any compiler).
 #if defined(__has_builtin)
     #if __has_builtin(__builtin_clear_padding)
         #define CHUNK_HAS_CLEAR_PADDING 1
@@ -394,14 +386,13 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
 } // namespace internal
 
 /**
- * @brief The ValueIdentity specialisation of an aggregate, in one line: its
- *        members compared with same_value(), so that a -0.0 member is not
- *        taken for a +0.0 one, and less(), the order zero_or_value keys its
- *        second values by: the members in turn, each in an order whose
- *        equivalence is its same_value() (internal::identity_order), and hash(),
- *        the 64 bits zero_any's second-value index mixes: every member, folded
- *        (without hash(), a type with padding or a floating-point member is hashed
- *        on its first 8 bytes, which degrades the index past 64 constants sharing them).
+ * @brief The ValueIdentity specialisation of an aggregate, in one line: same()
+ *        compares the members with same_value() (a -0.0 member is not a +0.0
+ *        one); less() orders them in turn, with equivalence same_value()
+ *        (internal::identity_order), for zero_or_value's second values; hash()
+ *        folds every member for zero_any's second-value index (without it, a type
+ *        with padding or a floating-point member is hashed on its first 8 bytes,
+ *        which degrades the index past 64 constants sharing them).
  * @details At namespace scope, outside any namespace, after the type is
  *          complete and before the first array of it:
  * @code
@@ -409,12 +400,11 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
  * CHUNK_VALUE_IDENTITY(Point3, x, y, z);
  * @endcode
  *          The names are those of a structured binding: EVERY non-static data
- *          member, in declaration order (a list that is too short or too long
- *          does not compile), all public. Members of a type same_value()
- *          knows: arithmetic, enum, std::complex, std::array, or an aggregate
- *          with an identity of its own -- not a built-in array. Host code: a
- *          type used in device code (CUDA, HIP) keeps a hand-written
- *          specialisation whose same() is CHUNK_HD.
+ *          member, in declaration order (a wrong count does not compile), all
+ *          public. Member types same_value() knows: arithmetic, enum,
+ *          std::complex, std::array, or an aggregate with its own identity -- not
+ *          a built-in array. Host code: a type used in device code (CUDA, HIP)
+ *          keeps a hand-written specialisation whose same() is CHUNK_HD.
  */
 // The parameters cannot be parenthesized: a type name and a binding list.
 // NOLINTBEGIN(bugprone-macro-parentheses)
@@ -471,10 +461,9 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
  *        same_value() treats specially (floating point, std::complex,
  *        std::array of those).
  *
- * float/double: the order of the bit patterns (total, NaNs included; not the
- * numeric order -- the containers keyed with it only need a valid order).
- * long double: the numeric order, -0.0 before +0.0. complex and array:
- * lexicographic.
+ * float/double: order of the bit patterns (total, NaNs included, not numeric:
+ * containers only need a valid order). long double: numeric order, -0.0 before
+ * +0.0. complex and array: lexicographic.
  */
 template <typename T>
 [[nodiscard]] CHUNK_HD inline bool identity_less(const T& a, const T& b) noexcept
@@ -486,7 +475,7 @@ template <typename T>
     else if constexpr (std::is_floating_point_v<T>)
     {
         // NaNs last, ordered among themselves: with a < b alone a NaN is equivalent to every key,
-        // which is no strict weak order (a map keyed with it finds the wrong entry).
+        // which is no strict weak order.
         const bool a_nan = std::isnan(a);
         const bool b_nan = std::isnan(b);
         if (a_nan || b_nan)
@@ -597,9 +586,8 @@ template <typename Tuple, std::size_t... I>
 } // namespace internal
 
 /**
- * @brief Whether `op(v, operand)` is @p v again, bit for bit (same_value()):
- *        the condition under which a compound operation on an element holding
- *        a chunk's constant -- zero, the first value -- may be skipped.
+ * @brief Whether `op(v, operand)` is @p v again (same_value()): then a compound
+ *        operation on an element holding a chunk's constant may be skipped.
  * @details "0 * x is 0" holds for the integers (0 * x, 0 / x, 0 % x; x == 0 is
  *          undefined, as on a std::vector) and is assumed for the other
  *          non-floating types. Not for floating point: 0 / 0, 0 * inf and
