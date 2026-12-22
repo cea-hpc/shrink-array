@@ -47,37 +47,30 @@
  * @file zero_any_chunk_inline.h
  * @brief Out-of-line definitions of zero_any::Chunk: materialisation and compression.
  *
- * A zero_any block is in one of three states; every function here moves it between them
- * or decides that it should move:
+ * A zero_any block is in one of three states:
  *  - **first_value**: `values` points at the shared all-`first_value` block;
  *  - **second_value**: `values` points at the identifier slot of THIS chunk's own
- *    second value (second_value_registry.h; zero_any's distinguishing feature —
- *    zero_or_value has one second value per array, zero_any one per chunk);
+ *    second value (second_value_registry.h; zero_or_value has one per array);
  *  - **materialised**: `values` points at a private heap buffer.
  *
  * The two directions:
- *  - **materialise** (create_value(), create_value_bool()): allocate a buffer, pre-fill it,
- *    then CAS it into `values`. The CAS is the publication: a concurrent reader sees either
- *    the old constant or the finished buffer, never a half-built one;
+ *  - **materialise** (create_value(), create_value_bool()): allocate, pre-fill, then CAS
+ *    into `values`, so a reader never sees a half-built buffer;
  *  - **compress** (the clear / block_clear / compress_to_constant family): release the
  *    buffer and point `values` back at a shared constant block.
  *
- * Around those sits the candidate pipeline: a write flags a chunk as a
- * candidate, classify_candidate() scans it and sorts it into the
+ * A write flags a chunk as a candidate, classify_candidate() sorts it into the
  * "all-first_value" or "all-one-other-value" list, and make_block_compression()
  * applies the clears and clears the flags.
  *
  *  - **The materialise / clear functions exist twice**, on the two specialisations of
- *    zero_any::ChunkThreadPolicy (build_config::threaded); the passes branch with `if constexpr`.
- *    The serial twin often takes a shorter path (no CAS, no rank, no handshake).
+ *    zero_any::ChunkThreadPolicy (build_config::threaded).
  *  - **Geometry is pinned per chunk, never inherited.** A candidate list can hold chunks
- *    of several arrays, so a single pin at the top of a pass is wrong: each entry carries
- *    its array's ChunkElems, set as ambient size right before the clear. Otherwise a buffer
- *    is freed through the wrong size pool.
+ *    of several arrays: each entry carries its array's ChunkElems, set as ambient size
+ *    right before the clear. Otherwise a buffer is freed through the wrong size pool.
  *
- * @see zero_any_chunk.h for the declarations, chunk_base.h for the shared
- *      allocate/free machinery, zero_any_proxy_inline.h for the write paths that feed
- *      the candidate lists.
+ * @see zero_any_chunk.h, chunk_base.h (allocate/free machinery), zero_any_proxy_inline.h
+ *      (write paths that feed the candidate lists).
  */
 
 namespace shrink_array
@@ -86,11 +79,9 @@ namespace shrink_array
 /**
  * @brief Scans this chunk and sorts it into one of the two compression lists.
  *
- * One read of the chunk tracks two hypotheses -- "all first_value" and "all one other
- * value" -- and stops once both are disproved. A chunk satisfying both is filed compact1 only.
- *
- * The candidate second value is element 0; a compact2 hit is queued WITH that value, for
- * the caller to register. A chunk already at second_value is not scanned (see the body).
+ * One read tracks both "all first_value" and "all one other value". A chunk satisfying both
+ * is filed compact1 only. The candidate second value is element 0; a compact2 hit is queued
+ * WITH that value, for the caller to register.
  *
  * @param compressible_to_first  List of chunks compressible to first_value.
  * @param compressible_to_second  List of chunks compressible to one other value.
@@ -114,14 +105,14 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
 {
     if (Base::is_not_first_value())
     {
-        // The chunk scanned must be claimed: make_block_compression() marks every entry
-        // before start(), whose barrier publishes the marks to the writers. Asserted: an
-        // unclaimed scan races store_value().
+        // The chunk scanned must be claimed: make_block_compression() marks every entry before
+        // start(), whose barrier publishes the marks to the writers. An unclaimed scan races
+        // store_value().
         if constexpr (build_config::any_check && chunk_config::use_chunk_steal_mark)
         {
             // Only where a claim was made: the resize entry point
-            // (make_block_compression(thr, nullptr)) runs outside any parallel region and
-            // skips the claim loop by design.
+            // (make_block_compression(thr, nullptr)) runs outside any parallel region and skips the
+            // claim loop by design.
             if (claimed && !Base::steal_marked()) [[unlikely]]
             {
                 CHUNK_INVARIANT_FAILED("classify_candidate on an unclaimed chunk (chunk_index=%d array_id=%d)",
@@ -132,9 +123,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
         // CHUNK_STATS: one candidate scanned (compress/compress_attempt = scan yield).
         inc_chunk_compress_attempt<Derived>();
 
-        // Already at its second value (compress() ran over it while queued): do not scan.
-        // `values` is a second-value slot that reads as all first_value; the chunk would go
-        // on compressible_to_first and block_clear() would free the slot as a buffer.
+        // Already at its second value (compress() ran over it while queued): do not scan. The
+        // slot reads as all first_value, so block_clear() would free it as a buffer.
         if (this->is_second_value())
         {
             return;
@@ -149,8 +139,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
             compressible_to_first.emplace_back(
                 std::make_tuple(static_cast<Derived*>(this), chunk_index, array_id, size));
         }
-        // A value outside the array's CompressOnly list is not queued: the chunk stays
-        // materialised, as for a constant the registry refuses.
+        // A value outside the array's CompressOnly list is not queued, as for a constant the
+        // registry refuses.
         if (scan.second && ProxyType::allows_second_value(array_id, second_v))
         {
             compressible_to_second.emplace_back(
@@ -158,8 +148,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
         }
         if constexpr (has_motif_state_v<Derived>)
         {
-            // Neither constant: a registered motif plus an offset? (pattern::Chunk queues it
-            // for its own commit, Derived::compress_motif_candidates().)
+            // Neither constant: a registered motif plus an offset? (pattern::Chunk queues it for
+            // Derived::compress_motif_candidates().)
             if (!scan.first && !scan.second)
             {
                 static_cast<Derived*>(this)->classify_motif(chunk_index, array_id, size);
@@ -171,11 +161,9 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
 /**
  * @brief Runs a full compression pass over one thread's candidate list.
  *
- * Scans every queued candidate into the two lists (classify_rank_candidates),
- * applies the clears, resets the per-chunk "already queued" flags and empties the list.
- *
- * A second-list chunk's new second value must be REGISTERED (find_or_register_second_value)
- * before the clear, so compress_to_constant() commits the right pointer. `T{}` entries are skipped.
+ * Scans the candidates into the two lists, applies the clears, resets the "already queued"
+ * flags and empties the list. A second-list chunk's new second value is REGISTERED before
+ * the clear, so compress_to_constant() commits the right pointer. `T{}` entries are skipped.
  *
  * @param thr     Rank whose candidate list is processed.
  * @param trigger_proxy Proxy of the write that triggered the pass; may be null. Used ONLY for
@@ -187,10 +175,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(CandidateTuples&      c
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* trigger_proxy)
 {
-    // Geometry is pinned PER CHUNK, never once here (see the @file comment): each entry
-    // carries its array's ChunkElems (from push_candidate()), pinned right before
-    // compress_to_constant() reaches ChunkBase::free_values(), which routes by the ambient
-    // thread_chunk_size() (see zero_or_value::Proxy::manage_full_first_value() in zero_or_value_proxy.h).
+    // Geometry is pinned PER CHUNK, never once here (see @file): free_values() routes by the
+    // ambient thread_chunk_size().
     auto& candidates = Manager::get_zero_any_candidates(thr);
 
     const auto sz = static_cast<int>(candidates.size());
@@ -200,16 +186,14 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         return;
     }
 
-    // The body runs in both modes; only the compression_mgr start/finish coordination is
-    // threaded-only.
+    // Only the compression_mgr start/finish coordination is threaded-only.
     if constexpr (build_config::threaded)
     {
         if (trigger_proxy)
         {
-            // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate BEFORE
-            // start(), whose heavy barrier publishes the marks to the writers (its window then
-            // waits only for writers whose flag points to a marked chunk). Each chunk is
-            // released when the pass is done with it, and all again at the end.
+            // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate BEFORE start(),
+            // whose heavy barrier publishes the marks to the writers (its window then waits only for
+            // writers whose flag points to a marked chunk). Released as the pass is done with each.
             // A flush in progress makes start() decline: ask first, before marking
             // (block_pass_precheck.h).
             if (block_pass_yields_to_flush<ProxyType, Derived>(CHUNK_PMP_MAX_THREADS))
@@ -254,9 +238,8 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     compressible_to_first.reserve((sz / 50) + 1);
     compressible_to_second.reserve((sz / 50) + 1);
 
-    // `claimed`: the claim loop runs only with a proxy (without: the resize path).
-    // The scan hands each candidate's queue flag back as soon as it is scanned,
-    // before its mark can go down (queue_flag.h, F6).
+    // `claimed`: the claim loop runs only with a proxy. The scan hands each candidate's queue
+    // flag back before its mark can go down (queue_flag.h, F6).
     classify_rank_candidates(thr, compressible_to_first, compressible_to_second, trigger_proxy != nullptr);
 
     for (auto& tup : compressible_to_first)
@@ -296,8 +279,8 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             {
                 ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
-                // find_or_register_second_value() records the second value in the chunk's slot and returns the
-                // shared array; compress_to_constant installs it as `values` (the CAS).
+                // find_or_register_second_value() records the value in the chunk's slot and returns the
+                // shared array, which compress_to_constant() installs as `values` (the CAS).
                 const SecondValueRef<T> second_value_slot =
                     ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
 
@@ -324,9 +307,8 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         }
         else
         {
-            // bool: no second-value pointer, ordering issue does not apply. The
-            // shared array of true needs no registering: compress_to_constant() takes it
-            // from Holder::find_second_value_ptr().
+            // bool: no second-value pointer to order. compress_to_constant() takes the shared array
+            // of true from Holder::find_second_value_ptr().
 
             ConstSlot* const const_slot = &ProxyType::const_slots[array_id][chunk_index];
 
@@ -353,8 +335,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         if (trigger_proxy->is_not_constant())
         {
             trigger_proxy->set_info_on_chunk();
-            // Only one thread runs this section at a time, but another may be in
-            // queue_as_candidate concurrently.
+            // Another thread may be in queue_as_candidate concurrently.
             trigger_proxy->queue_as_candidate(candidates);
         }
 
@@ -374,13 +355,13 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
  * @param chunk_index      Index of this chunk in its array.
  * @param array_id        Table number of the owning array.
  * @param apply          true: scan, and compress the chunk if constant;
- *                       false: nothing at all in a threaded build without OMPT (see the
- *                       body), the scan alone elsewhere.
+ *                       false: nothing at all in a threaded build without OMPT, the scan
+ *                       alone elsewhere.
  * @param size           Geometry of the owning array.
  *
  * @note In a threaded build without OMPT the between-region pass is
- *       make_block_compression() (compress_queued); this is what
- *       the rechunk fold calls on a chunk of its own, with apply = true.
+ *       make_block_compression() (compress_queued); this is what the rechunk fold calls on a
+ *       chunk of its own, with apply = true.
  */
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
@@ -390,8 +371,8 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
                                                ChunkElems            size)
 {
     // Threaded without OMPT, apply = false (the lists' purge walks): the body would only scan
-    // and register a second_value that make_block_compression redoes -- a large cost for no
-    // compression, so skip it. apply = true (rechunk fold, chunk no writer can reach) runs.
+    // and register a second_value that make_block_compression redoes, so skip it. apply = true
+    // (rechunk fold, chunk no writer can reach) runs.
     if constexpr (build_config::threaded && chunk_config::not_use_compression_with_ompt)
     {
         if (!apply)
@@ -401,8 +382,8 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
     }
 
     // Only a MATERIALISED chunk can be compressed: a queued entry can outlive the chunk's
-    // materialisation. Do not test first_value alone: a chunk at second_value would be scanned and
-    // its shared second-value block cleared a second time.
+    // materialisation. Do not test first_value alone: a chunk at second_value would be
+    // scanned and its shared second-value block cleared a second time.
     if (this->written())
     {
         // CHUNK_STATS: one candidate scanned (compress/compress_attempt = scan yield).
@@ -410,14 +391,13 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
         bool compact1 = false;
         bool compact2 = false;
 
-        // new_second_value_ptr: result of find_or_register_second_value(), the array compress_to_constant
-        // installs as the chunk's values pointer.
+        // Result of find_or_register_second_value(), installed by compress_to_constant().
         T* new_second_value_ptr = nullptr;
 
         if constexpr (Base::is_not_bool)
         {
-            // Against values[0], as classify_candidate does, not the registered second
-            // value: a chunk uniform at another value is compressed to THAT value.
+            // Against values[0], not the registered second value: a chunk uniform at another
+            // value is compressed to THAT value.
             const SecondValueRef<T> second_value_slot =
                 ProxyType::BaseSpec::get_array_second_value(array_id, chunk_index);
             const InT<T> second_v = Base::read_value_scan(0);
@@ -450,9 +430,8 @@ void zero_any::ChunkImpl<T, Derived>::compress([[maybe_unused]] int  thr_rank,
             // shared array from Holder::find_second_value_ptr().
         }
 
-        // Both modes go through the long compress_to_constant(): the type-2 clear MUST commit
-        // new_second_value_ptr first, or init_values_const_val() points the chunk at a never
-        // installed second-value slot (nullptr).
+        // The type-2 clear MUST commit new_second_value_ptr first, or init_values_const_val()
+        // points the chunk at a never installed second-value slot (nullptr).
         if (apply)
         {
             const SecondValueRef<T> second_value_slot =
@@ -485,10 +464,9 @@ void zero_any::ChunkImpl<T, Derived>::compress_sweep_rank(int thr, bool apply)
 {
     if constexpr (build_config::threaded && chunk_config::not_use_compression_with_ompt)
     {
-        // The only between-region compressor for zero_any in this mode. No writer is live
-        // between regions, so the pass runs without handshake (nullptr proxy), each rank on
-        // its own list (the second-value registry takes its mutex); ranks beyond the team
-        // are done serially (compress_sweep_mops_up), as zero_or_value does.
+        // The only between-region compressor for zero_any in this mode. No writer is live, so
+        // the pass runs without handshake (nullptr proxy), each rank on its own list (the
+        // second-value registry takes its mutex).
         if (apply)
         {
             make_block_compression(thr, nullptr);
@@ -501,9 +479,8 @@ void zero_any::ChunkImpl<T, Derived>::compress_sweep_rank(int thr, bool apply)
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::compress_queued(bool apply)
 {
-    // Inside a region the calling rank runs compress_rank_queue; outside,
-    // compress_sweep_rank, and the ranks beyond the team only when
-    // compress_sweep_mops_up (see ChunkBase::sweep_every_rank).
+    // Inside a region the calling rank runs compress_rank_queue; outside, compress_sweep_rank
+    // (see ChunkBase::sweep_every_rank).
     Base::sweep_every_rank([apply](int thr) { compress_rank_queue(thr, apply); },
                            [apply](int thr) { compress_sweep_rank(thr, apply); }, compress_sweep_mops_up(apply));
 }
@@ -551,8 +528,7 @@ bool zero_any::ChunkImpl<T, Derived>::has_queued([[maybe_unused]] int max_thr)
 /**
  * @brief Compresses one thread's candidate chunks, from inside a parallel region.
  *
- * Walks the rank's list and calls compress() on each entry, using the geometry
- * each entry carries rather than any ambient size.
+ * Calls compress() on each entry, with the geometry the entry carries.
  *
  * @param thr            Rank whose list is processed.
  * @param apply          Forwarded to compress().
@@ -568,9 +544,8 @@ void zero_any::ChunkImpl<T, Derived>::compress_rank_queue([[maybe_unused]] int t
 
     if constexpr (build_config::threaded)
     {
-        // The clear reaches free_block_to_pool(), which routes by the ambient
-        // thread_chunk_size(); the list mixes arrays (e.g. an array and its rechunk tmp), so
-        // pin each chunk to its own csize and restore afterwards, as make_block_compression().
+        // free_block_to_pool() routes by the ambient thread_chunk_size() and the list mixes
+        // arrays: pin each chunk to its own csize and restore afterwards.
         [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
 
         for (const auto& tup : vec_tup)
@@ -593,8 +568,8 @@ void zero_any::ChunkImpl<T, Derived>::compress_rank_queue([[maybe_unused]] int t
                 {
                     if constexpr (has_motif_state_v<Derived>)
                     {
-                        // Neither constant: a registered motif plus an offset? This pass
-                        // has no make_block_compression() to do it (pattern::Chunk).
+                        // Neither constant: a registered motif plus an offset? This pass has no
+                        // make_block_compression() to do it (pattern::Chunk).
                         if (apply && chunk_t->written())
                         {
                             chunk_t->compress_to_motif(thr, chunk_index, array_id, csize);
@@ -617,7 +592,7 @@ void zero_any::ChunkImpl<T, Derived>::compress_rank_queue([[maybe_unused]] int t
             const int chunk_index = std::get<1>(tup);
             const int array_id    = std::get<2>(tup);
 
-            // Per-entry geometry, as above: a default size would under-scan dynamic chunks.
+            // Per-entry geometry: a default size would under-scan dynamic chunks.
             std::get<0>(tup)->compress(0, chunk_index, array_id, apply, std::get<3>(tup));
             ProxyType::set_candidate_flag(array_id, chunk_index, 0);
         }
@@ -633,8 +608,8 @@ void zero_any::ChunkImpl<T, Derived>::compress_rank_queue([[maybe_unused]] int t
 /**
  * @brief Scans one thread's candidate list into the two compression lists.
  *
- * Forwards each live entry to classify_candidate(), passing the geometry the
- * entry carries. Null chunk pointers are the batch sentinels and are skipped.
+ * Forwards each live entry to classify_candidate(). Null chunk pointers are the batch
+ * sentinels and are skipped.
  *
  * @param thr       Rank whose candidate list is scanned.
  * @param compressible_to_first Output: chunks compressible to first_value.
@@ -683,13 +658,12 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
             [[maybe_unused]] const auto n3 = motif_count();
             chunk_t->classify_candidate(compressible_to_first, compressible_to_second, chunk_index, array_id, csize,
                                         claimed);
-            // Scanned, still marked: hand its queue flag back BEFORE the mark can go
-            // down, as zero does (queue_flag.h, F6). After it, a writer that finds the
-            // mark down and makes the chunk constant notes itself on the flag, and the
-            // pass queues the chunk again (release_candidates). Handed back after all
-            // the scans, as it was, the flag of a dropped candidate was still "queued"
-            // when that writer tried: it gave up, and the chunk stayed constant and
-            // materialised in no list (formal/queue_handback.c, MUT_HANDBACK_AFTER_UNMARK).
+            // Scanned, still marked: hand its queue flag back BEFORE the mark can go down, as
+            // zero does (queue_flag.h, F6). After it, a writer that finds the mark down and makes
+            // the chunk constant notes itself on the flag, and the pass queues the chunk again
+            // (release_candidates). Handed back after all the scans, that writer would give up
+            // and the chunk stay materialised in no list
+            // (formal/queue_handback.c, MUT_HANDBACK_AFTER_UNMARK).
             if constexpr (build_config::threaded)
             {
                 if (chunk_index >= 0)
@@ -713,25 +687,19 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
  * @brief Materialise-side exclusion against the compressor's steal.
  *
  * make_block_compression() CAS-steals a chunk's `values` and free_block_to_pool()s it;
- * materialising that chunk meanwhile races the free on the same recycled block.
+ * materialising that chunk meanwhile races the free on the same recycled block. It only
+ * steals a chunk it has MARKED, from before start() to after the CAS, so this chunk's own
+ * mark is the exact condition (cheaper than is_hard_compression_inflight(), which makes
+ * every materialisation spin for a whole pass).
  *
- * The compressor only steals a chunk it has MARKED, holding the mark from before start()
- * to after the CAS, so this chunk's own mark is the exact condition (cheaper than the global
- * is_hard_compression_inflight(), which makes every materialisation spin for a whole pass).
- *
- * A fast-path writer -- its flag raised on THIS chunk, check #2 passed -- does not wait: a
- * mark it sees now was set AFTER its check #2 (set before, the handshake made the writer
- * see it and defer), so the pass that owns it is parked in start(), waiting for this very
- * flag, and steals nothing before end_write(). Waiting here was the writer waiting for the
- * compressor waiting for the writer, resolved only by the compressor's yield budget
- * (CHUNK_COMPRESS_MAX_YIELDS): a stall of both for that whole budget, then an abandoned
- * pass (formal/writer_compressor.c, MUT_MATERIALISE_WAIT_UNDER_FLAG). The callers with no
- * flag keep the wait: alloc_chunk() (pre-allocation, usable from a parallel region) and a
- * flush replay, which never overlaps a stealer anyway (flush_deferred waits
- * stealing_inflight_ out and blocks start()). Never a broad "compression active" as the
+ * A writer whose flag is raised on THIS chunk, check #2 passed, does not wait: a mark it
+ * sees now was set AFTER its check #2, so the owning pass is parked in start() waiting for
+ * this flag, and steals nothing before end_write(). Waiting would deadlock until the
+ * compressor's yield budget (CHUNK_COMPRESS_MAX_YIELDS) abandons the pass
+ * (formal/writer_compressor.c, MUT_MATERIALISE_WAIT_UNDER_FLAG). Callers with no flag keep
+ * the wait: alloc_chunk() and a flush replay. Never use a broad "compression active" as the
  * condition: it also counts flush-draining slow paths, and deadlocks from a flusher's write
- * body. (The serial build has no marks and no concurrent pass: the other branch is its
- * no-op.)
+ * body.
  *
  * @param chunk    The chunk about to be materialised.
  * @param thr_rank The calling thread's rank: whose writer flag is consulted.
@@ -739,9 +707,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
 template <typename T, typename ChunkT>
 void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank) noexcept
 {
-    // The library's wait: 1000 pauses, then a yield (cpu_pause.h). A pause alone
-    // spun out a whole time slice whenever the pass holding the mark waited for a
-    // core (more threads than cores: the std backend, TBB).
+    // 1000 pauses, then a yield (cpu_pause.h): a pause alone spins out a whole time slice
+    // when the pass holding the mark waits for a core (more threads than cores).
     auto relax = [spins = 0]() mutable
     {
         if (++spins > 1000)
@@ -778,15 +745,14 @@ void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank)
 /**
  * @brief Materialises this chunk: allocate a buffer, fill it, publish it by CAS.
  *
- * The buffer is filled BEFORE publication, a single CAS against the constant pointer the
- * chunk holds: a reader sees the old constant or the finished buffer. Losing the CAS means
- * another thread materialised first; apply_cas_or_reclaim() recycles our buffer.
+ * Filled BEFORE publication by a single CAS against the constant pointer the chunk holds.
+ * Losing the CAS means another thread materialised first; apply_cas_or_reclaim() recycles
+ * our buffer.
  *
  * @warning Waits first until no compressor may steal THIS chunk
- *          (wait_before_materialise(); not when the caller's own writer flag is
- *          on the chunk). Never on a broad "compression
- *          active": this can run from a flusher's write body while a slow-path
- *          thread waits on the lock that flusher holds -- a deadlock.
+ *          (wait_before_materialise()). Never on a broad "compression active": this can run
+ *          from a flusher's write body while a slow-path thread waits on the lock that
+ *          flusher holds -- a deadlock.
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool              need_set_second_value,
@@ -795,15 +761,14 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
 {
     if constexpr (is_not_bool)
     {
-        // Exclude a concurrent steal of this chunk: see wait_before_materialise().
+        // Exclude a concurrent steal of this chunk.
         wait_before_materialise<T>(derived(), thr_rank);
 
         if constexpr (has_motif_state_v<Derived>)
         {
-            // A motif chunk: fill from its motif plus the offset its slot holds,
-            // and publish against THAT motif pointer (a lost CAS recycles the
-            // buffer, as below). The offset stays in the slot: a reader that
-            // loaded the motif pointer may still be reading it.
+            // A motif chunk: fill from its motif plus the offset its slot holds, and publish
+            // against THAT motif pointer. The offset stays in the slot: a reader that loaded
+            // the motif pointer may still be reading it.
             T* const motif = Base::values_load();
             if (Derived::is_motif_ptr(motif)) [[unlikely]]
             {
@@ -823,13 +788,11 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
             }
         }
 
-        // The constant the buffer is filled from, and the one the CAS expects: the
-        // same load. Filled from the slot and published against whatever constant the
-        // chunk held at CAS time, a chunk that another thread materialised, wrote and
-        // a pass recompressed to another second value meanwhile took a buffer of the
-        // OLD value (its writes lost). Without a writer flag (alloc_chunk()) nothing
-        // keeps that pass away. A chunk no longer at that constant: nothing done, the
-        // caller looks again (alloc_chunk() loops while the chunk is constant).
+        // The constant the buffer is filled from and the one the CAS expects come from the
+        // same load. Otherwise a chunk materialised, written and recompressed to another
+        // second value meanwhile would take a buffer of the OLD value (writes lost); without
+        // a writer flag (alloc_chunk()) nothing keeps that pass away. A chunk no longer at
+        // that constant: nothing done, the caller looks again.
         T* const seen = Base::values_load();
         if (need_set_second_value ? !derived().is_second_value_ptr_of(seen) : seen != Base::first_value_ptr())
         {
@@ -867,15 +830,14 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool        
  * Same allocate-fill-CAS shape as create_value(); bool has no per-chunk second value, so
  * the flag doubles as the fill value.
  *
- * @note Same wait_before_materialise() as create_value(): bool chunks are stolen alike.
+ * @note Same wait_before_materialise() as create_value().
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bool need_set_second_value, int thr_rank)
 {
     if constexpr (is_bool)
     {
-        // Same exclusion as create_value(): a bool chunk is CAS-stolen like any other (see
-        // wait_before_materialise()).
+        // Exclude a concurrent steal of this chunk.
         wait_before_materialise<T>(derived(), thr_rank);
 
         const auto init_func = [need_set_second_value](bool* ptr)
@@ -908,10 +870,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bool ne
 // ---------------------------------------------------------------------------
 
 /**
- * @brief Materialises this chunk (serial build): allocate, fill, assign.
- *
- * No CAS and no inflight wait — with nothing else running, the buffer is simply
- * assigned to `values`.
+ * @brief Materialises this chunk (serial build): allocate, fill, assign (no CAS, no wait).
  */
 template <typename T, typename Derived>
 void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool              need_set_second_value,
@@ -961,8 +920,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value(bool          
 template <typename T, typename Derived>
 void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool need_set_second_value)
 {
-    // bool's second value is always `true`: this IS create_value() at that value
-    // (Base::init_block() is the `false` fill).
+    // bool's second value is always `true`: this is create_value() at that value.
     static auto k_second_value = static_cast<T>(true); // a slot the handle can point at; never written
     create_value(need_set_second_value, SecondValueRef<T>{&k_second_value});
 }
@@ -970,8 +928,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool need
 /**
  * @brief Compresses this chunk to the FIRST constant and forgets its second value.
  *
- * Serial-build variant used at teardown: releases the buffer, resets the
- * chunk's second value to zero, and points it back at the first constant.
+ * Serial-build variant used at teardown.
  *
  * @param const_slot     Slot of the per-chunk type table to update.
  * @param second_value_slot The chunk's second-value slot, reset to `T{}`.
@@ -990,10 +947,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::clear(ConstSlot* const_slot
 }
 
 /**
- * @brief Unconditional twin of clear(): compresses without testing `written()`.
- *
- * For callers that have already established the chunk is materialised; the test
- * is kept as a debug-only assertion.
+ * @brief Unconditional twin of clear(), for a chunk known to be materialised (debug-only
+ *        assertion).
  *
  * @param const_slot     Slot of the per-chunk type table to update.
  * @param second_value_slot The chunk's second-value slot, reset to `T{}`.
@@ -1016,10 +971,9 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(ConstSlot*
                                                                       SecondValueRef<T> second_value_slot,
                                                                       int               thr_rank)
 {
-    // CHUNK_STATS: a release, not a compression (block_clear counts those). The
-    // compression's own steps otherwise: type slot to the first value and second-value slot
-    // reset BEFORE the CAS, then the buffer to free_block_to_pool() (ambient
-    // geometry: the caller's old one; the slab's owner key).
+    // CHUNK_STATS: a release, not a compression (block_clear counts those). Type slot and
+    // second-value slot are reset BEFORE the CAS, then the buffer goes to
+    // free_block_to_pool() (ambient geometry: the caller's old one).
     if constexpr (chunk_config::stats)
     {
         add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(shrink_array::alloc_chunk_count()));
@@ -1030,8 +984,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(ConstSlot*
 /**
  * @brief Releases this chunk's buffer and points it back at a constant.
  *
- * The point every threaded zero_any-family compression funnels through: the "block compressed"
- * statistic of this variant is counted here (the serial twin below counts its own).
+ * Every threaded zero_any-family compression goes through here, so the "block compressed"
+ * statistic is counted here (the serial twin counts its own).
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int                  const_index,
@@ -1040,7 +994,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int          
                                                                    [[maybe_unused]] int thr_rank,
                                                                    T*                   second_ptr)
 {
-    // CHUNK_STATS: one block released (see the function comment).
+    // CHUNK_STATS: one block released.
     inc_chunk_compress<Derived>();
     // Bytes released, as zero_or_value counts them (with bytes_alloc/bytes_reused: live buffers).
     add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(shrink_array::alloc_chunk_count()));
@@ -1050,8 +1004,7 @@ void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int          
 /**
  * @brief Compresses this chunk, committing its second-value pointer first.
  *
- * When compressing to the second constant, the registered pointer is resolved BEFORE
- * block_clear(), which installs it; otherwise it would pick up a stale one.
+ * The registered pointer is resolved BEFORE block_clear(), which installs it.
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_any::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant(int               const_index,
@@ -1085,9 +1038,8 @@ void zero_any::ChunkThreadPolicy<T, Derived, false>::block_clear(int            
                                                                  int /*thr_rank*/,
                                                                  T* second_ptr)
 {
-    // As try_mark_const_and_get_old() on the threaded side: a chunk already at a constant has no
-    // buffer; freeing that pointer corrupts the allocator (or faults). The type table already
-    // describes the constant in place.
+    // A chunk already at a constant has no buffer; freeing that pointer corrupts the
+    // allocator (or faults). The type table already describes the constant.
     if (values_ == Base::first_value_ptr() || Derived::Holder::is_second_value_ptr(values_)) [[unlikely]]
     {
         return;
@@ -1188,11 +1140,9 @@ template <typename T, typename Derived>
                                                                               T*   expected,
                                                                               bool expected_second_value) noexcept
 {
-    // @p expected is the constant the caller filled @p values_loc from, loaded before
-    // the fill: never "whatever values holds now". If another thread materialised the
-    // chunk since, values is its buffer and a CAS expecting it would replace that buffer
-    // -- and its write -- by ours; if a pass then compressed it to another second value,
-    // ours holds the old one. Either way the CAS fails and the caller recycles our buffer.
+    // @p expected is the constant the caller filled @p values_loc from, loaded before the
+    // fill, never "whatever values holds now": a chunk materialised or recompressed to
+    // another second value meanwhile makes the CAS fail, and the caller recycles the buffer.
     const bool failed = base()->compare_and_swap_gen(values_loc, expected);
 
     if constexpr (build_config::any_check)
@@ -1229,10 +1179,9 @@ template <typename T, typename Derived>
     const T* current_value = base()->values_load();
     if constexpr (has_motif_state_v<Derived>)
     {
-        // A motif chunk is compressed too, to no second value: for the write
-        // engine a constant to materialise (create_value() fills it from its
-        // motif). is_second_value_ptr_of() stays the registry test alone: the
-        // reads and the second-value shortcuts must not see a motif there.
+        // A motif chunk is compressed too: for the write engine a constant to materialise.
+        // is_second_value_ptr_of() stays the registry test alone: the reads and second-value
+        // shortcuts must not see a motif there.
         return Holder::is_second_value_ptr(current_value) || Derived::is_motif_ptr(current_value);
     }
     else if constexpr (is_not_bool)
@@ -1307,8 +1256,8 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  co
     }
     if constexpr (has_motif_state_v<Derived>)
     {
-        // A motif chunk's pointer is in no table (its slot holds an offset, not a second
-        // value): nothing rebuilds it from the type. A path that gets here lost the motif.
+        // A motif chunk's pointer is in no table (its slot holds an offset): nothing rebuilds
+        // it from the type. A path that gets here lost the motif.
         if (*const_slot == ConstSlot::motif) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED("init_values_const_val: a motif chunk cannot be rebuilt from its type");
@@ -1337,12 +1286,10 @@ void zero_any::ChunkImpl<T, Derived>::init_values_const_val(const ConstSlot*  co
 template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::alloc_chunk(SecondValueRef<T> second_value_slot)
 {
-    // A loop, not an if: create_value() gives up when the chunk left the constant it
-    // read (materialised and recompressed by others meanwhile); it is looked at again.
+    // A loop, not an if: create_value() gives up when the chunk left the constant it read.
     while (this->is_constant())
     {
-        // From the constant the chunk holds: filled with the first one, a
-        // chunk compressed to a second value read T{} from then on.
+        // Filled from the constant the chunk holds, not always the first one.
         const bool from_second = this->is_second_value();
         // bool has its own materialiser (the second value is the flag).
         if constexpr (is_not_bool)

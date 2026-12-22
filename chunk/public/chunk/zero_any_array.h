@@ -65,18 +65,15 @@ inline void mark_second_value_id(std::vector<std::uint8_t>& referenced, std::uin
 }
 
 /**
- * @brief The mark of one member of the zero_any family, for
- *        reclaim_second_values(): every second-value identifier its live
- *        arrays still name, set in @p referenced.
- * @details Over every array of the member, whatever its index type (the keys of
- *          ProxyT's registry of arrays):
+ * @brief The mark of one member of the zero_any family, for reclaim_second_values():
+ *        sets in @p referenced every second-value identifier its live arrays name.
+ * @details Over every array of the member, whatever its index type:
  *            - a chunk compressed to a second value: its values pointer is the slot;
  *            - a per-chunk second-value slot (ProxyT's table) naming a registered value
  *              (init_values_const_val() finds the slot from it by value).
- *          The members with the same element type share one registry
- *          (GlobalVecHolder<T>): each registers this function for itself
- *          (GlobalVecHolder::register_marker(), from acquire_second_value_registry()), and
- *          a reclaim on any of them runs all the marks.
+ *          Members with the same element type share one registry (GlobalVecHolder<T>):
+ *          each registers this function (GlobalVecHolder::register_marker(), from
+ *          acquire_second_value_registry()), and a reclaim runs all the marks.
  * @tparam T      Element type (not bool: bool has no registry).
  * @tparam ProxyT The member's proxy: its registry of arrays and second-value table.
  * @tparam ChunkT The member's chunk type: the registry's keys.
@@ -132,17 +129,12 @@ void mark_second_values(std::vector<std::uint8_t>& referenced)
 }
 
 /**
- * @brief The body of zero_any::Array, shared by the zero_any family
- *        (chunk_traits.h): a member's array class derives from
- *        ArrayImpl<itself>.
- * @details Everything that names the element, index, chunk, proxy or manager
- *          type takes it from ArrayChunkTraits<Derived>, so a member gets its
- *          own registry (ProxyType::array_registry), metadata tables and
- *          candidate lists. The constructors, the destructor and the
- *          assignments stay in the final class -- a constructor is not
- *          inherited, and the copy and move ones name that class -- built on
- *          init_storage() and destroy_storage(). zero_any::Array<T, IntType>
- *          derives from ArrayImpl<Array<T, IntType>> and adds only those.
+ * @brief The body of zero_any::Array, shared by the zero_any family (chunk_traits.h): a
+ *        member's array class derives from ArrayImpl<itself>.
+ * @details Element, index, chunk, proxy and manager types come from
+ *          ArrayChunkTraits<Derived>, so a member gets its own registry, metadata tables
+ *          and candidate lists. The constructors, destructor and assignments stay in the
+ *          final class, built on init_storage() and destroy_storage().
  * @tparam Derived The member's array class.
  */
 template <typename Derived>
@@ -157,8 +149,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     friend SecondValueBase; ///< The CRTP base reaches this class's private members.
     friend Base;            ///< For swap_identity().
 
-    // Re-declared (not only inherited): the mixins declare them too, so an outside
-    // `Arr::ChunkType` would be ambiguous between base subobjects (lookup precedes access).
+    // Re-declared: the mixins declare them too, so `Arr::ChunkType` would be ambiguous.
     using Traits      = SecondValueBase::Traits;      ///< ArrayChunkTraits<Derived>.
     using T           = SecondValueBase::T;           ///< Stored element type.
     using IntType     = SecondValueBase::IndexType;   ///< Index type used for sizes and element positions.
@@ -178,25 +169,23 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     using Base::array_id_;
     using Base::size_policy_;
 
-    // Mode-specific members of the mixins. Required: ArrayChunkBase re-exports RechunkSupport's
-    // hook DEFAULTS under these names, so a hook call through self() would be ambiguous.
+    // Required: ArrayChunkBase re-exports RechunkSupport's hook defaults under these names,
+    // so a hook call through self() would be ambiguous.
     using Hooks2A::rechunk_drain_reuse_list;
     using Hooks2A::rechunk_drop_candidates;
     using Hooks2A::rechunk_swap_identity;
 
     using Base::assign; // the (first, last) overload, hidden by the one above otherwise
 
-    // Never copied or moved as such: the final class's copy and move operations
-    // build an empty array and then copy the elements or exchange the storage.
+    // The final class's copy and move build an empty array, then copy or exchange.
     ArrayImpl(const ArrayImpl&)            = delete;
     ArrayImpl(ArrayImpl&&)                 = delete;
     ArrayImpl& operator=(const ArrayImpl&) = delete;
     ArrayImpl& operator=(ArrayImpl&&)      = delete;
 
     /**
-     * @brief The values this array may compress a chunk to besides T{}
-     *        (its constructor's CompressOnly list, duplicates dropped);
-     *        empty when any value is.
+     * @brief The values this array may compress a chunk to besides T{} (its CompressOnly
+     *        list, duplicates dropped); empty when any value is.
      */
     [[nodiscard]] std::span<const T> compress_only_values() const noexcept;
 
@@ -230,9 +219,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     }
 
   public:
-    /// @brief Re-chunk hook: the temporary takes this array's CompressOnly list
-    ///        before its refill compresses (it becomes this array's identity at the swap).
-    ///        import_array() seeds its fresh array with it too.
+    /// @brief Re-chunk hook: the temporary takes this array's CompressOnly list before its
+    ///        refill compresses. import_array() seeds its fresh array with it too.
     void rechunk_seed_settings(Derived& tmp)
     {
         tmp.adopt_compress_only(*this);
@@ -256,9 +244,9 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
     /**
      * @brief The destructor's body: release the storage, then the registry entry.
-     * @warning The erase() is required: a later array at this address (common for stack
-     *          arrays, e.g. rechunk_to()'s @c tmp) would inherit the stale array_id
-     *          (get_array_id() returns the FIRST match) and corrupt another array's metadata.
+     * @warning The erase() is required: a later array at this address (e.g. rechunk_to()'s
+     *          @c tmp) would inherit the stale array_id (get_array_id() returns the first
+     *          match) and corrupt another array's metadata.
      */
     void destroy_storage();
 
@@ -276,22 +264,19 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     /**
      * @brief Resize the array, preserving the elements that still fit.
      * @param newsz new element count
-     * @note A sequential point. Inside a parallel region: by the thread that
-     *       owns the array (a work array of its own), or on a shared array
-     *       from one thread while the team waits (`omp single`). The drain
-     *       covers this array's candidates alone (drain_own_candidates()) --
-     *       in the calling thread's list, or in every rank's for a shared
-     *       array -- not the other arrays' the threads have also written.
-     * @note Shrinking releases the dropped chunks' buffers (release_chunk_range():
-     *       freed serially, parked in the geometry's reuse list under OpenMP);
+     * @note A sequential point. Inside a parallel region: by the thread that owns the
+     *       array, or on a shared array from one thread while the team waits
+     *       (`omp single`). Only this array's candidates are drained
+     *       (drain_own_candidates()).
+     * @note Shrinking releases the dropped chunks' buffers (release_chunk_range());
      *       chunk_list_ keeps its capacity.
      */
     void resize(IntType newsz);
 
   private:
-    /// @brief Release the buffers of chunks [@p first, @p last) (a shrinking resize()). Same
-    ///        release as clear_core(): freed serially; under OpenMP parked in this geometry's
-    ///        reuse list, chunk set to first_value. Sequential point; no candidate list may hold them.
+    /// @brief Release the buffers of chunks [@p first, @p last) (a shrinking resize()), as
+    ///        clear_core(): freed serially; under OpenMP parked in this geometry's reuse
+    ///        list, chunk set to first_value. Sequential point; no candidate list may hold them.
     void release_chunk_range(int first, int last);
 
   public:
@@ -300,8 +285,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @param count new element count
      * @param val   value every element takes
      *
-     * @note Fills [0, count), not only the new elements: SecondValueBase::resize(count, val) has
-     *       std::vector::resize semantics, so this goes through ArrayChunkBase::assign.
+     * @note Fills [0, count), not only the new elements (unlike resize(count, val), which
+     *       has std::vector semantics).
      */
     void assign(IntType count, T val) // T, not InT<T>: see ArrayChunkBase::assign
     {
@@ -312,20 +297,16 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @brief Element-wise equality.
      * @param other array to compare against
      * @return true if both arrays have the same size and the same values
-     * @note Compares decompressed values, so two arrays that are equal but
-     *       compressed differently still compare equal. A const ArrayImpl&, not
-     *       the final type: C++20's reversed candidate would make `a == b`
-     *       ambiguous (one derived-to-base conversion each way). Chunk by chunk, on a
-     *       team of its own for a large array outside a region
-     *       (parallel_storage_init::for_each_chunk); a difference found stops
-     *       the chunks not yet started. Neither array may be written meanwhile.
+     * @note Compares decompressed values. Takes a const ArrayImpl&, not the final type:
+     *       C++20's reversed candidate would make `a == b` ambiguous. Parallel on a team
+     *       of its own for a large array outside a region
+     *       (parallel_storage_init::for_each_chunk). Neither array may be written meanwhile.
      */
     bool operator==(const ArrayImpl& other) const noexcept;
 
     /**
      * @brief Release all storage and report end-of-life statistics.
-     * @details invalidate_proxies(), the size predictor (advisor=info), then clear_core(),
-     *          which prints the compression stats when exit_census_ is set.
+     * @details invalidate_proxies(), the size predictor (advisor=info), then clear_core().
      * @see clear_core
      */
     void clear();
@@ -334,10 +315,9 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @brief Compress now every chunk that is uniform: the queued ones, then, outside a
      *        parallel region, those found by a scan of the whole array.
      * @details The scan takes the chunks no write queued (two threads completing a uniform
-     *          chunk together on its first and last elements). Inside a region (each thread on
-     *          an array of its own), the chunks of this array that the calling thread queued,
-     *          and no scan; nothing in a build without compression inside the regions
-     *          (config.h). compress_all() is the pass without the scan, on every array.
+     *          chunk together). Inside a region, only this array's chunks that the calling
+     *          thread queued, and nothing in a build without compression inside the
+     *          regions (config.h). compress_all() is the pass without the scan, on every array.
      */
     void compress();
 
@@ -362,11 +342,9 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 
     /**
      * @brief Report how many second-value buffers a sweep could reclaim.
-     * @details Runs gc_collect_live() and compares the live count with
-     *          GlobalVecHolder's total; the difference is the reclaimable set.
-     *          Diagnostic only -- a report the caller asked for (written in
-     *          full whatever CHUNK_LOG says, channel compress; shrink_bench
-     *          calls it at compress=info) -- and frees nothing.
+     * @details Runs gc_collect_live() and compares the live count with GlobalVecHolder's
+     *          total. Diagnostic only (written whatever CHUNK_LOG says, channel compress;
+     *          shrink_bench calls it at compress=info); frees nothing.
      */
     static void gc_mark_report()
     {
@@ -378,43 +356,35 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     }
 
     /**
-     * @brief Free the second values that no chunk of any array of the
-     *        zero_any family with element type T (zero_any::Array<T>,
-     *        pattern::Array<T>) refers to any more, so that the registry
-     *        reuses their identifiers instead of carving new ones.
+     * @brief Free the second values that no chunk of any array of the zero_any family with
+     *        element type T (zero_any::Array<T>, pattern::Array<T>) refers to, so that the
+     *        registry reuses their identifiers.
      *
      * @details The registry (GlobalVecHolder) forgets nothing on its own: drifting constants
-     *          register new values until the identifiers run out (CHUNK_SECOND_VALUE_MAX_IDS);
-     *          past that, a chunk at a new constant stays materialised (it costs its buffer,
-     *          not the run). This marks what is referenced, over every live array of
-     *          every member of the family sharing the registry, whatever its index type
-     *          (mark_second_values(), one per member, GlobalVecHolder::mark_all()), and
-     *          frees the rest. O(chunks of every such array) + O(registered values).
-     *
+     *          register new values until the identifiers run out
+     *          (CHUNK_SECOND_VALUE_MAX_IDS); past that, a chunk at a new constant stays
+     *          materialised. This marks what is referenced over every live array of the
+     *          family (mark_second_values(), GlobalVecHolder::mark_all()) and frees the rest.
+     *          O(chunks of every such array) + O(registered values).
      * @return How many identifiers were freed; 0 when refused: inside a parallel region,
      *         during a re-chunk rebuild, or with a degraded index (the mark could miss a
      *         value unfindable by value). A refusal is counted by cause in
      *         second_value_stats(), which tells it from a call with nothing to free.
      *
-     * @pre   A sequential point over the whole TYPE, not one array: no thread
-     *        writes to or compresses ANY zero_any::Array<T> of the program
-     *        (whatever its index type, whoever owns it) from the call to its
-     *        return, nor holds the result of a second-value lookup it has not
-     *        recorded yet. A hard precondition, guarded by contract only (no
-     *        epoch, no reader count): docs/api.md, section 3.
-     * @warning Out of contract the failure is SILENT: the mark misses a slot a
-     *          chunk is about to adopt, frees it, take_free_slot() hands its
-     *          identifier to another value, and that chunk reads the other
-     *          value. The refusals above see the CALLING thread only: a
-     *          std::thread / TBB pool or a team started by another host thread
-     *          is not detected -- except under the std backend between a
-     *          begin_parallel_phase() and the finalize_parallel_phase() of the
-     *          phase contract, where in_parallel() is true on every thread
-     *          (the application phase, docs/threading_backends.md step 7c;
-     *          std_thread_validation checks the refusal). Check builds fail an
-     *          invariant on any lookup or registration overlapping the reclaim
-     *          (GlobalVecHolder's LookupGuard / ReclaimScope); release builds
-     *          check nothing.
+     * @pre   A sequential point over the whole TYPE, not one array: no thread writes to or
+     *        compresses any zero_any::Array<T> of the program from the call to its return,
+     *        nor holds the result of a second-value lookup it has not recorded yet.
+     *        Guarded by contract only (no epoch, no reader count): docs/api.md, section 3.
+     * @warning Out of contract the failure is SILENT: the mark misses a slot a chunk is
+     *          about to adopt, its identifier goes to another value, and that chunk reads
+     *          the other value. The refusals above see the calling thread only: a
+     *          std::thread / TBB pool or a team started by another host thread is not
+     *          detected -- except under the std backend between a begin_parallel_phase()
+     *          and its finalize_parallel_phase(), where in_parallel() is true on every
+     *          thread (docs/threading_backends.md step 7c; std_thread_validation checks
+     *          the refusal). Check builds fail an invariant on any lookup or registration
+     *          overlapping the reclaim (GlobalVecHolder's LookupGuard / ReclaimScope);
+     *          release builds check nothing.
      */
     static std::size_t reclaim_second_values();
 
@@ -422,14 +392,11 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @brief Where this type's second-value identifiers stand: in use against
      *        the capacity, the reclaims run and refused, the degradation.
      *
-     * @details Past the capacity, a chunk at a new constant stays materialised
-     *          (exhausted counts those refusals); sampled at the application's own
-     *          checkpoints, in_use() / capacity is the early warning, and
-     *          refused() tells a reclaim that freed
-     *          nothing because it could not run. Covers every zero_any::Array<T>,
-     *          whatever its index type, like reclaim_second_values(). Relaxed
-     *          reads, callable at any time, from any thread: exact at a
-     *          sequential point. All zero for bool (no registry).
+     * @details Past the capacity, a chunk at a new constant stays materialised (exhausted
+     *          counts those refusals): in_use() / capacity is the early warning, and
+     *          refused() tells a reclaim that could not run. Covers every
+     *          zero_any::Array<T>, like reclaim_second_values(). Relaxed reads, from any
+     *          thread at any time: exact at a sequential point. All zero for bool.
      */
     [[nodiscard]] static SecondValueStats second_value_stats() noexcept;
 
@@ -443,17 +410,15 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     ///        outside a region: every thread's list.
     static void drain_candidates();
 
-    /// @brief resize_common()'s drain inside a region: the pass on this array's
-    ///        candidates only, under a read_reclaim::PassScope -- in the calling
-    ///        thread's list (an array resized by its owning thread), or in every
-    ///        rank's when other ranks queued chunks of it (a shared array, the
-    ///        team waiting). The other arrays' candidates stay queued, untouched
-    ///        (internal/own_candidates.h).
+    /// @brief resize_common()'s drain inside a region: the pass on this array's candidates
+    ///        only, under a read_reclaim::PassScope -- the calling thread's list, or every
+    ///        rank's when other ranks queued chunks of it (a shared array, the team
+    ///        waiting). Other arrays' candidates stay queued (internal/own_candidates.h).
     void drain_own_candidates();
 
     /// @brief compress()'s drain inside a region: this array's candidates in the calling
-    ///        thread's list only, shared array or not -- several threads may be there at once,
-    ///        each on its own array (as zero::Array's).
+    ///        thread's list only, several threads possibly each on its own array (as
+    ///        zero::Array's).
     void drain_calling_rank_candidates();
 
     /// @brief compress()'s scan, outside a region: every thread of @p team compresses the
@@ -476,9 +441,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     /**
      * @brief (Re)allocate storage at the current active geometry.
      *
-     * @details create()'s allocation WITHOUT identity/registration. Used by create(), and
-     *          by rechunk_to() to rebuild a registered, torn-down array at a new geometry
-     *          under the same array_id.
+     * @details create()'s allocation without identity/registration; rechunk_to() also uses
+     *          it to rebuild a torn-down array at a new geometry under the same array_id.
      *
      * @param sz element count to allocate for
      */
@@ -504,9 +468,8 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     /// @brief Storage teardown shared by clear() and rechunk_to().
     ///
     /// Everything clear() does except the size predictor: drain, stats (exit_census_ only),
-    /// terminal compression, buffer release, metadata reset. rechunk_to() must release storage through this same
-    /// (ledger-correct) path. In non-OMP builds it does NOT tear down the shared second_value
-    /// holder, so it does not affect other arrays.
+    /// terminal compression, buffer release, metadata reset. In non-OMP builds it does not
+    /// tear down the shared second_value holder, so other arrays are not affected.
     void clear_core();
 
     /**
@@ -519,11 +482,10 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      * @brief Take this array's reference on the second-value registry, once, as soon
      *        as it has chunks.
      * @details The registry is shared by every array of the zero_any family with element
-     *          type T and reference-counted (the last release frees everything). Given back
-     *          in clear_core() only if taken: an array built empty and grown by resize()
-     *          needs one too, and an empty array's teardown must not drop one it never took.
-     *          Registers this member's mark with the registry on the way, for
-     *          reclaim_second_values().
+     *          type T and reference-counted. Given back in clear_core() only if taken: an
+     *          array built empty and grown by resize() needs one, and an empty array's
+     *          teardown must not drop one it never took. Also registers this member's mark,
+     *          for reclaim_second_values().
      */
     void acquire_second_value_registry();
 
@@ -543,9 +505,9 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
     /**
      * @brief Mark phase of the second-value garbage collection: collect live buffers.
      *
-     * @details Scans every live zero_any::Array<T> through the shared registry and inserts the
-     *          second-value buffer pointer of each chunk compressed to its second value. Read-only:
-     *          safe at any quiescent point.
+     * @details Inserts, for every live zero_any::Array<T>, the second-value buffer pointer of
+     *          each chunk compressed to its second value. Read-only: safe at any quiescent
+     *          point.
      *
      * @param[out] live set the referenced second-value buffer pointers are inserted into
      * @see gc_mark_report for the reporting counterpart
@@ -560,18 +522,18 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 /**
  * @brief Chunked array whose chunks may each compress to their OWN second value.
  *
- * @details Same layout as zero_or_value::Array, but where zero_or_value::Array shares a SINGLE second value
- *          across the array, here every chunk registers its own (find-or-set), so a chunk
- *          compresses as soon as all its elements equal any one constant. Costs a per-chunk
- *          second-value table (zero_any::ProxySpec), garbage-collected through GlobalVecHolder.
+ * @details Same layout as zero_or_value::Array, but every chunk registers its own second value
+ *          (find-or-set), so a chunk compresses as soon as all its elements equal any one
+ *          constant. Costs a per-chunk second-value table (zero_any::ProxySpec),
+ *          garbage-collected through GlobalVecHolder.
  *
- *          Each array registers its address in zero_any::Proxy::array_registry to get a array_id,
- *          the index into every per-array metadata table. That registration is the array's
- *          identity: taken in pre_create_hook(), exchanged by rechunk_swap_identity(),
- *          released in the destructor.
+ *          The array's address is registered in zero_any::Proxy::array_registry for an
+ *          array_id, the index into every per-array metadata table: taken in
+ *          pre_create_hook(), exchanged by rechunk_swap_identity(), released in the
+ *          destructor.
  *
- *          All of it is ArrayImpl's, shared by the zero_any family; this class adds the
- *          constructors, the destructor and the assignments.
+ *          ArrayImpl holds the body; this class adds the constructors, the destructor and
+ *          the assignments.
  *
  * @tparam T        stored element type
  * @tparam IntType index type used for sizes and element positions
@@ -584,9 +546,8 @@ class Array : public ArrayImpl<Array<T, IntType>>
      * @brief Build an array of @p sz elements at the current active geometry.
      * @param sz initial element count; 0 by default, as std::vector (a fresh
      *           array is empty, so a push_back on it yields one element)
-     * @note May run inside a parallel region, for a work array of the calling
-     *       thread: construction and destruction take the library's cold-path
-     *       lock (internal/cold_path_lock.h), one array at a time.
+     * @note May run inside a parallel region, for a work array of the calling thread:
+     *       construction and destruction take the cold-path lock (internal/cold_path_lock.h).
      */
     explicit Array(IntType sz = 0)
     {
@@ -595,10 +556,8 @@ class Array : public ArrayImpl<Array<T, IntType>>
 
     // ── The copy family: deep, element by element ────────────────────────────
     //
-    // Never an alias of the source's buffers: ArrayChunkBase::copy_from reads every element
-    // through the source's gate and writes it through this array's proxy. All sequential.
-    // zero_any finds each chunk's second value by itself: only the CompressOnly list
-    // is carried over.
+    // All sequential. zero_any finds each chunk's second value by itself: only the
+    // CompressOnly list is carried over.
 
     /**
      * @brief Build an array of @p sz elements whose chunks compress only to T{}
@@ -623,14 +582,12 @@ class Array : public ArrayImpl<Array<T, IntType>>
     }
 
     /**
-     * @brief Move-construct: an empty array at the active geometry takes
-     *        @p other's chunks, geometry and identity -- the exchange of
-     *        swap() -- and @p other is left empty and valid.
-     * @details O(1) in the elements. Must be user-declared: the copy constructor and
-     *          move-assignment suppress the implicit one. Sequential context.
-     * @note noexcept, so std::vector moves arrays on reallocation. What can fail (the
-     *       registration, the deferred-write drain) fails only on memory exhaustion or a
-     *       corrupt registry, already fatal: std::terminate.
+     * @brief Move-construct: takes @p other's chunks, geometry and identity, as swap();
+     *        @p other is left empty and valid.
+     * @details O(1) in the elements. Must be user-declared, or a move would copy.
+     *          Sequential context.
+     * @note noexcept, so std::vector moves arrays on reallocation. Only memory exhaustion
+     *       or a corrupt registry can fail here: std::terminate.
      */
     Array(Array&& other) noexcept : Array(0)
     {
@@ -647,8 +604,7 @@ class Array : public ArrayImpl<Array<T, IntType>>
     }
 
     /// @brief Build an array holding the elements of @p il.
-    /// @details Not explicit, as std::vector's: `Array<T> a = {1, 2, 3};`, and a
-    ///          braced list as an argument or a return value.
+    /// @details Not explicit, as std::vector's.
     /// @param il Source values.
     Array(std::initializer_list<T> il) : Array(il.begin(), il.end()) {}
 
@@ -659,13 +615,10 @@ class Array : public ArrayImpl<Array<T, IntType>>
     }
 
     /**
-     * @brief Move-assign: this array's own contents are released (clear()),
-     *        then it takes @p other's -- chunks, geometry and identity, by the
-     *        same exchange as swap(); @p other is left empty and valid.
-     *        This array takes @p other's CompressOnly list, and @p other keeps none
-     *        (the exchange would hand it this array's old one).
-     * @details This array's old chunks are released first (candidates purged); the moved
-     *          chunks keep their metadata rows (array_id). Sequential context, as clear().
+     * @brief Move-assign: releases this array's contents (clear()), then takes @p other's
+     *        chunks, geometry and identity, as swap(); @p other is left empty and valid.
+     *        This array takes @p other's CompressOnly list, and @p other keeps none.
+     * @details The moved chunks keep their metadata rows (array_id). Sequential context.
      * @note noexcept, as the move constructor: a failure here terminates.
      */
     Array& operator=(Array&& other) noexcept;
