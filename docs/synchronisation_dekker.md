@@ -426,7 +426,7 @@ period** (the technique of RCU and epoch-based schemes):
 One `membarrier` per **pass**, not per chunk; the wait only covers reads already in
 flight (a few nanoseconds, barring preemption). Passes run between two regions do not
 need it: no user read is running then. Beyond `CHUNK_READ_RECLAIM_SLOTS`
-(1,024) reader threads, the following ones share a `seq_cst` counter, slower but correct.
+(1,024) reader threads alive at once, the following ones share a `seq_cst` counter, slower but correct.
 
 **Optimistic reads** (`chunk_config::optimistic_reads`: `CHUNK_OPTIMISTIC_READS`, on by default,
 in effect on x86-64 and AArch64 with the fast allocator, outside ThreadSanitizer). A pure read
@@ -510,7 +510,7 @@ is a protocol violation.
 | `CHUNK_WRITE_WAIT_MAX_YIELDS` | 64 | how long a writer waits for a compressor before deferring its write |
 | `CHUNK_COMPRESS_MAX_YIELDS` | 10,000 | how long a parked compressor waits before giving up its pass (0: give up at the first writer seen) |
 | `CHUNK_DEFERRED_DRAIN_THRESHOLD` | 4,096 | number of deferred writes of a rank beyond which it flushes its own queue |
-| `CHUNK_READ_RECLAIM_SLOTS` | 1,024 | number of reader threads that each have their own sequence number |
+| `CHUNK_READ_RECLAIM_SLOTS` | 1,024 | number of reader threads alive at once that each have their own sequence number (given back when the thread ends) |
 
 The environment variable `CHUNK_DEKKER` (`auto` by default) sets the form of the handshake (§4.3).
 

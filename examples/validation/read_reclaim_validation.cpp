@@ -129,8 +129,16 @@
 //   (CHUNK_TEST_PASS_DELAY_*, test_hooks.h). Check builds stop on the
 //   erasure itself (CHUNK_INVARIANT_FAILED in the pass); every build checks the
 //   read-backs and that the pool ends at 0.
+//
+// MODE `slots` (argument): a thread that ends gives its reader slot back
+//
+//   More threads than CHUNK_READ_RECLAIM_SLOTS, one after the other, each
+//   opening one announced section (ScanSection): every one must get a slot. A
+//   section opened by a thread_local destructor that runs after the slot's
+//   return must not use a slot.
 
 #include <atomic>      // std::atomic, std::memory_order
+#include <thread>      // std::thread (slots)
 #include <chrono>      // std::chrono::steady_clock, std::chrono::duration
 #include <cstdint>     // std::uint64_t
 #include <cstdlib>     // std::getenv, std::atol
@@ -563,6 +571,51 @@ int run_force(int team, double seconds)
     return bad_total ? 1 : 0;
 }
 
+/// @brief A read after the thread gave its slot back: built before the thread's
+///        first section, so destroyed after the slot's return.
+struct LateRead
+{
+    std::atomic<int>* with_slot = nullptr;
+
+    ~LateRead()
+    {
+        const shrink_array::read_reclaim::ScanSection late;
+        if (shrink_array::read_reclaim::t_slot != nullptr)
+        {
+            with_slot->fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+};
+
+int run_slots()
+{
+    namespace rr             = shrink_array::read_reclaim;
+    constexpr int    threads = rr::slot_count + 64;
+    std::atomic<int> without_slot{0};
+    std::atomic<int> late_with_slot{0};
+    for (int i = 0; i < threads; ++i)
+    {
+        std::thread(
+            [&]
+            {
+                thread_local LateRead late;
+                late.with_slot = &late_with_slot;
+                const rr::ScanSection scan;
+                if (rr::t_slot == nullptr)
+                {
+                    without_slot.fetch_add(1, std::memory_order_relaxed);
+                }
+            })
+            .join();
+    }
+    rr::wait_for_readers(); // returns: no section is left open
+    const long overflow = rr::g_overflow_readers.load(std::memory_order_relaxed);
+    const bool ok       = without_slot.load() == 0 && late_with_slot.load() == 0 && overflow == 0;
+    shrink_array::println(
+        "slots: {} threads, {} without a slot, {} late reads with a slot, overflow {}, {} slot(s) used: {}", threads,
+        without_slot.load(), late_with_slot.load(), overflow, rr::g_nslots.load(), ok ? "OK" : "FAILED");
+    return ok ? 0 : 1;
+}
 } // namespace
 
 int run(int argc, char** argv)
@@ -602,6 +655,10 @@ int run(int argc, char** argv)
     const long pollute        = env_long("READ_RECLAIM_POLLUTE", 4);
     test_hooks::read_delay_us = static_cast<unsigned>(env_long("READ_RECLAIM_DELAY_US", CHUNK_TEST_READ_DELAY_US));
 
+    if (argc > 1 && std::string_view(argv[1]) == "slots")
+    {
+        return run_slots();
+    }
     if (argc > 1 && std::string_view(argv[1]) == "compound")
     {
         return run_compound(team, writers, seconds, pollute);

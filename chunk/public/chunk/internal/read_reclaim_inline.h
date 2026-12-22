@@ -249,4 +249,18 @@ inline read_reclaim::PassScope::~PassScope()
     }
 }
 
+// ---------------------------------------------------------------------------
+// shrink_array::SlotReturn
+// ---------------------------------------------------------------------------
+
+inline read_reclaim::SlotReturn::~SlotReturn()
+{
+    if (ReaderSlot* slot = t_slot; slot != nullptr)
+    {
+        t_slot     = nullptr;
+        t_overflow = true;
+        slot->taken.store(false, std::memory_order_release);
+    }
+}
+
 } // namespace shrink_array

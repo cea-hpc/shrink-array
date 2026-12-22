@@ -720,6 +720,11 @@ foreach(_geom IN LISTS _rt_geometries)
         validation_add_test(${_base}_force ${_exe} ${_h} "8" force)
         validation_add_test(${_base}_remark ${_exe} ${_h} "8" remark)
         set(_reclaim_tests ${_base}_8thr ${_base}_bulk_8thr ${_base}_force_8thr ${_base}_remark_8thr)
+        # slots: threads that end give their reader slot back; variant-agnostic.
+        if (_vname STREQUAL "zero")
+          validation_add_test(${_base}_slots ${_exe} ${_h} "8" slots)
+          list(APPEND _reclaim_tests ${_base}_slots_8thr)
+        endif()
         # compound: op= on a chunk compressed to a second value, which zero has not.
         if (NOT _vname STREQUAL "zero")
           validation_add_test(${_base}_compound ${_exe} ${_h} "8" compound)

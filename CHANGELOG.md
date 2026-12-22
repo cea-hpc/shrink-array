@@ -362,6 +362,10 @@ the tag's checksum to the recipe.
 - `Runtime::force_compression()`: a thread reading while it ran could get a value the element
   never held. The buffers it releases now wait for the readers; with `CHUNK_PHASES=between` it
   does nothing inside a region, as `compress_all()`.
+  never held (audit C4). The buffers it releases now wait for the readers.
+- Threaded builds: a thread that ends gives its reader slot back (`CHUNK_READ_RECLAIM_SLOTS`, 1,024).
+  A program that had created more reading threads than that over its run, the std backend's or its
+  own, sent every later one through a shared counter, on which a compression pass could wait long.
 - Threaded builds: a compound write that changes nothing (`a[i] += 0` on a zero) no longer gives a
   compressed chunk a buffer because the thread has, or had, a deferred write on another chunk.
   `compress_all()` did not free these buffers, only `a.compress()` did.
