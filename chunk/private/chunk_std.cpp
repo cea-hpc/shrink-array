@@ -79,8 +79,8 @@ void ChunkPoolParallelInterface<true, Registry>::delete_list_block_chunk_free_it
 template <typename Registry>
 void ChunkPoolParallelInterface<true, Registry>::release_chunk_pools()
 {
-    // Both halves, in this order: the lists must be emptied before the
-    // containers holding them are released.
+    // Both halves, in this order: the lists are emptied of their buffers before
+    // their own storage is given back.
     clear_all_reuse_lists();
     delete_list_block_chunk_free_itself();
 }

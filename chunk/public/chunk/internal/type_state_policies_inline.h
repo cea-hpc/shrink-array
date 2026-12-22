@@ -760,15 +760,11 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list(int bucket)
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, true>::delete_list_block_chunk_free_itself()
 {
-    using Mgr = TypeState<ChunkT, T>;
-
-    if constexpr (IsSecondValueFamily<ChunkT, T>)
+    // Each rank's list gives its storage back; the container stays, so that an array
+    // built afterwards still parks on it.
+    for (auto& per_rank : TypeState<ChunkT, T>::reuse_list)
     {
-        Mgr::reuse_list.clear();
-    }
-    else
-    {
-        ChunkT<T>::Manager::get_reuse_list(0).clear();
+        std::vector<T*>().swap(per_rank.list);
     }
 }
 

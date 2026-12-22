@@ -512,6 +512,20 @@ int run(int argc, char** argv)
     release_chunk_pools();
     expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false, pools released",
            need_load_balance_reuse_list() ? 1 : 0, 0);
+
+    // An array built after release_chunk_pools(): its teardown still finds the lists to park on.
+    if constexpr (build_config::threaded)
+    {
+        {
+            Array<double> late(count);
+            materialise_all(late, count);
+        }
+        expect(Manager::reuse_pool_blocks() > 0, "an array destroyed after release_chunk_pools() parks its buffers",
+               static_cast<long>(Manager::reuse_pool_blocks()), 1);
+        release_chunk_pools();
+        expect(Manager::reuse_pool_blocks() == 0, "... and the next release_chunk_pools() frees them",
+               static_cast<long>(Manager::reuse_pool_blocks()), 0);
+    }
     Runtime::shutdown();
 
     println("\n[{}] {}", variant_name(),

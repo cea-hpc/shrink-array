@@ -330,6 +330,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- An array built after `release_chunk_pools()` (static geometry, `zero_or_value` and `zero_any`,
+  threaded builds) parks its buffers again: the call destroyed the per-thread lists themselves, and a
+  later array's buffers were pushed onto destroyed vectors. The lists now give their storage back and
+  stay usable.
+- Registering more than 64 (variant, element type) pairs: the larger table of managers is owned
+  before it is published. An allocation failure at that point left the readers a freed table.
 - A large array destroyed inside a parallel region (dynamic geometry, its own allocators) no longer
   leaves its set of allocators and reuse lists registered for the life of the process: the set is
   destroyed at the next array destruction or re-chunk outside a region.

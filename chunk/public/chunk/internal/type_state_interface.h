@@ -117,7 +117,8 @@ struct TypeStateParallelInterface<true>
     ///        every array's dirty bitset, so the next phase starts clean.
     virtual void destroy_after_flush() = 0;
 
-    /// @brief Destroy the per-thread free-list containers themselves (teardown).
+    /// @brief Give back the storage of the per-thread free lists, emptied before
+    ///        (teardown). The lists stay usable.
     virtual void delete_list_block_chunk_free_itself() = 0;
 
     /// @brief Would load_balance_reuse_list() be worth calling?
