@@ -231,7 +231,7 @@ int run(int argc, char** argv)
     if constexpr (!build_config::any_check)
     {
         println("[{}] not a check build: the stale-proxy check is compiled out, nothing to test", variant_name());
-        return 0;
+        return 77;
     }
 
     int fails = 0;
