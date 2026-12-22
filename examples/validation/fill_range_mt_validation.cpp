@@ -33,16 +33,19 @@
  *          per-round values, so chunks materialise, return to a constant and
  *          get compressed (write-path compressions, and an explicit pass every
  *          few rounds) while the fills run. Every round ends with a full
- *          comparison against the reference.
+ *          comparison against the reference. Then, zero_any only, a fill whose
+ *          span completes a uniform chunk must queue it
+ *          (run_partial_span_queueing()).
  *
  *          Usage: fill_range_mt_validation [N] [rounds]
  *                 fill_range_mt_validation N perf   -- throughput, element loop
  *                                                      vs fill_range_mt and vs
  *                                                      copy_range_mt
+ *          Exit status: 0 when every check holds.
  */
 
 #include <chrono>  // std::chrono::steady_clock, std::chrono::duration
-#include <complex> // std::complex: an element type without relaxed access
+#include <complex> // std::complex (run_partial_span_queueing)
 #include <cstring> // std::strcmp
 #include <vector>  // std::vector
 
@@ -237,13 +240,12 @@ static int run_validation(long count, int rounds)
     return bad ? 1 : 0;
 }
 
-// zero_any, an element type without relaxed element access (std::complex<double>):
-// store_range_mt stores it plain and queues a chunk on the span's own values. A
-// span that does not cover its chunk -- the end of a range off a chunk boundary --
-// may still complete it: the chunk below is all 0 but its last element, and a fill
-// of 0 starting at that element (a one-element span in it, the rest in the next
-// chunk) leaves it uniform. It must be queued, so the end of the phase compresses
-// it. Before, only a whole-chunk span was, and the chunk stayed materialised.
+// zero_any, std::complex<double>: store_range_mt() stores it part by part through
+// relaxed atomics (relaxed_element_stores_v). A span that does not cover its chunk --
+// the end of a range off a chunk boundary -- may still complete it: the chunk below is
+// all 0 but its last element, and a fill of 0 starting at that element (a one-element
+// span in it, the rest in the next chunk) leaves it uniform. It must be queued, so that
+// the end of the phase compresses it.
 static int run_partial_span_queueing()
 {
     if constexpr (!chunk_config::use_zero_any)
@@ -297,10 +299,10 @@ static int run_partial_span_queueing()
     }
 }
 
-// Perf blocks: half the smallest chunk this bench builds (64), with values
-// alternating between neighbours, so no chunk is ever uniform -- a uniform
-// zero_any chunk compresses to its second value, and the timings would then
-// measure compression churn instead of writes.
+// Perf blocks: half of 64, the smallest usual chunk, with values alternating
+// between neighbours, so no chunk is ever uniform -- a uniform zero_any chunk
+// compresses to its second value, and the timings would then measure
+// compression churn instead of writes.
 constexpr long perf_blk = 32;
 
 static void run_perf(long count)

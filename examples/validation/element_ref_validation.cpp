@@ -21,8 +21,8 @@
 //     operators, ++/--, unary operators, arithmetic with scalars and complex
 //     values, comparisons both ways and between two elements, os << a[i],
 //     push_back / emplace_back, at() / front() / back() -- compiles, and
-//     leaves the values std::vector would. Exit 0, or 1 with the first
-//     mismatch.
+//     leaves the values std::vector would. Exit 0, or 1 with every mismatch
+//     printed.
 //   - Built with ELEMENT_REF_CASE=N (1..8): one misuse of a NAMED element proxy
 //     (`auto v = a[i];` then v used), which must NOT compile. The ctest builds
 //     the object target and passes when the compiler output carries the
@@ -30,7 +30,8 @@
 //     compiler itself (chunk_hardening's -Werror=conditionally-supported for
 //     GCC, an error by default for clang).
 //
-// Run by ctest; the variant comes from the CHUNK_VARIANT_* macro of the target.
+// Run by ctest; the variant comes from the CHUNK_VARIANT_* macro of the target
+// (zero_any for the misuses).
 
 #include <complex>     // std::complex<double>
 #include <cstdio>      // std::printf, std::fprintf
@@ -157,7 +158,7 @@ int usage()
     return fails != 0 ? 1 : 0;
 }
 #else
-// One misuse per build: each must fail to compile with the ElementRef message.
+// One misuse per build: each must fail to compile, 1 to 8 with the ElementRef message.
 void misuse()
 {
     Array<double> arr(10);

@@ -27,7 +27,8 @@
 //
 //   values    after each region, every element reads back what a std::vector does;
 //   no pass   the regions compress nothing: no chunk's buffer is given back
-//             before the program asks;
+//             before the program asks (not checked under OMPT, which compresses
+//             at each region's end);
 //   compress  compress_all(), then an array's own compress(), give back the
 //             buffer of every uniform chunk, and of those only;
 //   region    compress() called in a region does nothing: no write of another
@@ -39,7 +40,8 @@
 // (gomp_region_end.cpp with libgomp, OMPT) and compresses there; the uniform
 // chunks must be folded after each one. Skipped (77) where it cannot.
 //
-// Skipped (77) in the default builds. `--anyway` runs it there: it must fail.
+// Skipped (77) in the builds with embedded compression. `--anyway` runs it there:
+// it must fail where the program has to make the phase calls.
 // ============================================================================
 
 #include <atomic>  // std::atomic
@@ -94,7 +96,7 @@ int value(int round, int index)
 void write_round(Array<int>& arr, std::vector<int>& ref, int round)
 {
     [[maybe_unused]] const int team  = 2 + (round * 5) % 7;  // 2 to 8 threads
-    [[maybe_unused]] const int sched = 1 << (4 + round % 5); // below a chunk: several threads share one
+    [[maybe_unused]] const int sched = 1 << (4 + round % 5); // 16 to 256: several threads share most chunks
 
 #pragma omp parallel for num_threads(team) schedule(static, sched)
     for (int i = 0; i < n_items; ++i)

@@ -1042,7 +1042,7 @@ add_test(NAME team_sync_validation COMMAND team_sync_validation)
 set_property(TEST team_sync_validation PROPERTY LABELS validation)
 
 # --- flat_address_set_validation: the flat set of SlabArena's live slabs
-# (fast_allocators/internal/flat_address_set.h) against std::unordered_set:
+# (fast_allocators/internal/flat_address_set.h) against std::unordered_map:
 # random inserts / erases / lookups, growth, erase-all-then-refill.
 # `--bench [n]` times both. Header-only.
 add_executable(flat_address_set_validation flat_address_set_validation.cpp)

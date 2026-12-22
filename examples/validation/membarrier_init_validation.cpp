@@ -41,9 +41,8 @@
 //
 // The count is the check: the race leaves no other trace a test could rely
 // on, and ThreadSanitizer misses it here (the constructors' cold-path lock
-// orders the threads around their short bodies). Before the fix, every one
-// of the eight threads ran the body, on every run. Serial
-// builds have no policy to initialise: 77 = skipped.
+// orders the threads around their short bodies). Serial builds have no policy
+// to initialise: 77 = skipped. Otherwise exit 0 when every check holds, 1 if not.
 // ============================================================================
 
 #include <atomic>     // std::memory_order_acquire

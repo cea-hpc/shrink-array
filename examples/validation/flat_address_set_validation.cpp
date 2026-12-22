@@ -21,13 +21,15 @@
 //   1. random inserts, erases and lookups of slab-aligned addresses (the
 //      arena's case: 64 KiB alignment, low bits zero), every result compared,
 //      and every tag (log2 of the slab size) as it was inserted;
-//   2. the same at the least alignment a key may have (FlatAddressSet::tag_align);
+//   2. the same at the least alignment a key may have (FlatAddressSet::tag_align),
+//      and at twice that;
 //   3. growth from an empty table, then erase everything, then refill: the
 //      backward-shift erase must leave no chain broken;
-//   4. dense runs of consecutive slabs (one region carved back to back).
+//   4. reserve_more(n) keeps the keys, and the next n insert() succeed;
+//   5. dense runs of consecutive slabs (one region carved back to back).
 //
 // `--bench [n]`: insert then erase n slab addresses, both containers.
-// Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 // ============================================================================
 
 #include <chrono>        // std::chrono::steady_clock (--bench)
