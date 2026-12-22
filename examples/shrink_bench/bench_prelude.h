@@ -18,8 +18,8 @@
 
 // Central include-order / variant-macro prelude for the shrink_bench bench.
 //
-// Every bench TU must include this header first (before anything else that
-// pulls chunk/* transitively). It:
+// Every bench TU includes this header, directly or through another bench
+// header. It:
 //   1. defines BZIP2 by default (unless already defined by the build system),
 //   2. pulls the base chunk headers in the correct order,
 //   3. derives SHRINK_ARRAY (the loop pragmas) from the variant macros
@@ -38,14 +38,11 @@
 #endif
 
 #ifdef _OPENMP
-    #include <omp.h> // omp_get_max_threads (shrink_bench.cpp)
+    #include <omp.h> // the OpenMP API, for chunk/* (no bench file calls it directly)
 #endif
 
-// Standard library headers that chunk/* transitively assumes but does not
-// always #include itself. Pulling them in here (before chunk/*) makes the
-// bench TUs portable across libstdc++ (looser transitive includes) and
-// libc++ (stricter). If chunk/* gets its own hygiene pass later, this
-// block becomes redundant and can be trimmed.
+// The standard library headers chunk/* and the bench TUs use, before chunk/*:
+// libc++ includes less transitively than libstdc++.
 #include <algorithm>   // std::max (bench_sched_for); for chunk/*, see above
 #include <array>       // std::array, for chunk/*
 #include <atomic>      // std::atomic, for chunk/*
@@ -103,7 +100,7 @@
 // `simd:` schedule MODIFIER rounds chunks to the vector width -- so the
 // thread-to-iteration mapping the nowait argument relies on is unchanged.
 //
-// The reduction variant carries the accumulators' reduction clause in BOTH
+// The reduction variant carries the accumulators' reduction clause in both
 // builds: a worksharing reduction must be on a variable shared in the
 // region (OpenMP forbids a `for simd` reduction on a private one, e.g. a
 // reduction variable of the enclosing `parallel`), so the region declares
@@ -116,9 +113,9 @@
 // the check-mode checksums stay comparable with a shrink build's.
 //
 // BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR is the same worksharing loop with no
-// `simd` in either build. No phase uses the BENCH_OMP_FOR_* macros any more:
-// the loops are Team's calls, and bench_par::for_static_vec() below makes the
-// same simd / no-simd split.
+// `simd` in either build. The BENCH_OMP_FOR_* macros are the OpenMP side of
+// bench_par.h's BENCH_FOR_* loop macros. The phases use Team's calls instead,
+// and bench_par::for_static_vec() below makes the same simd / no-simd split.
 #define BENCH_PRAGMA_STR(x) _Pragma(#x)
 #define BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR _Pragma("omp for schedule(static) nowait")
 #define BENCH_OMP_FOR_STATIC_NOWAIT_RED_SCALAR(...) BENCH_PRAGMA_STR(omp for schedule(static) nowait reduction(+ : __VA_ARGS__))
@@ -164,25 +161,26 @@ void for_static_vec(Team& team, Int first, Int last, Body&& body)
 
 // ── Round-robin, chunk-aligned schedule for index-dependent loops ───────────
 //
-// schedule(static) hands each thread ONE contiguous slice, so a loop whose
+// schedule(static) hands each thread one contiguous slice, so a loop whose
 // work per element depends on the index (heavy only above some threshold, or
-// on the last 10%) loads a few adjacent threads. The _BLOCK_ macros deal
-// blocks of sched_blk iterations round-robin instead, over [sched_base, end):
-// sched_base is start rounded DOWN to a multiple of the block, and the loop
-// skips the indices below start, so every block boundary is a multiple of the
-// block size. Blocks SMALLER than a chunk are fine and faster here: a chunk is
-// then written by several threads, but the finer round-robin balances better,
-// and that dominates (see the measurements below). Every loop of a region that reads back what another wrote
-// must use the SAME sched_blk and the SAME bounds: that is the condition under
-// which OpenMP gives a thread the same iterations in each.
+// on the last 10%) loads a few adjacent threads. Team::for_static_chunks() with
+// bench_par::block(sched_blk), and the _BLOCK_ macros, deal blocks of sched_blk
+// iterations round-robin instead, over [sched_base, end): sched_base is start
+// rounded down to a multiple of the block, and the loop skips the indices below
+// start, so every block boundary is a multiple of the block size. Blocks smaller
+// than a chunk are fine and faster here: a chunk is then written by several
+// threads, but the finer round-robin balances better, and that dominates (see
+// the measurements below). Every loop of a region that reads back what another
+// wrote must use the same sched_blk and the same bounds: that is the condition
+// under which a thread gets the same iterations in each.
 //
 // BENCH_SCHED_BLOCK (environment, read once): unset -> 64; N -> N rounded up
-// to a power of two; 0 -> the previous contiguous slices (no alignment).
+// to a power of two; 0 -> contiguous slices (no alignment).
 // 64 threads, --mode perf, 5 runs each:
 //                      0 (slices)   64       128      256      512      1024
 //   zero_or_value_256  18.33 s   9.33 s   9.48 s  10.07 s
 //   zero_any_dyn                 12.02 s  12.10 s  12.56 s  13.69 s  16.12 s
-// (the 0 column predates later library fixes; compare within a row.)
+// (the 0 column comes from another version of the library: indicative only.)
 //
 // The macros name a local `sched_blk`; declare it with bench_sched_for().
 #define BENCH_OMP_FOR_BLOCK_NOWAIT_SCALAR _Pragma("omp for schedule(static, sched_blk) nowait")
@@ -221,7 +219,7 @@ struct BenchSched
     Int base; ///< first iteration: start rounded down to a multiple of blk
 };
 
-/// @brief The schedule of a [start, end) loop; call it BEFORE the parallel
+/// @brief The schedule of a [start, end) loop; call it before the parallel
 ///        region, so that every thread uses the same values.
 inline BenchSched bench_sched_for(Int start, Int end) noexcept
 {
@@ -244,7 +242,7 @@ namespace build_config = shrink_array::build_config;
 namespace chunk_config = shrink_array::chunk_config;
 
 #if defined CHUNK_VARIANT_ZERO
-    #include "chunk/zero_array.h" // zero::Array (the CHUNK variant)
+    #include "chunk/zero_array.h" // zero::Array (the zero variant)
 #elif defined CHUNK_VARIANT_ZERO_OR_VALUE
     #include "chunk/zero_or_value_array.h" // zero_or_value::Array (the zero_or_value variant)
 #elif defined CHUNK_VARIANT_ZERO_ANY

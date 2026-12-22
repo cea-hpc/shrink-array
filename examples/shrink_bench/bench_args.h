@@ -16,11 +16,7 @@
 
 /**
  * @file bench_args.h
- * @brief Command-line parsing, out of main().
- *
- * Nothing here touches the workload: it turns argv into a handful of settings
- * and stops. It was the first eighty lines of main() and the last thing a
- * reader looking for the benchmark wanted to wade through.
+ * @brief Command-line parsing: argv turned into a handful of settings.
  */
 
 #pragma once
@@ -30,20 +26,20 @@
 #include "bench_int.h" // Int: the sizes this struct carries
 
 /// @brief array_mask's default size, as a fraction of sz (--mask_scale sets it).
-/// @details 1/32. Its per-iteration update writes ~1/16 of the random and
-///          scattered blocks and 1/32 of the constant segments, element by
-///          element through the proxies in a zero / zero_any build: at the
-///          8 x sz it was created with (capped at 2^31 in the 32-bit builds) it
-///          took ~75% of a 43 s zero_any run (64 threads) that is ~7 s without it.
+/// @details 1/32. Its per-iteration update visits ~1/16 of the random and
+///          scattered blocks and rewrites 1/32 of the constant segments, element
+///          by element through the proxies in a zero / zero_any build: at 8 x sz
+///          (capped at 2^31 in the 32-bit builds) it takes ~75% of a 43 s
+///          zero_any run (64 threads) that is ~7 s without it.
 ///          1/32 keeps thousands of 4096-element segments of each kind.
 inline constexpr double bench_mask_default_scale = 1.0 / 32.0;
 
 /// @brief array_conn's default size, as a fraction of sz (--conn_scale sets it).
 /// @details 1/32. Each iteration gathers and renumbers one band of rows in 16,
-///          dense, through the proxies: at sz (its size when it came in) it
-///          took ~87% of a run -- zero_any, 8 threads, --divisor 2: 64.8 s
-///          with it, 8.4 s without (GCC 16; 140 s against 19 s with icpx) --
-///          and hid every other phase. 1/32 still keeps thousands of rows.
+///          dense, through the proxies: at sz it takes ~87% of a run -- zero_any,
+///          8 threads, --divisor 2: 64.8 s with it, 8.4 s without (GCC 16; 140 s
+///          against 19 s with icpx) -- and hides every other phase. 1/32 still
+///          keeps thousands of rows.
 inline constexpr double bench_conn_default_scale = 1.0 / 32.0;
 
 /// @brief Everything the command line can set.
@@ -56,8 +52,8 @@ struct BenchArgs
     /// match never decompresses anything.
     bool compress_v = false;
     /// --checksum_only: the vector baseline writes the "_check_sum" files only, no
-    /// data. A shrink run then passes or fails on the checksum alone (bit-exact: the
-    /// element fallback's 1e-10 / 1e-6 tolerance is gone) and aborts on a miss.
+    /// data. A shrink run then passes or fails on the checksum alone (bit-exact:
+    /// without the element comparison's 1e-10 / 1e-6 tolerance) and aborts on a miss.
     bool checksum_only = false;
     bool write_trace   = false; ///< --write_trace
     bool read_trace    = false; ///< --read_trace
@@ -66,35 +62,32 @@ struct BenchArgs
     /// that uses it (shrink_bench.cpp, run_prealloc_checks).
     bool test_prealloc = false;
     /// --no_struct: leave out the two struct arrays (Point3, Cell; bench_struct.h).
-    /// They add 32 bytes per element to the std::vector baseline (+35 % of its
+    /// They add 32 bytes per element to the std::vector baseline (~30 % of its
     /// memory, +28 % of its wall at 6 threads) and ~9 % to a chunk build's
-    /// wall: this is the flag for a run that must compare with the campaigns
-    /// made before they existed. Their arrays are then of size 1 and their
-    /// phases, checks, stats and checksums are skipped.
+    /// wall: the flag for a run that must compare with campaigns without them.
+    /// The two arrays are then of size 1 and their phases, checks, stats and
+    /// checksums are skipped.
     bool no_struct = false;
     /// --no_mask: leave out array_mask, the large bool array of random masks and
     /// scattered flags (bench_phase_mask.cpp) -- for a run that must compare
-    /// with the campaigns made before it existed. Its array is then of size 1
-    /// and its phases, check and compression are skipped.
+    /// with campaigns without it. It is then of size 1 and its phases, check,
+    /// stats and compression are skipped.
     bool no_mask = false;
     /// --mask_scale: array_mask holds mask_scale * sz bools (a real factor, like
-    /// --multiply). Default bench_mask_default_scale; 8 is the size array_mask
-    /// was created with.
+    /// --multiply). Default bench_mask_default_scale.
     double mask_scale = bench_mask_default_scale;
     /// --conn_scale: array_conn holds about conn_scale * sz ints, whole rows (a
-    /// real factor). Default bench_conn_default_scale; 1 is the size array_conn
-    /// came in with.
+    /// real factor). Default bench_conn_default_scale.
     double conn_scale = bench_conn_default_scale;
     /// --no_conn: leave out array_conn, the mesh connectivity (bench_phase_conn.cpp)
-    /// -- for a run that must compare with the campaigns made before it existed.
-    /// Its array is then of size 1 and its phases, check and compression are
-    /// skipped.
+    /// -- for a run that must compare with campaigns without it. It is then of
+    /// size 1 and its phases, check, stats, checksum and compression are skipped.
     bool no_conn = false;
 
     double multiply_factor = 1.0; ///< --multiply (a real factor)
     double divisor_factor  = 1.0; ///< --divisor (a real factor, like --multiply)
 
-    /// --iter_max. 2000 by default.
+    /// --iter_max: the iterations of a perf run (a check run stops earlier, get_iter_stop()).
     Int iter_max_arg = 2000;
 
     /// @name Adaptive re-chunk (dyn builds; the others ignore them)
@@ -105,9 +98,9 @@ struct BenchArgs
     /// --advisor_period: iterations between two advisor passes; 0: no advisor;
     /// -1 (not given): max(10, iter_max / 20).
     Int advisor_period = -1;
-    /// --advise_five: hand the decider only the five historical arrays (arr1,
-    /// arr2, array_short, array_complex, array_point), for runs that must compare with
-    /// the campaigns made before the others were advised.
+    /// --advise_five: hand the decider only arr1, arr2, array_short, array_complex
+    /// and array_point (and array_mask in a zero_or_value build), for runs that must
+    /// compare with campaigns that advised only those.
     bool advise_five = false;
     /// --advise_bool: hand array_bool and array_bool_bits to the decider too. Off by
     /// default: both stay at their birth geometry, so that the two bool

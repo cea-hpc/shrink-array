@@ -19,13 +19,12 @@
 #include <type_traits> // remove_cvref_t (diagnostic printing)
 
 // NOTE (dynamic builds): every chunk-geometry computation in the diagnostic
-// paths below MUST come from the array under inspection (data_check.chunk_size():
+// paths below must come from the array under inspection (data_check.chunk_size():
 // k / chunk_size(), k % chunk_size()), never from the compile-time globals
-// (static_chunk_size, static_chunk_shift...). In CHUNK_DYNAMIC runs the
-// effective size (chunk_dyn_size, e.g. 512) differs from the compile-time
-// default (64): the static shift over-indexes get_chunk_list() (libstdc++ assert
-// in the mismatch report) and the static loop bounds only scan the first 64
-// values of a 512-wide chunk.
+// (static_chunk_size, static_chunk_shift...). The size of a CHUNK_DYNAMIC array
+// (chunk_dyn_size, then its re-chunks: 512 say) differs from the compile-time
+// default (64): the static shift would over-index get_chunk_list(), and the
+// static loop bounds would scan the first 64 values of a 512-wide chunk only.
 
 
 #include "bench_prelude.h" // Int, UInt, chunk_config::
@@ -87,13 +86,6 @@ void compress_file(const std::string& source_file, const std::string& dest_file)
 /// @param dest_file Decompressed output.
 void decompress_file(const std::string& source_file, const std::string& dest_file);
 
-// -----------------------------------------------------------------------------
-// write_binary_file<Vec> — dump a plain std::vector to disk as raw bytes
-// alongside a companion checksum file. Compresses (zstd, else bzip2) only when
-// no_compress is null (--compress / COMPRESS=1).  Aborts on non-vector Vec
-// (chunk arrays cannot be written directly, they need to be materialised
-// first — not implemented).
-// -----------------------------------------------------------------------------
 // Compacted run-length dump of a value sequence. Runs longer than 2 elements
 // are rendered as "v ...xN... v" (N = run length — keeping the count visible
 // is deliberate: a 64-long run and a 512-long run must not look alike when
@@ -138,16 +130,18 @@ static void log_values_compacted(Sink&& sink, Fmt&& fmt, const T* values, UInt c
     sink("\n");
 }
 
-/// @brief Write @p data to @p filename as raw bytes and @p checksum to "<filename>_check_sum", then, unless
-///        @p no_compress is set, compress it to compressed_name() (see the comment above log_values_compacted()).
+/// @brief Write @p data to @p filename as raw bytes and @p checksum to "<filename>_check_sum",
+///        then, unless @p no_compress is set, compress the data to compressed_name() and remove
+///        the uncompressed file.
 /// @param filename Output file.
-/// @param data std::vector to write; any other type aborts.
+/// @param data std::vector to write; any other type aborts (a chunk array would have to be
+///        materialised first: not implemented).
 /// @param checksum Value written to the checksum file.
 /// @param special_writing true, with bool or short elements: write each element as one bool.
-/// @param no_compress Non-null: skip the compression.
+/// @param no_compress Non-null (no --compress / COMPRESS): skip the compression.
 /// @param checksum_only true (--checksum_only): write the checksum file alone. The data
-///        file and its compressed copy are not written, and stale copies left by an earlier full
-///        reference are removed, so a later checksum miss cannot be compared against
+///        file and its compressed copy are not written, and stale copies left by an earlier
+///        full reference are removed, so a later checksum miss cannot be compared against
 ///        data from another oracle (read_check_binary_file then aborts).
 template <typename Vec>
 void write_binary_file(const std::string& filename,
@@ -209,7 +203,7 @@ void write_binary_file(const std::string& filename,
         file_check_sum.write(reinterpret_cast<const char*>(&checksum), sizeof(uint64_t));
         file_check_sum.close();
 
-        // Because we use short for bool...
+        // short: the baseline's array_bool. One byte per bool, as a shrink build reads it.
         if constexpr (std::is_same_v<T, bool> || std::is_same_v<T, short>)
         {
             if (special_writing)
@@ -260,11 +254,10 @@ void write_binary_file(const std::string& filename,
 // -----------------------------------------------------------------------------
 // read_check_binary_file<Vec> — read back a bench dump written by
 // write_binary_file() and cross-check it against `data_check`, which may
-// be either a std::vector or a chunk array.  When the checksum mismatches,
-// the raw data is uncompressed and compared element-by-element; the first
-// diverging element triggers a detailed dump of the chunk state (in a shrink
-// build only -- the dump is `if constexpr`-guarded on a dependent object, not
-// compiled out by the preprocessor) and calls std::abort().
+// be either a std::vector or a chunk array.  When the checksum mismatches (or
+// under read_trace), the raw data is uncompressed and compared
+// element-by-element; the first diverging element triggers a detailed dump of
+// the chunk state (in a shrink build only) and calls std::abort().
 //
 // Trace mode:
 //   - write_trace=true : dump the (idx, k) coordinate of the first divergence
@@ -377,19 +370,13 @@ void read_check_binary_file(Int                idx,
         }
     };
 
-    // No directive: the whole lambda lives inside template <typename Vec>
-    // read_check_binary_file, so every data_check.* call below is DEPENDENT and
-    // the `if constexpr` inside it is genuinely not instantiated for a
-    // std::vector Vec. It is unused there -- io_res == 2 is unreachable without
-    // a shrink build -- hence [[maybe_unused]]. Capture-default rather than a
-    // list for the same reason: format_val is only named in that discarded
-    // branch, and an explicit capture that the std::vector instantiation
-    // never reads draws -Wunused-lambda-capture from clang.
+    // Capture-default rather than a list: format_val is only named in the branch
+    // discarded for a std::vector Vec, and an explicit capture that this
+    // instantiation never reads draws -Wunused-lambda-capture from clang.
     [[maybe_unused]]
     const auto lbd_check_trace = [&](std::ifstream& trace_file, Int index, auto& value)
     {
-        // The body as a whole, not statement by statement: everything below
-        // reads data_check, whose type is the DEPENDENT template parameter, so
+        // Everything below reads data_check, whose type is the template parameter:
         // for a std::vector Vec none of it is instantiated.
         if constexpr (chunk_config::is_shrink_enabled)
         {
@@ -441,9 +428,6 @@ void read_check_binary_file(Int                idx,
                     is_first_value = true;
                     break;
                 }
-                // Pure text search on the trace line -- no variant API at all -- and the
-                // enclosing lambda is generic, so the guard was never more than an
-                // `if constexpr` written with the preprocessor.
                 if constexpr (chunk_config::use_second_value)
                 {
                     if (line.find("is_second_value") != std::string::npos)
@@ -458,9 +442,8 @@ void read_check_binary_file(Int                idx,
 
             const bool is_first = chunk_t.is_first_value();
 
-            // false everywhere but zero_or_value, exactly as the #else branch gave --
-            // and for a zero_any-family array in a zero_or_value build (array_conn's
-            // pattern::Array): as in a zero_any build.
+            // Computed for zero_or_value's own arrays only: stays false in the zero_any
+            // family, array_conn's pattern::Array in a zero_or_value build included.
             bool is_second = false;
             if constexpr (chunk_config::use_zero_or_value &&
                           !shrink_array::is_zero_any_family_v<std::remove_cvref_t<decltype(chunk_t)>>)
@@ -670,13 +653,10 @@ void read_check_binary_file(Int                idx,
                     trace_file_write << k << "\n";
                 }
 
-                // Usage in your code
                 log_message(full_array_name + " not equal! read: " + std::to_string(value) +
                             " != " + std::to_string(data_check[k]) + "\n");
 
                 std::cerr << "iteration: " + std::to_string(idx) + "\n";
-                // One `if constexpr` over both former blocks: the zero_or_value one below
-                // reads chunk_t, declared here, so they cannot be split.
                 if constexpr (chunk_config::is_shrink_enabled)
                 {
                     const Int chunk_index = k / static_cast<Int>(data_check.chunk_size());
@@ -817,11 +797,11 @@ void read_check_binary_file(Int                idx,
 
                 if constexpr (std::is_same_v<T, double>)
                 {
-                    log_message(std::string("")); // Reset stream flags handled below if needed
+                    log_message(std::string(""));
                 }
                 if constexpr (std::is_same_v<T, float>)
                 {
-                    log_message(std::string("")); // Same as above
+                    log_message(std::string(""));
                 }
 
                 // unsigned char goes through operator<< as a CHARACTER: a mismatch
@@ -854,8 +834,6 @@ void read_check_binary_file(Int                idx,
                     log_message("chunk number        : " + std::to_string(chunk_index) + "\n");
                     const Int elem_offset = k % static_cast<Int>(data_check.chunk_size());
                     log_message("number inside chunk : " + std::to_string(elem_offset) + "\n");
-
-                    // Detect whether a type is an atomic of a pointer, regardless of the pointed-to type
 
                     T* raw_ptr = nullptr;
 
@@ -919,9 +897,8 @@ void read_check_binary_file(Int                idx,
                             log_values_compacted(log_message, format_val, vals, data_check.chunk_size());
                         }
                     }
-                    // IIFE: the two spellings of is_second_value cannot each be an
-                    // `else if` condition. We are inside a function template, so the
-                    // discarded branch is not instantiated.
+                    // An immediately invoked lambda: the two spellings of is_second_value
+                    // cannot each be an `else if` condition.
                     else if (
                         [&]
                         {
@@ -965,8 +942,7 @@ void read_check_binary_file(Int                idx,
 
                         if constexpr (chunk_config::use_zero_any)
                         {
-                            const T* m_ptr_const_values =
-                                chunk_t.values_load(); // a second-value chunk reads from its array
+                            const T* m_ptr_const_values = chunk_t.values_load(); // an identifier's address, not values
                             log_message("\nsecond_value_buffer_ contain : ");
                             log_values_compacted(log_message, format_val, m_ptr_const_values, data_check.chunk_size());
                         }

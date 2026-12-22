@@ -35,7 +35,7 @@
  *
  * @note The 64-bit build is a PERF instrument first: its targets are not
  *       registered with ctest. `--mode check` works on it, against the
- *       reference files (data_array*) of the 32-bit vector_check of the same
+ *       reference files (data_arr*) of the 32-bit vector_check of the same
  *       configuration -- element values, independent of Int -- so a check
  *       there asserts that 64-bit indices give the 32-bit results
  *       (python/bench_and_test.py runs a few, INT64_CHECK_VARIANTS).

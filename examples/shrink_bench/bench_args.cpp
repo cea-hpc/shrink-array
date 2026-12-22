@@ -32,7 +32,7 @@ namespace
 {
 /// @brief The whole of @p text as a base-10 Int, or exit(1) naming @p opt.
 /// @details std::stoi alone reads the leading digits and drops the rest
-///          ("1.9999999" gave 1) and throws on garbage or overflow.
+///          ("1.9999999" gives 1) and throws on garbage or overflow.
 Int parse_int_arg(const char* opt, const char* text)
 {
     try
@@ -111,7 +111,6 @@ BenchArgs parse_bench_args(int argc, char* argv[])
     double mask_scale    = bench_mask_default_scale; // --mask_scale: array_mask's size / sz (bench_args.h)
     double conn_scale    = bench_conn_default_scale; // --conn_scale: array_conn's size / sz (bench_args.h)
 
-    // Nouveaux facteurs
     double multiply_factor = 1.0;
     double divisor_factor  = 1.0;
 
@@ -182,7 +181,6 @@ BenchArgs parse_bench_args(int argc, char* argv[])
             }
             else if (arg == "--mode")
             {
-                // check / perf: one binary, the mode chosen here.
                 const std::string mode = next_value();
                 if (mode == "perf")
                 {
@@ -207,9 +205,6 @@ BenchArgs parse_bench_args(int argc, char* argv[])
                 else
                 {
                     std::cerr << "error: unknown --mode '" << mode << "' (expected check or perf)\n";
-                    // exit, not return: this function returns a BenchArgs,
-                    // and the other error paths of this loop already leave
-                    // this way.
                     std::exit(1);
                 }
             }
@@ -302,8 +297,6 @@ BenchArgs parse_bench_args(int argc, char* argv[])
                 print_help();
                 std::exit(0);
             }
-            // No "Recognized argument" echo: one stdout line per flag was noise
-            // in the output the scripts parse, and the command line says it.
         }
         else
         {

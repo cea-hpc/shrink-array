@@ -26,7 +26,7 @@
 ///    element, builds the new one and assigns it;
 ///  - no `simd` on the std::vector baseline's loops (Team::for_static, not
 ///    for_static_vec): a store of a 24-byte struct is not what LLVM
-///    vectorises, and asking for it only drew a -Wpass-failed per loop;
+///    vectorises, and asking for it only draws a -Wpass-failed per loop;
 ///  - the reduction is on a double built from the members, since a struct
 ///    is not a reduction type.
 
@@ -107,8 +107,7 @@ void bench_phase_struct_fill(BenchArrays& bench_arr)
 // array_threshold1[iter], a run of the second value up to array_threshold2[iter], and the rest
 // updated from its current value -- so that every iteration re-creates runs
 // the pass can take AND overwrites some it took. Then a read-only sweep of
-// the window into point_sum, twice the reads of the writes, as the other
-// compute loops do.
+// the window into point_sum, as the other compute loops do.
 void bench_phase_struct_compute(BenchArrays&            bench_arr,
                                 Int                     iter,
                                 Int                     start0,
@@ -129,12 +128,12 @@ void bench_phase_struct_compute(BenchArrays&            bench_arr,
     const Int  threshold2 = array_threshold2[iter];
     const auto dk         = static_cast<double>(iter % 3);
 
-    // Shared accumulator of the region, reduced by the loop (bench_prelude.h
-    // on why not a `parallel reduction`).
+    // Shared accumulator of the region: each thread adds its partial to it
+    // (bench_par::for_static_chunks_sum(), bench_par.h, says why not a reduction clause).
     double sum = 0;
 
-    // Round-robin, chunk-aligned blocks (bench_sched_for): the writer's cost
-    // depends on the index, and both loops must share the schedule.
+    // Round-robin blocks (bench_sched_for): the writer's cost depends on the
+    // index, and both loops must share the schedule.
     const BenchSched           sched      = bench_sched_for(start0, end0);
     [[maybe_unused]] const Int sched_blk  = sched.blk;
     const Int                  sched_base = sched.base;

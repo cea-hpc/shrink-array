@@ -16,10 +16,8 @@
 
 /**
  * @file bench_array.h
- * @brief The array type this build benches, as one alias.
- *
- * Shared by shrink_bench.cpp and the self-check translation unit, which both
- * need the same alias.
+ * @brief The array type this build benches, as one alias; the workload's arrays,
+ *        their constants and their handle (BenchArrays). Shared by every bench file.
  */
 
 #pragma once
@@ -35,8 +33,7 @@
 
 // The bulk range API: the chunked arrays' overloads (constrained on the
 // ChunkedArray concept, so they select nothing in the std::vector build) on
-// top of the std::vector fallback they include. Also what drags in the
-// zero::Array* definitions the alias below selects between.
+// top of the std::vector fallback they include.
 #include "chunk/range_ops.h"     // the bulk range API and the zero::Array* definitions (see above)
 #include "chunk/bit_array.h"     // array_bool_bits, array_mask: bools packed 8 per byte
 #include "chunk/pattern_array.h" // pattern::Array: array_conn in the zero_or_value and zero_any builds
@@ -64,8 +61,8 @@ using ActiveArray = std::conditional_t<
 // Runtime::size_max].
 #ifndef DYN_CHUNK_SIZE
     // Deliberately sub-optimal starting geometry for dynamic builds: 64 is small,
-    // so a run visibly exercises the re-chunk path (the advisor grows it). Override
-    // at configure time with -DDYN_CHUNK_SIZE=<a valid size in [size_min, size_max]>.
+    // so a run visibly exercises the re-chunk path (the advisor grows it). The _dyn
+    // targets define it from the CMake option SHRINK_BENCH_DYN_SIZE.
     #define DYN_CHUNK_SIZE 64
 #endif
 inline constexpr unsigned int chunk_dyn_size = DYN_CHUNK_SIZE;
@@ -78,11 +75,8 @@ using Array = shrink_array::ActiveArray<T>;
 // ---------------------------------------------------------------------------
 // The workload's arrays and the values it fills them with.
 //
-// Shared state because the bench phases live in their own translation units:
-// a phase that writes arr1..array_ulong has to be handed them, and handing them
-// over as a struct of REFERENCES keeps the extracted phases ORDINARY FUNCTIONS.
-// A template over the array types would be re-instantiated in every caller and
-// buy nothing.
+// The bench phases live in their own files and are handed the arrays as a struct
+// of references, which keeps them ordinary functions, compiled once.
 // ---------------------------------------------------------------------------
 
 /// @name The second values the workload writes
@@ -115,9 +109,9 @@ inline constexpr ComplexDouble zero_complex = std::complex<double>(0., 0.);
 /// @}
 
 /// @brief What main() declares array_bool as. A shrink build uses a real
-///        Array<bool>; the std::vector baseline uses short, because
-///        std::vector<bool>'s proxy is useless here. The asymmetry predates the
-///        split -- this alias just names it so BenchArrays can hold a reference.
+///        Array<bool>; the std::vector baseline uses short, because the phases
+///        split their loops anywhere and two threads writing one word of a
+///        std::vector<bool> would race.
 using BenchBoolArray =
     std::conditional_t<chunk_config::is_shrink_enabled, Array<bool>, shrink_array::BaselineVector<short>>;
 
@@ -125,20 +119,18 @@ using BenchBoolArray =
  * @brief What main() declares array_bool_bits as: array_bool's twin, written with
  *        the same values at the same places, in a bit-packed container.
  *
- * @details The two bool containers side by side in ONE run, on the same
+ * @details The two bool containers side by side in one run, on the same
  *          workload -- memory (chunk filling rate, pools) and write cost:
  *            - zero_or_value builds: BitArray (bit.h), 8 bools per byte in a
  *              materialised chunk, one atomic 64-bit read-modify-write per
  *              write; array_bool stays zero_or_value::Array<bool>, one byte per bool;
  *            - zero / zero_any builds: the variant's Array<bool>, i.e.
  *              array_bool's own type -- BitArray is zero_or_value's machinery;
- *            - the std::vector baseline: std::vector<short>, as array_bool
- *              (std::vector<bool> would race: its element writes are not
- *              atomic, and the phases split the loops anywhere).
+ *            - the std::vector baseline: a vector of short, as array_bool.
  *          Holding what array_bool holds, it is checked against the same
  *          data_array_bool_*.bin references (bench_checks.cpp) and never writes
  *          one of its own. Reads stay on array_bool: the twin changes no value
- *          the workload computes. In a dyn build an BitArray is born
+ *          the workload computes. In a dyn build a BitArray is born
  *          with chunks packed_bit_birth_factor times array_bool's (bit.h); a
  *          static build gives both the same chunk size.
  */
@@ -149,13 +141,10 @@ using BenchBoolBitsArray =
 ///        them (round(sin(.) * bands) / bands), hence of the distinct second
 ///        values it registers.
 ///
-/// @details Exercises the registry at a scale the other arrays never reach:
-///          they each declare one second value, while a quantised field gives
-///          every level its own. 200 000 is past the 65 536 a dyn build capped
-///          at while each value carried a filled array, and far under the 4 M
-///          the value table allows now. A constant rather than a build option
-///          on purpose -- the point is to exercise the capacity, not to make it
-///          adjustable.
+/// @details Exercises the registry at a scale most other arrays never reach:
+///          they declare one second value each, while a quantised field gives
+///          every level its own. Far under the 4 M identifiers per type of the
+///          value table (CHUNK_SECOND_VALUE_MAX_IDS).
 inline constexpr Int bench_double_bands = 200000;
 
 /**
@@ -166,10 +155,11 @@ inline constexpr Int bench_double_bands = 200000;
  * @details Mostly at the ambient temperature, a few bands at 0 (no material),
  *          a few bands at the preheat temperature, a melt zone at temp_melt.
  *          Each iteration a front sweeps the compute window at a uniform
- *          TRANSIENT value, a new one every iteration (temp_ambient +
+ *          transient value, a new one every iteration (temp_ambient +
  *          temp_front_step * (iter + 1)), behind it the melt zone and a
  *          preheated zone; one iteration in four brings the window back to the
- *          ambient. The same data in every build.
+ *          ambient (perf mode: in check mode those iterations are the reset
+ *          sweeps, which leave array_temp alone). The same data in every build.
  *
  *          zero_any builds construct it with CompressOnly{temp_ambient,
  *          temp_preheat, temp_melt} (bench_temp_compress_only()): a chunk at
@@ -187,14 +177,16 @@ inline constexpr double temp_ambient    = 293.15;  ///< listed: most of the fiel
 inline constexpr double temp_preheat    = 773.15;  ///< listed: the preheated bands and zone
 inline constexpr double temp_melt       = 1673.15; ///< listed: the melt zone
 inline constexpr double temp_front_step = 0.001;   ///< the front's value moves by this each iteration
-/// @brief Elements a sweep writes from its aligned start: the front (half),
-///        the melt zone and the preheated zone (an eighth each), a non-uniform
-///        patch. A multiple of 1024, its parts too: whole chunks in every geometry.
+/// @brief Span of a sweep from its aligned start: the front (half), the melt zone
+///        and the preheated zone (an eighth each), a non-uniform patch of 256
+///        elements, the rest left alone. The front and the two zones are multiples
+///        of 1024: whole chunks at every size that divides 1024.
 inline constexpr Int temp_sweep = 8192;
 
 /**
  * @brief What array_mask is: a large bool array of random masks and scattered
- *        flags (bench_phase_mask.cpp), where bools are NOT mostly constant.
+ *        flags between constant segments (bench_phase_mask.cpp): 40 % of it is
+ *        not constant.
  *
  * @details The array a bit-packed container is for, and the one std::vector's
  *          own bit packing is the reference of:
@@ -252,9 +244,10 @@ inline constexpr Int bench_conn_bands = 16;
                             (layer * (corner >> 2)));
 }
 
-/// @brief The node rotation of row @p row of array_conn after iteration @p iter
-///        (-1: the initial fill): 1 when its band has been renumbered an odd
-///        number of times.
+/// @brief The node rotation bench_phase_conn_compute() gives row @p row of array_conn
+///        at iteration @p iter (-1: the initial fill): 1 when an odd number of its
+///        band's turns have come. The turns that fall on a reset sweep count,
+///        though they renumber nothing.
 [[nodiscard]] constexpr Int bench_conn_rotation(Int row, Int iter) noexcept
 {
     const Int band = row % bench_conn_bands;
@@ -262,7 +255,7 @@ inline constexpr Int bench_conn_bands = 16;
 }
 
 /// @brief Segment of array_mask with one kind of content: whole chunks at every
-///        geometry up to 4096, so a constant segment is constant chunks.
+///        power-of-two size up to 4096, so a constant segment is constant chunks.
 inline constexpr Int bench_mask_segment = 4096;
 
 /// @brief Elements per block of the array_mask phases: one 64-bit word of a
@@ -292,8 +285,8 @@ enum class BenchMaskKind
 // S/8 bytes per chunk that is not constant; std::vector<bool> costs S/8 per
 // chunk's worth of elements. With a fraction c of constant chunks the ratio is
 // 16 / (S/8) + (1 - c): at S = 256, 0.5 + 0.4 = 0.9 of std::vector<bool>
-// (break-even at c = 0.5), at S = 1024, 0.125 + 0.4 = 0.53. Past a slab
-// allocator's floor (about 512 KiB per thread rank): below a few million
+// (break-even at c = 0.5), at S = 1024, 0.125 + 0.4 = 0.53. This holds past the
+// slab allocator's floor (about 512 KiB per thread rank): below a few million
 // elements that floor, not the layout, is what a measurement sees.
 
 /// @brief The kind of segment @p seg (fixed for the run).
@@ -338,10 +331,10 @@ enum class BenchMaskKind
  *        geometry.
  *
  * @note References, not values: the arrays stay owned by main(), which builds
- *       and destroys them. This is a handle onto them, cheap to pass and
- *       impossible to copy by accident.
- * @warning array_bool's and array_bool_bits' types vary by build -- see
- *          BenchBoolArray and BenchBoolBitsArray above.
+ *       and destroys them. Copying this handle copies no array.
+ * @warning The types of array_bool, array_bool_bits, array_mask and array_conn
+ *          vary by build -- see BenchBoolArray, BenchBoolBitsArray,
+ *          BenchMaskArray and BenchConnArray above.
  */
 struct BenchArrays
 {
@@ -368,15 +361,19 @@ struct BenchArrays
         array_mask; ///< mask_scale * sz bools (--mask_scale, default 1/32): masks and flags (bench_phase_mask.cpp)
     BenchConnArray& array_conn; ///< a mesh connectivity (bench_phase_conn.cpp): about conn_scale * sz ints, whole rows
 
-    Int sz       = 0; ///< element count of the double arrays (others are sz, 2*sz or sz/2)
-    Int interval = 0; ///< the workload's stride, get_size_interval()
+    /// Element count of every array but array_mask, array_conn and, under --no_struct, the struct
+    /// arrays. Until main() resizes them after the fill, array_float and array_char hold 2 * sz,
+    /// array_short sz / 2.
+    Int sz       = 0;
+    Int interval = 0; ///< the largest window of an iteration, get_size_interval()
     /// false under --no_struct: array_point and array_cell are of size 1 and every
     /// phase, check, stat and checksum of theirs is skipped.
     bool with_struct = true;
-    /// false under --no_mask: array_mask is of size 1 and its phases, check and
-    /// compression are skipped.
+    /// false under --no_mask: array_mask is of size 1 and its phases, check,
+    /// stats and compression are skipped.
     bool with_mask = true;
-    /// false under --no_conn: array_conn is of size 1 and its phases, check and
+    /// false under --no_conn, or when conn_scale * sz is less than a row:
+    /// array_conn is of size 1 and its phases, check, stats, checksum and
     /// compression are skipped.
     bool with_conn = true;
 };

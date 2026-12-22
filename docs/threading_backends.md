@@ -338,28 +338,26 @@ one, on a team of the backend. `phases.h` states the contract.
    one source for every backend:
    - a region is `bench_par::region(body)`, `body(Team& t)` on a team of
      `pmp::team` (OpenMP: a `#pragma omp parallel` calling the body);
-   - a loop is a header macro, `BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e)`
-     and its schedules (`BENCH_FOR_BLOCK_NOWAIT_SCALAR` for `schedule(static,
-     sched_blk)`, `BENCH_FOR_ROUND_ROBIN_NOWAIT` for `schedule(static, 1)`),
-     then the body.
-     OpenMP: the pragma the loop had, unchanged, and
-     `for (Int i = (b); i < (e); ++i)` -- the worksharing the compiler sees is
-     the same orphaned `omp for`. Std and serial: the calling thread's share,
+   - a loop is a worksharing call of the team, its body a lambda, `nowait`:
+     `t.for_static(b, e, f)` for `schedule(static)`, `t.for_static_chunks(b, e,
+     bench_par::block(sched_blk), f)` for `schedule(static, sched_blk)`.
+     OpenMP: an orphaned `omp for`. Std and serial: the calling thread's share,
      computed from `t.rank()` and `t.size()` as libgomp shares the same
      schedule out, so a rank gets the same iterations in every loop of a
      region (the nowait reasoning of bench_phase_compute.cpp) and from one
      region to the next (first touch);
-   - reductions: the body adds to `BENCH_RED(v)`, a per-thread partial added
-     into `v` atomically when the thread's share ends -- in every build: clang
-     refuses an orphaned `omp for reduction(+ : v)` in the body of the region's
-     lambda, `v` a capture by reference ("reduction variable must be shared").
+   - reductions: `bench_par::for_static_sum()` and `for_static_chunks_sum()`
+     give the body a per-thread partial, added into the shared variable
+     atomically when the thread's share ends -- in every build: clang refuses
+     an orphaned `omp for reduction(+ : v)` in the body of the region's lambda,
+     `v` a capture by reference ("reduction variable must be shared").
      The region-level `parallel for reduction` loops (census, checksum) are
      `pmp::parallel_sum`, the zeroing of the baseline vector
      `pmp::parallel_for`;
    - `omp single nowait` is `t.single(f, bench_par::nowait)`; the `sections`
      of the reference check are one `single nowait` each; `omp critical` is
      `bench_par::critical(f)` (one mutex, as an unnamed critical), `omp
-     atomic` `bench_par::atomic_add` (`omp atomic` itself under OpenMP), the
+     atomic` `bench_par::atomic_add` (a `std::atomic_ref`), the
      stress phase's `schedule(dynamic, grain)` `Team::for_dynamic`;
    - the phase ends: the split end (`only_flush` in the region,
      `after_flush` after it) stays under OpenMP; the other backends call
@@ -494,8 +492,8 @@ one, on a team of the backend. `phases.h` states the contract.
      `static_partitioner`) in an arena of `CHUNK_PMP_MAX_THREADS` threads (the
      backend's team size: `OMP_NUM_THREADS`, as the scripts set it); its
      `Team` is the bench's own -- rank, size, `single(nowait)` and
-     `for_dynamic(nowait)` on per-region slots, no `barrier()`. The loop
-     macros share by the virtual rank, as under the std backend.
+     `for_dynamic(nowait)` on per-region slots, no `barrier()`. The loops
+     share by the virtual rank, as under the std backend.
    - The phase protocol is `region()`'s, as OMPT's is around an OpenMP region:
      each task begins the phase (`begin_parallel_phase()` through the adaptor's
      `phase_body()`, again for a thread that runs a second rank, which the

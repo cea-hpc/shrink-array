@@ -25,7 +25,7 @@ namespace
 {
 /// @brief arr.compress() in a shrink build, nothing in the std::vector baseline.
 ///
-/// compress() exists on the zero::Array* alone, and `if constexpr` in a plain
+/// compress() exists on the chunked arrays alone, and `if constexpr` in a plain
 /// function still type-checks its discarded branch -- but the body of a
 /// TEMPLATE is genuinely not instantiated, so routing the calls through one
 /// abbreviated function template lets the guard below be `if constexpr`.
@@ -40,10 +40,8 @@ void compress_one(auto& arr)
 
 void bench_phase_compress_all(BenchArrays& bench_arr)
 {
-    // The OMPT bracketing belongs to the compression: a caller cannot forget
-    // what it does not have to write. The outer guard keeps the baseline build
-    // doing strictly nothing here rather than running the parallel region and
-    // printing the arrays' names.
+    // The outer guard keeps the baseline build doing strictly nothing here rather
+    // than running the parallel region and printing the arrays' names.
     if constexpr (chunk_config::is_shrink_enabled)
     {
         chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
@@ -71,11 +69,11 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
         auto& array_mask      = bench_arr.array_mask;
         auto& array_conn      = bench_arr.array_conn;
 
-        // Compress the queued candidates first, from outside the region:
-        // compress() below is a team-wide pass inside an existing region and
-        // does not drain the candidate lists itself, so a candidate still queued
-        // by the serial writes of the iteration (fill_range / copy_range) was
-        // reported as a miss its self-heal had to compress.
+        // Compress the queued candidates first, from outside the region. Inside one,
+        // zero_or_value's compress() does not drain the candidate lists: a candidate
+        // still queued by the serial writes of the iteration (fill_range / copy_range)
+        // would be reported as a miss. And with CHUNK_PHASES=between, compress() does
+        // nothing there.
         if constexpr (build_config::threaded)
         {
             if (!chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
@@ -89,8 +87,9 @@ void bench_phase_compress_all(BenchArrays& bench_arr)
         }
 
         // Every array's pass, each announced by say(name). Team regions (OpenMP,
-        // std): every thread of the region calls compress(), a team-wide pass
-        // that shares the chunks out, and one of them prints. TBB tasks are no
+        // std): every thread of the region calls compress(), which shares the
+        // chunks out (zero_or_value) or drains the calling thread's own candidate
+        // list (zero, zero_any), and one of them prints. TBB tasks are no
         // team of the library: each array is compressed once, at this serial
         // point, where its pass runs on the library's own team.
         const auto all = [&](auto&& say)
