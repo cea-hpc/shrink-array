@@ -60,6 +60,7 @@
 #include "chunk/internal/env_parse.h"      // env_number / arg_number (checked, not atoi)
 #include "chunk/log.h"                     // CHUNK_LOG, logging::enabled (the second-value report at compress=info)
 #include "chunk/phases.h"                  // compress_all (run_compress_only_check)
+#include "chunk/internal/process_verbs.h"  // compress_now_and_trim_pools (run_compress_only_check)
 
 using namespace shrink_array;
 
@@ -225,7 +226,13 @@ static void run_compress_only_check()
             finalize_parallel_phase_only_flush_g();
         });
     finalize_parallel_phase_after_flush_g();
-    if constexpr (!build_config::use_openmp)
+    if (chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
+    {
+        // No pass between the regions (compress_all() skips it too), and eight
+        // chunks never fill a list enough for the in-loop one: ask for it.
+        compress_now_and_trim_pools();
+    }
+    else if constexpr (!build_config::use_openmp)
     {
         Arr::make_block_compression(); // serial: no between-region pass
     }
