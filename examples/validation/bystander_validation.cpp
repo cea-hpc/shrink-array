@@ -185,6 +185,13 @@ int run_case(Op op)
     declare(c, v1);
     declare(a, v1);
     declare(b, v2);
+    // Materialised first: zero's v1 written into a chunk never written allocates
+    // nothing, and there would be nothing to compress.
+    for (long i = 0; i < count; ++i)
+    {
+        c[static_cast<Index>(i)] = ramp(i);
+        a[static_cast<Index>(i)] = ramp(i);
+    }
     for (long i = 0; i < count; ++i)
     {
         c[static_cast<Index>(i)] = v1;
@@ -345,6 +352,11 @@ int run_queued(Queue q)
     if (control < 0 || tested < 0)
     {
         println("{} FAIL: e reads elements other than {:g}", tag, v1);
+        return 1;
+    }
+    if (control == 0)
+    {
+        println("{} FAIL premise: no chunk of e compressed in the control run", tag);
         return 1;
     }
     if (tested < control)

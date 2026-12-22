@@ -278,8 +278,9 @@ static int run_type(const char* type_name)
         arr.clear();
     }
 
-    // rewrite-chunk: materialised with non-zero values, rewritten with -0.0,
-    // compressed.
+    // rewrite-chunk: materialised with non-zero values, one chunk rewritten with
+    // -0.0 and one with +0.0 (the one zero has to fold: a +0.0 written into a chunk
+    // never materialised allocates nothing), compressed.
     {
         Array<T>       arr(n);
         std::vector<T> ref(static_cast<std::size_t>(n));
@@ -292,6 +293,11 @@ static int run_type(const char* type_name)
         {
             arr[i]                           = V::neg();
             ref[static_cast<std::size_t>(i)] = V::neg();
+        }
+        for (long i = csz; i < 2 * csz; ++i)
+        {
+            arr[i]                           = V::pos();
+            ref[static_cast<std::size_t>(i)] = V::pos();
         }
         compress_all(arr);
         fails += verify(type_name, "rewrite-chunk", arr, ref);
