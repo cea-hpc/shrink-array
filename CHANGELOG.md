@@ -147,7 +147,7 @@ the tag's checksum to the recipe.
 
 ### Changed
 
-- `compile_all.sh --exec='*int64*'` builds the 64-bit-index benches in `omp-gnu-region-end`
+- `compile_all.sh --exec="*int64*"` builds the 64-bit-index benches in `omp-gnu-region-end`
   (`CHUNK_PHASES=between`) too; without `--exec` that configuration builds its three benches, as before.
 - `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
   each time an array is built, resized or destroyed. With 10,000 live `zero_or_value` arrays a
