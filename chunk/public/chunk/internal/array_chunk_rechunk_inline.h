@@ -172,9 +172,8 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     self().flush_pending_deferred_ops(/*force=*/true);
     trace.mark(Mark::flushed);
 
-    // Remove THIS array's compression candidates before t_active changes: a
-    // perform_compression during tmp's refill must not meet OLD-size chunks
-    // (over-scan on shrink, under-scan on grow). The refill reads materialised values.
+    // Compress, then remove, THIS array's queued candidates before the active size
+    // changes: a pass during tmp's refill must not meet OLD-size chunks.
     self().rechunk_drop_candidates();
 
     // Variant state captured BEFORE the geometry switch (zero_or_value's
@@ -182,8 +181,8 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
     const InT<T> state = self().rechunk_capture_state();
 
     // Build the fresh array at S'. The active geometry is set around its
-    // construction and refill only. g_active is saved (only rechunk_to() touches it);
-    // t_active is NOT, see the restore below.
+    // construction and refill only. The process-wide size is saved, the thread's is NOT:
+    // see the restore below.
     const internal::RechunkGeometryScope geometry(old_size);
 
     // Primes S' pools. First: it may throw, set_active_chunk_size() is noexcept.
@@ -197,9 +196,9 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
 
     {
         trace.mark(Mark::before_tmp);
-        // Born at S', with its own array_id and allocator set (an array gets one at its
-        // first re-chunk, see assign_alloc_key()), whatever the element type. Both
-        // scopes end once it is built (guaranteed elision).
+        // Born at S', with its own array_id and, when large enough, its own allocator
+        // set (see assign_alloc_key()). Both scopes end once it is built (guaranteed
+        // elision).
         Derived tmp = [total]
         {
             const internal::RechunkStorageScope affinity_scope;
@@ -278,13 +277,13 @@ void RechunkSupport<Derived, true>::rechunk_to(unsigned int new_size)
         }
         (void)ok;
 
-        // After the swap: zero_or_value re-owns its array_info_map_ entry so it does
-        // not dangle when tmp dies.
+        // After the swap: zero_or_value takes over tmp's registry mirror and refreshes
+        // its record.
         self().rechunk_reown_after_swap(tmp, state);
 
         // Restore the geometry BEFORE tmp is destroyed, so it frees its blocks into
-        // the OLD-size pool. t_active gets old_size, NOT a value saved at entry: every
-        // write path sets t_active to its own array's chunk_size() before
+        // the OLD-size pool. The thread's size gets old_size, NOT a value saved at entry:
+        // every write path sets it to its own array's chunk_size() before
         // materialising (ensure_writable_storage()), so a saved value may belong to an
         // unrelated array and route free_elem_pow2() to the WRONG size pool.
         geometry.restore();

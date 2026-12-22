@@ -122,7 +122,8 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
     /**
      * @brief Build an array of @p sz elements.
-     * @param sz initial element count; 0 by default, as std::vector (a fresh
+     * @param sz initial element count; 0 by default, as std::vector (a push_back() on a
+     *           fresh array yields one element)
      * @note May run inside a parallel region, for a work array of the calling thread:
      *       construction and destruction take the cold-path lock (internal/cold_path_lock.h).
      */
@@ -179,10 +180,10 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      * @details clear() first: it still needs get_array_id(registry_key()) and a
      *          valid array_info pointer.
      *
-     * @warning array_registry->erase(registry_key()) is not optional: a later array at
-     *          this address (common, e.g. rechunk_to()'s @c tmp) would inherit our
-     *          array_id and second value. array_info_map_ is left alone: its records
-     *          belong to the second values, which other arrays may declare.
+     * @warning The erase (retire_identity()) is not optional: a later array at this
+     *          address (common, e.g. rechunk_to()'s @c tmp) would inherit our array_id
+     *          and second value. array_info_map_ is left alone: its records belong to the
+     *          second values, which other arrays may declare.
      */
     ~Array();
 
@@ -201,13 +202,14 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     /**
      * @brief Set the array-wide second constant.
      * @details Registers @p sec_value in the shared second_value registry, reusing an
-     *          identical value's index. A reused block is re-filled to this array's
-     *          geometry first: a larger array would otherwise read stale zeros.
-     * @details If the array already has a second value, the chunks compressed to it are
+     *          identical value's index and block (one block covers every geometry).
+     *
+     *          If the array already has a second value, the chunks compressed to it are
      *          materialised first, holding the old value. They fold again once written and
      *          queued, to the constants the array has then. A sequential point.
      * @param sec_value value chunks may now compress to
-     * @param message   print the "useless for bool" warning (bool only)
+     * @param message   log the warnings: useless for bool, T{} ignored on an array without
+     *                  a second value
      * @warning second_value blocks never move and are never released: a live chunk
      *          of another array may hold the address as its `values`. One block
      *          per distinct value declared, plus a candidate list per thread.
@@ -264,20 +266,20 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
   private:
     /// @brief Release the buffers of chunks [@p first, @p last) (a shrinking resize()),
-    ///        as clear_core(): freed serially; under OpenMP parked in this geometry's
-    ///        reuse list, the chunk set to first_value. Sequential point; the candidate
-    ///        lists must hold none of them.
+    ///        as clear_core(): freed in serial builds; in threaded ones parked in this
+    ///        geometry's reuse list, the chunk set to first_value. Sequential point; the
+    ///        candidate lists must hold none of them.
     void release_chunk_range(int first, int last);
 
   public:
     /**
      * @brief Release all storage and report end-of-life statistics.
-     * @details invalidate_proxies(), then clear_core() (which prints the compression stats when exit_census_ is set).
+     * @details invalidate_proxies(), then clear_core() (which prints the compression stats
+     *          when exit_census_ is set).
      * @see clear_core
      */
     void clear()
     {
-        // The split lets rechunk_to() release its temporary array through clear_core().
         this->invalidate_proxies();
         clear_core();
     }
@@ -285,11 +287,11 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     /**
      * @brief Audit pass: report the constant chunks the incremental compression missed.
      * @details Drains the candidate list first (a queued compression is not a miss),
-     *          then compresses materialised chunks that are fully one constant; those
-     *          that survive are reported on stderr.
+     *          then compresses materialised chunks that are fully one constant. Both the
+     *          chunks it compressed and those that survive go to the log
+     *          (CHUNK_LOG=compress=info).
      * @note A diagnostic: compression is driven by the write path and phases.h.
-     * @param team the team the scan is shared over (the one compress() opens,
-     *             or the caller's region)
+     * @param team the team the scan is shared over (the caller's region, or a team of one)
      */
     void compress_int(pmp::Team& team);
 
@@ -303,6 +305,8 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
     /**
      * @brief Public entry point for the audit pass.
+     * @details With CHUNK_PHASES=between, does nothing inside a parallel region: nothing
+     *          protects the other threads' accesses from the pass.
      * @see compress_int, which this forwards to.
      */
     void compress();
@@ -353,8 +357,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     }
 
     /**
-     * @brief Storage teardown shared by clear() and rechunk_to().
-     * @details clear()'s teardown without invalidate_proxies().
+     * @brief clear()'s storage teardown, without invalidate_proxies().
      * @warning Parks buffers by this array's geometry, not the ambient thread size
      *          (another array's mid-rechunk). Drops this array's candidates by array_id,
      *          so no zero_or_value::Chunk* of a dead array survives in the store.
@@ -363,9 +366,9 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
 
     /**
      * @brief Print this array's compression ratio and verdict.
-     * @details Classifies chunks by re-reading their content, not `written()`, so the
-     *          count is reproducible across thread counts. Also counts the distinct
-     *          second values (what zero_any would have captured).
+     * @details Classifies the materialised chunks by re-reading their content, so the
+     *          count is reproducible across thread counts. Also counts the chunks uniform
+     *          at a third value (what zero_any would have captured).
      * @param os destination stream
      * @note Also feeds the global end-of-run counters when `chunk_config::stats` is on.
      */
@@ -406,8 +409,8 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     /**
      * @brief The identity step of swap(): the registry tuple (second value,
      *        its index, array_id), then the members that mirror it.
-     * @details array_id is not swapped (zero_or_value never reads it). Both values are
-     *          re-registered in array_info_map_ (a value keeps its index).
+     * @details The member array_id_ is not swapped (never set in this variant). Both
+     *          values are re-registered in array_info_map_ (a value keeps its index).
      */
     void swap_identity(Array& other);
 
@@ -416,7 +419,7 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     /// @details The registry is the source of truth; sync_registry_mirror() re-reads it
     ///          after each registry write: create(), set_second_value(), the identity
     ///          swaps. Write proxies are armed with the mirror's address, keeping the
-    ///          registry scan off the write path.
+    ///          registry's lookup and its lock off the write path.
     ArrayInfo array_info_;
 
     /**

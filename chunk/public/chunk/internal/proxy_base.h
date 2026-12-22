@@ -182,7 +182,7 @@ template <typename T, typename D>
  * @tparam Enabled chunk_config::use_fast_block_compression.
  *
  * @details The false specialisation below keeps the member names, so that
- *          ProxyBase compiles, but every entry point aborts.
+ *          ProxyBase compiles.
  *
  * @note The `*_async` members take a context rather than reading the proxy's
  *       fields: on the deferred-replay path the proxy that enqueued the write
@@ -284,10 +284,9 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
     ///        null before bind_candidate_flag() runs.
     std::atomic<char>* candidate_flag_ = nullptr;
 
-    /// @brief Per-array row of chunk_count atomic flags: is the chunk marked for
-    ///        compression. Rows are built whole by make_filled (atomics are not
-    ///        movable).
-
+    /// @brief Per-array row of chunk_count atomic flags: is the chunk queued for
+    ///        compression (queue_flag.h). Rows are built whole by make_filled (atomics
+    ///        are not movable).
     static inline constinit internal::Immortal<internal::StableTable<ChunkFlagRowT>> candidate_flags_storage_{};
     static internal::StableTable<ChunkFlagRowT>& candidate_flags; // defined below the class (nvc++)
 };
@@ -303,8 +302,8 @@ internal::StableTable<ChunkFlagRowT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT
 /**
  * @brief ProxyBaseFastCompPolicy with fast block compression compiled out.
  *
- * @details Keeps the member NAMES so ProxyBase's `using` declarations resolve;
- *          the entry points abort, reaching one being a bug in the caller.
+ * @details Keeps the member names so ProxyBase's `using` declarations resolve. The
+ *          sizing of the tables does nothing; make_proxy_with_info() aborts.
  */
 template <typename Derived, typename T, typename ChunkT>
 class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<Derived>
@@ -359,8 +358,8 @@ internal::StableTable<ChunkFlagRowT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT
 namespace internal
 {
 /**
- * @brief A proxy's handle on its chunk's values pointer (OpenMP builds):
- *        every read is load(ACQUIRE).
+ * @brief A proxy's handle on its chunk's values pointer (threaded builds):
+ *        every read is load(acquire).
  *
  * @details The pointer publishes a buffer (filled, then values_store(release)),
  *          so a reader needs acquire, as ChunkBase::values_load() does. NOT
@@ -413,8 +412,8 @@ class AcquireValuesRef
  * The postfix ++/-- return the old value as a T.
  */
 template <typename Derived, typename T, typename ChunkT>
-// copy rebinds to the same element; the derived proxies
-// define what assignment means, so no assignment or move is declared here.
+// A copy rebinds to the same element; the derived proxies define what
+// assignment means, so no assignment or move is declared here.
 // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions)
 class ProxyBase : public ProxyOperators<Derived, T>,
                   public ProxyBaseFastCompPolicy<Derived, T, ChunkT, chunk_config::use_fast_block_compression>
@@ -427,7 +426,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // ========================================================================
     // Common type aliases
     // ========================================================================
-    // OpenMP: every read of the chunk's pointer is load(acquire), see
+    // Threaded builds: every read of the chunk's pointer is load(acquire), see
     // internal::AcquireValuesRef.
     using AtomicPtrRefT = std::conditional_t<build_config::threaded, internal::AcquireValuesRef<T>, T*&>;
 
@@ -522,7 +521,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     // ========================================================================
     // Common I/O operations
-    //
+    // ========================================================================
 
     /// @brief This element, read raw: `values[elem_offset]`, or its bit for Bit
     ///        (element_access.h). No sync, no check.
@@ -616,8 +615,9 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     /// @brief Whether the compound operation @p operation(element, operand) leaves the element as
     ///        it is, so that the write can be skipped (it would materialise a compressed chunk that
-    ///        an old == new write never queues). Reads the element outside the write session; false
-    ///        while a deferred op is queued, and for zero's serial counter build.
+    ///        an old == new write never queues). Reads the element outside the write session;
+    ///        false while a deferred op is queued on the chunk, and for zero's serial counter
+    ///        build.
     template <typename ComputeType, typename U, typename Op>
     [[nodiscard]] bool write_leaves_zero_alone(const U& operand, Op operation) const noexcept;
     /// @brief Read through the chunk WITHOUT synchronising first, inside the
@@ -662,8 +662,9 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *        when the fast path refuses. Not a hardware atomic read-modify-write:
      *        two threads updating the same element race as on a plain T.
      * @param operation Operation to apply.
-     * @param operand         Operand.
-     * @param v_old     Unused by the body (kept for the callers' signature).
+     * @param operand   Operand.
+     * @param v_old     The element's value before the operation, for the compression
+     *                  marking.
      */
     template <typename U, typename Op>
         requires std::is_invocable_r_v<T, Op, T, U>
@@ -703,7 +704,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // ========================================================================
     // Common member variables
     // ========================================================================
-    /// @brief Reference to the chunk's value pointer; under OpenMP an
+    /// @brief Reference to the chunk's value pointer; in a threaded build an
     ///        AcquireValuesRef, read with acquire on every use.
     /// @warning A REFERENCE, captured at construction. The chunk may reallocate
     ///          under it, so a write path must reload through it, never cache it.
@@ -740,7 +741,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Modulo struct for compound modulo operation
      * @details Wrapper for % operator to fit execute_arithmetic_compound_operation interface
      */
-
     struct modulo
     {
         /**
@@ -943,7 +943,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @param operand Value to add
      * @return This proxy. Converting it to T reads the resulting value,
      *         synchronised (operator T() -> read_pure()); discarding it,
-     *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
+     *         as `a[i] += x;` does, keeps the operation fully deferrable.
+     */
     template <typename U>
         requires IsCleanCompoundOp<T, U> && ElementAddable<T>
     Derived operator+=(const U& operand) noexcept
@@ -982,7 +983,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     }
 
     /** @brief Compound subtraction — type mismatch. */
-
     template <typename U>
         requires(!IsCleanCompoundOp<T, U>) && std::is_constructible_v<T, U> && ElementSubtractable<T>
     [[deprecated("HPC WARNING: Precision mismatch.")]]
@@ -1119,7 +1119,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @return This proxy (see operator+=).
      * @note Requires T and U to be integral types
      * @note noexcept guaranteed
-     * @note Divides by 2^v for unsigned types, implementation-defined for signed
+     * @note An arithmetic shift for signed types (C++20): divides by 2^operand, rounding
+     *       towards minus infinity
      */
     template <typename U>
         requires IsCleanShiftOp<T, U> && ElementShiftable<T>
@@ -1222,8 +1223,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      *
      * A write deferred because a compressor is in flight just leaves, unless
      * this rank's candidate list is flagged dangerous: it then runs
-     * perform_compression() as the fast path would have (flush of its own
-     * deferred ops, then a start() that waits for the in-flight compressor).
+     * perform_compression() as the fast path would have (flush of its own deferred
+     * ops, which waits for the compressors that may steal, then start()).
      * The other ranks just leave: their pass would flush the single op just
      * enqueued.
      *

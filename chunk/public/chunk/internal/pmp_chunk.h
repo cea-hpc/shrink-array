@@ -62,7 +62,7 @@ inline thread_local int g_fast_omp_rank = -1;
 
 /// @brief The calling thread's rank cache: g_fast_omp_rank, or pmp::rank_cache() on
 ///        the std backend. Cleared when a team changes the thread's rank (std backend,
-///        or the OMPT implicit-task callback).
+///        or the region observation: OMPT, libgomp).
 [[nodiscard]] inline int& chunk_rank_cache() noexcept
 {
     if constexpr (::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads)
@@ -105,6 +105,14 @@ struct ChunkPmpSchedule
 
 namespace shrink_array
 {
+/// @brief Least capacity chunk_thread_capacity() returns.
+inline constexpr int capacity_floor = 256;
+
+/// @brief CHUNK_THREAD_CAPACITY at or past this is a typo, ignored with a warning (at about 1 KiB
+///        per rank and type it would end in a bad_alloc with no message). Same bound as
+///        std_backend::env_threads().
+inline constexpr int capacity_limit = 65536;
+
 /**
  * @brief How many thread ranks the per-thread structures are sized for.
  * @details Per-rank structures (allocators, candidate lists, deferred-op maps,
@@ -126,13 +134,6 @@ namespace shrink_array
  *          Std backend: also the capacity of the rank registry the application's
  *          threads draw from (configured here, before its first use).
  */
-inline constexpr int capacity_floor = 256;
-
-/// @brief CHUNK_THREAD_CAPACITY at or past this is a typo, ignored with a warning (at about 1 KiB
-///        per rank and type it would end in a bad_alloc with no message). Same bound as
-///        std_backend::env_threads().
-inline constexpr int capacity_limit = 65536;
-
 [[nodiscard]] inline int chunk_thread_capacity() noexcept
 {
     static const int capacity = []
@@ -150,7 +151,8 @@ inline constexpr int capacity_limit = 65536;
         if constexpr (::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads)
         {
             // false when the registry already exists (the allocator asked a rank
-            // first): it was then sized by the same rule, see thread_rank_registry().
+            // first): it was then sized by nearly the same rule, without the floor
+            // (thread_rank_registry()).
             (void)::fast_alloc::pmp::configure_thread_rank_registry(cap);
         }
         return cap;
@@ -379,8 +381,9 @@ inline void chunk_level0_claim() noexcept
 /// @brief Rank of the calling thread in the active OpenMP team.
 /// @details Read from the thread-local cache (chunk_rank_cache()), filled on first
 ///          use. In an OpenMP build without OMPT and without checks it is re-read on
-///          every call: nothing clears the cache there, and a rank left from another
-///          team would use another thread's per-rank structures without a lock
+///          every call: nothing clears the cache at every team change there (the libgomp
+///          interposition does at the phases only), and a rank left from another team
+///          would use another thread's per-rank structures without a lock
 ///          (hangs and crashes, measured). The re-read is one omp_get_level() and one
 ///          omp_get_thread_num() at level 1, 2 to 5 % of shrink_bench's computation
 ///          time at 8 threads. A check build stops on a stale cache; with OMPT and on

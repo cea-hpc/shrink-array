@@ -91,8 +91,9 @@ inline constexpr std::size_t value_bytes_v = std::numeric_limits<F>::digits == 6
                                              : std::numeric_limits<F>::digits == 113 ? 16
                                                                                      : 0;
 
-/// @brief Three-way order of two NaNs of a non-bitwise floating point type: sign, then payload bytes.
-///        Zero exactly when same_value() holds, so that NaN is an equivalence class of its own.
+/// @brief Three-way order of two NaNs of a non-bitwise floating point type: by their value bytes
+///        in memory order, or by the sign alone when these are unknown (value_bytes_v). Zero
+///        exactly when same_value() holds, so that NaN is an equivalence class of its own.
 template <typename F>
 [[nodiscard]] CHUNK_HD inline int nan_order(const F& a, const F& b) noexcept
 {
@@ -188,9 +189,9 @@ template <typename T>
  * whose equivalence must be same(): a specialisation used there also defines
  * `static bool less(const T&, const T&) noexcept`, a strict weak order in which
  * neither value orders before the other exactly when same() holds. operator<
- * takes {-0.0} and {+0.0} for one key, and a second array's -0.0 chunks went
- * unmatched (80 % of its buffers kept, measured). Without less() such an array
- * does not compile. CHUNK_VALUE_IDENTITY writes both.
+ * takes {-0.0} and {+0.0} for one key: the chunks of an array whose second value
+ * is the other zero would never match it, and stay materialised. Without less()
+ * such an array does not compile. CHUNK_VALUE_IDENTITY writes both.
  */
 template <typename T>
 struct ValueIdentity

@@ -59,9 +59,9 @@
  * Every chunk compresses either to the global `first_value` or to ONE array-wide
  * `second_value`; zero_any lets each chunk pick its own.
  *
- * Contents: lifecycle (create(), rebuild_storage(), resize(), clear()), set_second_value() and the registry of read-only
- * second_value blocks, and auditing (compress_int() / compress(),
- * print_compression_stats()).
+ * Contents: lifecycle (create(), rebuild_storage(), resize(), clear()), set_second_value()
+ * and the registry of read-only second_value blocks, and auditing (compress_int() /
+ * compress(), print_compression_stats()).
  *
  * Two invariants:
  *
@@ -365,11 +365,11 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
     }
 }
 
-// The counters of a materialised chunk count the elements equal to each constant, and the second
-// one just changed: they still count the old value (a chunk that was full of it went past the
-// size at the next write, and never folded again), and not the elements that already held the new
-// one. Whole-buffer counts, as Proxy::restate_counters(). A compressed chunk needs nothing: its
-// counters are set when it is materialised.
+// The counters of a materialised chunk count the elements equal to each constant, and the
+// second one just changed: left alone they would count the old value (a chunk full of it
+// would go past the size at the next write, and never fold), and miss the elements that
+// already hold the new one. Whole-buffer counts, as Proxy::restate_counters(). A compressed
+// chunk needs nothing: its counters are set when it is materialised.
 template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::recount_constants()
 {
@@ -515,8 +515,8 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
 
 // Teardown order is load-bearing: pin the geometry, drain deferred ops, snapshot
 // the stats, drop this array's candidates by array_id, then release the chunks.
-// Serial frees in place; OpenMP parks each buffer in the reuse list and
-// neutralises the chunk so no residual candidate frees it twice.
+// Serial builds free in place; threaded ones park each buffer in the reuse list and
+// neutralise the chunk so no residual candidate frees it twice.
 template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::clear_core()
 {
@@ -561,9 +561,9 @@ void zero_or_value::Array<T, IntType>::clear_core()
         Proxy<T>::clear_is_int(array_id);
 
         // Remove THIS array's queued candidates by array_id before its chunks are freed.
-        // The candidate store is keyed by value and shared across arrays; in GNU /
-        // non-OMPT fast-block builds nothing else clears it, so destroyed chunks would
-        // dangle there. No compression, other arrays untouched: safe for rechunk_to's tmp.
+        // The candidate store is keyed by value and shared across arrays: left there, the
+        // entries of the destroyed chunks would dangle. No compression, other arrays
+        // untouched: safe for rechunk_to's tmp.
         Manager::remove_from_zero_or_value_candidates_by_array_id(array_id, own_rank);
     }
     probe.mark(internal::TeardownStep::candidates);
@@ -577,7 +577,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
         return;
     }
 
-    // See zero_any::Array::clear(): skip in aggressive mode.
+    // Skipped in aggressive mode.
     // The pass compresses (apply = true): this array's entries are gone, what is left
     // belongs to the OTHER arrays. With apply = false the pass would empty their
     // lists without compressing, leaving those chunks materialised.
@@ -670,7 +670,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
     this->set_element_count(0);
     probe.mark(internal::TeardownStep::park);
 
-    this->release_chunk_list(); // Mandatory with the new allocator
+    this->release_chunk_list();
 
     chunk_count_ = 0;
     probe.mark(internal::TeardownStep::tables);
@@ -1250,13 +1250,13 @@ void zero_or_value::Array<T, IntType>::swap_identity(Array& other)
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Array<T, IntType>
+// zero_or_value::Array<T, IntType>
 // ---------------------------------------------------------------------------
 
 template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::compress()
 {
-    // The test is for this mode only: in the others it hit an LLVM OpenMP runtime bug.
+    // Do not add the region test to the other modes: it triggers an LLVM OpenMP runtime bug.
     if constexpr (!chunk_config::embedded_compression)
     {
         // Nothing protects the other threads' accesses from a pass: the chunks stay

@@ -68,7 +68,7 @@ template <typename C, typename T>
 #if CHUNK_OPT_STATS
 
 /**
- * @brief Per-(variant, thread) event counters, one cache line per slot.
+ * @brief Per-(variant, thread) event counters, each slot on cache lines of its own.
  */
 struct alignas(64) ChunkStatsThr
 {
@@ -87,8 +87,9 @@ struct alignas(64) ChunkStatsThr
     long bytes_freed     = 0; ///< bytes returned by a real compression (compress events)
     long teardown_clear  = 0; ///< chunks released by the teardown sweep (NOT a compression)
     /// buffers released without a compression (a re-chunk's old storage, teardown
-    /// sweeps); their bytes are in bytes_freed too, so the live figures (alloc +
-    /// reused - freed, create - compress - released) stay right across re-chunks
+    /// sweeps, a buffer that lost the install CAS); their bytes are in bytes_freed too,
+    /// so the live figures (alloc + reused - freed, create - compress - released) stay
+    /// right across re-chunks
     long released = 0;
     /// chunks found at the constant when the array is destroyed (born-compressed +
     /// real compressions; see print_compression_stats)
@@ -104,10 +105,9 @@ struct alignas(64) ChunkStatsThr
     long rechunk                  = 0; ///< rechunk_to() operations (geometry changes)
     long rechunk_rebuilt          = 0; ///< new chunks actually rebuilt by those rechunks
     long rechunk_skipped          = 0; ///< new chunks left compressed (nothing to rebuild)
-    /// Write/compress handshake, the rare side: how often the code that would pay the
-    /// heavy barrier of an asymmetric Dekker runs. Each gate_start, gate_flush and
-    /// gate_driver would be one membarrier(): their rate against wall time decides
-    /// whether that design pays (not implemented).
+    /// Write/compress handshake, the rare side. A gate_start past its first flush check and
+    /// a gate_flush each run one heavy_barrier() (a membarrier() in an asymmetric phase); a
+    /// gate_driver runs none.
     long gate_start             = 0; ///< CompressionManager::start() entered
     long gate_start_flush_yield = 0; ///< ... of which yielded to a flush (either check)
     long gate_start_yield_late =
@@ -455,8 +455,8 @@ inline void init_all_stats() noexcept
 }
 
 /**
- * @brief Dyn-only, end-of-life state: how many arrays are currently at each
- *        chunk size, per variant ([chunk size] -> [array count]).
+ * @brief Dyn-only, end-of-life state: how many arrays had each chunk size when
+ *        they were destroyed, per variant ([chunk size] -> [array count]).
  * @details Written only when an array is destroyed (rare), hence a mutex. Static
  *          builds (chunk_dynamic == false) never touch it: one compile-time size.
  */
@@ -547,7 +547,7 @@ inline ChunkStatsThr reduce_chunk_stats(int variant) noexcept
 #else // !CHUNK_STATS
 
 /**
- * @brief No-op mirrors of the counter functions above (CHUNK_STATS undefined):
+ * @brief No-op mirrors of the counter functions above (CHUNK_STATS off):
  *        same names and signatures, empty bodies.
  */
 ///@{

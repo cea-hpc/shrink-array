@@ -72,8 +72,9 @@ namespace internal
  * @brief Can this variant be raw-filled, or must every element go through the
  *        proxy?
  *
- * @details bool only goes through the proxy: its chunks are bit-packed. The raw
- *          paths take zero_or_value under three conditions:
+ * @details bool and Bit are not: bool goes through the proxy, BitArray has word-wide
+ *          stores of its own (packed_chunk_store()). The raw paths take zero_or_value
+ *          under three conditions:
  *           - the materialised test asks written(second_index): the index-less
  *             written() is bool-only, false for every other T;
  *           - queue_for_compression() loads the second value before queueing
@@ -213,7 +214,7 @@ template <typename Arr, typename ChunkClass>
         proxy.set_info_second_value_idx();
         if constexpr (build_config::chunk_dynamic)
         {
-            // The set free routes by the ambient geometry and allocator: pin them.
+            // The fold's release routes by the ambient geometry and allocator: pin them.
             shrink_array::set_thread_chunk_size(chunk_sz);
             shrink_array::set_thread_alloc_key(proxy.alloc_key());
         }
@@ -421,7 +422,7 @@ template <typename Arr, typename ChunkClass>
  *          is it. zero_any family: its values pointer is a second-value slot,
  *          and the slot's value is @p value -- each chunk has its own. A motif
  *          chunk (pattern::Array) is no constant, whatever its pointer: false.
- *          zero, bool, Bit: false (not asked on those paths).
+ *          zero, bool, Bit: always false.
  */
 template <typename Arr, typename ChunkClass>
 [[nodiscard]] bool at_second_constant(const Arr&                    arr,
@@ -579,7 +580,6 @@ void packed_chunk_store(Arr&         arr,
  *          bool takes the per-element path (internal::raw_fillable_v); BitArray
  *          stores 64 elements per word (internal::packed_chunk_store).
  *
- *
  * @param arr   target array
  * @param first first index, inclusive (clamped to size())
  * @param last  last index, exclusive (clamped to size())
@@ -679,7 +679,7 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
                 [bit](bits::WordT* words, std::size_t from, std::size_t to)
                 { bits::fill_bit_range(words, from, to, bit); });
         }
-        // ── Variants whose second-value state lives in the proxy ─────────────
+        // ── bool: element by element, through the proxy ──────────────────────
         else if constexpr (!internal::raw_fillable_v<T>)
         {
             // Already at the fill value: every write below would early-out (as in the raw path).
@@ -759,7 +759,6 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
  * @details Same per-chunk strategy as fill_range, without the constant shortcut:
  *          a chunk is set constant only when the arming loop finds every value to
  *          be the compressible constant.
- *
  *
  * @param arr       target array
  * @param first     first target index, inclusive (clamped to size())
@@ -876,7 +875,6 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, ass
 {
     copy_range(arr, first, last, src_first, /*drain=*/false);
 }
-
 
 // ─────────────────────────────────────────────────────────────────────────────
 // fill_range_mt / copy_range_mt / transform_range_mt: one write SESSION per chunk
@@ -1214,9 +1212,8 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
  *          materialised and queued); a chunk already at the fill value is skipped
  *          with one test.
  *
- *          zero_any, zero_or_value and zero under OpenMP with fast block compression
- *          (BitArray too); elsewhere (bool, serial builds) the element loop.
- *
+ *          zero_any, zero_or_value and zero in threaded builds (BitArray too);
+ *          elsewhere (bool, serial builds) the element loop.
  *
  * @pre   Called inside or outside a parallel region; concurrent callers write
  *        DISJOINT indices (any chunk may be shared). No rechunk_to() / resize /
@@ -1410,7 +1407,6 @@ void transform_ranges_by_blocks(Arr&        arr,
  *          results are stored with one write session (copy_range_mt's protocol).
  *          Where every source is compressed on the span, @p op is called once and
  *          the span is filled with its result (fill_range_mt's protocol).
- *
  *
  *          A source is a chunked array (any variant, any chunk size, any
  *          element type @p op accepts) or a contiguous container

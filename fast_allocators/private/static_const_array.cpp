@@ -29,7 +29,7 @@ namespace fast_alloc
 {
 
 /// @copydoc FreeBatch::FreeBatch
-/// @note Sized by FAST_ALLOC_PMP_MAX_THREADS at construction (before main). A rank past
+/// @note Sized by FAST_ALLOC_PMP_MAX_THREADS at construction (the first use). A rank past
 ///       it -- a team raised later -- is not batched: try_free_block() frees its
 ///       blocks at once rather than index past these arrays.
 FreeBatch::FreeBatch()
@@ -63,12 +63,9 @@ FreeBatch::~FreeBatch()
     svfree(n_batched);
     svfree(batched_bytes_);
 
-    // An ordinary global, unlike the ladder and the arenas, which are never
-    // destroyed: a ladder free in a region, or a parallel_end flush, may still
-    // come after this destructor (another library's static or TLS destructor,
-    // the OpenMP runtime's shutdown). Leave an empty batch set behind, not
-    // dangling pointers: with n_thr 0, try_free_block() frees at once and
-    // clear_free_batch() has nothing to walk.
+    // The library's one instance (SizeClassLadder::free_batch()) is never destroyed. Leave an
+    // empty batch set behind, not dangling pointers: with n_thr 0, try_free_block() frees at
+    // once and clear_free_batch() has nothing to walk.
     batched_blocks = nullptr;
     batched_sizes  = nullptr;
     n_batched      = nullptr;

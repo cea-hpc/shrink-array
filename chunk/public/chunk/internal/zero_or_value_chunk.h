@@ -292,15 +292,16 @@ class ChunkCounterPolicy
     }
 
     // [[no_unique_address]] and two distinct tags: when disabled both counters are empty and
-    // share offset 0, so `values` stays at offset 0 (see ChunkCounterPolicy).
+    // share offset 0, so `values` stays at offset 0 (see zero::ChunkCounterPolicy).
     [[no_unique_address]] ConditionalCounter<EnableCounters, 0> n_val_eq_first_value_;
     [[no_unique_address]] ConditionalCounter<EnableCounters, 1> n_val_eq_second_value_;
 };
+
 /**
- * @brief zero_or_value's OpenMP-only surface: per-thread materialisation and clearing.
+ * @brief zero_or_value's threaded-only surface: per-thread materialisation and clearing.
  *
  * @details A serial build instead maintains per-chunk element counters; each specialisation
- *          declares exactly the verbs its mode has (as ChunkThreadPolicy does for zero). Sits
+ *          declares exactly the verbs its mode has (as zero::ChunkThreadPolicy). Sits
  *          between zero_or_value::ChunkFastCompPolicy and SecondValueChunkBase.
  *
  * @tparam T       stored element type
@@ -487,7 +488,6 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     using Base::first_value;
     using Base::values_;
 
-    // Local aliases, as ChunkFastCompPolicy.
     // (chunk, chunk_index, array_id, n_elems): n_elems is the chunk's OWN geometry, carried
     // so the clear loop can pin the thread to it before freeing.
     using CandidateTuples = std::vector<std::tuple<Chunk<T>*, int, int, unsigned int>>;
@@ -509,8 +509,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
 
 
     /**
-     * @brief CAS a chunk's second-value slot from its expected constant state
-     *        to a newly materialised buffer.
+     * @brief CAS this chunk's `values` from the constant it is expected to hold to
+     *        a newly materialised buffer.
      * @param values_loc New buffer to install on success.
      * @param second_index Index used to resolve the expected second-value constant.
      * @param expected_second_value Whether the expected current state is the
@@ -553,7 +553,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
 
     /*!
      * \brief Drain the compression-candidate queue for the given second
-     *        value, across all threads.
+     *        value: every rank's list outside a parallel region, the calling
+     *        rank's inside one.
      * \param array_info (second_value, index, ...) identifying the candidate list.
      * \param apply true: compress the constant candidates; false: walk only.
      */
@@ -615,13 +616,13 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      *        second_value), RELEASE the buffer of every candidate found constant,
      *        and clear the list.
      * @tparam FillFunc Fills the two candidate buckets (type-1/type-2).
-     * @tparam ClearFunc Clears one candidate chunk's constant slot.
+     * @tparam ClearFunc Compresses one candidate chunk to a constant.
      * @param thr_rank Thread whose candidate list to drain.
      * @param second_value The constant value candidates are being compressed to.
      * @param trigger_proxy Owning proxy (null for the thread-only sweep); pins the active chunk
      *               size and runs the compression-manager start/finish protocol.
      * @param fill_func Fills the candidate buckets (bool vs non-bool).
-     * @param clear_func Clears one candidate's slot (bool vs non-bool).
+     * @param clear_func Compresses one candidate (bool vs non-bool).
      */
     template <typename FillFunc, typename ClearFunc>
     static void make_block_compression_impl(int         thr_rank,
@@ -718,8 +719,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param chunk_index This chunk's index within its array.
      * \param array_id Which array this chunk belongs to.
      * \param get_second_value Supplies the second constant to compare against.
-     * \param check_second_value Whether to test the second constant (skipped when the
-     *                        chunk is already known to hold it).
+     * \param check_second_value False when the chunk is already compressed to the
+     *                        second constant: nothing is scanned then.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
     template <typename SecondValueFunc>
@@ -829,8 +830,8 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
  *        or materialised.
  */
 template <typename T>
-// no move operations on purpose -- a move falls back to
-// the copy, which carries the per-chunk state the way the copy constructor documents.
+// No move operations on purpose: a move falls back to the copy, which carries the per-chunk
+// state the way the copy constructor documents.
 // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions)
 class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_counter>,
               public ChunkFastCompPolicy<T, Chunk<T>, chunk_config::use_fast_block_compression>

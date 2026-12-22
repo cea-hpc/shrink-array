@@ -349,8 +349,8 @@ class ProxyFastCompPolicy<Derived, T, false> : public ProxyBase<Derived, T, Chun
  */
 
 template <typename T>
-// no move assignment on purpose -- assigning a proxy
-// WRITES the element (see its operator=); a defaulted move would rebind it instead.
+// No move assignment on purpose: assigning a proxy WRITES the element (see its operator=);
+// a defaulted move would rebind it instead.
 // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions)
 class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_block_compression>
 {
@@ -400,8 +400,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     using Base::values_;
 
     using Base::elem_offset_;
-    /// Reference to the associated chunk.
-    ///
+
     using Base::chunk_; ///< owning chunk
 
     using Base::array_id_; ///< array index for this array
@@ -533,8 +532,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
 
     /**
      * @brief Run a write on this element, materialising the chunk if needed and
-     *        maintaining the counter-mode bookkeeping (non-OMP path; async
-     *        counterpart: ProxyFastCompPolicy::execute_simple_operation_async).
+     *        maintaining the counter-mode bookkeeping. Its replay:
+     *        ProxyFastCompPolicy::execute_simple_operation_async.
      * @tparam Lambda Callable performing the actual write.
      * @param operation The write to perform.
      */
@@ -545,11 +544,11 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      * @brief Shared implementation behind operator/=, operator*=, and
      *        operator%=.
      * @details First pulls any foreign deferred write (chunk.reader_sync()).
-     *          Counter mode: skipped when the value is zero (the result stays
-     *          zero), else execute_arithmetic_compound_operation() then the
-     *          counter update. Deferred/OMP builds: Base::apply_atomic_op(),
-     *          unless the value is zero AND no deferred queue is active for this
-     *          thread.
+     *          Counter mode: skipped when the value is zero and the operation keeps
+     *          it (0 / 0 and 0 * inf do not: written as an assignment), else
+     *          execute_arithmetic_compound_operation() then the counter update.
+     *          Threaded builds: Base::apply_atomic_op(), unless the value is zero,
+     *          the operation keeps it AND no deferred op pends on the chunk.
      * @tparam U Type of the operand.
      * @tparam BinaryOp Binary operator to apply (divides/multiplies/modulo).
      * @param operand Operand to combine with the current value.
@@ -615,8 +614,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *        not go through this write path.
      * @details A direct store into the buffer leaves n_val_eq_zero_ wrong, and a
      *          later write could then compress a chunk that is not all zero.
-     *          Caller: RechunkSupport::rechunk_refill()'s raw-fill; a no-op when
-     *          counters are compiled out.
+     *          Callers: the range ops' resync_counters() and manage_full_zero(); a
+     *          no-op when counters are compiled out.
      *
      * @param n_zeros number of zero cells over the chunk's FULL chunk_size()
      *        window -- the same window is_full_zero() is asked about, so the

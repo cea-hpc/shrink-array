@@ -189,8 +189,9 @@ inline void set_thread_alloc_key(unsigned int key) noexcept
 
 /// @brief RAII: pin the calling thread's active chunk size (dynamic builds
 ///        only) and restore the previous value on scope exit.
-/// @details For deferred replays: allocate at the op's frozen geometry, without
-///          leaking it into the flusher's in-flight write.
+/// @details For deferred replays and re-chunks: allocate or free at another geometry
+///          than the thread's (an op's frozen one, an array's old one), without leaking
+///          it into the caller's in-flight write.
 class DynChunkSizeGuard
 {
   public:

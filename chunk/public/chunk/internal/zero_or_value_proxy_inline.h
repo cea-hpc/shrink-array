@@ -136,7 +136,7 @@ zero_or_value::ProxySpec<T, Derived>::ArrayInfo zero_or_value::ProxySpec<T, Deri
 // *_from_key) keep the registry path: rare, and a lookup costs more than the stall.
 // Forced inline for the same kind of stall: called out of line, it stores into the proxy,
 // on the caller's stack, with narrow stores that the caller's 16-byte reloads span (x86,
-// 1 thread: rmw 13.2 -> 6.0 ns, more than read + write before).
+// 1 thread: a rmw takes 13.2 ns instead of 6.0).
 template <typename T, typename Derived>
 CHUNK_FORCE_INLINE void zero_or_value::ProxySpec<T, Derived>::set_info_on_chunk()
 {
@@ -235,9 +235,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::trigger_co
         derived().second_value_ = derived().make_second_value();
     }
 
-    // The threshold is tested at the push (note_candidate_pushed), not here: here it cost
-    // a std::map find, a shared_ptr and a size load on every write (~2 ns of a ~14 ns
-    // write, x86). The list flag becomes the rank's dangerous flag here, after the write,
+    // The threshold is tested at the push (note_candidate_pushed), not here, where it
+    // would cost a std::map find, a shared_ptr and a size load on every write (~2 ns of a
+    // ~14 ns write, x86). The list flag becomes the rank's dangerous flag here, after the write,
     // so the pass runs from the rank's next write.
     if (!list_over_threshold_) [[likely]]
     {
@@ -633,7 +633,7 @@ void zero_or_value::Proxy<T>::ensure_writable_storage()
         shrink_array::set_thread_alloc_key(this->alloc_key());
     }
 
-    // The materialisation sequence of execute_simple_operation: keep the two in step.
+    // The materialisation sequence of execute_inplace_operation(): keep the two in step.
     if constexpr (chunk_config::use_compression_with_counter && requires { this->set_info_second_value_idx(); })
     {
         this->set_info_second_value_idx();
@@ -741,10 +741,6 @@ void zero_or_value::Proxy<T>::execute_simple_operation(Lambda operation)
     }
 }
 
-// ── execute_arithmetic_compound_operation ─────────────────────────────────
-// Two entirely different implementations depending on compression mode, one
-// per zero_or_value::ProxyFastCompPolicy specialisation.
-
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 template <typename Lambda>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_operation_async(auto*  ctx,
@@ -776,6 +772,10 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_si
     const InT<T> v_new = read_values_async(ctx);
     proxy.mark_for_compression_if_needed_with_value(v_old, v_new);
 }
+
+// ── execute_arithmetic_compound_operation ─────────────────────────────────
+// Two entirely different implementations depending on compression mode, one
+// per zero_or_value::ProxyFastCompPolicy specialisation.
 
 /**
  * @brief Handles arithmetic compound operations with operator (*, /, %),
@@ -910,12 +910,12 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::execute_arit
 }
 
 /**
- * @brief Handles simple compound operations (+, -, bit operations)
+ * @brief Handles the in-place operations (bit operations, ++, --)
  * @tparam Lambda Callable that performs the operation
  * @param operation Callable taking the element (T&) and applying the operation to it
  *
  * @details
- * Pattern for operations like +=, -=, &=, |=, ^=, <<=, >>=, ++, --
+ * Pattern for operations like &=, |=, ^=, <<=, >>=, ++, --
  * 1. Allocate storage if compressed
  * 2. Read old value
  * 3. Apply operation
@@ -1028,7 +1028,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_in
     // raw-read: deferred replay, after materialisation -- flushes exclude the stealers
     elem_update(values, static_cast<std::size_t>(elem_offset), operation);
 
-    // For the counters; nothing writes it afterwards, so InT rather than a copy.
+    // For the marking; nothing writes it afterwards, so InT rather than a copy.
     // raw-read: deferred replay, after materialisation -- flushes exclude the stealers
     const InT<T> v_new = elem_get(values, static_cast<std::size_t>(elem_offset));
     SecondValueBase::mark_for_compression_if_needed_with_value_async(proxy, v_old, v_new);
