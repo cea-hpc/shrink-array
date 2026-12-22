@@ -77,7 +77,7 @@ void zero_any::ArrayImpl<Derived>::rebuild_storage(IntType sz)
     // Every entry of the tables is initialised just below, BEFORE any refill, so no
     // proxy holds a cached second_value_slot into a table being reallocated.
     static_cast<Derived&>(*this).resize_storage(sz, [this](int old_count, int count)
-                                              { size_chunk_tables(old_count, count); });
+                                                { size_chunk_tables(old_count, count); });
 
     // Per-chunk init: every iteration writes slot i of tables sized just
     // above and nothing else, so it parallelises as is (a serial loop is
