@@ -443,7 +443,15 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int          t
     // get_reuse_list(thr) routes by thread_chunk_size(), i.e. by whichever array
     // wrote last. With two geometries alive, a 64-element buffer would land in the 256 list
     // and be popped for a 256-element chunk (overflow). The memset and the push must agree.
-    auto& ll_block_free_thr = Manager::get_reuse_list_for_size(thr_rank, n_elems);
+    // And of the buffer's own allocator set (its slab's owner_key), as free_block_to_pool():
+    // an array that owns a set takes its buffers back from that set's list only.
+    unsigned int key = 0;
+    if constexpr (build_config::use_fast_alloc && build_config::chunk_dynamic)
+    {
+        const auto* const slab = derived().get_chunk_allocator(thr_rank).slab_of(values_.load());
+        key                    = slab != nullptr ? slab->owner_key : 0u;
+    }
+    auto& ll_block_free_thr = Manager::get_reuse_list_for_size(thr_rank, n_elems, key);
 
     Base::init_block(values_.load(), n_elems);
     CHUNK_LEDGER_PARK(values_.load(), "compress_and_release.park"); // LIVE -> parked before it re-enters the pool

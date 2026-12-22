@@ -212,7 +212,7 @@ static void check_keyed_sets()
             expect(wrong == 0, "values kept across the re-chunks", wrong, 0);
 
             // Written back to zero, its chunks compress and their buffers are parked: on the array's own
-            // lists for zero_any, on the shared ones of the size for zero and zero_or_value.
+            // lists for zero and zero_any, on the shared ones of the size for zero_or_value.
             const unsigned size    = arr.chunk_size();
             const auto     at_size = [size] { return static_cast<long>(Manager::reuse_pool_blocks_at(size)); };
             const auto     bytes   = []
@@ -243,6 +243,29 @@ static void check_keyed_sets()
             const long want_bytes = parked * static_cast<long>(size * sizeof(double));
             expect(bytes() - bytes0 == want_bytes, "reuse_pool_bytes() counts what it parked", bytes() - bytes0,
                    want_bytes);
+            // Written and zeroed again: each round takes back the buffers the last one parked.
+            const auto zero_and_end = [&]
+            {
+                for (int i = 0; i < count; i += stride)
+                {
+                    arr[i] = 0.0;
+                }
+                if constexpr (build_config::needs_explicit_phases)
+                {
+                    shrink_array::finalize_parallel_phase();
+                }
+                else
+                {
+                    parallel_phase([] {});
+                }
+            };
+            for (int round = 0; round < 5; ++round)
+            {
+                write();
+                zero_and_end();
+            }
+            expect(blocks() - blocks0 == parked, "five more rounds park no more than the first", blocks() - blocks0,
+                   parked);
             print_all_reuse_pool_breakdown("[keyed]");
 
             arr.clear();

@@ -330,6 +330,10 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- A `zero::Array` that owns its allocators (a large array in a dynamic-geometry build) takes back the
+  buffers its compressions release. They were parked on the shared list of the size, where the array
+  never looks: each chunk written again after a compression took a new block and left the old one
+  parked (six times the buffers after six rounds in `pool_accounting_validation`).
 - Dynamic geometry: building a `BitArray` no longer changes the process-wide chunk size for the time
   of its construction. An array another thread of the region built at that moment was born with
   chunks 8 times larger, or with a size and an index split that did not match. A birth size no array

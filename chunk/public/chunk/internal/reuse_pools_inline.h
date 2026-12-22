@@ -461,6 +461,20 @@ int ReusePools<ChunkT, T>::reuse_list_ranks() noexcept
 }
 
 template <template <typename> class ChunkT, typename T>
+std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list_for_size(int thr_rank, unsigned int sz, unsigned int key)
+{
+    if (key != 0)
+    {
+        const auto it = reuse_lists_keyed_->find(keyed_index(key, sz));
+        if (it != reuse_lists_keyed_->end() && static_cast<size_t>(thr_rank) < it->second.size())
+        {
+            return it->second[thr_rank].list;
+        }
+    }
+    return get_reuse_list_for_size(thr_rank, sz);
+}
+
+template <template <typename> class ChunkT, typename T>
 std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list_for_size([[maybe_unused]] int          thr_rank,
                                                                 [[maybe_unused]] unsigned int sz)
 {

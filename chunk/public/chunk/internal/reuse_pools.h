@@ -324,6 +324,10 @@ class ReusePools
      *       must use this rather than get_reuse_list().
      */
     static std::vector<T*>& get_reuse_list_for_size([[maybe_unused]] int thr_rank, [[maybe_unused]] unsigned int sz);
+    /// @brief The list of allocator set @p key at geometry @p sz: where find_reuse_list()
+    ///        looks for an array that owns that set. Key 0, or a set not registered:
+    ///        get_reuse_list_for_size(thr_rank, sz).
+    static std::vector<T*>& get_reuse_list_for_size(int thr_rank, unsigned int sz, unsigned int key);
 
     /**
      * @brief Empty the per-size and the keyed reuse lists of @p size, across all
