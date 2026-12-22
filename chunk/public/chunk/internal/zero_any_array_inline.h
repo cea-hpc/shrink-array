@@ -724,8 +724,9 @@ template <typename Derived>
 void zero_any::ArrayImpl<Derived>::drain_calling_rank_candidates()
 {
     const int own = CHUNK_PMP_THREAD_RANK;
+    // [&], not [own]: a serial build has the constant 0 here, and clang warns of a useless capture.
     internal::with_own_candidates_only(Manager::get_zero_any_candidates(own), array_id_,
-                                       [own]
+                                       [&]
                                        {
                                            const read_reclaim::PassScope pass_scope;
                                            ChunkType::make_block_compression(own, nullptr);
