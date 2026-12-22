@@ -33,9 +33,8 @@
  *          static_cast from the void* back to ArrayChunkCore is well-defined.
  *          The index-typed part (m_size, the element API) stays in ArrayChunkBase.
  *
- *          The per-T counters array_count (source of array_id) and next_alloc_key_ live
- *          here too: they must be shared by `<T, int>` and `<T, long>` arrays, or
- *          two arrays of one process get the same array_id.
+ *          The per-T counter next_alloc_key_ lives here too: it must be shared by
+ *          `<T, int>` and `<T, long>` arrays, as the array_ids are (array_ids.h).
  *
  * @see array_chunk_base.h, which derives from it
  * @see array_chunk_for.h, which maps a chunk type to it for the proxies
@@ -104,8 +103,8 @@ struct RechunkStorageScope
 // chunk_list_'s allocator is NoInitAllocator (parallel_storage_init.h): resize() only
 // reserves, and the init loops construct each chunk (ArrayChunkCore::construct_chunk) on
 // the thread that initialises it -- first touch and NUMA placement there, not a serial
-// value-init sweep on the calling thread. The resize sites and their init loops:
-// zero::Array*::create (through acquire_chunk_list) and zero::Array*::resize.
+// value-init sweep on the calling thread. The resize site: ArrayChunkBase::resize_storage();
+// the init loops: rebuild_storage() and resize() of each variant.
 
 namespace internal
 {
@@ -334,22 +333,9 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 
     /// @brief Give this array its own allocator set if it is worth a slab per
     ///        rank; registers allocators, reuse lists and their budget with the
-    ///        manager. Call from rebuild_storage() once chunk_count is known
-    ///        (sequential). Idempotent for an array that already has a key.
-    void assign_alloc_key();
-
-    /**
-     * @brief Size chunk_list_ to @p count chunks (reserve only: see construct_chunk()).
-     *
-     * @details Always a buffer of its own: a re-chunk's new storage no longer takes
-     *          the buffer the previous re-chunk's old storage left. That spare (the
-     *          former CHUNK_RECHUNK_REUSE_LIST) outlived the re-chunk, one per chunk
-     *          type, and a coarsening -- which needs a SMALLER list -- took a buffer
-     *          up to four times too large and kept it resident whole: the old
-     *          geometry's chunk_list_ never came back.
-     * @param count the chunk count
-     */
-    void acquire_chunk_list(std::size_t count);
+    ///        manager (sequential). Idempotent for an array that already has a key.
+    /// @param chunk_count The chunk count the array is about to have.
+    void assign_alloc_key(int chunk_count);
 
     /**
      * @brief Construct chunk @p index of chunk_list_ in place, value-initialised.
@@ -406,10 +392,6 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
     int array_id_{0}; ///< Identity of this array in the per-type registries.
     /// This object's number (instance_serial()): never exchanged, never copied.
     internal::InstanceSerial instance_serial_{};
-    /// @brief Number of arrays of this element type created so far (source of
-    ///        array_id), all index types together: array_id indexes the per-T
-    ///        tables of the proxies.
-    static inline int array_count{0};
     /// @brief Slab-affinity key: 0 = the rank's shared allocator pool; otherwise
     ///        this array's own allocator set (rank x size), so re-chunking or
     ///        destroying it empties whole slabs. Assigned by assign_alloc_key()

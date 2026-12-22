@@ -70,6 +70,8 @@ the tag's checksum to the recipe.
 
 ### Added
 
+- `CHUNK_MEM_GATE_GROWTH=<10..100>` for `compile_all.sh`'s memory gate: the share of the compilers'
+  expected memory growth that is held for them (100 % by default, unchanged).
 - `CHUNK_PHASES` (CMake: `manual` by default, `auto`, `between`), for an OpenMP program compiled with
   GCC, whose libgomp has no OMPT, and whose regions cannot be edited: a bare `#pragma omp parallel`
   then needs no phase call. The library sees the regions by defining libgomp's entry points in front
@@ -149,6 +151,28 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
+  each time an array is built, resized or destroyed. With 10,000 live `zero_or_value` arrays a
+  `resize()` took 28.7 us, now 1.1. No change with a few arrays; `zero_any` had such a map.
+- `compress()` of `zero::Array` and `zero_any::Array` does what `zero_or_value::Array`'s does: the queued
+  chunks, then the constant chunks no write had queued, which its scan of the array used to find and
+  leave (`zero_any`'s compressed nothing at all but with `CHUNK_PHASES=between`). Inside a region it no
+  longer scans; `zero_any`'s takes there the chunks the calling thread queued.
+- `push_back()` / `emplace_back()` past the capacity double it, as `std::vector`'s, instead of adding
+  one chunk: without `reserve()` the cost was quadratic (64 M zeros in `zero_any@256`: 13.6 s, now
+  0.22 s). The spare chunks hold no buffer, only their descriptor and table slots; `capacity()` can
+  now be twice `size()`.
+- `shrink_bench`: the ctest checks (`shrink_bench_<backend>_<variant>_check_<size>`) are registered
+  with `CHUNK_BUILD_DYN=OFF` too. They run the static sizes, but a build without the `_dyn`
+  libraries had none, without a word. A plain `ctest` there now runs them (about 22 GB of
+  reference files, deleted at the end); `ctest -L validation` does not.
+- Nightly: `read_reclaim_validation` under ASan with the standard allocator, where a late read is a
+  use-after-free ASan sees.
+- The number of an array (`array_id`) goes back to the free ones when it is destroyed
+  (`chunk/internal/array_ids.h`), and the next array of its type takes it. The per-array tables are
+  as long as the largest number of arrays alive at once; they grew with every array ever built
+  (constructions, copies, moves, the temporary of `rechunk_to()`), and kept 28 bytes each for `zero`
+  and `zero_or_value`, 92 for `zero_any`. New harness `array_id_reuse_validation`.
 - `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
   really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
   when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the
@@ -299,6 +323,45 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `resize()`, `reserve()` and `push_back()` past the capacity, when memory runs out: the array keeps
+  its elements, size and capacity, and `std::bad_alloc` can be caught. The size and the chunk count
+  were changed before the allocations: the array's destructor then read past its chunk list and
+  crashed. A constructor that throws no longer leaves a dead array registered. New harness
+  `alloc_failure_validation`.
+- `rechunk_to()` when memory runs out: `std::bad_alloc` can be caught and the array keeps its
+  elements, size and chunk size. The process stayed at the size not reached, at which every later
+  array was built, and a buffer refused inside the rebuild's parallel region ended the program.
+  `RechunkDecider` gives such a re-chunk up with a warning.
+- OpenMP without OMPT, GCC: a region with a smaller team between the writes of a phase and its
+  `finalize_parallel_phase()` could overwrite deferred writes. libgomp ends the threads the smaller
+  team does not need, and the memory of the writes they had queued went back for reuse. It is now
+  kept until the phase end, as the std backend already did.
+- Std backend: when a worker thread cannot be started (`ulimit -u`, a cgroup limit), the team runs
+  on one thread, with a warning, instead of throwing `std::system_error` or ending the program.
+- `fast_alloc::BlkAllocator::alloc_array()` built with `FAST_ALLOC_STD_ALLOC` is aligned to
+  `fast_alloc::alignment` at every size. A slab is no longer lost when the arena's table of live
+  slabs cannot grow.
+- `compile_all.sh --tmp` refuses a directory that is a link, belongs to another user or is
+  writable by others: it runs scripts from it, under a name anyone can guess in `/tmp`.
+- CI: a GCC build with `CHUNK_PHASES=auto` on every push; `getting_started_ompt` runs wherever it
+  is built. Three ThreadSanitizer suppression files that nothing used are removed.
+- Documentation: what happens when memory runs out, `RechunkPolicy::dry_run` on by default, the
+  bzip2 headers the benchmark needs.
+- Test oracles that could not fail. The fuzz phase of `bench_and_test.py` looked for the
+  checksum of its two runs in stderr, where it never is: it compares them now, and a run without
+  one is an error. `shrink_bench --test_stl` exits with code 1 when a check fails. After a checksum
+  miss, `shrink_bench --mode check` compared magnitudes: a lost negation passed.
+  `differential_validation` took any refusal of `import_array()` for a pass, and
+  `no_init_release_validation` a release that gave no memory back.
+- `finalize_parallel_phase_after_flush()`: writes deferred after
+  `finalize_parallel_phase_only_flush()`, against its contract, are applied by the ordinary drain.
+  The walk of its own it had left them counted as pending: a check build stopped later, at the
+  array's destruction ("counter drift"). The log now says what the program did.
+
+- A compression pass reads the bound of its scan of the writer flags after its barrier, not before: a
+  thread writing for the first time with a rank above every rank seen could be left out of the scan
+  while missing the chunk's mark, and its write be lost. Found by an audit, never observed; shown in
+  the C++ memory model by `formal/rank_bound.c`.
 - std backend (`CHUNK_THREADS=std`): a wake-up could be lost and a team stay asleep for ever at a
   barrier, a team start or a team end. The notify of libstdc++ (gcc 16) reads its count of
   sleeping threads with a plain load, which could go before the write it announces. A fence now

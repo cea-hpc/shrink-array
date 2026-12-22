@@ -162,7 +162,6 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
 
     // Re-export the mixin verbs so the container's own surface is unchanged for
     // callers (and for the derived arrays, which use them unqualified).
-    using Core::alloc_dirty_bitset;
     using Core::clear_all_dirty_bitsets;
     using Core::clear_dirty_bitset;
     using Core::is_chunk_dirty;
@@ -477,8 +476,9 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
     //
     // resize() to n allocates n / chunk_size + 1 chunks (the last is never full):
     // that spare room is the capacity. A push_back within it is ++m_size and one
-    // proxied write; beyond it, resize(), a sequential point (compression pass,
-    // drain of the deferred ops, tables regrown). reserve() pays that up front.
+    // proxied write; beyond it, the capacity doubles by a reserve(), a sequential
+    // point (compression pass, drain of the deferred ops, tables regrown).
+    // reserve() pays that up front.
     // Sequential context, as resize().
 
     /// @return The element count the current chunks can hold without a resize().
@@ -507,8 +507,9 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      * @brief Append one element, growing the container by one.
      * @param val value to store at the new last position
      * @note Within the capacity: one increment and the write proxy, so the
-     *       compression gate sees the write like any other. Beyond it:
-     *       resize(), a sequential point (see capacity()). Invalidates all
+     *       compression gate sees the write like any other. Beyond it: a
+     *       reserve() of twice the capacity, as std::vector's, a sequential point
+     *       (see capacity()). The spare chunks hold no buffer. Invalidates all
      *       iterators.
      */
     void push_back(this Derived& self, InT<T> val);
@@ -850,7 +851,6 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
     // The core's members, named here so this class and the derived arrays use
     // them unqualified (the core is a dependent base).
     using Core::alloc_key_;
-    using Core::array_count;
     using Core::array_id_;
     using Core::assign_alloc_key;
     using Core::chunk_count_;
@@ -923,11 +923,47 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
 
     /**
      * @brief Creation steps common to every variant, run from the derived constructors.
-     * @details Resets the chunk counter, re-arms the NaN checker, calls the
-     *          variant's pre_create_hook() and sizes the proxy's per-array tables
-     *          for this array's identity.
+     *
+     * @details Resets the chunk counter, re-arms the NaN checker, takes an array_id,
+     *          sizes the per-array tables for it, then has the variant register it
+     *          (pre_create_hook()). An exception leaves nothing registered.
      */
     void create_common(this Derived& self);
+
+    /**
+     * @brief What the destructor does, for a constructor that throws once the
+     *        array is registered: no destructor runs then, and the registry
+     *        would keep the address of a dead array.
+     */
+    void undo_construction(this Derived& self) noexcept;
+
+    /**
+     * @brief Give the array @p count elements' worth of chunks: the part of the
+     *        constructors and of resize() the variants share.
+     *
+     * @details Growing, every allocation comes first and the array changes last:
+     *          std::bad_alloc leaves its elements, size and capacity as they were
+     *          (tables longer than its chunk count, which nothing reads past it).
+     *          Shrinking does not fail: a table that cannot be reallocated
+     *          shorter is kept.
+     *
+     * @param count       The new element count.
+     * @param size_tables Called with (old, new) chunk counts: sizes the variant's
+     *                    per-chunk tables, and takes what else a first chunk needs.
+     * @return The old chunk count. The caller constructs the chunks from there on.
+     */
+    template <typename SizeTables>
+    int resize_storage(this Derived& self, IndexType count, SizeTables&& size_tables);
+
+    /**
+     * @brief The destructors' last step on the shared state: drop the registry
+     *        entry and give the array_id back (array_ids.h).
+     * @details The entry first: a later array at this address must not inherit
+     *          it (the lookups take the first match). The id is the registry's,
+     *          not array_id_: zero_or_value::Array never sets that member.
+     * @pre clear() has run, and the caller holds the cold-path lock.
+     */
+    void retire_identity() noexcept;
 
     /**
      * @brief Claim this array's identity and build its storage for @p sz

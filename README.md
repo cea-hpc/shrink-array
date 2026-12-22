@@ -143,7 +143,7 @@ fill(a, n);                          // the same loop: no parallel_phase(), no p
 is that program, which then compares the two arrays element by element. It runs with
 **Clang or oneAPI** (OMPT), and with **GCC** if the library is built with `CHUNK_PHASES=auto`:
 libgomp has no OMPT, so the library then puts itself in front of libgomp's entry points, which carries
-[some risks](docs/getting_started.md). Against any other OpenMP build it does not compile: the
+[some risks](docs/getting_started.md#gcc-as-with-ompt). Against any other OpenMP build it does not compile: the
 phases would never be marked.
 
 **With TBB: `shrink_array::tbb::parallel_for`.** Built with the std backend
@@ -356,6 +356,8 @@ formats, hash tables, zfp / Blosc2 or OpenVDB may fit better:
 Requirements: **Linux** (x86-64 or aarch64), a **C++23** compiler (GCC 14 or later, Clang 18
 or later, oneAPI; NVHPC and AOCC 5 have no usable C++23), **CMake 3.20**, and optionally
 **OpenMP**.
+The benchmark, built by default with the examples, needs the **bzip2** headers (`libbz2-dev`,
+`bzip2-devel`); `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` builds the libraries alone, without them.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array

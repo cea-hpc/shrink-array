@@ -328,7 +328,7 @@ const std::vector<Case>& cases()
                          }
                      }
                      bad += wrong_inside(arr, r);
-                     int token = 0;
+                     [[maybe_unused]] int token = 0;
 #pragma omp task     depend(out : token) shared(arr, token)
                      {
                          for (int i = 0; i < n_items; ++i)

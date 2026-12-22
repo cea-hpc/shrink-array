@@ -63,6 +63,10 @@ class FlatAddressSet
     /// @throws std::bad_alloc when the table must grow and cannot.
     bool insert(std::uintptr_t key, unsigned tag = 0);
 
+    /// @brief Make room for @p n more keys: the next @p n insert() cannot throw.
+    /// @throws std::bad_alloc when the table must grow and cannot; the set is then unchanged.
+    void reserve_more(std::size_t n);
+
     /// @brief Is @p key in the set?
     [[nodiscard]] bool contains(std::uintptr_t key) const noexcept;
 

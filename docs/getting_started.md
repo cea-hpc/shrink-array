@@ -38,7 +38,8 @@ matter. [variants.md](variants.md) compares them on a real workload.
 With Spack, the recipe is in the repository: see [the README](../README.md#install)
 (`spack install shrink-array`). From the sources, with a C++23 compiler (this `cpp23` branch:
 GCC 14 or later, Clang 18 or later, oneAPI; NVHPC and AOCC 5 have no usable C++23. `develop`
-stays in C++20, from GCC 13; the `cpp26` branch needs GCC 16) and CMake ≥ 3.20:
+stays in C++20, from GCC 13; the `cpp26` branch needs GCC 16) and CMake ≥ 3.20 (and the bzip2 headers,
+`libbz2-dev` or `bzip2-devel`, for the benchmark, unless `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`):
 
 ```sh
 cmake -S shrink-array -B build -G Ninja \
@@ -341,6 +342,7 @@ defines in front of libgomp's. The program calls nothing.
   program must agree on it. The program reads it in `chunk_config::embedded_compression`.
 - The other rules hold: one top-level team at a time, and the sequential points below.
 
+<a id="gcc-as-with-ompt"></a>
 **Without OMPT, compressing during the regions: GCC as with OMPT.** `-DCHUNK_PHASES=auto`,
 with embedded compression left on, does with GCC's libgomp what OMPT does with Clang: the regions stay
 as they are, and memory is given back while they run. `getting_started_ompt.cpp` then compiles and

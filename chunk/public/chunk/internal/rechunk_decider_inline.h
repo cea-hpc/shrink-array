@@ -26,6 +26,7 @@
 #include <cstdio>    // std::FILE (print_rechunk_log)
 #include <cstring>   // std::strcmp (the settled verdicts)
 #include <format>    // std::format (the advisor table's title)
+#include <new>       // std::bad_alloc (a re-chunk given up)
 #include <print>     // std::println (print_rechunk_log)
 #include <string>    // std::string
 
@@ -318,6 +319,29 @@ inline int& rechunk_memtrace_last_tick() noexcept
     return last_tick;
 }
 
+/// @brief try_rechunk_to() for the decider: a refused size is said; nobody asked for this
+///        re-chunk, so one that lacks memory is given up with a warning, the array as it was
+///        (its chunk_size() tells).
+/// @return false when the array refused @p new_size.
+template <typename Arr>
+bool rechunk_or_give_up(Arr& arr, unsigned new_size, const char* name)
+{
+    try
+    {
+        if (const auto done = arr.try_rechunk_to(new_size); !done)
+        {
+            CHUNK_LOG(warn, rechunk, "{}: re-chunk {} -> {} refused: {}", name, arr.chunk_size(), new_size,
+                      to_string(done.error()));
+            return false;
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        CHUNK_LOG(warn, rechunk, "{}: re-chunk {} -> {} given up, out of memory", name, arr.chunk_size(), new_size);
+    }
+    return true;
+}
+
 // One-call convenience: analyse `arr`, apply the memory + hysteresis policy,
 // and actually re-chunk it when warranted. The advisor run, the decision and
 // the rechunk_to all happen here, so a caller needs nothing else. No-op in
@@ -346,11 +370,8 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             {
                 CHUNK_LOG(info, rechunk, "force {}: {} -> {}", name, cur_sz, tgt);
                 const auto t0 = std::chrono::steady_clock::now();
-                // CHUNK_FORCE_RECHUNK(_ALT) are the user's: a size the array refuses is said, not logged as done.
-                if (const auto done = arr.try_rechunk_to(tgt); !done)
+                if (!rechunk_or_give_up(arr, tgt, name))
                 {
-                    CHUNK_LOG(warn, rechunk, "force {}: {} -> {} refused: {}", name, cur_sz, tgt,
-                              to_string(done.error()));
                     return false;
                 }
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -538,10 +559,8 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             // The advisor proposes geometries only (is_valid_chunk_size), so a
             // refusal is the ceiling (const_buffer_size): said, and no event.
             const auto t0 = std::chrono::steady_clock::now();
-            if (const auto done = arr.try_rechunk_to(new_sz); !done) [[unlikely]]
+            if (!rechunk_or_give_up(arr, new_sz, name))
             {
-                CHUNK_LOG(warn, rechunk, "decide {}: re-chunk S={} -> S'={} refused: {}", name, old_sz, new_sz,
-                          to_string(done.error()));
                 return false;
             }
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

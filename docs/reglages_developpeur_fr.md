@@ -66,7 +66,7 @@ active tous, et avec eux les compteurs de l'arène et d'OMPT, qui coûtent un pe
 | `CHUNK_LOG=advisor=info` | builds de vérification : à la destruction d'un tableau, la taille de chunk qui aurait pris le moins de mémoire, quand elle en économise au moins 10 % |
 | `CHUNK_LOG=advisor=debug` (autrefois `CHUNK_ADVISOR_TABLE`) | en plus, la table complète de l'advisor de chaque tableau analysé, à chaque passage |
 | `CHUNK_LOG=affinity=debug` (autrefois `CHUNK_AFFINITY_TRACE`) | chaque jeu d'allocateurs par tableau créé (clé, taille, budget) |
-| `CHUNK_LOG=compress=info` | builds de vérification : les blocs restant à compresser après le dernier vidage, et les blocs constants de `zero_any` jamais mis en file ; le résidu de compression d'un audit (`compress()` sur zero_or_value::Array / zero_any::Array) ; `compress=debug` ajoute le détail par chunk de zero_or_value::Array |
+| `CHUNK_LOG=compress=info` | builds de vérification : les blocs restant à compresser après le dernier vidage, et les blocs constants de `zero_any` jamais mis en file ; ce que `compress()` a trouvé sans qu'aucune écriture l'ait mis en file (zero_or_value::Array, zero_any::Array) ; `compress=debug` ajoute le détail par chunk de zero_or_value::Array |
 | `CHUNK_LOG=arena=info` (autrefois `CHUNK_ARENA_REPORT`) | le bilan de l'arène des tampons à chaque point de vidage (slabs distribués, rendus au système ; sa ligne `partial`, les pages libres rendues des slabs encore utilisés ; ses lignes `freepath`, comptées seulement à ce niveau) |
 | `CHUNK_LOG=recycle=debug` / `recycle=trace` (autrefois `CHUNK_RECYCLE_TRACE`) | builds de vérification : les blocs étrangers que le pool des écritures différées abandonne, à intervalles doublants / une ligne par bloc |
 | `CHUNK_LOG=ledger=info` (autrefois `CHUNK_LEDGER_REPORT`) | le rapport du registre des blocs (builds avec registre), à la sortie |
@@ -239,7 +239,7 @@ transmettant les options communes. `--help` donne la liste complète.
 | `--target=<glob>` | seulement les configurations dont le nom correspond (`omp-llvm`, ou un motif du shell entre apostrophes) ; un motif qui ne correspond à rien est une erreur |
 | `--exec=<glob>` | seulement les cibles Ninja correspondantes dans chaque build (`shrink_bench_omp_zero_256`, ou un motif du shell entre apostrophes : ``'shrink_bench_*_zero_256'`` la prend quel que soit le backend) |
 | `--jobs=<n>` | nombre de configurations compilées en même temps (4 par défaut) ; le budget de cœurs est partagé entre elles (par un jobserver avec ninja 1.13 ou plus, voir plus bas) |
-| `--tmp[=<dir>]` | copier les sources (fichiers suivis et non suivis, pas les ignorés) dans `<dir>/src` et compiler dans `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` par défaut), sans ccache ; les logs sont recopiés dans `$CHUNK_BUILD_ROOT/logs`. Refusé avec moins de `CHUNK_TMP_MIN_GB` Go libres (200 par défaut, 0 : pas de contrôle) ; un run complet prend environ 170 Go sur x86. Un tmpfs prend de la mémoire : supprimer `<dir>` à la fin |
+| `--tmp[=<dir>]` | copier les sources (fichiers suivis et non suivis, pas les ignorés) dans `<dir>/src` et compiler dans `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` par défaut), sans ccache ; les logs sont recopiés dans `$CHUNK_BUILD_ROOT/logs`. Refusé si `<dir>` est un lien, appartient à un autre utilisateur ou est modifiable par d'autres, et avec moins de `CHUNK_TMP_MIN_GB` Go libres (200 par défaut, 0 : pas de contrôle) ; un run complet prend environ 170 Go sur x86. Un tmpfs prend de la mémoire : supprimer `<dir>` à la fin |
 | `--no-ccache` | configurer chaque build avec `CHUNK_USE_CCACHE=OFF` (`CHUNK_CCACHE=off` fait de même) : un run complet rate presque toujours le cache |
 | `--lto` | optimisation à l'édition de liens (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`) sur les builds optimisés, pas sur les Debug, sanitizer ni nvhpc ; transmis à `compile_all_gnu.sh`. Le réglage reste dans le cache de chaque répertoire de build : donner à un run LTO son propre `CHUNK_BUILD_ROOT` pour garder les builds sans LTO à comparer |
 | `--pgo=<passe>` | optimisation guidée par profil en deux passes sur les mêmes répertoires de build (les builds optimisés, comme `--lto`) : `generate` les instrumente ; lancer leurs exécutables (un run de shrink_bench avec `--iter_max 200` suffit, un run instrumenté est plusieurs fois plus lent en parallèle), qui écrivent les profils dans `<répertoire de build>/pgo-profile` ; `use` recompile avec eux (`CHUNK_PGO`). Donner aussi à ces runs leur propre `CHUNK_BUILD_ROOT` |
@@ -302,6 +302,12 @@ il est plus haut dès le départ aux runs suivants. Le run se termine par une li
 plus grand nombre de compilateurs à la fois et la mémoire libre au plus bas.
 `CHUNK_MEM_RESERVE_MB` est ce qu'il laisse libre (5 % de la mémoire, entre 1 et 8 Go) ;
 `CHUNK_MEM_GATE=off` revient aux seuls budgets, comme sans `python3`.
+Le contrôle réserve à chaque compilateur qui tourne tout ce qu'il doit encore prendre, comme si tous
+atteignaient leur pic en même temps. `CHUNK_MEM_GATE_GROWTH=50` (en pourcentage, de 10 à 100, 100
+par défaut) en réserve la moitié : plus de compilateurs à la fois, au risque de compilateurs tués
+faute de mémoire. Sous 100, la réserve par défaut est un dixième de la mémoire, au plus 64 Go, et
+les compilateurs les plus jeunes sont arrêtés quand la mémoire libre passe sous la moitié de cette
+réserve.
 
 Le backend de threads std (`CHUNK_THREADS=std`) a ses propres builds : `std-gnu`,
 `std-gnu-check` et un build ThreadSanitizer pour `compile_all_gnu.sh`, `std-llvm`,

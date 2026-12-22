@@ -24,6 +24,7 @@
 // the traces in array_chunk_rechunk_trace.h.
 
 #include <cstddef>     // std::size_t
+#include <new>         // std::bad_alloc (the capacity of an empty array)
 #include <type_traits> // std::remove_reference_t (the sweep's type)
 #include <utility>     // std::swap (the array swap)
 #include <vector>      // std::vector (the recycled slabs, rechunk_all_to's keys)
@@ -45,6 +46,38 @@
 
 namespace shrink_array
 {
+
+namespace internal
+{
+/// @brief Puts the active chunk size, process-wide and of the calling thread, back on
+///        scope exit: a re-chunk that throws must not leave every later array born at
+///        the size it did not reach.
+class RechunkGeometryScope
+{
+  public:
+    /// @brief Note the process-wide size; @p thread_size is what the thread gets back.
+    explicit RechunkGeometryScope(unsigned int thread_size) noexcept : thread_size_(thread_size) {}
+    ~RechunkGeometryScope()
+    {
+        restore();
+    }
+    RechunkGeometryScope(const RechunkGeometryScope&)            = delete;
+    RechunkGeometryScope& operator=(const RechunkGeometryScope&) = delete;
+    RechunkGeometryScope(RechunkGeometryScope&&)                 = delete;
+    RechunkGeometryScope& operator=(RechunkGeometryScope&&)      = delete;
+
+    /// @brief Put both sizes back now.
+    void restore() const noexcept
+    {
+        set_active_chunk_size(active_size_);
+        set_thread_chunk_size(thread_size_);
+    }
+
+  private:
+    unsigned int active_size_ = active_chunk_size();
+    unsigned int thread_size_;
+};
+} // namespace internal
 
 template <typename Derived>
 void RechunkSupport<Derived, true>::rechunk_to(this Derived& self, unsigned int new_size)
@@ -106,8 +139,11 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         // -- so put back the geometry this call found only afterwards, as the
         // path below does on exit, or every array built afterwards would be
         // born at new_size.
-        const auto         reserved       = self.capacity();
-        const unsigned int saved_g_active = active_chunk_size();
+        const auto reserved = self.capacity();
+        // The last index, not the count: n elements take n / size + 1 chunks (chunks_for()),
+        // and reserving the capacity itself would add a chunk each time.
+        const auto                           last_reserved = static_cast<IndexType>(reserved) - 1;
+        const internal::RechunkGeometryScope geometry(old_size);
         if (reserved != 0)
         {
             self.clear();
@@ -115,17 +151,33 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         self.set_chunk_size(new_size);
         if (reserved != 0)
         {
-            self.reserve(static_cast<IndexType>(reserved));
+            try
+            {
+                self.reserve(last_reserved);
+            }
+            catch (const std::bad_alloc&)
+            {
+                // Back to the old size, with the capacity if its tables, just freed, can be had again.
+                self.set_chunk_size(old_size);
+                try
+                {
+                    self.reserve(last_reserved);
+                }
+                catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): no element lost
+                {
+                }
+                throw;
+            }
         }
-        set_active_chunk_size(saved_g_active);
-        set_thread_chunk_size(old_size);
         return {};
     }
 
-    // A real geometry change is now committed: every no-op / refusal exit
-    // (same size, size 0, invalid or too wide a size, empty array) is above
-    // this point, and nothing below aborts. Count it for the run's stats.
-    ++shrink_array::g_rechunk_count;
+    // Every no-op / refusal exit (same size, size 0, invalid or too wide a
+    // size, empty array) is above this point. What can still stop the re-chunk is
+    // std::bad_alloc: everything whose failure throws is allocated before the
+    // refill releases the first source chunk, so *this still holds every element
+    // then, and tmp dies empty. Past that point only element buffers are
+    // allocated, whose failure is fatal as on any write.
 
     // rechunk=debug: per-phase wall time (tmp creation, refill, flush+swap,
     // tmp teardown); memory=debug: the RSS at the phase boundaries.
@@ -156,11 +208,12 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
     // 2) build the fresh array at S'. Set the active geometry around its
     //    construction + refill only, then restore. g_active is saved (only
     //    rechunk_to() touches it); t_active is NOT -- see the restore site.
-    const unsigned int saved_g_active = active_chunk_size();
+    const internal::RechunkGeometryScope geometry(old_size);
 
+    // Primes S' pools. First: it may throw, set_active_chunk_size() is noexcept.
+    register_runtime_chunk_size(new_size);
     set_active_chunk_size(new_size);
     set_thread_chunk_size(new_size);
-    register_runtime_chunk_size(new_size); // primes S' pools
 
     // Drain the S' reuse free-list BEFORE anything allocates at S' (a
     // buffer of a different geometry parked here would overflow init).
@@ -189,12 +242,13 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         // 3) Refill tmp from *this (OLD -> NEW geometry): rechunk_refill()
         //    rebuilds chunk by chunk and skips the spans still at the first
         //    constant (only materialised chunks are written).
-        // CHUNK_STATS: one geometry change, plus the per-chunk work it costs
-        // (counted inside rebuild_one below).
-        inc_chunk_rechunk<ChunkType>();
         trace.mark(Mark::refill_start);
         self.rechunk_refill(tmp, old_size, new_size, old_key);
         trace.mark(Mark::refill_end);
+        // Nothing throws from here on: the change is counted, for the run's stats
+        // and for CHUNK_STATS (its per-chunk work is counted in rebuild_one()).
+        ++shrink_array::g_rechunk_count;
+        inc_chunk_rechunk<ChunkType>();
 
         tmp.flush_pending_deferred_ops(); // materialise tmp's deferred writes
 
@@ -272,9 +326,8 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         // route free_elem_pow2() (via get_chunk_allocator(), keyed on the
         // ambient) to the WRONG size pool. old_size comes from this array's
         // own size_policy_; g_active is touched only by rechunk_to(), so
-        // saved_g_active is a trustworthy baseline.
-        set_active_chunk_size(saved_g_active);
-        set_thread_chunk_size(old_size);
+        // the size `geometry` saved is a trustworthy baseline.
+        geometry.restore();
 
         trace.mark(Mark::swapped);
         // tmp destroyed here: clear_core drops tmp's candidates by array_id

@@ -42,7 +42,8 @@ Avec Spack, la recette est dans le dépôt : voir [le README](../README_fr.md#in
 (`spack install shrink-array`). Depuis les sources, avec un compilateur C++23 (cette branche
 `cpp23` : GCC 14 ou plus, Clang 18 ou plus, oneAPI ; NVHPC et AOCC 5 n'ont pas de C++23
 utilisable. `develop` reste en C++20, dès GCC 13 ; la branche `cpp26` demande GCC 16) et
-CMake ≥ 3.20 :
+CMake ≥ 3.20 (et les en-têtes de
+bzip2, `libbz2-dev` ou `bzip2-devel`, pour le banc, sauf avec `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`) :
 
 ```sh
 cmake -S shrink-array -B build -G Ninja \
@@ -354,6 +355,7 @@ bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque
 - Les autres règles restent : une seule équipe de premier niveau à la fois, et les points
   séquentiels ci-dessous.
 
+<a id="gcc-comme-avec-ompt"></a>
 **Sans OMPT, avec la compression dans les régions : GCC comme avec OMPT.**
 `-DCHUNK_PHASES=auto`, en gardant la compression en vol, fait avec la libgomp de GCC ce que
 fait OMPT avec Clang : les régions restent telles quelles, et la mémoire est rendue pendant qu'elles

@@ -55,10 +55,11 @@ def test_shell_script_is_read_not_run(site):
     sh = site.home / "build.sh"
     sh.write_text('#!/bin/bash\ntouch "$HOME/EXECUTED"\nusage() {\n    cat >&2 <<EOF\n'
                   'Usage: $0 [--fast]\n\n  --fast        Go fast.\n  --jobs=N      N at once,\n'
-                  '                continued here.\nEOF\n}\nusage\n')
+                  '                continued here.\n  --tmp[=DIR]   On a local disk.\nEOF\n}\nusage\n')
     r = site.helper("options", "~", "build.sh", "help", "bash")
     flags = {a["flags"][0]: a for a in r["actions"]}
-    assert set(flags) == {"--fast", "--jobs"} and flags["--jobs"]["eq"]
+    assert set(flags) == {"--fast", "--jobs", "--tmp"} and flags["--jobs"]["eq"]
+    assert flags["--tmp"]["kind"] == "_StoreTrueAction"
     assert "continued here" in flags["--jobs"]["help"]
     assert not (site.home / "EXECUTED").exists()
     (site.home / "nousage.sh").write_text("#!/bin/bash\necho hi\n")

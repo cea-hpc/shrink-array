@@ -167,6 +167,7 @@ class RechunkSupport<Derived, true>::Refill
      * @param new_size chunk size of @p tmp
      * @param old_key the allocator key @p src's storage was built under (the
      *        set the slice boundaries empty)
+     * @throws std::bad_alloc when a table of the refill cannot be allocated.
      */
     Refill(Derived& src, Derived& tmp, int old_size, int new_size, unsigned int old_key);
 
@@ -177,6 +178,8 @@ class RechunkSupport<Derived, true>::Refill
     ~Refill()                        = default;
 
     /// @brief Rebuild every new chunk, slice by slice; then the memory census.
+    /// @throws std::bad_alloc when a thread's read buffer cannot be allocated: @c src
+    ///         is untouched then, no source chunk having been released yet.
     void run();
 
   private:
@@ -236,6 +239,11 @@ class RechunkSupport<Derived, true>::Refill
     /// @brief Slices of the refill: 16 with releases_sources + fast allocator (fewer
     ///        on a small array), 1 otherwise.
     [[nodiscard]] int slice_count() const noexcept;
+
+    /// @brief Give each thread of the team its read buffer (read_buffers_), before the first
+    ///        slice releases a source: an exception could not leave the slice's region.
+    /// @return false when one of them could not be allocated.
+    [[nodiscard]] bool allocate_read_buffers();
 
     /// @brief One slice: a team region over the new chunks of slice @p slice.
     void run_slice(int slice);
@@ -307,6 +315,9 @@ class RechunkSupport<Derived, true>::Refill
     /// old chunk (release_sources()).
     std::vector<std::atomic<int>> old_done_;
 
+    /// The buffer each thread reads a new chunk's elements into, by team rank.
+    std::vector<std::vector<T>> read_buffers_;
+
     std::atomic<long> n_folded_{0};    ///< census: spans the rebuild tried to fold back
     std::atomic<long> n_installed_{0}; ///< census: ... of which zero_any installed directly
     std::atomic<long> n_refused_{0};   ///< census: ... of which compress() declined: the span
@@ -320,7 +331,7 @@ class RechunkSupport<Derived, true>::Refill
     /// The ranks the team holds at a boundary (each recycles its own slabs,
     /// one thread the others').
     std::vector<unsigned char> recycle_held_;
-    /// An address buffer per rank, reused. Sized at the first boundary.
+    /// An address buffer per rank, reused.
     std::vector<std::vector<void*>> recycle_scratch_;
     SliceClock::time_point          slice_t0_{};     ///< written by the master, read after barriers
     SliceClock::time_point          slice_t1_{};     ///< written in a single, read after its barrier

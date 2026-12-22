@@ -213,6 +213,12 @@ void finalize_parallel_phase_after_flush()
         type_registry.destroy_after_flush(false);
 
         reset_all();
+        // As in finalize_parallel_phase(), but not from inside a team: its
+        // other threads may still queue ops.
+        if (pmp::active_level() == 0)
+        {
+            retire_exited_thread_pools();
+        }
         if (!chunk_config::aggressive_compression() && type_registry.has_candidates())
         // run-time switch: chunk/config.h
         {
@@ -272,8 +278,8 @@ void finalize_parallel_phase()
         chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
 
         reset_all();
-        // Std backend: the op pools of the application threads that exited
-        // in this phase; their ops were just replayed (deferred_op_pool.h).
+        // The op pools of the threads that exited in this phase; their ops
+        // were just replayed (deferred_op_pool.h).
         retire_exited_thread_pools();
 
         if (!chunk_config::aggressive_compression() && type_registry.has_candidates())

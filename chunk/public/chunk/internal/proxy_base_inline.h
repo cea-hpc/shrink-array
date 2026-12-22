@@ -191,8 +191,8 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
         {
             if constexpr (build_config::is_debug)
             {
-                // array_id is never reused (every array and re-chunk takes the next
-                // one): do not check it against a fixed ceiling. The bounds are the
+                // array_id is bounded by the arrays alive at once (array_ids.h), not
+                // by a constant: do not check it against a fixed ceiling. The bounds are the
                 // flag table's: its outer size, and this array's row.
                 const auto& flags = FastCompPolicy::candidate_flags;
                 if (chunk_index_ < 0 || array_id_ < 0 || static_cast<std::size_t>(array_id_) >= flags.size() ||

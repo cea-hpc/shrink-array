@@ -143,6 +143,10 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
      *            re-owns its array_info_map_ entry so it doesn't dangle when tmp dies)
      *
      * @param new_size the new chunk size (a power of two or a multiple of 64)
+     * @throws std::bad_alloc when a per-chunk table or a working buffer cannot be
+     *         allocated: the array keeps its elements, size, capacity and chunk size (an
+     *         empty one may lose the capacity it had reserved). Element buffers are
+     *         another matter: running out of them is fatal, as on any write.
      * @warning Restores the previously active geometry on exit; see
      *          rechunk_all_to for what the caller must do afterwards.
      * @warning Invalidates EVERY outstanding proxy of this array (from
@@ -207,6 +211,8 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
      *          misfit a materialising write.
      *
      * @param new_size the geometry every array should end up with
+     * @throws std::bad_alloc as rechunk_to(): the arrays done stay at @p new_size, the
+     *         others at their own.
      * @warning Each rechunk_to() restores the OLD active geometry on exit, so the
      *          CALLER must set the active/thread size to @p new_size AFTER this
      *          returns (once, for all types) before the next write phase.

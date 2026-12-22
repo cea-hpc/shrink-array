@@ -587,8 +587,6 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     add_compression_active();
     inc_chunk_gate_start<ChunkT>();
 
-    const int max_thr = CHUNK_PMP_RANK_BOUND;
-
     // ─── Yield to flush_deferred ──────────────────────────────────────
     // A flush already claimed: undo our increment and return false; the caller
     // (make_block_compression_impl) skips compression. "Defer compression, not the flush."
@@ -596,7 +594,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     // Only an early-out: the flush drains spin on stealing_inflight_, not hard_inflight_,
     // so the load that pairs with their announce_flush() is the one AFTER the writer wait
     // (end of this function).
-    if (WriteCompressSyncPolicy<ProxyT>::any_thread_flushing(max_thr))
+    if (WriteCompressSyncPolicy<ProxyT>::any_thread_flushing(0))
     {
         inc_chunk_gate_start_flush_yield<ChunkT>();
         decrement_inflight();
@@ -615,6 +613,14 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     // it is taken almost every time -- a membarrier() before it is an IPI storm for
     // compressions that never run.
     dekker::heavy_barrier();
+
+    // Read AFTER the barrier, never before: a thread that takes a rank above every rank
+    // seen raises the bound (chunk_pmp_checked_rank()), then its writer flag. Either the
+    // barrier found that flag raised, and the bound read here covers its rank, or the
+    // writer looks at our side after the barrier and sees the announce. A bound read
+    // before the barrier could miss the rank of a flag the barrier made visible. Checked:
+    // formal/rank_bound.c.
+    const int max_thr = CHUNK_PMP_RANK_BOUND;
 
     // Bounded wait for a "no writer" window (drains write_body() calls in progress). Under
     // heavy write load the window may never open, and an unbounded spin livelocks every
@@ -735,7 +741,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     // the pre-replay constant run, the replayed store lands, the CAS parks the chunk back
     // on the constant) and the replayed write would be lost. Flush keeps priority: a
     // flusher never backs off, we do.
-    if (WriteCompressSyncPolicy<ProxyT>::any_thread_flushing(max_thr))
+    if (WriteCompressSyncPolicy<ProxyT>::any_thread_flushing(0))
     {
         inc_chunk_gate_start_flush_yield<ChunkT>();
         inc_chunk_gate_start_yield_late<ChunkT>();

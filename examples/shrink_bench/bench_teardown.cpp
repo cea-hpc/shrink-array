@@ -29,7 +29,7 @@
 // As in shrink_bench.cpp, where this body comes from.
 using namespace shrink_array;
 
-void bench_teardown(BenchArrays& bench_arr, bool test_stl)
+bool bench_teardown(BenchArrays& bench_arr, bool test_stl)
 {
     // Short local names for the arrays (see bench_phase_fill.cpp).
     auto& arr1 = bench_arr.arr1;
@@ -57,7 +57,7 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
     [[maybe_unused]] auto& bench_arrays = bench_arr;
 
     // The self-checks run just before the release, as they did in main().
-    run_stl_self_checks(test_stl);
+    const bool checks_passed = run_stl_self_checks(test_stl);
 
     arr1.clear();
     arr2.clear();
@@ -168,4 +168,6 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
     // the store if teardown ever grows a parallel region or a barrier AFTER
     // delete_chunk_allocator() -- the flag is what would keep the callbacks off
     // the freed allocator.
+
+    return checks_passed;
 }

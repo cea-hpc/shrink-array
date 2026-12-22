@@ -28,7 +28,6 @@
 #include <type_traits> // std::remove_reference_t
 
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
-#include "chunk/internal/array_users.h"                 // ArrayUsers: a row per array
 #include "chunk/internal/in_t.h"                        // InT<T>: the element snapshots
 #include "chunk/zero_or_value_array.h"                  // zero_or_value::Array, the class these bodies belong to
 #include "chunk/internal/type_name.h"                   // type_name<T>
@@ -102,21 +101,23 @@ void zero_or_value::Array<T, IntType>::create(IntType sz)
     // later one pays a guard load. See TypeStateRegistry.
     TypeStateRegistry::ensure_manager<TypeState<Chunk, T>>();
 
-    chunk_config::CheckNaN<chunk_config::do_check>::update(true);
+    this->create_common();
+    try
+    {
+        build(sz);
+    }
+    catch (...)
+    {
+        this->undo_construction();
+        throw;
+    }
+}
 
-    auto& registry = *Proxy<T>::array_registry;
-
-    registry.insert_only_array_id(this->registry_key(), array_count);
-    ++array_count;
-    internal::ArrayUsers<ChunkType>::resize(array_count);
-
-    // Registry entry written: refresh the mirror the write proxies are armed
-    // with (see zero_or_value::Array::array_info).
-    sync_registry_mirror();
-
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::build(IntType sz)
+{
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        Proxy<T>::resize_chunk_tables(array_count);
         register_no_second_value_key();
     }
 
@@ -154,47 +155,20 @@ void zero_or_value::Array<T, IntType>::create(IntType sz)
 template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::rebuild_storage(IntType sz)
 {
-    // Already registered: array_id is the registry value, not array_count-1 (only
-    // valid right after create()'s ++array_count).
-    const int array_id = Proxy<T>::array_registry->get_array_id(this->registry_key());
-
     if (sz)
     {
-        if (this->size_policy_.size())
-        {
-            chunk_count_ = this->chunks_for(sz);
-
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                Proxy<T>::resize_chunk_tables(array_id, chunk_count_);
-            }
-            this->assign_alloc_key(); // own slabs if large enough (see alloc_key_)
-        }
-        else if (sz && !this->size_policy_.size())
+        if (!this->size_policy_.size())
         {
             CHUNK_INVARIANT_FAILED("create({} elements): the chunk size is 0 (no geometry set)", sz);
         }
+        this->resize_storage(sz, [this](int /*old_count*/, int count) { size_chunk_tables(count); });
 
-        if (chunk_count_)
-        {
-            Manager::inc_total_chunk_create(chunk_count_);
-            Manager::compute_max_parked_buffers();
-            Manager::compute_size_max_number_of_chunk_to_check_compress();
-
-            // Chunks start at first_value (the first value).
-            this->acquire_chunk_list(static_cast<std::size_t>(chunk_count_));
-            this->alloc_dirty_bitset(chunk_count_);
-
-            // A team of its own outside a region; the calling thread inside one
-            // (an orphaned `omp for` would initialise 1/N of an array created by
-            // each thread, and hang one created under `omp single`).
-            parallel_storage_init::for_each_chunk(chunk_count_,
-                                                  [this](int i) { this->construct_chunk(i).init_after_constructor(); });
-        }
-    }
-    else
-    {
-        chunk_count_ = 0;
+        // Chunks start at first_value (the first value).
+        // A team of its own outside a region; the calling thread inside one
+        // (an orphaned `omp for` would initialise 1/N of an array created by
+        // each thread, and hang one created under `omp single`).
+        parallel_storage_init::for_each_chunk(chunk_count_,
+                                              [this](int i) { this->construct_chunk(i).init_after_constructor(); });
     }
     // Outside the `if (sz)`: an array built empty (the default) and grown by
     // resize() or push_back() needs bool's second value registered too.
@@ -202,8 +176,16 @@ void zero_or_value::Array<T, IntType>::rebuild_storage(IntType sz)
     {
         set_second_value(true, false);
     }
+}
 
-    this->set_element_count(sz);
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::size_chunk_tables(int chunk_count)
+{
+    if constexpr (chunk_config::use_fast_block_compression)
+    {
+        // The registry's array_id: array_id_ is not set in this variant.
+        Proxy<T>::resize_chunk_tables(Proxy<T>::array_registry->get_array_id(this->registry_key()), chunk_count);
+    }
 }
 
 // Two paths, on whether the value is already registered:
@@ -1153,28 +1135,15 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
     }
 }
 
-// old_chunk_count is sampled BEFORE resize_common() updates chunk_count, so the loop
-// below constructs only the chunks just added. On a shrink resize_common() has
-// already released the dropped chunks (release_chunk_range()) and chunk_count <=
-// old_chunk_count leaves that loop empty.
 template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::resize(IntType newsz)
 {
     this->check_length(newsz, "resize");
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     this->invalidate_proxies();
-    const int     old_chunk_count = chunk_count_;
-    const IntType old_size        = this->m_size_; // the stale-tail reset at the end
-
-    SecondValueBase::resize_common(newsz);
-
-    if constexpr (chunk_config::use_fast_block_compression)
-    {
-        const auto& registry = *Proxy<T>::array_registry;
-
-        const int array_id = registry.get_array_id(this->registry_key());
-        Proxy<T>::resize_chunk_tables(array_id, chunk_count_);
-    }
+    const IntType old_size = this->m_size_; // the stale-tail reset at the end
+    const int     old_chunk_count =
+        SecondValueBase::resize_common(newsz, [this](int /*old_count*/, int count) { size_chunk_tables(count); });
 
     // The new chunks [old_chunk_count, chunk_count): a team of its own outside a
     // region, the calling thread inside one -- never an orphaned `omp for`,
@@ -1195,7 +1164,7 @@ zero_or_value::Array<T, IntType>::~Array()
 {
     const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
     clear();
-    Proxy<T>::array_registry->erase(this->registry_key());
+    this->retire_identity();
     // No erase from array_info_map_: its records belong to the second values
     // (copies, not this array's member), and another array may declare ours.
     // rechunk=debug, tmp teardown only (armed by rechunk_to): free chunk_list_'s

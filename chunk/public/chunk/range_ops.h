@@ -20,34 +20,16 @@
  * @file range_ops.h
  * @brief Bulk range operations: one decision per CHUNK instead of per element.
  *
- * @details WHY THESE EXIST
+ * @details Arm the chunk once with real proxy writes, write straight into its
+ *          buffer, then restore the invariants the bulk write bypassed. A chunk
+ *          fully filled with the compressible constant is made constant at once.
  *
- *          Every write through `arr[i] = v` builds a Proxy, arms ptr_on_array /
- *          chunk_index, runs the compression-candidacy bookkeeping and only then
- *          stores. For a bulk fill that is paid chunk_size times for a decision
- *          that is the same across the chunk: a bulk copy through these
- *          functions is about an order of magnitude faster than through the
- *          proxy (the re-chunk refill uses them).
+ *          Free functions, not members: zero::Array promises neither data() nor
+ *          stable element addresses, and a std::vector gets the generic fallback.
  *
- *          Arm the chunk once with real proxy writes, write straight into its
- *          buffer, then restore the invariants the bulk write bypassed.
- *
- *          NOT MEMBER FUNCTIONS, on purpose: zero::Array does not promise
- *          std::vector's interface (no data(), no stable element address), but
- *          a caller should not care which container it holds. Free functions
- *          with a generic fallback send a std::vector to std::fill and an
- *          zero::Array to the fast path.
- *
- *          Filling a range with the compressible constant (first_value) through
- *          operator[] materialises every chunk and waits for a pass to reclaim
- *          them. Here a fully covered chunk is set constant directly: no
- *          allocation, and a materialised chunk releases its buffer at once.
- *
- * @warning Serial contract. These are bulk operations over an array the caller
- *          owns; they do not synchronise with concurrent writers or with a
- *          compression pass running on the same array. Call them from a
- *          quiescent point -- the same contract clear_core() and rechunk_to()
- *          already carry.
+ * @warning Serial contract. These bulk operations do not synchronise with
+ *          concurrent writers or with a compression pass on the same array.
+ *          Call them from a quiescent point, as clear_core() and rechunk_to().
  */
 
 #include <array>       // std::array (the shared edge offsets)
@@ -77,13 +59,11 @@
 
 namespace shrink_array
 {
-// Forward declaration: only named here, in contexts that depend on T. The
-// definition (chunk/internal/compression_manager.h) comes with the _inline tails.
+// Declared only: named here in contexts that depend on T; the definition comes with the _inline tails.
 template <typename T, typename ChunkT>
 struct CompressionManager;
 
-// assume_drained_t / assume_drained: in vector_range_ops.h, so the tag form
-// of the call compiles against std::vector too.
+// assume_drained_t / assume_drained: in vector_range_ops.h, for std::vector too.
 
 namespace internal
 {
@@ -92,18 +72,15 @@ namespace internal
  * @brief Can this variant be raw-filled, or must every element go through the
  *        proxy?
  *
- * @details bool only: its chunks are bit-packed. zero_or_value takes the raw paths
- *          under three conditions:
+ * @details bool only goes through the proxy: its chunks are bit-packed. The raw
+ *          paths take zero_or_value under three conditions:
  *           - the materialised test asks written(second_index): the index-less
  *             written() is bool-only, false for every other T;
  *           - queue_for_compression() loads the second value before queueing
- *             (set_info_on_chunk): zero_or_value's candidate lists are keyed by it,
- *             and an entry in the list of T{} is drained by no pass (the
- *             teardown of a rechunk's temporary array then fails);
- *           - in counter mode (serial builds) a raw store recounts zero_or_value's
- *             two per-chunk counters (resync_counters), as zero's zero count --
- *             otherwise runs of the second value are lost to chunks
- *             compressed to the first one.
+ *             (set_info_on_chunk): the candidate lists are keyed by it, and an
+ *             entry in the list of T{} is drained by no pass;
+ *           - in counter mode (serial builds) a raw store recounts the two
+ *             per-chunk counters (resync_counters).
  */
 template <typename T>
 inline constexpr bool raw_fillable_v = !is_bool_like_v<T>;
@@ -113,9 +90,7 @@ inline constexpr bool raw_fillable_v = !is_bool_like_v<T>;
  *
  * @details Dispatch on the TYPE, never on chunk_config::use_zero /
  *          use_zero_or_value / use_zero_any: those say which variants the BUILD
- *          contains, and a build may contain several (CHUNK_VARIANT_ZERO=1 with
- *          CHUNK_VARIANT_ZERO_OR_VALUE=1): testing the flags sends a zero_or_value::Array down
- *          zero's paths and a zero::Array down zero_or_value's.
+ *          contains, and it may contain several.
  */
 template <typename Arr>
 inline constexpr bool is_zero_array_v = std::is_same_v<typename Arr::ChunkType, zero::Chunk<typename Arr::value_type>>;
@@ -139,11 +114,11 @@ inline constexpr bool fills_constant_by_state_v =
     is_zero_any_family_array_v<Arr> && !has_motif_state_v<typename Arr::ChunkType>;
 
 /**
- * @brief The completion rule of pattern's element path for a bulk write of [@p lo, @p hi) in
- *        the chunk starting at @p c_begin: the span writes the chunk's first element or its
- *        last one below size(). A motif is not uniform, so the uniformity filters never queue
- *        it; without this a chunk rewritten in bulk stayed materialised (audit B6). The pass
- *        scans the chunk and drops it if it is no motif. false for the other variants.
+ * @brief pattern's completion rule for a bulk write of [@p lo, @p hi) in the chunk
+ *        starting at @p c_begin: the span writes the chunk's first element or its
+ *        last one below size(). A motif is not uniform, so the uniformity filters
+ *        never queue it; the pass drops the chunk if it is no motif. false for the
+ *        other variants.
  */
 template <typename Arr>
 [[nodiscard]] bool completes_pattern_chunk(const Arr&   arr,
@@ -170,16 +145,11 @@ inline constexpr bool track_zero_or_value_counts_v =
  * @brief Recount the per-chunk element counters after a raw store into
  *        [c_begin, c_begin + S), which bypassed them.
  *
- * @details In counter mode (use_compression_with_counter, i.e. without fast
- *          block compression -- the serial builds) the compression of a chunk
- *          is decided by counters the proxy maintains INCREMENTALLY: zero's
- *          n_val_eq_zero_, zero_or_value's n_val_eq_first_value_ and
- *          n_val_eq_second_value_. A raw store moves none of them, and nothing
- *          detects the drift: the full tests compare to chunk_size() exactly,
- *          so a chunk that is NOT all constant compresses when a count lands
- *          there, and every read then returns the constant. Recount, don't
- *          adjust (as rechunk_refill). zero_or_value's second-value count is taken
- *          against the array's second value, as zero_or_value::Proxy counts it.
+ * @details In counter mode (no fast block compression: the serial builds) a
+ *          chunk is compressed on counters the proxy maintains incrementally. A
+ *          raw store moves none, undetected: a chunk that is not all constant
+ *          would compress. Recount, don't adjust. zero_or_value's second-value
+ *          count is taken against the array's second value.
  */
 template <typename Arr, typename ChunkClass, typename T>
 void resync_counters(Arr& arr, ChunkClass& ch, std::size_t c_begin, const T* dst, unsigned int chunk_sz)
@@ -220,16 +190,10 @@ void resync_counters(Arr& arr, ChunkClass& ch, std::size_t c_begin, const T* dst
 /**
  * @brief Counter mode, zero_or_value and zero: fold a chunk the bulk store left uniform.
  *
- * @details In a serial build the compression of a zero_or_value chunk is the element
- *          write that brings one of its counters to S (manage_full_*): there
- *          is no pass, and queue_for_compression() does nothing. A raw store
- *          bypasses that write, so after resync_counters() a chunk whose count
- *          is S must be folded here, as that last write would have done --
- *          what packed_chunk_store() does for bit-packed chunks. Without it,
- *          every chunk a re-chunk rebuilds from second-value sources stays
- *          materialised (rechunk_refill()'s own fold-back is fast-block only).
- *          The second value is folded only when it is designated (differs from
- *          first_value).
+ * @details In a serial build a chunk is compressed by the element write that
+ *          brings a counter to S (manage_full_*): there is no pass. After a raw
+ *          store and resync_counters(), do here what that last write would have
+ *          done. The second value is folded only when it differs from first_value.
  * @return true when the chunk was folded: its buffer is gone, the caller must
  *         not read it again.
  */
@@ -242,9 +206,9 @@ template <typename Arr, typename ChunkClass>
         using T         = Arr::value_type;
         auto proxy      = arr.element_proxy(static_cast<IndexType>(c_begin));
         // counter_says_full(): a partial last chunk folds on its elements below size().
-        // There the counters also count the tail, which keeps the old constant: BOTH
-        // may say full, and manage_full_*() confirms on the elements below size(). A
-        // refused first constant must not hide the second.
+        // The counters also count the tail, which keeps the old constant, so BOTH may
+        // say full; manage_full_*() confirms. A refused first constant must not hide
+        // the second.
         const bool first  = proxy.counter_says_full(ch.get_n_first_value());
         const bool second = proxy.counter_says_full(ch.get_n_second_value()) &&
                             !same_value(static_cast<T>(arr.second_value()), static_cast<T>(ChunkClass::first_value));
@@ -252,15 +216,13 @@ template <typename Arr, typename ChunkClass>
         {
             return false;
         }
-        // element_proxy() leaves the proxy's second-value index unset; the
-        // write path loads it first (assign_impl), and manage_full_*() pass it
-        // to compress_to_constant(): a stale index points the chunk at ANOTHER value's
-        // constant array, which the next write then scribbles over.
+        // element_proxy() leaves the second-value index unset; load it before
+        // manage_full_*() pass it to compress_to_constant(): a stale index points
+        // the chunk at ANOTHER value's constant array, which is then scribbled over.
         proxy.set_info_second_value_idx();
         if constexpr (build_config::chunk_dynamic)
         {
-            // The ambient geometry and allocator set the free routes by, as the
-            // write path pins them (zero_or_value::Proxy::execute_simple_operation).
+            // The set free routes by the ambient geometry and allocator: pin them.
             shrink_array::set_thread_chunk_size(chunk_sz);
             shrink_array::set_thread_alloc_key(proxy.alloc_key());
         }
@@ -294,10 +256,9 @@ template <typename Arr, typename ChunkClass>
 /**
  * @brief The elements of the chunk starting at @p c_begin that lie below size():
  *        @p chunk_sz, less the tail past size() of an array's partial last chunk.
- * @details The count the element path's filter compares (ChunkElems::scan_count(),
- *          zero_any::Proxy::may_become_uniform) and the pass scans: the tail keeps the
+ * @details What the element path's filter and the pass count: the tail keeps the
  *          old constant, and a filter reading it would refuse every such chunk.
- *          The range ops clamp to size(), so a chunk they touch has c_begin < size().
+ *          A chunk the range ops touch has c_begin < size().
  */
 template <typename Arr>
 [[nodiscard]] unsigned int scan_elems_from(const Arr& arr, std::size_t c_begin, unsigned int chunk_sz) noexcept
@@ -329,11 +290,9 @@ bool completes_pattern_chunk(const Arr&   arr,
 /**
  * @brief Can the chunk whose buffer is @p dst (@p chunk_sz elements below size(),
  *        scan_elems_from()) be uniform?
- * @details NECESSARY condition only -- first, middle and last element equal.
- *          A uniform chunk always passes; a chunk that fails cannot be
- *          compressed, so queueing it would only cost the next pass a full
- *          scan (and, in a parallel run, push the lists to "dangerous" and the
- *          scans onto the writers' slow path).
+ * @details NECESSARY condition only -- first, middle and last element equal. A
+ *          chunk that fails cannot be compressed: queueing it would only cost the
+ *          next pass a full scan.
  */
 template <typename T>
 [[nodiscard]] bool may_be_uniform(const T* dst, unsigned int chunk_sz) noexcept
@@ -363,11 +322,9 @@ template <typename T>
  *        threads are writing and reading (fill_range_mt, zero_any).
  * @details Only five offsets are ever read by a thread that does not own them,
  *          with n the chunk's elements below size() (@p chunk_sz, scan_elems_from()):
- *          0, 1, n-2, n-1 (the marking filter, zero_any::Proxy::may_become_uniform)
- *          and 0, n/2, n-1 (may_be_uniform_relaxed). Those are stored as
- *          relaxed atomics; the runs between them stay plain stores, so the
- *          bulk of the fill still vectorises. On a partial last chunk n is not
- *          the chunk size: the full-chunk offsets would leave the ones read plain.
+ *          0, 1, n-2, n-1 (zero_any::Proxy::may_become_uniform) and 0, n/2, n-1
+ *          (may_be_uniform_relaxed). Those are stored as relaxed atomics; the runs
+ *          between them stay plain stores, so the fill still vectorises.
  */
 template <typename T>
 void fill_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::size_t chunk_sz, T value) noexcept
@@ -411,17 +368,11 @@ struct RangeOpsAccess
 
 /**
  * @brief zero_or_value (non-bool): the array's (second value, second_index, array_id),
- *        read from its registry mirror -- what operator[] arms the write
- *        proxies with -- not from the registry.
- * @details A registry lookup takes registry_mutex() shared: every caller
- *          increments the one reader count, and its cache line bounces between
- *          the cores. A rechunk's refill calls copy_range() once per NEW chunk
- *          from every thread: on a 288-core GH200 that lock was 51 % of the run
- *          at 64 threads and 70 % at 128, the dyn curves getting SLOWER past 64
- *          threads. The mirror is re-read after every registry write
- *          (sync_registry_mirror()), and the write path already trusts it; the
- *          check builds compare it with the registry, once per registry
- *          generation, as the armed proxies do.
+ *        read from its registry mirror, which arms operator[]'s write proxies too.
+ * @details Not from the registry: a lookup takes registry_mutex() shared, whose
+ *          reader count bounces between the cores, once per chunk span of every
+ *          thread. The mirror is re-read after every registry write
+ *          (sync_registry_mirror()); the check builds compare the two.
  */
 template <typename Arr>
     requires has_second_value_v<Arr>
@@ -453,13 +404,11 @@ template <typename Arr>
 /**
  * @brief Does this chunk own a buffer the bulk store may write into?
  *
- * @details NOT `!is_first_value()`. A zero_any chunk parked on its SECOND constant is
- *          not first_value either, and its values pointer is a second-value slot,
- *          not a buffer: stores through it are lost, and the chunk keeps
- *          reading its constant.
- *          written() is each variant's own "materialised" test -- zero: not
- *          first_value; zero_any: neither constant. zero_or_value's index-less written()
- *          is bool-only (false for every other T), so it is asked with @p second_index.
+ * @details NOT `!is_first_value()`: a zero_any chunk on its SECOND constant is not
+ *          first_value either, and its values pointer is a second-value slot, not a
+ *          buffer: stores through it are lost. written() is each variant's own
+ *          "materialised" test; zero_or_value's index-less written() is bool-only,
+ *          so it is asked with @p second_index.
  */
 template <typename Arr, typename ChunkClass>
 [[nodiscard]] bool materialised(const Arr& /*arr*/, const ChunkClass& ch, [[maybe_unused]] int second_index) noexcept
@@ -568,18 +517,13 @@ template <typename Arr, typename ChunkClass>
 /**
  * @brief Queue the chunk holding element @p index for the next compression pass.
  *
- * @details The raw stores of the bulk paths below go straight into a
- *          materialised chunk's buffer, past the write path and its marking:
- *          a chunk they leave constant would otherwise stay materialised. This
- *          does what the span's last write would have done: the flag's CAS
- *          and, the first time, one entry in the caller's candidate list; the
- *          pass drops the chunk if it is not constant. Fast-block builds,
- *          and zero_any in every build: it has no counters, its serial build
- *          compresses through the same list and pass. The serial zero / zero_or_value
- *          counters are resynced by the caller instead (fold_if_full, when
- *          present). In a serial build the proxy is armed by
- *          set_info_on_chunk(): set_array_id_ptr_is_inside_chunk() is a
- *          fast-block member.
+ * @details The raw stores bypass the write path's marking, so do what the span's
+ *          last write would have done: the flag's CAS and, the first time, one
+ *          entry in the caller's candidate list; the pass drops the chunk if it
+ *          is not constant. Fast-block builds, and zero_any in every build (it has
+ *          no counters). Serial zero / zero_or_value callers resync the counters
+ *          instead (fold_if_full). A serial proxy is armed by set_info_on_chunk():
+ *          set_array_id_ptr_is_inside_chunk() is a fast-block member.
  */
 template <typename Arr>
 void queue_for_compression(Arr& arr, std::size_t index)
@@ -588,10 +532,9 @@ void queue_for_compression(Arr& arr, std::size_t index)
     if constexpr (chunk_config::use_fast_block_compression || is_zero_any_family_array_v<Arr>)
     {
         // zero_or_value: candidate lists are keyed by second value and exist only for
-        // arrays that called set_second_value() -- skip the others, as the
-        // element path's pre-check does (zero_or_value::Proxy::has_candidate_list).
-        // The second value from the registry mirror, not arr.second_value(): that one is a
-        // registry lookup under its shared lock, once per queued chunk (second_value_info).
+        // arrays that called set_second_value() -- skip the others
+        // (zero_or_value::Proxy::has_candidate_list). The second value comes from the
+        // registry mirror, without the registry's lock (second_value_info).
         if constexpr (has_second_value_v<Arr> && requires { Arr::ProxyType::has_candidate_list(arr.second_value()); })
         {
             if (!Arr::ProxyType::has_candidate_list(second_value_info(arr).second_value))
@@ -600,11 +543,9 @@ void queue_for_compression(Arr& arr, std::size_t index)
             }
         }
         auto proxy = arr.element_proxy(static_cast<decltype(arr.size())>(index));
-        // Not for zero_or_value::Proxy: it also has set_array_id_ptr_is_inside_chunk() (from
-        // the shared base), but that does not load the second value -- the key
-        // of zero_or_value's candidate list -- and the chunk would land in the list of
-        // T{}, which no pass drains. set_info_on_chunk() loads (second_value,
-        // second_index, array_id) and the flag pointer.
+        // Not for zero_or_value::Proxy: its set_array_id_ptr_is_inside_chunk() does not
+        // load the second value, the key of its candidate list, and no pass drains the
+        // list of T{}. set_info_on_chunk() loads it.
         if constexpr (constexpr bool is_proxy2 =
                           std::is_same_v<typename Arr::ProxyType, zero_or_value::Proxy<typename Arr::value_type>>;
                       !is_proxy2 && requires { proxy.set_array_id_ptr_is_inside_chunk(); })
@@ -623,14 +564,10 @@ void queue_for_compression(Arr& arr, std::size_t index)
  * @brief BitArray (T = Bit): store [@p lo, @p hi) of one chunk, bits
  *        packed 64 per word.
  *
- * @details Same shape as the byte path: real proxy writes (@p value_at) until
- *          the chunk materialises -- which allocates its buffer and registers
- *          the bookkeeping -- then the rest in one go through @p store_bits
- *          (word-wide stores, masked edges), under fill_range's serial
- *          contract. Then what the bypassed element writes would have done:
- *          the counters recounted (one popcount, serial builds), and the chunk
- *          queued if it came out uniform -- an exact word scan, not a
- *          three-element guess.
+ * @details Same shape as the byte path: real proxy writes (@p value_at) until the
+ *          chunk materialises, then the rest in one go through @p store_bits, under
+ *          fill_range's serial contract. Then the counters recounted (serial
+ *          builds) and the chunk queued if it came out uniform (exact word scan).
  */
 template <typename Arr, typename ChunkClass, typename ValueAt, typename StoreBits>
 void packed_chunk_store(Arr&         arr,
@@ -660,14 +597,9 @@ void packed_chunk_store(Arr&         arr,
 
     if constexpr (track_zero_or_value_counts_v<Arr>)
     {
-        // Counter mode (serial builds): the element write that brings a count
-        // to S compresses the chunk on the spot (manage_full_*), and there is
-        // no pass to queue for -- so do what that last write would have done.
-        // The counters count the whole buffer; the fold test is the element path's,
-        // counter_says_full(), which folds a partial last chunk on its bits below size().
-        // There both counts may say full (the tail keeps the old constant), and
-        // manage_full_*() confirms on the bits below size(): a refused one must not hide
-        // the other.
+        // Serial builds: no pass to queue for, so fold as the last element write
+        // would have (counter_says_full()). On a partial last chunk both counts may
+        // say full; manage_full_*() confirms, and a refused one must not hide the other.
         const auto ones   = static_cast<CounterValueT>(bits::count_ones(words, chunk_sz));
         const auto zeroes = static_cast<CounterValueT>(static_cast<CounterValueT>(chunk_sz) - ones);
         ch.set_n_val_eq_first_value(zeroes);
@@ -691,9 +623,7 @@ void packed_chunk_store(Arr&         arr,
 
 } // namespace internal
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Chunked-array overloads (every variant)
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * @brief Bulk fill, one decision per chunk.
@@ -720,10 +650,6 @@ void packed_chunk_store(Arr&         arr,
  *            and restore the zero counter the bulk store bypassed; queue the
  *            chunk for the pass if it may be uniform at a compressible value.
  *
- *          bool (one byte per element, its second-value state in the proxy)
- *          takes the per-element path throughout -- still correct, just
- *          without the speedup. See internal::raw_fillable_v. BitArray
- *          (Bit) stores 64 elements per word: internal::packed_chunk_store.
  *
  * @param arr   target array
  * @param first first index, inclusive (clamped to size())
@@ -746,11 +672,9 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
     }
     last = std::min(last, size);
 
-    // Drain this array's pending deferred writes FIRST: the bulk stores below
-    // bypass the deferred machinery, and an op still queued on one of these
-    // chunks would replay AFTER them and restore the old value. Forced: the
-    // pending-ops counter can read 0 while ops are still queued, so do not
-    // rely on the usual gate here.
+    // Drain the pending deferred writes FIRST: an op still queued would replay AFTER
+    // the bulk stores and restore the old value. Forced: the pending-ops counter can
+    // read 0 while ops are still queued.
     if (drain)
     {
         arr.flush_pending_deferred_ops(/*force=*/true);
@@ -760,9 +684,8 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
     const InT<T>       value        = static_cast<T>(fill_value);
     const int          second_index = internal::second_value_index(arr); // zero_or_value's written(second_index)
 
-    // Pin the ambient geometry once for the whole operation: every
-    // materialisation below must size its buffer from THIS array's chunk_size,
-    // not from whichever array wrote last (see Proxy::create_value).
+    // Pin the ambient geometry: every materialisation below must size its buffer
+    // from THIS array's chunk_size.
     if constexpr (build_config::chunk_dynamic)
     {
         set_thread_chunk_size(chunk_sz);
@@ -829,9 +752,7 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
             {
                 if (ch.written()) // compress_and_release's precondition
                 {
-                    // CHUNK_STATS: a compression reached without a scan -- count
-                    // its (trivially successful) attempt with it, so the
-                    // attempts/compress yield stays a yield.
+                    // CHUNK_STATS: no scan, yet count the attempt, so attempts/compress stays a yield.
                     if constexpr (chunk_config::stats)
                     {
                         inc_chunk_compress_attempt<ChunkType>();
@@ -934,11 +855,9 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
             }
 
             // ── Arm, then bulk-store ────────────────────────────────────────
-            // Real proxy writes until the chunk materialises: that allocates the
-            // buffer and registers the compression bookkeeping. If the loop
-            // walks the whole range without materialising, the chunk is
-            // constant and nothing is left to do. "Materialises" is written(),
-            // not !is_first_value(): see internal::materialised.
+            // Real proxy writes until the chunk materialises (written(), see
+            // internal::materialised): that allocates the buffer and registers the
+            // bookkeeping. If it never does, the chunk is constant: nothing left.
             //
             // zero_any family, part of a chunk at its own second constant and
             // filled with it: every one of those writes would take the proxy's
@@ -1200,8 +1119,7 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, ass
 
 
 // ─────────────────────────────────────────────────────────────────────────────
-// fill_range_mt / copy_range_mt / transform_range_mt: the parallel forms --
-// one write SESSION per chunk
+// fill_range_mt / copy_range_mt / transform_range_mt: one write SESSION per chunk
 // ─────────────────────────────────────────────────────────────────────────────
 
 namespace internal
@@ -1246,14 +1164,13 @@ void store_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::s
  *        session per chunk span instead of one per element.
  *
  * @details Per chunk span:
- *            1. pending deferred ops on the chunk -> the span goes through the
- *               element path (it syncs foreign ops, erases/excludes own ones);
+ *            1. pending deferred ops on the chunk -> element path for the span;
  *            2. a compressor on the chunk -> wait it out (bounded, before
  *               announcing, like the element path);
- *            3. announce this thread as a writer of the chunk (Dekker, the
- *               write side of WriteCompressSyncPolicy);
+ *            3. announce this thread as a writer of the chunk (Dekker, the write
+ *               side of WriteCompressSyncPolicy);
  *            4. re-check (compressor, pending ops, still materialised); any
- *               doubt -> retire and take the element path for the span;
+ *               doubt -> retire and take the element path;
  *            5. raw stores into the chunk's buffer;
  *            6. retire;
  *            7. queue the chunk as a compression candidate when it can be
@@ -1274,21 +1191,16 @@ void store_span_relaxed_edges(T* dst, std::size_t o_lo, std::size_t o_hi, std::s
  *          elements of the same chunk, into that very buffer, or reading it --
  *          a compression pass frees it, after its grace period.
  *
- *          @p value_at is the CALLER's code (an iterator, a user operation):
- *          it never runs inside a session, where a read of a chunked array or
- *          a long computation would hold the compressor off, and a write
- *          through a proxy would clear this thread's writer flag. Unless
- *          @p Constant, a span's values are computed into a buffer first, and
- *          the session only stores them. Each value_at(i) is called once.
+ *          @p value_at is the CALLER's code: it never runs inside a session, where
+ *          it could hold the compressor off or, writing through a proxy, clear the
+ *          writer flag. Unless @p Constant, a span's values go into a buffer first.
+ *          Each value_at(i) is called once.
  *
- *          The queueing rule only looks at the span's own values (reading the
- *          elements other threads write is a race, except zero_any's relaxed
- *          ones): zero compresses only to first_value, zero_or_value to first_value or
- *          the array's second value, zero_any (an element type without relaxed
- *          access: the aggregates) any uniform span, whole chunk or not -- it
- *          may complete a chunk whose other elements already hold its value,
- *          and the pass drops the chunk if they do not. A fill is a uniform
- *          span of v, so the rule reduces to fill_range_mt's.
+ *          Queueing looks only at the span's own values (reading other threads'
+ *          elements is a race, except zero_any's relaxed ones): zero compresses
+ *          only to first_value, zero_or_value to first_value or the second value,
+ *          zero_any to any uniform span, whole chunk or not -- the span may
+ *          complete a chunk.
  *
  * @tparam Constant value_at returns one value for every index (fill_range_mt):
  *                  no buffer
@@ -1338,11 +1250,9 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
         }
         const int thr = get_thr_rank_fast();
 
-        // One buffer per thread and element type, reused across calls: callers
-        // cut a range into small spans, and an allocation per call (malloc
-        // contention, zeroing a chunk's worth) costs more than the copy. Not a
-        // std::vector: std::vector<bool> (BitArray) packs its bits and
-        // has no data(). Not zeroed: a span writes each slot before reading it.
+        // One buffer per thread and element type, reused across calls: an allocation
+        // per call costs more than the copy. Not a std::vector (std::vector<bool> has
+        // no data()). Not zeroed: a span writes each slot before reading it.
         BufValueT* buf = nullptr;
         if constexpr (!Constant)
         {
@@ -1484,10 +1394,8 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     T* const dst = ch.values_load(); // 5.
                     if constexpr (is_packed_bit_v<T>)
                     {
-                        // BitArray: other threads write the other bits of
-                        // the span's edge words -- atomic updates there, a
-                        // store for the words the span owns whole. false and
-                        // true are both compressible.
+                        // BitArray: other threads write the other bits of the edge
+                        // words -- atomic updates there, plain stores elsewhere.
                         if constexpr (Constant)
                         {
                             bits::fill_bit_range_atomic(as_words(dst), i - c_begin, hi - c_begin, v0);
@@ -1500,10 +1408,9 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     }
                     else if constexpr (relaxed_element_stores_v<ChunkType, T>)
                     {
-                        // Other writers of this chunk read some of these
-                        // elements, and write the ones this span reads.
-                        // The offsets shared with the other writers' filters: those of the
-                        // chunk's elements below size() (a partial last chunk has fewer).
+                        // Other writers of this chunk read some of these elements, and write
+                        // the ones this span reads; the shared offsets are those of the
+                        // elements below size().
                         const unsigned int scan_n = scan_elems_from(arr, c_begin, chunk_sz);
                         if constexpr (Constant)
                         {
@@ -1513,14 +1420,11 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                         {
                             store_span_relaxed_edges(dst, i - c_begin, hi - c_begin, scan_n, at);
                         }
-                        // Buffer pinned by the session. Two threads filling the two
-                        // ends of one chunk each store, then load the other's edge:
-                        // store buffering (x86-TSO and AArch64 allow it) lets BOTH
-                        // read the old edge, and neither queue the chunk they left
-                        // uniform. So on a "no", a seq_cst fence and a second look:
-                        // with the fence on both sides, one of them sees the other's
-                        // stores (formal/range_edges.c). Paid only when the first
-                        // look says "no".
+                        // Two threads filling the two ends of one chunk each store, then
+                        // load the other's edge: store buffering lets BOTH read the old
+                        // edge and neither queue. So on a "no", a seq_cst fence and a
+                        // second look: one of them sees the other's stores
+                        // (formal/range_edges.c).
                         uniform = may_be_uniform_relaxed(dst, scan_n);
                         if (!uniform)
                         {
@@ -1539,19 +1443,10 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                         {
                             std::copy(buf + (i - c_begin), buf + (hi - c_begin), dst + (i - c_begin));
                         }
-                        // Do not read elements this span does not own: other
-                        // writers store them PLAIN here (only zero_any's are
-                        // relaxed atomics), so a read is a data race. Queue on
-                        // the span's values, as the element paths mark: zero
-                        // compresses only to first_value, zero_or_value to first_value
-                        // or the second value; zero_any aggregates (no lock-free
-                        // atomic_ref) any uniform span. Not only a whole chunk:
-                        // a partial span -- the ends of a range that does not
-                        // fall on chunk boundaries -- may complete a chunk the
-                        // rest of which already holds its value, and that chunk
-                        // would stay materialised for the run (the check builds'
-                        // audit counted it: "never queued for compression"). The
-                        // pass scans the chunk and drops it if it is not uniform.
+                        // Do not read elements this span does not own: other writers
+                        // store them PLAIN here, a data race. Queue on the span's values,
+                        // as the element paths mark. A partial span too: it may complete
+                        // a chunk the rest of which already holds its value.
                         if constexpr (is_zero_array_v<Arr>)
                         {
                             uniform = same && same_value(static_cast<T>(v0), static_cast<T>(ChunkType::first_value));
@@ -1609,13 +1504,8 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
  *          does.
  *
  *          zero_any, zero_or_value and zero under OpenMP with fast block compression
- *          (BitArray too: one atomic update per word); elsewhere (bool,
- *          serial builds) the element loop -- correct, without the speed-up.
- *          Chunk qualifies because its zero counter does not exist with fast
- *          block compression, and the null sentinel its element path adds
- *          during the slow compression path is never reached (the flag is
- *          raised on WriteCompressSyncPolicy<Proxy<T>> but tested on
- *          WriteCompressSyncPolicy<Chunk<T>>).
+ *          (BitArray too); elsewhere (bool, serial builds) the element loop.
+ *
  *
  * @pre   Called inside or outside a parallel region; concurrent callers write
  *        DISJOINT indices (any chunk may be shared). No rechunk_to() / resize /
@@ -1782,9 +1672,8 @@ void transform_ranges_by_blocks(Arr&        arr,
         if (std::tuple spans{load_source_span<Slot>(srcs, lo, hi, chunk_sz)...};
             (std::get<Slot>(spans).is_constant && ...))
         {
-            // Every source compressed on this span: op once, one value. The target
-            // chunk is left as it is if it holds that constant already; otherwise
-            // it is materialised, filled and queued (fill_range_mt).
+            // Every source compressed on this span: op once, one value
+            // (fill_range_mt: nothing written if the target already holds it).
             const auto value = static_cast<T>(op(std::get<Slot>(spans).constant...));
             store_range_mt<true>(arr, lo, hi, [&value](std::size_t) -> const T& { return value; });
         }
@@ -1806,15 +1695,11 @@ void transform_ranges_by_blocks(Arr&        arr,
  *        indices.
  *
  * @details For each chunk span of @p arr the sources are read by blocks, the
- *          operation runs in a plain loop over contiguous values (one the
- *          compiler can vectorise), and the results are stored with one write
- *          session (copy_range_mt's protocol). Where every source is
- *          compressed on the span -- a chunked source whose chunk holds one
- *          value -- @p op is called once and the span is filled with its
- *          result (fill_range_mt's protocol): nothing is written when the
- *          target chunk already holds that constant; otherwise the chunk is
- *          materialised, filled and queued, and the next compression pass
- *          folds it back to the constant.
+ *          operation runs in a vectorisable loop over contiguous values, and the
+ *          results are stored with one write session (copy_range_mt's protocol).
+ *          Where every source is compressed on the span, @p op is called once and
+ *          the span is filled with its result (fill_range_mt's protocol).
+ *
  *
  *          A source is a chunked array (any variant, any chunk size, any
  *          element type @p op accepts) or a contiguous container

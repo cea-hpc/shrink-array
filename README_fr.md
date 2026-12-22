@@ -145,7 +145,7 @@ fill(a, n);                          // la même boucle : ni parallel_phase(), n
 est ce programme, qui compare ensuite les deux tableaux élément par élément. Il tourne avec
 **Clang ou oneAPI** (OMPT), et avec **GCC** si la bibliothèque est construite avec
 `CHUNK_PHASES=auto` : la libgomp n'a pas OMPT, la bibliothèque se place donc devant ses
-points d'entrée, ce qui comporte [quelques risques](docs/getting_started_fr.md). Contre tout autre
+points d'entrée, ce qui comporte [quelques risques](docs/getting_started_fr.md#gcc-comme-avec-ompt). Contre tout autre
 build OpenMP il ne compile pas : les phases ne seraient jamais marquées.
 
 **Avec TBB : `shrink_array::tbb::parallel_for`.** Construite avec le backend std
@@ -367,6 +367,8 @@ peuvent mieux convenir : [docs/alternatives_fr.md](docs/alternatives_fr.md) les 
 Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++23** (GCC 14 ou plus, Clang 18
 ou plus, oneAPI ; NVHPC et AOCC 5 n'ont pas de C++23 utilisable), **CMake 3.20**, et en option
 **OpenMP**.
+Le banc, construit par défaut avec les exemples, demande les en-têtes de **bzip2** (`libbz2-dev`,
+`bzip2-devel`) ; `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` ne construit que les bibliothèques, sans eux.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array

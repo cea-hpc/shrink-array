@@ -340,6 +340,23 @@ int run(int argc, char** argv)
             ok = std::as_const(pts)[i] == Point3{static_cast<double>(i), 0.5, static_cast<double>(i % 3)};
         }
         check(ok, "emplace_back from the members, read back");
+        // Without reserve(), the capacity grows geometrically: one resize() per
+        // chunk appended made n push_back()s cost n^2.
+        Array<Point3> grown;
+        const int     n_pushed  = 100 * static_cast<int>(grown.chunk_size());
+        int           n_growths = 0;
+        for (int i = 0; i < n_pushed; ++i)
+        {
+            const auto before = grown.capacity();
+            grown.push_back(Point3{static_cast<double>(i), 0.5, 1.});
+            n_growths += grown.capacity() != before ? 1 : 0;
+        }
+        ok = static_cast<int>(grown.size()) == n_pushed && n_growths <= 8;
+        for (int i = 0; ok && i < n_pushed; ++i)
+        {
+            ok = std::as_const(grown)[i] == Point3{static_cast<double>(i), 0.5, 1.};
+        }
+        check(ok, "push_back over 100 chunks without reserve(): at most 8 growths, read back");
         Array<Point3> cp(pts);
         cp[3] = Point3{-1., -1., -1.};
         check(std::as_const(pts)[3] == Point3{3., 0.5, 0.} && std::as_const(cp)[3] == Point3{-1., -1., -1.},

@@ -36,8 +36,10 @@
 // file in a unity build (SHRINK_BENCH_UNITY=OFF did not compile).
 using shrink_array::tc;
 
-void run_stl_self_checks([[maybe_unused]] bool test_stl)
+bool run_stl_self_checks(bool test_stl)
 {
+    bool passed = true;
+
     // ─────────────────────────────────────────────────────────────────────────
     // STL-interface self-checks (--test_stl). Exercises the vector-like surface
     // added to zero::Array (typedefs, at/front/back, iterators, rbegin/rend,
@@ -55,7 +57,7 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
             if (!ok)
             {
                 ++failures;
-                std::println("  [FAIL] {}", what);
+                std::println(stderr, "  [FAIL] {}", what); // stderr: the runner logs its tail
             }
             else
             {
@@ -372,6 +374,7 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         }
         else
         {
+            passed = false;
             std::print("{}STL self-checks: {} FAILURE(S)\n{}", tc.bold, failures, tc.reset);
         }
     }
@@ -441,11 +444,15 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         }
         else
         {
-            std::print("{}read-idempotence: FAILURE(S) — {} non-idempotent reads, {} operator!=/operatorT "
+            passed = false;
+            std::print(stderr,
+                       "{}read-idempotence: FAILURE(S) — {} non-idempotent reads, {} operator!=/operatorT "
                        "disagreements (first at i={})\n{}",
                        tc.bold, idem_bad, ne_bad, first_i, tc.reset);
         }
 
         reads.clear();
     }
+
+    return passed;
 }

@@ -121,6 +121,12 @@ zero **after** `steal_unmark()`; with a relaxed read nothing orders it after the
 lands in freed memory. The acquire pairs with the release of `steal_unmark()` and carries the CAS
 with it.
 
+**The bound of the scan (`formal/rank_bound.c`).** The compressor scans the writer flags below the
+highest rank seen, and a thread can take a higher rank meanwhile; the number of writers of
+`writer_compressor.c` is fixed, so it cannot see it. The bound must be read after the heavy barrier:
+read before it, as the library did, the new rank's flag can be left out of the scan while that writer
+misses the mark (`MUT_BOUND_BEFORE_BARRIER`).
+
 ## 5. The model of handshake 2: compressor against flush
 
 `formal/compressor_flush.c` adds section 5.4 on top of handshake 1. NWRITERS writers (1 by

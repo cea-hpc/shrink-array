@@ -253,7 +253,15 @@ void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
     Candidates::set_size_max_number_of_chunk_to_check_compress(threshold);
     const size_t element_size = sizeof(std::tuple<ChunkT<T>*, int, int>);
 
-    global_stats.record(type_name<ChunkT<T>>(), total_chunk_create, threshold, element_size);
+    // A line of the memory report: given up without memory, resize() and the
+    // destructors call this once the array has changed.
+    try
+    {
+        global_stats.record(type_name<ChunkT<T>>(), total_chunk_create, threshold, element_size);
+    }
+    catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): see above
+    {
+    }
 }
 
 } // namespace shrink_array

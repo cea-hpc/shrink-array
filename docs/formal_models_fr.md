@@ -126,6 +126,12 @@ lecture relaxed, rien ne l'ordonne après le CAS de la passe, donc son `values_l
 l'ancien tampon -- celui que la passe vient de rendre -- et l'écriture tombe dans une mémoire
 libérée. L'acquire s'apparie avec le release de `steal_unmark()` et emporte le CAS avec lui.
 
+**La borne du balayage (`formal/rank_bound.c`).** Le compresseur balaie les drapeaux d'écrivains
+au-dessous du plus grand rang vu, et un thread peut prendre entre-temps un rang plus élevé ; le nombre
+d'écrivains de `writer_compressor.c` est fixe, il ne peut donc pas le voir. La borne doit être lue après
+la barrière lourde : lue avant, comme le faisait la bibliothèque, le drapeau du nouveau rang peut
+échapper au balayage alors que cet écrivain manque la marque (`MUT_BOUND_BEFORE_BARRIER`).
+
 ## 5. Le modèle du protocole 2 : compresseur contre flush
 
 `formal/compressor_flush.c` ajoute la section 5.4 par-dessus le protocole 1. NWRITERS écrivains (1

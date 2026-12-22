@@ -465,8 +465,9 @@ décision du **décideur** (`ChunkSizeAdvisor::analyze`, qui estime la mémoire 
    miroir est relu des deux côtés ;
 6. détruire l'ancien stockage.
 
-L'ancien stockage est détruit sous son propre identifiant (`array_id`), que rien ne réutilise :
-tout ce qui lui était indexé doit être **libéré**, pas seulement vidé. Pour `zero_or_value`, ce sont
+L'ancien stockage est détruit sous son propre identifiant (`array_id`), qui redevient libre
+tout à la fin (`internal/array_ids.h`) : tout ce qui lui était indexé doit d'abord être **libéré**,
+pas seulement vidé. Pour `zero_or_value`, ce sont
 les indicateurs « en liste de compression » (un octet par chunk), libérés à la fin de
 `clear_core()`, après la purge des candidats. Le seuil de déclenchement des passes de
 compression et le budget des réserves, qui dépendent du nombre total de chunks, sont

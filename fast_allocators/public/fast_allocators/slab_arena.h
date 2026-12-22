@@ -19,21 +19,16 @@
  * @brief Disjoint address-space arenas, so two slab pools can never collide.
  *
  * @par The hazard this makes impossible
- * Do not let the op pool and the value pool take their slabs from the general
- * allocator: a freed op slab (thread-local allocator destroyed between parallel
- * regions) goes back to glibc, the value pool can reobtain THE SAME ADDRESS while
- * a deferred op still lives there, and value writes overwrite the op's vtable.
+ * With slabs taken from the general allocator, a freed op slab goes back to glibc,
+ * the value pool can reobtain THE SAME ADDRESS while a deferred op still lives
+ * there, and value writes overwrite the op's vtable.
  *
- * @par The fix
- * Each pool gets its own arena: one large mmap reservation carved by a bump
- * pointer, never unmapped, so an address of one arena is never handed out by
- * another. Freed slabs are recycled only WITHIN their arena (free-list by size).
+ * Each pool gets its own arena: large mmap reservations carved by a bump pointer,
+ * never unmapped; freed slabs are recycled only WITHIN their arena.
  *
  * @par What that costs
- * A slab returned with deallocate() stays resident: the arena keeps it, the OS
- * never gets it back. That is the RSS the free-list holds, and what
- * EmptySlabSweep addresses -- it drops emptied slabs' pages while leaving
- * their addresses valid and the slabs reusable.
+ * A deallocated slab stays resident. EmptySlabSweep drops the pages of emptied
+ * slabs while leaving their addresses valid and the slabs reusable.
  *
  * @note Three arenas, not two: ctx slabs can alias op slabs the same way.
  *       @see ArenaKind
@@ -70,8 +65,7 @@
 namespace fast_alloc
 {
 
-// The reclaim counters live in this lowest-level header so tc_allocator.h and
-// report_all_arenas() see one definition (no cross-header ordering issue).
+// The reclaim counters live in this lowest-level header so every user sees one definition.
 
 /// @brief How many slabs have been advised away (by an EmptySlabSweep, or
 ///        one by one by detail::advise_one_slab()). A count of SLABS, not of syscalls: see
@@ -179,11 +173,9 @@ inline std::atomic<std::size_t>& reclaim_partial_scanned() noexcept
 
 /// @brief A global counter alone on its cache lines.
 /// @details Do not use a bare `static std::atomic` for a hot counter: the linker
-///          packs it next to other globals (e.g. the head of
-///          zero_or_value::Proxy<double>::array_registry, read by every zero_or_value write) and
-///          each fetch_add then invalidates that line on every core (false
-///          sharing, large at high thread counts). 128, not 64: adjacent-line
-///          prefetch, and 128-byte lines.
+/// @details Not a bare `static std::atomic`: the linker packs it next to other
+///          globals read by every write, and each fetch_add then invalidates that
+///          line on every core. 128: adjacent-line prefetch, 128-byte lines.
 struct alignas(128) IsolatedCounter
 {
     std::atomic<std::size_t> v{0};
@@ -215,10 +207,9 @@ inline std::atomic<std::size_t>& freepath_kept_nomigrate() noexcept
     return counter.v;
 }
 ///@}
-/// @brief Materialisations routed with NO affinity key (the rank's shared pool)
-///        and with one. A slab can only empty if it holds one array's blocks: a
-///        large keyless count while keys were granted means the key does not
-///        reach the allocation, and shared slabs never empty.
+/// @brief Materialisations routed with NO affinity key and with one. A large
+///        keyless count while keys were granted means the key does not reach the
+///        allocation: shared slabs never empty.
 ///@{
 inline std::atomic<std::size_t>& freepath_alloc_key0() noexcept
 {
@@ -283,11 +274,9 @@ inline std::size_t reclaim_page_size() noexcept
     return page;
 }
 
-/// @brief Address @p addr as a syscall argument (madvise, mincore). The arena
-///        keeps its addresses as integers (cursor, live set, runs); the kernel
-///        takes them as such, nothing dereferences the result. A block handed
-///        to a caller is a pointer stepped from its region's base instead
-///        (SlabArena::allocate), which keeps its provenance.
+/// @brief Address @p addr as a syscall argument (madvise, mincore); nothing
+///        dereferences the result. Blocks handed to callers are stepped from the
+///        region's base instead (SlabArena::allocate), which keeps provenance.
 inline void* addr_ptr(std::uintptr_t addr) noexcept
 {
     return std::bit_cast<void*>(addr);
@@ -355,8 +344,7 @@ bool advise_one_slab(Slab* slab) noexcept
         reclaim_skip_dropped().fetch_add(1, std::memory_order_relaxed);
         return false;
     }
-    // Flag first: from here the trailing back-pointer is not to be trusted, and
-    // alloc() is what puts it back.
+    // Flag first: the trailing back-pointer is no longer trusted until alloc() restores it.
     slab->backptr_dropped = true;
     ::madvise(slab->data, adv, MADV_DONTNEED);
     reclaim_calls().fetch_add(1, std::memory_order_relaxed);
@@ -375,53 +363,36 @@ bool advise_one_slab(Slab* slab) noexcept
  *         at instantiation.
  *
  * @par Giving a slab's pages back
- *          MADV_DONTNEED returns the pages to the OS but leaves the mapping in
- *          place: the address stays valid, the slab stays on its owner's list,
- *          and the next allocation from it faults fresh zero pages back in.
- *          Safe only for a pool whose free list lives OUTSIDE the slab: the
- *          value family keeps links in a side array, the op/ctx family threads
- *          them through the freed elements and would be destroyed by this.
+ *          MADV_DONTNEED returns the pages but keeps the mapping: the address
+ *          stays valid and the next allocation faults fresh zero pages in. Safe
+ *          only for a pool whose free list lives OUTSIDE the slab (the value
+ *          family); the op/ctx family threads it through the freed elements.
  *
- *          The last page holds the self back-pointer TCSlab::slab_from() reads
- *          on every free, and it is advised too: kept resident, it is the whole
- *          residue a large re-chunk fails to give back (about a gigabyte at
- *          scale), and single-page slabs could not be advised at all.
- *
- *          The back-pointer can go because nobody can read it: the slab holds
- *          no block (n_live == 0 is checked first), so no free can resolve
- *          through it, and the only way one becomes possible again is an
- *          alloc() from this slab -- which restores the back-pointer before it
- *          hands the block out. The slab carries the flag saying so.
+ *          The last page, holding the self back-pointer TCSlab::slab_from()
+ *          reads on every free, is advised too (kept, it is the whole residue of
+ *          a large re-chunk). Nobody can read it: the slab holds no block
+ *          (n_live == 0), and alloc() restores it before handing a block out; the
+ *          slab's flag records that.
  *
  * @par Batching
- *          Each MADV_DONTNEED is a syscall plus a TLB shootdown to every CPU
- *          of the process; one per slab is tens of thousands of calls per
- *          re-chunk sweep. Slabs of one size are carved back to back from the
- *          value arena and aligned on their size, so an abandoned (key, size)
- *          set is largely contiguous; merging turns thousands of calls into a few.
+ *          Each MADV_DONTNEED is a syscall plus a TLB shootdown to every CPU of
+ *          the process. Same-size slabs are mostly contiguous, so merging turns
+ *          thousands of calls into a few.
  *
- *          add() only records the slab. flush() drops duplicates (the same slab
- *          reached through two routes, e.g. an unregistered key falling back to
- *          key 0), runs detail::reclaimable_bytes() on each slab
- *          (bumping the same counters), sorts by address, merges runs whose
- *          bytes touch exactly, sets backptr_dropped on every slab of a run,
- *          then advises the run. A slab whose advisable length is shorter than
- *          the slab (not a page multiple) ends its run, so nothing outside a
- *          slab is ever advised.
+ *          add() only records the slab. flush() drops duplicates, runs
+ *          detail::reclaimable_bytes() on each, sorts by address, merges runs
+ *          whose bytes touch, sets backptr_dropped on every slab of a run, then
+ *          advises it. A slab whose advisable length is shorter than the slab ends
+ *          its run, so nothing outside a slab is advised.
  *
- *          A slab an earlier sweep advised away and nothing has allocated from
- *          since (backptr_dropped still set) has no resident page to give back:
- *          it bridges two runs, so its neighbours still merge, but a run made of
- *          such slabs only is not advised again. Without this, every sweep
- *          between phases re-advised every slab still empty since the last one.
+ *          A slab already advised and untouched since (backptr_dropped) bridges
+ *          two runs, but a run made of such slabs only is not advised again.
  *
- * @warning Two preconditions, neither checkable here, held from the first
- *          add() until flush() returns. Every collected slab is empty as a
- *          FACT, not just by what n_live says. And no alloc() from any of them
- *          can interleave: backptr_dropped is set before the madvise, so a
- *          concurrent alloc() could restore the back-pointer only to have it
- *          wiped a moment later. A re-chunk's quiescent end-of-move point
- *          qualifies; a free path does not.
+ * @warning Two preconditions, not checkable here, held from the first add() until
+ *          flush() returns: every collected slab is empty as a FACT, not just by
+ *          n_live; and no alloc() from them can interleave (it could restore the
+ *          back-pointer only to have the madvise wipe it). A re-chunk's quiescent
+ *          end-of-move point qualifies; a free path does not.
  */
 template <typename Slab>
 class EmptySlabSweep
@@ -444,12 +415,9 @@ class EmptySlabSweep
     void add(Slab* slab) noexcept;
 
     /// @brief Advise every collected slab away, one madvise() per run.
-    /// @details Serial part: sort, drop duplicates, checks, runs
-    ///          (merging adjacent slabs), every backptr_dropped flag and the
-    ///          counters. Then the madvise calls, from CHUNK_RECLAIM_THREADS
-    ///          threads (serial by default): every flag is set before the first
-    ///          madvise, and the syscalls touch disjoint ranges. Timed
-    ///          (reclaim_sweep_ns / reclaim_sweeps).
+    /// @details Sort, checks, runs, flags and counters serially; then the madvise
+    ///          calls, from CHUNK_RECLAIM_THREADS threads (serial by default): every
+    ///          flag is set before the first madvise. Timed (reclaim_sweep_ns).
     /// @return Number of slabs advised.
     std::size_t flush() noexcept;
 
@@ -478,23 +446,21 @@ class EmptySlabSweep
 /**
  * @brief A growable bump arena whose mmap reservations are never unmapped.
  *
- * @details Carves slabs out of large reservations with a bump pointer, and
- *          recycles freed ones through a per-size free list. Nothing goes back
- *          to the OS, on purpose: an address this arena handed out can never be
- *          handed out by another allocator.
+ * @details Recycles freed slabs through a per-size free list; nothing goes back to
+ *          the OS, so an address it handed out is never handed out by another
+ *          allocator.
  *
  * @note One mutex guards everything: not a hot path (one call per slab).
  *
- * @warning Growing STRANDS the rest of the previous reservation (the cursor
- *          never returns): rare with 256 MiB regions, but many oversized
+ * @warning Growing STRANDS the rest of the previous reservation: many oversized
+ *          requests would waste the tail of each region.
  *          requests would waste the tail of each region.
  */
 class SlabArena
 {
   public:
-    /// @brief The smallest slab alignment, and so slab size, allocate() takes: the
-    ///        arena keeps log2(size) in the low bits of a slab's address
-    ///        (FlatAddressSet). TCSlab::slab_bytes_for() rounds up to it.
+    /// @brief The smallest slab alignment and size allocate() takes: the arena keeps
+    ///        log2(size) in the low bits of a slab's address (FlatAddressSet).
     static constexpr std::size_t min_slab_bytes = detail::FlatAddressSet::tag_align;
     static_assert(std::has_single_bit(min_slab_bytes), "min_slab_bytes: a power of two");
 
@@ -538,11 +504,8 @@ class SlabArena
      * @return k, 1 <= k <= n: several only from @p rank's own resident
      *         recycled slabs, otherwise the one slab allocate() would give
      *         (a batch never touches memory ahead of need).
-     * @details For a pool that takes its slabs a few at a time (TCSlabPool's
-     *          spares): a re-chunk's refill asks for hundreds of thousands of
-     *          slabs at once, from every rank; one lock per slab queued all
-     *          the ranks on this arena's mutex (GH200, 256 threads, December
-     *          2026).
+     * @details For a pool that takes its slabs a few at a time (TCSlabPool's spares):
+     *          one lock per slab queued all the ranks on this mutex during a re-chunk.
      */
     std::size_t allocate_batch(std::size_t size, std::size_t align, int rank, void** out, std::size_t n);
 
@@ -572,11 +535,9 @@ class SlabArena
      * @param rank The rank that held them (-1 counts as 0): allocate(size, ..,
      *        rank) takes them back first, their pages having been first
      *        touched there.
-     * @details Unlike deallocate(), the slabs KEEP their pages: the re-chunk's
-     *          next slice allocates about as much at the same slab size, and a
-     *          resident slab costs no page fault nor kernel zeroing. What the last
-     *          slice does not take stays resident too, for the next allocations
-     *          (the re-chunk no longer calls advise_recycled()).
+     * @details Unlike deallocate(), the slabs KEEP their pages: the re-chunk's next
+     *          slice reuses them without page faults. What it does not take stays
+     *          resident too.
      * @note An unknown or already-freed slab warns and is dropped, as in
      *       deallocate().
      */
@@ -596,19 +557,15 @@ class SlabArena
      *        allocate() takes first -- and its resident slabs are moved
      *        behind its advised ones, so they are handed out first.
      * @return Number of slabs advised.
-     * @details The slabs stay on their rank's list, without pages (a later
-     *          allocate() still takes them first). Each slab is advised once.
-     *          Under the lock, so no allocate() can take a slab while its pages
-     *          are dropped. Whole slabs, last page included: nothing of a free
-     *          slab is read before its next owner rewrites it
-     *          (TCSlab::alloc_block writes the back-pointer).
+     * @details The slabs stay on their rank's list, without pages, each advised once.
+     *          Under the lock, so none is taken while its pages are dropped. Whole
+     *          slabs: TCSlab::alloc_block rewrites the back-pointer.
      * @pre Meant for a quiescent point (TypeStateRegistry::trim_reuse_pools()
      *      calls it, keep_bytes 0).
-     * @warning With CHUNK_RECLAIM_THREADS > 1 the advice runs from a team opened
-     *          under the arena's lock: a caller with an OMPT tool registered
-     *          suspends its callbacks around the call, or the team's
-     *          parallel_end may come back into this arena (report()) on the same
-     *          thread and deadlock (TypeStateRegistry::trim_reuse_pools).
+     * @warning With CHUNK_RECLAIM_THREADS > 1 the advice runs from a team opened under
+     *          the lock: a caller with an OMPT tool suspends its callbacks around the
+     *          call, or parallel_end may re-enter this arena and deadlock
+     *          (TypeStateRegistry::trim_reuse_pools).
      */
     std::size_t advise_recycled(std::size_t keep_bytes = 0) noexcept;
 
@@ -703,10 +660,8 @@ class SlabArena
     /// @brief Recycled slabs, keyed by their exact allocation size.
     std::unordered_map<std::size_t, std::vector<void*>> free_lists_;
 
-    /// @brief Slabs currently handed out. Exists so allocate() can refuse to
-    ///        recycle one that is still live -- the corruption check. A flat
-    ///        table (flat_address_set.h): a std::unordered_set cost a malloc per
-    ///        slab handed out and a free per slab recycled.
+    /// @brief Slabs currently handed out: lets allocate() refuse to recycle a live one
+    ///        (the corruption check). A flat table, no malloc per slab.
     detail::FlatAddressSet live_;
 
     /// @brief A slab given back by recycle_batch(); advised = its pages were
@@ -741,12 +696,9 @@ class SlabArena
 /**
  * @brief The arena backing the deferred-operation pool.
  *
- * @warning IMMORTAL on purpose: heap-allocated and never deleted, so it
- *          outlives EVERY static and thread_local, including the
- *          TCTypeCAllocator instances whose destructors call
- *          value_arena().deallocate() at exit. Do not make it a function-local
- *          `static SlabArena`: it would be destroyed at exit and a later
- *          destructor would touch a dead arena.
+ * @warning IMMORTAL on purpose (never deleted), so it outlives every static and
+ *          thread_local that deallocates at exit. Do not make it a function-local
+ *          `static SlabArena`.
  */
 inline SlabArena& op_arena()
 {
@@ -804,8 +756,7 @@ inline SlabArena& arena_for(ArenaKind kind)
 
 /// @brief Is arena reporting switched on (CHUNK_LOG=arena=info)?
 /// @details Read ONCE, at the first call: the free-path counters it gates are
-///          either counted from the start or not at all. A logging::configure()
-///          after the first call has no effect on it.
+/// @details Read ONCE, at the first call: later logging::configure() has no effect.
 inline bool arena_report_enabled() noexcept
 {
     static const bool on = logging::enabled(logging::Channel::arena, logging::Level::info);

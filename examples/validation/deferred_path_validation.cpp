@@ -76,6 +76,11 @@
 //   before it reallocates chunk_list_ (otherwise a queued op references a
 //   freed chunk).
 //
+//   And writes made AFTER finalize_parallel_phase_only_flush(), against its
+//   contract: finalize_parallel_phase_after_flush() applies them late (and says
+//   so on the log: the lines are expected), and leaves no op counted as pending
+//   -- a counter left raised stops a check build at the array's destruction.
+//
 // WHAT IT DOES NOT COVER
 //
 //   Re-chunking (a sequential quiescent point: it drains first), array
@@ -107,9 +112,11 @@
     #include "chunk/internal/chunk_stats.h" // chunk_stats_n_variant, reduce_chunk_stats
 #endif
 
-#include "chunk/internal/test_hooks.h" // force_defer_every
-#include "validation_harness.h"        // run() is called by validation_driver.cpp
-#include "validation_variant.h"        // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
+#include "chunk/internal/compression_manager.h" // CompressionManager::any_pending_ops
+#include "chunk/internal/test_hooks.h"          // force_defer_every
+#include "chunk/phases.h"                       // the split phase end
+#include "validation_harness.h"                 // run() is called by validation_driver.cpp
+#include "validation_variant.h"                 // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
 
 namespace validation::deferred_path_validation
 {
@@ -906,6 +913,72 @@ static int run_replay_marks(const char* label, long count)
     return 0;
 }
 
+/// @brief Writes queued between the two halves of the split phase end: applied by the second
+///        half, with the pending counters back to 0, and the next phases as usual.
+template <typename T>
+int run_late_writes([[maybe_unused]] const char* tname, [[maybe_unused]] long count)
+{
+    // The split end is the program's own call: none under OMPT nor CHUNK_PHASES=auto, and the
+    // std backend has no such end (phases.h).
+    if constexpr (build_config::use_openmp && build_config::needs_explicit_phases)
+    {
+        using Manager = CompressionManager<T, typename Array<T>::ChunkType>;
+
+        const unsigned int every = test_hooks::force_defer_every;
+        long               bad   = 0;
+        bool               ran   = true; // the premise: ops were queued at the end of the region
+        bool               clean = true;
+        {
+            Array<T>        arr(static_cast<int>(count));
+            const Array<T>& view = arr;
+            for (int phase = 0; phase < 3; ++phase)
+            {
+                const bool late               = phase == 0;
+                test_hooks::force_defer_every = late ? 1U : every;
+#pragma omp parallel
+                {
+                    begin_parallel_phase();
+#pragma omp for schedule(static)
+                    for (long i = 0; i < count; ++i)
+                    {
+                        arr[static_cast<int>(i)] = static_cast<T>(1 + phase);
+                    }
+                    finalize_parallel_phase_only_flush();
+                    if (late)
+                    {
+#pragma omp for schedule(static)
+                        for (long i = 0; i < count; ++i)
+                        {
+                            arr[static_cast<int>(i)] += static_cast<T>(i % 7);
+                        }
+                    }
+                }
+                if (late && test_hooks::force_defer_compiled)
+                {
+                    ran = Manager::any_pending_ops();
+                }
+                finalize_parallel_phase_after_flush();
+                clean = clean && !Manager::any_pending_ops();
+                for (long i = 0; i < count; ++i)
+                {
+                    const T want = static_cast<T>(1 + phase + (late ? i % 7 : 0));
+                    bad += view[static_cast<int>(i)] != want ? 1 : 0;
+                }
+            }
+            test_hooks::force_defer_every = every;
+        }
+        const bool fine = bad == 0 && ran && clean;
+        println("[{}/{}] writes after the split flush: {} bad{}{} {}", variant_name(), tname, bad,
+                ran ? "" : ", nothing was queued (premise)", clean ? "" : ", ops still counted as pending",
+                fine ? "OK" : "FAIL");
+        return fine ? 0 : 1;
+    }
+    else
+    {
+        return 0;
+    }
+}
+
 int run(int argc, char** argv)
 {
     // The forced-deferral hook (test_hooks.h), on for this harness only: one
@@ -966,6 +1039,9 @@ int run(int argc, char** argv)
     fails += run_replay_marks<int>("int", count);
     fails += run_replay_marks<double>("double", count);
     fails += run_replay_marks<bool>("bool", count);
+
+    fails += run_late_writes<int>("int", count);
+    fails += run_late_writes<double>("double", count);
 
     // The hook really fired, in every build that has it (the deferral count
     // below needs CHUNK_STATS).
