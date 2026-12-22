@@ -494,12 +494,11 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
 // the handshake only.
 template <typename T, typename Derived, bool Enabled>
 template <typename FillFunc, typename ClearFunc>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_impl(
-    int                      thr_rank,
-    T                        second_value,
-    Proxy<T>*                trigger_proxy,
-    FillFunc&&               fill_func,
-    ClearFunc&&              clear_func)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_impl(int         thr_rank,
+                                                                                          T           second_value,
+                                                                                          Proxy<T>*   trigger_proxy,
+                                                                                          FillFunc&&  fill_func,
+                                                                                          ClearFunc&& clear_func)
 {
     // find, NOT operator[]: on a missing key operator[] inserts a NULL shared_ptr that
     // the next dereference crashes on. A missing key is normal (an array without
@@ -643,10 +642,9 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 
 // make_block_compression: binds the non-bool scan and clear callables to the shared sweep.
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(
-    int                      thr_rank,
-    const ArrayInfo&         array_info,
-    Proxy<T>*                trigger_proxy)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int              thr_rank,
+                                                                                     const ArrayInfo& array_info,
+                                                                                     Proxy<T>*        trigger_proxy)
 {
     if constexpr (is_not_bool)
     {
@@ -670,9 +668,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 
 // make_block_compression_bool: the same binding for bool (second value `true`, no index).
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_bool(
-    int                      thr_rank,
-    Proxy<T>*                trigger_proxy)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_bool(int       thr_rank,
+                                                                                          Proxy<T>* trigger_proxy)
 {
     if constexpr (is_bool)
     {
