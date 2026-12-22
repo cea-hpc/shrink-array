@@ -81,20 +81,16 @@ template <typename Derived>
 class TypeStateRegistryParallelInterface<Derived, true>
 {
   public:
-    /**
-     * @brief Releases the buffers freed by a preceding flush, for every type.
-     *
-     * @param in_parallel True when called from inside a parallel region (each
-     *        thread then handles its own share); false for a joined, serial call.
-     */
-    void destroy_after_flush(bool in_parallel) const;
+    /// @brief Releases the deferred-op storage of every type once its ops are applied.
+    ///        Outside any region: the team has joined.
+    void destroy_after_flush() const;
 
     /**
      * @brief Applies the pending deferred write ops of every type.
      *
      * Clears `g_need_flush_deferred` for the duration of the pass, then
      * sets it again on exit. When at least one manager actually flushed and the
-     * call is not in-region, destroy_after_flush(false) is chained here so the
+     * call is not in-region, destroy_after_flush() is chained here so the
      * released buffers are reclaimed immediately.
      *
      * @param in_parallel True when called from inside a parallel region: each
@@ -127,14 +123,6 @@ class TypeStateRegistryParallelInterface<Derived, true>
      * @param block_size Allocation block (slab) size, in bytes.
      */
     void init_manager(TypeStateInterface& manager, int block_size) const;
-
-  private:
-    /// Resizes every manager's per-thread free-block lists to the current thread count.
-    void resize_all_reuse_lists() const;
-
-    /// Creates every manager's array of per-thread chunk allocators (no-op in std-alloc
-    /// builds); no slab is taken here.
-    void alloc_chunk_allocator_thr() const;
 };
 
 /// @brief Serial builds: one allocator per type, and nothing deferred.
@@ -146,7 +134,7 @@ class TypeStateRegistryParallelInterface<Derived, false>
     void delete_chunk_allocator() const;
 
     /// Serial build: nothing is deferred, so there is nothing to reclaim.
-    static void destroy_after_flush(bool /*in_parallel*/) {}
+    static void destroy_after_flush() {}
     /// Serial build: writes are applied inline, so there is no queue to drain.
     static bool flush_all_deferred(bool /*in_parallel*/)
     {
@@ -422,9 +410,6 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
         // One TypeState per T of Types (a std::tuple).
         for_each_type<Types>([this]<typename T> { this->register_manager<TypeState<ChunkT, T>>(); });
     }
-
-    /// Resizes every manager's compression-candidate list to the current thread count.
-    void resize_candidate_lists() const;
 
     /// The managers, owned; touched only under registry_mutex_.
     std::vector<std::unique_ptr<TypeStateInterface>> owned_;

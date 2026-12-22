@@ -228,9 +228,8 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
      * @note Optional. Call it in a sequential context before the first array to
      *       choose @p big_chunk_block; otherwise the first array runs init(true)
      *       (TypeStateRegistry::ensure_ready), a global array included.
-     * @warning A chunk must fit in one allocation block; a warning is emitted
-     *          otherwise. A later call that would change the block size is ignored
-     *          with a warning: every allocator must cut its slabs to one size.
+     * @warning A later call that would change the block size is ignored with a
+     *          warning: every allocator must cut its slabs to one size.
      */
     static void init(bool big_chunk_block);
 

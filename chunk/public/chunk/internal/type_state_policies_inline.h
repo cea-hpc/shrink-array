@@ -75,8 +75,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
  * @brief Release the deferred-op storage once its ops have been applied:
  *        destroy the per-thread op maps and clear every array's dirty bitset.
  *
- * @param in_parallel True when called from inside a parallel region, where the
- *        destruction has to be serialised with `omp single`.
+ * Outside any region: the team has joined.
  *
  * @note It first applies the ops still queued, in EVERY build, and reports them
  *       (error of the log's drain channel, the first 16 times): destroying them
@@ -84,7 +83,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
  *       nothing is left.
  */
 template <template <typename> typename ChunkT, typename T>
-void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush(bool in_parallel)
+void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush()
 {
     using Storage = DeferredOpsStorage<typename ChunkT<T>::PerThreadMap>;
     auto& storage = Storage::instance();
@@ -114,22 +113,9 @@ void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush(bool in_paralle
 
     using ArrayType = ArrayChunkForT<ChunkT<T>>;
 
-    if (in_parallel)
-    {
-        pmp::current_team().single(
-            [&]
-            {
-                storage.destroy();
+    storage.destroy();
 
-                ArrayType::clear_all_dirty_bitsets();
-            });
-    }
-    else
-    {
-        storage.destroy();
-
-        ArrayType::clear_all_dirty_bitsets();
-    }
+    ArrayType::clear_all_dirty_bitsets();
 }
 
 /**

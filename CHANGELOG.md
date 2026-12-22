@@ -327,6 +327,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `finalize_parallel_phase_after_flush()` inside an active region does nothing, as
+  `finalize_parallel_phase()`: it ended the enclosing phase under the team's other threads, which
+  stopped at their next deferred write or wrote to queues just destroyed.
+- `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
+  number of elements to bytes, and a type's slabs always hold its largest buffer.
 - Threaded builds: a compound write that changes nothing (`a[i] += 0` on a zero) no longer gives a
   compressed chunk a buffer because the thread has, or had, a deferred write on another chunk.
   `compress_all()` did not free these buffers, only `a.compress()` did.

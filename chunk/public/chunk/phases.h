@@ -97,8 +97,8 @@ extern void begin_parallel_phase();
 /**
  * @brief End of a parallel phase, called from **outside** the parallel region.
  *
- * Flushes every thread's deferred write queue, resets the deferred-op pools,
- * then drains the deferred-compression backlog (skipped in aggressive mode,
+ * Flushes every thread's deferred write queue, frees the deferred-op pools of the
+ * threads that exited, then drains the deferred-compression backlog (skipped in aggressive mode,
  * `chunk_config::aggressive_compression()`, which compresses in-loop only).
  *
  * All-in-one; use finalize_parallel_phase_only_flush() /
@@ -140,9 +140,10 @@ extern void finalize_parallel_phase_only_flush();
  * @brief Second half of the split phase-end, called from **outside** the parallel region.
  *
  * The cleanup that cannot happen inside the region: destroys the buffers released
- * by the flush, resets the deferred-op pools and drains the deferred-compression
- * backlog (again, unless `chunk_config::aggressive_compression()`).
+ * by the flush, frees the deferred-op pools of the threads that exited and drains the
+ * deferred-compression backlog (again, unless `chunk_config::aggressive_compression()`).
  *
+ * @note Inside a parallel region it does nothing, as finalize_parallel_phase().
  * @pre finalize_parallel_phase_only_flush() has run inside the region that
  *      just ended.
  */
@@ -152,7 +153,7 @@ extern void finalize_parallel_phase_after_flush();
  * @brief Phase transition on a plain barrier, called from **inside** the parallel region.
  *
  * Only flushes the deferred write queues (per thread, in-region rank) so values
- * written before the barrier are visible after it. No pool reset, no
+ * written before the barrier are visible after it. No pool freed, no
  * compression drain.
  *
  * @note The barrier itself is the caller's responsibility (OMPT: the runtime's

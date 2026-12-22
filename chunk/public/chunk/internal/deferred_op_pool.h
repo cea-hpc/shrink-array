@@ -332,15 +332,16 @@ class FastAllocatorConcrete : public FastAllocatorBase
      * CROSS-THREAD SAFETY: a block may reach recycle() on a thread other than its
      * allocator's (TypeState::destroy_after_flush's late drain, reset_all). A
      * foreign block on THIS thread's free_list would outlive its owner's
-     * thread_local TCTypeAllocator, which munmap()s its slabs: a later
-     * allocate_raw() would hand out an unmapped pointer.
+     * TCTypeAllocator, destroyed with its slabs at the phase end after the owner's
+     * exit (retire_exited_thread_pools()): a later allocate_raw() would hand out an
+     * unmapped pointer.
      *
      * So only blocks of THIS thread's slab go on this thread's free list
      * (TCTypeAllocator::is_free_able_elem); a foreign one goes back to its
      * thread (TCTypeAllocator::free_to_owner: a lock-free push on the owner's
      * remote list, which its allocate_raw() empties into its own free list when
      * that is empty). Dropping it is no bounded leak: the owner never gets the
-     * block back (its slabs are never released) and takes new slabs, in
+     * block back (its slabs stay until it exits) and takes new slabs, in
      * proportion to the ops a reader replays for another rank. The owner's slab
      * must outlive the call: the same assumption as is_free_able_elem()'s read of
      * the slab header.
@@ -352,7 +353,7 @@ class FastAllocatorConcrete : public FastAllocatorBase
      *        deferred_pool_granularity (64 KiB), or CHUNK_DEFERRED_POOL_KB KiB.
      * @details Read once. The knob is for measuring: the pools are per thread,
      *          per object size and per op/ctx arena (PoolBlock), and op slabs are
-     *          never returned, so the slab size trades allocator traffic against
+     *          returned only after their thread's exit, so the slab size trades allocator traffic against
      *          resident memory -- the more so under transparent huge pages
      *          (`always`), where a fresh 2 MiB-aligned slab can fault a whole huge
      *          page in at its first object.
@@ -598,7 +599,9 @@ inline void reset_ctx_allocators()
  * @warning This does NOT free or recycle any pool memory:
  *  - allocs() is thread_local: other threads' registries are untouched.
  *  - FastAllocatorConcrete descriptors do not own the memory: allocator() and
- *    free_list() are STATIC thread_local, so blocks live for program lifetime.
+ *    free_list() are thread_local of their own, and the blocks live as long as
+ *    their thread (threaded builds: until the phase end after its exit,
+ *    retire_exited_thread_pools()).
  *
  * DO NOT make descriptors own their pools: a block may still be referenced from
  * another thread (recycle() hands other threads' blocks back to their owners'

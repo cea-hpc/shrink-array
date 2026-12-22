@@ -115,7 +115,7 @@ struct TypeStateParallelInterface<true>
     virtual void flush_all_deferred(bool in_parallel, bool& have_flushed) = 0;
     /// @brief After the last flush: destroy the per-thread op maps and clear
     ///        every array's dirty bitset, so the next phase starts clean.
-    virtual void destroy_after_flush(bool in_parallel) = 0;
+    virtual void destroy_after_flush() = 0;
 
     /// @brief Destroy the per-thread free-list containers themselves (teardown).
     virtual void delete_list_block_chunk_free_itself() = 0;
