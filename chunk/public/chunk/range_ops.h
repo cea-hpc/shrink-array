@@ -419,7 +419,12 @@ template <typename Arr, typename ChunkClass>
  * @brief Real proxy writes from @p lo while the chunk has no buffer of its own:
  *        the write that materialises it allocates the buffer and registers the
  *        bookkeeping (written(), see materialised()).
- * @param value_at the value of index i, as the caller stores it
+ * @param arr          the array written
+ * @param ch           its chunk holding [@p lo, @p hi)
+ * @param second_index zero_or_value's written(second_index), see second_value_index()
+ * @param lo           first index, inclusive
+ * @param hi           last index, exclusive
+ * @param value_at     the value of index i, as the caller stores it
  * @return the first index not written; @p hi when the whole span went through
  *         the proxy, the chunk then possibly still constant
  */
@@ -612,6 +617,11 @@ struct ChunkSpan
  *          - the ambient geometry pinned (pin_alloc_geometry()): every
  *            materialisation below must size and route its buffer by THIS array.
  *          @p per_chunk returns to go on with the next chunk.
+ * @param arr       the array written
+ * @param first     first index, inclusive (clamped to size())
+ * @param last      last index, exclusive (clamped to size())
+ * @param drain     flush the array's deferred writes first
+ * @param per_chunk called as per_chunk(chunk, span)
  */
 template <typename Arr, typename PerChunk>
 void for_each_chunk_span(Arr& arr, std::size_t first, std::size_t last, bool drain, PerChunk&& per_chunk)
@@ -653,6 +663,9 @@ void for_each_chunk_span(Arr& arr, std::size_t first, std::size_t last, bool dra
  *          straight into the buffer, the per-chunk counters the bulk store
  *          bypassed restored and, in serial builds, a chunk now constant folded
  *          here (no pass).
+ * @param arr      the array written
+ * @param ch       the span's chunk
+ * @param s        the span
  * @param value_at the value of index i
  * @return the chunk's buffer, for the caller's compression decision; nullptr
  *         when none is left to take (never materialised, or folded)
