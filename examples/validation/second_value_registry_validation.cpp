@@ -22,35 +22,56 @@
  * @details The registry of a type is shared by every zero_any::Array<T> and
  *          counted: each array takes a reference, and the last one out frees
  *          the second-value arrays, the segments and the region's pages
- *          (clear_if_last). It then reinstalls an empty segment -- through
- *          init(), which also took a reference. With no array alive the count
- *          went 0 -> 1, the next generation's last one out found 1 left, and
- *          nothing was ever freed again before exit.
+ *          (clear_if_last), then reinstalls an empty segment without taking a
+ *          reference: one taken there, with no array alive, would keep the count
+ *          above 0, and no later generation would be freed before exit.
  *
- *          Three scenarios, on zero_any::Array<double>, each value written over
- *          whole chunks so that it compresses to a registered second value:
+ *          The scenarios, on zero_any::Array<double> but for E to I, each value
+ *          written over whole chunks so that it compresses to a registered
+ *          second value:
  *
  *            A  three generations one after the other, a different value
  *               each: while alive, 1 user and >= 1 entry; once destroyed,
- *               0 users and 0 entries -- every time (the second failed);
+ *               0 users and 0 entries -- every time;
  *            B  overlap: an outer array alive across an inner one's life.
  *               The inner one's teardown must free NOTHING (2 -> 1 user, the
  *               outer value still registered and still read back); the
  *               outer one's then frees everything;
  *            C  after all that, one more array: the reinstalled registry
- *               works (values compress, read back, and are freed again).
+ *               works (values compress, read back, and are freed again);
+ *            D  under a lowered identifier limit (a child process), more
+ *               distinct values than identifiers: the chunks past the limit
+ *               stay materialised, the values right, the run goes on, and the
+ *               library warns twice (when it happens, and at the registry's end);
+ *            E  on zero_any::Array<std::complex<double>>, 200 constants that
+ *               share their first 8 bytes (the real part): the index tells
+ *               them apart (not degraded), and every value reads back. A hash
+ *               of the first 8 bytes only would pile them on one probe sequence
+ *               and degrade the index (lookups by a scan of the registry,
+ *               reclaims refused);
+ *            F  the same on an aggregate declared with CHUNK_VALUE_IDENTITY
+ *               (two doubles, the first the same): hashed member by member;
+ *            G  the same on long double, constants one epsilon apart: the same
+ *               double, so a hash through double piles them up;
+ *            H  the same on an aggregate of two integers that declares no
+ *               identity: no padding, hashed byte by byte;
+ *            I  equal aggregates whose padding differs hash alike (where the
+ *               compiler has __builtin_clear_padding).
  *
- *          Every value is also read back after each phase.
+ *          The phase brackets as mark_path_validation: begin/finalize where the
+ *          program makes the phase calls, and without OpenMP a
+ *          make_block_compression() after them.
  *
- *          The phase brackets as mark_path_validation: begin/finalize when
- *          there is no OMPT tool, and in a serial build the writers' pass
- *          (make_block_compression) the harness runs itself.
- *
- *          Usage: second_value_registry_validation [chunks]
+ *          Usage: second_value_registry_validation [chunks] (16 by default).
+ *          Exit 0 when every check holds, 1 otherwise.
  */
 
-#include <cstdio> // std::snprintf
-#include <string> // std::string, std::to_string, std::getline
+#include <complex> // std::complex
+#include <cstdint> // std::int64_t
+#include <cstring> // std::memset
+#include <format>  // std::format
+#include <limits>  // std::numeric_limits
+#include <string>  // std::string, std::to_string, std::getline
 
 #include "chunk/internal/chunk_traits.h" // forward decls (zero_any::Chunk) + default IntType = int
 #include "chunk/zero_any_array.h"        // zero_any::Array, zero_any::Chunk complete (its registry types)
@@ -64,6 +85,31 @@
 #include "validation_harness.h" // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, begin_phase
 
+/// Two members: constants that differ in the second only share their first 8 bytes.
+struct WidePair
+{
+    double first;
+    double second;
+    bool   operator==(const WidePair&) const = default;
+};
+CHUNK_VALUE_IDENTITY(WidePair, first, second);
+
+/// Two integers and no CHUNK_VALUE_IDENTITY: no padding, so its bytes are its value.
+struct PlainPair
+{
+    std::int64_t first;
+    std::int64_t second;
+    bool         operator==(const PlainPair&) const = default;
+};
+
+/// Four bytes of padding after `first`, no CHUNK_VALUE_IDENTITY.
+struct PaddedPair
+{
+    std::int32_t first;
+    double       second;
+    bool         operator==(const PaddedPair&) const = default;
+};
+
 namespace validation::second_value_registry_validation
 {
 
@@ -72,19 +118,25 @@ using namespace shrink_array;
 static_assert(chunk_config::use_zero_any,
               "second_value_registry_validation is zero_any's registry: link chunk_zero_any_<size>");
 
+/// The step between long doubles at 1: where the type is wider than double, lost in a double.
+constexpr long double ld_epsilon = std::numeric_limits<long double>::epsilon();
+
 using Arr      = zero_any::Array<double>;
 using Registry = zero_any::Chunk<double>::Holder::VecHolder;
 
+template <typename A = Arr>
 static void end_phase()
 {
     if constexpr (build_config::needs_explicit_phases)
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Serial zero_any has no between-region pass: run the writers' pass.
+    validation::pass_of_aggressive_mode();
+    // Without OpenMP: what is still queued, folded in every mode (finalize_parallel_phase()
+    // compresses nothing under CHUNK_AGGRESSIVE_COMPRESSION).
     if constexpr (!build_config::use_openmp)
     {
-        Arr::make_block_compression();
+        A::make_block_compression();
     }
 }
 
@@ -145,8 +197,9 @@ static void expect_values(const char* where, const Arr& arr, long count, double 
 }
 
 /// @brief --id-limit (child, run under CHUNK_SECOND_VALUE_ID_LIMIT=16): 40 chunks,
-///        each at its own constant -- 40 distinct second values. Must stop
-///        at the 17th registration; returning means it ran on.
+///        each at its own constant -- 40 distinct second values. The first 16
+///        registered compress; the other 24 find no identifier and stay
+///        materialised. It must run to the end with every value right.
 static int run_id_limit_child()
 {
     const auto chunk_sz = static_cast<long>(Arr(0).chunk_size());
@@ -162,24 +215,105 @@ static int run_id_limit_child()
         }
     }
     end_phase();
-    println("[id-limit] 40 distinct second values registered under a limit of 16: RAN ON");
-    return 0;
+    long bad = 0;
+    for (int i = 0; i < ni; ++i)
+    {
+        bad += arr[i] != 100. + static_cast<double>(i / chunk_sz) ? 1 : 0;
+    }
+    const SecondValueStats st      = Arr::second_value_stats();
+    const int              written = arr.written_chunk_count();
+    // The refusals are counted per attempt: at least one per chunk left materialised.
+    const bool ok = bad == 0 && st.handed_out == 16 && written == 24 && st.exhausted >= 24;
+    println("[id-limit] 40 distinct values, limit 16: {} wrong, {} identifiers handed out, {} chunks "
+            "materialised, {} refusals{}",
+            bad, st.handed_out, written, st.exhausted, ok ? "" : "  <-- WRONG");
+    println("[id-limit] RAN TO THE END");
+    return ok ? 0 : 1;
 }
 
 /// @brief Re-run this executable with --id-limit under a lowered identifier
-///        limit: it must stop, and say why -- alloc_chunk() must not write
-///        value_by_id[] out of bounds.
+///        limit: it must run on, the chunks past the limit materialised, and
+///        say so when it happens and at the registry's end -- alloc_chunk()
+///        must not write value_by_id[] out of bounds, nor stop the run.
 static void check_id_limit(const char* self)
 {
     // The child: this harness again, no shell (validation_process.h).
     validation::ProcessOptions opt;
-    opt.env                                 = {"CHUNK_SECOND_VALUE_ID_LIMIT=16"};
-    const validation::ProcessResult child   = validation::run_self(self, {"--id-limit"}, opt);
-    const bool                      stopped = child.stopped();
-    const bool                      said    = child.output.find("identifiers exhausted") != std::string::npos;
-    println("D  identifier limit (16, 40 distinct values)       {}, {}{}", stopped ? "stopped" : "RAN ON",
-            said ? "with the message" : "no message", (stopped && said) ? "" : "  <-- WRONG");
-    if (!stopped || !said)
+    opt.env                               = {"CHUNK_SECOND_VALUE_ID_LIMIT=16"};
+    const validation::ProcessResult child = validation::run_self(self, {"--id-limit"}, opt);
+    const bool                      ok    = child.ok() && child.output.find("RAN TO THE END") != std::string::npos;
+    // Said twice: when it first happens, and the count when the registry goes (clear_if_last()).
+    const bool said = child.output.find("identifiers exhausted") != std::string::npos &&
+                      child.output.find("identifiers ran out") != std::string::npos;
+    println("D  identifier limit (16, 40 distinct values)       {}, {}{}", ok ? "ran on" : "FAILED",
+            said ? "with both warnings" : "a warning missing", (ok && said) ? "" : "  <-- WRONG");
+    if (!ok || !said)
+    {
+        println("{}", child.output);
+        ++fails;
+    }
+}
+
+/// @brief E to H: 200 constants make(1), make(2), ... that a hash of part of the value
+///        piles on one probe sequence must not degrade the index, and read back.
+template <typename T, typename Make>
+static void check_distinct(const char* phase, const char* what, Make make)
+{
+    using VArr = zero_any::Array<T>;
+
+    constexpr int distinct = 200; // well past the probe budget (64)
+    const auto    chunk_sz = static_cast<int>(VArr(0).chunk_size());
+    const int     count    = distinct * chunk_sz;
+    VArr          arr(count);
+#pragma omp parallel
+    {
+        begin_phase();
+#pragma omp for schedule(static)
+        for (int i = 0; i < count; ++i)
+        {
+            arr[i] = make(i / chunk_sz + 1);
+        }
+    }
+    end_phase<VArr>();
+
+    long bad = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const T got = arr[i];
+        bad += (got == make(i / chunk_sz + 1)) ? 0 : 1;
+    }
+    const SecondValueStats stats = arr.second_value_stats();
+    const bool             ok    = !stats.degraded && bad == 0;
+    println("{}  {} {:<43} {}, {} element(s) wrong{}", phase, distinct, what,
+            stats.degraded ? "index DEGRADED" : "index not degraded", bad, ok ? "" : "  <-- WRONG");
+    if (!ok)
+    {
+        ++fails;
+    }
+}
+
+/// @brief I: one value whose padding holds @p fill.
+static PaddedPair padded_with(int fill)
+{
+    PaddedPair p;
+    std::memset(static_cast<void*>(&p), fill, sizeof(p));
+    p.first  = 7;
+    p.second = 2.5;
+    return p;
+}
+
+/// @brief I: equal values hash alike whatever their padding, else each takes an identifier.
+static void check_padding()
+{
+    const PaddedPair a  = padded_with(0x00);
+    const PaddedPair b  = padded_with(0xff);
+    const bool       ok = !shrink_array::internal::hash_clears_padding ||
+                          shrink_array::internal::value_hash_bits(a) == shrink_array::internal::value_hash_bits(b);
+    println("I  equal aggregates, different padding             {}{}",
+            shrink_array::internal::hash_clears_padding ? (ok ? "same hash" : "hashes DIFFER")
+                                                        : "not checked (no __builtin_clear_padding)",
+            ok ? "" : "  <-- WRONG");
+    if (!ok)
     {
         ++fails;
     }
@@ -212,13 +346,9 @@ int run(int argc, char** argv)
             Arr arr(static_cast<int>(count));
             fill(arr, count, value);
             expect_values("gen alive: values", arr, count, value);
-            char where[64];
-            std::snprintf(where, sizeof where, "gen %d alive (value %g)", g + 1, value);
-            expect(where, 1, 1);
+            expect(std::format("gen {} alive (value {})", g + 1, value).c_str(), 1, 1);
         }
-        char where[64];
-        std::snprintf(where, sizeof where, "gen %d destroyed", g + 1);
-        expect(where, 0, -1);
+        expect(std::format("gen {} destroyed", g + 1).c_str(), 0, -1);
     }
 
     // B: an outer array alive across an inner one's life.
@@ -250,8 +380,18 @@ int run(int argc, char** argv)
     }
     expect("fresh array destroyed", 0, -1);
 
-    // D: the identifier limit stops the run (a child process).
+    // D: past the identifier limit, chunks stay materialised and the run goes on (a child process).
     check_id_limit(argv[0]);
+
+    // E to H: constants that only a hash of the whole value tells apart.
+    check_distinct<std::complex<double>>("E", "complex constants, same real part",
+                                         [](int k) { return std::complex<double>(1.0, k); });
+    check_distinct<WidePair>("F", "aggregates, same first member",
+                             [](int k) { return WidePair{1.0, static_cast<double>(k)}; });
+    check_distinct<long double>("G", "long doubles, the same once a double",
+                                [](int k) { return 1.0L + static_cast<long double>(k) * ld_epsilon; });
+    check_distinct<PlainPair>("H", "aggregates without a declared identity", [](int k) { return PlainPair{1, k}; });
+    check_padding();
 
     println("=== {} ===", fails ? "SECOND_VALUE_REGISTRY FAILED" : "SECOND_VALUE_REGISTRY OK");
     return fails ? 1 : 0;

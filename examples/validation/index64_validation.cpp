@@ -21,9 +21,10 @@
 // ============================================================================
 //
 // The arrays take their index type as a template parameter (IntType, `int`
-// by default). Guards the two things a `long` index needs:
+// by default). Guards what a `long` index needs, an `int` one near the top of its
+// range, and the re-chunk of every array of a type:
 //
-//   past-int-max  one zero::Array*<char, long> of more than INT_MAX elements,
+//   past-int-max  one Array<char, long> of more than INT_MAX elements,
 //                 written on both sides of 2^31 (sequentially, then from a
 //                 parallel region), read back, zeroed and compressed. Almost
 //                 every chunk stays at the first constant, so the array costs
@@ -43,20 +44,30 @@
 //
 //   int-top-rechunk (CHUNK_DYNAMIC builds) one Array<char, int> of INT_MAX
 //                 elements, its last ten written, re-chunked to the other
-//                 geometry and back. The last chunk then ends at 2^31, one
-//                 past the int range: the re-chunk computed that end as
-//                 base + chunk_size in int, wrapped negative, and handed a
-//                 huge length to memcpy (heap corruption, a glibc abort).
+//                 geometry and back. The last chunk then ends at 2^31 or
+//                 beyond, past the int range: the re-chunk must not compute
+//                 that end, base + chunk_size, in int.
 //                 Cheap like past-int-max: every other chunk is constant.
 //
+//   rechunk-all-16 (CHUNK_DYNAMIC builds) sixteen Array<float, int>, a type
+//                 no other case uses, so float's registry holds exactly 16
+//                 keys when rechunk_all_to()'s first re-chunk registers its
+//                 tmp: the 17th, which reallocates a fresh std::vector
+//                 (capacity 16) and moves zero_any's small table (16 inline)
+//                 to its large one. rechunk_all_to() must not be walking the
+//                 registry meanwhile. Every array must come out at the new
+//                 geometry with its values.
+//
 // --size N (CHUNK_DYNAMIC builds): `mixed` starts at geometry N and re-chunks
-// to 2N, where `past-int-max` then runs. With a size that is not a power of
-// two (the ctest _np2 runs 384, so 384 -> 768), chunk_of / offset_of take the
-// magic-number division rather than the shift, on both sides of 2^31 too.
+// to 2N (to N/2 from N = 1024 on), where `past-int-max` then runs. With a size
+// that is not a power of two (the ctest _np2 runs 384, so 384 -> 768), chunk_of /
+// offset_of take the magic-number division rather than the shift, on both sides
+// of 2^31 too.
 //
 // Exit 0 = every check holds. Any thread count (the tests run it at 1 and 8).
 
 #include <climits>     // INT_MAX
+#include <memory>      // std::unique_ptr (rechunk-all-16)
 #include <string_view> // --size
 #include <utility>     // std::as_const
 #include <vector>      // std::vector
@@ -64,7 +75,7 @@
 #include "chunk/internal/chunk_traits.h"      // forward decls + default IntType = int
 #include "chunk/zero_array.h"                 // zero::Array
 #include "chunk/runtime.h"                    // Runtime::register_chunk_size, init
-#include "chunk/internal/zero_chunk.h"        // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"        // release_chunk_pools
 #include "chunk/config.h"                     // chunk_config::use_zero*, build_config::chunk_dynamic
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_MAX_THREADS
 #include "chunk/internal/chunk_size_policy.h" // set_active_chunk_size, set_thread_chunk_size
@@ -443,6 +454,77 @@ int check_mixed()
     return bad ? 1 : 0;
 }
 
+/// @brief Element @p i of array @p k in rechunk-all-16: even chunks at 2 (a second
+///        value where the variant has one), the others varied; exact in a float.
+float growing_value(int k, long i, long chunk_sz)
+{
+    return ((i / chunk_sz) % 2 == 0) ? 2.0F : static_cast<float>((k * 1000) + (i % 97));
+}
+
+int check_rechunk_all_growing_registry()
+{
+    if constexpr (!build_config::chunk_dynamic)
+    {
+        return 0;
+    }
+    const char*   label = "rechunk-all-16";
+    constexpr int n_arr = 16;
+    using A             = Array<float, int>;
+
+    std::vector<std::unique_ptr<A>> arrs;
+    arrs.reserve(n_arr);
+    for (int k = 0; k < n_arr; ++k)
+    {
+        arrs.push_back(std::make_unique<A>());
+    }
+    const auto chunk_sz = static_cast<long>(arrs[0]->chunk_size());
+    const long count    = (3 * chunk_sz) + (chunk_sz / 2);
+    for (int k = 0; k < n_arr; ++k)
+    {
+        A& arr = *arrs[static_cast<std::size_t>(k)];
+        arr.resize(static_cast<int>(count));
+        maybe_set_second_value(arr, 2.0F);
+        for (long i = 0; i < count; ++i)
+        {
+            arr[static_cast<int>(i)] = growing_value(k, i, chunk_sz);
+        }
+    }
+
+    const unsigned int tgt =
+        (chunk_sz >= 1024) ? static_cast<unsigned int>(chunk_sz / 2) : static_cast<unsigned int>(chunk_sz * 2);
+    A::rechunk_all_to(tgt);
+
+    int bad = 0;
+    for (int k = 0; k < n_arr; ++k)
+    {
+        const A& arr = *arrs[static_cast<std::size_t>(k)];
+        if (arr.chunk_size() != tgt)
+        {
+            println("[{}/{}] FAIL array {}: chunk_size {}, expected {}", variant_name(), label, k, arr.chunk_size(),
+                    tgt);
+            ++bad;
+        }
+        for (long i = 0; i < count; ++i)
+        {
+            const float want = growing_value(k, i, chunk_sz);
+            if (const float got = arr[static_cast<int>(i)]; got != want)
+            {
+                if (bad < 5)
+                {
+                    println("[{}/{}] FAIL array {} [{}] = {:g}, expected {:g}", variant_name(), label, k, i, got, want);
+                }
+                ++bad;
+            }
+        }
+    }
+    if (!bad)
+    {
+        println("[{}/{}] OK: {} arrays of float re-chunked {} -> {} by one rechunk_all_to()", variant_name(), label,
+                n_arr, chunk_sz, tgt);
+    }
+    return bad ? 1 : 0;
+}
+
 } // namespace
 
 int run(int argc, char** argv)
@@ -450,9 +532,6 @@ int run(int argc, char** argv)
     Runtime::init(true);
 
     // --size N (CHUNK_DYNAMIC): start at geometry N instead of the build's.
-    // `mixed` re-chunks to 2N and leaves it active for `past-int-max`: from a
-    // size that is not a power of two (384), both run on chunk_of /
-    // offset_of's magic-number division (384, then 768 past 2^31).
     if (argc > 2 && std::string_view(argv[1]) == "--size")
     {
         const auto size = shrink_array::arg_number<unsigned int>(argv[2], 0u, "size");
@@ -474,6 +553,7 @@ int run(int argc, char** argv)
     fails += check_mixed();
     fails += check_past_int_max();
     fails += check_int_top_rechunk();
+    fails += check_rechunk_all_growing_registry();
 
     release_chunk_pools();
     Runtime::shutdown();

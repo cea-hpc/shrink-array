@@ -3,6 +3,15 @@
 # The actions of the workflows are pinned by commit (a tag can be moved, a
 # commit cannot); the comment after each gives the release. Dependabot proposes
 # the next release, commit and comment together.
+#
+# gcovr too, pinned with hashes for the nightly coverage job
+# (.github/gcovr-requirements.txt), and the packages of the Python tests
+# (.github/python-tests-requirements.txt): the next release comes with its hashes.
+#
+# Not covered, moved by hand: the gcc image of
+# the cpp26 jobs (container: in ci.yml and nightly.yml, by digest: both files
+# together), which no ecosystem here reads; the clang-format wheel of ci.yml
+# (version and hash on the command line), with the developers' clang-format.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
@@ -10,6 +19,14 @@ updates:
     schedule:
       interval: "monthly"
     # develop, where every change lands first (main only takes the release merges).
+    target-branch: "develop"
+    commit-message:
+      prefix: "ci"
+
+  - package-ecosystem: "pip"
+    directory: "/.github"
+    schedule:
+      interval: "monthly"
     target-branch: "develop"
     commit-message:
       prefix: "ci"

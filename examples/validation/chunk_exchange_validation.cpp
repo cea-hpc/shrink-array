@@ -43,11 +43,15 @@
  *               (one chunk fewer than a fresh array of its size) and of one
  *               after a reserve() (chunks past its size): the same elements.
  *
+ *            4. import_chunk() on the chunks wholly past size(): nothing
+ *               imported, and a later resize() reads the first value there.
+ *
  *          Every array is destroyed at the end (a second value or motif shared
  *          by several counted right, or a later destruction fails).
  *
- *          The variant's Array<double> and Array<bool>; CHUNK_EXCHANGE_PATTERN
- *          (its own executable, on the zero_any library): pattern::Array<int>.
+ *          The variant's Array<double> and Array<bool>, every static size;
+ *          CHUNK_EXCHANGE_PATTERN (its own executable, on the zero_any library,
+ *          default static size): pattern::Array<int>. At 1 and 8 threads.
  */
 
 #include <cstddef>     // std::size_t
@@ -356,6 +360,12 @@ long round_trip()
                                            {
                                                if (written_by_elements(i / chunk_size))
                                                {
+                                                   // Chunk 4 materialised first: the first value
+                                                   // alone allocates nothing, nothing to compress.
+                                                   if (i / chunk_size == 4)
+                                                   {
+                                                       src[i] = value_a<T>();
+                                                   }
                                                    src[i] = source_value<T>(i, chunk_size);
                                                }
                                            });
@@ -441,7 +451,7 @@ long round_trip()
 
     // 3. Arrays with another chunk count than a fresh one of their size: grown
     //    by push_back to whole chunks (no spare last chunk), and after a
-    //    reserve() (chunks past the size). import_array() refused both.
+    //    reserve() (chunks past the size).
     {
         const auto import_back = [&](const A& from, const char* how)
         {
@@ -471,6 +481,28 @@ long round_trip()
         }
         reserved.reserve(static_cast<int>(40 * chunk_size));
         fails += import_back(reserved, "after reserve()");
+
+        // 4. import_chunk() on the chunks wholly past size() that reserve() made,
+        //    with every kind of state: nothing to import there, and the elements a
+        //    resize() then brings in read the first value.
+        long       bad      = 0;
+        const auto old_size = static_cast<long>(reserved.size());
+        const auto used     = static_cast<int>((old_size + chunk_size - 1) / chunk_size);
+        for (int c = used; c < reserved.chunk_count() && c - used < static_cast<int>(states.size()); ++c)
+        {
+            bad +=
+                import_chunk(reserved, static_cast<std::size_t>(c), states[static_cast<std::size_t>(c - used)]) ? 0 : 1;
+        }
+        const long new_size = static_cast<long>(reserved.chunk_count()) * chunk_size;
+        reserved.resize(static_cast<int>(new_size));
+        for (long i = 0; i < new_size; ++i)
+        {
+            const T want = i < old_size ? source_value<T>(i, chunk_size) : T{};
+            bad += std::as_const(reserved)[static_cast<int>(i)] != want ? 1 : 0;
+        }
+        println("[{}/{}] import_chunk past size() after reserve(), then resize(): {} problem(s)  {}", variant_name(),
+                type_name<T>(), bad, bad == 0 ? "ok" : "FAIL");
+        fails += bad;
     }
     return fails;
 }

@@ -208,3 +208,28 @@ def test_build_check_leaves_the_build_stamp_out(site):
     root = str(site.home / "br")
     code, log = _checked(site, "k11", {"mode": "refuse", "root": root, "builds": ["stamped"]})
     assert code == 0 and "1 build(s) up to date" in log and "STARTED" in log
+
+
+def test_the_wait_outlives_a_squeue_failure(site):
+    """squeue without an answer says nothing of the awaited job: the wait goes
+    on, and the run starts once that job ended."""
+    site.env["SHRINK_GUI_POLL"] = "0.2"
+    _compile(site, "c10", 3, 0)
+    (site.queue / "squeue_down").touch()
+    _launch(site, "m10", _spec("echo STARTED", mode="mprun", after={"run": "c10", "cond": "ok"}))
+    assert site.wait(lambda: "squeue does not answer" in _log(site, "m10"), 10)
+    assert not (site.runs / "m10" / "exit_code").exists()
+    assert site.wait(lambda: (site.runs / "m10" / "exit_code").exists(), 20)
+    (site.queue / "squeue_down").unlink()
+    log = _log(site, "m10")
+    assert _run(site, "m10")["code"] == 0 and "STARTED" in log and log.count("squeue does not answer") == 1
+
+
+def test_the_wait_ends_when_the_job_left_the_queue(site):
+    site.env["SHRINK_GUI_POLL"] = "0.2"
+    jc = _compile(site, "c11", 60, 0)
+    _launch(site, "m11", _spec("echo STARTED", mode="mprun", after={"run": "c11", "cond": "ok"}))
+    assert site.wait(lambda: "waiting for the end" in _log(site, "m11"), 10)
+    os.killpg(int(jc), 9)                                        # no exit code
+    assert site.wait(lambda: _run(site, "m11")["status"] == "fini", 10)
+    assert _run(site, "m11")["code"] == 95 and "left the queue without an exit code" in _log(site, "m11")

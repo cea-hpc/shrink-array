@@ -77,7 +77,7 @@ def test_two_nodes_share_the_runs_and_are_gathered(tmp_path, capsys):
     root, runs = tmp_path / "root", tmp_path / "runs"
     _fake_tree(root, tmp_path / "calls", fail_at=7)
     cmd = (f"python3 multi_launch_stress.py --builds omp-a,omp-b --build-root {root} --runs 200 "
-           "--min_threads 1 --max_threads 2 --numa-interleave off --pool=J")
+           "--min_threads 1 --max_threads 2 --numa-interleave off --pool=J --allow-stale-ref")
     d, meta = _job_run(runs, "J", 2, cmd)
     env = dict(os.environ)
     env.pop("CHUNK_BUILD_ROOT", None)
@@ -151,14 +151,15 @@ def test_one_batch_job_of_three_nodes(site):
     assert site.helper("delete", "~/shrink_runs", "JN")["ok"] and not d.exists()
 
 
-# inti's ccc_mqinfo rows of the user's case (milan-bxi, 128 cores a node).
+# A made-up table in ccc_mqinfo's layout: xlong caps the cores of a user (200) on
+# milan-bxi, between one node of 128 cores and two.
 MQINFO = """Name     Partition  Priority  MaxCPUs  SumCPUs  MaxNodes  MaxRun  MaxSub        MaxTime
 -------  ---------  --------  -------  -------  --------  ------  ------  -------------
-long      rome        20      512      512                       100     3-00:00:00
-long             *        20        0        0                         0     3-00:00:00
-normal           *        20                                         100     1-00:00:00
-xlong    milan-bxi        20      128      128                       100   365-00:00:00
-test     milan-bxi        40     2048     2048                         2       00:30:00
+long             *        20        0        0                         0     2-12:00:00
+long      cpu-demo        20      800      800                               2-12:00:00
+normal           *        20                                          50     1-00:00:00
+xlong    milan-bxi        20      200      200                        50    30-00:00:00
+test     milan-bxi        40     1000     1000                         3       00:20:00
 """
 
 
@@ -166,7 +167,7 @@ def test_qos_of_a_job_of_several_nodes():
     rows = qos.parse_mqinfo(MQINFO)
     H = 3600
     xl = qos.limits(rows, "xlong", "milan-bxi")
-    assert xl["sum_cpus"] == 128 and qos.limits(rows, "normal", "milan-bxi")["sum_cpus"] is None
+    assert xl["sum_cpus"] == 200 and qos.limits(rows, "normal", "milan-bxi")["sum_cpus"] is None
     cpus = qos.job_cpus(nodes_directives(MILAN, 4, "#MSUB"))
     assert cpus == 512
     assert qos.choose(rows, "milan-bxi", cpus, 12 * H)[0] == "normal"

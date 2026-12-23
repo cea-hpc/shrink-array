@@ -22,6 +22,7 @@
 #include <algorithm> // std::min, std::max (drain_own_candidates)
 #include <cstddef>   // std::size_t
 
+#include "chunk/phases.h"                                      // compress_all
 #include "chunk/internal/zero_array_parallel.h"                // FastBlockSupport, the class these bodies belong to
 #include "chunk/internal/array_chunk_parallel_common_inline.h" // flush_pending_deferred_ops
 #include "chunk/internal/pmp_chunk.h"                          // CHUNK_PMP_* (make_block_compression)
@@ -39,7 +40,14 @@ void zero::FastBlockSupport<Derived, true>::make_block_compression()
 {
     if (!block_pass_refused_in_region())
     {
-        drain_candidates();
+        if constexpr (!chunk_config::write_marking)
+        {
+            compress_all(); // the lists are empty between the passes
+        }
+        else
+        {
+            drain_candidates();
+        }
     }
 }
 
@@ -100,6 +108,30 @@ void zero::FastBlockSupport<Derived, true>::drain_own_candidates()
                                                ChunkType::make_block_compression(rank, nullptr);
                                            });
     }
+}
+
+template <typename Derived>
+void zero::FastBlockSupport<Derived, true>::drain_calling_rank_candidates()
+{
+    using ProxyT   = Traits::ProxyType;
+    using ManagerT = Traits::ManagerType;
+
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(self().chunk_size()); // as drain_candidates()
+    }
+    const int own      = CHUNK_PMP_THREAD_RANK;
+    const int array_id = ProxyT::array_registry->get_array_id(self().registry_key());
+    if (own < 0 || own >= static_cast<int>(ManagerT::zero_candidates_thr.size()))
+    {
+        return;
+    }
+    internal::with_own_candidates_only(ManagerT::zero_candidates_thr[static_cast<std::size_t>(own)], array_id,
+                                       [own]
+                                       {
+                                           const read_reclaim::PassScope pass_scope;
+                                           ChunkType::make_block_compression(own, nullptr);
+                                       });
 }
 
 } // namespace shrink_array

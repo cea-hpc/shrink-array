@@ -58,7 +58,6 @@ set(SHRINK_BENCH_HEADERS
         bench_io.h
         bench_args.h
         bench_array.h
-        baseline_vector.h
         bench_phases.h
         bench_stl_checks.h
 )
@@ -179,7 +178,7 @@ endfunction()
 #
 # Naming: shrink_bench_<backend>_<variant>_int64_<declination>, e.g.
 # shrink_bench_omp_zero_int64_1024, shrink_bench_omp_zero_any_int64_dyn, and the
-# baseline shrink_bench_omp_vector_int64_perf.
+# baselines shrink_bench_omp_vector_int64_perf and _vector_int64_check.
 #
 # OFF by default: this directory is already the bulk of the build. Turn it on
 # with -DSHRINK_BENCH_INT64=ON -- the compile scripts do so on the release
@@ -189,7 +188,8 @@ endfunction()
 # way, both live side by side.
 #
 # NOT registered with ctest: these are perf instruments first. --mode check
-# works on them, against the data_array* files of the 32-bit vector_check of the
+# works on them, against the data_arr* files of vector_check (32-bit) or
+# vector_int64_check (past 2^31 - 1 elements) of the
 # same configuration (element values, independent of Int);
 # python/bench_and_test.py runs a few such checks.
 # ============================================================================
@@ -322,8 +322,10 @@ endif()
 # either change the baseline's numerics in check mode, or lose fast-math in perf
 # mode and inflate every speedup this bench has ever reported. Two targets is the
 # cheap, honest answer -- it is 2 of 26, and it is what keeps the measurement
-# comparable to past campaigns.
-# shrink_bench_<backend>_vector_check / _perf (and _vector_int64_perf below).
+# comparable to past campaigns. The perf targets refuse --mode check
+# (BENCH_FAST_MATH, set by chunk_enable_fast_math): a reference written with
+# fast-math fails the check builds on some element, depending on the seed.
+# shrink_bench_<backend>_vector_check / _perf (and _vector_int64_check / _perf below).
 set(_sa2_vector_check ${_sa2_prefix}_vector_check)
 set(_sa2_vector_perf  ${_sa2_prefix}_vector_perf)
 add_executable(${_sa2_vector_check} ${SHRINK_BENCH_SOURCES} ${SHRINK_BENCH_HEADERS})
@@ -334,10 +336,13 @@ sa2_setup_target(${_sa2_vector_check})
 sa2_setup_target(${_sa2_vector_perf})
 chunk_enable_fast_math(${_sa2_vector_perf})
 
-# The std::vector baseline gets an int64 target too: a 64-bit shrink run is
-# only worth a number next to the baseline built the same way. Only the perf
-# one -- the check target has no 64-bit meaning (no reference files).
+# The std::vector baseline gets int64 targets too: a 64-bit shrink run is
+# only worth a number next to the baseline built the same way (perf), and the
+# reference of an array past 2^31 - 1 elements (--multiply), which the 32-bit
+# vector_check cannot index, comes from the int64 check target (strict, like
+# vector_check: the int64 shrink targets check against it).
 sa2_add_int64_target(${_sa2_prefix}_vector_int64_perf chunk_vector)
+sa2_add_int64_target(${_sa2_prefix}_vector_int64_check chunk_vector)
 if (SHRINK_BENCH_INT64)
   chunk_enable_fast_math(${_sa2_prefix}_vector_int64_perf)
 endif()
@@ -349,6 +354,9 @@ endif()
 # where it does mean a loop that should vectorise no longer does.
 if (CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(${_sa2_vector_check} PRIVATE -Wno-pass-failed)
+  if (SHRINK_BENCH_INT64)
+    target_compile_options(${_sa2_prefix}_vector_int64_check PRIVATE -Wno-pass-failed)
+  endif()
 endif()
 
 # --- std_alloc (optional): mirror the declination scheme on the zero_any path ---
@@ -372,62 +380,61 @@ endif ()
 # rechunk_validation and dyn_geometry_validation live in examples/validation:
 # they depend on the library alone, not on the bench sources here.
 
-if (CHUNK_BUILD_DYN)
-  # --- Tests: register the check declinations of each variant ---
-  #
-  # The check runs compare against the reference files (data_array*) that
-  # shrink_bench_<backend>_vector_check writes -- relative paths, in the working directory
-  # every test here shares (this build dir). So:
-  #  - vector_check is the SETUP of fixture shrink_bench_oracle and every check
-  #    REQUIRES it: ctest runs it first, also under -R / -j, and marks the
-  #    checks "Not Run" if it fails (without the fixture they would fail on a
-  #    fresh build, the reference not written yet);
-  #  - all of them hold RESOURCE_LOCK shrink_bench_oracle_files: they share the
-  #    files, and a check may rewrite one (it decompresses a reference whose
-  #    checksum misses), so they never overlap, even under -j;
-  #  - shrink_bench_oracle_cleanup is the fixture's CLEANUP: ctest runs it once
-  #    the last check is done and deletes the files (about 22 GB at the default
-  #    sizes), which otherwise stayed in the build dir after every run. A
-  #    manual `--mode check` run afterwards needs vector_check run again.
-  # bench_and_test.py does not run these (no `validation` label): it keeps its
-  # own oracles per configuration.
-  # The test names carry the backend as the executables do
-  # (shrink_bench_<backend>_vector_check, shrink_bench_<backend>_<variant>_check_<size>;
-  # the TBB ones keep their tbb): `ctest -R shrink_bench_std_` picks a backend.
-  # The fixture and lock names have none, one build holding one backend.
-  add_test(NAME ${_sa2_vector_check} COMMAND ${_sa2_vector_check})
-  set_tests_properties(${_sa2_vector_check} PROPERTIES
-                       ENVIRONMENT OMP_NUM_THREADS=8
-                       FIXTURES_SETUP shrink_bench_oracle
-                       RESOURCE_LOCK shrink_bench_oracle_files)
-  add_test(NAME shrink_bench_oracle_cleanup
-           COMMAND ${CMAKE_COMMAND} -DORACLE_DIR=${CMAKE_CURRENT_BINARY_DIR}
-                   -P ${CMAKE_CURRENT_SOURCE_DIR}/remove_oracle_files.cmake)
-  set_tests_properties(shrink_bench_oracle_cleanup PROPERTIES
-                       FIXTURES_CLEANUP shrink_bench_oracle
-                       RESOURCE_LOCK shrink_bench_oracle_files)
+# --- Tests: register the check declinations of each variant ---
+# The static sizes, whether or not the _dyn libraries are built.
+#
+# The check runs compare against the reference files (data_arr*) that
+# shrink_bench_<backend>_vector_check writes -- relative paths, in the working directory
+# every test here shares (this build dir). So:
+#  - vector_check is the SETUP of fixture shrink_bench_oracle and every check
+#    REQUIRES it: ctest runs it first, also under -R / -j, and marks the
+#    checks "Not Run" if it fails (without the fixture they would fail on a
+#    fresh build, the reference not written yet);
+#  - all of them hold RESOURCE_LOCK shrink_bench_oracle_files: they share the
+#    files, and a check may rewrite one (it decompresses a reference whose
+#    checksum misses), so they never overlap, even under -j;
+#  - shrink_bench_oracle_cleanup is the fixture's CLEANUP: ctest runs it once
+#    the last check is done and deletes the files (about 22 GB at the default
+#    sizes), which otherwise stayed in the build dir after every run. A
+#    manual `--mode check` run afterwards needs vector_check run again.
+# bench_and_test.py does not run these (no `validation` label): it keeps its
+# own oracles per configuration.
+# The test names carry the backend as the executables do
+# (shrink_bench_<backend>_vector_check, shrink_bench_<backend>_<variant>_check_<size>;
+# the TBB ones keep their tbb): `ctest -R shrink_bench_std_` picks a backend.
+# The fixture and lock names have none, one build holding one backend.
+add_test(NAME ${_sa2_vector_check} COMMAND ${_sa2_vector_check})
+set_tests_properties(${_sa2_vector_check} PROPERTIES
+                     ENVIRONMENT OMP_NUM_THREADS=8
+                     FIXTURES_SETUP shrink_bench_oracle
+                     RESOURCE_LOCK shrink_bench_oracle_files)
+add_test(NAME shrink_bench_oracle_cleanup
+         COMMAND ${CMAKE_COMMAND} -DORACLE_DIR=${CMAKE_CURRENT_BINARY_DIR}
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/remove_oracle_files.cmake)
+set_tests_properties(shrink_bench_oracle_cleanup PROPERTIES
+                     FIXTURES_CLEANUP shrink_bench_oracle
+                     RESOURCE_LOCK shrink_bench_oracle_files)
 
-  foreach(_vname IN LISTS CHUNK_VARIANTS)
-    foreach(_sz IN LISTS CHUNK_STATIC_SIZES)
-      # One binary per variant and size since the check/perf merge; the mode
-      # is a run-time flag (the _check_ binaries these named no longer exist).
-      add_test(NAME ${_sa2_prefix}_${_vname}_check_${_sz}
-               COMMAND ${_sa2_prefix}_${_vname}_${_sz} --mode check)
-      set_tests_properties(${_sa2_prefix}_${_vname}_check_${_sz} PROPERTIES
+foreach(_vname IN LISTS CHUNK_VARIANTS)
+  foreach(_sz IN LISTS CHUNK_STATIC_SIZES)
+    # One binary per variant and size since the check/perf merge; the mode
+    # is a run-time flag (the _check_ binaries these named no longer exist).
+    add_test(NAME ${_sa2_prefix}_${_vname}_check_${_sz}
+             COMMAND ${_sa2_prefix}_${_vname}_${_sz} --mode check)
+    set_tests_properties(${_sa2_prefix}_${_vname}_check_${_sz} PROPERTIES
+                         ENVIRONMENT OMP_NUM_THREADS=8
+                         FIXTURES_REQUIRED shrink_bench_oracle
+                         RESOURCE_LOCK shrink_bench_oracle_files)
+    # The TBB bench against the same reference (std builds with
+    # CHUNK_WITH_TBB): the arrays written from TBB's threads must hold what
+    # the std::vector run wrote.
+    if (TARGET shrink_bench_tbb_${_vname}_${_sz})
+      add_test(NAME shrink_bench_tbb_${_vname}_check_${_sz}
+               COMMAND shrink_bench_tbb_${_vname}_${_sz} --mode check)
+      set_tests_properties(shrink_bench_tbb_${_vname}_check_${_sz} PROPERTIES
                            ENVIRONMENT OMP_NUM_THREADS=8
                            FIXTURES_REQUIRED shrink_bench_oracle
                            RESOURCE_LOCK shrink_bench_oracle_files)
-      # The TBB bench against the same reference (std builds with
-      # CHUNK_WITH_TBB): the arrays written from TBB's threads must hold what
-      # the std::vector run wrote.
-      if (TARGET shrink_bench_tbb_${_vname}_${_sz})
-        add_test(NAME shrink_bench_tbb_${_vname}_check_${_sz}
-                 COMMAND shrink_bench_tbb_${_vname}_${_sz} --mode check)
-        set_tests_properties(shrink_bench_tbb_${_vname}_check_${_sz} PROPERTIES
-                             ENVIRONMENT OMP_NUM_THREADS=8
-                             FIXTURES_REQUIRED shrink_bench_oracle
-                             RESOURCE_LOCK shrink_bench_oracle_files)
-      endif()
-    endforeach()
+    endif()
   endforeach()
-endif()
+endforeach()

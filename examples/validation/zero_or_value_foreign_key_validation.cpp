@@ -15,26 +15,26 @@
  */
 
 // ============================================================================
-// zero_or_value foreign-key harness. zero_or_value only (zero_or_value::Array<T>), default static
-// size, OpenMP builds (the passes it is about run inside a region).
+// zero_or_value foreign-key harness. zero_or_value only (zero_or_value::Array<T>),
+// default static size, OpenMP builds (the passes it is about run inside a region).
 // ============================================================================
 //
 // Guards ONE property: a chunk is only ever compressed to its OWN array's
 // second value.
 //
-// THE QUESTION
+// WHAT IT GUARDS AGAINST
 //
 //   A rank keeps one candidate list per second value. zero_or_value::Proxy's
-//   perform_compression() runs the pass of every key of the rank and hands
-//   each one the WRITER's proxy, and the pass ends by queueing that proxy's
-//   chunk -- into the list of the key it just processed. If that key is not
-//   the writer's array's second value, the chunk sits in a foreign list, and
-//   a later pass of that key, finding it constant at the foreign value, would
-//   compress it to the foreign constant array. Reads would still be right
-//   (the array holds that value), but the owning array, which only recognises
-//   its own constant, would take the chunk for materialised and WRITE INTO
-//   the shared constant array: every chunk of every array compressed to that
-//   value would change.
+//   perform_compression() runs the pass of every key of the rank whose list is
+//   past half its maximum and hands each one the WRITER's proxy, and the pass
+//   ends by queueing that proxy's chunk again -- only if the key it just
+//   processed is the second value of the writer's array. Queued under another
+//   key, the chunk would sit in a foreign list, and a later pass of that key,
+//   finding it constant at the foreign value, would compress it to the foreign
+//   constant array. Reads would still be right (the array holds that value),
+//   but the owning array, which only recognises its own constant, would take
+//   the chunk for materialised and write into the shared constant array, which
+//   is read-only: a SIGSEGV.
 //
 // WHAT IT DOES
 //
@@ -49,8 +49,10 @@
 //   Then: every chunk of `a` must still be materialised, and a write of 5.0
 //   into each chunk of `a` must leave `b` reading 2.0 everywhere.
 //
-// EXIT STATUS: 0 when both hold and the passes ran, 1 otherwise; 77 when the
-// build has no OpenMP.
+// At 8 threads; the writes last 2 seconds (FK_SECONDS in the environment).
+//
+// EXIT STATUS: 0 when both hold and `b` was compressed to begin with, 1
+// otherwise; 77 when the build has no OpenMP.
 
 #include <atomic>  // std::atomic, std::memory_order_relaxed
 #include <chrono>  // std::chrono::steady_clock, std::chrono::duration
@@ -60,7 +62,7 @@
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/zero_or_value_array.h"   // zero_or_value::Array
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // build_config::use_openmp
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS, CHUNK_PMP_THREAD_RANK, CHUNK_PMP_NUM_THREADS
 #include "chunk/print.h"                 // shrink_array::println

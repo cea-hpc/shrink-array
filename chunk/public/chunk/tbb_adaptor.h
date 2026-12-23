@@ -19,15 +19,15 @@
 /**
  * @file tbb_adaptor.h
  * @brief shrink_array::tbb::parallel_for: oneTBB's parallel_for with the phase
- *        contract already in place (docs/threading_backends.md, section 2).
+ *        contract already in place (phases.h, docs/api.md section 6,
+ *        docs/threading_backends.md section 2).
  *
  * A TBB application writes the arrays from TBB's threads, which no runtime of
- * the library numbers. The phase contract every backend supports is the
- * serial one: begin_parallel_phase() on every thread that writes, before its
- * first write, then finalize_parallel_phase() once, from one thread, after the
- * writers stopped. TBB gives no hook at the start of a task on a worker, so
- * the adaptor places both calls itself:
- *
+ * the library numbers. The phase contract every backend supports is the serial
+ * one: begin_parallel_phase() on every thread before its first write, then
+ * finalize_parallel_phase() once, from one thread, after the writers stopped.
+ * TBB gives no hook when a task starts on a worker, so the adaptor places both
+ * calls itself:
  * @code
  * shrink_array::tbb::parallel_for(oneapi::tbb::blocked_range<long>(0, n),
  *                                 [&](const oneapi::tbb::blocked_range<long>& r)
@@ -45,53 +45,52 @@
  * finalize_parallel_phase();
  * @endcode
  *
- * begin_parallel_phase() runs before every piece of the range a thread
- * executes (a thread that runs several pieces calls it again: same rank,
- * same queue, allowed within the phase), and finalize_parallel_phase() once
- * oneapi::tbb::parallel_for has returned -- every task done -- also when the
- * body threw (the exception then goes on to the caller).
+ * begin_parallel_phase() runs before every piece a thread executes (repeats within
+ * the phase are allowed), finalize_parallel_phase() once after
+ * oneapi::tbb::parallel_for returned, also when the body threw (the exception
+ * reaches the caller).
  *
- * The forms of oneapi::tbb::parallel_for, the same arguments:
- *  - a range and a body, then optionally a partitioner
- *    (oneapi::tbb::static_partitioner keeps a piece on the same thread from
- *    one call to the next: first touch) and a task_group_context;
- *  - first, last [, step], a function of the index, then optionally a
- *    partitioner and a context. The adaptor runs it on a blocked_range of
- *    the iteration numbers, so begin_parallel_phase() runs once per piece,
- *    not once per index.
+ * The forms take the arguments of oneapi::tbb::parallel_for:
+ *  - range, body[, partitioner, task_group_context]
+ *    (oneapi::tbb::static_partitioner keeps a piece on the same thread across
+ *    calls: first touch);
+ *  - first, last[, step], function of the index[, partitioner, context]. Run on
+ *    a blocked_range of iteration numbers: one begin_parallel_phase() per piece,
+ *    not per index.
  *
  * Backends (CHUNK_THREADS):
- *  - std: each TBB thread that writes takes a rank of the registry
- *    (pmp::registered_rank()), the application phase is open while the
- *    tasks run (in_parallel() true, no team of the std backend), and the flush and
- *    the compression pass of finalize_parallel_phase() run on the std backend.
- *    The registry must hold every TBB thread alive at once and the calling
- *    thread: its capacity is that of chunk_thread_capacity() (the hardware
- *    threads by default, CHUNK_THREAD_CAPACITY to raise it) -- enough for
- *    TBB's default arena; a task_arena wider than the machine needs
- *    CHUNK_THREAD_CAPACITY.
- *  - serial: the library is not thread-safe, so the body runs on the
- *    calling thread over the whole range (the index form: every index in
- *    order), without TBB.
- *  - openmp: refused at compile time. OpenMP numbers only its own threads:
- *    every TBB thread would be rank 0 and share one queue.
+ *  - std: each writing TBB thread takes a rank of the registry
+ *    (pmp::registered_rank()); the application phase is open while the tasks run
+ *    (in_parallel() true, no team of the std backend); the flush and compression
+ *    pass of finalize_parallel_phase() run on the std backend. The registry must
+ *    hold every TBB thread alive at once and the calling thread. Its capacity is
+ *    chunk_thread_capacity() (by default the largest of team size, hardware
+ *    threads and 256; raise with CHUNK_THREAD_CAPACITY): enough for TBB's default
+ *    arena, not for a wider task_arena.
+ *  - serial: the library is not thread-safe, so the body runs on the calling
+ *    thread over the whole range (index form: every index in order), without
+ *    TBB, then finalize_parallel_phase() -- not a no-op there: it drains the
+ *    zero_any family's compression backlog.
+ *  - openmp: refused at compile time. OpenMP numbers only its own threads: every
+ *    TBB thread would be rank 0 and share one queue.
  *
- * One phase at a time: two adaptor calls running at once (from two threads,
- * or one nested in the body of the other) share the application phase, and
- * the first to return would finalize under the other's writers. A nested
- * oneapi::tbb::parallel_for inside the body is fine: its tasks are part of the
- * same phase -- but call begin_parallel_phase() at the top of its body, or use
- * the adaptor's body wrapper, phase_body().
+ * One phase at a time: two adaptor calls running at once (two threads, or one
+ * nested in the other's body) share the application phase, and the first to
+ * return finalizes under the other's writers. A nested
+ * oneapi::tbb::parallel_for inside the body is part of the same phase, but call
+ * begin_parallel_phase() at the top of its body, or wrap it with phase_body().
  *
- * Header-only, and the library does not depend on TBB: the program that
- * includes this header compiles and links with oneTBB (TBB::tbb).
+ * Header-only; the library does not depend on TBB: a program including this
+ * header compiles and links with oneTBB (TBB::tbb).
  */
 
+#include <algorithm>   // std::min (the launch tree's pieces)
 #include <concepts>    // std::integral, std::invocable
 #include <stdexcept>   // std::invalid_argument (a step that is not positive)
 #include <type_traits> // std::is_same_v
 #include <utility>     // std::forward
 
+#include <cstddef> // std::size_t (the iteration numbers)
 #include <cstdint> // std::uint64_t (the launcher's argument)
 #include <atomic>  // std::atomic (the arena named for the library's teams)
 #include <mutex>   // std::once_flag, std::call_once (installing the launcher)
@@ -118,8 +117,7 @@ inline constexpr bool backend_supported = pmp::backend != pmp::BackendKind::open
     "shrink_array::tbb::parallel_for needs the std or the serial backend (CHUNK_THREADS=std): the OpenMP backend " \
     "numbers only OpenMP's threads, and every TBB thread would share rank 0"
 
-/// @brief Ends the phase when it goes out of scope: after the tasks, also
-///        when the body threw.
+/// @brief Ends the phase on scope exit, also when the body threw.
 struct PhaseEnd
 {
     PhaseEnd()                           = default;
@@ -133,8 +131,9 @@ struct PhaseEnd
     }
 };
 
-/// @brief The body of the index forms: iteration numbers [r.begin(), r.end())
-///        of the loop first, first + step, ... < last.
+/// @brief Body of the index forms: iterations [r.begin(), r.end()) of
+///        first, first + step, ... < last. Numbered in std::size_t: there can be
+///        more than Index holds (an int loop from INT_MIN to INT_MAX).
 template <typename Index, typename Function>
 struct IndexBody
 {
@@ -142,20 +141,38 @@ struct IndexBody
     Index           step;
     const Function& f;
 
-    void operator()(const oneapi::tbb::blocked_range<Index>& r) const
+    void operator()(const oneapi::tbb::blocked_range<std::size_t>& r) const
     {
-        for (Index k = r.begin(); k != r.end(); ++k)
+        run(r.begin(), r.end());
+    }
+
+    /// @brief f on the iterations [@p begin, @p end), not empty. The index steps as an Index, not
+    ///        past the last one: first + k * step in std::size_t would hide a contiguous walk
+    ///        from the vectoriser, and a step past the last index can overflow.
+    void run(std::size_t begin, std::size_t end) const
+    {
+        auto i = static_cast<Index>(static_cast<std::size_t>(first) + (begin * static_cast<std::size_t>(step)));
+        for (std::size_t left = end - begin;;)
         {
-            f(static_cast<Index>(first + (k * step)));
+            f(static_cast<Index>(i));
+            if (--left == 0)
+            {
+                break;
+            }
+            i = static_cast<Index>(i + step);
         }
     }
 };
 
-/// @brief Iterations of first, first + step, ... < last (0 when empty).
+/// @brief Iterations of first, first + step, ... < last (0 when empty). In std::size_t, modulo
+///        2^64: last - first, or adding step - 1 to it, overflows an Index.
 template <std::integral Index>
-[[nodiscard]] Index iterations(Index first, Index last, Index step) noexcept
+[[nodiscard]] constexpr std::size_t iterations(Index first, Index last, Index step) noexcept
 {
-    return last > first ? static_cast<Index>(((last - first) + (step - 1)) / step) : Index(0);
+    return last > first ? ((static_cast<std::size_t>(last) - static_cast<std::size_t>(first) - 1) /
+                           static_cast<std::size_t>(step)) +
+                              1
+                        : 0;
 }
 
 /// @brief The arena use_tbb_for_library_teams(arena) named for the library's
@@ -166,58 +183,102 @@ template <std::integral Index>
     return named;
 }
 
-/// @brief The library's teams' launcher (pmp::set_team_launcher()): @p count
-///        tasks, each calling @p task(@p arg), in the arena the program named
-///        (team_arena()), else in the calling thread's.
-/// @details NOT an arena of the library's own: the program's regions run in
-///          the program's arena, each followed by a finalize_parallel_phase(),
-///          and TBB's workers would leave one arena for the other and come
-///          back at every phase -- a rank of a 144-thread region waited 2.5 ms
-///          for its task to start, for 3 ms of work. The calling thread's
-///          arena is the one its algorithms just ran in; a thread that is in
-///          none gets TBB's default one, as its first algorithm would.
+/// @brief Pieces per node of the launch tree (enqueue_team_tree()).
+inline constexpr int team_launch_fanout = 8;
+
+/**
+ * @brief Enqueues @p count tasks, each running @p body(), as a tree: the caller
+ *        enqueues at most team_launch_fanout, and each of those enqueues the
+ *        rest of its piece the same way, then runs @p body.
+ * @details A team starts once its last task has joined. Enqueued one after the
+ *          other by the opening thread, on the GH200 CPU (4 sockets, 288 cores) a
+ *          TBB enqueue cost 2.2 us at 128 threads and 3.9 us at 256: the 255
+ *          tasks of a team took 1 ms to start for about 0.2 ms of work, and the
+ *          teams of finalize_parallel_phase() took 7 s of an 18 s run
+ *          (zero_int64_1024, --multiply 3), where the std backend's pool, which
+ *          wakes its workers with one store, took nothing. The tree takes about
+ *          log8(count) rounds of at most 8 enqueues. A task enqueues its piece
+ *          before @p body, which, for a team's task, waits for the team to start.
+ *          An enqueue that throws (out of memory) leaves its piece out: the team
+ *          starts without those tasks, after the join budget, as with tasks TBB
+ *          starts late.
+ * @param enqueue called with each task (a callable without arguments); it is
+ *                copied into the tasks.
+ * @param count   the tasks to enqueue (a team's n - 1).
+ * @param body    copied into the tasks.
+ */
+template <typename Enqueue, typename Body>
+void enqueue_team_tree(const Enqueue& enqueue, int count, const Body& body)
+{
+    const int pieces = std::min(count, team_launch_fanout);
+    int       left   = count;
+    for (int p = 0; p < pieces; ++p)
+    {
+        const int size = left / (pieces - p);
+        left -= size;
+        enqueue(
+            [enqueue, body, size]
+            {
+                if (size > 1)
+                {
+                    try
+                    {
+                        enqueue_team_tree(enqueue, size - 1, body);
+                    }
+                    catch (...) // NOLINT(bugprone-empty-catch): the team starts without that piece
+                    {
+                    }
+                }
+                body();
+            });
+    }
+}
+
+/// @brief The launcher of the library's teams (pmp::set_team_launcher()):
+///        @p count tasks calling @p task(@p arg), in the arena the program named
+///        (team_arena()), else in the calling thread's; enqueued as a tree
+///        (enqueue_team_tree()).
+/// @details NOT an arena of the library's own: the program's regions run in the
+///          program's arena, each followed by a finalize_parallel_phase(), and
+///          TBB's workers would move between the two at every phase -- a rank of
+///          a 144-thread region waited 2.5 ms for its task to start, for 3 ms of
+///          work. The calling thread's arena is the one its algorithms just ran
+///          in (TBB's default one if it is in none). The tree's tasks enqueue in
+///          the arena they run in, the caller's.
 inline void launch_team_tasks(int count, void (*task)(std::uint64_t), std::uint64_t arg)
 {
+    const auto body = [task, arg] { task(arg); };
     if (oneapi::tbb::task_arena* const named = team_arena().load(std::memory_order_acquire); named != nullptr)
     {
-        for (int k = 0; k < count; ++k)
-        {
-            named->enqueue([task, arg] { task(arg); });
-        }
+        enqueue_team_tree([named]<typename F>(F&& t) { named->enqueue(std::forward<F>(t)); }, count, body);
         return;
     }
 #if TBB_INTERFACE_VERSION >= 12060
-    for (int k = 0; k < count; ++k)
-    {
-        oneapi::tbb::this_task_arena::enqueue([task, arg] { task(arg); });
-    }
+    enqueue_team_tree([]<typename F>(F&& t) { oneapi::tbb::this_task_arena::enqueue(std::forward<F>(t)); }, count,
+                      body);
 #else
     // No this_task_arena::enqueue before oneTBB 2021.6: an arena of TBB's default size.
     static oneapi::tbb::task_arena* const arena = new oneapi::tbb::task_arena(); // NOLINT: immortal, as the pool
-    for (int k = 0; k < count; ++k)
-    {
-        arena->enqueue([task, arg] { task(arg); });
-    }
+    enqueue_team_tree([]<typename F>(F&& t) { arena->enqueue(std::forward<F>(t)); }, count, body);
 #endif
 }
 } // namespace internal
 
 /**
- * @brief Std backend: the library's own teams (the flush and compression
- *        pass of finalize_parallel_phase(), a re-chunk, a parallel
- *        initialisation) take their workers from TBB instead of the std
- *        backend's pool. Called by every adaptor call; once is enough, and
- *        a TBB program that writes the arrays by hand calls it itself.
- * @details Without it a TBB program runs two sets of threads, TBB's and the
- *          pool's: the pool's spin after each team (CHUNK_PMP_SPIN_US) on
- *          the cores TBB's threads need. TBB does not promise to run the
- *          tasks at once, so a team is made of those that started within
- *          CHUNK_PMP_JOIN_US (5 ms by default): the team of one, in the
- *          worst case, is still correct. Nothing for the serial backend.
- *          The tasks go to the arena of the thread that opens the team: the
- *          one its TBB algorithms run in. A program whose regions run in an
- *          explicit task_arena, with finalize_parallel_phase() called outside
- *          it, names that arena with the overload below.
+ * @brief Std backend: the library's own teams (flush and compression pass of
+ *        finalize_parallel_phase(), re-chunk, parallel initialisation) take
+ *        their workers from TBB instead of the std backend's pool. Called by
+ *        every adaptor call; once is enough, and a TBB program that writes the
+ *        arrays by hand calls it itself.
+ * @details Without it a TBB program runs two sets of threads, and the pool's
+ *          spin after each team (CHUNK_PMP_SPIN_US) takes cores TBB's threads
+ *          need. TBB does not promise to run the tasks at once, so a team is made
+ *          of those that started within CHUNK_PMP_JOIN_US (5 ms by default): a
+ *          team of one, in the worst case, is still correct. Nothing for the
+ *          serial backend. The tasks go to the arena of the thread that opens the
+ *          team. A program whose regions run in an explicit task_arena, with
+ *          finalize_parallel_phase() called outside it, names that arena with the
+ *          overload below.
  */
 inline void use_tbb_for_library_teams()
 {
@@ -230,9 +291,8 @@ inline void use_tbb_for_library_teams()
 
 /**
  * @brief use_tbb_for_library_teams(), the library's teams launched in @p arena
- *        whatever thread opens them: the task_arena the program runs its
- *        regions in, so that TBB's workers stay in one arena from a region to
- *        the pass that follows it.
+ *        whatever thread opens them: the task_arena of the program's regions, so
+ *        that TBB's workers stay in one arena from a region to the pass after it.
  * @param arena must outlive the library's use (the last array, the last
  *              finalize_parallel_phase()); the last call wins.
  */
@@ -245,10 +305,9 @@ inline void use_tbb_for_library_teams(oneapi::tbb::task_arena& arena)
 /**
  * @brief A body that calls begin_parallel_phase() before every piece it runs,
  *        then @p body on it.
- * @details What the adaptor gives oneapi::tbb::parallel_for; for the body of a
- *          oneapi::tbb::parallel_for nested in an adaptor call, or of another
- *          TBB algorithm run between begin and finalize by hand. Holds a
- *          reference: @p body must outlive the algorithm.
+ * @details For the body of a oneapi::tbb::parallel_for nested in an adaptor
+ *          call, or of another TBB algorithm run between begin and finalize by
+ *          hand. Holds a reference: @p body must outlive the algorithm.
  */
 template <typename Body>
 struct PhaseBody
@@ -278,7 +337,7 @@ template <typename Body>
  * @param body  called with each piece, `body(Range&)` as TBB calls it
  * @param extra the partitioner and / or the task_group_context of
  *              oneapi::tbb::parallel_for, passed on as they are
- * @details Serial backend: body(a copy of @p range), on the calling thread.
+ * @details Serial backend: body(a copy of @p range), then finalize_parallel_phase().
  */
 template <typename Range, typename Body, typename... Extra>
     requires(!std::integral<Range>)
@@ -287,7 +346,10 @@ void parallel_for(const Range& range, const Body& body, Extra&&... extra)
     static_assert(internal::backend_supported<Body>, SHRINK_TBB_ADAPTOR_OPENMP_REFUSED);
     if constexpr (pmp::backend == pmp::BackendKind::serial)
     {
-        Range whole = range;
+        // The phase ends here too: a serial finalize_parallel_phase() drains the
+        // zero_any family's backlog, which no write may reach again.
+        const internal::PhaseEnd end;
+        Range                    whole = range;
         body(whole);
         ((void)extra, ...);
     }
@@ -307,8 +369,7 @@ void parallel_for(const Range& range, const Body& body, Extra&&... extra)
  * @param f     called as f(i), once per index
  * @param step  positive, as oneapi::tbb::parallel_for requires (std::invalid_argument otherwise)
  * @param extra partitioner and / or task_group_context
- * @details Run on a blocked_range of the iteration numbers (grain 1, as
- *          TBB's own index form): begin_parallel_phase() once per piece.
+ * @details Run on a blocked_range of iteration numbers (grain 1, as TBB's index form).
  *          Serial backend: every index in order, on the calling thread.
  */
 template <std::integral Index, typename Function, typename... Extra>
@@ -320,13 +381,15 @@ void parallel_for(Index first, Index last, Index step, const Function& f, Extra&
     {
         throw std::invalid_argument("shrink_array::tbb::parallel_for: step must be positive"); // as TBB
     }
-    const Index n = internal::iterations(first, last, step);
+    const std::size_t n = internal::iterations(first, last, step);
     if constexpr (pmp::backend == pmp::BackendKind::serial)
     {
-        for (Index k = 0; k < n; ++k)
+        if (n == 0)
         {
-            f(static_cast<Index>(first + (k * step)));
+            return; // no index, no phase, as the other backends
         }
+        const internal::PhaseEnd end; // as the range form
+        internal::IndexBody<Index, Function>{.first = first, .step = step, .f = f}.run(0, n);
         ((void)extra, ...);
     }
     else
@@ -338,7 +401,7 @@ void parallel_for(Index first, Index last, Index step, const Function& f, Extra&
         // Qualified: unqualified, argument-dependent lookup would also find
         // oneapi::tbb::parallel_for (blocked_range is TBB's), which wins the
         // overload resolution -- and the phase would neither begin nor end.
-        shrink_array::tbb::parallel_for(oneapi::tbb::blocked_range<Index>(Index(0), n),
+        shrink_array::tbb::parallel_for(oneapi::tbb::blocked_range<std::size_t>(0, n),
                                         internal::IndexBody<Index, Function>{.first = first, .step = step, .f = f},
                                         std::forward<Extra>(extra)...);
     }

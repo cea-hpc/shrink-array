@@ -53,13 +53,16 @@ double s = std::as_const(arr)[i];   // read: returns a T
 The interface is close to a `std::vector`: `size()`, `resize()`, `at()`, constant iterators,
 `swap()`, etc. Three points differ:
 
-- **Non-const `operator[]` returns a proxy** (`zero_or_value::Proxy<T>`), not a reference. All writes
+- **Non-const `operator[]` returns a proxy** (`zero_or_value::Proxy<T>`, wrapped in an `ElementRef`
+  unless the program defines `CHUNK_LOOSE_ELEMENT_REF`), not a reference. All writes
   go through it. The compound operators (`+=`, `*=`, …) are
   reimplemented on the proxy.
 - **`set_second_value()` must be called outside a parallel region**, before the writes: it
   records the second value in the registry and creates the compression candidate
   lists for this value. An array that never declares a second value
-  behaves like a `zero::Array` (compression to 0 only).
+  behaves like a `zero::Array` (compression to 0 only). Called on an array that already has another
+  second value, it compresses the queued candidates, then gives back a buffer to every chunk
+  compressed to the old value; `set_second_value(T{})` returns to no second value.
 - **Range operations** (`fill_range`, `copy_range`, `fill_range_mt` in
   `range_ops.h`) write a range with one decision per chunk, and
   `fill_range_mt` can be called by several threads at once (section 10).
@@ -125,8 +128,9 @@ The second value **is not stored in the array**: it lives in the shared registry
   (for example the "already a compression candidate" flags).
 
 The registry remains the source of truth, but each array keeps a **mirror** of it
-(`zero_or_value::Array::array_info`), re-read (`sync_registry_mirror()`) after the only three places that
-write the registry: `create()`, `set_second_value()` and the rechunk identity swap.
+(`zero_or_value::Array::array_info_`), re-read (`sync_registry_mirror()`) after every place that
+writes the registry: `create()`, `set_second_value()`, and the identity swaps of `swap()`, of a move
+and of the rechunk.
 The write `operator[]` **arms each proxy with the address of this mirror**
 (`registry_mirror()`, `arm_array_info()`): the write path copies the triplet instead of
 searching the registry. In a check build (`any_check`), each read of the mirror
@@ -139,24 +143,25 @@ is compared with the registry.
 The read operator returns a **value**, never a reference:
 
 ```cpp
-CHUNK_FLATTEN CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
+CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
 {
     const int chunk_index = i >> size_policy_.shift();
     const int elem_offset       = i & size_policy_.modulo();
     const auto& chunk_t = chunk_list[chunk_index];
-    sync_chunk(chunk_t, chunk_index, elem_offset);      // read barrier (OpenMP)
+    sync_chunk(chunk_t, chunk_index, elem_offset);      // read barrier (threaded builds)
     return chunk_t[elem_offset];
 }
 ```
 
 Reading a compressed chunk costs nothing extra: the read goes to the constant buffer.
 
-**The read barrier** (`sync_chunk`, compiled to nothing without OpenMP) guarantees that a
+**The read barrier** (`sync_chunk`, compiled to nothing in a serial build or with
+`CHUNK_PHASES=between`) guarantees that a
 read sees the **deferred** writes (section 7.3) already issued on this chunk:
 
 1. a **coarse filter** per chunk (the "dirty bitset"): a zero bit means that no
-   deferred write has ever targeted this chunk, and the read returns immediately. This is
-   by far the most frequent case;
+   deferred write has targeted this chunk since the last phase end, and the read returns
+   immediately. This is by far the most frequent case;
 2. otherwise, the chunk's **precise counter** of pending operations decides whether these
    operations must be applied (`reader_sync`) before reading.
 
@@ -171,12 +176,12 @@ the buffer: **use it only on a materialised chunk**, since it bypasses the proxy
 ### 6.1 The write `operator[]`: an armed proxy
 
 ```cpp
-ProxyType operator[](IndexType i) noexcept
+ProxyType element_proxy(IndexType i) noexcept      // operator[] returns it, wrapped in an ElementRef
 {
     const int chunk_index = i >> size_policy_.shift();
     const int elem_offset       = i & size_policy_.modulo();
-    const ProxyType& val = chunk_list[chunk_index][elem_offset];
-    val.set_this_and_chunk_index(&derived(), chunk_index, array_id);   // array, chunk, array_id
+    ProxyType val = chunk_list[chunk_index][elem_offset];
+    val.set_this_and_chunk_index(registry_key(), chunk_index, array_id_); // array, chunk, array_id
     val.arm_array_info(derived().registry_mirror());                // zero_or_value: the mirror
     return val;
 }
@@ -220,7 +225,7 @@ if (deferred) { /* capture the operation to replay it later (7.3) */ }
 
 In **sequential** builds only, per-chunk counters (number of elements equal to
 each constant) trigger compression directly when a chunk becomes uniform.
-With OpenMP, these counters do not exist: the "in-flight" compression of section 8
+In threaded builds (OpenMP or std), these counters do not exist: the "in-flight" compression of section 8
 takes care of it.
 
 ### 6.4 Materialisation: `create_value`
@@ -235,7 +240,7 @@ takes care of it.
 
 ---
 
-## 7. OpenMP parallelism
+## 7. Parallel writes
 
 The old version locked every write. The current version has **no lock on
 the common write path**: it relies on three mechanisms.
@@ -260,7 +265,10 @@ a **Dekker**-style handshake between writers and compressors
 
 One of the two sides always sees the other: the two never go through together. Without
 `membarrier` (kernel too old, seccomp, TSan build), the symmetric form puts a
-`seq_cst` barrier on both sides. The algorithm, the proof of both forms, the compressor's "parked" and
+`seq_cst` barrier on both sides. Under OpenMP, a phase that spent more than 10 % of its time in
+`membarrier` calls is also followed by a symmetric one (`CHUNK_DEKKER` pins one form). With
+`CHUNK_PHASES=between`, no pass runs next to a write: the engine runs the body directly, with no
+handshake and no deferred write. The algorithm, the proof of both forms, the compressor's "parked" and
 "stealing" counters and the two other uses of the same building block (flushes and readers)
 are detailed in [synchronisation_dekker.md](synchronisation_dekker.md).
 
@@ -294,7 +302,8 @@ holds the position and the operand) and placed in the thread's queue. It will be
 later:
 
 - by a **read** of the chunk (read barrier, section 5);
-- at OpenMP **barriers**: each rank flushes its own queue (`on_barrier_end`);
+- at OpenMP **barriers**: each rank flushes its own queue (`on_barrier_end`), with OMPT or
+  `CHUNK_PHASES=auto`; otherwise where the program calls `finalize_barrier_phase()`;
 - at the **end of the parallel region** (`on_parallel_end` / `finalize_parallel_phase`), by a
   serial flush that only opens a region if operations remain;
 - in the write path itself, when a thread's queue exceeds a threshold.
@@ -313,9 +322,12 @@ of each phase: ~21 s of a ~30 s run on AMD Milan (GNU, 64 threads).
 
 With OMPT, the library hooks into the OpenMP runtime: `on_implicit_task` (caches the thread's
 rank), `on_barrier_end` and `on_parallel_end` (replay of deferred operations and compression
-passes). Without OMPT (libgomp), the calling code wraps its regions with
-`begin_parallel_phase()` / `finalize_parallel_phase()`, and the end-of-region work is done
-by the **master**, after the region: this is where a costly sequential step shows up
+passes). Without OMPT (libgomp), `CHUNK_PHASES` decides: `auto` makes the same calls from libgomp's
+entry points, `between` needs none, and with `manual`, the default, the calling code wraps its
+regions with `begin_parallel_phase()` / `finalize_parallel_phase()`
+([getting_started.md](getting_started.md), section 5). The end-of-region work is led by
+the **master**, after the region: the remaining deferred operations and the compression pass run on
+a team, each rank on its own lists; the rest is sequential, and this is where a costly step shows up
 first (the other threads wait in `gomp_barrier_wait_end`).
 
 ---
@@ -385,21 +397,25 @@ When a thread's list exceeds a threshold size
 (`get_size_max_number_of_chunk_to_check_compress()`), it is marked **"dangerous"**.
 After its next successful write, **this thread** launches the pass, on its slow
 path (`run_slow_path` → `perform_compression`). Passes also take place at the end of the parallel
-phase.
+phase; with `CHUNK_PHASES=between`, only between the regions.
+
+`compress()`, outside a region, drains the queued candidates, then scans the array for the uniform
+chunks that no write had queued. Inside a region it only scans, the team sharing the chunks; with
+`CHUNK_PHASES=between` it does nothing there.
 
 ### 8.4 The pass: `make_block_compression_impl`
 
 ```mermaid
 flowchart TD
-    A["list (rank, second_value)"] --> B["compressor handshake<br/>(CompressionManager::start)"]
+    A["list (rank, second_value)"] --> B["flush in progress: give up,<br/>otherwise steal_mark every candidate,<br/>then compressor handshake<br/>(CompressionManager::start)"]
     B --> C["for each entry: freeze the size<br/>of the chunk (n_elems of the entry)"]
-    C --> D["classify_candidate : scan the chunk"]
+    C --> D["classify_candidate : scan the chunk,<br/>then queue_flag::hand_back"]
     D -->|"all = first_value"| E["list compressible_to_first"]
     D -->|"all = second_value"| F["list compressible_to_second"]
-    D -->|"otherwise"| G["nothing (flag reset to zero)"]
+    D -->|"otherwise"| G["nothing: stays materialised"]
     E --> H["clear : return the buffer,<br/>values -> first_value_buffer_"]
     F --> I["clear : return the buffer,<br/>values -> second_value_buffers[second_index]"]
-    H --> J["reset the flags to zero,<br/>empty the list, finish()"]
+    H --> J["release the marks and the flags:<br/>written meanwhile -> queued again,<br/>otherwise out of the list, finish()"]
     I --> J
     G --> J
 ```
@@ -427,10 +443,11 @@ the whole pass.
 Chunk buffers come from `fast_allocators`: **block arenas** (slabs) per
 rank and per chunk size, with **reuse lists** fed by
 compressions. A buffer freed by a rank other than its owner is set aside
-("parked") then returned to its original pool. Large enough arrays (above
-`alloc_affinity_min_bytes`, 16 MiB by default) can have their own set of allocators
+("parked") then returned to its original pool. Large enough arrays (whose chunk objects take at
+least `alloc_affinity_min_bytes`, 16 MiB by default) can have their own set of allocators
 (affinity key), which makes it possible to release their memory in one block when they are
-rebuilt or destroyed; empty slabs are then returned to the system.
+rebuilt or destroyed; the empty slabs then go back to the value arena, still resident, for later
+allocations.
 
 For `zero_or_value`, this set is only created at the array's **first rechunk** (lazy affinity):
 each set costs one started slab per rank and per size, i.e. ~780 MiB over the 16 arrays of
@@ -456,7 +473,7 @@ from the state of the chunks). The steps:
 3. build a **temporary array** at the new size (chunk initialisation in
    parallel);
 4. **fill it in parallel** by slices (`rechunk_refill`, scheduling
-   `guided,16`): a slice whose sources are all
+   `guided,16`): a new chunk whose sources are all
    at the first value is skipped; otherwise the values are read then rewritten by
    `copy_range`, and a new chunk whose sources were all compressed is
    **folded** immediately (the variant's `compress()` on this chunk, which refuses if the
@@ -465,13 +482,14 @@ from the state of the chunks). The steps:
    mirror is re-read on both sides;
 6. destroy the old storage.
 
-The old storage is destroyed under its own identifier (`array_id`), which nothing reuses:
-everything indexed by it must be **freed**, not just emptied. For `zero_or_value`, these are
+The old storage is destroyed under its own identifier (`array_id`), which goes back to the
+free ones at the very end (`internal/array_ids.h`): everything indexed by it must be **freed**
+first, not just emptied. For `zero_or_value`, these are
 the "in compression list" indicators (one byte per chunk), freed at the end of
 `clear_core()`, after the candidates are purged. The threshold that triggers compression
 passes and the pool budget, which depend on the total number of chunks, are
-recomputed on destruction as well as on creation. The decider, its criteria and the measured
-results are described in [adaptive_rechunk.md](adaptive_rechunk.md).
+recomputed on destruction as well as on creation. The refusals of `rechunk_to()`, the decider, its
+criteria and the measured results are described in [adaptive_rechunk.md](adaptive_rechunk.md).
 
 `CHUNK_LOG=rechunk=debug` prints the time of each phase, `CHUNK_LOG=memory=debug` the folding
 counters.
@@ -529,7 +547,8 @@ keeping it on the element-by-element path:
   keeps up to date one write at a time (`internal::resync_counters`, as for `zero`'s count of
   zeros).
 
-Only `bool` (bit-packed chunks) stays on the element-by-element path.
+Only `Array<bool>` stays on the element-by-element path; `BitArray` (bit-packed chunks) has its own,
+which writes whole words.
 
 **The queuing decision in the `_mt` forms** never reads an element another thread may be
 writing, except on `zero_any`. For `zero` and `zero_or_value` it looks only at the piece's own values: all

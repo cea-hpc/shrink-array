@@ -120,7 +120,7 @@ compared with an engine without a handshake, versus −7% for the asymmetric ver
 The symmetric form remains the one used by **ThreadSanitizer** builds (TSan does not model
 `membarrier` and would report races that do not exist) and by non-Linux
 systems. It also serves as a **runtime fallback** when `membarrier` registration
-fails (§4.3).
+fails, and under OpenMP as the form of the phases dense in compressions (§4.3).
 
 ---
 
@@ -201,16 +201,23 @@ The "expedited" command must be registered once per process
 (`MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED`). `dekker::register_membarrier()` does it from
 `WriteCompressSyncPolicy::ensure_initialized()`, that is, in the constructor of the first
 array of each variant, before any parallel write. The result is stored in
-`dekker::membarrier_ready`, and **every writer announce checks it**:
+`dekker::membarrier_ready`. **Every writer announce reads `dekker::asymmetric_active()`**, the form
+of the current phase, which does not change while the phase runs:
 
 | situation | form used |
 |---|---|
-| Linux, registration succeeded | asymmetric |
+| Linux, registration succeeded | asymmetric; under OpenMP, chosen **for each phase** |
 | Linux, registration refused (kernel < 4.14, seccomp) | symmetric, chosen **at run time** |
 | TSan build (`CHUNK_TSAN_BUILD`), or non-Linux system | symmetric, chosen **at compile time** (`chunk_config::asymmetric_dekker = false`) |
 
+Under OpenMP, `dekker::choose_next_phase_protocol()` makes the choice at the end of each phase, from
+the share of that phase spent in `membarrier()`: above 10 % the next phase is symmetric; a symmetric
+phase whose calls would have taken less than 5 % is followed by an asymmetric one. With the std and
+TBB backends the form is asymmetric for the whole run. `CHUNK_DEKKER=asymmetric` or `symmetric` pins
+the form ([environment_variables.md](environment_variables.md)).
+
 So the protocol is never weaker than the symmetric form: it is only faster
-when it can be. `Runtime::chunk_stats()` reports the form that ran
+when it can be. `Runtime::chunk_stats()` reports the form used, or that it is chosen per phase
 (`dekker::protocol_name()`).
 
 One case has no fallback: the registration succeeded, the writers therefore announce without a
@@ -233,6 +240,8 @@ library that have no other reason to exist:
   compressions that did not happen);
 - a flush announces **once for its whole loop**, not once per chunk: the
   initialisation phases flush tens of thousands of chunks per second per rank;
+- concurrent `heavy_barrier()` calls are **combined**: one thread at a time issues a `membarrier`,
+  and it serves every thread that announced itself before the call started;
 - a "dangerous" rank **writes** normally, and only launches its compression pass **after**
   its write (§5.2).
 
@@ -247,6 +256,10 @@ The same building block is used three times, between different actors:
 | the writer of an element | the compressor | the buffer the compressor steals and returns |
 | — (the flush is itself rare) | the compressor ↔ the deferred-write flush | a write replay during a pass |
 | the reader of an element | the pass that frees buffers inside a region | the buffer a reader is reading |
+
+With `CHUNK_PHASES=between` no pass runs next to the program's reads and writes
+(`chunk_config::concurrent_passes` is false): the writers' announces, the deferral and the read
+sections are compiled out.
 
 ### 5.1 Who announces what, who looks at what
 
@@ -275,7 +288,7 @@ sequenceDiagram
 
 | actor | its flag (the announce) | what it looks at next |
 |---|---|---|
-| writer | `per_thread_writing[rank]` = address of the chunk being written | the chunk's **mark** (`steal_marked()`); without marks, `hard_inflight_ > 0` |
+| writer | `per_thread_writing[rank]` = address of the chunk being written | the chunk's **mark** (`steal_marked()`) |
 | compressor | the mark of each candidate, then `hard_inflight_` | the writer flags that point to a **marked** chunk |
 | flush | `num_thread_flushing` (counter) | `stealing_inflight_` |
 | compressor (2nd look) | `stealing_inflight_` | `num_thread_flushing` |
@@ -305,7 +318,8 @@ The writer flag holds **the chunk's address**, not a boolean. This is what lets 
 compressor wait only for the writers of the chunks **it has marked**: the others
 keep writing while it scans. With a plain "is anyone writing?", all writers had to be
 pushed aside to open the window at 64 threads: 350,000 waits of about forty
-*yields* per reference run.
+*yields* per reference run. A thread putting an operation in a deferred queue raises its flag on no
+chunk (`enqueue_tag()`): the flushes see it, the compressor's window ignores it.
 
 Each flag sits alone on its cache line (`alignas(128)`): a shared writer
 counter, modified on every write, made cache lines bounce between cores.
@@ -342,9 +356,10 @@ triangular deadlock. Both possible merges fail, hence the rule written in
 not counted (only the CHUNK_STATS gate-driver statistic sees them), and such a
 count **must never be waited on**.
 
-`hard_inflight_` is **signed** on purpose: some aborts decrement it twice, and a
-transient value of −1 leaves the `> 0` test false, whereas an unsigned one would jump to 4·10⁹ and
-close the gate forever.
+`hard_inflight_` is **signed** as a precaution: each `start()` that gives up decrements it once,
+and `finish()` runs only after one that succeeded, so it stays ≥ 0. Were it ever miscounted to −1,
+a `> 0` test would stay false, whereas an unsigned one would jump to 4·10⁹ and keep it true
+forever.
 
 **Why the mark is read with *acquire*.** The heavy barrier publishes the **writers'**
 announces to the compressor; it does not push the compressor's mark to a writer
@@ -389,7 +404,7 @@ stay in the queue.
 
 A read (`ChunkBase::element_at`) loads `values`, then reads the element. A compression
 pass launched **inside** a parallel region (by a dangerous rank, or by a `compress()`
-called inside a region) steals and returns buffers while other threads are reading. The
+or a `Runtime::force_compression()` called inside a region) steals and returns buffers while other threads are reading. The
 writer/compressor handshake only waits for writers: a reader between its
 load and its read could read a buffer already returned and reused.
 
@@ -397,7 +412,7 @@ load and its read could read a buffer already returned and reused.
 period** (the technique of RCU and epoch-based schemes):
 
 - **reader** (`ReadSection`): one sequence number per thread, **odd** during a
-  read. Entry: plain store of the odd value, then the **light** side (compiler
+  read. Entry: *release* store of the odd value, then the **light** side (compiler
   barrier, or full barrier in the symmetric form); exit: *release* store of the next even
   value;
 - **reclaimer** (`PassScope`, around a pass inside a region): the returned buffers are
@@ -412,7 +427,7 @@ period** (the technique of RCU and epoch-based schemes):
 One `membarrier` per **pass**, not per chunk; the wait only covers reads already in
 flight (a few nanoseconds, barring preemption). Passes run between two regions do not
 need it: no user read is running then. Beyond `CHUNK_READ_RECLAIM_SLOTS`
-(1,024) reader threads, the following ones share a `seq_cst` counter, slower but correct.
+(1,024) reader threads alive at once, the following ones share a `seq_cst` counter, slower but correct.
 
 **Optimistic reads** (`chunk_config::optimistic_reads`: `CHUNK_OPTIMISTIC_READS`, on by default,
 in effect on x86-64 and AArch64 with the fast allocator, outside ThreadSanitizer). A pure read
@@ -451,7 +466,7 @@ Materialising a chunk (`create_value`) needs no handshake: the buffer is
 buffer. A reader sees the old constant or the complete buffer, never a half-filled
 buffer; the loser of the CAS recycles its buffer. The only precaution, for a caller that holds
 no writer flag (`alloc_chunk`, a flush replay): wait until no compressor can steal **this**
-chunk (its mark, or `stealing_inflight_` without marks), otherwise the allocation could take
+chunk (its mark), otherwise the allocation could take
 back the block that a pass is returning. A fast-path writer does not wait: a mark it sees after
 its check no. 2 belongs to a pass **parked** on its own flag, which steals nothing before
 `end_write`; waiting would make the two wait for each other until the compressor's yield budget
@@ -496,7 +511,9 @@ is a protocol violation.
 | `CHUNK_WRITE_WAIT_MAX_YIELDS` | 64 | how long a writer waits for a compressor before deferring its write |
 | `CHUNK_COMPRESS_MAX_YIELDS` | 10,000 | how long a parked compressor waits before giving up its pass (0: give up at the first writer seen) |
 | `CHUNK_DEFERRED_DRAIN_THRESHOLD` | 4,096 | number of deferred writes of a rank beyond which it flushes its own queue |
-| `CHUNK_READ_RECLAIM_SLOTS` | 1,024 | number of reader threads that each have their own sequence number |
+| `CHUNK_READ_RECLAIM_SLOTS` | 1,024 | number of reader threads alive at once that each have their own sequence number (given back when the thread ends) |
+
+The environment variable `CHUNK_DEKKER` (`auto` by default) sets the form of the handshake (§4.3).
 
 The gate counters (passes started, aborts due to a flush, aborts on an overly
 long wait, deferred writes) are in the `CHUNK_STATS` report (`Runtime::chunk_stats()`),

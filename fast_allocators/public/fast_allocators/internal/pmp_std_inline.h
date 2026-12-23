@@ -15,20 +15,22 @@
  */
 
 #pragma once
-#include <exception> // std::terminate (a body that throws)
+#include <exception> // std::terminate (a body that throws), std::exception (a worker that cannot start)
 #include <atomic> // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
+#include <chrono>  // std::chrono::microseconds (the pause of a TSan build)
 #include <cstddef> // std::size_t
 #include <cstdint> // std::uint32_t, std::uint64_t
 #include <mutex>   // std::try_to_lock, std::unique_lock
 #include <thread>  // std::this_thread::yield (a dynamic slot still in use)
 
-#include "fast_allocators/internal/pmp_std.h" // the class these bodies belong to
+#include "fast_allocators/internal/log_core.h" // CHUNK_LOG_FIRST_N
+#include "fast_allocators/internal/pmp_std.h"  // the class these bodies belong to
 
 namespace fast_alloc
 {
 
 // ---------------------------------------------------------------------------
-// fast_alloc::SpinBarrier
+// fast_alloc::pmp::std_backend::SpinBarrier
 // ---------------------------------------------------------------------------
 
 inline void pmp::std_backend::SpinBarrier::arrive_and_wait() noexcept
@@ -38,7 +40,7 @@ inline void pmp::std_backend::SpinBarrier::arrive_and_wait() noexcept
     {
         count_.store(n_, std::memory_order_relaxed);
         gen_.store(gen + 1U, std::memory_order_release);
-        gen_.notify_all();
+        wake_waiters(gen_);
         return;
     }
     if (spin_until(n_, [&]() noexcept { return gen_.load(std::memory_order_acquire) != gen; }))
@@ -52,7 +54,7 @@ inline void pmp::std_backend::SpinBarrier::arrive_and_wait() noexcept
 }
 
 // ---------------------------------------------------------------------------
-// fast_alloc::TeamCtx
+// fast_alloc::pmp::std_backend::TeamCtx
 // ---------------------------------------------------------------------------
 
 inline pmp::std_backend::DynSlot& pmp::std_backend::TeamCtx::enter_dynamic(int rank, std::uint64_t& seq) noexcept
@@ -80,38 +82,69 @@ inline pmp::std_backend::DynSlot& pmp::std_backend::TeamCtx::enter_dynamic(int r
         }
         // Being reset by another thread, or still in use by a thread
         // dyn_ring constructs behind: it leaves without anyone's help.
-        cpu_relax();
-        if ((spins & 255U) == 0U)
+        if constexpr (tsan_build)
         {
-            std::this_thread::yield();
+            // TSan guards each atomic with a reader-writer lock: the loads of a
+            // whole team spinning here can keep the store of `ready` out for good.
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+        else
+        {
+            cpu_relax();
+            if ((spins & 255U) == 0U)
+            {
+                std::this_thread::yield();
+            }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// fast_alloc::Pool
+// fast_alloc::pmp::std_backend::Pool
 // ---------------------------------------------------------------------------
+
+/// @brief Say once that a team of @p n threads could not start its workers
+///        (not in try_run(): a template, it would say it once per job type).
+inline void pmp::std_backend::Pool::warn_no_worker(int n, std::size_t started, const char* why)
+{
+    CHUNK_LOG_FIRST_N(1, warn, general,
+                      "std backend: a team of {} threads needs {} workers, only {} could be started ({}): "
+                      "such teams run on one thread",
+                      n, n - 1, started, why);
+}
 
 template <typename Job>
 bool pmp::std_backend::Pool::try_run(int n, Job& job)
 {
-    const std::unique_lock lock(team_mutex_, std::try_to_lock);
+    std::unique_lock lock(team_mutex_, std::try_to_lock);
     if (!lock.owns_lock())
     {
         return false;
     }
-    while (static_cast<int>(workers_.size()) < n - 1)
+    try
     {
-        const int           r     = static_cast<int>(workers_.size()) + 1;
-        const std::uint64_t start = word_.load(std::memory_order_acquire);
-        workers_.emplace_back([this, r, start] { worker_loop(r, start); });
+        while (static_cast<int>(workers_.size()) < n - 1)
+        {
+            const int           r     = static_cast<int>(workers_.size()) + 1;
+            const std::uint64_t start = word_.load(std::memory_order_acquire);
+            workers_.emplace_back([this, r, start] { worker_loop(r, start); });
+        }
+    }
+    catch (const std::exception& e)
+    {
+        // No thread left (ulimit -u, a cgroup's pids.max) or no memory: a team
+        // of one does the work. The workers already started stay for later teams.
+        const std::size_t started = workers_.size();
+        lock.unlock(); // a log sink may open a team
+        warn_no_worker(n, started, e.what());
+        return false;
     }
     fn_  = [](void* j, int rank) { (*static_cast<Job*>(j))(rank); };
     arg_ = &job;
     pending_.store(n - 1, std::memory_order_relaxed);
     const std::uint64_t gen = (word_.load(std::memory_order_relaxed) >> 16) + 1;
     word_.store((gen << 16) | static_cast<std::uint64_t>(n), std::memory_order_release);
-    word_.notify_all();
+    wake_waiters(word_);
     call(0);
     // Spin first (spin_budget_ns): the team's last worker is usually done
     // within microseconds of rank 0, and a futex wake-up costs more.
@@ -157,7 +190,7 @@ bool pmp::std_backend::Pool::try_run_launched(int n, TeamLauncher launch, Run& r
     arg_        = &job;
     pending_.store(joined, std::memory_order_relaxed);
     go_.store(gen, std::memory_order_release);
-    go_.notify_all();
+    wake_waiters(go_);
     call(0);
     if (spin_until(joined + 1, [this]() noexcept { return pending_.load(std::memory_order_acquire) == 0; }))
     {
@@ -195,7 +228,7 @@ inline void pmp::std_backend::Pool::join_task(std::uint64_t gen) noexcept
     p.call(rank);
     if (p.pending_.fetch_sub(1, std::memory_order_acq_rel) == 1)
     {
-        p.pending_.notify_one();
+        wake_waiters(p.pending_, false);
     }
 }
 
@@ -229,14 +262,14 @@ inline void pmp::std_backend::Pool::worker_loop(int rank, std::uint64_t seen) no
             call(rank);
             if (pending_.fetch_sub(1, std::memory_order_acq_rel) == 1)
             {
-                pending_.notify_one();
+                wake_waiters(pending_, false);
             }
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// fast_alloc::Team
+// fast_alloc::pmp::Team
 // ---------------------------------------------------------------------------
 
 template <typename Index, typename Body>
@@ -308,9 +341,9 @@ void pmp::Team::for_dynamic(Index first, Index last, int chunk, Body&& body, Wai
 template <typename Index, typename Body>
 void pmp::Team::for_runtime(Index first, Index last, Body&& body, WaitMode w)
 {
-    const auto& s     = std_backend::settings();
-    const int   kind  = s.sched_kind.load(std::memory_order_relaxed) & 0x7FFFFFFF; // monotonic bit off
-    const int   chunk = s.sched_chunk.load(std::memory_order_relaxed);
+    // A team of one shares nothing: the whole loop, in order, under any schedule.
+    const int kind  = ctx_ != nullptr ? ctx_->sched_kind & 0x7FFFFFFF : 1; // monotonic bit off
+    const int chunk = ctx_ != nullptr ? ctx_->sched_chunk : 0;
     if (kind == 2 || kind == 3)
     {
         for_dynamic(first, last, chunk, std::forward<Body>(body), w);

@@ -101,10 +101,9 @@ inline double g_rechunk_cost_min_threads  = 8.;   // below the measured range: t
     return ns / 1.0e6 * rechunk_thread_factor(threads);
 }
 
-// Convenience: is a re-chunk worth it? gain_bytes is the advisor's predicted
-// memory saving; the caller passes a policy (min gain, max cost). Kept separate
-// from the cost so the decision can layer hysteresis/cooldown on top. Returns true
-// when the move clears both thresholds.
+// Is a re-chunk worth it? True when gain_bytes, the advisor's predicted memory
+// saving, and cost_ms clear both thresholds. Labels ChunkSizeAdvisor's report;
+// RechunkDecider has gates of its own.
 [[nodiscard]] inline bool
 rechunk_is_worth_it(std::size_t gain_bytes, double cost_ms, std::size_t min_gain_bytes, double max_cost_ms) noexcept
 {

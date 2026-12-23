@@ -41,11 +41,9 @@
 //            so the arrays are moved (their chunk lists kept), not copied;
 //   swap-geometry -- run-time geometry builds only: one array rechunked to
 //            twice the size, then swapped with the other. Each takes the
-//            other's chunk size with its chunks, in check builds as well
-//            (swap() refused it there up to 0.4.0, although it is what a
-//            move does).
+//            other's chunk size with its chunks, as a move does.
 //
-// Exit 0 = every check holds. Any thread count (the tests run it at 1 and 8).
+// Exit 0 = every check holds, 1 otherwise. Any thread count (the tests run it at 1 and 8).
 
 #include <type_traits> // std::is_nothrow_move_constructible_v
 #include <utility>     // std::as_const, std::move
@@ -53,7 +51,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero*, build_config::chunk_dynamic
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/print.h"                 // shrink_array::println
@@ -153,9 +151,9 @@ int check_swap()
     Array<double> first_arr;
     Array<double> second_arr;
     const auto    chunk_sz = static_cast<long>(first_arr.chunk_size());
-    // Different sizes: the per-array tables (indexed by array_id) have one row
-    // per chunk, so chunks exchanged without their identity would index rows
-    // of the wrong length.
+    // Different sizes: the row of an array in the tables (indexed by array_id)
+    // has one entry per chunk, so chunks exchanged without their identity would
+    // index a row of the wrong length.
     const long count = (30 * chunk_sz) + 11;
     const long n     = (47 * chunk_sz) + 5;
     first_arr.resize(static_cast<int>(count));

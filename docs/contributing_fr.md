@@ -31,17 +31,50 @@ La matrice complète (GNU, LLVM, oneAPI, AOCC, NVHPC, sanitizers, statistiques, 
 | `--exec=<glob>` | ne construire que certains exécutables dans chaque configuration |
 | `--fresh-cache` | après une modification d'un `CMakeLists.txt` ou d'une option, pour qu'aucune valeur périmée du cache ne soit utilisée |
 | `--jobs=<n>` | moins de configurations à la fois quand le nœud manque de mémoire (`CHUNK_MEM_PER_JOB_MB` fixe la mémoire par compilateur) |
+| `--tmp[=<dir>]` | sur un nœud dont les sources et les builds sont sur NFS ou Lustre (GH200 : compilateurs en attente des disques) : sources et builds dans `<dir>` (`/tmp/shrink-array-$USER` par défaut), sans ccache, les logs recopiés |
 | `--with-ledger` | ajoute le build Debug avec le registre des blocs (ledger) (`CHUNK_FORCE_LEDGER=ON`), pour le travail sur les allocateurs |
 
 ## 2. Tests
 
 `ctest` dans un répertoire de build lance les tests de validation et les vérifications des sources ; `ctest -L validation`
-seulement les premiers. `python/bench_and_test.py` les lance sur un ensemble de builds, avec le banc en
+laisse de côté `check_doxygen`, les exemples et les modèles formels et, avec `-E '^check_'`, ne lance
+que les tests de validation. `python/bench_and_test.py` les lance sur un ensemble de builds, avec le banc en
 mode check et le balayage de performance (voir `docs/example_bench_test.txt`).
 
 Les défauts de cette bibliothèque sont surtout des **courses rares**. Une modification d'un chemin concurrent n'est pas
 testée tant qu'elle n'a pas tourné sous ThreadSanitizer, à plusieurs nombres de threads, et de nombreuses fois : utiliser
 `python/multi_launch_stress.py` (voir `docs/example_multi_launch_stress.txt`).
+
+**Faire tourner ThreadSanitizer sur le backend std** (`-DCHUNK_THREADS=std`, le
+`cmake-build-std-gnu-relwithdebinfo-thread-sanitizer` de `compile_all_gnu.sh`) : il ne doit rien signaler. Un build TSan
+sur OpenMP avec GCC est un échec connu, pas un défaut : libgomp n'est pas instrumentée, donc TSan ne voit ni le
+démarrage d'une équipe, ni une barrière, ni la fin d'une équipe, et signale chaque valeur que le thread principal écrit
+avant une région et qu'un thread de l'équipe lit dedans, dans les builds `cmake-build-omp-gnu-*-thread-sanitizer` (279
+des 482 tests échouent ; 136 000 rapports sur un nœud Turin avant la 0.5.0, tous avec un côté avant une région ou sur
+une équipe terminée, aucun dans le build std des mêmes sources). Ses rapports ne disent rien : ne pas les lire comme des
+courses. TSan sur OpenMP demande un runtime instrumenté, la libomp de LLVM avec Archer (`libarcher.so`, livré avec
+LLVM), que ce dépôt ne met pas en place.
+
+Les tests de validation tournent à 1, 4 ou 8 threads : sur une grosse machine, la bibliothèque
+prend des chemins qu'un tel run n'atteint presque jamais -- un `start()` de compression qui
+abandonne au-delà de son budget de *yields*, des écritures différées au-delà de l'attente de
+l'écrivain, les tables par rang au-delà de 64 rangs. Configurer avec
+`-DCHUNK_VALIDATION_STRESS=ON` pour les tests `stress`, hors de `ctest` et de la CI sinon :
+chaque test enregistré avec des nombres de threads tourne aussi à chaque nombre de
+`CHUNK_VALIDATION_STRESS_THREADS` (`32;64` par défaut), et à 8 threads avec une écriture sur 5
+différée et un `start()` sur 3 abandonné (`CHUNK_TEST_FORCE_DEFER_EVERY`,
+`CHUNK_TEST_START_GIVEUP_EVERY` ; le test affiche combien de fois chacun s'est déclenché).
+`ctest -L stress` les lance.
+
+Avant une version, sur un nœud entier de chaque architecture -- un nœud Grace (72 cœurs) et un
+nœud Turin -- dans un build check (`CHUNK_CHECK_OPTIM` ou Debug, OpenMP) :
+
+```shell
+cmake -B build-stress -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_VALIDATION_STRESS=ON \
+      -DCHUNK_VALIDATION_STRESS_THREADS="8;<les cœurs du nœud>"
+cmake --build build-stress -j && ctest --test-dir build-stress -L "validation|stress"
+python/multi_launch_stress.py --builds <ce build> --regen-ref --runs 500 --max_threads <les cœurs du nœud>
+```
 
 Que lancer, selon ce que touche la modification :
 
@@ -62,13 +95,13 @@ Les vérifications des sources tournent avec les autres (`ctest -R check_`) :
 |---|---|
 | `check_includes` | chaque `#include` dit pourquoi il est là ; les en-têtes système et ceux du projet ne sont pas mélangés dans un même bloc |
 | `check_naming` | la convention de nommage de la section 3, pour ce qu'une ligne en montre : constantes, énumérateurs, fonctions et variables en snake_case, types, alias et paramètres de template en PascalCase, aucun nom réservé en `__` |
-| `check_inline_bodies` | aucun corps de méthode de plus de 5 lignes dans une classe de `chunk/` ou `fast_allocators/` : le corps est dans le compagnon `<en-tête>_inline.h` de l'en-tête |
+| `check_inline_bodies` | aucun corps de méthode de plus de 5 lignes dans une classe de `chunk/` ou `fast_allocators/` : le corps est dans le compagnon `<en-tête>_inline.h` de l'en-tête ; un en-tête qui n'en a pas peut garder un ou deux corps de ce genre |
 | `check_headers` | chaque fichier C++ commence par l'en-tête de licence Apache (années à jour) et ne porte pas de tampon `Created by` de l'IDE ; les scripts et fichiers de build (`.py`, `.sh`, `.cmake`, `CMakeLists.txt`) portent `# Copyright ... CEA` et `# SPDX-License-Identifier: Apache-2.0` ; les en-têtes vendorés, la ligne SPDX de leur licence d'origine ; `scripts/check_headers.py --fix` corrige |
 | `check_raw_reads` | chaque lecture brute d'un tampon de chunk dans la bibliothèque dit pourquoi elle est sûre |
 | `check_tracked` | chaque fichier cité par les sources (un `#include` entre guillemets, un import Python relatif, une source ou un test CMake, un lien Markdown) est suivi par git, pas seulement présent sur le disque |
 | `check_public_api` | les en-têtes et les noms publics sont ceux que liste `scripts/public_api.txt` : échoue quand l'un d'eux est ajouté, déplacé, retiré ou renommé |
 | `check_format` | chaque fichier C++ de `chunk/`, `fast_allocators/` et `examples/` est tel que clang-format 23 le laisse (`scripts/check_format.py --fix` les réécrit) ; enregistré seulement quand CMake trouve cette version |
-| `check_doxygen` | la documentation Doxygen se construit sans avertissement ; enregistré seulement quand CMake trouve Doxygen, sauté avant la 1.9 |
+| `check_doxygen` | la documentation Doxygen se construit sans avertissement ; enregistré seulement quand CMake trouve Doxygen, sauté avant la 1.9.8 |
 | `check_docs` | liens, noms de code cités dans les documents, paires anglais/français, pas de marqueurs d'historique dans les commentaires, les fichiers cités dans les commentaires existent |
 
 ## 3. Règles de code
@@ -78,7 +111,8 @@ Les vérifications des sources tournent avec les autres (`ctest -R check_`) :
 - **Aucun commit de fixup n'est poussé.** Un commit `fixup!`, `squash!` ou `amend!` est fusionné
   dans sa cible avant le push (`git rebase -i --autosquash origin/<branche>`) : une fois publié,
   il ne peut plus que rester. La CI refuse un push qui en apporte un.
-- **clang-format** avec le `.clang-format` du dépôt, sur les lignes que vous touchez.
+- **clang-format** avec le `.clang-format` du dépôt, sur le fichier entier : `check_format` veut
+  chaque fichier tel que clang-format 23 le laisse.
 - **Les noms.** Une convention : celle de la bibliothèque standard pour ce qu'elle nomme, et le
   PascalCase pour les types :
 

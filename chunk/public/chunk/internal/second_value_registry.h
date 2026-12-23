@@ -20,46 +20,38 @@
  * @file second_value_registry.h
  * @brief The registry of second-value slots behind "second constant value" compression.
  *
- * A zero_any chunk compressed to a constant other than zero does not own a buffer: it
- * points at an identifier slot in a per-type region, one slot per DISTINCT
- * second value for the whole process. Nothing is stored at the slot -- the
- * value comes from GlobalVecHolder::value_by_id[] -- so a thousand chunks
- * holding the same constant cost one slot and one table entry between them.
+ * A zero_any chunk compressed to a constant other than zero owns no buffer: it points
+ * at an identifier slot in a per-type region, one slot per DISTINCT second value of the
+ * process. Nothing is stored at the slot; the value comes from
+ * GlobalVecHolder::value_by_id[].
  *
  * Three pieces:
- *  - Segment is a block of 64 slots. The registry is a chain of them rather
- *    than a growable array, so registering a new value never invalidates a
- *    pointer another thread is holding.
- *  - GlobalVecHolder owns that chain, one instance per element type, plus the
- *    hash index that makes a lookup O(1) and the lock that serialises appends.
- *  - SecondValueRegistry is the surface the chunks talk to: stateless, it owns
- *    the allocation strategy.
+ *  - Segment: a block of 64 slots, chained, so a registration never invalidates a
+ *    pointer another thread holds.
+ *  - GlobalVecHolder: the chain of one element type, its hash index and the lock that
+ *    serialises appends.
+ *  - SecondValueRegistry: the stateless surface the chunks talk to.
  *
  * @par Two paths, and only one of them takes a lock
- * Registering a value that is ALREADY known -- every type-2 chunk after the
- * first one per value -- is a lock-free probe of GlobalVecHolder::index_table.
- * Only a genuinely new value, or an index miss, takes
- * GlobalVecHolder::insert_mutex, under which the whole find-or-append is
- * plain sequential code.
+ * Registering a value already known is a lock-free probe of
+ * GlobalVecHolder::index_table. A new value, or an index miss, takes
+ * GlobalVecHolder::insert_mutex.
  *
  * @warning One ordering is load-bearing and not checked at run time:
  *          value_by_id[] must be written before the slot pointer is published
  *          (index_publish's release store). A chunk adopts a slot by storing it
- *          as its own values pointer, nothing else.
+ *          as its values pointer, nothing else.
  *
  * @warning Tearing the registry down requires that NO thread is scanning it.
  *          @see GlobalVecHolder::clear_if_last for the contract.
  *
  * @par Reclaiming
- * A value stays registered until the last array of the type is destroyed,
- * unless zero_any::Array::reclaim_second_values() runs at a sequential point:
- * it marks the identifiers still referenced and
- * GlobalVecHolder::reclaim_unmarked() frees the others. alloc_chunk() hands
- * a freed identifier out again before carving a new one, so a workload
- * whose constants come and go stays within the identifiers it has carved.
+ * A value stays registered until the last array of the type is destroyed, unless
+ * zero_any::Array::reclaim_second_values() runs at a sequential point (it marks the
+ * identifiers referenced, GlobalVecHolder::reclaim_unmarked() frees the others).
  */
 
-#include <sys/mman.h>  // mmap, mprotect, madvise
+#include <sys/mman.h>  // mmap, madvise
 #include <cerrno>      // errno (the region's mmap)
 #include <cstring>     // std::memcpy, std::strerror
 #include <cstddef>     // std::byte (the region)
@@ -70,15 +62,16 @@
 #include <mutex>       // std::mutex, std::scoped_lock
 #include <type_traits> // std::conditional_t
 #include <vector>      // index_generations
-// <iostream> directly: runtime.h would be a circular include (it reaches this header).
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 #include "chunk/internal/chunk_size_policy.h"    // const_buffer_size
 #include "chunk/internal/env_parse.h"            // env_number (CHUNK_SECOND_VALUE_ID_LIMIT)
 #include "chunk/internal/in_t.h"                 // InT<T>: the value parameters
-#include "chunk/config.h"                        // build_config::use_mm_protect
+#include "chunk/config.h"                        // build_config::any_check, second_value_indexed
+#include "chunk/internal/abi_settings.h"         // CHUNK_SECOND_VALUE_REGION_BYTES / _MAX_IDS / _LOOKUP_LOG2
 #include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/isolated.h"             // IsolatedAtomic / IsolatedMutex / IsolatedValue
 #include "chunk/log.h"                           // CHUNK_LOG (the identifier and index warnings)
 #include "chunk/internal/same_value.h"           // same_value
 
@@ -88,16 +81,12 @@ namespace shrink_array
 /**
  * @brief One block of the registry chain: 64 slots and a link to the next.
  *
- * @details Nothing here is atomic, deliberately. Segments are mutated and
- *          scanned only under GlobalVecHolder::insert_mutex, or on the
- *          single-threaded clear paths; the lock-free readers reach values
- *          through GlobalVecHolder::index_table and never touch a Segment at all.
+ * @details Not atomic: segments are mutated and scanned only under
+ *          GlobalVecHolder::insert_mutex or on the single-threaded clear paths;
+ *          lock-free readers go through GlobalVecHolder::index_table.
  *
- * @note The chain is append-only between clears and reclaims
- *       (GlobalVecHolder::reclaim_unmarked() rebuilds it packed), so
- *       occupancy is contiguous:
- *       `slots[0 .. used)` are set and `slots[used .. slots_per_segment)` are null. Several
- *       loops here rely on that rather than null-checking every slot.
+ * @note Occupancy is contiguous: `slots[0 .. used)` are set, the rest null
+ *       (reclaim_unmarked() rebuilds the chain packed). Several loops rely on it.
  */
 template <typename T>
 struct Segment
@@ -118,19 +107,12 @@ class SecondValueRegistry;
 /**
  * @brief How a chunk's second value is stored in the per-chunk table.
  *
- * @details For an element type wider than 4 bytes the slot holds the
- *          IDENTIFIER registered for the value (its index in the type's
- *          region, 1-based; 0 = no second value) rather than the value: 4
- *          bytes per chunk instead of 8 (double, long) or 16 (complex<double>).
- *          Reading it back is GlobalVecHolder::value_by_id[id]: the table
- *          pointer, then the value (an mmap'd table, see value_by_id).
- *          Narrower types keep the value itself: an identifier would not be
- *          smaller, and bool has no registry.
+ * @details For an element type wider than 4 bytes, opt-in
+ *          (-DCHUNK_SECOND_VALUE_INDEXED), the slot holds the value's IDENTIFIER
+ *          (1-based, 0 = no second value): 4 bytes per chunk instead of 8 or 16,
+ *          for one extra dependent load on every write of a materialised chunk.
+ *          Otherwise it keeps the value.
  */
-//
-// OPT-IN (-DCHUNK_SECOND_VALUE_INDEXED, CMake option of the same name): one extra dependent
-// load on every write of a materialised chunk (a few % CPU) for a few % less RSS. For a use
-// bound by memory rather than by write throughput.
 template <typename T>
 struct SecondValueTraits
 {
@@ -153,7 +135,7 @@ struct SecondValueRef
     /// @brief The chunk's second value; T{} (== first_value, 0) when none.
     [[nodiscard]] T get() const noexcept;
     /// @brief Record @p value as the chunk's second value. For an indexed type this
-    ///        registers the value's slot if it is new (find_or_set).
+    ///        registers the value's slot if it is new (SecondValueRegistry::id_for_value()).
     void set(T value) const;
     /// @brief Record the value of a slot the caller already has.
     void set_from_array(const T* src) const noexcept;
@@ -179,11 +161,9 @@ struct SecondValueRef
 };
 
 /**
- * @brief Frees the whole registry at program exit, and nothing else.
- * @details A static instance lives inside GlobalVecHolder::init(), so the
- *          destructor runs at static teardown. That is the only reason this
- *          type exists: the registry outlives every array that uses it, so
- *          there is no owner whose destructor could do the job.
+ * @brief Frees the whole registry at program exit.
+ * @details A function-local static of GlobalVecHolder::install_head(): the registry
+ *          outlives every array, so no owner's destructor could do it.
  */
 template <typename T>
 struct Sentinel
@@ -205,27 +185,26 @@ struct Sentinel
  * @brief Where a type's second-value identifiers stand: what
  *        zero_any::Array<T>::second_value_stats() returns.
  *
- * @details Running out of identifiers stops the run; this tells it coming.
- *          in_use() against @c capacity, sampled over time, is the trend; a
- *          reclaim refused (@c refused_*) frees nothing although it returns 0
- *          as one with nothing to free does, and a degraded registry refuses
- *          every reclaim until its last array goes. Every field is read
- *          relaxed, callable at any time (exact at a sequential point).
- *          handed_out, free and degraded follow the registry, and start over
- *          when the last array of the type is destroyed; the reclaim counts
- *          are for the whole process.
+ * @details Past the capacity, a new second value is refused and its chunk stays
+ *          materialised (@c exhausted). in_use() against @c capacity is the trend;
+ *          a refused reclaim (@c refused_*) returns 0 like one with nothing to
+ *          free, and a degraded registry refuses every reclaim until its last
+ *          array goes. Fields are read relaxed, at any time (exact at a sequential
+ *          point). handed_out, free and degraded follow the registry and start
+ *          over with it; the reclaim counts are for the whole process.
  */
 struct SecondValueStats
 {
     std::size_t handed_out       = 0;     ///< Identifiers carved so far (the high-water mark).
     std::size_t free             = 0;     ///< Of which freed by a reclaim, not handed out again.
-    std::size_t capacity         = 0;     ///< Identifiers the type can hand out; past it the run stops.
+    std::size_t capacity         = 0;     ///< Identifiers the type can hand out; past it new values are refused.
     bool        degraded         = false; ///< Index degraded: reclaims refused, the identifiers only grow.
     std::size_t reclaims         = 0;     ///< reclaim_second_values() calls that ran (not refused).
     std::size_t freed            = 0;     ///< Identifiers those calls freed, in total.
     std::size_t refused_parallel = 0;     ///< Calls refused: inside a parallel region.
     std::size_t refused_rechunk  = 0;     ///< Calls refused: during a re-chunk rebuild.
     std::size_t refused_degraded = 0;     ///< Calls refused: the index is degraded.
+    std::size_t exhausted        = 0;     ///< New values refused, no identifier left: their chunks stayed materialised.
 
     /// @brief Identifiers some chunk or slot may still hold.
     [[nodiscard]] std::size_t in_use() const noexcept
@@ -244,13 +223,11 @@ struct SecondValueStats
  *
  * @tparam T Element type. One instance per type, all members static.
  *
- * @details Owns the Segment chain, the hash index over it, and the lock that
- *          serialises appends. Lives for the whole run: a slot registered here
- *          is shared by every zero_any chunk compressed to that value, so the
- *          registry cannot be freed while any array of the type is alive.
- *          #ref_count tracks that. A value nothing refers to any more can
- *          go earlier, at a sequential point: reclaim_unmarked(), driven
- *          by zero_any::Array::reclaim_second_values().
+ * @details Owns the Segment chain, its hash index and the lock that serialises
+ *          appends. A slot is shared by every zero_any chunk compressed to that
+ *          value: the registry lives while any array of the type does
+ *          (#ref_count); an unused value can go earlier, at a sequential point
+ *          (reclaim_unmarked()).
  */
 template <typename T>
 class GlobalVecHolder
@@ -258,29 +235,22 @@ class GlobalVecHolder
   private:
     // ── The region every second-value slot of this type is carved from ─────
     //
-    // One contiguous reservation per T (virtual address space, MAP_NORESERVE), so that "is this
-    // chunk compressed to a second constant" is a range test on its values pointer -- no
-    // per-chunk cached pointer (8 bytes per header, and a store-ordering hazard against
-    // `values`). The allocator is a bump pointer plus the free list of reclaimed identifiers
-    // (reused first); region_reset() gives the pages back at the last clear.
+    // One contiguous reservation per T (virtual address space, MAP_NORESERVE), so that
+    // "is this chunk on a second constant" is a range test on its values pointer: no
+    // per-chunk cached pointer (header bytes, and a store-ordering hazard against
+    // `values`). Bump pointer plus the free list of reclaimed identifiers (reused first).
     //
-    // Nothing is ever STORED in the region: a slot is an identifier. is_second_value() is a range
-    // test and id_of_ptr() is arithmetic -- neither dereferences it -- and the value comes from
-    // value_by_id[]. The read path pays one well-predicted range test (ChunkBase::element_at).
-    // Shared arrays FILLED with the value would avoid the test but cost tens of KiB per value
-    // and more instructions overall.
+    // Nothing is ever STORED in the region: a slot is an identifier, never dereferenced;
+    // the value comes from value_by_id[].
     //
-    // WARNING: the failure mode here is a WRONG VALUE, not a crash: a site that reads a value
-    // out of the slot, or loads `values` twice around a test, returns something plausible.
-    // Re-run rechunk_validation_*, a TSan pass and a --mode check run whenever it is touched.
+    // WARNING: the failure mode here is a WRONG VALUE, not a crash: a site that reads a
+    // value out of the slot, or loads `values` twice around a test, returns something
+    // plausible. Re-run rechunk_validation_*, a TSan pass and a --mode check run
+    // whenever it is touched.
     //
-    // Capacity: ONE bound, region_usable = min(CHUNK_SECOND_VALUE_REGION_BYTES, max_ids x id_stride),
-    // used by the reservation, the range test (region_end) and region_alloc()'s abort. Running
-    // out aborts: a fallback array outside the region would break the range test.
-#ifndef CHUNK_SECOND_VALUE_REGION_BYTES
-    #define CHUNK_SECOND_VALUE_REGION_BYTES (std::size_t{2} << 30U)
-#endif
-
+    // Capacity: ONE bound, region_usable, used by the reservation, the range test
+    // (region_end) and region_alloc()'s refusal. Running out refuses the new value (the
+    // chunk stays materialised): an array outside the region would break the range test.
     static constexpr std::size_t region_bytes = CHUNK_SECOND_VALUE_REGION_BYTES;
     static constexpr std::size_t id_stride    = 64; ///< One cache line per identifier (see region_init()).
 
@@ -290,15 +260,12 @@ class GlobalVecHolder
     /**
      * @brief One generation of the open-addressed value -> slot table.
      *
-     * @details Makes a registration an O(1) probe rather than an O(N) chain scan
-     *          under the lock. A hit is revalidated (value_of_ptr(p) == v): open
-     *          addressing probes across collisions. A miss (capacity / probe budget)
-     *          falls back to the cold path. Entries hold the segment slots' pointers,
-     *          so they MUST be cleared wherever the registry is freed. @see index_clear
-     *
-     *          The table doubles under insert_mutex past 50% load (@see index_grow).
-     *          Do not let it fill further: at high load the probe budget runs out and
-     *          every new value falls back to the O(N) scan under the mutex.
+     * @details An O(1) probe instead of a chain scan under the lock. A hit is
+     *          revalidated (value_of_ptr(p) == v); a miss (capacity / probe budget)
+     *          falls back to the cold path. Entries hold the segment slots'
+     *          pointers, so they MUST be cleared wherever the registry is freed
+     *          (index_clear). The table doubles past 50% load (index_grow): at high
+     *          load the probe budget runs out and new values take the O(N) scan.
      *
      * @note `used` is maintained by the single writer only; readers never
      *       touch it.
@@ -315,22 +282,15 @@ class GlobalVecHolder
 
     /// @brief Largest identifier the region can hand out.
     ///
-    /// @details One cache line per identifier (region_init()'s stride), so the region
-    ///          alone would allow 33 M. Capped by CHUNK_SECOND_VALUE_MAX_IDS, which
-    ///          also sizes the reservations: max_ids x 64 bytes of region and
-    ///          (max_ids + 1) x sizeof(T) of value table per type, address space
-    ///          only (MAP_NORESERVE, backed as identifiers are handed out). The
-    ///          default leaves ample headroom over real workloads.
-#ifndef CHUNK_SECOND_VALUE_MAX_IDS
-    #define CHUNK_SECOND_VALUE_MAX_IDS (std::size_t{4} << 20U)
-#endif
+    /// @details One cache line per identifier; capped by CHUNK_SECOND_VALUE_MAX_IDS,
+    ///          which also sizes the reservations (address space only, MAP_NORESERVE).
     static constexpr std::size_t max_ids = (region_bytes / id_stride) < CHUNK_SECOND_VALUE_MAX_IDS
                                                ? (region_bytes / id_stride)
                                                : CHUNK_SECOND_VALUE_MAX_IDS;
     static_assert(max_ids < std::size_t{0xFFFFFFFFu}, "an identifier must fit id_of_ptr()'s uint32_t");
 
-    /// @brief The registered users (#ref_count): the live zero_any::Array<T>
-    ///        holding a reference. For checks at a quiescent point.
+    /// @brief The registered users (#ref_count): the live arrays of the
+    ///        zero_any family holding a reference. For checks at a quiescent point.
     [[nodiscard]] static int users() noexcept
     {
         return ref_count.load(std::memory_order_acquire);
@@ -372,6 +332,8 @@ class GlobalVecHolder
     static inline std::atomic<std::size_t> refused_parallel{0}; ///< Refused: in a parallel region.
     static inline std::atomic<std::size_t> refused_rechunk{0};  ///< Refused: during a re-chunk rebuild.
     static inline std::atomic<std::size_t> refused_degraded{0}; ///< Refused: index degraded.
+    static inline std::atomic<std::size_t> exhausted{0};        ///< New values refused, no identifier left.
+    static inline std::size_t exhausted_reported{0}; ///< #exhausted at the last teardown's report (clear_if_last()).
 
     /// @brief Where this type's identifiers stand. Relaxed reads, any time.
     [[nodiscard]] static SecondValueStats stats() noexcept;
@@ -388,30 +350,23 @@ class GlobalVecHolder
 
     // ── Reclaim contract, checked in check builds ──────────────────────────
     //
-    // A reclaim (mark + reclaim_unmarked()) has no epoch and no quiescence
-    // detection: it relies on its caller's sequential point. Two failures if a
-    // thread looks up or registers meanwhile, both silent in release:
-    //  - a slot found BEFORE the mark and recorded in the chunk's second-value
-    //    table AFTER it is unmarked, so freed; take_free_slot() hands its
-    //    identifier to another value and the chunk reads that one. The
-    //    revalidation (value_of_ptr(p) == v) does not catch it: value_by_id[]
-    //    keeps the freed identifier's value until it is handed out again.
-    //  - index_clear() destroys every index generation: a lookup holding one
-    //    reads freed memory.
-    // In check builds (build_config::any_check) LookupGuard counts the
-    // lookups and registrations in flight, from the lookup to the record in
-    // the second-value table, and ReclaimScope fails an invariant if one is
-    // in flight when a reclaim starts or ends, or starts while it runs.
-    // Release builds pay nothing.
+    // A reclaim (mark + reclaim_unmarked()) has no epoch: it relies on its caller's
+    // sequential point. Two failures, silent in release, if a thread looks up or
+    // registers meanwhile:
+    //  - a slot found BEFORE the mark and recorded in the chunk's second-value table
+    //    AFTER it is freed; its identifier goes to another value and the chunk reads
+    //    that one (the revalidation passes: value_by_id[] keeps the old value until
+    //    reuse);
+    //  - index_clear() destroys every index generation: a lookup holding one reads
+    //    freed memory.
+    // In check builds LookupGuard counts the lookups and registrations in flight, up to
+    // the record in the table, and ReclaimScope fails an invariant if one is in flight
+    // when a reclaim starts or ends, or starts while it runs.
 
     /// @brief Lookups/registrations in flight, one counter per thread on a
     ///        cache line of its own (check builds only; one slot otherwise).
-    /// @details One counter shared by every thread made each lookup bounce its
-    ///          cache line between the cores: two locked RMWs per second-value
-    ///          lookup, about 90 % of find_or_register_second_value() in the check
-    ///          bench. A thread takes a slot once (round robin; past
-    ///          in_flight_slots threads share one, which costs contention, not
-    ///          correctness: the reclaim reads the sum).
+    /// @details Per thread so lookups do not bounce one line; past in_flight_slots
+    ///          threads share (contention only: the reclaim reads the sum).
     struct alignas(64) InFlightSlot
     {
         std::atomic<int> count{0};
@@ -483,39 +438,29 @@ class GlobalVecHolder
      * @param referenced `referenced[id] != 0` for every identifier something still refers
      *        to. An identifier past its end counts as live.
      * @return How many identifiers were freed.
+     * @throws std::bad_alloc the registry is then as before the call.
      *
      * @details The surviving slots keep their addresses and identifiers: no
-     *          chunk is touched. The chain is rebuilt packed, the index
-     *          rebuilt from it (a fresh generation, the superseded ones
-     *          dropped), and the freed identifiers go to #free_ids, which
-     *          take_free_slot() drains before the region is carved again.
-     *          value_by_id[] of a freed identifier keeps its old value until
-     *          the identifier is handed out again.
+     *          chunk is touched. The chain is rebuilt packed, the index rebuilt
+     *          from it, and the freed identifiers go to #free_ids, drained by
+     *          take_free_slot() before the region is carved again.
      *
-     * @warning clear_if_last()'s contract -- no thread registering, looking
-     *          up or scanning -- AND nothing may still hold a freed
-     *          identifier. That second half is the caller's mark
-     *          (zero_any::Array::reclaim_second_values()): an identifier it
-     *          misses goes to another value, and the chunk that kept it
-     *          reads that value instead of its own, silently.
-     * @warning "No thread looking up" includes a lookup already DONE whose
-     *          result is not yet recorded in the chunk's second-value table:
-     *          the mark does not see that slot, frees it, and its identifier
-     *          goes to another value although the revalidation passed
-     *          (value_by_id[] keeps the old value until reuse). And
-     *          index_clear() below frees the index generation a lookup in
-     *          flight may hold. No epoch guards either case; check builds
-     *          detect them (LookupGuard / ReclaimScope).
+     * @warning clear_if_last()'s contract -- no thread registering, looking up or
+     *          scanning -- AND nothing may still hold a freed identifier (the
+     *          caller's mark, zero_any::Array::reclaim_second_values()): a missed
+     *          one goes to another value and its chunk silently reads that. "No
+     *          thread looking up" includes a lookup DONE but not yet recorded in
+     *          the chunk's second-value table. No epoch guards this; check builds
+     *          detect it (LookupGuard / ReclaimScope).
      */
     static std::size_t reclaim_unmarked(const std::vector<std::uint8_t>& referenced);
 
     // ── The members of the zero_any family that share this registry ──────────
     //
-    // Every array of the family with element type T draws its second values from this one
-    // registry: zero_any::Array<T> and pattern::Array<T> alike. A reclaim must mark what ALL
-    // of them still name: each member registers its mark here on its first use of the
-    // registry (zero_any::ArrayImpl::acquire_second_value_registry()), and
-    // zero_any::ArrayImpl::reclaim_second_values(), on any member, runs them all.
+    // zero_any::Array<T> and pattern::Array<T> draw their second values from this one
+    // registry, so a reclaim must mark what ALL of them name: each member registers its
+    // mark on first use (zero_any::ArrayImpl::acquire_second_value_registry()), and
+    // reclaim_second_values() on any member runs them all.
 
     /// @brief A member's mark: sets referenced[id] for each identifier its live arrays name.
     using MarkFn = void (*)(std::vector<std::uint8_t>& referenced);
@@ -556,22 +501,23 @@ class GlobalVecHolder
                bits < ::fast_alloc::address_bits(region_end);
     }
 
-    /// @brief Carve @p bytes from the region.
-    /// @pre init() ran. Called under #insert_mutex (single appender); the
-    ///      fetch_add is belt and braces.
+    /// @brief Carve @p bytes from the region; null when it is used up (note_exhausted()).
+    /// @pre init() ran. Called under #insert_mutex (single appender).
     static std::byte* region_alloc(std::size_t bytes);
+
+    /// @brief A new value refused, no identifier left: counts it in #exhausted and
+    ///        warns once per process. Every refusal comes here.
+    static void note_exhausted();
+
+    /// @brief The setting that bounds the identifiers, for the messages.
+    [[nodiscard]] static const char* limiting_bound() noexcept;
 
     /**
      * @brief The value the slot @p ptr stands for.
      *
-     * @details The one way to recover a value from a slot (probe revalidations,
-     *          rehash, degraded scans). Never `ptr[0]`: nothing is stored at a slot, so
-     *          that reads a zero page (without MM_PROTECT), no value is ever found
-     *          again and every registration takes the lock.
-     *
-     * @note Not a dereference: id_of_ptr() is arithmetic on the
-     *       region base and stride, and value_by_id[] is written by
-     *       alloc_chunk() before the pointer can be published.
+     * @details The one way to recover a value from a slot. Never `ptr[0]`: the
+     *          region is PROT_NONE, that faults. value_by_id[] is written by
+     *          alloc_chunk() before the pointer can be published.
      */
     [[nodiscard]] static T value_of_ptr(const T* ptr) noexcept
     {
@@ -616,12 +562,10 @@ class GlobalVecHolder
     /**
      * @brief Make the registry usable -- the region reserved, a first segment
      *        in #head -- WITHOUT registering a user.
-     * @details Idempotent: the first segment is installed once, by whichever
-     *          caller wins the CAS. Also what arranges teardown, through the
-     *          function-local Sentinel. Split from init() so that
-     *          clear_if_last() can reinstall an empty chain without registering
-     *          a user: a reference taken with no array alive would keep
-     *          #ref_count above 0, and the registry would never be freed again.
+     * @details Idempotent (CAS); also arranges teardown (function-local Sentinel).
+     *          Split from init() so that clear_if_last() can reinstall an empty
+     *          chain without registering a user: a reference with no array alive
+     *          would keep the registry from ever being freed.
      */
     static void install_head();
 
@@ -632,9 +576,9 @@ class GlobalVecHolder
      */
     static Segment<T>* append_segment(Segment<T>* last)
     {
-        auto* new_seg = new Segment<T>();
-        last->next    = new_seg;
-        tail          = new_seg; // keep the cached tail in sync (under insert_mutex)
+        auto* const new_seg = new Segment<T>();
+        last->next          = new_seg;
+        tail                = new_seg; // keep the cached tail in sync (under insert_mutex)
         return new_seg;
     }
 
@@ -643,12 +587,9 @@ class GlobalVecHolder
      *
      * @param n_second_values Incremented by the number of registered values freed.
      *
-     * @details Decrements #ref_count and returns immediately while other
-     *          zero_any::Array<T> instances are alive. The last one out frees every
-     *          segment, clears the index, gives the region back, then calls
-     *          install_head() so #head is valid again for any later pass --
-     *          without registering a user: #ref_count stays at 0, and the
-     *          next generation of arrays is freed by its own last one out.
+     * @details The last user out frees every segment, clears the index, resets
+     *          the region (region_reset()) and calls install_head(), so #head is
+     *          valid again without registering a user.
      *
      * @warning No thread may be SCANNING the chain while this runs --
      *          find_or_register_second_value(), reached from make_block_compression
@@ -664,78 +605,59 @@ class GlobalVecHolder
     static void clear_if_last(int& n_second_values);
 
     /**
-     * @brief Free everything unconditionally, ignoring #ref_count.
+     * @brief Free everything, unless an array still uses the registry (a global array, read or
+     *        destroyed after the Sentinel).
      * @warning Teardown only -- the Sentinel calls it at static destruction. It
      *          does not reinstall an empty segment, so #head is left null and
      *          the registry is unusable afterwards.
      */
     static void cleanup_all();
 
-    /// @brief First segment. NEVER null after init() -- clear_if_last()
-    ///        reinstalls an empty one (install_head(), which registers no
-    ///        user) so no caller has to test for it.
+    /// @brief First segment. NEVER null after init(): clear_if_last() reinstalls
+    ///        an empty one.
     static inline std::atomic<Segment<T>*> head{nullptr};
-    // Cached tail segment: O(1) cold-path append. Mutated only under insert_mutex or
-    // single-threaded (init/clear); index_clear nulls it and the next append re-seeds it.
-    static inline Segment<T>* tail{nullptr};
+    // Cached tail segment for O(1) append, mutated under insert_mutex or single-threaded.
+    // Isolated: written by every registration, next to globals the lock-free lookups read.
+    static inline IsolatedValue<Segment<T>*> tail{};
 
     /**
      * @brief Serialises the COLD path only: registering a genuinely new value.
      * @details Every mutation of the chain and every index publication happens
-     *          under it, which is what makes the index a single-writer
-     *          structure. The hot path never takes it.
-     * @note A std::mutex rather than a spinlock on purpose: the critical
-     *       section may mmap/mprotect under MM_PROTECT builds.
+     *          under it: the index has a single writer. A std::mutex, not a
+     *          spinlock: the critical section allocates. Isolated: written by
+     *          every registration.
      */
-    static inline std::mutex insert_mutex;
+    static inline IsolatedMutex insert_mutex;
 
     /**
      * @brief Set once if index_publish() ever exhausts its probe budget.
-     * @details While it is false -- the expected regime, a few thousand values
-     *          in a table at under 1% load -- the cold path trusts the index as
-     *          authoritative and skips the O(N) chain scan entirely. Once true,
-     *          a registered value may be unfindable by index_lookup(), so that
-     *          scan comes back. Sticky until index_clear(); written only under
-     *          #insert_mutex, read relaxed.
+     * @details While false the cold path trusts the index and skips the O(N) chain
+     *          scan. Sticky until index_clear(); written only under #insert_mutex,
+     *          read relaxed.
      */
     static inline std::atomic<bool> index_degraded{false};
 
     static inline std::atomic<std::byte*> region_begin{nullptr}; ///< Reservation start; null before init().
     /// @brief Bytes per slot: every slot is carved at a multiple of it.
-    /// @note constexpr, not set by region_init(): a pointer <-> identifier
-    ///       conversion (id_of_ptr, slot_id, on zero_any's constant-2 reads)
-    ///       is then a shift by 6, not a 64-bit `div` by a global.
+    /// @note constexpr, so that id_of_ptr / slot_id are a shift, not a division by a global.
     static constexpr std::size_t region_stride = id_stride;
 
     /// @brief Index 0 alone, until region_init() maps the table: a read of
     ///        "no second value" needs no mapping.
     static inline T value_by_id_none[1]{};
 
-    /// @brief The value registered under each identifier, contiguous: what
-    ///        a chunk's second value is read through on every write of a
-    ///        wide type (SecondValueRef::get), sizeof(T) per value,
-    ///        L1-resident for the values a run actually uses. Index 0 is "no
-    ///        second value" and holds T{}.
+    /// @brief The value registered under each identifier, contiguous: a chunk's
+    ///        second value is read through it (SecondValueRef::get). Index 0 is
+    ///        "no second value" and holds T{}.
     ///
-    /// @details A pointer, to an mmap(MAP_NORESERVE) reservation of
-    ///          (id_limit + 1) values made by region_init(), next to the
-    ///          region and the same way: only the pages of identifiers handed
-    ///          out are ever backed, region_reset() gives them back, and the
-    ///          size follows CHUNK_SECOND_VALUE_ID_LIMIT. A static array of
-    ///          max_ids + 1 values (32 MiB of bss for a double, 96 for a 24-byte
-    ///          type, per element type) cost the same RSS for a trivial T, but
-    ///          not for a T whose default constructor is not constexpr: its
-    ///          dynamic initialisation touched every page at startup. It also
-    ///          counted against RLIMIT_AS and, under strict overcommit, against
-    ///          the commit charge, for every element type linked in. The price
-    ///          is one more dependent load per read, an L1 hit
-    ///          (CHANGELOG, access_cost).
+    /// @details An mmap(MAP_NORESERVE) reservation of (id_limit + 1) values made
+    ///          by region_init(), backed only for identifiers handed out. Not a
+    ///          static array: a non-constexpr default constructor would touch every
+    ///          page at startup, and it would count against RLIMIT_AS.
     ///
-    /// @note A plain pointer, written once by region_init() before its
-    ///       release store of region_begin: every reader holds an Array<T>,
-    ///       whose init() ran region_init(), so the write happens before the
-    ///       read and there is no race. Plain also lets the compiler keep it
-    ///       in a register across a loop.
+    /// @note A plain pointer, written once by region_init() before its release
+    ///       store of region_begin; every reader holds an Array<T>, whose init()
+    ///       ran region_init(), so there is no race.
     static inline T* value_by_id = value_by_id_none;
 
     /// @brief The table value_by_id points to. @see value_by_id
@@ -750,12 +672,7 @@ class GlobalVecHolder
     static constexpr std::size_t region_usable =
         (max_ids * id_stride) < region_bytes ? (max_ids * id_stride) : region_bytes;
 
-#ifndef CHUNK_SECOND_VALUE_LOOKUP_LOG2
-    static constexpr int lookup_slots_log2 = 18;
-    // 2^18 = 262144 slots, 2 Mio/type; <11% load at 30k values
-#else
-    static constexpr int lookup_slots_log2 = CHUNK_SECOND_VALUE_LOOKUP_LOG2;
-#endif
+    static constexpr int lookup_slots_log2 = CHUNK_SECOND_VALUE_LOOKUP_LOG2; // 18 by default (abi_settings.h)
 
     static constexpr size_t index_cap       = size_t{1} << lookup_slots_log2; ///< Initial capacity.
     static constexpr int    index_max_probe = 64;                             ///< Bounded; giving up means fallback.
@@ -771,12 +688,12 @@ class GlobalVecHolder
     ///        by init().
     static void region_init();
 
-    /// @brief Give the carved pages back and start over. Last clear only.
+    /// @brief Give the value table's pages back and carve from the start again. Last user's
+    ///        clear() and cleanup_all() only.
     static void region_reset() noexcept;
 
-    /// @brief Value hash (a 64-bit finaliser over the object's bytes).
-    /// @note Hashes the REPRESENTATION, so two values that compare equal but
-    ///       differ bitwise would land in different slots.
+    /// @brief Value hash: a 64-bit finaliser over internal::value_hash_bits(), which gives
+    ///        values that same_value() calls the same the same bits.
     static size_t index_hash(InT<T> value) noexcept;
 
     /**
@@ -800,12 +717,12 @@ class GlobalVecHolder
      */
     static void index_clear() noexcept;
 
-    /// @brief Live zero_any::Array<T> instances. The registry is freed when it
+    /// @brief Live arrays of the zero_any family. The registry is freed when it
     ///        reaches zero, not before. @see clear_if_last
     static inline std::atomic<int> ref_count{0};
 
-    static inline std::byte*               region_end = nullptr; ///< One past the reservation.
-    static inline std::atomic<std::size_t> region_used{0};       ///< Bump offset, in bytes.
+    static inline std::byte*                  region_end = nullptr; ///< One past the reservation.
+    static inline IsolatedAtomic<std::size_t> region_used{0}; ///< Bump offset, in bytes (one store per registration).
 
     /// @brief The identifiers region_alloc() hands out: max_ids, or fewer
     ///        under CHUNK_SECOND_VALUE_ID_LIMIT (read once in region_init(); it
@@ -818,33 +735,35 @@ class GlobalVecHolder
     ///        index_generations: a global array registers values during
     ///        static teardown too.
     static inline constinit internal::Immortal<std::vector<std::uint32_t>> free_ids_storage_{};
-    static inline std::vector<std::uint32_t>&                              free_ids = free_ids_storage_.value;
+    static std::vector<std::uint32_t>&                                     free_ids; // defined below the class (nvc++)
     /// @brief free_ids.size(), readable without the lock (free_id_count());
     ///        written with free_ids, under #insert_mutex or at the last clear.
-    static inline std::atomic<std::size_t> free_ids_count{0};
+    static inline IsolatedAtomic<std::size_t> free_ids_count{0};
 
     /// @brief The live table. Null until the first publish; readers that see
     ///        null miss and take the cold path, which is always correct.
     static inline std::atomic<IndexTable*> index_table{nullptr};
-    /// @brief Every table ever published, the live one last. Old generations
-    ///        are kept until index_clear(): a lock-free reader may still hold
-    ///        their pointer, and index_clear() is the one point where no
-    ///        reader is in flight (its contract). They sum to less than the
-    ///        live table, so this is bounded by the same factor of two.
+    /// @brief Every table ever published, the live one last. Old generations are
+    ///        kept until index_clear(), where no lock-free reader is in flight.
     static inline constinit internal::Immortal<std::vector<std::unique_ptr<IndexTable>>> index_generations_storage_{};
-    static inline std::vector<std::unique_ptr<IndexTable>>& index_generations = index_generations_storage_.value;
+    static std::vector<std::unique_ptr<IndexTable>>& index_generations; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T>
+std::vector<std::uint32_t>& GlobalVecHolder<T>::free_ids = GlobalVecHolder<T>::free_ids_storage_.value;
+template <typename T>
+std::vector<std::unique_ptr<typename GlobalVecHolder<T>::IndexTable>>& GlobalVecHolder<T>::index_generations =
+    GlobalVecHolder<T>::index_generations_storage_.value;
 
 /**
  * @brief The shared second-value slots, as a chunk sees them.
  *
  * @tparam T Element type.
  *
- * @details Stateless: everything is static and delegates to
- *          GlobalVecHolder. This type is the surface the compression path
- *          talks to, and the place the allocation strategy lives.
- *          "Compressed to a second constant" is a range test on the
- *          chunk's values pointer: no per-chunk state.
+ * @details Stateless: everything is static and delegates to GlobalVecHolder; the
+ *          allocation strategy lives here. "On a second constant" is a range test
+ *          on the chunk's values pointer: no per-chunk state.
  *
  * @par Invariants the rest of the code relies on
  *  - GlobalVecHolder::head is never null after create() or clear(): clear()
@@ -865,9 +784,12 @@ class SecondValueRegistry
      * @brief The slot for @p second_v, registering it if new.
      *
      * @param second_v The constant to compress to.
-     * @param second_value_slot Out-parameter: the caller's own copy of the value,
-     *        written before anything else.
-     * @return The value's slot (an identifier, never dereferenced). Never null.
+     * @param second_value_slot Out-parameter: the chunk's second-value slot, set
+     *        from the slot found or registered (set_from_array()), last, and only
+     *        on success.
+     * @return The value's slot (an identifier, never dereferenced); null when the
+     *         value is new and no identifier is left: @p second_value_slot is then
+     *         untouched, and the caller leaves the chunk materialised.
      *
      * @note The chunk adopts the slot by storing it as its values pointer
      *       (the compressor's CAS); nothing else is recorded per chunk.
@@ -892,18 +814,15 @@ class SecondValueRegistry
     }
 
     /// @brief The slot registered for @p second_v, or null if none.
-    /// @details Lock-free index first; if the index has ever overflowed its
-    ///          probe budget (index_degraded) a registered value may be
-    ///          unindexed, and the authoritative slot scan runs under the
-    ///          insert lock. Used where a chunk must be pointed back at its
-    ///          constant from the per-chunk tables alone
-    ///          (init_values_const_val): re-sync after a lost CAS, re-chunk,
-    ///          teardown -- never on the element write path.
+    /// @details Lock-free index first; if index_degraded, the authoritative slot
+    ///          scan under the insert lock. Used to point a chunk back at its
+    ///          constant (init_values_const_val): lost CAS, re-chunk, teardown,
+    ///          never on the element write path.
     [[nodiscard]] static T* find_second_value_ptr(InT<T> second_v);
 
     // ── Lifecycle ─────────────────────────────────────────────────────────
 
-    /// @brief Register a user of this type's registry. Idempotent.
+    /// @brief Register a user of this type's registry: one call per array, paired with clear().
     /// @warning Must run before any compression pass on this type; it is what
     ///          guarantees GlobalVecHolder::head is non-null.
     static void create()
@@ -912,8 +831,8 @@ class SecondValueRegistry
     }
 
     // ── Identifiers: a slot's index in the region, 1-based; 0 = none ──────
-    // The per-chunk second-value table of a wide type holds these instead of
-    // values (SecondValueTraits). id_of_ptr() is arithmetic on the region
+    // With CHUNK_SECOND_VALUE_INDEXED the per-chunk second-value table of a wide type
+    // holds these instead of values (SecondValueTraits). id_of_ptr() is arithmetic on the region
     // base and stride; value_of_id() reads value_by_id[].
 
     /// @brief Identifier of the slot @p ptr (must lie in the region).
@@ -927,12 +846,8 @@ class SecondValueRegistry
     /**
      * @brief value_of_ptr() with the identifier range checked.
      *
-     * @details Same conversion, but returns T{} rather than indexing out of
-     *          bounds if @p ptr is not where the caller thought. A pointer that
-     *          passes is_second_value_ptr() can only yield an id in [1, id_capacity()],
-     *          so this never fires in a correct call -- it guards a pointer
-     *          that was not range-tested, where a compare is cheaper than a
-     *          crash.
+     * @details Returns T{} rather than indexing out of bounds if @p ptr is not a
+     *          slot; guards a pointer that was not range-tested.
      */
     [[nodiscard]] static T value_of_ptr_checked(const T* ptr) noexcept;
 
@@ -955,14 +870,7 @@ class SecondValueRegistry
 
     /// @brief The identifier for @p value, registering its slot if it is new;
     ///        0 for T{} (the "no second value" the value table wrote as 0).
-    [[nodiscard]] static std::uint32_t id_for_value(InT<T> value)
-    {
-        if (same_value(value, T{}))
-        {
-            return 0;
-        }
-        return id_of_ptr(find_or_register(value));
-    }
+    [[nodiscard]] static std::uint32_t id_for_value(InT<T> value);
 
   private:
     using SegmentT = Segment<T>;
@@ -970,7 +878,7 @@ class SecondValueRegistry
     /**
      * @brief Carve one identifier slot for @p val and record the value.
      * @return The slot pointer: never dereferenced, only range-tested and
-     *         converted to an identifier.
+     *         converted to an identifier. Null when no identifier is left.
      * @warning value_by_id[] is written BEFORE the caller publishes the
      *          pointer. That ordering is what index_publish()'s release store
      *          makes visible.
@@ -979,7 +887,8 @@ class SecondValueRegistry
 
     /**
      * @brief The slot for @p second_v, registering it if new.
-     * @return The value's slot (an identifier, never dereferenced). Never null.
+     * @return The value's slot (an identifier, never dereferenced). Null when the
+     *         value is new and no identifier is left: nothing registered.
      */
     [[nodiscard]] static T* find_or_register(InT<T> second_v);
 };
@@ -989,9 +898,9 @@ class SecondValueRegistry
  *
  * @details A bool has exactly one value that is not the first constant, so
  *          there is nothing to register, look up, share or free: a single
- *          static array of `true` serves every chunk in the process. Every verb
- *          of the primary template is kept so call sites compile uniformly, and
- *          all of them are trivial.
+ *          static array of `true` serves every chunk in the process. The verbs
+ *          the call sites use for every type are kept, all trivial; those on
+ *          identifiers do not exist here.
  *
  * @warning find_or_register_second_value() takes NO arguments here, unlike the
  *          primary template's two. A call site that serves both must dispatch,

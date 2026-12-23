@@ -37,8 +37,11 @@
 #include <limits>       // std::numeric_limits (the statm bound)
 #include <string_view>  // std::string_view (the "Rss:" line)
 #include <system_error> // std::errc
-#include <thread>       // std::thread, std::this_thread::sleep_for
+#include <stop_token>   // std::stop_token (the sampler's stop)
+#include <thread>       // std::jthread, std::this_thread::sleep_for
 #include <unistd.h>     // sysconf(_SC_PAGESIZE)
+
+#include "chunk/internal/atomic_fetch_max.h" // atomic_fetch_max_relaxed (the peak)
 
 namespace shrink_array
 {
@@ -111,18 +114,11 @@ class RssPeakSampler
     {
         if (period_ms_ > 0)
         {
-            thread_ = std::thread([this] { run(); });
+            thread_ = std::jthread([this](std::stop_token stop) { run(stop); });
         }
     }
-    /// @brief Signal the sampling thread to stop and join it.
-    ~RssPeakSampler()
-    {
-        stop_.store(true, std::memory_order_relaxed);
-        if (thread_.joinable())
-        {
-            thread_.join();
-        }
-    }
+    /// @brief The sampling thread is asked to stop and joined (std::jthread).
+    ~RssPeakSampler() = default;
     // Owns the sampling thread, which captured `this`: neither copied nor moved.
     RssPeakSampler(const RssPeakSampler&)            = delete;
     RssPeakSampler& operator=(const RssPeakSampler&) = delete;
@@ -132,11 +128,7 @@ class RssPeakSampler
     /// @brief Fold in a sample taken elsewhere.
     void note(long kib) noexcept
     {
-        long cur = peak_.load(std::memory_order_relaxed);
-        while (kib > cur && !peak_.compare_exchange_weak(cur, kib, std::memory_order_relaxed))
-        {
-            // a failed compare_exchange_weak reloaded cur: retry
-        }
+        atomic_fetch_max_relaxed(peak_, kib);
     }
     /// @brief Largest sample so far, in KiB (0 before the first one).
     [[nodiscard]] long peak_kib() const noexcept
@@ -145,9 +137,9 @@ class RssPeakSampler
     }
 
   private:
-    void run() noexcept
+    void run(const std::stop_token& stop) noexcept
     {
-        while (!stop_.load(std::memory_order_relaxed))
+        while (!stop.stop_requested())
         {
             note(exact_rss_kib());
             std::this_thread::sleep_for(std::chrono::milliseconds(period_ms_));
@@ -155,9 +147,8 @@ class RssPeakSampler
     }
 
     int               period_ms_;
-    std::atomic<bool> stop_{false};
     std::atomic<long> peak_{0};
-    std::thread       thread_;
+    std::jthread      thread_; ///< Last: destroyed (stopped, joined) first, before what run() reads.
 };
 
 } // namespace shrink_array

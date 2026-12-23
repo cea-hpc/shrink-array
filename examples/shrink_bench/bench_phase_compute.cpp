@@ -17,7 +17,7 @@
 /// @file bench_phase_compute.cpp
 /// @brief The main compute loop's parallel region. See bench_phases.h.
 
-#include <cstdlib> // std::getenv
+#include <cstdlib> // std::abs (int)
 #include <cmath>   // std::cos, std::sin, std::sqrt
 #include <complex> // ComplexDouble (std::complex) arithmetic
 #include <limits>  // std::numeric_limits
@@ -27,7 +27,7 @@
 
 #include "bench_phases.h"             // bench_phase_compute (defined here), BenchArrays
 #include "bench_utils.h"              // linear_correlation, exponential_correlation
-#include "chunk/internal/env_parse.h" // env_number / arg_number (checked, not atoi)
+#include "chunk/internal/env_parse.h" // env_number (CHUNK_BENCH_ULONG_BANDS)
 
 // Inner loop of the four-accumulator loop: a simd reduction on the std::vector
 // baseline (keeps it vectorised), nothing on shrink builds (the read gate has
@@ -87,6 +87,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
     auto& array_char      = bench_arr.array_char;
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
+    auto& array_temp      = bench_arr.array_temp;
 
     const Int sz = bench_arr.sz;
 
@@ -99,14 +100,14 @@ void bench_phase_compute(BenchArrays&            bench_arr,
 
     // The accumulators are SHARED in the region; each loop that adds to them
     // adds a per-thread partial into them atomically at the end of the thread's
-    // own portion (BENCH_FOR_*_RED_SCALAR and BENCH_RED, bench_par.h; the
-    // four-accumulator loop by hand). A partial of a nowait loop is in at the
+    // own portion (bench_par::for_static_sum / for_static_chunks_sum, bench_par.h;
+    // the four-accumulator loop by hand). A partial of a nowait loop is in at the
     // end of the thread's portion; the value is whole after the region's
     // barrier, which is where it is read.
     // Block size and aligned start of the [start0, end0) loops' schedule
     // (bench_sched_for, bench_prelude.h). Computed once, before the region:
     // every thread must see the same values, or the same-thread guarantee is
-    // void. The pragma macros name sched_blk.
+    // void. sched_blk is passed to every for_static_chunks() call.
     const BenchSched sched      = bench_sched_for(start0, end0);
     const Int        sched_blk  = sched.blk;
     const Int        sched_base = sched.base;
@@ -119,20 +120,14 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             const Int dec   = iter % 16;
             const Int begin = std::max<Int>(start0 - 512, 0);
 
-            // nowait on this loop and the next: they write DISJOINT ranges
-            // ([begin, start0) here, [end0, end0 + 256) below) that nothing in this
-            // region reads back, so a thread done with its slice may go on. The
-            // three loops after them stay barriered: the [start0, end0) loop
-            // writes what the reduction loops then read, and the last one
-            // rewrites the tail its own p = 0 pass produced.
-            // array_complex peeled out of the loop below. std::complex<double> is an
-            // interleaved {re, im} pair, so a store over consecutive i needs
-            // stride-2 interleaving, which the vectoriser will not build from a
-            // value made of two separate libm calls -- and its presence kept the
-            // whole loop scalar. This loop is a pure writer: the branches pick WHAT
-            // to write from the index alone and nothing is read back, so the same
-            // values land at the same indices, and only the iteration order over
-            // two independent arrays changes.
+            // nowait on the three loops below: they write ranges ([begin, start0) for
+            // the first two, array_float and array_short at i - begin; [end0, end0 + 256)
+            // for the third) that nothing in this region reads back, so a thread done
+            // with its slice may go on. The loops after them are nowait too: same bounds
+            // and schedule, so a thread reads back only what it wrote (see below).
+            //
+            // array_complex has a loop of its own: its interleaved {re, im} stores of two
+            // separate libm values would keep any loop they share scalar.
             //
             // Scalar (this loop and the next): a few hundred elements, and libm
             // calls inside index-selected branches -- "control flow cannot be
@@ -238,12 +233,6 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                 bench_par::nowait);
             bench_par::lap(team, "head arrays"); // BENCH_RANK_TIMING: per-loop split
 
-            // No barrier plus flush of the deferred writes (finalize_barrier_phase)
-            // after either nowait loop: that is exactly what the OMPT build does at
-            // an implicit barrier -- and a nowait loop has none.
-            // Both builds now flush these two loops' writes at the next loop's
-            // barrier, which is before anything reads them.
-            //
             // Scalar: 256 elements, and interpolation() carries early exits
             // ("cannot vectorize early exit loop with more than one early exit").
             team.for_static<Int>(
@@ -282,22 +271,17 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                 bench_par::nowait);
             bench_par::lap(team, "tail interp"); // BENCH_RANK_TIMING: per-loop split
 
-            // To simulate behavior of a code where we read more than we write
-
-            // nowait here too, on BOTH branches, and schedule(static) spelt out on
-            // this loop and on the reduction loops that read what it writes: with
-            // the same iteration count and an explicit static schedule, OpenMP
-            // guarantees the same thread gets the same iterations in both loops
-            // (the default schedule is implementation-defined, so it must be
-            // written). Each thread therefore reads back only what IT wrote, and a
-            // write of its own that is still deferred is what the library's read
-            // gate resolves (DeferredReadGate: a read of a chunk with pending ops
-            // drains them first). No cross-thread dependency, no barrier, and no
-            // flush after it -- same reasoning as the two nowait loops above.
+            // Some iterations read more than they write, as a real code does.
+            //
+            // nowait here too, on BOTH branches: this loop and the loops that read
+            // what it writes have the same bounds and the same schedule(static,
+            // sched_blk), so a thread gets the same iterations in each and reads back
+            // only what IT wrote. A write of its own that is still deferred is what
+            // the library's read gate resolves (DeferredReadGate: a read of a chunk
+            // with pending ops drains them first). No cross-thread dependency, no
+            // barrier, and no flush after it.
             if (iter % 4 != 0)
             {
-                // To simulate behavior of a code where we read more than we write
-
                 team.for_static_chunks<Int>(
                     sched_base, end0, bench_par::block(sched_blk),
                     [&](const Int i) __attribute__((always_inline))
@@ -330,9 +314,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                             array_int[i]       = static_cast<int>(i + 1);
 
                             array_int[i] = static_cast<int>(std::floor(log10(static_cast<double>(array_int[i]))));
-                            array_int[i] *=
-                                array_int[i]; // Before the previous line if i bigger than sqrt(soit 2^31 − 1)
-                            // (46340) --> overflow
+                            array_int[i] *= array_int[i]; // after the log10: i * i overflows an int past 46340
 
                             array_int[i]--;
                             array_int[i] = -array_int[i];
@@ -345,17 +327,12 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                             array_long[i] *= 2L;
                             --array_long[i];
 
-                            // Bounded to CHUNK_BENCH_ULONG_BANDS distinct values. The
+                            // Bounded to CHUNK_BENCH_ULONG_BANDS distinct values: the
                             // band arithmetic below maps each 256-index band to one
-                            // constant, so writing i directly gave the array a NEW
-                            // second value per written range -- 214 300 of them at
-                            // 4000 iterations, growing with the run. That is not what
-                            // a solver does: it registers the constants it actually
-                            // holds, a few thousand at most. Masking first keeps the
-                            // write identical in shape -- same operations, same type,
-                            // a band still maps to one value -- and stops the bench
-                            // from manufacturing the very registry pressure it was
-                            // then blamed for. 0 restores the unbounded behaviour.
+                            // constant, and i unmasked would give the array a new second
+                            // value per written range, growing with the run. A solver
+                            // registers the constants it holds, a few thousand at most.
+                            // 0: no bound.
                             array_ulong[i] = static_cast<unsigned long>(i) & bench_ulong_mask;
                             array_ulong[i] |= 0xFFUL;
                             array_ulong[i] &= ~0x0FUL;
@@ -414,6 +391,47 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                 bench_par::lap(team, "main write"); // BENCH_RANK_TIMING: per-loop split
             }
 
+            // array_temp (bench_array.h): a sweep of temp_sweep elements from the
+            // window's start, aligned to 1024 so that its parts are whole chunks
+            // in every geometry. One iteration in four: back to the ambient.
+            // Otherwise a front at a value of this iteration's own (transient:
+            // outside the CompressOnly list), the melt zone and the preheated
+            // zone (listed), and a non-uniform patch. Nothing in this region
+            // reads array_temp: nowait.
+            {
+                const Int    sweep_beg = (start0 / 1024) * 1024;
+                const Int    sweep_end = std::min<Int>(sweep_beg + temp_sweep, sz);
+                const double front     = temp_ambient + (temp_front_step * static_cast<double>(iter + 1));
+                team.for_static<Int>(
+                    sweep_beg, sweep_end,
+                    [&](const Int i) __attribute__((always_inline))
+                    {
+                        const Int offset = i - sweep_beg;
+                        if (iter % 4 == 0)
+                        {
+                            array_temp[i] = temp_ambient;
+                        }
+                        else if (offset < temp_sweep / 2)
+                        {
+                            array_temp[i] = front;
+                        }
+                        else if (offset < 5 * temp_sweep / 8)
+                        {
+                            array_temp[i] = temp_melt;
+                        }
+                        else if (offset < 3 * temp_sweep / 4)
+                        {
+                            array_temp[i] = temp_preheat;
+                        }
+                        else if (offset < (3 * temp_sweep / 4) + 256)
+                        {
+                            array_temp[i] = temp_ambient + (0.01 * static_cast<double>(offset % 7));
+                        }
+                    },
+                    bench_par::nowait);
+                bench_par::lap(team, "temp sweep"); // BENCH_RANK_TIMING: per-loop split
+            }
+
             const Int interval_loc = end0 - start0;
             const Int interval10   = interval_loc / 10;
 
@@ -425,8 +443,8 @@ void bench_phase_compute(BenchArrays&            bench_arr,
 
             // The per-thread partials of the 20 passes below, merged ONCE after
             // them: an atomic merge per pass (80 per thread per call, every thread
-            // at the same moment, on the four neighbouring sums of main) was 5.7 %
-            // of a TBB run at 160 threads -- the double ones are CAS loops.
+            // at the same moment, on four neighbouring sums) was 5.7 % of a TBB run
+            // at 160 threads -- the double ones are CAS loops.
             double p_val_sum      = 0;
             long   p_long_val_sum = 0;
             double p_v_real       = 0;
@@ -436,14 +454,9 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                 const auto val = static_cast<double>(p);
 
                 // One update per accumulator per element, the branch as a select:
-                // the form the vectoriser recognises as a reduction (the previous
-                // shape -- val_sum updated in both arms of an if, by += then -= --
-                // was "value that could not be identified as reduction"). Same
-                // arithmetic per element; only the rounding order inside val_sum
-                // changes, and val_sum is printed, not compared. On the
-                // std::vector baseline this loop now vectorises (width 4, cos /
-                // sin / tan through the vector libm, atan scalarised); on a shrink
-                // build it is the same scalar loop as before.
+                // the form the vectoriser recognises as a reduction. The std::vector
+                // baseline vectorises this loop (width 4, cos / sin / tan through the
+                // vector libm, atan scalarised); a shrink build runs it scalar.
                 // No reduction clause: GCC merges a multi-variable reduction inside
                 // GOMP_atomic_start(), ONE global libgomp mutex, which 64 threads hit
                 // together at the end of this nowait loop (2.9x slower than libomp).
@@ -494,11 +507,11 @@ void bench_phase_compute(BenchArrays&            bench_arr,
 
             // No barrier before the last loop, and none between its two passes:
             // same iteration space, same static schedule, so its p = 1 pass reads
-            // back the tail its own p = 0 pass wrote, and the array_bool / array_int it
-            // sets are read by the reductions above on the same slice. The whole
-            // region is now barrier-free: every thread works its own slice from
-            // the first loop to the last, and the deferred writes it leaves behind
-            // are resolved by the library's read gate or by the region's end.
+            // back the tail its own p = 0 pass wrote, and the reductions above read
+            // the same slice. The whole region is barrier-free: every thread works
+            // its own slice from the first loop to the last, and the deferred writes
+            // it leaves behind are resolved by the library's read gate or by the
+            // region's end.
             for (Int p = 0; p < 2; ++p)
             {
                 const auto val = static_cast<double>(p);

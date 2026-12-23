@@ -9,7 +9,7 @@ by an environment variable the library already reads. Run it INSIDE a job
 allocation on one compute node (ccc_msub / salloc), from anywhere:
 
     python3 diag_zero_rechunk_slowdown.py --bindir <build>/examples/shrink_bench \\
-        --threads 64 --out /ccc/work/.../diag_zero [--perf] [--reps 2]
+        --threads 64 --out <work dir>/diag_zero [--perf] [--reps 2]
 
 shrink_bench runs in --mode perf (large sizes, --iter_max iterations; the
 default check mode stops at 33 iterations of a small problem and never
@@ -22,12 +22,8 @@ Part 1 -- A/B on the rebuild's state (always). shrink_bench_<backend>_zero_1024
                    over ALL ranks (guided,16): a new chunk's buffer is
                    allocated, first-touched and owned (slab owner, NUMA node)
                    by an arbitrary rank, unrelated to the ranks that use it
-                   afterwards. (The slice count, the rebuild's schedule and
-                   its slab recycling are fixed now: CHUNK_RECHUNK_SLICES,
-                   CHUNK_RECHUNK_SCHEDULE and CHUNK_RECHUNK_RECYCLE are gone,
-                   with dyn_1slice, dyn_static1 and dyn_norecycle, and the
-                   affinity mode with dyn_lazy: CHUNK_ALLOC_AFFINITY_EAGER is
-                   gone too.)
+                   afterwards. (The slice count, the rebuild's schedule, its slab
+                   recycling and the allocation affinity are not settings.)
     dyn_dryrun     --rechunk_dry_run         the advisor analyses, never moves
     dyn_noadvisor  --advisor_period 0        no advisor (stays at 64)
                    these two have no re-chunk: compare them with each other

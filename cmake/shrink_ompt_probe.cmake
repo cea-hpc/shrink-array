@@ -27,12 +27,26 @@ function(shrink_check_ompt_tool_loads)
       set(omp_tool "$ENV{OMP_TOOL}")
       unset(ENV{OMP_TOOL})
     endif()
+    # The runtime found by the probe's run is the one it linked: an rpath to it,
+    # as the build gives the library's own executables. Without it a library
+    # path that misses it (llvm 22 at the CEA: lib/x86_64-pc-linux-gnu, not
+    # x86_64-unknown-linux-gnu) stopped the run in the loader, read as a
+    # runtime that does not load the tool.
+    set(probe_rpath "")
+    foreach(lib IN LISTS OpenMP_CXX_LIBRARIES)
+      if(IS_ABSOLUTE "${lib}")
+        get_filename_component(dir "${lib}" DIRECTORY)
+        list(APPEND probe_rpath "-Wl,-rpath,${dir}")
+      endif()
+    endforeach()
+    list(REMOVE_DUPLICATES probe_rpath)
     try_run(probe_exit probe_compiles
       "${CMAKE_CURRENT_BINARY_DIR}/ompt_probe"
       "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ompt_probe.cpp"
       LINK_LIBRARIES OpenMP::OpenMP_CXX
-      LINK_OPTIONS ${ARGN}
-      COMPILE_OUTPUT_VARIABLE probe_log)
+      LINK_OPTIONS ${ARGN} ${probe_rpath}
+      COMPILE_OUTPUT_VARIABLE probe_log
+      RUN_OUTPUT_VARIABLE probe_run)
     if(had_omp_tool)
       set(ENV{OMP_TOOL} "${omp_tool}")
     endif()
@@ -47,6 +61,11 @@ function(shrink_check_ompt_tool_loads)
       # Not the runtime's verdict: keep the tool, the build will tell.
       message(STATUS "OMPT: the probe did not build, the runtime's loading of the tool is not checked")
       message(DEBUG "${probe_log}")
+      return()
+    endif()
+    if(probe_run MATCHES "error while loading shared libraries")
+      # The loader's verdict, not the runtime's: keep the tool, the build will tell.
+      message(STATUS "OMPT: the probe did not start (${probe_run}), the runtime's loading of the tool is not checked")
       return()
     endif()
     set(loads OFF)

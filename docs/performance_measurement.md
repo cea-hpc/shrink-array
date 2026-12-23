@@ -168,6 +168,54 @@ Python runners (`numa_launch.pinned_env`, `thread_speedup.py`) set it unless
 the environment names another. The cost: every waiting thread keeps its core
 busy -- a run sharing its cores (a build beside it) wants `passive`.
 
+### 2.6 What each `CHUNK_PHASES` costs with GCC
+
+`shrink_bench --mode perf`, chunks of 256, Turin (2 x 160 Zen 5 cores), GCC 16.1, threads bound close,
+`OMP_WAIT_POLICY=active`; December 2026, medians of 3 to 6 runs. The modes are those of
+[getting_started.md](getting_started.md), section 5.
+
+Memory, in GB, at 32 threads: the peak of the whole run (`ru_maxrss`), then the resident memory
+after the initial fill and at the end.
+
+| variant | mode | peak | after the fill | at the end |
+|---|---|---|---|---|
+| `zero_any` | `manual` | 5.1 | 2.2 | 5.0 |
+| | `auto` | 5.1 | 2.2 | 5.1 |
+| | `between` | **45.1** | 3.0 | 5.8 |
+| `zero_or_value` | `manual` | 23.3 | 18.5 | 22.8 |
+| | `auto` | 23.3 | 18.5 | 22.8 |
+| | `between` | **43.9** | 19.6 | 24.3 |
+| `zero` | `manual` | 49.4 | 42.6 | 48.2 |
+| | `auto` | 49.4 | 42.6 | 48.1 |
+| | `between` | 49.5 | 42.6 | 48.2 |
+
+Time, in seconds: the compute loop, then the whole program.
+
+| variant | mode | compute, 32 threads | whole, 32 | compute, 160 threads | whole, 160 |
+|---|---|---|---|---|---|
+| `zero_any` | `manual` | 16.2 | 21.4 | 5.9 | 7.8 |
+| | `auto` | 16.0 | 21.1 | 6.1 | 8.1 |
+| | `between` | 13.1 | 19.2 | 5.2 | 10.0 |
+| `zero_or_value` | `manual` | 15.6 | 21.9 | 5.9 | 10.0 |
+| | `auto` | 15.6 | 22.0 | 5.8 | 10.0 |
+| | `between` | 12.0 | 20.5 | 4.6 | 19.1 |
+| `zero` | `manual` | 12.4 | 18.1 | 4.6 | 8.2 |
+| | `auto` | 12.5 | 18.1 | 4.6 | 7.9 |
+| | `between` | 9.0 | 13.6 | 3.6 | 7.2 |
+
+`auto` costs what `manual` costs. `between` computes faster, but the benchmark fills every array in
+ONE region, which holds them uncompressed until it ends: that is most of the peak. The same fill in
+several regions, `zero_any` at 32 threads:
+
+| regions of the fill | 1 | 4 | 16 | 64 |
+|---|---|---|---|---|
+| peak with `between`, GB | 45.2 | 19.0 | 13.0 | 13.0 |
+
+What remains is two other regions of the benchmark, not split here: the fill of the struct arrays
+(8 GB written at once), then a reset that rewrites 167 million elements of most arrays in one region.
+In `between` the peak follows what the largest region writes, about 60 to 90 bytes per element here;
+the length of that reset is random, and other seeds gave 11 to 45 GB. `manual` stayed at 5 GB or less.
+
 ## 3. Recipes
 
 **The cost of the advisor on the same binary** (three rounds, averages):
@@ -242,15 +290,16 @@ python3 python/bimodal_probe.py --runs 12 -- $BIN --mode perf --no_io
   `CMakeCache.txt`. When in doubt, reconfigure in a fresh directory. To compare two
   builds, the command `ninja -C <build> -t commands <target>` shows the options actually
   used.
-- **A fresh build does not have the intended options**: `CHUNK_OPENMP` is `OFF` by default, and a benchmark without
-  OpenMP runs on a single core. Check `ldd $BIN | grep gomp`.
+- **A fresh build does not have the intended options**: `CHUNK_OPENMP` is `OFF` by default, and a serial
+  benchmark runs on a single core. Check the backend in the executable's name: `shrink_bench_omp_*`,
+  `shrink_bench_std_*` or `shrink_bench_serial_*`.
 - **The assembler is too old** for `-mcpu=native` with GCC 16 ("unknown architecture"):
   load recent `binutils`.
 - **A `std::vector` baseline initialised on one thread**: `std::vector<T> v(n)` writes its
   zeros from the constructing thread, so the creation is serial and every page sits on that
   thread's NUMA node; the parallel loops that follow read remote memory, and the chunked
-  arrays, which allocate nothing at creation, look faster than they are. `shrink_bench`'s
-  baseline zeroes in parallel instead (`examples/shrink_bench/baseline_vector.h`): keep it
+  arrays, which allocate nothing at creation, look faster than they are. `shrink_bench`
+  and the examples use a baseline zeroed in parallel (`examples/common/baseline_vector.h`): keep it
   when you add a phase or a type, and do not compare its creation times with runs made before
   that change.
 - **An array size computed as `int`**: 8 × 10⁹ overflows and becomes negative. The

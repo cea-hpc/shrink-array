@@ -42,6 +42,9 @@
 //             on the reverse range; then the same searches from every thread at
 //             once inside a parallel region.
 //   reverse   rbegin()/rend() read back the reversed content, rbegin()[k].
+//   bulk      for_each_value, for_each_span and read_range over the whole array,
+//             over sub-ranges around the boundaries, and by slices from every
+//             thread at once.
 //   sort      the recipe for the sort the iterator cannot do: a copy into a
 //             std::vector, std::sort, assign() back.
 //
@@ -54,7 +57,6 @@
 // tests run it at 1 and 8).
 
 #include <algorithm>        // std::lower_bound, std::sort, std::ranges::equal_range
-#include <cstdio>           // std::snprintf
 #include <initializer_list> // std::initializer_list (range-for over a braced list)
 #include <functional>       // std::greater
 #include <iterator>         // std::random_access_iterator, std::iterator_traits, std::distance
@@ -67,7 +69,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero*
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/range_ops.h"             // for_each_value / for_each_span / read_range (bulk-reads step)
@@ -149,11 +151,10 @@ double sorted_at(long index, long chunk_sz)
 
 /// @brief Write @p value(i) at every i in [0, @p count) from a parallel region, then
 ///        the between-region pass.
-/// @details A serial zero_any has no between-region pass (there is no region):
-///          its candidates wait for make_block_compression(), which a writer
-///          runs once its list is long enough -- a few dozen chunks never get
-///          there, and compress() only audits. The harness runs that pass
-///          itself there, as mark_path_validation does.
+/// @details Without OpenMP, a zero_any array also runs make_block_compression(): in
+///          aggressive mode finalize_parallel_phase() leaves the candidates queued, and a
+///          writer runs a pass only once its list is long enough, which a few dozen chunks
+///          never reach.
 template <typename Fn>
 void fill(Arr& arr, long count, Fn&& value)
 {
@@ -221,10 +222,9 @@ int check_premise(const Arr& arr, long count)
                     "compressed chunks",
                     folded, want);
     }
-    char msg[128];
-    std::snprintf(msg, sizeof msg, "%ld of %ld chunks folded (chunk_size=%ld)", folded,
-                  (count + chunk_sz - 1) / chunk_sz, chunk_sz);
-    return report.done(msg);
+    return report.done(
+        std::format("{} of {} chunks folded (chunk_size={})", folded, (count + chunk_sz - 1) / chunk_sz, chunk_sz)
+            .c_str());
 }
 
 /// @brief Sequential read, it[i] at every i, the distance.
@@ -404,9 +404,7 @@ int check_jumps(const Arr& arr, const std::vector<double>& ref)
         report.fail("std::advance(begin(), N - 1) reads {:g}, expected {:g}", *adv, ref.back());
     }
 
-    char msg[96];
-    std::snprintf(msg, sizeof msg, "%ld jumps read and stepped from, end() - 1, std::advance", count);
-    return report.done(msg);
+    return report.done(std::format("{} jumps read and stepped from, end() - 1, std::advance", count).c_str());
 }
 
 /// @brief Values present, between, below and above the range.
@@ -498,9 +496,7 @@ int check_searches(const Arr& arr, const std::vector<double>& ref)
             report.fail("{}({:g}) = {}, the std::vector gives {}", search_names[mismatch], query, got, want);
         }
     }
-    char msg[96];
-    std::snprintf(msg, sizeof msg, "%zu values x 11 searches agree with the std::vector", query_set.size());
-    return report.done(msg);
+    return report.done(std::format("{} values x 11 searches agree with the std::vector", query_set.size()).c_str());
 }
 
 /// @brief The same searches from every thread at once, inside a region.
@@ -715,9 +711,8 @@ int check_bulk_reads(const Arr& arr, const std::vector<double>& ref)
         report.fail("slices read with read_range from every thread at once differ from the reference");
     }
 
-    char msg[128];
-    std::snprintf(msg, sizeof msg, "%ld sub-ranges, both containers, T* and back_inserter, parallel slices", count);
-    return report.done(msg);
+    return report.done(
+        std::format("{} sub-ranges, both containers, T* and back_inserter, parallel slices", count).c_str());
 }
 
 /// @brief What the iterator cannot do in place, done on a copy.

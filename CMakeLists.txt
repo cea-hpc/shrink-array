@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.20)
 if(POLICY CMP0126)
     cmake_policy(SET CMP0126 NEW)
 endif()
-project(shrink_array VERSION 0.4.1 LANGUAGES CXX)
+project(shrink_array VERSION 0.5.0 LANGUAGES CXX)
 
 # Built on its own, or consumed by another project (add_subdirectory,
 # FetchContent)? PROJECT_IS_TOP_LEVEL says it from CMake 3.21; this is the same
@@ -24,7 +24,7 @@ option(SHRINK_ARRAY_BUILD_TESTS "Register the tests (include(CTest))" ${SHRINK_A
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(CHUNK_CHECK_OPTIM "Enable runtime invariant checks in release builds" OFF)
-option(CHUNK_FORCE_LEDGER "Keep the pool ledger active under OpenMP (off by default there: its global mutex serialises every alloc/free)" OFF)
+option(CHUNK_FORCE_LEDGER "Keep the pool ledger active in threaded builds (off by default there: its global mutex serialises every alloc/free)" OFF)
 
 # An emptied slab would otherwise keep its resident pages: the allocator never
 # unmaps a value slab (see the op/value aliasing note in tc_allocator.h), so the
@@ -77,17 +77,22 @@ option(CHUNK_SECOND_VALUE_INDEXED "zero_any: store second values as 4-byte ident
 # CHECK_OPTIM (option above) turns build_config::any_check on in a release
 # build (chunk/build_options.h).
 
-# CHUNK_MM_PROTECT: zero/zero_or_value's shared constant buffers (first_value, the second_value
-# region) are mprotect'ed read-only, so a stray write into a compressed chunk
-# faults at the culprit instead of corrupting a value shared by thousands of
-# chunks. A debugging build: one mprotect per buffer, and page-rounded slots.
-# Its code sits in `if constexpr (build_config::use_mm_protect)` branches of
-# class templates, which no other configuration instantiates -- compile_all.sh
-# builds it so they keep compiling.
-option(CHUNK_MM_PROTECT "Read-only (mprotect) constant buffers: a stray write to a compressed chunk faults" OFF)
+# CHUNK_MM_PROTECT: the first-value buffer an mmap'd page made read-only, instead
+# of a const array in .rodata. Every build already faults on a stray write into a
+# compressed chunk (the first-value and bool buffers are const, zero_or_value's
+# second-value blocks read-only mappings, zero_any's region PROT_NONE); this one
+# only isolates the first-value buffer on pages of its own. Its code sits in
+# `if constexpr (build_config::use_mm_protect)` branches of class templates,
+# which no other configuration instantiates -- compile_all.sh builds it so they
+# keep compiling.
+option(CHUNK_MM_PROTECT "First-value buffer in a read-only mapping of its own (every build faults on a stray write)" OFF)
 
 # CHUNK_STATS: compression statistics (chunk_stats.h), printed by Runtime::chunk_stats().
 option(CHUNK_STATS "Collect compression statistics (Runtime::chunk_stats())" OFF)
+
+# CHUNK_STD_ALLOC: the standard allocator instead of fast_allocators. Declared
+# here, not in chunk/: this file reads it too (whether to build fast_allocators).
+option(CHUNK_STD_ALLOC "Use standard allocator for chunk." OFF)
 
 # ── Sanitizer option ──────────────────────────────────────────────────────────
 set(CHUNK_SANITIZER "none" CACHE STRING "Sanitizer to enable: none, thread, address, undefined, token")
@@ -227,11 +232,14 @@ endif()
 # The flags of one C++ compiler are for C++ only: the C targets (formal/) build
 # with the system cc when only CXX is set (compile_all.sh: CXX=icpx, nvc++...),
 # and GCC rejects -fp-model=precise, -tp=host, -xHost...
-if(CMAKE_CXX_COMPILER_ID MATCHES "PGI")
+# nvc++ is NVHPC since CMake 3.20 (PGI was never matched: no -Kieee, non-IEEE
+# floating point in the checksum comparisons).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Kieee>)
 endif()
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+# Clang itself: not AppleClang, whose only standard library is libc++.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
 
     # OFF: the standard library is the one the compiler picks by itself
     # (libstdc++ on Linux). ON asked for a libc++ most installations of Clang
@@ -242,19 +250,30 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libc++")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -lc++ -lc++abi")
     else()
-        # The CEA default only where it exists: on a workstation an empty
-        # GCC_TOOLCHAIN_DIR leaves clang its own libstdc++ (the system one).
-        if(EXISTS "/ccc/products/gcc-15.2.0")
-            set(_chunk_default_gcc_toolchain "/ccc/products/gcc-15.2.0")
-        else()
-            set(_chunk_default_gcc_toolchain "")
-        endif()
+        # The default comes from the environment: scripts/site_env.sh sets
+        # CHUNK_GCC_TOOLCHAIN_DIR for the site (and for a GCC built under
+        # ~/opt). Unset or empty, clang keeps its own libstdc++ (the system
+        # one). It must be the installation itself, the directory holding
+        # lib/gcc: a prefix above it links nothing (crtbeginS.o and -lstdc++
+        # not found, every try_compile fails, and FindThreads stops the
+        # configure), hence the check below.
+        set(_chunk_default_gcc_toolchain "$ENV{CHUNK_GCC_TOOLCHAIN_DIR}")
         set(CHUNK_GCC_TOOLCHAIN_DIR "${_chunk_default_gcc_toolchain}" CACHE PATH "Path to GCC toolchain (empty: the driver's default)")
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libstdc++")
-        if(CHUNK_GCC_TOOLCHAIN_DIR AND NOT EXISTS "${CHUNK_GCC_TOOLCHAIN_DIR}")
-            # A cache made before this check (or copied from the CEA) would
-            # otherwise hide every standard header.
-            message(WARNING "CHUNK_GCC_TOOLCHAIN_DIR=${CHUNK_GCC_TOOLCHAIN_DIR} does not exist: using the driver's default")
+        # A -stdlib= already in CMAKE_CXX_FLAGS is the caller's (a parent project's,
+        # under add_subdirectory / FetchContent): it stays the only one. A second
+        # one after it would win, and compile the library against another standard
+        # library than the program's own files.
+        if(NOT CMAKE_CXX_FLAGS MATCHES "-stdlib=")
+            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -stdlib=libstdc++")
+        endif()
+        if(CMAKE_CXX_FLAGS MATCHES "--gcc-toolchain=")
+            # The caller's own, in CMAKE_CXX_FLAGS: a second one after it
+            # would win.
+        elseif(CHUNK_GCC_TOOLCHAIN_DIR AND NOT EXISTS "${CHUNK_GCC_TOOLCHAIN_DIR}/lib/gcc")
+            # A cache made before this check (or copied from the CEA), or a
+            # prefix above the installation, would otherwise hide every
+            # standard header or library.
+            message(WARNING "CHUNK_GCC_TOOLCHAIN_DIR=${CHUNK_GCC_TOOLCHAIN_DIR} holds no GCC installation (no lib/gcc): using the driver's default")
         elseif(CHUNK_GCC_TOOLCHAIN_DIR)
             set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} --gcc-toolchain=${CHUNK_GCC_TOOLCHAIN_DIR}")
         endif()
@@ -590,27 +609,39 @@ endif ()
 # The same directory for both, so that the profile of each object is found
 # under its own name (GCC names a .gcda after the object's path), and two
 # configurations never mix theirs.
-#   GCC        -fprofile-generate=<dir> -fprofile-update=prefer-atomic (the
-#              counters are shared by the threads: exact, but an instrumented
-#              run is several times slower in parallel), then -fprofile-use
+#   GCC        -fprofile-generate=<dir> -fprofile-update=<CHUNK_PGO_UPDATE>, then -fprofile-use
 #              -fprofile-partial-training: what the training did not run keeps
 #              its normal optimisation. A source changed since the profiles is
 #              a warning (coverage-mismatch), not an error: its stale profile
 #              is dropped, the build goes on.
-#   Clang, IntelLLVM  -fprofile-generate=<dir> writes .profraw files; USE merges
+#   Clang, IntelLLVM  -fprofile-generate=<dir> -fprofile-update=<CHUNK_PGO_UPDATE>
+#              writes .profraw files; USE merges
 #              them with llvm-profdata (from the compiler's directory first) into
 #              <dir>/merged.profdata at configure time, then -fprofile-use.
+# CHUNK_PGO_UPDATE: how the instrumented code updates its counters, which the
+# threads share. single (the default): plain increments, a few lost when two
+# threads hit the same counter at once -- what PGO reads is the branches'
+# proportions, which that does not move. atomic / prefer-atomic: exact, but
+# every branch of the hot code is an atomic on a line all the threads write:
+# on a 2x160-core Turin node, the fill of a 16-thread training run
+# (--multiply 0.25) took minutes instead of a second or two, and at 160
+# threads the fill of a --multiply 3 run had not ended after 20 minutes.
 # C (formal/) is left out, as for LTO. Debug or sanitizer builds: compile_all.sh
 # passes OFF.
+set(CHUNK_PGO_UPDATE "single" CACHE STRING "CHUNK_PGO=GENERATE: -fprofile-update= (single, atomic, prefer-atomic)")
+set_property(CACHE CHUNK_PGO_UPDATE PROPERTY STRINGS single atomic prefer-atomic)
 set(CHUNK_PGO "OFF" CACHE STRING "Profile-guided optimisation: OFF, GENERATE, USE (two passes, same build dir)")
 set_property(CACHE CHUNK_PGO PROPERTY STRINGS OFF GENERATE USE)
 set(CHUNK_PGO_DIR "${CMAKE_BINARY_DIR}/pgo-profile" CACHE PATH "Where CHUNK_PGO=GENERATE writes the profiles, and USE reads them")
 string(TOUPPER "${CHUNK_PGO}" _chunk_pgo)
+if(NOT CHUNK_PGO_UPDATE MATCHES "^(single|atomic|prefer-atomic)$")
+    message(FATAL_ERROR "CHUNK_PGO_UPDATE=${CHUNK_PGO_UPDATE}: expected single, atomic or prefer-atomic")
+endif()
 if(_chunk_pgo STREQUAL "GENERATE" OR _chunk_pgo STREQUAL "USE")
     set(_pgo_opts "")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         if(_chunk_pgo STREQUAL "GENERATE")
-            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=prefer-atomic")
+            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=${CHUNK_PGO_UPDATE}")
         else()
             file(GLOB_RECURSE _pgo_found "${CHUNK_PGO_DIR}/*.gcda")
             if(NOT _pgo_found)
@@ -622,7 +653,7 @@ if(_chunk_pgo STREQUAL "GENERATE" OR _chunk_pgo STREQUAL "USE")
         endif()
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|IntelLLVM")
         if(_chunk_pgo STREQUAL "GENERATE")
-            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=atomic")
+            set(_pgo_opts "-fprofile-generate=${CHUNK_PGO_DIR}" "-fprofile-update=${CHUNK_PGO_UPDATE}")
         else()
             get_filename_component(_cxx_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
             find_program(CHUNK_LLVM_PROFDATA llvm-profdata HINTS "${_cxx_dir}" "${_cxx_dir}/compiler")
@@ -798,6 +829,21 @@ if(NOT CHUNK_USE_MOLD STREQUAL "OFF" AND NOT _chunk_lto_lld)
     endif()
 endif()
 
+# ── -pipe: the assembly goes to the assembler through a pipe, not a /tmp file ─
+# By default gcc and clang write each unit's assembly to a file in TMPDIR (/tmp)
+# and the assembler reads it back. On a cluster node /tmp is often a tmpfs, held
+# in memory and charged to the job: a unity unit's .s is ~130 MB, several builds
+# write theirs at once, and the assembler can die of a SIGBUS on its input
+# ("Assembler messages: Internal error (Bus error)", seen with gcc 16.1 on a
+# cluster node; the same command alone does not reproduce it). With -pipe there
+# is no such file. Off by default (nothing to gain on a workstation);
+# scripts/compile_all_gnu.sh turns it on.
+option(CHUNK_COMPILE_PIPE "Pass -pipe to gcc/clang (no temporary assembly file in TMPDIR)" OFF)
+if(CHUNK_COMPILE_PIPE AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
+    add_compile_options(-pipe)
+    message(STATUS "Compile with -pipe (CHUNK_COMPILE_PIPE)")
+endif()
+
 # ── Compiler cache: use ccache when available ────────────────────────────────
 # A switch of branch (develop, cpp23, cpp26) or a pull that leaves the library
 # headers alone recompiles the unity units of shrink_bench and validation, one
@@ -968,8 +1014,9 @@ if(SHRINK_INTEL_LIBM AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
     # (34.6% of the zero_any_256 profile). INTEL_ICPX names one; otherwise the
     # newest match of INTEL_ICPX_GLOB is taken.
     set(CHUNK_INTEL_ICPX "" CACHE FILEPATH "icpx whose libimf to link when icpx is not in PATH (default: newest match of CHUNK_INTEL_ICPX_GLOB)")
-    set(CHUNK_INTEL_ICPX_GLOB "/ccc/products/icx-*/system/default/*/bin/icpx" CACHE STRING
-        "Where to look for an installed icpx when it is not in PATH (SHRINK_INTEL_LIBM)")
+    # The site's pattern comes from the environment (scripts/site_env.sh).
+    set(CHUNK_INTEL_ICPX_GLOB "$ENV{CHUNK_INTEL_ICPX_GLOB}" CACHE STRING
+        "Where to look for an installed icpx when it is not in PATH (SHRINK_INTEL_LIBM; default: $CHUNK_INTEL_ICPX_GLOB)")
     set(_shrink_icpx_used "${_shrink_icpx}")
     if(NOT _shrink_icpx)
         if(CHUNK_INTEL_ICPX AND EXISTS "${CHUNK_INTEL_ICPX}")
@@ -977,12 +1024,7 @@ if(SHRINK_INTEL_LIBM AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
         elseif(CHUNK_INTEL_ICPX_GLOB)
             file(GLOB _icpx_candidates LIST_DIRECTORIES false ${CHUNK_INTEL_ICPX_GLOB})
             if(_icpx_candidates)
-                if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.18)
-                    list(SORT _icpx_candidates COMPARE NATURAL ORDER DESCENDING)
-                else()
-                    list(SORT _icpx_candidates)
-                    list(REVERSE _icpx_candidates)
-                endif()
+                list(SORT _icpx_candidates COMPARE NATURAL ORDER DESCENDING)
                 list(GET _icpx_candidates 0 _shrink_icpx_used)
             endif()
         endif()
@@ -1184,6 +1226,7 @@ if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME check_tracked
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_tracked.py ${PROJECT_SOURCE_DIR})
     set_property(TEST check_tracked PROPERTY LABELS validation)
+    set_property(TEST check_tracked PROPERTY SKIP_RETURN_CODE 77) # outside git
     # The documentation matches the code, and the English and French versions
     # each other (scripts/check_docs.py).
     add_test(NAME check_docs
@@ -1205,7 +1248,7 @@ if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND Python3_Interpreter_FOUND)
                  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_doxygen.py
                          ${PROJECT_SOURCE_DIR} ${DOXYGEN_EXECUTABLE})
         set_property(TEST check_doxygen PROPERTY LABELS docs)
-        # 77: a Doxygen older than 1.9, which misreads the sources (the script says so).
+        # 77: a Doxygen older than 1.9.8, which misreads the sources (the script says so).
         set_property(TEST check_doxygen PROPERTY SKIP_RETURN_CODE 77)
     endif()
 endif()

@@ -38,6 +38,7 @@
 #include <utility>     // std::pair (find_motif)
 #include <vector>      // std::vector (the motif candidates, the scan buffer)
 
+#include "chunk/internal/immortal.h"              // reusable_thread_local (the pass's scratch containers)
 #include "chunk/internal/motif_region.h"          // pattern::MotifRegion
 #include "chunk/internal/relaxed_element.h"       // load_element_acquire (the offset)
 #include "chunk/internal/second_value_registry.h" // SecondValueTraits (the slot type), SecondValueRef
@@ -164,7 +165,7 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
     /// @brief How many motif candidates this thread's pass holds (classify_rank_candidates()).
     [[nodiscard]] static std::size_t motif_candidate_count() noexcept
     {
-        return motif_candidates_.size();
+        return motif_candidates().size();
     }
 
     /**
@@ -198,8 +199,18 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
     ///        and MotifRegion::find_or_admit() of classify_motif() and compress_to_motif().
     [[nodiscard]] std::pair<const T*, T> find_motif(ChunkElems size);
 
-    static inline thread_local std::vector<MotifCandidate> motif_candidates_; ///< This thread's pass's motif hits.
-    static inline thread_local std::vector<T>              motif_scratch_;    ///< The scan's normalised motif.
+    // reusable_thread_local(): a global array's pass can run from a static destructor, after
+    // the main thread's thread_local destructors (immortal.h).
+    /// @brief This thread's pass's motif hits.
+    static std::vector<MotifCandidate>& motif_candidates() noexcept
+    {
+        return internal::reusable_thread_local<std::vector<MotifCandidate>, Chunk>();
+    }
+    /// @brief The scan's normalised motif.
+    static std::vector<T>& motif_scratch() noexcept
+    {
+        return internal::reusable_thread_local<std::vector<T>, Chunk>();
+    }
 };
 
 } // namespace shrink_array::pattern

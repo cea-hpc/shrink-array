@@ -24,8 +24,8 @@
 // Every per-rank structure of the library (chunk allocators, compression-
 // candidate lists, deferred-op maps, writer and flush flags) is indexed by the
 // thread rank and sized once, for the thread capacity
-// (shrink_array::chunk_thread_capacity(): max(omp_get_max_threads(),
-// omp_get_num_procs()), or CHUNK_THREAD_CAPACITY): sized by
+// (shrink_array::chunk_thread_capacity(): the largest of omp_get_max_threads(),
+// omp_get_num_procs() and 256, raised by CHUNK_THREAD_CAPACITY): sized by
 // omp_get_max_threads() at that moment, an omp_set_num_threads() raising the
 // team afterwards would index past the end. A rank past the capacity is an
 // invariant failure.
@@ -35,11 +35,17 @@
 //   2. raises the team to the capacity and runs several regions of writes,
 //      compound operations, zero runs (compression candidates) and reads of
 //      elements other threads wrote, checked against a std::vector;
-//   3. re-runs itself with `--beyond`, which raises the team PAST the
+//   3. shrinks the team: writers of up to 8 ranks make every chunk zero, then
+//      the phase's compression pass runs on a team of one, which has to take
+//      the upper ranks' candidates too (no chunk left materialised);
+//   4. re-runs itself with `--beyond`, which raises the team PAST the
 //      capacity, and checks that the child stops with the invariant failure
 //      message rather than running on.
-// In a serial build there is no team to grow: step 2 runs single-threaded and
-// step 3 is skipped.
+// Without OpenMP (serial and std backends) the regions run on one thread: there
+// is no team to grow, and steps 3 and 4 are skipped (std backend: step 3 is
+// tbb_validation's, where the tasks TBB starts late leave the pass a smaller team).
+//
+// Exit 0 = every check holds, 1 otherwise.
 // ============================================================================
 
 #include <cstdio> // std::fflush, stdout
@@ -52,7 +58,7 @@
 #include "chunk/internal/pmp_chunk.h"    // chunk_pmp_set_num_threads, CHUNK_PMP_THREAD_CAPACITY
 #include "chunk/print.h"                 // shrink_array::println
 
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h" // release_chunk_pools
 #include "validation_harness.h"        // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h"        // Array, variant_name, begin_phase / end_phase
 
@@ -154,6 +160,36 @@ static long run_regions(Array<int>& arr, std::vector<int>& ra, Array<double>& da
     return fails;
 }
 
+/// Candidates queued by more ranks than the pass's team has: the writers' region takes
+/// num_threads(), the pass the default team, of one thread. Their chunks must fold at this
+/// phase end: left in the upper ranks' lists, they stay materialised until a larger team passes.
+template <typename T>
+[[maybe_unused]] static int check_shrunk_team(const char* label, int capacity) // OpenMP builds only
+{
+    // A power of two: each rank writes whole chunks.
+    const int  writers = capacity >= 8 ? 8 : (capacity >= 2 ? 2 : 1);
+    const long count   = 1L << 16;
+    Array<T>   arr(count);
+    set_team(1);
+    for (const bool zeros : {false, true})
+    {
+#pragma omp parallel num_threads(writers)
+        {
+            begin_phase();
+#pragma omp for schedule(static)
+            for (long i = 0; i < count; ++i)
+            {
+                arr[i] = zeros ? T(0) : static_cast<T>((i % 97) + 1);
+            }
+        }
+        end_phase();
+    }
+    const int left = arr.written_chunk_count();
+    println("[shrunk team, {}] {}: written by {} ranks, pass on 1 thread, {} chunk(s) left materialised", label,
+            left == 0 ? "OK" : "FAIL", writers, left);
+    return left == 0 ? 0 : 1;
+}
+
 /// Re-runs this executable with --beyond and checks that it stopped on the
 /// capacity invariant.
 [[maybe_unused]] static int check_beyond(const char* self) // OpenMP builds only
@@ -206,9 +242,11 @@ static int run_body(int argc, char** argv)
         return 1;
     }
 
-    // 3. Past the capacity: must stop with the invariant failure.
+    // 3. The team shrinks. 4. Past the capacity: must stop with the invariant failure.
     if constexpr (build_config::use_openmp)
     {
+        fails += check_shrunk_team<int>("int", capacity);
+        fails += check_shrunk_team<double>("double", capacity);
         fails += check_beyond(argv[0]);
     }
 

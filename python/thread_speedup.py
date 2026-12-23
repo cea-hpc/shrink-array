@@ -54,7 +54,9 @@ for this machine: vector, then zero / zero_or_value / zero_any in each size
 (--size narrows it), then the TBB bench of each (shrink_bench_tbb_<variant>_<size>,
 in std builds made with oneTBB); with --int64 their 64-bit declinations
 (shrink_bench_<backend>_*_int64_* and shrink_bench_tbb_*_int64_*, the only ones past
-INT_MAX elements: --multiply 2 and up).
+INT_MAX elements: --multiply 2 and up). --int64 turns the --exec short names
+into their int64 twins too (zero_any@dyn -> shrink_bench_<backend>_zero_any_int64_dyn,
+vector -> _vector_int64_perf); a full name or a glob is taken as given.
 
 --mode perf (the default) is the measurement: 1e9 elements x --multiply,
 --no_io. --mode check runs the correctness mode (5e6 elements, read back
@@ -63,7 +65,8 @@ scales, not how fast the library is. It runs in the oracle directory that
 bench_and_test.py generated for the target (--oracle-dir, default
 <bench_results>/<arch>/oracle/cmake-build-<target>), at the size the oracle
 was made: --multiply 1, no --no_io. The build root is --build-root, else
-$CHUNK_BUILD_ROOT (scripts/site_env.sh), else the repository; the
+$CHUNK_BUILD_ROOT, else $CCCWORKDIR/shrink-array when it exists (where
+scripts/site_env.sh builds on CCC machines), else the repository; the
 executable is looked up under
 <root>/cmake-build-<target>/<dir ending with this machine's arch, this system's first>/examples/shrink_bench/.
 
@@ -84,7 +87,7 @@ it exists and is not empty (default: speedup_<target>_merged_<date> next to the
 first DIR). Each DIR must hold a summary.csv. OUTDIR gets the rows of every
 summary.csv (sorted as a run sorts them: executable, then threads), the runs of
 every results.csv, and plot.gp and speedup.png written by the functions a run
-uses, the title naming the hosts merged (inti5012+inti5013+inti5014; "<n>
+uses, the title naming the hosts merged (node12+node13+node14; "<n>
 nodes" past four) instead of this machine; its meta.json lists the directories
 merged with their host, CPU and command. The speedups are copied, not
 recomputed: each is against its executable at its own run's first thread
@@ -104,6 +107,7 @@ import csv
 import datetime
 import glob
 import json
+import math
 import os
 import platform
 import re
@@ -163,6 +167,20 @@ def exe_name(spec, mode="perf"):
     if "@" in spec:
         base, size = spec.split("@", 1)
         return "%s_%s" % (base, size)
+    return spec
+
+
+def int64_spec(spec):
+    """--int64 on an --exec spec: zero_any@dyn -> zero_any_int64@dyn, vector ->
+    vector_int64_perf, tbb_zero@1024 -> tbb_zero_int64@1024. A spec already
+    int64, a full name, a path or a glob is left as it is."""
+    if "int64" in spec or os.sep in spec or spec.startswith("shrink_bench_") or any(c in spec for c in "*?["):
+        return spec
+    if spec == "vector":
+        return "vector_int64_perf"
+    if "@" in spec:
+        base, size = spec.split("@", 1)
+        return "%s_int64@%s" % (base, size)
     return spec
 
 
@@ -235,9 +253,16 @@ def default_oracle_dir(target):
 
 
 def build_root(arg):
+    """--build-root, else $CHUNK_BUILD_ROOT, else where scripts/site_env.sh puts
+    the trees when the shell does not export it: $CCCWORKDIR/shrink-array when
+    that directory exists (CCC machines: compile_all builds there), else the
+    repository."""
     for v in (arg, os.environ.get("CHUNK_BUILD_ROOT")):
         if v and v != ".":
             return os.path.abspath(os.path.expanduser(os.path.expandvars(v)))
+    work = os.environ.get("CCCWORKDIR", "")
+    if work and os.path.isdir(os.path.join(work, "shrink-array")):
+        return os.path.join(work, "shrink-array")
     return REPO
 
 
@@ -436,9 +461,42 @@ def fmt_hms(s):
 
 
 # --------------------------------------------------------------------- runs
-def run_one(exe, threads, bench_args, a, log_path):
+K_RE = re.compile(rb"^k : (\d+) ", re.M)
+
+
+def iter_max_of(bench_args):
+    """The bench's iteration count: --iter_max N among its arguments, else 2000
+    (examples/shrink_bench/bench_args.cpp)."""
+    for i, x in enumerate(bench_args):
+        if x == "--iter_max" and i + 1 < len(bench_args):
+            try:
+                return max(1, int(bench_args[i + 1]))
+            except ValueError:
+                pass
+    return 2000
+
+
+def last_iteration(log_path):
+    """The last "k : N" the bench printed in @p log_path (its tail), or None."""
+    try:
+        with open(log_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 65536))
+            ks = K_RE.findall(f.read())
+        return int(ks[-1]) if ks else None
+    except OSError:
+        return None
+
+
+RUN_EVENT_S = 30     # a run_progress record every this many seconds (shrink_gui's progress bars)
+
+
+def run_one(exe, threads, bench_args, a, log_path, ev=None, rep=1):
+    # `true`, set by the gcc modules of Grace, names no policy: libomp spreads the
+    # threads over the sockets under it (numa_launch.pinned_env). Read as close.
+    bind = os.environ.get("OMP_PROC_BIND", "").strip()
     env = dict(os.environ, OMP_NUM_THREADS=str(threads),
-               OMP_PROC_BIND=os.environ.get("OMP_PROC_BIND", "close"),
+               OMP_PROC_BIND="close" if bind.lower() in ("", "true") else bind,
                OMP_PLACES=os.environ.get("OMP_PLACES", "cores"),
                # numa_launch.pinned_env: libgomp's default wait policy put the
                # curves down past 128 threads on GH200.
@@ -447,19 +505,59 @@ def run_one(exe, threads, bench_args, a, log_path):
     # OMP_NUM_THREADS: left in the environment, it would pin every point.
     env.pop("CHUNK_NUM_THREADS", None)
     cmd = numa_prefix(a.numa, threads) + [exe] + bench_args
+    # The output goes to the log as it comes (tail -f follows a run), and a
+    # long run says every --progress seconds where it is (the bench's last
+    # "k : N" iteration): its [n/N] line comes only at its end.
+    name = os.path.basename(exe).replace("shrink_bench_", "")
+    iters = iter_max_of(bench_args)
     t0 = time.time()
-    try:
-        p = subprocess.run(cmd, env=env, cwd=a.workdir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           universal_newlines=True, timeout=a.timeout or None)
-        out, rc = p.stdout, p.returncode
-    except subprocess.TimeoutExpired as e:
-        out = e.stdout if isinstance(e.stdout, str) else (e.stdout or b"").decode("utf-8", "replace")
-        out += "\n[thread_speedup] TIMEOUT after %ss\n" % a.timeout
-        rc = "timeout"
-    wall = time.time() - t0
+    next_note = a.progress if a.progress > 0 else None
+    next_event = RUN_EVENT_S
+
+    def run_event(el, k=None):
+        if ev is not None:
+            ev.emit("run_progress", phase="speedup", exe=os.path.basename(exe), threads=threads, rep=rep,
+                    k=k, iters=iters, elapsed=round(el, 1))
     with open(log_path, "w") as f:
-        f.write("# cmd: OMP_NUM_THREADS=%d %s\n# rc: %s  wall: %.3f s\n" % (threads, " ".join(cmd), rc, wall))
-        f.write(out)
+        f.write("# cmd: OMP_NUM_THREADS=%d %s\n" % (threads, " ".join(cmd)))
+        f.flush()
+        p = subprocess.Popen(cmd, env=env, cwd=a.workdir, stdout=f, stderr=subprocess.STDOUT)
+        run_event(0.0)
+        rc = None
+        while rc is None:
+            try:
+                rc = p.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+            except BaseException:      # Ctrl-C, ...: the run does not outlive us
+                p.kill()
+                p.wait()
+                raise
+            if rc is not None:
+                break
+            el = time.time() - t0
+            if a.timeout and el > a.timeout:
+                p.kill()
+                p.wait()
+                rc = "timeout"
+                continue
+            k = None
+            if el >= next_event:
+                next_event += RUN_EVENT_S
+                k = last_iteration(log_path)
+                run_event(el, k)
+            if next_note is not None and el >= next_note:
+                next_note += a.progress
+                k = last_iteration(log_path) if k is None else k
+                where = ("  k %d/%d (%.0f %%)" % (k, iters, 100.0 * (k + 1) / iters)) if k is not None \
+                    else "  (set-up, no iteration yet)"
+                print("      ... %4d th  %-28s running for %s%s" % (threads, name, fmt_hms(el), where), flush=True)
+        wall = time.time() - t0
+        if rc == "timeout":
+            f.write("\n[thread_speedup] TIMEOUT after %ss\n" % a.timeout)
+        f.write("\n# rc: %s  wall: %.3f s\n" % (rc, wall))
+    with open(log_path, errors="replace") as f:
+        out = f.read()
     text = ANSI_RE.sub("", out)
     m = COMPUTE_RE.findall(text)
     mem = MEM_RE.findall(text)
@@ -467,6 +565,54 @@ def run_one(exe, threads, bench_args, a, log_path):
     return {"wall_s": wall, "compute_s": float(m[-1]) if m else None,
             "mem_mo": max(float(x) for x in mem) if mem else None, "rc": rc,
             "error": " / ".join(err[:2])}
+
+
+DEFAULT_ALPHA = 0.7   # time ~ threads^-alpha until the runs say better (ETA only)
+
+
+def scaling_alpha(points):
+    """The exponent alpha of wall ~ threads^-alpha between the fewest and the
+    most threads of @p points ({threads: wall}), clamped to [0, 1]; None with
+    a single thread count."""
+    ts = sorted(points)
+    if len(ts) < 2 or points[ts[0]] <= 0 or points[ts[-1]] <= 0:
+        return None
+    alpha = math.log(points[ts[0]] / points[ts[-1]]) / math.log(float(ts[-1]) / ts[0])
+    return min(1.0, max(0.0, alpha))
+
+
+def eta_seconds(rows, remaining):
+    """Seconds left for the @p remaining runs [(threads, exe name)], from the
+    wall times of the @p rows done. A run is estimated from its executable's
+    run at the nearest thread count, scaled by threads^-alpha (alpha: the
+    executable's own scaling so far, else the median of the others', else
+    DEFAULT_ALPHA); an executable not run yet, as the median of the others at
+    that thread count. The mean of the runs done was far off: the first runs
+    are the 1-thread ones, 10 to 300 times the longest of the last ones."""
+    by = {}
+    for r in rows:
+        by.setdefault(r["exe"], {}).setdefault(r["threads"], []).append(r["wall_s"])
+    pts = {e: {t: sum(w) / len(w) for t, w in d.items()} for e, d in by.items()}
+    alphas = {e: scaling_alpha(p) for e, p in pts.items()}
+    known = sorted(x for x in alphas.values() if x is not None)
+    alpha_all = known[len(known) // 2] if known else DEFAULT_ALPHA
+
+    def est(e, t):
+        p = pts[e]
+        if t in p:
+            return p[t]
+        alpha = alphas[e] if alphas[e] is not None else alpha_all
+        t0 = min(p, key=lambda x: abs(math.log(float(x) / t)))
+        return p[t0] * (float(t0) / t) ** alpha
+
+    total = 0.0
+    for t, e in remaining:
+        if e in pts:
+            total += est(e, t)
+        elif pts:
+            v = sorted(est(o, t) for o in pts)
+            total += v[len(v) // 2]
+    return total
 
 
 def summarize(rows, metric, tmin):
@@ -500,15 +646,32 @@ SUMMARY_HEADER = ["target", "exe", "threads", "ok_runs", "best_s", "median_s", "
                   "best_compute_s", "peak_mem_mo", "speedup", "efficiency"]
 
 
+class whole_file:
+    """open(path, "w") for a CSV written whole or not at all: to a file beside it,
+    renamed once complete (the job can be killed at any moment)."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __enter__(self):
+        self.f = open(self.path + ".tmp", "w", newline="")
+        return self.f
+
+    def __exit__(self, exc, *_):
+        self.f.close()
+        if exc is None:
+            os.replace(self.path + ".tmp", self.path)
+
+
 def write_csvs(outdir, a, rows, summary):
-    with open(os.path.join(outdir, "results.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "results.csv")) as f:
         w = csv.writer(f)
         w.writerow(RESULTS_HEADER)
         for r in rows:
             w.writerow([a.target, r["exe"], r["threads"], r["rep"], "%.4f" % r["wall_s"],
                         "" if r["compute_s"] is None else "%.4f" % r["compute_s"],
                         "" if r["mem_mo"] is None else "%.1f" % r["mem_mo"], r["rc"]])
-    with open(os.path.join(outdir, "summary.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "summary.csv")) as f:
         w = csv.writer(f)
         w.writerow(SUMMARY_HEADER)
         for row in summary:
@@ -682,7 +845,7 @@ def summary_rows(rows):
 
 
 def host_label(hosts):
-    """The hosts of a merge as the plot title names them: inti5012+inti5013
+    """The hosts of a merge as the plot title names them: node12+node13
     up to four, else "<n> nodes"."""
     short = list(dict.fromkeys(h.split(".")[0] for h in hosts if h))
     if not short:
@@ -766,12 +929,12 @@ def merge_main(argv):
     if os.path.isdir(outdir) and os.listdir(outdir):
         sys.exit("--merge: %s exists and is not empty (give another --out)" % outdir)
     os.makedirs(outdir, exist_ok=True)
-    with open(os.path.join(outdir, "summary.csv"), "w", newline="") as f:
+    with whole_file(os.path.join(outdir, "summary.csv")) as f:
         w = csv.writer(f)
         w.writerow(SUMMARY_HEADER)
         w.writerows(rows)
     if results is not None:
-        with open(os.path.join(outdir, "results.csv"), "w", newline="") as f:
+        with whole_file(os.path.join(outdir, "results.csv")) as f:
             w = csv.writer(f)
             w.writerow(RESULTS_HEADER)
             w.writerows(results)
@@ -825,8 +988,9 @@ def parse_args(argv=None):
     p.add_argument("--size", type=lambda v: [x for x in v.split(",") if x], default=None,
                    metavar="dyn,1024,...", help="--all-exec: these sizes only (default: %s)" % ",".join(SIZES))
     p.add_argument("--int64", action="store_true",
-                   help="--all-exec: the 64-bit declinations (shrink_bench_<backend>_*_int64_*), needed past INT_MAX "
-                        "elements (--multiply 2 and up); perf mode only")
+                   help="the 64-bit declinations (shrink_bench_<backend>_*_int64_*), needed past INT_MAX "
+                        "elements (--multiply 2 and up): for --all-exec, and for the --exec short names "
+                        "(zero_any@dyn -> zero_any_int64@dyn, vector -> vector_int64_perf); perf mode only")
     p.add_argument("--mode", choices=["perf", "check"], default="perf",
                    help="perf (default): the measurement. check: the correctness mode, run in the target's "
                         "oracle directory, --multiply 1 (see --oracle-dir)")
@@ -847,8 +1011,12 @@ def parse_args(argv=None):
                    help="auto: numactl --interleave over the nodes a run spans (numa_launch.py); "
                         "off (default): first touch, as the scalability guard")
     p.add_argument("--timeout", type=float, default=0, help="seconds per run, 0 = none (default)")
+    p.add_argument("--progress", type=float, default=300, metavar="S",
+                   help="every S seconds of a run, a line saying how long it has run and its bench "
+                        "iteration (default 300, 0 = none); the run's log fills as it goes (tail -f)")
     p.add_argument("--build-root", default=None,
-                   help="holds cmake-build-<target>/ (default $CHUNK_BUILD_ROOT, the repository)")
+                   help="holds cmake-build-<target>/ (default $CHUNK_BUILD_ROOT, "
+                        "$CCCWORKDIR/shrink-array when it exists, the repository)")
     p.add_argument("--out", default=None, help="output directory (default <CCC work or ~>/thread_speedup/speedup_<target>_<host>_<date>)")
     p.add_argument("--pool", default=None, metavar="ID",
                    help="share the executables with the other runs given the same ID (one batch job per node, "
@@ -905,9 +1073,16 @@ def main(argv=None):
             continue
         if os.sep not in spec and not spec.startswith("shrink_bench_"):
             spec = check_variant_label(spec, "--exec")    # chunk2a@dyn: refused
+            if a.int64:
+                spec = int64_spec(spec)                   # zero_any@dyn -> zero_any_int64@dyn
         name = exe_name(spec, a.mode)
         exe = find_exe(root, target, name)
         (execs.append((os.path.basename(exe), exe)) if exe else missing.append(shown_name(name)))
+    if a.int64:
+        narrow = [n for n, _ in execs if "int64" not in n]
+        if narrow:
+            print("warning: --int64, but these are not int64 executables (full name or glob, taken as "
+                  "given): %s" % ", ".join(narrow), file=sys.stderr)
     if a.all_exec:
         found = all_execs(root, target, a)
         if not found:
@@ -983,6 +1158,10 @@ def main(argv=None):
                    "date": datetime.datetime.now().isoformat(timespec="seconds")}, f, indent=1)
     rows, t_start, n_fail = [], time.time(), 0
     interrupted = False
+    # What is left to run, for the ETA: every planned run not done, less the
+    # executables another run of the pool took.
+    todo = [(r, t, name) for r in range(1, a.reps + 1) for t in ts for name, _ in execs]
+    taken_elsewhere = set()
 
     def runs():
         """(rep, threads, name, exe) in order; with --pool, an executable's
@@ -994,6 +1173,7 @@ def main(argv=None):
         for name, exe in execs:
             if not pool.claim(name):
                 total -= per_exe
+                taken_elsewhere.add(name)
                 continue
             for r in range(1, a.reps + 1):
                 for t in ts:
@@ -1004,11 +1184,11 @@ def main(argv=None):
     try:
         for i, (rep, t, name, exe) in enumerate(runs(), 1):
             log = os.path.join(logs, "%s__omp%d__r%d.log" % (name, t, rep))
-            r = run_one(exe, t, bench_args, a, log)
+            r = run_one(exe, t, bench_args, a, log, ev=ev, rep=rep)
             r.update(exe=name, threads=t, rep=rep)
             rows.append(r)
-            done = time.time() - t_start
-            eta = done / i * (total - i)
+            todo.remove((rep, t, name))
+            eta = eta_seconds(rows, [(tt, n) for _, tt, n in todo if n not in taken_elsewhere])
             tm = r["compute_s"] if a.metric == "compute_s" and r["compute_s"] is not None else r["wall_s"]
             status = ("%8.3f s" % tm) if r["rc"] == 0 else "FAIL rc=%s %s" % (r["rc"], why(r["rc"]) if isinstance(r["rc"], int) else "")
             if r["rc"] != 0:
@@ -1021,7 +1201,7 @@ def main(argv=None):
                     f.write(head.rstrip() + "\n" + ("  " + r["error"] + "\n" if r["error"] else "")
                             + "  full output: %s\n" % log)
                 ev.emit("error", phase="speedup", error_kind="RUN_FAIL", summary=head.rstrip()[:300])
-            ev.emit("progress", phase="speedup", done=i, total=total)
+            ev.emit("progress", phase="speedup", done=i, total=total, eta_s=round(eta, 1))
             print("[%d/%d] rep %d %4d th  %-28s %s%s   ETA %s (%d s)"
                   % (i, total, rep, t, name.replace("shrink_bench_", ""), status,
                      "  %.0f Mo" % r["mem_mo"] if r["mem_mo"] else "", fmt_hms(eta), eta), flush=True)

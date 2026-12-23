@@ -22,11 +22,9 @@
 // Guards ONE property: a chunk whose elements are ALL written back to a
 // constant is compressed by the library's own incremental path -- the write
 // marks it a candidate, the pass between two regions compresses it -- with
-// no compress() call from the application. compress() (compress_int) is the
-// audit pass of the check builds: it scans every chunk and compresses what
-// the incremental path left behind, so a program that relies on it sees no
-// leak in a check build and a run-long leak in a perf build. This harness
-// never calls it: what it counts after a region is what a perf build keeps.
+// no compress() call from the application. compress() also scans the whole
+// array for the uniform chunks no write queued: it would hide a chunk the
+// incremental path left behind. This harness never calls it.
 //
 // WHAT IT EXERCISES
 //
@@ -39,7 +37,7 @@
 //      constant (nor uniform: zero_any would take a uniform run as its
 //      second value), and no write ever moved it from one constant to the other.
 //      A pre-check accepting only the constant-to-constant transition
-//      leaves this chunk materialised for the run.
+//      would leave this chunk materialised.
 //
 //   B  the second constant everywhere (a fresh chunk goes first value -> second value:
 //      a constant-to-constant transition), then a plain value,
@@ -52,6 +50,11 @@
 //      read-back of every element. The first 0 written over a materialised
 //      chunk of such an array must find its candidate list.
 //
+//   D  the second constant everywhere, then `+= 0.0` everywhere; the first,
+//      then `-= 0.0`: compound writes that change nothing. They must leave
+//      the chunks folded: with old == new, nothing would queue a chunk they
+//      materialised.
+//
 //   What is expected depends on the variant: zero has no second
 //   constant, so its runs of 1.0 or 7.0 stay materialised; zero_any picks a
 //   second value per chunk, so its runs of 7.0 compress even with nothing
@@ -61,10 +64,11 @@
 //
 //   Same brackets as compress_roundtrip_validation: begin_parallel_phase() by every
 //   thread inside the region, finalize_parallel_phase() outside it -- that
-//   last one is the pass this harness relies on in a GNU build (under OMPT
-//   the callbacks run it, serially the counters compress inline). At 1
-//   thread and at 8, as the other harnesses: the answer must not depend on
-//   the team.
+//   last one is the pass this harness relies on where the program makes the
+//   phase calls (the library runs it itself under OMPT and with
+//   CHUNK_PHASES=auto; serially zero and zero_or_value compress inline, by
+//   their counters). At 1 thread and at 8, as the other harnesses: the answer
+//   must not depend on the team.
 //
 // EXIT STATUS: 0 when every count matches, 1 otherwise.
 
@@ -73,13 +77,12 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero*
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/phases.h"                // begin_parallel_phase / finalize_parallel_phase
 #include "chunk/print.h"                 // shrink_array::println
 
-// Defined by every executable of the library (the fast allocator reads it).
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
 
@@ -113,15 +116,11 @@ static int materialised(const Array<double>& arr)
 
 /// @brief One region writing every element, then the between-region pass.
 ///
-/// A serial zero_any has no between-region pass at all (there is no region):
-/// its candidates queue until make_block_compression() -- the pass a writer
-/// runs once its list is long enough, and resize() runs -- consumes them,
-/// and a hundred candidates never reach that length. The harness runs that
-/// pass itself there: it consumes the candidate lists, so a chunk the write
-/// path failed to queue still shows as materialised, which is the property
-/// here. Every OpenMP build compresses at finalize_parallel_phase(), zero_any
-/// included (zero_any::Chunk::compress_queued runs the writers' pass rank
-/// by rank when no OMPT callback does it).
+/// Without OpenMP, a zero_any array also runs make_block_compression(): in aggressive
+/// mode finalize_parallel_phase() leaves the candidates queued, and a writer runs a
+/// pass only once its list is long enough, which a hundred candidates never reach. It
+/// consumes the candidate lists alone, so a chunk the write path failed to queue still
+/// shows as materialised, which is the property here.
 template <typename Fn>
 static void phase(Array<double>& arr, int count, Fn&& body)
 {
@@ -249,6 +248,22 @@ int run(int /*argc*/, char** /*argv*/)
         }
         arr_c.clear();
         other.clear();
+    }
+
+    // D: compound writes that leave every element as it is, on chunks folded
+    // to either constant: nothing to write, so nothing may be materialised.
+    {
+        Array<double> arr_d(count);
+        maybe_set_second_value(arr_d, 1.0);
+        phase(arr_d, count, [&](int i) { arr_d[i] = 1.0; });
+        fails += check("D", "second", arr_d, Kind::declared);
+        phase(arr_d, count, [&](int i) { arr_d[i] += 0.0; });
+        fails += check("D", "second+=0", arr_d, Kind::declared);
+        phase(arr_d, count, [&](int i) { arr_d[i] = 0.0; });
+        fails += check("D", "first", arr_d, Kind::first);
+        phase(arr_d, count, [&](int i) { arr_d[i] -= 0.0; });
+        fails += check("D", "first-=0", arr_d, Kind::first);
+        arr_d.clear();
     }
 
     // The library's own teardown, as in the other harnesses.

@@ -17,10 +17,12 @@
 #pragma once
 
 #include <cstddef> // std::size_t
+#include <cstdint> // std::uint64_t
 #include <vector>  // std::vector
 
 #include "chunk/bit.h"                           // is_bool_like_v: bool and Bit share the bool path
 #include "chunk/config.h"                        // build_config::threaded, chunk_config::chunk_dynamic
+#include "chunk/internal/immortal.h"             // internal::LazyImmortal
 #include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_THREAD_CAPACITY (max_thr)
 #include "chunk/internal/second_value_info.h"    // SecondValueInfo (ArrayInfo)
 #include "chunk/internal/type_state_interface.h" // TypeStateInterface
@@ -55,10 +57,7 @@ struct CompressionManager;
  *            own affinity, the single compression sweep, and the overrides of
  *            TypeStateInterface.
  *
- *          The static members of the bases are named through this class as
- *          before (TypeState<ChunkT, T>::get_reuse_list(...)).
- *
- * @tparam ChunkT chunk variant template (zero, zero_or_value or zero_any)
+ * @tparam ChunkT chunk variant template (zero, zero_or_value, zero_any or pattern)
  * @tparam T       stored element type
  */
 template <template <typename> class ChunkT, typename T>
@@ -92,6 +91,11 @@ class TypeState final : public virtual TypeStateInterface,
     {
         return Candidates::have_candidates(n_thr);
     }
+    /// @brief CompressCandidates::count_candidates().
+    [[nodiscard]] std::size_t queued_candidates(int n_thr) const override
+    {
+        return Candidates::count_candidates(n_thr);
+    }
     /// @brief CompressCandidates::compress_pass().
     void run_compress_pass(bool apply) override
     {
@@ -120,8 +124,9 @@ class TypeState final : public virtual TypeStateInterface,
     ///        serially by sweep_prepare().
     std::vector<const SecondValueInfo<T>*> sweep_array_infos_;
 
-    /// @brief Slab byte budget seen at the last register_chunk_size(); what
-    ///        register_alloc_key() hands to the keyed allocator sets.
+    /// @brief Slab byte budget seen at the last register_chunk_size() or
+    ///        init_allocators(); what register_alloc_key() hands to the keyed
+    ///        allocator sets.
     static inline int registered_block_size_ = 0;
 
     static inline long total_chunk_create{0};
@@ -130,7 +135,7 @@ class TypeState final : public virtual TypeStateInterface,
     /**
      * @brief Captures the thread capacity once, at construction.
      *
-     * @note max_thr is the process-wide thread capacity: every per-thread
+     * @note max_thr_ is the process-wide thread capacity: every per-thread
      *       container has a slot for any rank, even of a team raised later.
      */
     TypeState()           = default;
@@ -169,12 +174,14 @@ class TypeState final : public virtual TypeStateInterface,
     /// @brief Recompute the candidate-list length that triggers a compression pass.
     static void compute_size_max_number_of_chunk_to_check_compress();
 
-    /// @brief Add @p count to the running total of chunks created (statistics).
+    /// @brief Add @p count to the running total of live chunks (the base of the
+    ///        compression threshold and the reuse budget).
     static void inc_total_chunk_create(int count) noexcept
     {
         total_chunk_create += count;
     }
-    /// @brief Subtract @p count from the running total of chunks created (statistics).
+    /// @brief Subtract @p count from the running total of live chunks (the base of
+    ///        the compression threshold and the reuse budget).
     static void dec_total_chunk_create(int count) noexcept
     {
         total_chunk_create -= count;
@@ -187,14 +194,34 @@ class TypeState final : public virtual TypeStateInterface,
     }
 
     /// @brief Everything an array with its own affinity key needs, in one call
-    ///        (sequential, from rebuild_storage once chunk_count is known): its
+    ///        (sequential, from ArrayChunkCore::assign_alloc_key()): its
     ///        allocator set at (key, size), its per-rank reuse lists, and their
     ///        budget chunk_count / (factor_div x threads).
-    /// @note Dynamic OpenMP fast-alloc builds only; a no-op elsewhere.
+    /// @note Dynamic threaded fast-alloc builds only; a no-op elsewhere.
     /// @return true when the keyed set, lists and budget exist; false otherwise
     ///         (no slab budget yet, or no dynamic registry) -- the caller must
     ///         then stay on key 0.
     [[nodiscard]] static bool register_alloc_key(unsigned int key, unsigned int size, int chunk_count);
+
+    /// @brief The reverse of register_alloc_key(), once the array has left (key, size) --
+    ///        re-chunked, cleared or destroyed -- and the drain has run.
+    /// @details Without it each re-chunk of a large array leaves a set of allocators and
+    ///          lists per rank for the life of the process, which every later drain and trim
+    ///          walks. A set that still holds a block (parked with no slab to claim
+    ///          it, or its release deferred for a reader) is kept, and tried again at the next
+    ///          call. Sequential, as register_alloc_key(); takes the cold-path lock.
+    static void retire_alloc_key(unsigned int key, unsigned int size);
+    /// @brief retire_alloc_key() for a caller inside a region, where a set cannot be
+    ///        destroyed: (key, size) is left for the next retire_alloc_key() to try.
+    ///        Takes the cold-path lock.
+    static void retire_alloc_key_later(unsigned int key, unsigned int size);
+
+  private:
+    /// @brief Destroys the set if nothing is left in it. @return false if it is kept.
+    [[nodiscard]] static bool try_retire_alloc_key(unsigned int key, unsigned int size);
+
+    /// @brief The sets (keyed_index()) retire_alloc_key() had to keep.
+    static inline constinit internal::LazyImmortal<std::vector<std::uint64_t>> keys_to_retire_;
 };
 
 } // namespace shrink_array

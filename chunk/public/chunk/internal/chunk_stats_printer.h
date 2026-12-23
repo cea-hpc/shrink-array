@@ -20,11 +20,78 @@
 #include <iostream> // std::ostream
 #include <sstream>  // std::stringstream
 #include <string>   // std::string, std::to_string
-#include <stdio.h>  // fileno: POSIX, not declared by <cstdio>
-#include <unistd.h> // isatty
+
+#include "chunk/log.h"                 // logging::enabled, CHUNK_LOG_ALWAYS (the end-of-life census)
+#include "chunk/internal/term_color.h" // tc
 
 namespace shrink_array
 {
+
+/// @brief Whether an array's end-of-life census is written: CHUNK_LOG lets
+///        channel compress through at level info (`CHUNK_LOG=compress=info`).
+/// @details Off by default (docs/environment_variables.md): the census scans
+///          every materialised chunk, and a program that builds work arrays in
+///          a loop would get one line for each.
+[[nodiscard]] inline bool exit_census_shown() noexcept
+{
+    return logging::enabled(logging::Channel::compress, logging::Level::info);
+}
+
+/**
+ * @brief Run an array's end-of-life census and, when it is shown, hand its
+ *        lines to the log (channel compress, level info).
+ * @details @p print is the array's print_compression_stats(std::ostream&): it
+ *          counts, feeds the CHUNK_STATS counters and formats. The text goes
+ *          through the log rather than to stdout, so it follows CHUNK_LOG_FILE
+ *          and the program's sink; the colour sequences, chosen for a
+ *          terminal on stdout, are dropped. The caller decides whether the
+ *          census runs at all (exit_census_shown(), or a CHUNK_STATS build).
+ *          noexcept: this runs from destructors, and a log line that cannot be
+ *          formatted (std::bad_alloc) is given up, never std::terminate().
+ * @param print called once with the stream the census is written to.
+ */
+template <typename Print>
+void exit_census(Print&& print) noexcept
+{
+    try
+    {
+        std::ostringstream text;
+        print(text);
+        if (!exit_census_shown())
+        {
+            return; // a CHUNK_STATS build: the counters were what was wanted
+        }
+        const std::string all = text.str();
+        std::string       line;
+        for (std::size_t i = 0; i <= all.size(); ++i)
+        {
+            if (i == all.size() || all[i] == '\n')
+            {
+                if (!line.empty())
+                {
+                    CHUNK_LOG_ALWAYS(compress, "{}", line);
+                }
+                line.clear();
+            }
+            else if (all[i] == '\033')
+            {
+                // An SGR sequence, ESC [ ... m: skipped up to its final byte.
+                while (i < all.size() && all[i] != 'm')
+                {
+                    ++i;
+                }
+            }
+            else
+            {
+                line += all[i];
+            }
+        }
+    }
+    catch (...) // NOSONAR(cpp:S2738): a log line, given up whatever failed
+    {
+        // Nothing to undo: the line is only lost.
+    }
+}
 
 /// @brief Formatted per-array compression stats, shared by zero / zero_or_value /
 ///        zero_any.
@@ -72,16 +139,15 @@ inline void print_formatted_chunk_stats(std::ostream&      os,
     const double pct_t1    = 100.0 * n_t1 / chunk_count;
     const double pct_cross = (n_cross >= 0) ? 100.0 * n_cross / chunk_count : 0.0;
 
-    // Automatic colour-support detection (disabled when output is redirected to a file).
-    const bool use_color = isatty(fileno(stdout)) != 0;
-
-    const std::string reset  = use_color ? "\033[0m" : "";
-    const std::string bold   = use_color ? "\033[1m" : "";
-    const std::string grey   = use_color ? "\033[90m" : "";
-    const std::string red    = use_color ? "\033[31m" : "";
-    const std::string yellow = use_color ? "\033[33m" : "";
-    const std::string green  = use_color ? "\033[32m" : "";
-    const std::string cyan   = use_color ? "\033[36m" : "";
+    // The shared colours (term_color.h): empty when stdout is not a terminal. As
+    // std::string, for the verdict's `colour + text` concatenations.
+    const std::string reset  = tc.reset;
+    const std::string bold   = tc.bold;
+    const std::string grey   = tc.grey;
+    const std::string red    = tc.red;
+    const std::string yellow = tc.yellow;
+    const std::string green  = tc.green;
+    const std::string cyan   = tc.cyan;
 
     // ── Verdict 1: is this variant worth it vs a plain std::vector? ───────────
     // A std::vector stores every element; the chunk store only pays off when a
@@ -135,7 +201,7 @@ inline void print_formatted_chunk_stats(std::ostream&      os,
                                       : cyan + "zero useful vs std::vector" + reset;
     }
 
-    // Write everything into a local stringstream first, to guarantee thread-safety.
+    // Built in a local stream, then written to `os` in one insertion.
     std::stringstream ss;
     const auto        sflags = ss.flags();
     const auto        sprec  = ss.precision();
@@ -183,11 +249,9 @@ inline void print_formatted_chunk_stats(std::ostream&      os,
 
     ss << '\n';
 
-    // Restore the local stream's state.
     ss.flags(sflags);
     ss.precision(sprec);
 
-    // Write it all at once (atomic with respect to other threads).
     os << ss.str();
 }
 

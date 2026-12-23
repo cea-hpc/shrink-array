@@ -19,8 +19,8 @@
 // The reference files' codecs. zstd (BENCH_ZSTD, set by CMake when it finds
 // libzstd) writes them: about 150 times faster than bzip2 at the same size on
 // these mostly-zero arrays. bzip2 (BZIP2, on by default) writes them without
-// zstd, and reads back a .bz2 written before. The codec follows the file's
-// extension, so an oracle of either kind is read by either build that links it.
+// zstd. The codec follows the file's extension, so an oracle of either kind is
+// read by any build that links its codec.
 
 #include <cstddef>  // std::size_t
 #include <cstdlib>  // std::abort
@@ -168,6 +168,16 @@ bool is_zst(const std::string& name)
 {
     return name.ends_with(compressed_zstd_suffix);
 }
+
+/// @brief Abort: @p file needs a codec this build has not (libzstd / bzip2).
+/// @details Each branch of compress_file() / decompress_file() calls it in the
+///          #else of its own codec, so that no build has code after a branch
+///          that every codec ends with a return (Coverity: structurally dead code).
+[[noreturn]] [[maybe_unused]] void no_codec(const char* what, const std::string& file)
+{
+    std::cerr << what << ' ' << file << ": this build has not its codec (libzstd / bzip2)\n";
+    std::abort();
+}
 } // namespace
 
 void compress_file(const std::string& source_file, const std::string& dest_file)
@@ -176,18 +186,18 @@ void compress_file(const std::string& source_file, const std::string& dest_file)
     {
 #ifdef BENCH_ZSTD
         zstd_compress(source_file, dest_file);
-        return;
+#else
+        no_codec("Cannot write", dest_file);
 #endif
     }
     else
     {
 #ifdef BZIP2
         bzip2_compress(source_file, dest_file);
-        return;
+#else
+        no_codec("Cannot write", dest_file);
 #endif
     }
-    std::cerr << "Cannot write " << dest_file << ": this build has not its codec\n";
-    std::abort();
 }
 
 void decompress_file(const std::string& source_file, const std::string& dest_file)
@@ -196,18 +206,17 @@ void decompress_file(const std::string& source_file, const std::string& dest_fil
     {
 #ifdef BENCH_ZSTD
         zstd_decompress(source_file, dest_file);
-        std::cout << "Successful decompression : " << source_file << " -> " << dest_file << std::endl;
-        return;
+#else
+        no_codec("Cannot read", source_file);
 #endif
     }
     else
     {
 #ifdef BZIP2
         bzip2_decompress(source_file, dest_file);
-        std::cout << "Successful decompression : " << source_file << " -> " << dest_file << std::endl;
-        return;
+#else
+        no_codec("Cannot read", source_file);
 #endif
     }
-    std::cerr << "Cannot read " << source_file << ": this build has not its codec (libzstd / bzip2)\n";
-    std::abort();
+    std::cout << "Successful decompression : " << source_file << " -> " << dest_file << std::endl;
 }

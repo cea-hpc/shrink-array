@@ -29,14 +29,13 @@
 
 #include "chunk/internal/chunk_size_scan.h"   // the declarations these bodies belong to
 #include "chunk/bit.h"                        // is_bool_like_v, is_packed_bit_v
-#include "chunk/config.h"                     // chunk_config::use_zero_or_value
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_NUM_THREADS (the parts per thread), pmp::team
 #include "chunk/internal/bit_words.h"         // bits::scan_range, bits::Uniform, bits::WordT
 #include "chunk/internal/chunk_size_policy.h" // shrink_array::const_buffer_size, is_valid_chunk_size
-#include "chunk/internal/chunk_traits.h"      // is_zero_any_family_v, has_motif_state_v (pattern::Array)
-#include "chunk/internal/element_access.h"    // internal::as_words: Bit sub-blocks scanned by word
-#include "chunk/internal/relaxed_element.h"   // load_element_relaxed (a motif chunk's offset)
-#include "chunk/internal/same_value.h"        // same_value
+#include "chunk/internal/chunk_traits.h" // is_zero_any_family_v, is_zero_or_value_chunk_v, has_motif_state_v (pattern::Array)
+#include "chunk/internal/element_access.h"  // internal::as_words: Bit sub-blocks scanned by word
+#include "chunk/internal/relaxed_element.h" // load_element_relaxed (a motif chunk's offset)
+#include "chunk/internal/same_value.h"      // same_value
 
 namespace shrink_array::internal
 {
@@ -56,7 +55,8 @@ ChunkSizeScan<Arr>::ChunkSizeScan(const Arr& arr, const Options& opt)
 {
     // zero_or_value and the zero_any family: the array's second value, when
     // designated (otherwise only first_value: the conservative answer).
-    if constexpr ((chunk_config::use_zero_or_value || is_zero_any_family_v<ChunkT>) && requires { arr.second_value(); })
+    if constexpr ((is_zero_or_value_chunk_v<ChunkT> || is_zero_any_family_v<ChunkT>) &&
+                  requires { arr.second_value(); })
     {
         second_value_     = arr.second_value();
         has_second_value_ = !same_value(second_value_, first_value_);
@@ -114,13 +114,14 @@ int ChunkSizeScan<Arr>::second_value_index([[maybe_unused]] const Arr& arr)
 {
     // bool / Bit: one second value, `true`, no index -- get_idx_second_value()
     // aborts for them; classify() asks the unindexed is_second_value().
-    // A zero_any-family array in a zero_or_value build (pattern::Array): no
-    // index, the zero_any branches of classify().
-    if constexpr (chunk_config::use_zero_or_value && !is_zero_any_family_v<ChunkT> && !is_bool_like_v<T>)
+    // The chunk type, not chunk_config::use_zero_or_value: a build may hold
+    // zero::Array and the zero_any family (pattern::Array) beside zero_or_value::Array;
+    // they have no index (the zero_any branches of classify(), or zero's).
+    if constexpr (is_zero_or_value_chunk_v<ChunkT> && !is_bool_like_v<T>)
     {
         return arr.get_idx_second_value();
     }
-    else if constexpr (chunk_config::use_zero_or_value && !is_zero_any_family_v<ChunkT>)
+    else if constexpr (is_zero_or_value_chunk_v<ChunkT>)
     {
         return 0;
     }
@@ -134,7 +135,7 @@ template <typename Arr>
 bool ChunkSizeScan<Arr>::compressible_value([[maybe_unused]] const T& elem) const
 {
     // zero_any: any uniform value is compressible (compress() registers it per
-    // chunk, find_or_set). Do not apply the first_value gate below to it: the
+    // chunk, find_or_register_second_value). Do not apply the first_value gate below to it: the
     // finer rows would miss every other uniform sub-block, and a costly
     // coarsening could never look worse than refining back.
     // The family, not the build: pattern::Array in a zero_or_value build too.
@@ -179,7 +180,7 @@ int ChunkSizeScan<Arr>::classify(const ChunkT& chunk, const void*& key) const
             return kind_second_value;
         }
     }
-    else if constexpr (chunk_config::use_zero_or_value)
+    else if constexpr (is_zero_or_value_chunk_v<ChunkT>)
     {
         bool is_second = false;
         if constexpr (is_bool_like_v<T>)
@@ -237,7 +238,7 @@ void ChunkSizeScan<Arr>::add_counts(std::vector<int64_t>& to, const std::vector<
     {
         if (from[i] != 0)
         {
-            // Relaxed, as `omp atomic` was.
+            // Relaxed: only the sums matter, read once the team has met.
             std::atomic_ref<int64_t>(to[i]).fetch_add(from[i], std::memory_order_relaxed);
         }
     }
@@ -372,7 +373,7 @@ void ChunkSizeScan<Arr>::merge_parts()
     sampling_ = any_sampled_ && mat0_ > 0;
     if (sampling_)
     {
-        // At least one chunk read: max_mat_scans = 0 (or less) divided by zero here.
+        // At least one chunk read: max_mat_scans = 0 (or less) would divide by zero.
         const int64_t max_scans = std::max<int64_t>(opt_.max_mat_scans, 1);
         stride_                 = mat0_ > max_scans ? (mat0_ + max_scans - 1) / max_scans : 1;
     }
@@ -581,7 +582,7 @@ bool ChunkSizeScan<Arr>::window_value(int64_t a0, int64_t a1, int64_t chunk_idx,
         ok = part_value(cc, p0, p1, chunk_idx, runs, part);
         if (ok && has_v)
         {
-            ok = part == val;
+            ok = same_value(part, val);
         }
         val   = part;
         has_v = true;

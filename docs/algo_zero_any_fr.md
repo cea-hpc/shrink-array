@@ -19,12 +19,14 @@ uniforme à 3,5 et son voisin uniforme à −1 sont tous les deux compressés, s
 | état | type (1 octet par chunk) | `values` pointe vers |
 |---|---|---|
 | compressé à zéro | 0 | le tampon constant partagé `first_value_buffer_` |
-| compressé à une seconde valeur | 1 | le tableau partagé du **registre** rempli de cette valeur (§3) |
+| compressé à une seconde valeur | 1 | l'**identifiant** de cette valeur dans le registre (§3) |
 | matérialisé | — | un tampon propre au chunk |
 
 Un chunk compressé à une seconde valeur ne possède donc pas de tampon : il pointe vers un
-tableau en lecture seule, partagé par **tous** les chunks, de tous les tableaux du même type,
-qui ont cette valeur. La lecture est exactement celle des autres variantes.
+identifiant, partagé par **tous** les chunks, de tous les tableaux du même type,
+qui ont cette valeur. Rien n'y est stocké : une lecture teste si `values` tombe dans la région du
+registre et, si oui, prend la valeur dans la table du registre. Les autres variantes n'ont pas ce test.
+`bool` fait exception : sa seule seconde valeur, `true`, a un vrai tableau partagé.
 
 La bibliothèque : `shrink_array::zero_any` (elle définit `CHUNK_VARIANT_ZERO_ANY`). Code : `chunk/internal/zero_any_chunk.h`, `chunk/zero_any_array.h`,
 `internal/zero_any_chunk_inline.h`, `internal/zero_any_array_inline.h`, `internal/zero_any_proxy.h`,
@@ -41,7 +43,7 @@ Chaque tableau a, indexées par son numéro (`array_id`), trois lignes d'une ent
 | `candidate_flags` | 1 octet | « déjà en liste de compression » |
 
 Avec l'option CMake **`CHUNK_SECOND_VALUE_INDEXED`** (désactivée par défaut), l'emplacement de
-seconde valeur des types de plus de 4 octets contient l'**identifiant** du tableau du registre
+seconde valeur des types de plus de 4 octets contient l'**identifiant** de la valeur dans le registre
 (4 octets) au lieu de la valeur (8 pour un `double`, 16 pour un complexe) : −3,8 % de mémoire
 sur le run de référence de 50 millions de chunks, mais +3 % de temps d'écriture (une lecture
 dépendante de plus à chaque écriture d'un chunk matérialisé). À réserver aux calculs limités
@@ -59,7 +61,7 @@ l'ancien stockage derrière lui : 3,5 Go sur le banc, avec 15 tableaux rechunké
 ## 3. Le registre des secondes valeurs
 
 `second_value_registry.h`. Pour chaque type d'élément, un registre **unique au processus**
-(`GlobalVecHolder`) contient un tableau rempli de chaque seconde valeur distincte rencontrée.
+(`GlobalVecHolder`) donne un identifiant à chaque seconde valeur distincte rencontrée.
 
 - Il est organisé en **segments de 64 emplacements** chaînés, plutôt qu'en tableau
   redimensionnable : enregistrer une nouvelle valeur n'invalide jamais un pointeur qu'un autre
@@ -67,15 +69,17 @@ l'ancien stockage derrière lui : 3,5 Go sur le banc, avec 15 tableaux rechunké
 - Retrouver une valeur **déjà connue** (le cas de tous les chunks après le premier pour chaque
   valeur) est une recherche **sans verrou** dans un index haché. Seule une valeur réellement
   nouvelle prend le verrou d'insertion (`insert_mutex`).
-- Un tableau est **rempli avant d'être publié** (écriture avec sémantique *release*) : un
-  chunk ne l'adopte qu'en l'installant comme son pointeur `values`.
+- Une valeur est **écrite dans la table avant que son identifiant soit publié** (écriture avec
+  sémantique *release*) : un chunk ne l'adopte qu'en installant l'identifiant comme son pointeur
+  `values`.
 - Pour savoir si un chunk est compressé à une seconde valeur, il suffit de tester si son
   pointeur tombe dans la **région** du registre (`region_contains`).
 - Rien n'est stocké dans la région : un emplacement est un **identifiant**, et la valeur se
   lit dans la **table des valeurs** (`value_by_id`, un `T` par identifiant). La région et la
   table sont deux réservations `mmap(MAP_NORESERVE)` faites au premier tableau du type : de
-  l'espace d'adressage seulement, les pages adossées au fil des identifiants attribués, rendues
-  au dernier `clear`, et la table dimensionnée par `CHUNK_SECOND_VALUE_ID_LIMIT` quand il est
+  l'espace d'adressage seulement. La région n'est jamais adossée (y accéder provoque une faute) ;
+  les pages de la table le sont au fil des identifiants attribués et sont rendues au dernier
+  `clear`, et la table est dimensionnée par `CHUNK_SECOND_VALUE_ID_LIMIT` quand il est
   positionné. Jusqu'en novembre 2026 la table était un tableau statique de 4 Mi valeurs par
   type d'élément (32 Mio de bss pour un `double`, 332 Mio en tout dans le benchmark) : gratuit
   tant qu'on n'y touche pas pour un type trivial, mais un type dont le constructeur par défaut
@@ -87,18 +91,21 @@ l'ancien stockage derrière lui : 3,5 Go sur le banc, avec 15 tableaux rechunké
   encore référencées (chunks compressés à elles, emplacements de seconde valeur par chunk)
   sur tous les tableaux du type et libère les autres, dont les identifiants sont ensuite
   réutilisés. Sans lui, un calcul qui produit un très grand nombre de valeurs distinctes
-  fait grossir le registre jusqu'à épuiser ses identifiants, ce qui arrête le run. Dans le
-  banc, `CHUNK_BENCH_ULONG_BANDS` limite le nombre de valeurs distinctes du tableau
+  fait grossir le registre jusqu'à épuiser ses identifiants ; au-delà, un chunk à une
+  nouvelle constante reste matérialisé (ses valeurs justes, son buffer gardé ;
+  `second_value_stats().exhausted` compte les refus ; un avertissement le signale quand
+  cela arrive, et leur nombre quand le dernier tableau du type disparaît).
+  Dans le banc, `CHUNK_BENCH_ULONG_BANDS` limite le nombre de valeurs distinctes du tableau
   `unsigned long`, `CHUNK_LOG=compress=info` affiche l'état du registre et
   `CHUNK_SECOND_VALUE_RECLAIM=N` libère toutes les N itérations.
 
 `find_or_register_second_value(valeur, emplacement)` enregistre la valeur si besoin, l'écrit dans
-l'emplacement de seconde valeur du chunk, et rend le tableau partagé à installer.
+l'emplacement de seconde valeur du chunk, et rend l'identifiant à installer, sous forme de pointeur.
 
 ## 4. Quand un chunk devient candidat à la compression
 
 En plus du critère commun aux variantes à deux constantes (une écriture de l'une des
-constantes du chunk par-dessus autre chose), `zero_any` met un chunk en liste dans deux cas qui
+constantes du chunk par-dessus autre chose), `zero_any` met un chunk en liste dans des cas qui
 lui sont propres :
 
 - **découverte** : une écriture d'une valeur non nulle dans un chunk qui n'a pas encore de
@@ -106,13 +113,35 @@ lui sont propres :
 - **départ** : une écriture qui **quitte** la seconde valeur du chunk vers une valeur qui
   n'est ni zéro ni cette seconde valeur. Le chunk est peut-être en train de devenir uniforme à
   une troisième valeur ; sans ce cas, un chunk compressé une fois à V, puis devenu uniforme à W,
-  n'était plus jamais remis en liste (100 sur 100 dans une sonde de septembre 2026).
+  n'était plus jamais remis en liste (100 sur 100 dans une sonde de septembre 2026) ;
+- **ailleurs** (les types que le filtre ci-dessous sait lire : les scalaires et, partie par partie,
+  `std::complex`, `std::array` et les agrégats déclarés avec `CHUNK_VALUE_IDENTITY`) : une écriture d'une
+  valeur qui n'est ni zéro ni la seconde valeur du chunk, quelle que soit l'ancienne. Le départ
+  seul manquait un chunk compressé à V, réécrit avec des valeurs variées, puis uniformément à W :
+  aucune écriture ne quittait V, et le chunk restait matérialisé jusqu'à un `compress()`
+  (`shrink_to_fit()` ne fait que vider les listes). La passe le compresse à W (elle compare au
+  premier élément du chunk, pas à la valeur enregistrée).
 
-Ces deux cas sont filtrés par une **condition nécessaire** (`may_become_uniform`) : deux
+Tous ces cas sont filtrés par une **condition nécessaire** (`may_become_uniform`) : deux
 autres éléments du chunk (le premier et le dernier, ou leurs voisins si l'un d'eux est
 l'élément écrit) contiennent déjà la valeur écrite. Sans ce filtre, un chunk de données variées
 était mis en liste, relu, trouvé non uniforme, retiré, puis remis en liste par l'écriture
 suivante : ~3 µs par écriture sur `shrink_bench_omp_zero_any_256` à 64 threads.
+
+**Une limite connue, laissée telle quelle.** Le filtre est interrogé avant l'écriture. Deux threads qui
+terminent un chunk au même moment, l'un sur son premier élément et l'autre sur son dernier, peuvent
+chacun manquer l'écriture de l'autre : aucun ne met le chunk en liste, et il reste matérialisé bien
+qu'uniforme. Les valeurs sont justes, et `compress()` appelé hors région le compresse. Un correctif a
+été mesuré le 2026-12-22 (l'écriture d'un de ces deux éléments vérifie de nouveau après coup, derrière
+une barrière mémoire complète) et n'a pas été retenu :
+
+- *ce que l'on perd sans lui* : sur Turin, en remplissant 65 536 chunks d'une même valeur, au plus 2
+  sont restés matérialisés (4 Kio sur 128 Mio) et la médiane est 0, sur six répartitions de boucle à
+  32, 160 et 320 threads et avec 64 threads sur 32 cœurs ; seul `schedule(dynamic, 100)`, qui coupe les
+  chunks, en a perdu. `shrink_bench_omp_zero_any_256` finit avec la même mémoire avec et sans le
+  correctif, et aucun gain n'apparaît sur son pic (12 passages de chaque à 32 et 160 threads) ;
+- *ce que coûte le correctif* : `a[i] += x` 4 à 7 % plus lent sur Turin (32 et 160 threads), environ
+  7 % sur Grace (144 threads), avec `access_cost_zero_any_256`.
 
 ## 5. La passe de compression
 
@@ -122,13 +151,19 @@ chaque élément au premier élément du chunk) :
 
 - les chunks **uniformes à zéro** sont compressés au type 0 : `values` repasse à `first_value_buffer_` ;
 - les chunks **uniformes à une autre valeur** sont compressés au type 1 :
-  `find_or_register_second_value` enregistre la valeur et rend le tableau partagé, que
+  `find_or_register_second_value` enregistre la valeur et rend son identifiant, que
   `compress_to_constant` installe par CAS comme pointeur `values` du chunk.
 
 Le tampon libéré rejoint la liste de réutilisation du thread après la période de grâce des
 sections de lecture. Le seuil de déclenchement vaut
 `total_chunk_create / (50 × nombre de threads)`, avec un plancher de 500 candidats (constantes de
 `zero_any_chunk_def.h`).
+
+Un tableau construit avec une liste `CompressOnly` ([api_fr.md](api_fr.md), section 3) n'est compressé
+qu'à zéro et aux valeurs de la liste : la passe laisse matérialisé un chunk uniforme à une autre
+valeur, et n'enregistre rien. `compress()`, hors région, vide les listes, puis compresse les chunks
+uniformes qu'aucune écriture n'avait mis en liste ; dans une région, il ne prend que les candidats du
+thread appelant (rien avec `CHUNK_PHASES=between`).
 
 Le déroulé de la passe, dans le style du §8.4 de [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md) :
 
@@ -140,14 +175,14 @@ flowchart TD
     C --> D{"CompressionManager::start"}
     D -->|refusé| D1["steal_unmark de tous, renoncer"]
     D -->|accepté| E["classify_candidate à la taille de l'entrée :<br/>scan_constants contre 0 et l'élément 0"]
-    E -->|"tout = 0"| F["items compressible_to_first"]
-    E -->|"tout = élément 0"| G["items compressible_to_second"]
+    E -->|"tout = 0"| F["liste compressible_to_first"]
+    E -->|"tout = élément 0"| G["liste compressible_to_second"]
     E -->|"sinon"| N["steal_unmark tout de suite"]
-    F --> F1["compress_to_constant, type 0 : case remise à zéro,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
-    G --> G1["find_or_register_second_value : valeur enregistrée,<br/>écrite dans la case, puis compress_to_constant, type 1 :<br/>CAS values -> le tableau du registre"]
+    F --> F1["compress_to_constant, type 0 : case remise à zéro,<br/>case du type à 0, CAS values -> first_value_buffer_"]
+    G --> G1["find_or_register_second_value : valeur enregistrée,<br/>écrite dans la case, puis compress_to_constant, type 1 :<br/>CAS values -> l'identifiant de la valeur"]
     F1 --> R["free_block_to_pool après une période de grâce,<br/>steal_unmark"]
     G1 --> R
-    R --> K["drapeaux de file : hand_back après le parcours, release à la end,<br/>écrit entre-temps -> remis en items,<br/>chunk déclencheur remis en items, finish()"]
+    R --> K["drapeaux de file : hand_back après le parcours, release à la fin,<br/>écrit entre-temps -> remis en liste,<br/>chunk déclencheur remis en liste, finish()"]
     N --> K
 ```
 
@@ -172,14 +207,15 @@ ces différences près :
 - écrire dans un chunk compressé une valeur différente de sa constante le matérialise,
   pré-rempli avec **cette constante**, derrière `wait_before_materialise` ;
 - en build séquentiel, le moteur appelle `perform_compression` après chaque écriture ; elle ne
-  fait rien sous la moitié du seuil de déclenchement.
+  fait rien sous la moitié du seuil de déclenchement. Les candidats restants attendent
+  `finalize_parallel_phase()`, `compress_all()` ou `compress()`, en build séquentiel aussi.
 
 Le proxy trouve les lignes de métadonnées du chunk par le numéro du tableau. Une variante
 « armée », où l'`operator[]` d'écriture donnait directement au proxy les adresses des lignes,
 a été retirée : son gain (~0,4 % sur `shrink_bench_omp_zero_any_256` à 64 threads) ne justifiait pas
 l'invariant de resynchronisation qu'elle imposait à chaque réallocation des lignes.
 
-Le déroulé d'une écriture dans un build OpenMP : les étapes du moteur sont celles du §7.2 de
+Le déroulé d'une écriture dans un build à threads (OpenMP ou std) : les étapes du moteur sont celles du §7.2 de
 [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md), résumées ici ; le reste est ce en quoi
 `zero_any` diffère (pour `bool`, `handle_bool_assignment` joue le même rôle, avec `true` comme
 seconde valeur).
@@ -194,7 +230,7 @@ flowchart TD
     D -->|non| E["corps handle_no_bool_assignment :<br/>charger values, armer la case de seconde valeur du chunk"]
     E --> F{"chunk à sa seconde valeur<br/>et valeur = celle-ci ?"}
     F -->|oui| F1["rien à faire"]
-    F -->|non| G{"AVANT l'écriture : une constante écrite<br/>sur autre chose, ou découverte / départ<br/>qui passe may_become_uniform ?"}
+    F -->|non| G{"AVANT l'écriture : une constante écrite<br/>sur autre chose, ou découverte / départ /<br/>ailleurs qui passe may_become_uniform ?"}
     G -->|oui| G1["queue_as_candidate"]
     G -->|non| H
     G1 --> H{"perform_core_assignment :<br/>état du chunk ?"}

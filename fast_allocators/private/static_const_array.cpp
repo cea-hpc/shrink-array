@@ -22,14 +22,14 @@
 #include "fast_allocators/tc_allocator.h"                // VTCTypeAllocator, TCTypeAllocatorEBC
 #include "fast_allocators/internal/alloc_config.h"       // alloc_config::use_std_alloc
 #include "fast_allocators/internal/static_const_array.h" // the declarations defined here
-#include "fast_allocators/internal/pmp_alloc.h"          // FAST_ALLOC_PMP_MAX_THREADS
+#include "fast_allocators/internal/pmp_runtime.h"        // pmp::max_threads
 #include "fast_allocators/internal/svalloc.h"            // svalloc, svcalloc, svfree
 
 namespace fast_alloc
 {
 
 /// @copydoc FreeBatch::FreeBatch
-/// @note Sized by FAST_ALLOC_PMP_MAX_THREADS at construction (before main). A rank past
+/// @note Sized by pmp::max_threads() at construction (the first use). A rank past
 ///       it -- a team raised later -- is not batched: try_free_block() frees its
 ///       blocks at once rather than index past these arrays.
 FreeBatch::FreeBatch()
@@ -38,7 +38,7 @@ FreeBatch::FreeBatch()
     // branch), so the 2 x 10000-entry arrays are not worth allocating.
     if constexpr (alloc_config::threaded)
     {
-        const int max_thr = FAST_ALLOC_PMP_MAX_THREADS;
+        const int max_thr = pmp::max_threads();
 
         batched_sizes  = svalloc<IntMaxFreeElem>(max_thr);
         batched_blocks = svalloc<VoidMaxFreeElem>(max_thr);
@@ -63,12 +63,9 @@ FreeBatch::~FreeBatch()
     svfree(n_batched);
     svfree(batched_bytes_);
 
-    // An ordinary global, unlike the ladder and the arenas, which are never
-    // destroyed: a ladder free in a region, or a parallel_end flush, may still
-    // come after this destructor (another library's static or TLS destructor,
-    // the OpenMP runtime's shutdown). Leave an empty batch set behind, not
-    // dangling pointers: with n_thr 0, try_free_block() frees at once and
-    // clear_free_batch() has nothing to walk.
+    // The library's one instance (SizeClassLadder::free_batch()) is never destroyed. Leave an
+    // empty batch set behind, not dangling pointers: with n_thr 0, try_free_block() frees at
+    // once and clear_free_batch() has nothing to walk.
     batched_blocks = nullptr;
     batched_sizes  = nullptr;
     n_batched      = nullptr;
@@ -81,8 +78,8 @@ void SizeClassLadder::clear_free_batch(int thr_rank)
 {
     for (int k = 0; k < free_batch().n_batched[thr_rank]; ++k)
     {
-        const int szl  = free_batch().batched_sizes[thr_rank][k];
-        void*     ptrl = free_batch().batched_blocks[thr_rank][k];
+        const int   szl  = free_batch().batched_sizes[thr_rank][k];
+        void* const ptrl = free_batch().batched_blocks[thr_rank][k];
         free_block_with_int(szl, ptrl);
     }
 }
@@ -90,7 +87,7 @@ void SizeClassLadder::clear_free_batch(int thr_rank)
 /// @copydoc SizeClassLadder::clear_free_batch()
 void SizeClassLadder::clear_free_batch()
 {
-    // Over the ranks the batches were SIZED for, not FAST_ALLOC_PMP_MAX_THREADS: that may
+    // Over the ranks the batches were SIZED for, not pmp::max_threads(): that may
     // have grown since (omp_set_num_threads) and would index past the arrays;
     // n_thr is 0 serially, where nothing was allocated. reset(), not n_batched = 0:
     // batched_bytes_ must come down too, or the emptied batch still counts as full.
@@ -111,8 +108,8 @@ namespace
  *          type-erased ::VTCTypeAllocator and each one enrols itself from its
  *          constructor.
  *
- * @warning Serial builds only. An OpenMP build declares no set and every
- *          method below is a no-op, because a std::set with no lock would be
+ * @warning Serial builds only. A threaded build (OpenMP or std) leaves the set
+ *          empty and every method below is a no-op, because a std::set with no lock would be
  *          written concurrently by every rank that creates an allocator -- so
  *          compute_sum_allocated_size_tc_alloc() reports the ladder alone there.
  */
@@ -130,26 +127,26 @@ class ManageTCTypeAllocator
     ManageTCTypeAllocator(ManageTCTypeAllocator&&)                 = delete;
     ManageTCTypeAllocator& operator=(ManageTCTypeAllocator&&)      = delete;
 
-    /// @brief Enrol an allocator. No-op in an OpenMP build.
+    /// @brief Enrol an allocator. No-op in a threaded build.
     void add_tc_type_allocator_inst([[maybe_unused]] VTCTypeAllocator* ptr_tcallocator)
     {
         if constexpr (!alloc_config::threaded)
         {
-            set_allocator_.insert(ptr_tcallocator); // serial builds only: no concurrent insert
+            set_allocator_.insert(ptr_tcallocator);
         }
     }
 
-    /// @brief Withdraw one. No-op in an OpenMP build.
+    /// @brief Withdraw one. No-op in a threaded build.
     void remove_tc_type_allocator_inst([[maybe_unused]] VTCTypeAllocator* ptr_tcallocator)
     {
         if constexpr (!alloc_config::threaded)
         {
-            set_allocator_.erase(ptr_tcallocator); // serial builds only: no concurrent erase
+            set_allocator_.erase(ptr_tcallocator);
         }
     }
 
     /// @brief Add every enrolled allocator's footprint to the totals.
-    /// @details Adds nothing in an OpenMP build; the set is empty by design.
+    /// @details Adds nothing in a threaded build; the set is empty by design.
     void add_allocated_size(size_t& sum_used_size, size_t& sum_live_bytes, size_t& alloc_sz) const
     {
         for (const VTCTypeAllocator* inst : set_allocator_)
@@ -159,8 +156,6 @@ class ManageTCTypeAllocator
     }
 
   protected:
-    // Filled in a serial build only (no concurrent insert); left empty under
-    // OpenMP, where the allocators are not enrolled.
     using SetAllocatorT = std::set<VTCTypeAllocator*>;
 
     SetAllocatorT set_allocator_;

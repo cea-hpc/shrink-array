@@ -26,7 +26,7 @@ chunk.
 | état | `values` pointe vers | l'élément `j` |
 |---|---|---|
 | compressé à zéro | le tampon constant partagé de `zero_any` | 0 |
-| compressé à une seconde valeur | le tableau du registre de `zero_any` pour cette valeur | la valeur |
+| compressé à une seconde valeur | l'identifiant de la valeur dans le registre de `zero_any` | la valeur |
 | compressé à un motif | une entrée de la **région des motifs** (§3) | `motif[j] + offset` |
 | matérialisé | un tampon propre au chunk | celui du tampon |
 
@@ -93,14 +93,19 @@ de lecture de chaque élément.
   enregistrer leur propre motif par collision, une première rencontre sur quelques centaines.
 - **Reclaim.** `pattern::Array<T>::reclaim_second_values()`, à un point séquentiel : les
   constantes comme `zero_any`, puis les motifs qu'aucun chunk ne désigne plus ; leurs
-  identifiants sont réutilisés, l'index reconstruit et la table de probation vidée.
+  identifiants sont réutilisés, l'index reconstruit et la table de probation vidée. Un segment
+  resté sans motif revient à la région : ses pages au système, le segment à la prochaine taille
+  qui en demande un. Un seul motif survivant garde tout son segment, et rien n'est rendu sans
+  appel. `reclaim_motifs()`, les motifs seuls, est refusé dans une région parallèle et compté
+  (`MotifStats::refused_parallel`), comme la récupération des constantes.
 
 ## 4. Quand un chunk devient candidat à la compression
 
 Le seul signal, ce sont les écritures, et une connectivité est écrite une fois, souvent dans
 l'ordre. Aux critères de `zero_any`, `pattern` ajoute la **règle de complétion** : une écriture du
 **premier ou du dernier élément** d'un chunk le met en file
-(`pattern::Proxy::is_completion_write()`, dans le pré-filtre rapide et dans le prédicat). Le
+(`pattern::Proxy::is_completion_write()`, dans le pré-filtre rapide et dans le prédicat) ; sur le
+dernier chunk partiel d'un tableau, le dernier élément avant `size()`. Le
 balayage dit si le chunk est vraiment un motif ; un chunk mis en file trop tôt est réexaminé à la
 prochaine écriture de ces positions. La règle rattrape aussi les chunks uniformes que le marquage
 de `zero_any` manque (une dernière écriture sur un élément dont l'ancienne valeur n'était aucune
@@ -128,9 +133,9 @@ Le déroulé de la passe ; les étapes jusqu'au parcours sont celles de `zero_an
 flowchart TD
     A["passe de zero_any jusqu'au parcours :<br/>test du vidage, steal_mark, start"] --> E["classify_candidate à la taille de l'entrée :<br/>scan_constants contre 0 et l'élément 0"]
     E -->|"tout = 0"| F["type 0 : reset_release de la case,<br/>CAS values -> first_value_buffer_"]
-    E -->|"tout = élément 0"| G["type 1 : find_or_register_second_value_release,<br/>CAS values -> le tableau du registre"]
+    E -->|"tout = élément 0"| G["type 1 : find_or_register_second_value_release,<br/>CAS values -> l'identifiant de la valeur"]
     E -->|"ni l'un ni l'autre"| M["classify_motif : read_block,<br/>soustraire l'élément 0, hacher, find_or_admit"]
-    M -->|"motif enregistré"| MC["motif_candidates_, réservation gardée"]
+    M -->|"motif enregistré"| MC["motif_candidates(), réservation gardée"]
     M -->|"non admis"| N["steal_unmark : reste matérialisé"]
     MC --> O["compress_motif_candidates, après les constantes :<br/>block_clear_motif"]
     O --> O1["1 offset -> case, écriture release<br/>2 case de type = ConstSlot::motif<br/>3 CAS tampon -> motif"]
@@ -172,12 +177,27 @@ le tampon que la passe libère, pas la case. Le modèle GenMC réduit l'a trouv�
   **release** (`SecondValueRef::reset_release()`, `set_from_array_release()`), faite après que la
   passe a vu le tampon matérialisé : un lecteur qui voit la nouvelle case ne peut plus revoir
   l'ancien pointeur ;
-- la case d'abord, le pointeur ensuite ; un ABA (recompression vers le même motif) est sans
-  danger.
+- la case d'abord, le pointeur ensuite ; un ABA direct (recompression vers le même motif) est
+  sans danger : le pointeur et la case décrivent alors ensemble le nouvel état ;
+- une passe **dans une région** (`read_reclaim::PassScope`) qui compresse vers un motif attend
+  d'abord les lecteurs en cours (`read_reclaim::wait_for_readers()`), une fois par lot dans
+  `compress_motif_candidates()`, par chunk dans `compress_to_motif()`. Sans cela, le pointeur
+  peut revenir au motif d'un lecteur **en passant par un autre état** : le lecteur lit le motif A ;
+  un écrivain matérialise le chunk ; une passe le compresse vers une constante V (la case vaut V),
+  libère son claim et reste dans sa période de grâce -- `PassScope` attend dans son destructeur ;
+  le lecteur lit la case, V ; un écrivain matérialise la constante et laisse A plus o2 ; une
+  seconde passe, sur un autre thread, écrit o2 et remet le pointeur sur A. La relecture du
+  lecteur revoit A et il rend `A[j] + V`, une valeur que le chunk n'a jamais tenue. Avec
+  l'attente, un lecteur qui a lu A avant la matérialisation a fini avant que le pointeur puisse
+  revenir à A ; un lecteur optimiste voit l'époque que l'attente incrémente. Une passe entre
+  régions n'a aucun lecteur à côté : pas d'attente (F8, [formal_models_fr.md](formal_models_fr.md)
+  section 8.9).
 
-Vérifié pour toutes les cibles, jusqu'à 3 lecteurs ou 3 lectures, sous RC11 et IMM ; chaque partie
-de la règle est indispensable (les mutations du modèle). Coût : une lecture acquire et une seconde
-lecture du pointeur, dans la même ligne de cache, sur la lecture d'un chunk motif seulement.
+Vérifié pour toutes les cibles, jusqu'à 3 lecteurs ou 3 lectures, sous RC11 et IMM, et pour l'ABA à
+deux passes (`TWO_PASSES`) ; chaque partie de la règle est indispensable (les mutations du modèle).
+Coût : une lecture acquire et une seconde lecture du pointeur, dans la même ligne de cache, sur la
+lecture d'un chunk motif seulement ; une période de grâce par passe en région qui compresse vers
+un motif.
 
 ## 7. L'écriture
 
@@ -189,7 +209,7 @@ marqué le chunk reste garée sur le drapeau de l'écrivain (protocole 1) jusqu'
 les appelants sans drapeau (`alloc_chunk`, l'application d'un vidage). L'offset reste dans la
 case (§2).
 
-Le déroulé d'une écriture dans un build OpenMP : les étapes du moteur sont celles du §7.2 de
+Le déroulé d'une écriture dans un build à threads (OpenMP ou std) : les étapes du moteur sont celles du §7.2 de
 [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md), le corps celui de `zero_any` (§6 de
 [algo_zero_any_fr.md](algo_zero_any_fr.md)), résumés ici ; le diagramme montre où `pattern`
 diffère.
@@ -227,7 +247,7 @@ et la passe compresse chaque candidat à sa propre taille.
 - **Rechunk.** `rechunk_to()` reconstruit le tableau depuis les valeurs des anciens chunks : un
   chunk motif est lu comme son motif plus son offset, jamais comme le raccourci « même seconde
   constante » de `zero_any` (`is_second_value()` est vrai pour un chunk motif, compressé pour le
-  moteur d'écriture). Les chunks reconstruits, écrits par les proxies, sont mis en file par la
+  moteur d'écriture). Les chunks reconstruits, écrits par `copy_range()`, sont mis en file par la
   règle de complétion et compressés en motifs de la nouvelle taille par la passe suivante.
 - **Conseiller.** `ChunkSizeAdvisor` compte à part les chunks motifs
   (`ChunkSizeEstimate::motif`), exactement à la taille courante, avec une entrée de motif par

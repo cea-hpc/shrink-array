@@ -52,9 +52,10 @@
 //     of the phase (a pass on the calling thread: no team of the std backend opens
 //     during an application phase), rewrites part of it, and writes its share
 //     of an array all the threads share, one write in 7 sent down the
-//     deferred path (test_hooks::force_defer_every, check builds) -- the
-//     buffers freed by those passes, the deferred queues of the registered
-//     ranks, drained by finalize_parallel_phase();
+//     deferred path (test_hooks::force_defer_every, where a pass may run next
+//     to the writes: chunk_config::concurrent_passes) -- the buffers
+//     freed by those passes, the deferred queues of the registered ranks,
+//     drained by finalize_parallel_phase();
 //   - frees across ranks in the phase: every thread materialises its own
 //     array, then folds its neighbour's (constants written, compress()) --
 //     buffers owned by the neighbour's rank, released while that rank
@@ -62,7 +63,7 @@
 //     between a direct free into the owner's lists and a park for it (TSan
 //     reports the race when the application phase does not count as
 //     parallel);
-//   - maintenance refused in the phase (zero_any): reclaim_second_values()
+//   - maintenance refused in the phase (zero_any, double and int): reclaim_second_values()
 //     called by one application thread while the others write must be
 //     refused as "in a parallel region" (second_value_stats().
 //     refused_parallel), and run once finalize_parallel_phase() closed the
@@ -74,7 +75,7 @@
 //
 // Std builds only (CMake registers it there): an OpenMP build numbers only
 // OpenMP's threads, std::threads would all be rank 0; a serial build has one
-// thread. Exit 0 = every element matches.
+// thread. Exit 0 = every check holds, 1 otherwise.
 
 #include <algorithm>   // std::sort, std::adjacent_find
 #include <atomic>      // std::atomic
@@ -86,7 +87,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/internal/pmp_chunk.h"    // pmp::*, CHUNK_PMP_*, get_thr_rank_fast, chunk_thread_capacity, the registry
 #include "chunk/phases.h"                // begin_parallel_phase / finalize_parallel_phase
 #include "chunk/threads.h"               // shrink_array::thread_rank (the writers' rank, against the registry's)

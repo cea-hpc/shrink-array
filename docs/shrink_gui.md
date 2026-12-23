@@ -25,11 +25,13 @@ A **run** is a directory on the cluster, `<runs directory>/<id>/`:
 | `run.sh` | what runs on the compute node: repository, `site_env.sh`, command |
 | `job.sh` | the batch script given to `ccc_msub` (`#MSUB` directives) |
 | `launch.sh` | detached mode: `ccc_mprun <options> bash run.sh` |
+| `node.sh` | one job of N nodes: what `run.sh` starts on each node, in its `n<K>/` directory (§3) |
 | `out.log` | everything the job printed |
 | `jobid` | (`ccc_msub`) the batch id, for `squeue` and `ccc_mdel` |
 | `submit.log` | (`ccc_msub`) the submission command (`$ ccc_msub job.sh`) and what the batch system answered |
 | `start_time` | when the run started on the node (seconds since the epoch), for the Duration column |
 | `exit_code` | written when the command returns |
+| `stopped` | written when the run is stopped ("Stop", or the batch system's SIGTERM) |
 | `events.jsonl` | (`bench_and_test.py`) structured progress: phases, k/N |
 
 ## 2. Requirements and start
@@ -71,7 +73,7 @@ runs again by itself.
 | Submission | `ccc_msub` (batch, the default) or `ccc_mprun` detached from the login node |
 | Max time (-T) | accepts `2 d`, `1 h 30`, `90 min`, `1-00:00:00` |
 | QoS (-Q) | "auto" picks the QoS from the duration, according to the limits `ccc_mqinfo` reports |
-| Nodes | the pooled programs in batch mode: the number of nodes that share the work, as one job of N nodes or N one-node jobs (below) |
+| Nodes | in batch mode: the number of nodes that share the work, as one job of N nodes or N one-node jobs (below) |
 | Start | after a `compile_all.sh` run that has not finished yet (Slurm dependency `afterok`/`afterany`), and/or not before a given time |
 | Builds up to date | before the command, `ninja -n` on the builds used: refuse (code 96), warn, or skip. "Nettoyer les builds…" beside it: §5 |
 | Directives, Launcher (job) | the `#MSUB` lines and the launcher on the node; per partition, remembered |
@@ -126,8 +128,8 @@ everything ends immediately, with code 0. Each log ends with
 `[POOL] n configuration(s) built by this run, m by the other runs of pool <id>`.
 "Start: after" then offers the submission as one entry, "after `<id>` (N nodes)": the job waits
 for all N (`--dependency=afterok:j1:…:jN`). "Reuse its options" makes a new pool: the form's
-values never include the `--pool` the window added. The field is hidden in detached mode and for
-the programs that cannot share their work. `--pool` can also be given by hand, to a
+values never include the `--pool` the window added. The field is hidden in detached
+mode. `--pool` can also be given by hand, to a
 `compile_all.sh` run from a shell (`--help`).
 
 **One job of N nodes.** The default beside "Nodes" is "one job of N nodes": a single
@@ -168,6 +170,14 @@ note); "Compare with" offers another submission over several nodes as one entry 
 submission itself. The speedup of an executable is measured on one node only, so the N nodes
 must be of the same kind (one partition). `--pool` can be given by hand too (`--help`).
 
+**The other two programs on several nodes.** "Nodes" N > 1 works for them too. The jobs of
+`multi_launch_stress.py` share the `--runs`: each claims the next free run index, and the first
+failure stops them all. Those of `bench_and_test.py` share, within each phase, the configurations:
+each one is done by the first job that claims it, and its oracle is generated once, the other jobs
+waiting for it. Each job writes to a directory of its own (`bench_results/<arch>/pool_<id>/n<K>` for
+`bench_and_test.py`, `oracle/` staying shared). The Summary, Chart and Errors of any of the N jobs
+gather them all.
+
 **One image of the N nodes.** Each job's `speedup.png` shows only the executables it measured.
 The Chart's "Save image…" button (on each of its pages, enabled when a chart is drawn) writes
 the chart exactly as shown -- the N jobs' curves gathered, the filters and the compared run
@@ -178,7 +188,7 @@ directory of the last image saved, and the status bar gives the path written. On
 output directories (each prints `<outdir>/summary.csv ...` at its end) into one, as one run
 over all the executables would have written it: `summary.csv`, `results.csv`, `meta.json`
 (the directories merged, with their host, CPU and command), and `plot.gp` and `speedup.png`
-drawn by the functions a run uses, the title naming the hosts (`inti5012+inti5013+inti5014`,
+drawn by the functions a run uses, the title naming the hosts (`node12+node13+node14`,
 "`<n>` nodes" past four). The speedups are copied, not recomputed (each is against its own
 run's first thread count); an executable found in several directories is taken from the first
 one given, as the Chart does, with a warning, and so is any difference of CPU model, target,
@@ -192,6 +202,10 @@ for `bench_and_test.py`, failed runs for `multi_launch_stress.py`), duration (si
 the node, updated every second while the run is in progress, then its total once it is over; the tooltip gives the
 start, the end and the max time asked), last line of the log. A
 notification announces when a run ends, and the first error of a running one.
+
+Under the table, two bars show the progress of the selected run: the whole run and, for
+`thread_speedup.py`, the bench iteration of the executable being measured. They are hidden when the
+run gives no progress.
 
 Several runs can be selected at once: Ctrl / Shift + click, Ctrl+A, or the "Selection" button
 (all, finished runs, failed runs, none). "Stop" then stops all the active ones, "Delete"
@@ -266,8 +280,9 @@ The equivalent command lines, without the interface, are in
 
 ## 5. Updating the cluster's repository
 
-The "Git (inti)" row is filled at every connection check. Its ahead/behind counts date from
-the last `fetch`; a `git pull` brings them up to date.
+The "Git (inti)" row is filled at every connection check, then every two minutes, after a
+`git fetch` on the cluster: a `git pull` made elsewhere (in a terminal) shows there too. The
+button that reloads the branches does it at once.
 
 - `git pull` and `git pull --rebase` run with no prompt (a password request would hang the
   ssh call), within a 5-minute limit.
@@ -360,8 +375,8 @@ pip install ".[test]"   # pytest and PySide6, from the repository root
 cd python && python3 -m pytest shrink_gui/tests -q
 ```
 
-The CI runs them at the versions `python/constraints-ci.txt` pins
-(`pip install -c python/constraints-ci.txt ".[test]"`). The tests run without a display (`QT_QPA_PLATFORM=offscreen`) against a fake local cluster:
+The CI runs them at the versions `.github/python-tests-requirements.txt` pins
+(`pip install --require-hashes -r .github/python-tests-requirements.txt`). The tests run without a display (`QT_QPA_PLATFORM=offscreen`) against a fake local cluster:
 fake `ssh`, `ccc_msub`, `squeue`, `ccc_mdel`, `ccc_mprun`, `ccc_mqinfo` and `ccc_mpinfo` (`tests/fakes`), with
 the inti site file regardless of what `~/.config` holds; `test_site.py` also runs a plain Slurm site
 (fake `sbatch` and `scancel`).
@@ -372,10 +387,12 @@ They are skipped when PySide6 is not installed.
 - A prototype, written for the TGCC machines; another site needs to write its own site file (§6). The
   scheduler must be Slurm underneath (`squeue`, `--dependency`, `--begin`).
 - One connection at a time. The interface does not open the master connection itself.
-- Several nodes (§3): the build directory `$CHUNK_BUILD_ROOT` (`compile_all.sh`) and
+- Several nodes (§3): the build directory `$CHUNK_BUILD_ROOT` (`compile_all.sh`,
+  `multi_launch_stress.py`), the output directory of `bench_and_test.py` and
   `$CCCWORKDIR/thread_speedup/` (`thread_speedup.py`) must be on a file system that all the
   nodes share (the claims are directories there). Every job asks for the same time
-  (-T) as a single job would. A job that fails lets the others go on; its configurations (its
+  (-T) as a single job would. A job that fails lets the others go on, except with
+  `multi_launch_stress.py` (§3); its configurations (its
   executables) are not taken back by them.
 - This machine from Windows (`wsl.exe`) is not covered by the tests (they run on Linux).
   WSL may stop a distribution once none of its windows is left open: keep one open while a

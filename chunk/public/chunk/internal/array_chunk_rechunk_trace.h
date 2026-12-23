@@ -22,7 +22,7 @@
  *
  * @details Three channels, read once at the start of each re-chunk:
  *          - CHUNK_LOG=rechunk=debug: the per-phase wall time of rechunk_to()
- *            (RechunkPhaseTrace), the split of the zero refill's slice regions
+ *            (RechunkPhaseTrace), the split of the refill's slice regions
  *            (SliceProbe, summed in RechunkSliceTimes) and the rebuild schedule;
  *          - CHUNK_LOG=rechunk=trace: the RSS after each slice;
  *          - CHUNK_LOG=memory=debug: exact RSS at the phase boundaries, the
@@ -43,9 +43,10 @@
 #include <cstddef> // std::size_t
 #include <ratio>   // std::milli
 
-#include "chunk/internal/exact_rss.h"      // exact_rss_kib (rss_mib_now)
-#include "chunk/internal/teardown_probe.h" // teardown_probe (the tmp teardown split)
-#include "chunk/log.h"                     // CHUNK_LOG, logging::enabled
+#include "chunk/internal/atomic_fetch_max.h" // atomic_fetch_max_relaxed (SliceProbe maxima)
+#include "chunk/internal/exact_rss.h"        // exact_rss_kib (rss_mib_now)
+#include "chunk/internal/teardown_probe.h"   // teardown_probe (the tmp teardown split)
+#include "chunk/log.h"                       // CHUNK_LOG, logging::enabled
 
 namespace shrink_array::internal
 {
@@ -64,7 +65,7 @@ namespace shrink_array::internal
     return logging::enabled(logging::Channel::memory, logging::Level::debug);
 }
 
-/// @brief CHUNK_LOG=rechunk=trace: one RSS line per slice of the zero refill,
+/// @brief CHUNK_LOG=rechunk=trace: one RSS line per slice of the refill,
 ///        a level above the timings (the per-slice lines would bury their
 ///        summary). Shows the peak's SHAPE: a saw-tooth means the drains return
 ///        memory, a monotonic climb that they return nothing.
@@ -90,12 +91,12 @@ namespace shrink_array::internal
 }
 
 /**
- * @brief Where the zero refill's slices spend their time, summed over the
+ * @brief Where the refill's slices spend their time, summed over the
  *        slices of the re-chunk in progress (ms).
  *
- * @details Filled under rechunk_trace_on() only, by the master between or
- *          outside the slice regions; reset by RechunkPhaseTrace at the start
- *          of each re-chunk and printed by it at the end.
+ * @details Filled under rechunk_trace_on() only, by one thread at a time: outside
+ *          the slice region, or in a `single` of its team; reset by
+ *          RechunkPhaseTrace at the start of each re-chunk and printed by it at the end.
  *
  *          Instants on steady_clock (one system-wide counter), relative to the
  *          master just before the region:
@@ -179,11 +180,7 @@ struct SliceProbe
     }
     static void raise(std::atomic<long long>& slot, long long value) noexcept
     {
-        long long cur = slot.load(std::memory_order_relaxed);
-        while (value > cur && !slot.compare_exchange_weak(cur, value, std::memory_order_relaxed))
-        {
-            // a failed compare_exchange_weak reloaded cur: retry
-        }
+        atomic_fetch_max_relaxed(slot, value);
     }
 };
 

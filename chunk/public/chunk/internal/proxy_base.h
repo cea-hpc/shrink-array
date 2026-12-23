@@ -17,17 +17,16 @@
 #pragma once
 /**
  * @file proxy_base.h
- * @brief Common base class for zero_or_value::Proxy and zero_any::Proxy using CRTP pattern
- *
- * ProxyBase holds all common functionality; derived classes keep only
- * chunk-specific logic.
+ * @brief Common CRTP base of the write proxies: zero::Proxy, zero_or_value::Proxy and zero_any::Proxy
+ *        (pattern::Proxy through zero_any::ProxyImpl).
  */
 
 #include <type_traits> // std::is_integral_v, std::is_same_v, std::conditional_t, std::remove_reference_t
 #include <atomic>      // std::atomic
+#include <concepts>    // std::convertible_to (is_compound_identity)
 #include <complex>     // std::complex
 #include <cstdlib>     // std::size_t
-#include <functional>  // std::plus, std::minus
+#include <functional>  // std::plus, std::minus, std::multiplies, std::divides
 #include <cstdint>     // std::intmax_t, std::uintmax_t (divisor_outside_element)
 #include <limits>      // std::numeric_limits (same)
 
@@ -50,17 +49,16 @@
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, make_filled: the candidate-flag rows
 #include "chunk/internal/same_value.h"                  // same_value
 #include "chunk/internal/chunk_size_policy.h"           // ChunkElems (candidate_elems)
+#include "chunk/internal/queue_flag.h"                  // queue_flag::try_queue (try_queue_chunk)
 
 namespace shrink_array
 {
 /// @brief One array's per-chunk candidate flags ("already in a compression
 ///        list"): one atomic<char> per chunk, built by make_filled (a team for
-///        a large array). char, not bool: vector<bool> is the packed
-///        specialisation.
+///        a large array).
 using ChunkFlagRowT = parallel_storage_init::NoInitVector<std::atomic<char>>;
 
-// Forward declaration: only named here, in contexts that depend on T. The
-// definition (chunk/internal/compression_manager.h) comes with the _inline tails.
+// Forward declaration: the definition (chunk/internal/compression_manager.h) comes with the _inline tails.
 template <typename T, typename ChunkT>
 struct CompressionManager;
 
@@ -91,15 +89,15 @@ struct is_simple_proxy<zero::Proxy<T>> : public std::true_type
 };
 namespace internal
 {
-/// @brief Element @p index behind a values pointer the caller has loaded -- the
+/// @brief Element @p index behind a values pointer the caller has loaded: the
 ///        raw read of ProxyBase::read_values() and read_values_async().
 /// @details NOT raw for a zero_any second constant: its pointer names an
 ///          identifier in a region that is never written, so indexing it reads
-///          a zero page; the value comes from the registry instead (arithmetic
-///          plus one table load, no sync). Ask the POINTER, not the chunk: the
-///          callers run with a write or a replay in flight, so the chunk's state
-///          and the pointer can disagree, and converting a pointer outside the
-///          region indexes value_by_id[] out of bounds.
+///          a zero page; the value comes from the registry instead. Ask the
+///          POINTER, not the chunk: the callers run with a write or a replay in
+///          flight, so the chunk's state and the pointer can disagree, and
+///          converting a pointer outside the region indexes value_by_id[] out
+///          of bounds.
 template <typename T>
 [[nodiscard]] T element_of(const T* vals, std::size_t index) noexcept
 {
@@ -119,12 +117,10 @@ template <typename T>
     return elem_get(vals, index);
 }
 
-/// @brief Check builds: stop on an integer `/=` or `%=` by zero.
-/// @details Integer division or modulo by zero is undefined behaviour in C++
-///          (SIGFPE on x86, a silent 0 on ARM); an invariant failure says
-///          where. Integer elements only: for a floating T the division is
-///          IEEE (inf, NaN) and the result is defined. Compiled out of release
-///          builds. Shared by zero::Proxy and SecondValueProxyBase (zero_or_value, zero_any).
+/// @brief Check builds: stop on an integer `/=` or `%=` by zero, which is
+///        undefined behaviour (for a floating T the result is defined).
+///        Compiled out of release builds. Shared by zero::Proxy and
+///        SecondValueProxyBase (zero_or_value, zero_any).
 /// @tparam T Element type.
 /// @param divisor Divisor (a value or a proxy).
 /// @param op "/=" or "%=", for the message.
@@ -145,12 +141,10 @@ CHUNK_FORCE_INLINE void check_integer_divisor([[maybe_unused]] const U&    divis
  * @brief Integer `/=` or `%=` whose divisor does not fit the element type.
  * @details The clean overloads take an `int` operand on a short / char /
  *          unsigned char element (IsCleanAssignment, rule 5), and the write
- *          paths carry the operand as T: `s /= 70000` on a short became
- *          s / 4464, and a divisor of 65536 a division by zero. *= += -= are
- *          unaffected (wrap-around arithmetic gives the same low bits). When
- *          this is true, the operator reads the element, computes in the
- *          promoted type as built-in `s /= d` does, and assigns the result:
- *          a synchronous read-modify-write, not deferred -- such a divisor is rare.
+ *          paths carry the operand as T: `s /= 70000` on a short would become
+ *          s / 4464. When this is true, the operator reads the element, computes
+ *          in the promoted type as built-in `s /= d` does, and assigns the
+ *          result: a synchronous read-modify-write, not deferred.
  * @tparam T Element type.
  * @param divisor Divisor, already read (BaseT of the operand).
  */
@@ -188,15 +182,12 @@ template <typename T, typename D>
  * @tparam ChunkT The chunk this proxy points into.
  * @tparam Enabled chunk_config::use_fast_block_compression.
  *
- * @details Split out so a build WITHOUT fast block compression pays nothing for
- *          it: the false specialisation below keeps the member names, so
- *          ProxyBase still compiles, but every entry point aborts. Nothing is
- *          supposed to reach them.
+ * @details The false specialisation below keeps the member names, so that
+ *          ProxyBase compiles.
  *
  * @note The `*_async` members take a context rather than reading the proxy's
- *       own fields, because on the deferred-replay path there is no live proxy
- *       -- the write is being applied long after the one that enqueued it went
- *       out of scope. @see make_proxy_with_info
+ *       fields: on the deferred-replay path the proxy that enqueued the write
+ *       is gone. @see make_proxy_with_info
  */
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
@@ -207,10 +198,6 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
     /// @brief bind_candidate_flag() for the replay path,
     ///        taking the array/chunk indices from @p ctx.
     void bind_candidate_flag_async(auto* ctx);
-
-    /// @brief Queue the chunk @p ctx names as a compression candidate, on the
-    ///        replay path.
-    void queue_as_candidate_async(auto* ctx) const;
 
     /**
      * @brief Grow the per-array table of candidate-flag arrays to @p array_count entries.
@@ -234,9 +221,8 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
      * @brief Release one array's candidate flags (its teardown).
      * @details Called once the array's candidates are purged and its chunks
      *          freed. Required: a re-chunk builds the new storage under a NEW
-     *          array_id, so an old row is otherwise never replaced (one byte per
-     *          old chunk leaked per re-chunk). Swapped with an empty row to free
-     *          the capacity. A later resize_chunk_tables() reallocates.
+     *          array_id, so an old row is never replaced otherwise. Swapped with
+     *          an empty row to free the capacity.
      * @param array_id The dying array's index.
      */
     static void release_chunk_tables(int array_id) noexcept
@@ -246,6 +232,15 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
         {
             RowT{}.swap(candidate_flags[static_cast<std::size_t>(array_id)]);
         }
+    }
+
+    /// @brief Raise a chunk's queue flag, for a pass that lists the chunk itself
+    ///        (CompressCandidates::list_materialised()).
+    /// @return false when it was up: the chunk is in a list already.
+    [[nodiscard]] static bool try_queue_chunk(int array_id, int chunk_index) noexcept
+    {
+        return queue_flag::try_queue(
+            candidate_flags[static_cast<std::size_t>(array_id)][static_cast<std::size_t>(chunk_index)]);
     }
 
     /// @brief Write @p value at the offset @p ctx recorded, on the replay path.
@@ -260,14 +255,14 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
 
     /// @brief CHUNK_DO_CHECK builds: abort if @p value, written on the replay
     ///        path at the element @p ctx recorded, is NaN. Reports its index in
-    ///        the array, from the chunk index and the geometry frozen at enqueue.
+    ///        the array, from the geometry frozen at enqueue.
     static void check_nan_written_async([[maybe_unused]] const auto* ctx, [[maybe_unused]] InT<T> value) noexcept;
 
     /// @brief Read at the offset @p ctx recorded, on the replay path.
     /// @warning Same reload caveat as store_value_async().
     /// @details Through internal::element_of(), like read_values(): a raw read
     ///          of a zero_any chunk compressed to its second value gives 0 (the
-    ///          identifier region), and a replayed `*=` would store 0 * x.
+    ///          identifier region).
     [[nodiscard]] static T read_values_async(auto* ctx) noexcept;
 
   protected:
@@ -276,39 +271,40 @@ class ProxyBaseFastCompPolicy : public CRTPSupport<Derived>
      * @tparam ProxyT The concrete proxy to produce.
      * @param ctx The context captured when the write was enqueued.
      * @return The rebuilt proxy, ready for the replayed write body.
-     * @details Replay happens after the original proxy is gone, so the parts of
-     *          it the write body needs are reconstructed here -- including the
-     *          frozen chunk geometry, so the replayed write uses the geometry in
-     *          force when it was enqueued rather than the current one.
+     * @details The replayed write uses the chunk geometry in force when it was
+     *          enqueued, not the current one.
      */
     template <typename ProxyT, typename Ctx>
     static ProxyT make_proxy_with_info(Ctx* ctx);
 
     /// @brief The one compression manager for this (T, ChunkT) pair.
     static inline constinit internal::Immortal<CompressionManager<T, ChunkT>> compression_mgr_storage_{};
-    static inline CompressionManager<T, ChunkT>& compression_mgr = compression_mgr_storage_.value;
+    static CompressionManager<T, ChunkT>& compression_mgr; // defined below the class (nvc++)
 
     /// @brief This proxy's entry in #candidate_flags, or
     ///        null before bind_candidate_flag() runs.
     std::atomic<char>* candidate_flag_ = nullptr;
 
-    /**
-     * @brief Per-array row of atomic flags indicating whether each chunk is marked for compression.
-     * Each entry holds chunk_count atomic<char> flags (ChunkFlagRowT), built
-     * whole by make_filled (atomics are not movable).
-     */
-
+    /// @brief Per-array row of chunk_count atomic flags: is the chunk queued for
+    ///        compression (queue_flag.h). Rows are built whole by make_filled (atomics
+    ///        are not movable).
     static inline constinit internal::Immortal<internal::StableTable<ChunkFlagRowT>> candidate_flags_storage_{};
-    static inline internal::StableTable<ChunkFlagRowT>& candidate_flags = candidate_flags_storage_.value;
+    static internal::StableTable<ChunkFlagRowT>& candidate_flags; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename Derived, typename T, typename ChunkT, bool Enabled>
+CompressionManager<T, ChunkT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::compression_mgr =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::compression_mgr_storage_.value;
+template <typename Derived, typename T, typename ChunkT, bool Enabled>
+internal::StableTable<ChunkFlagRowT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::candidate_flags =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::candidate_flags_storage_.value;
 
 /**
  * @brief ProxyBaseFastCompPolicy with fast block compression compiled out.
  *
- * @details Keeps the member NAMES so ProxyBase's `using` declarations still
- *          resolve, but the entry points abort. Reaching one means a caller
- *          took a compression path in a build that has none, which is a bug in
- *          the caller, not a case to handle.
+ * @details Keeps the member names so ProxyBase's `using` declarations resolve. The
+ *          sizing of the tables does nothing; make_proxy_with_info() aborts.
  */
 template <typename Derived, typename T, typename ChunkT>
 class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<Derived>
@@ -316,8 +312,7 @@ class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<De
   public:
     /// @brief No candidate flags in this configuration; nothing to size.
     /// @note Still declared: ArrayChunkBase::create_common() calls it
-    ///       unconditionally, because the call site is shared with variants
-    ///       that do need it.
+    ///       unconditionally.
     static void resize_chunk_tables([[maybe_unused]] int array_count) noexcept {}
     /// @brief No candidate flags in this configuration; nothing to size.
     static void resize_chunk_tables([[maybe_unused]] int array_id, [[maybe_unused]] int chunk_count) noexcept {}
@@ -325,9 +320,9 @@ class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<De
     /// @details Do not make this a no-op: zero_any's serial build has candidate
     ///          lists and sizes these rows itself (zero_any::Proxy::resize_chunk_tables).
     ///          Otherwise a cleared array's flags stay at 1 with no list entry
-    ///          behind them (one byte per chunk leaked) and the next
-    ///          resize_chunk_tables() on that array fails its "still queued" check.
-    ///          zero and zero_or_value never fill a row here: the guard makes it free.
+    ///          and the next resize_chunk_tables() on that array fails its
+    ///          "still queued" check. zero and zero_or_value never fill a row
+    ///          here: the guard makes it free.
     static void release_chunk_tables(int array_id) noexcept
     {
         using RowT = std::remove_reference_t<decltype(candidate_flags)>::value_type;
@@ -347,29 +342,36 @@ class ProxyBaseFastCompPolicy<Derived, T, ChunkT, false> : public CRTPSupport<De
 
     // Management members
     static inline constinit internal::Immortal<CompressionManager<T, ChunkT>> compression_mgr_storage_{};
-    static inline CompressionManager<T, ChunkT>& compression_mgr = compression_mgr_storage_.value;
-    std::atomic<char>*                           candidate_flag_;
+    static CompressionManager<T, ChunkT>& compression_mgr; // defined below the class (nvc++)
+    std::atomic<char>*                    candidate_flag_;
     static inline constinit internal::Immortal<internal::StableTable<ChunkFlagRowT>> candidate_flags_storage_{};
-    static inline internal::StableTable<ChunkFlagRowT>& candidate_flags = candidate_flags_storage_.value;
+    static internal::StableTable<ChunkFlagRowT>& candidate_flags; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename Derived, typename T, typename ChunkT>
+CompressionManager<T, ChunkT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::compression_mgr =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::compression_mgr_storage_.value;
+template <typename Derived, typename T, typename ChunkT>
+internal::StableTable<ChunkFlagRowT>& ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::candidate_flags =
+    ProxyBaseFastCompPolicy<Derived, T, ChunkT, false>::candidate_flags_storage_.value;
 
 namespace internal
 {
 /**
- * @brief A proxy's handle on its chunk's values pointer (OpenMP builds):
- *        every read is load(ACQUIRE).
+ * @brief A proxy's handle on its chunk's values pointer (threaded builds):
+ *        every read is load(acquire).
  *
- * @details The pointer publishes a buffer -- filled, then values_store(release)
- *          -- so a reader needs acquire, as ChunkBase::values_load() does. NOT
- *          seq_cst (what a plain std::atomic<T*>& converts with): no ordering
- *          here needs it -- the Dekker handshake has its own fences on the
- *          writer flags -- and on AArch64 with RCpc acquire is LDAPR, which
- *          does not wait for earlier STLR stores. NOT relaxed: nothing else
- *          orders a writer with another thread's materialisation of the buffer.
+ * @details The pointer publishes a buffer (filled, then values_store(release)),
+ *          so a reader needs acquire, as ChunkBase::values_load() does. NOT
+ *          seq_cst: no ordering here needs it (the Dekker handshake has its own
+ *          fences), and on AArch64 RCpc acquire (LDAPR) does not wait for
+ *          earlier STLR stores. NOT relaxed: nothing else orders a writer with
+ *          another thread's materialisation of the buffer.
  *
- *          Implicitly built from the chunk's atomic and converted to T*, so
- *          subscript, +, ==, casts and T* arguments compile unchanged. A
- *          reference: the chunk may reallocate, so each use reloads.
+ *          Converts to T*, so subscript, +, ==, casts and T* arguments compile
+ *          unchanged. Holds a reference: the chunk may reallocate, so each use
+ *          reloads.
  */
 template <typename T>
 class AcquireValuesRef
@@ -389,9 +391,6 @@ class AcquireValuesRef
 };
 } // namespace internal
 
-// ============================================================================
-// ProxyBase: Base CRTP class containing all shared functionality
-// ============================================================================
 
 /**
  * @brief Base class for proxy types using CRTP pattern
@@ -399,16 +398,13 @@ class AcquireValuesRef
  * @tparam T The underlying value type
  * @tparam ChunkT The chunk type (zero::Chunk<T>, zero_or_value::Chunk<T> or zero_any::Chunk<T>)
  *
- * Contains all common operators, compression logic, and thread-safety mechanisms.
- *
  * A proxy stands for ONE element of an array and behaves like a value: it
  * converts to T by reading the element (operator T() -> read_pure(), which
  * first synchronises any deferred write to it), and every write goes through
  * it. It is a handle, not a copy:
  *   - it holds references into the array's chunk storage, so it must not
- *     outlive an operation that rebuilds that storage -- in particular a
- *     re-chunk, explicit or decided by a RechunkDecider (full list on the
- *     array's non-const operator[]);
+ *     outlive an operation that rebuilds that storage, in particular a
+ *     re-chunk (full list on the array's non-const operator[]);
  *   - `auto v = a[i];` keeps the proxy, which then follows the element;
  *     `T v = a[i];` takes the value.
  * The compound operators (+= -= *= /= %= &= |= ^= <<= >>=) and the prefix
@@ -417,8 +413,8 @@ class AcquireValuesRef
  * The postfix ++/-- return the old value as a T.
  */
 template <typename Derived, typename T, typename ChunkT>
-// copy rebinds to the same element; the derived proxies
-// define what assignment means, so no assignment or move is declared here.
+// A copy rebinds to the same element; the derived proxies define what
+// assignment means, so no assignment or move is declared here.
 // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions)
 class ProxyBase : public ProxyOperators<Derived, T>,
                   public ProxyBaseFastCompPolicy<Derived, T, ChunkT, chunk_config::use_fast_block_compression>
@@ -431,7 +427,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // ========================================================================
     // Common type aliases
     // ========================================================================
-    // OpenMP: every read of the chunk's pointer is load(acquire), see
+    // Threaded builds: every read of the chunk's pointer is load(acquire), see
     // internal::AcquireValuesRef.
     using AtomicPtrRefT = std::conditional_t<build_config::threaded, internal::AcquireValuesRef<T>, T*&>;
 
@@ -451,10 +447,9 @@ class ProxyBase : public ProxyOperators<Derived, T>,
         stale_guard_{};
 
     /// @brief Check builds: abort when the array rebuilt its storage after
-    ///        operator[] built this proxy -- the proxy then points into
-    ///        swapped-out or released chunks. Called first by every read and
-    ///        write entry (read_pure, operator T, assign_impl, the compound and
-    ///        in-place funnels). Nothing in other builds.
+    ///        operator[] built this proxy, which then points into swapped-out or
+    ///        released chunks. Called first by every read and write entry.
+    ///        Nothing in other builds.
     void check_not_stale() const noexcept;
 
     using CompressionManagerType = CompressionManager<T, ChunkT>;
@@ -490,27 +485,15 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     }
 
     /// @brief Would writing @p value leave the chunk compressed exactly as it is?
-    /// @details The write fast path's early-out: the chunk holds only its first
-    ///          value and @p value IS that value, so there is nothing to do and no
-    ///          reason to materialise the chunk.
-    ///
-    ///          Never while the chunk has a deferred op pending
-    ///          (pending_any()): that op is OLDER than this write in program
-    ///          order and would replay after it, so the write must reach the
-    ///          engine, whose WAW guard retires the op before the store;
-    ///          otherwise the write is silently lost. pending_any() is one
-    ///          acquire load of the chunk header, constant-false in a serial build.
-    [[nodiscard]] bool is_first_value_equal_to(InT<T> value) const noexcept
-    {
-        return same_value(value, static_cast<T>(ChunkT::first_value)) && is_first_value() && !chunk_.pending_any();
-    }
-
-    /// @brief is_first_value_equal_to() from a loaded value pointer.
-    [[nodiscard]] bool is_first_value_equal_to(const T* values_loc, InT<T> value) const noexcept
-    {
-        return same_value(value, static_cast<T>(ChunkT::first_value)) && is_first_value(values_loc) &&
-               !chunk_.pending_any();
-    }
+    /// @details The write fast path's early-out. Never while the chunk has a
+    ///          deferred op pending (pending_any()): that op is OLDER than this
+    ///          write in program order and would replay after it, so the write
+    ///          must reach the engine, whose WAW guard retires the op before the
+    ///          store; otherwise the write is silently lost.
+    ///          pending_any() is read BEFORE the state: a thread reading another element of
+    ///          the chunk may replay the op between the two reads. In the other order the
+    ///          state is the one before the replay, the count the one after it.
+    [[nodiscard]] bool is_first_value_equal_to(InT<T> value) const noexcept;
 
     /// @brief Point this proxy at an already-known candidate flag.
     void bind_candidate_flag(std::atomic<char>* pt) noexcept
@@ -532,18 +515,17 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     // ========================================================================
     // Common I/O operations
-    //
+    // ========================================================================
 
     /// @brief This element, read raw: `values[elem_offset]`, or its bit for Bit
     ///        (element_access.h). No sync, no check.
     [[nodiscard]] T raw_elem() const noexcept;
 
     /// @brief Serial counter mode: how many elements of the chunk's buffer, over its full
-    ///        chunk_size() window, hold @p value -- this proxy's element counted as
+    ///        chunk_size() window, hold @p value, this proxy's element counted as
     ///        holding it when @p pending (a write about to store it).
-    /// @details The check of a counter that says "full" before the chunk is compressed:
-    ///          a raw store (arr(i) = v after alloc_chunk(), a bulk fill) bypasses the
-    ///          counters, which then claim a chunk all-constant that is not.
+    /// @details Confirms a counter that says "full": a raw store (arr(i) = v after
+    ///          alloc_chunk(), a bulk fill) bypasses the counters.
     [[nodiscard]] unsigned int count_raw_equal(InT<T> value, bool pending) const noexcept
     {
         return count_raw_equal(value, pending, this->chunk_size());
@@ -608,7 +590,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     void store_value_at(T* vals, InT<T> value) const noexcept;
 
     /// @brief Raw read for the WRITE path only. Deliberately does not sync.
-    /// @warning Not an ordinary read -- use read_pure(). The reason it must not
+    /// @warning Not an ordinary read, use read_pure(). The reason it must not
     ///          sync is in the body comment.
     [[nodiscard]] T read_values() const noexcept;
     /// @brief read_values() through a pointer the caller has already loaded.
@@ -620,17 +602,21 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///        read_reclaim::ReadSection.
     /// @details Outside the session a pass in the region may compress the chunk
     ///          and release its buffer between the pointer load and the element
-    ///          load; the next materialisation reuses and overwrites it (zeros,
-    ///          for a first constant), and the shortcut would wrongly drop the
-    ///          operation. The section makes that pass wait for this read
-    ///          before it releases anything, as for element_at.
+    ///          load; the buffer may then be reused (zeros, for a first constant)
+    ///          and the shortcut would wrongly drop the operation. The section
+    ///          makes that pass wait for this read before it releases anything.
     [[nodiscard]] T read_values_outside_session() const noexcept;
+
+    /// @brief Whether the compound operation @p operation(element, operand) leaves the element as
+    ///        it is, so that the write can be skipped (it would materialise a compressed chunk that
+    ///        an old == new write never queues). Reads the element outside the write session;
+    ///        false while a deferred op is queued on the chunk, and for zero's serial counter
+    ///        build.
+    template <typename ComputeType, typename U, typename Op>
+    [[nodiscard]] bool write_leaves_zero_alone(const U& operand, Op operation) const noexcept;
     /// @brief Read through the chunk WITHOUT synchronising first, inside the
-    ///        write session (no ReadSection: ChunkBase::read_value_in_session()).
-    /// @details Every caller runs in the session: the read-modify-write and
-    ///          compound bodies, the marking after a store. Under a ReadSection
-    ///          the re-read of a read-modify-write would pay the read-side
-    ///          protocol for a buffer no pass can release.
+    ///        write session (no ReadSection: ChunkBase::read_value_in_session(),
+    ///        no pass can release the buffer there).
     /// @warning Returns a stale value if a deferred write on this offset has
     ///          not been applied. Use read_pure() unless you know otherwise.
     [[nodiscard]] T load_value() const noexcept
@@ -642,16 +628,13 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Run @p write_body on the fast path, or defer it.
      * @tparam WriteCallable The write itself.
      * @tparam LbdInfo Callable arming whatever metadata the write needs.
-     * @return TRUE if the write was performed, FALSE if it was deferred and
-     *         will be replayed later.
+     * @return TRUE if the write did NOT happen and the caller must defer it
+     *         (enqueue); FALSE if it was applied.
      * @note @p lbd_info runs BEFORE the body, and only when the metadata is
-     *       actually needed -- it is a no-op without fast block compression.
-     * @note Force-inlined, like the const operator[] (array_chunk_base.h):
-     *       otherwise GCC emits one out-of-line copy per (proxy, type, write
-     *       lambda) and every write pays a call. Only this body is forced --
-     *       the slow-path callees (wait_out_compressor, run_slow_path,
-     *       flush_deferred, ...) stay calls; do NOT turn this into
-     *       CHUNK_FLATTEN, which would copy them into every write site.
+     *       actually needed (no-op without fast block compression).
+     * @note Force-inlined, else GCC emits one out-of-line copy per (proxy, type,
+     *       write lambda). The slow-path callees stay calls: do NOT add
+     *       __attribute__((flatten)).
      */
     template <typename WriteCallable, typename LbdInfo>
     [[nodiscard]] CHUNK_FORCE_INLINE bool write_with_optional_lock_impl(WriteCallable&&          write_body,
@@ -669,34 +652,27 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     /**
      * @brief Apply @p operation to the element: load, compute in
-     *        common_type_t<T, U>, store -- inside the write protocol
-     *        (write_with_optional_lock_info), deferred when the fast path
-     *        refuses. Not a hardware atomic read-modify-write: there is no
-     *        compare-exchange loop, and two threads updating the same element
-     *        race as they would on a plain T.
+     *        common_type_t<T, U>, store, inside the write protocol, deferred
+     *        when the fast path refuses. Not a hardware atomic read-modify-write:
+     *        two threads updating the same element race as on a plain T.
      * @param operation Operation to apply.
-     * @param operand         Operand.
-     * @param v_old     Unused by the body (kept for the callers' signature; the
-     *                  bodies reload the current value themselves).
+     * @param operand   Operand.
+     * @param v_old     The element's value before the operation, for the compression
+     *                  marking.
      */
     template <typename U, typename Op>
         requires std::is_invocable_r_v<T, Op, T, U>
     void apply_atomic_op(Op operation, const U& operand, InT<T> v_old);
 
     /**
-     * @brief Generic helper for compound arithmetic operations
-     *
-     * Executes an arithmetic operation with synchronization and optional statistics.
-     * Used to implement += and -=.
+     * @brief Generic helper for compound arithmetic operations (+= and -=).
      *
      * @tparam U Type of the value to apply
      * @tparam Op Operation type (callable: T(T, U))
      * @param operand Value to use in the operation
      * @param operation Binary function applying the operation (e.g., a + b)
      * @note Returns nothing: the operators return the proxy, whose conversion
-     *       to T reads the resulting value (synchronised). On the deferred
-     *       path the result does not exist yet on return, so nothing here
-     *       could report it.
+     *       to T reads the resulting value (synchronised).
      * @note Thread-safe via write_with_optional_lock_info()
      * @note Increments CHUNK_STATS statistics if enabled
      */
@@ -706,9 +682,9 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /**
      * @brief Has a thread's candidate list grown past the point where it must be drained?
      *
-     * The single definition of the "list became dangerous" threshold, shared by
-     * the trigger_compression_if_needed() of zero::Proxy, zero_or_value::Proxy and zero_any::Proxy. Keep it
-     * that way: three copies of the comparison drift apart.
+     * Shared by the trigger_compression_if_needed() of zero::Proxy and
+     * zero_any::Proxy; zero_or_value writes the same comparison inline in
+     * note_candidate_pushed().
      *
      * @param sz  Current candidate count for the thread.
      * @param szm Maximum tolerated before the list is flagged dangerous.
@@ -722,7 +698,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // ========================================================================
     // Common member variables
     // ========================================================================
-    /// @brief Reference to the chunk's value pointer; under OpenMP an
+    /// @brief Reference to the chunk's value pointer; in a threaded build an
     ///        AcquireValuesRef, read with acquire on every use.
     /// @warning A REFERENCE, captured at construction. The chunk may reallocate
     ///          under it, so a write path must reload through it, never cache it.
@@ -735,11 +711,10 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     mutable int              chunk_index_  = -1;      ///< Index of the chunk within that array; -1 until set.
     mutable int              array_id_     = -1;      ///< Index of the array in the registry; -1 until armed.
 
-    // Frozen chunk geometry for the deferred-replay path.
-    // 0 means "not armed" -> chunk_size() falls back to the live ptr_on_array
-    // read (the direct write path, array alive). make_proxy_with_info arms this
-    // from ctx->chunk_size_frozen on replay, so chunk_size() there returns the
-    // enqueue-time value WITHOUT dereferencing a possibly-dead ptr_on_array.
+    // Frozen chunk geometry for the deferred-replay path, armed from
+    // ctx->chunk_size_frozen: chunk_size() then does not dereference a
+    // possibly-dead ptr_on_array. 0 = "not armed": live ptr_on_array read
+    // (direct write path, array alive).
     mutable unsigned int chunk_size_frozen_ = 0;
     /// @brief Affinity key captured with chunk_size_frozen_ for the same reason:
     ///        on a deferred replay ptr_on_array may be dead. 0 until frozen.
@@ -760,7 +735,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Modulo struct for compound modulo operation
      * @details Wrapper for % operator to fit execute_arithmetic_compound_operation interface
      */
-
     struct modulo
     {
         /**
@@ -781,16 +755,13 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     static constexpr bool bit_operand_v = std::is_same_v<BaseT<U>, bool> || is_packed_bit_v<BaseT<U>>;
 
     /// @brief Bind a proxy to one element.
-    /// @note #ptr_on_array_, #chunk_index_ and #array_id_ stay at their "not set"
-    ///       defaults (null, -1, -1) -- set_this_and_chunk_index() and set_array_id()
-    ///       finish the job, and the compression paths need them. The defaults cost
-    ///       nothing on the access path: the proxy is a local the accessors inline,
-    ///       and a store a setter overwrites, or nothing reads, is dropped. A proxy rebuilt from a deferred-write
-    ///       context (make_proxy_with_info()) gets set_chunk_index() alone, never
-    ///       #ptr_on_array_: its array may be gone since the enqueue. There,
-    ///       #chunk_size_frozen_ -- frozen non-zero at enqueue, while the array
-    ///       was alive -- keeps every read of the pointer away: chunk_size(),
-    ///       alloc_key() and their callers test it first.
+    /// @note #ptr_on_array_, #chunk_index_ and #array_id_ stay at "not set"
+    ///       (null, -1, -1): set_this_and_chunk_index() and set_array_id()
+    ///       finish the job, and the compression paths need them. A proxy
+    ///       rebuilt from a deferred-write context (make_proxy_with_info()) never
+    ///       gets #ptr_on_array_ (its array may be gone since the enqueue):
+    ///       #chunk_size_frozen_, frozen non-zero at enqueue, keeps chunk_size(),
+    ///       alloc_key() and their callers from reading it.
     explicit ProxyBase(AtomicPtrRefT values, int elem_offset, ChunkT& chunk) noexcept
         : values_(values), elem_offset_(elem_offset), chunk_(chunk)
     {
@@ -800,9 +771,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // DELETED OPERATORS
     // ========================================================================
 
-    /// @brief Deleted: proxy-to-proxy assignment would be ambiguous -- rebind
-    ///        the proxy, or copy the value? The derived classes define what
-    ///        `a[i] = b[j]` means.
+    /// @brief Deleted: proxy-to-proxy assignment would be ambiguous (rebind or
+    ///        copy the value?). The derived classes define what `a[i] = b[j]` means.
     const Derived& operator=(const Derived& from) = delete;
 
     /// @brief Deleted: there is no stable address to take. The chunk may be
@@ -829,23 +799,33 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Elements per chunk, as this proxy sees them.
      *
      * @details A compile-time constant with a static chunk size; with a dynamic
-     *          one it reads the array's runtime geometry through #ptr_on_array_
-     *          -- unless set_chunk_size_frozen() armed a value, which the replay
-     *          path does precisely so it need not touch a possibly-dead
-     *          #ptr_on_array_.
+     *          one, read through #ptr_on_array_, unless the replay path armed
+     *          set_chunk_size_frozen().
      *
      * @note Use this rather than the process-wide geometry on any write path:
      *       during a re-chunk the two disagree.
      */
     [[nodiscard]] unsigned int chunk_size() const noexcept;
     /// @brief The ChunkElems a queued candidate carries: chunk_size() and the array's
-    ///        size cell, from which the pass reads the elements of the chunk below size()
-    ///        when it scans it (ChunkElems::at()): push_back() grows the size without
-    ///        emptying the lists, so a count taken here could go stale.
+    ///        size cell, read when the pass scans the chunk (ChunkElems::at()):
+    ///        push_back() grows the size without emptying the lists, so a count
+    ///        taken here could go stale.
     [[nodiscard]] ChunkElems candidate_elems() const noexcept;
     /// @brief The owning array's slab-affinity key (0 = shared pool); frozen
     ///        twin on the replay path like chunk_size().
     [[nodiscard]] unsigned int alloc_key() const noexcept;
+    /// @brief Dynamic builds: point the calling thread's allocations and frees at
+    ///        this array's geometry, chunk_size() and alloc_key(), before it
+    ///        materialises or releases a buffer of this chunk (the per-thread
+    ///        values may be another array's). A no-op with a static chunk size.
+    void pin_alloc_geometry() const noexcept
+    {
+        if constexpr (build_config::chunk_dynamic)
+        {
+            shrink_array::set_thread_chunk_size(chunk_size());
+            shrink_array::set_thread_alloc_key(alloc_key());
+        }
+    }
 
     /// @brief Offset of this element within its chunk.
     [[nodiscard]] int get_elem_offset() const noexcept
@@ -868,9 +848,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @brief Queue this chunk as a compression candidate in @p vec_tuple.
     void queue_as_candidate([[maybe_unused]] auto& vec_tuple) const;
 
-    /// @brief The ordinary read: synchronise this offset, then read it live.
-    /// @details The only place the read-side synchronisation cost is paid, and
-    ///          the entry point behind `operator T()`.
+    /// @brief The ordinary read (behind `operator T()`): synchronise this offset, then read it live.
     [[nodiscard]] T read_pure() const noexcept;
     // ========================================================================
     // Common metadata management
@@ -903,12 +881,9 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///        needs no registry lookup.
     /// @param array_ptr  the owning array (its registry key)
     /// @param chunk_index chunk index
-    /// @param array_id   the array's array_id (ArrayChunkBase::array_id), the
-    ///                   value it registered under its address
-    /// @note Avoids the registry lookup (array_registry->get_array_id, a
-    ///       linear scan or hash probe) on every write, a measurable cost. The
-    ///       value is checked against the registry under any_check
-    ///       (zero_any::Proxy::set_array_id).
+    /// @param array_id    the array's table number in the registry
+    /// @note Avoids a registry lookup on every write. The value is checked
+    ///       against the registry under any_check (zero_any::Proxy::set_array_id).
     void set_this_and_chunk_index(ArrayKey<ChunkT> array_ptr, int chunk_index, int array_id) const noexcept
     {
         ptr_on_array_ = array_ptr;
@@ -958,9 +933,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
         return read_pure();
     }
 
-    /// @brief BitArray: read the element straight as a bool. Through
-    ///        operator T() it would be two user conversions (proxy -> Bit ->
-    ///        bool), which C++ does not chain, so `bool b = a[i]` needs this one.
+    /// @brief BitArray: read the element as a bool: `bool b = a[i]` cannot chain
+    ///        proxy -> Bit -> bool.
     // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     [[nodiscard]] operator bool() const noexcept
         requires is_packed_bit_v<T>
@@ -975,7 +949,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @param operand Value to add
      * @return This proxy. Converting it to T reads the resulting value,
      *         synchronised (operator T() -> read_pure()); discarding it,
-     *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
+     *         as `a[i] += x;` does, keeps the operation fully deferrable.
+     */
     template <typename U>
         requires IsCleanCompoundOp<T, U> && ElementAddable<T>
     Derived operator+=(const U& operand) noexcept
@@ -1014,7 +989,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     }
 
     /** @brief Compound subtraction — type mismatch. */
-
     template <typename U>
         requires(!IsCleanCompoundOp<T, U>) && std::is_constructible_v<T, U> && ElementSubtractable<T>
     [[deprecated("HPC WARNING: Precision mismatch.")]]
@@ -1022,6 +996,141 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     {
         arithmetic_assign<T>(static_cast<T>(operand), std::minus<T>{});
         return derived();
+    }
+
+    // *=, /= and %=: the variant's apply_compound_operation(op, operand) does the
+    // write; the operand checks and the mixed-type paths are the same for all.
+    /**
+     * @brief Is @p operand 1, so that `*=` and `/=` by it change nothing?
+     * @details False for an operand type that cannot be compared with a 1 of its
+     *          own type (a class with an operator* and no conversion from int):
+     *          the operation then always runs.
+     * @tparam U Type of the operand (a Proxy is compared as its BaseT).
+     * @param operand Multiplier or divisor.
+     * @return true if the operand equals 1.
+     */
+    template <typename U>
+    [[nodiscard]] static bool is_compound_identity(const U& operand) noexcept;
+
+    /**
+     * @brief Multiply this element by @p operand in place.
+     * @tparam U Type of the operand.
+     * @param operand Multiplier.
+     * @return This proxy. Converting it to T is a synchronised read
+     *         (operator T() -> read_pure()); discarding it, as `a[i] += x;`
+     *         does, keeps the operation deferrable.*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementMultipliable<T>
+    Derived operator*=(const U& operand) noexcept
+    {
+        // Multiplying by 1 writes nothing, and reads nothing: the returned proxy
+        // is read through read_pure() and its gate. BaseT<U> is the arithmetic
+        // type even if U is a Proxy.
+        if (is_compound_identity(operand))
+        {
+            return derived();
+        }
+
+        derived().template apply_compound_operation<U>(std::multiplies<>{}, operand);
+        return derived();
+    }
+
+    /**
+     * @brief Multiply by an operand that is not clean (e.g. int *= double):
+     *        converted to T first, as operator+= does.
+     * @tparam U Type of the operand.
+     * @param operand Multiplier, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementMultipliable<T>
+    [[deprecated("HPC WARNING: Type mismatch in *=: the operand is converted to the element type first.")]]
+    Derived operator*=(const U& operand) noexcept
+    {
+        return this->operator*=(static_cast<T>(operand));
+    }
+
+    /**
+     * @brief Divide this element by @p operand in place.
+     * @tparam U Type of the operand.
+     * @param operand Divisor. Integer element: check builds stop on operand == 0
+     *        (internal::check_integer_divisor); a floating one gives inf/NaN.
+     * @return This proxy (see operator*=).*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementDivisible<T>
+    Derived operator/=(const U& operand) noexcept
+    {
+        internal::check_integer_divisor<T>(operand, "/=");
+        if constexpr (std::is_integral_v<T> && std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                derived() = static_cast<T>(static_cast<T>(derived()) / divisor);
+                return derived();
+            }
+        }
+
+        // Dividing by 1 changes nothing: no write, no read (see operator*=).
+        if (is_compound_identity(operand))
+        {
+            return derived();
+        }
+        derived().template apply_compound_operation<U>(std::divides<>{}, operand);
+        return derived();
+    }
+
+    /**
+     * @brief Divide by an operand that is not clean (e.g. int /= double):
+     *        converted to T first, as operator+= does. An integer element
+     *        divided by 0.5 is divided by 0 (check builds stop).
+     * @tparam U Type of the operand.
+     * @param operand Divisor, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementDivisible<T>
+    [[deprecated("HPC WARNING: Type mismatch in /=: the operand is converted to the element type first.")]]
+    Derived operator/=(const U& operand) noexcept
+    {
+        return this->operator/=(static_cast<T>(operand));
+    }
+
+    /**
+     * @brief Compute this element modulo @p operand in place. Integral T only
+     *        (ElementModulable).
+     * @tparam U Type of the operand.
+     * @param operand Modulus. Check builds stop on operand == 0
+     *        (internal::check_integer_divisor).
+     * @return This proxy (see operator*=).*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementModulable<T>
+    Derived operator%=(const U& operand) noexcept
+    {
+        internal::check_integer_divisor<T>(operand, "%=");
+        if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                derived() = static_cast<T>(static_cast<T>(derived()) % divisor);
+                return derived();
+            }
+        }
+        // A non-zero slot can land on zero (4 % 2): apply_compound_operation
+        // counts it, so the chunk can reach "full first value" and fold.
+        derived().template apply_compound_operation<U>(modulo{}, operand);
+        return derived();
+    }
+
+    /**
+     * @brief Modulo by an operand that is not clean (e.g. int %= long):
+     *        converted to T first, as operator+= does.
+     * @tparam U Type of the operand.
+     * @param operand Modulus, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementModulable<T>
+    [[deprecated("HPC WARNING: Type mismatch in %=: the operand is converted to the element type first.")]]
+    Derived operator%=(const U& operand) noexcept
+    {
+        return this->operator%=(static_cast<T>(operand));
     }
 
     /**
@@ -1079,16 +1188,11 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     }
 
     // ------------------------------------------------------------------------
-    // BitArray (T = Bit, bit.h): |= &= ^= with a bool operand.
-    //
-    // Bit is not integral, so the three above do not apply. A logical
-    // operation needs no read-modify-write when the operand decides the result:
-    // `|= true` is `= true`, `&= false` is `= false`, and the other operand
-    // leaves the element as it is -- a plain write through the proxy's
-    // operator=, with its whole protocol (marking, deferral), and no write at
-    // all when nothing changes. Only `^= true` reads: the element, then its
-    // negation written back -- as for a plain bool, two threads updating the
-    // SAME element race; different elements of one word do not.
+    // BitArray (T = Bit, bit.h): |= &= ^= with a bool operand (Bit is not
+    // integral). `|= true` is `= true` and `&= false` is `= false`, plain writes
+    // with the whole operator= protocol; the other operand writes nothing. Only
+    // `^= true` reads: two threads updating the SAME element race, different
+    // elements of one word do not.
     // ------------------------------------------------------------------------
 
     /// @brief `a[i] |= b` for BitArray: sets the element when @p operand is true.
@@ -1156,7 +1260,8 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @return This proxy (see operator+=).
      * @note Requires T and U to be integral types
      * @note noexcept guaranteed
-     * @note Divides by 2^v for unsigned types, implementation-defined for signed
+     * @note An arithmetic shift for signed types (C++20): divides by 2^operand, rounding
+     *       towards minus infinity
      */
     template <typename U>
         requires IsCleanShiftOp<T, U> && ElementShiftable<T>
@@ -1190,7 +1295,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Pre-increment operator
      * @return This proxy (see operator+=).
      * @details Implements: ++proxy
-     * Returns the value after increment.
      */
     Derived operator++() noexcept
         requires ElementIncrementable<T>;
@@ -1199,7 +1303,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @brief Pre-decrement operator
      * @return This proxy (see operator+=).
      * @details Implements: --proxy
-     * Returns the value after decrement.
      */
     Derived operator--() noexcept
         requires ElementIncrementable<T>;
@@ -1209,7 +1312,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @return Value before increment
      *
      * @details Implements: proxy++
-     * Returns the original value before increment.
      */
     T operator++(int) noexcept
         requires ElementIncrementable<T>;
@@ -1219,7 +1321,6 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @return Value before decrement
      *
      * @details Implements: proxy--
-     * Returns the original value before decrement.
      */
     T operator--(int) noexcept
         requires ElementIncrementable<T>;
@@ -1261,13 +1362,12 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /**
      * @brief Deferred-path tail: a dangerous rank still drives its pass.
      *
-     * A write that must be deferred (a compressor is in flight) leaves without
-     * further ado -- unless this rank's candidate list is flagged dangerous, in
-     * which case it runs perform_compression() as the fast path would have
-     * after its store: the flush of the rank's own deferred ops, then a
-     * start() that waits for the in-flight compressor rather than yielding
-     * to a flush of its own making. The other ranks just leave: a pass of
-     * theirs would flush -- and announce -- the single op it had just enqueued.
+     * A write deferred because a compressor is in flight just leaves, unless
+     * this rank's candidate list is flagged dangerous: it then runs
+     * perform_compression() as the fast path would have (flush of its own deferred
+     * ops, which waits for the compressors that may steal, then start()).
+     * The other ranks just leave: their pass would flush the single op just
+     * enqueued.
      *
      * @param thr Calling thread's rank.
      */
@@ -1324,9 +1424,7 @@ class ProxyBase : public ProxyOperators<Derived, T>,
      * @param operand Value to use in the operation
      * @param operation Function applying the operation
      * @note Returns nothing: the operators return the proxy, whose conversion
-     *       to T reads the resulting value (synchronised). On the deferred
-     *       path the result does not exist yet on return, so nothing here
-     *       could report it.
+     *       to T reads the resulting value (synchronised).
      * @note Thread-safe via write_with_optional_lock_info()
      * @note Increments CHUNK_STATS statistics if enabled, for every operator
      * @note Requires T and U to be integral types

@@ -27,7 +27,7 @@
  *            - zero_or_value::Array<bool>: a plain byte store per write;
  *            - BitArray:    8x less memory per materialised chunk, an
  *                                 atomic read-modify-write of a 64-bit word
- *                                 per write (OpenMP builds).
+ *                                 per write (threaded builds).
  *          Constant chunks (all false, all true) cost no data in either.
  *
  *          It is the zero_or_value machinery over the element type Bit (bit.h):

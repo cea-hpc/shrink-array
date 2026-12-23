@@ -36,9 +36,19 @@
 //      bench's phases);
 //   4. the wait form and the nowait form share alike.
 //
-// Exit status 0 when every check passes.
+// And, for the settings another thread changes meanwhile:
+//
+//   5. for_runtime: the threads of a team share the loop by one schedule, even
+//      when it changes between two of them entering it;
+//   6. parallel_sum, team_sum and team_any count right while another thread
+//      changes the default team size;
+//   7. the std backend's team size is capped (its job word has 16 bits for it).
+//
+// Exit status 0 when every check passes, 1 otherwise.
 
+#include <atomic>  // std::atomic
 #include <cstdio>  // std::printf
+#include <thread>  // std::thread (the thread that changes the settings)
 #include <vector>  // std::vector
 #include <utility> // std::pair, std::forward
 
@@ -112,7 +122,7 @@ bool is_chunked(LoopKind kind)
     return kind == LoopKind::static_chunks || kind == LoopKind::static_chunks_simd;
 }
 
-/// @brief One loop of kind @p kind on @p team, the body writing what @p body writes.
+/// @brief One loop of kind @p kind on @p team, running @p body.
 template <typename Index, typename Body>
 void run_loop(pmp::Team& team, LoopKind kind, Index first, Index last, int chunk, pmp::WaitMode wait_mode, Body&& body)
 {
@@ -253,6 +263,98 @@ void check_all()
     }
 }
 
+/// @brief Check 5: the schedule changes after rank 0 has shared its part.
+void check_runtime_schedule()
+{
+    constexpr int count = 64;
+    const auto    saved = pmp::get_runtime_schedule();
+    std::vector   hits(count, 0);
+    pmp::set_runtime_schedule({.kind = 1, .chunk = 0}); // static
+    pmp::team(pmp::Options{.num_threads = 2},
+              [&](pmp::Team& team)
+              {
+                  const auto loop = [&]
+                  {
+                      team.for_runtime(
+                          0, count, [&](int i) { std::atomic_ref(hits[static_cast<std::size_t>(i)]).fetch_add(1); },
+                          pmp::nowait);
+                  };
+                  if (team.rank() == 0)
+                  {
+                      loop();
+                      pmp::set_runtime_schedule({.kind = 2, .chunk = 1}); // dynamic
+                  }
+                  team.barrier();
+                  if (team.rank() != 0)
+                  {
+                      loop();
+                  }
+              });
+    pmp::set_runtime_schedule(saved);
+    bool once = true;
+    for (const int hit : hits)
+    {
+        once = once && hit == 1;
+    }
+    check(once, "5: every iteration once, the schedule changed meanwhile", "for_runtime", 2, 0, count, 0);
+}
+
+/// @brief Check 6: the reductions, the default team size moving meanwhile.
+void check_team_size_changes()
+{
+    constexpr int     count = 100;
+    const int         saved = pmp::max_threads();
+    std::atomic<bool> stop{false};
+    std::thread       changer(
+        [&]
+        {
+            while (!stop.load(std::memory_order_relaxed))
+            {
+                pmp::set_num_threads(1);
+                pmp::set_num_threads(8);
+            }
+        });
+    bool sums  = true;
+    bool teams = true;
+    bool any   = true;
+    for (int round = 0; round < 3000; ++round)
+    {
+        const auto sum =
+            pmp::parallel_sum<long, 1>(0, count, pmp::Options{}, [](int /*i*/, long (&acc)[1]) { ++acc[0]; });
+        sums = sums && sum[0] == count;
+        std::atomic<long> ran{0};
+        const auto        members = pmp::team_sum<long, 1>(pmp::Options{},
+                                                           [&](pmp::Team& /*team*/, long (&acc)[1])
+                                                           {
+                                                        ++acc[0];
+                                                        ++ran;
+                                                           });
+        teams                     = teams && members[0] == ran.load();
+        any = any &&
+              pmp::team_any(pmp::Options{}, [](pmp::Team& team, bool& flag) { flag = team.rank() == team.size() - 1; });
+    }
+    stop.store(true);
+    changer.join();
+    pmp::set_num_threads(saved);
+    check(sums, "6: parallel_sum, the team size changed meanwhile", "parallel_sum", 8, 0, count, 0);
+    check(teams, "6: team_sum, the team size changed meanwhile", "team_sum", 8, 0, count, 0);
+    check(any, "6: team_any, the team size changed meanwhile", "team_any", 8, 0, count, 0);
+}
+
+/// @brief Check 7: a size past the job word's 16 bits.
+void check_team_size_cap()
+{
+    if constexpr (pmp::backend == pmp::BackendKind::std_threads)
+    {
+        const int saved = pmp::max_threads();
+        check(pmp::detail::team_size(pmp::Options{.num_threads = 65536}) == 65535, "7: num_threads capped", "team",
+              65536, 0, 0, 0);
+        pmp::set_num_threads(70000);
+        check(pmp::max_threads() == 65535, "7: set_num_threads capped", "team", 70000, 0, 0, 0);
+        pmp::set_num_threads(saved);
+    }
+}
+
 } // namespace
 
 int main()
@@ -263,6 +365,9 @@ int main()
     std::printf("team_loops_validation: backend %s\n", backend);
     check_all<int>();
     check_all<long long>();
+    check_runtime_schedule();
+    check_team_size_changes();
+    check_team_size_cap();
     std::printf("%d checks, %d failed\n", g_checks, g_fails);
     std::printf("%s\n", g_fails == 0 ? "PASS" : "FAILED");
     return g_fails == 0 ? 0 : 1;

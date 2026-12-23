@@ -23,6 +23,7 @@
 #include <initializer_list> // the {a, b, c} constructor
 #include <iterator>         // std::forward_iterator, std::distance -- the (first, last) constructor
 
+#include "chunk/bit.h"                          // is_packed_bit_v: refused here
 #include "chunk/internal/zero_chunk.h"          // Chunk<T>
 #include "chunk/internal/read_reclaim.h"        // read_reclaim::PassScope (perform_compression / compress in a region)
 #include "chunk/internal/array_chunk_base.h"    // ArrayChunkBase
@@ -57,6 +58,10 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
               public FastBlockSupport<Array<T, IntType>>,
               public RechunkHooks<Array<T, IntType>>
 {
+    static_assert(!is_packed_bit_v<T>,
+                  "zero::Array<Bit> is not supported: its chunks are filled as T objects, eight times the size "
+                  "of a buffer of bits. Use BitArray (chunk/bit_array.h)");
+
   private:
     friend ArrayChunkBase<Array>; // swap_identity()
 
@@ -65,31 +70,33 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using Hooks    = RechunkHooks<Array>;
 
     /// @brief Claim this array's identity before its storage is built:
-    ///        register its address and take the next free array_id, which
+    ///        register its address under @p array_id, which
     ///        every per-array metadata table is then indexed by. Called by
     ///        create() through ArrayChunkBase.
-    void pre_create_hook()
+    void pre_create_hook(int array_id)
     {
-        auto& registry = *Proxy<T>::array_registry;
-
-        registry.insert(this->registry_key(), Base::array_count);
-
-        this->array_id_ = Base::array_count;
-
-        ++array_count;
+        this->array_id_ = array_id;
+        Proxy<T>::array_registry->insert(this->registry_key(), array_id);
     }
 
     /// @brief Storage (re)allocation at the current active geometry, WITHOUT
-    ///        the identity work create_common() does. Used by create() and by
-    ///        rechunk_to().
+    ///        the identity work create_common() does. Called by create().
     /// @param sz element count to allocate for
     void rebuild_storage(IntType sz);
 
-    /// @brief Storage teardown shared by clear() and rechunk_to(): everything
-    ///        clear() does except the pre-drain stats. Parks buffers by THIS
+    /// @brief Size this array's per-chunk tables (the candidate flags) for @p chunk_count chunks.
+    void size_chunk_tables(int chunk_count);
+
+    /// @brief Storage teardown: everything clear() does except invalidating the
+    ///        proxies and the pre-drain stats. Parks buffers by THIS
     ///        array's geometry and removes this array's compression candidates
     ///        by array_id.
     void clear_core();
+
+    /// @brief compress()'s scan, outside a region: every thread of @p team compresses the
+    ///        constant chunks of its share that no write had queued.
+    /// @pre The candidate lists were drained; no thread reads or writes the array.
+    void compress_unqueued(pmp::Team& team, bool verbose);
 
     /// @brief Per-array compression stats + "would zero_or_value have helped?" probe.
     /// Plain Chunk compresses a block only when it is constant to first_value;
@@ -115,14 +122,13 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using ProxyType   = Base::ProxyType;   ///< Proxy<T>, the write proxy of the non-const accessors.
     using value_type  = T;                 ///< Stored element type.
 
-    using Base::array_count;
     using Base::chunk_count_;
     using Base::chunk_list_;
     using Base::m_size_;
     using Base::size_policy_;
     using Manager = TypeState<Chunk, T>; ///< Same type as ManagerType.
 
-    // Mode-specific members live in the two mixins above. Do not drop these
+    // Mode-specific members live in the mixins above. Do not drop these
     // using-declarations: ArrayChunkBase re-exports RechunkSupport's hook
     // DEFAULTS under the same names, so a hook call through the CRTP self()
     // would be ambiguous. Naming them here hides both bases' versions.
@@ -133,7 +139,8 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     using Hooks::rechunk_swap_identity;
 
     // make_block_compression() comes from FastBlockSupport (a no-op outside
-    // fast-block compression). Re-exported so resize() can call it unqualified.
+    // fast-block compression), re-exported as part of the array's public surface
+    // (resize() uses drain_candidates()).
     using FastBlockSupport<Array>::make_block_compression;
 
     /**
@@ -160,7 +167,7 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     // ArrayChunkBase::copy_from (sized to the source, every element read
     // through the source's gate and written through this array's proxy);
     // the (first, last) and initializer-list constructors are the same loop
-    // over an iterator. All sequential, like resize().
+    // over an iterator. All at a sequential point, like resize().
     /// @brief Deep copy: an array of from.size() elements, each read from @p from. Sequential context.
     /// @param from Source array.
     Array(const Array& from) : Array(from.size())
@@ -258,15 +265,15 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     ///       calling thread's list, or in every rank's for a shared array --
     ///       not the other arrays' the threads have also written.
     /// @note Shrinking releases the dropped chunks' buffers (release_chunk_range():
-    ///       freed serially, parked in the geometry's reuse list under OpenMP);
+    ///       freed in a serial build, parked in the geometry's reuse list in a threaded one);
     ///       chunk_list_ keeps its capacity.
     void resize(IntType newsz);
 
   private:
     /// @brief Release the buffers of chunks [@p first, @p last) -- the chunks
     ///        a shrinking resize() drops. Same release as clear_core(): freed
-    ///        in place serially; under OpenMP parked in this array's geometry's
-    ///        reuse list and the chunk neutralised to first_value. Sequential
+    ///        in place in a serial build; in a threaded one parked in this array's
+    ///        geometry's reuse list and the chunk neutralised to first_value. Sequential
     ///        point; the candidate lists must hold none of them.
     void release_chunk_range(int first, int last);
 
@@ -276,8 +283,9 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
     /// @brief Release the storage and report this array's end-of-life stats.
     void clear();
 
-    /// @brief The compression pass proper, run by every thread of @p team
-    ///        (the one compress() opens, or the caller's region).
+    /// @brief The report behind compress(verbose) inside a region, shared over @p team: the
+    ///        chunks constant at the first value and still materialised. Compresses nothing;
+    ///        nothing at all without @p verbose.
     void compress_int(pmp::Team& team, bool verbose);
 
     /// @brief compress_int() on the calling thread's current team
@@ -288,7 +296,12 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
         compress_int(team, verbose);
     }
 
-    /// @brief Compress every chunk that is constant at the first value now.
+    /// @brief Compress now every chunk that is constant at the first value: the queued ones,
+    ///        then, outside a parallel region, those found by a scan of the whole array.
+    /// @details Inside a region (each thread on an array of its own), the chunks of this array
+    ///          that the calling thread queued, and no scan. compress_all() is the pass without
+    ///          the scan, on every array.
+    /// @param verbose report what the queues had missed, on stderr
     void compress(bool verbose = false);
 
     /// @brief Read-only access to the underlying chunk list.

@@ -27,7 +27,6 @@
 
 #include <iomanip>        // std::setprecision, std::fixed
 #include <type_traits>    // std::conditional_t (Array)
-#include <vector>         // std::vector
 #include <sys/resource.h> // getrusage
 
 // Both executables have the chunk headers: simple_array_vector links
@@ -35,9 +34,11 @@
 #include "chunk/runtime.h"    // Runtime, Runtime::shutdown
 #include "chunk/zero_array.h" // zero::Array
 #include "chunk/threads.h"    // shrink_array::max_threads
-#include "chunk/config.h"     // chunk_config::use_zero*, stats
+#include "chunk/config.h"     // chunk_config::use_zero*, stats, build_config::needs_explicit_phases
+#include "chunk/phases.h"     // begin_parallel_phase, finalize_parallel_phase (without OMPT)
 
-#include "example_utils.h" // initialize_rng, report_memory_mib
+#include "baseline_vector.h" // BaselineVector
+#include "example_utils.h"   // initialize_rng, report_memory_mib
 
 /// @brief splitmix64's finaliser: a bijection on 64 bits that spreads every
 ///        input bit over the whole output.
@@ -53,10 +54,7 @@ constexpr uint64_t checksum_mix(uint64_t value) noexcept
 ///        number of threads.
 /// @details A wrapping sum of mix(bits ^ mix(index)): a sum does not depend on
 ///          the order the reduction combines it in, and the index makes an
-///          element at the wrong position change the result. The previous
-///          step (rotate, then add) depended on the order, and ran without
-///          `omp for`: every thread did the whole loop, and the printed value
-///          was Nthreads x the serial one.
+///          element at the wrong position change the result.
 template <typename V>
 uint64_t calculate_checksum(const V& vec)
 {
@@ -85,9 +83,10 @@ uint64_t calculate_checksum(const V& vec)
 using namespace shrink_array;
 
 /// simple_array_chunk (CHUNK_VARIANT_ZERO, or _ZERO_OR_VALUE) runs on zero::Array, simple_array_vector
-/// on std::vector.
+/// on BaselineVector, a std::vector zeroed in parallel: std::vector's own constructor writes the
+/// 2.4 GB from one thread, all on its NUMA node.
 constexpr bool use_chunk_array = chunk_config::use_zero || chunk_config::use_zero_or_value;
-using Array                    = std::conditional_t<use_chunk_array, zero::Array<double>, std::vector<double>>;
+using Array                    = std::conditional_t<use_chunk_array, zero::Array<double>, BaselineVector<double>>;
 
 /// @brief Calls @p func on @p arrays in simple_array_chunk only. @p func is a generic
 ///        lambda using zero::Array's members (compress, stats): its body is then
@@ -102,6 +101,30 @@ void if_chunk(F&& func, A&... arrays)
     }
 }
 
+namespace
+{
+/// @brief Every thread of a region that writes the arrays, first: unless the library sees
+///        the regions (OMPT, or CHUNK_PHASES=auto with libgomp), the phase is the
+///        application's to mark (chunk/phases.h).
+void begin_phase()
+{
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        begin_parallel_phase();
+    }
+}
+
+/// @brief After such a region, once: the deferred writes replayed, the
+///        compression pass run. Under OMPT or CHUNK_PHASES=auto the library does both.
+void end_phase()
+{
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        finalize_parallel_phase();
+    }
+}
+} // namespace
+
 int main()
 {
     if constexpr (use_chunk_array)
@@ -111,8 +134,8 @@ int main()
         Runtime::init(true);
     }
 
-    // 3 arrays of sz doubles: 2.4 GB for std::vector. 1e9 (24 GB at once) made
-    // the ctest fail with bad_alloc on a 30 GB workstation with anything else running.
+    // 3 arrays of sz doubles: 2.4 GB for std::vector. 1e9 would be 24 GB, too much for a
+    // workstation of 30 GB with anything else running.
     constexpr int sz       = 100000000;
     constexpr int iter_max = 10000;
 
@@ -140,11 +163,16 @@ int main()
     start                                         = end;
     std::cout << "\nElapsed time creation : " << elapsed_seconds.count() << "s\n";
 
-#pragma omp          parallel for default(shared)
-    for (int i = 0; i < sz; ++i)
+#pragma omp parallel default(shared)
     {
-        arr1[i] = arr2[i] = arr3[i] = 0;
+        begin_phase();
+#pragma omp for
+        for (int i = 0; i < sz; ++i)
+        {
+            arr1[i] = arr2[i] = arr3[i] = 0;
+        }
     }
+    end_phase();
 
     end             = std::chrono::steady_clock::now();
     elapsed_seconds = end - start;
@@ -231,7 +259,8 @@ int main()
         {
 #pragma omp parallel reduction(+ : value)
             {
-                // To simulate comportement of a code where we read more than we write
+                begin_phase();
+                // To simulate the behaviour of a code where we read more than we write
 #pragma omp for schedule(static) nowait
                 for (int i = start0; i < end0; ++i)
                 {
@@ -257,13 +286,14 @@ int main()
                     }
                 }
             }
+            end_phase();
         }
 
         std::cout << "k : " << k << " v = " << value << '\n';
 
         if (k % freq_check_sum == 0)
         {
-            std::cout << "\ntab1 check_sum = " << calculate_checksum(arr1) << "\n";
+            std::cout << "\narr1 check_sum = " << calculate_checksum(arr1) << "\n";
             std::cout << "arr2 check_sum = " << calculate_checksum(arr2) << "\n";
             std::cout << "arr3 check_sum = " << calculate_checksum(arr3) << '\n';
         }
@@ -271,10 +301,10 @@ int main()
         if (k % freq_compress == 0)
         {
             if_chunk(
-                [](auto&... tabs)
+                [](auto&... arrays)
                 {
                     std::cout << "Compression\n";
-                    (tabs.compress(), ...);
+                    (arrays.compress(), ...);
                 },
                 arr1, arr2, arr3);
         }
@@ -289,9 +319,9 @@ int main()
     std::cout << arr2[2] << '\n';
 
     if_chunk(
-        [](const auto&... tabs)
+        [](const auto&... arrays)
         {
-            for (const double sz0 : {tabs.stats()...})
+            for (const double sz0 : {arrays.stats()...})
             {
                 std::cout << "Chunk filling rate : " << std::fixed << std::setprecision(2) << sz0 << "%" << '\n';
             }

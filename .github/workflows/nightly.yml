@@ -25,7 +25,7 @@
 # (CHUNK_OPTIMISTIC_READS=OFF).
 # The reader-vs-reclaim race widened by the read-delay hook (read-delay), on
 # AArch64 and x86: the one test that makes an optimistic read lose its race.
-# GenMC itself can join here when it is needed.
+# GenMC itself runs on every push (ci.yml).
 
 name: Nightly
 
@@ -121,8 +121,11 @@ jobs:
 
   # AddressSanitizer on x86, OpenMP: the second-value table's mmap
   # reservation, the reuse pools, the slab give-back, the re-chunk buffers --
-  # out-of-bounds, use-after-free, double free and leaks at exit. The heavy
-  # unity harnesses two at a time, as std-tsan (ci.yml).
+  # out-of-bounds, use-after-free, double free and leaks at exit. The default
+  # static size AND the _dyn geometry: rechunk_to(), rechunk_all_to() and the
+  # refill exist in _dyn builds only (rechunk_all_to() once walked a registry
+  # its own re-chunks reallocated, which only ASan sees). The unity harnesses
+  # one at a time (the heavy pool), as the UBSan job.
   x86-openmp-asan:
     name: x86-64, OpenMP, AddressSanitizer (${{ matrix.ref }})
     runs-on: ubuntu-24.04
@@ -169,8 +172,10 @@ jobs:
           -DCHUNK_SANITIZER=address
           -DCHUNK_CHECK_OPTIM=ON
           -DCHUNK_STATIC_SIZES=256
-          -DCHUNK_BUILD_DYN=OFF
+          -DCHUNK_BUILD_DYN=ON
           -DCHUNK_X86_MARCH=x86-64-v3
+          -DCMAKE_JOB_POOLS=heavy=1
+          -DCHUNK_HEAVY_JOB_POOL=heavy
       - name: Build and run the validation harnesses (check target)
         run: |
           ulimit -c unlimited
@@ -181,14 +186,16 @@ jobs:
       - name: read_reclaim harnesses, repeated
         run: |
           ulimit -c unlimited
-          ctest --test-dir build -R '^read_reclaim_validation_' --repeat until-fail:20 --timeout 600 --output-on-failure
+          ctest --test-dir build -R '^read_reclaim_validation_' --repeat until-fail:20 --timeout 600 --no-tests=error --output-on-failure
       # On a failure, the validation executables (the faulting pc is an offset in one of
       # them: print_module_map above), for objdump -d around it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: asan-validation-binaries-${{ strategy.job-index }}
-          path: build/examples/validation/validation_*_256
+          path: |
+            build/examples/validation/validation_*_256
+            build/examples/validation/validation_*_dyn
           retention-days: 14
       # The cores, for a closer look with the binary above.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -233,7 +240,7 @@ jobs:
           ref: ${{ matrix.ref }}
       - name: Toolchain
         run: |
-          wget --max-redirect=0 -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          .github/llvm_apt_key.sh
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
           # libstdc++-14-dev: clang takes the newest libstdc++ installed.
           .github/apt_install.sh clang-23 libomp-23-dev libstdc++-14-dev ninja-build libbz2-dev
@@ -252,8 +259,10 @@ jobs:
         run: cmake --build build --target check
       - name: Examples (ctest -L examples)
         run: |
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
-          ctest --test-dir build -L examples --output-on-failure
+          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
+          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # The _dyn build on x86, serial, Release-like (RelWithDebInfo): the re-chunk
   # paths gated somewhere other than AArch64 OpenMP (arm-openmp-dyn) and the
@@ -356,8 +365,10 @@ jobs:
           OMP_TOOL_VERBOSE_INIT=stdout OMP_NUM_THREADS=1 "$exe" $harness 2>&1 | head -40 || true
       - name: Examples (ctest -L examples)
         run: |
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
-          ctest --test-dir build -L examples --output-on-failure
+          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
+          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # UndefinedBehaviorSanitizer (CHUNK_SANITIZER=undefined), OpenMP: signed overflow in
   # the index arithmetic, shifts, misaligned accesses, out-of-range conversions.
@@ -459,7 +470,7 @@ jobs:
       - name: apt.llvm.org
         if: matrix.llvm
         run: |
-          wget --max-redirect=0 -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          .github/llvm_apt_key.sh
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
       - name: Toolchain
         run: |
@@ -542,6 +553,51 @@ jobs:
           done
           exit $fail
 
+  # read_reclaim_validation under AddressSanitizer with the standard allocator
+  # (CHUNK_STD_ALLOC): a buffer a pass releases goes back to malloc, so a read
+  # that comes too late is a use-after-free ASan reports; the fast allocator
+  # keeps it mapped, and the ASan job above can miss it. Announced reads only:
+  # optimistic ones need the fast allocator (the read-delay job). The harness
+  # switches the read delay on itself, its hook being compiled into every
+  # sanitizer build. No CHUNK_CHECK_OPTIM, so that the block reads go through
+  # read_block (bulk_fast), which the ASan job above does not run.
+  read-reclaim-asan-std-alloc:
+    name: x86-64, read_reclaim, AddressSanitizer, std alloc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1:detect_stack_use_after_return=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NIGHTLY_REF }}
+      - name: Toolchain
+        run: |
+          .github/apt_install.sh g++-14 ninja-build libbz2-dev
+          g++-14 --version
+          cmake --version
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCHUNK_OPENMP=ON
+          -DCHUNK_SANITIZER=address
+          -DCHUNK_STD_ALLOC=ON
+          -DCHUNK_STATIC_SIZES=256
+          -DCHUNK_BUILD_DYN=OFF
+          -DCHUNK_X86_MARCH=x86-64-v3
+          -DCMAKE_JOB_POOLS=heavy=1
+          -DCHUNK_HEAVY_JOB_POOL=heavy
+      - name: Build
+        run: cmake --build build --target validation_zero_256 validation_zero_or_value_256 validation_zero_any_256
+      - name: read_reclaim_validation, every mode, 3 times 20 s each
+        env:
+          READ_RECLAIM_SECONDS: 20
+        run: ctest --test-dir build -R '^read_reclaim_validation_' --repeat until-fail:3 --no-tests=error --output-on-failure
+
   # cpp26 under the sanitizers: GCC 16 in the gcc 16.2 image (ci.yml's cpp26
   # job), OpenMP, the same switches as the x86 ASan and UBSan jobs above.
   # SYS_PTRACE: LeakSanitizer stops the threads with ptrace, which Docker's
@@ -560,9 +616,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: AddressSanitizer
-            cmake_args: -DCHUNK_SANITIZER=address -DCHUNK_BUILD_DYN=OFF
           # instrumented, a unity harness takes more than 7 GB: one at a time
+          - name: AddressSanitizer
+            cmake_args: -DCHUNK_SANITIZER=address -DCHUNK_BUILD_DYN=ON -DCMAKE_JOB_POOLS=heavy=1 -DCHUNK_HEAVY_JOB_POOL=heavy
           - name: UndefinedBehaviorSanitizer
             cmake_args: -DCHUNK_SANITIZER=undefined -DCHUNK_BUILD_DYN=ON -DCMAKE_JOB_POOLS=heavy=1 -DCHUNK_HEAVY_JOB_POOL=heavy
     env:
@@ -605,7 +661,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
+      # The tag, and the commit it must be: a tag can be moved.
       SPACK_REF: v1.0.4
+      SPACK_COMMIT: f36409b78591f8b02e8332eb4ad78da62c02571e
       SPACK_USER_CONFIG_PATH: ${{ github.workspace }}/.spack-config
       SPACK_USER_CACHE_PATH: ${{ github.workspace }}/.spack-cache
       SPACK_DISABLE_LOCAL_CONFIG: 1
@@ -616,6 +674,7 @@ jobs:
       - name: Spack
         run: |
           git clone --quiet --depth 1 --branch "$SPACK_REF" https://github.com/spack/spack.git "$RUNNER_TEMP/spack"
+          [ "$(git -C "$RUNNER_TEMP/spack" rev-parse HEAD)" = "$SPACK_COMMIT" ]
           . "$RUNNER_TEMP/spack/share/spack/setup-env.sh"
           spack --version
           spack compiler find
@@ -638,8 +697,11 @@ jobs:
           . "$RUNNER_TEMP/spack/share/spack/setup-env.sh"
           prefix=$(spack -e "$RUNNER_TEMP/env" location -i shrink-array)
           zcat -f "$prefix"/.spack/spack-build-out.txt* | grep -F "Target flags: none"
-          for lib in "$prefix"/lib/*.a; do
-            zmm=$(objdump -d "$lib" | grep -c zmm || true)
+          libs=("$prefix"/lib/*.a)
+          [ -e "${libs[0]}" ] # no archive there: nothing would be checked
+          for lib in "${libs[@]}"; do
+            objdump -d "$lib" > "$RUNNER_TEMP/disassembly"
+            zmm=$(grep -c zmm "$RUNNER_TEMP/disassembly" || true)
             echo "$(basename "$lib"): $zmm zmm"
             [ "$zmm" -eq 0 ]
           done
@@ -659,6 +721,10 @@ jobs:
   # .gcda, its lines read uncovered), the report is made all the same.
   # --merge-lines folds the template instances of a line into one (else a line
   # counts once per instance); the function count stays per instance.
+  # --exclude-throw-branches drops the branches gcc adds for "this call
+  # throws" (a find(), a push_back(), a lock: half of every such line's
+  # conditions, which no test reaches); --exclude-unreachable-branches those
+  # of lines with no code. The lines themselves are still counted.
   # The summary goes to the run page, the HTML (per file, nested) to an
   # artifact.
   coverage:
@@ -677,7 +743,8 @@ jobs:
         run: |
           .github/apt_install.sh g++-14 ninja-build libbz2-dev
           python3 -m venv "$RUNNER_TEMP/gcovr"
-          "$RUNNER_TEMP/gcovr/bin/pip" install -q gcovr==8.8
+          # gcovr and its dependencies by the content of their wheels.
+          "$RUNNER_TEMP/gcovr/bin/pip" install -q --only-binary :all: --require-hashes -r .github/gcovr-requirements.txt
           g++-14 --version
           cmake --version
       - name: Configure
@@ -693,26 +760,28 @@ jobs:
         run: cmake --build build
       - name: Validation harnesses
         continue-on-error: true
-        run: ctest --test-dir build -j4 -LE examples --timeout 1800 --output-on-failure
+        run: ctest --test-dir build -j4 -LE examples --timeout 1800 --no-tests=error --output-on-failure
       # The traces' own paths: the size predictor (chunk_size_predictor.h, at
       # every zero_any clear() with advisor=info in a check build) and the
-      # compression residual's chunk sample (compress=info) run only when
-      # their channel is at info, which no harness asks for: 0 % in the report.
+      # compression residual's chunk sample (compress=info) and the slab
+      # arena's reclaim-gap counts (arena=info, slab_arena_inline.h) run only
+      # when their channel is at info, which no harness asks for: 0 % in the report.
       # A second pass of two quick harness families with those channels on adds
       # their counters to the first pass's: compress_roundtrip_validation reaches the
       # predictor, bulk_write_team_validation a residual. Not the whole suite,
       # whose log-reading tests (log_validation) set CHUNK_LOG themselves.
-      - name: Harnesses with the advisor and compress traces on
+      - name: Harnesses with the advisor, compress and arena traces on
         continue-on-error: true
         env:
-          CHUNK_LOG: warn,advisor=info,compress=info
-        run: ctest --test-dir build -j4 -R '^(compress_roundtrip_validation|bulk_write_team_validation)_' --timeout 1800 --output-on-failure
+          CHUNK_LOG: warn,advisor=info,compress=info,arena=info
+        run: ctest --test-dir build -j4 -R '^(compress_roundtrip_validation|bulk_write_team_validation)_' --timeout 1800 --no-tests=error --output-on-failure
       - name: Coverage report
         if: always()
         run: |
           mkdir -p coverage sonar
           "$RUNNER_TEMP/gcovr/bin/gcovr" -r . build --gcov-executable gcov-14 -j4 \
             --merge-lines --merge-mode-functions=separate \
+            --exclude-throw-branches --exclude-unreachable-branches \
             --filter 'chunk/' --filter 'fast_allocators/' \
             --gcov-ignore-errors=no_working_dir_found --gcov-ignore-parse-errors=all \
             --markdown coverage/coverage.md --html-nested coverage/index.html --txt-summary \

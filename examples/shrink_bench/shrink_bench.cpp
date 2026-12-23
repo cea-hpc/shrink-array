@@ -18,7 +18,8 @@
 // SHRINK_ARRAY macro from the build-time variant selector.
 #include "bench_prelude.h" // Int, tc, ComplexDouble, SHRINK_ARRAY
 
-#include <algorithm> // std::min, std::max
+#include <algorithm> // std::min, std::max, std::ranges::sort, std::ranges::unique (array_temp's report)
+#include <array>     // std::array (the CompressOnly check's values)
 #include <limits>    // std::numeric_limits (array_mask's size)
 #include <cfenv>     // feenableexcept, FE_DIVBYZERO
 #include <chrono>    // std::chrono::steady_clock
@@ -45,9 +46,8 @@
 #include "bench_utils.h"   // memory_consumption
 #include "example_utils.h" // initialize_rng
 
-// The phases extracted from main() and their shared context: the array type,
-// the second_value_* constants, the BenchArrays handle, and the OMPT phase
-// wrappers (which lived here until the parallel regions left).
+// The phases and their shared context: the array type, the second_value_*
+// constants, the BenchArrays handle, and the wrappers of the library's phase calls.
 #include "bench_phases.h" // bench_phase_*, BenchArrays
 
 // The command line (BenchArgs, parse_bench_args).
@@ -56,8 +56,10 @@
 
 #include "chunk/internal/ring_log_debug.h" // ring_init/analyze_ring_sweep decls
 #include "chunk/rechunk_decider.h"         // re-chunk decisions (acts in dyn builds only)
-#include "chunk/internal/env_parse.h"      // env_number / arg_number (checked, not atoi)
+#include "chunk/internal/env_parse.h"      // env_number, parse_number, warn_invalid_env (not atoi)
 #include "chunk/log.h"                     // CHUNK_LOG, logging::enabled (the second-value report at compress=info)
+#include "chunk/phases.h"                  // compress_all (run_compress_only_check)
+#include "chunk/internal/process_verbs.h"  // compress_now_and_trim_pools (run_compress_only_check)
 
 using namespace shrink_array;
 
@@ -73,11 +75,11 @@ using Array = ActiveArray<T>;
 // ── --test_prealloc: alloc_chunk() before a partial loop ─────────────────────
 // alloc_chunk(i) materialises the chunk holding element i ahead of the loop
 // that writes it: the loop then only stores into buffers that exist, instead
-// of materialising chunks one write at a time inside the parallel region. It
-// exists on the three variants (zero::Array, zero_or_value::Array, zero_any::Array) and had
-// no caller. The window is PARTIAL (an eighth of the array, from its first
-// quarter): the chunks around it must stay compressed, or preallocating would
-// prove nothing. bool goes through its own materialiser on zero_or_value / zero_any.
+// of materialising chunks one write at a time inside the parallel region. The
+// three variants have it. The window is partial (an eighth of the array, from its
+// first quarter): the chunks around it must stay compressed, or preallocating
+// would prove nothing. bool goes through its own materialiser on zero_or_value /
+// zero_any.
 
 /// @brief One element type: preallocate the window, check which chunks are
 ///        materialised, run the loop over the window, read everything back
@@ -188,18 +190,138 @@ static void run_prealloc_checks(Int count)
     std::cout << "[prealloc] ALL PASSED\n";
 }
 
+// ── zero_any CompressOnly: the list of second values a chunk may take ────────
+//
+// zero_any builds, --mode check (the ctest shrink_bench_*_zero_any_check_*):
+// one small array, built with CompressOnly{1.0, -1.0}, chunk j written whole,
+// by one thread, at a cycle of values in and out of the list. A chunk at T{}
+// or at a listed value compresses, a chunk at another value stays
+// materialised, every element reads back. Eight chunks of its own: no load on
+// the run, no change to the workload or its reference files.
+
+#ifdef CHUNK_VARIANT_ZERO_ANY
+/// @brief The CompressOnly check; exits 1 on a failure.
+static void run_compress_only_check()
+{
+    using Arr                                = shrink_array::zero_any::Array<double, Int>;
+    constexpr Int                   n_chunk  = 8;
+    constexpr std::array<double, 4> cycle    = {0.0, 1.0, 2.0, -1.0}; // T{}, listed, not listed, listed
+    const Int                       step     = static_cast<Int>(Arr(0).chunk_size());
+    const auto                      value_of = [&](Int i) { return cycle[static_cast<std::size_t>((i / step) % 4)]; };
+    Arr                             arr(n_chunk * step, shrink_array::CompressOnly{1.0, -1.0});
+
+    bench_par::region(
+        [&]([[maybe_unused]] bench_par::Team& team)
+        {
+            begin_parallel_phase_g();
+            // One thread per chunk (blocks of a chunk): with many threads on a
+            // chunk, two final writes landing together may both miss the
+            // uniformity hint (may_become_uniform(): a chunk left materialised,
+            // never a wrong value), and the count below would fail. What it
+            // checks is the list.
+            team.for_static_chunks<Int>(
+                0, n_chunk * step, bench_par::block(step),
+                [&](const Int i) __attribute__((always_inline)) { arr[i] = value_of(i); }, bench_par::nowait);
+            finalize_parallel_phase_only_flush_g();
+        });
+    finalize_parallel_phase_after_flush_g();
+    if (chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
+    {
+        // No pass between the regions (compress_all() skips it too), and eight
+        // chunks never fill a list enough for the in-loop one: ask for it.
+        compress_now_and_trim_pools();
+    }
+    else if constexpr (!build_config::use_openmp)
+    {
+        Arr::make_block_compression(); // std, serial: a pass after the phase end's own
+    }
+    else if constexpr (shrink_array::chunk_config::compress_at_region_end)
+    {
+        shrink_array::compress_all(); // eight chunks: too few for the pass at the region's end
+    }
+
+    long fails      = 0;
+    long compressed = 0;
+    for (Int c = 0; c < n_chunk; ++c)
+    {
+        const bool want_written = cycle[static_cast<std::size_t>(c % 4)] == 2.0;
+        const bool written      = arr.written(c * step);
+        compressed += !written;
+        fails += written != want_written;
+    }
+    for (Int i = 0; i < n_chunk * step; ++i)
+    {
+        fails += arr[i] != value_of(i);
+    }
+    std::cout << "[compress_only] CompressOnly{1, -1}: " << compressed << "/" << n_chunk
+              << " chunks compressed (expect " << n_chunk * 3 / 4 << "), the value 2 left materialised\n";
+    if (fails)
+    {
+        std::cout << "[compress_only] FAILED (" << fails << ")\n";
+        std::exit(1);
+    }
+}
+#endif
+
+#ifdef CHUNK_VARIANT_ZERO_ANY
+/// @brief array_temp's list (bench_array.h): its three constants, or none
+///        under CHUNK_BENCH_COMPRESS_ONLY=0 -- plain zero_any, the same data,
+///        for a run to compare with.
+static shrink_array::CompressOnly<double> bench_temp_compress_only()
+{
+    if (shrink_array::env_number<long>("CHUNK_BENCH_COMPRESS_ONLY", 1) == 0)
+    {
+        return {};
+    }
+    return {temp_ambient, temp_preheat, temp_melt};
+}
+
+/// @brief What array_temp's CompressOnly list did: what its compressed chunks
+///        hold, and the double second values registered during the compute
+///        loop. The latter is the registry's count, per type: every
+///        Array<double>'s (array_quant's levels included), not array_temp's
+///        alone -- compare it between a run with the list and one without.
+static void print_temp_report(const Array<double>& arr, std::size_t handed_out_before)
+{
+    const auto          step         = static_cast<Int>(arr.chunk_size());
+    long                compressed   = 0;
+    long                materialised = 0;
+    std::vector<double> held;
+    for (Int c = 0; c * step < static_cast<Int>(arr.size()); ++c)
+    {
+        if (arr.written(c * step))
+        {
+            ++materialised;
+            continue;
+        }
+        ++compressed;
+        const double v = arr[c * step];
+        if (v != 0.0)
+        {
+            held.push_back(v);
+        }
+    }
+    std::ranges::sort(held);
+    const auto distinct = static_cast<long>(std::ranges::distance(held.begin(), std::ranges::unique(held).begin()));
+    const auto stats    = Array<double>::second_value_stats();
+    std::cout << tc.bold << "\narray_temp (" << (arr.compress_only_values().empty() ? "plain zero_any" : "CompressOnly")
+              << ")" << tc.reset << ": " << compressed << " chunks compressed, " << materialised << " materialised; "
+              << distinct << " distinct second values in its chunks; double second values "
+              << "registered during the compute loop, by every Array<double>: " << stats.handed_out - handed_out_before
+              << "\n";
+}
+#endif
+
 int main(int argc, char* argv[])
 try
 {
-    // Optionally cap the glibc arenas, BEFORE any parallel region creates them.
-    //
-    // OFF by default, and the default is the point of this comment.
+    // Optionally cap the glibc arenas, before any parallel region creates them.
+    // Off by default.
     //
     // glibc gives each contending thread its own arena and an arena never lends
     // a freed block to another, so capping them trades allocator contention
-    // against retained memory. Which way that trade goes is NOT a property of
-    // the library -- it depends on the variant, the thread count and how much
-    // the workload allocates:
+    // against retained memory. Which way that trade goes depends on the variant,
+    // the thread count and how much the workload allocates:
     //
     //   zero_any, 64 threads, --divisor 5: 5232 MB -> 2765 MB capped at 1 arena,
     //                                      no measurable time cost.
@@ -209,12 +331,10 @@ try
     //                                      4.36s / 51539 MB capped at 64
     //
     // On that second workload the memory does not move at all (0.3% across every
-    // setting) and the time is 4.5x worse as soon as the arenas are capped below
-    // one per thread. A default of 4 -- which this code shipped with, calibrated
-    // on the first measurement alone -- made it four times slower for nothing.
-    //
-    // So: no default. Set CHUNK_MALLOC_ARENAS=<n> to experiment on a given
-    // workload, and measure both numbers before keeping a value.
+    // setting) and the time is 4 to 4.5x worse as soon as the arenas are capped
+    // below one per thread. Hence no default cap. Set CHUNK_MALLOC_ARENAS=<n> to
+    // experiment on a given workload, and measure both numbers before keeping a
+    // value.
     //
     // Not settable via setenv() from here: glibc reads MALLOC_ARENA_MAX at the
     // first allocation, which happens in static initialisation, before main.
@@ -253,7 +373,6 @@ try
     const Int sz       = get_size_data(multiply_factor, divisor_factor);
     const Int interval = get_size_interval(multiply_factor, divisor_factor);
 
-    // Example behavior based on flags
     if (no_io_v)
     {
         std::cout << "I/O operations will be skipped.\n";
@@ -275,16 +394,12 @@ try
         std::cout << "Trace information will be read.\n";
     }
 
-    // The second_value_* constants and zero_complex live in bench_array.h: the
-    // extracted phases need them as much as main() does.
-
     if constexpr (build_config::is_debug)
     {
         feenableexcept(FE_DIVBYZERO | FE_OVERFLOW | FE_INVALID);
     }
 
-    // Not const: the INPUT_DATA branch below re-reads it from std::cin. And no
-    // longer constexpr either -- the mode is chosen at run time by --mode.
+    // Not const: the INPUT_DATA branch below re-reads it from std::cin.
     Int io_res = input_data ? 0 : get_io_mode();
 
     const char* no_io = no_io_v ? "1" : std::getenv("NO_IO");
@@ -335,11 +450,9 @@ try
     const Int iter_stop = get_iter_stop(iter_max);
 
     // Every one of these is used as `k % freq == 0`, so it must never be zero.
-    // iter_max / 10 and iter_max / 4 round down to 0 for a small --iter_max --
-    // `--iter_max 6` raised SIGFPE at the k % freq_stats site. Clamping to 1
-    // means "every iteration", which is the sensible reading of "every
-    // iter_max/10" when iter_max < 10, and is what get_freq_reset() already does
-    // with its own `if (ret == 0) ret = 1`.
+    // iter_max / 10 and iter_max / 4 round down to 0 for a small --iter_max: a
+    // division by zero (SIGFPE) at the k % freq_stats site. Clamped to 1, "every
+    // iteration", as in get_freq_reset().
     const Int freq_stats = have_stats() ? std::max<Int>(1, iter_max / 10) : 1000000000;
 
     const Int freq_check_sum = have_check_sum() ? std::max<Int>(1, iter_max / 4) : 1000000000;
@@ -363,12 +476,11 @@ try
 
     [[maybe_unused]] const Int freq_compress = need_compression ? 1 : std::max<Int>(1, iter_max / 10);
 
-    // Period of the DEBUG audit of the inline compression ("Check compression",
-    // zero::Array*::compress_int). Not freq_compress: that one is 1 whenever
-    // need_compression holds, i.e. in the very builds where the audit exists.
-    // Every iteration was a full sweep of every array plus a self-heal that
-    // made debug compress more than the inline path alone. SHRINK_BENCH_AUDIT_FREQ
-    // overrides (1 = every iteration, the former behaviour).
+    // Period of the debug builds' audit of the inline compression ("Check
+    // compression", the arrays' compress_int()). Not every iteration: the audit
+    // sweeps every array, and compresses what it finds missed, so debug would
+    // compress more than the inline path alone. SHRINK_BENCH_AUDIT_FREQ overrides
+    // (1 = every iteration).
     [[maybe_unused]] const Int freq_audit = [iter_max]() -> Int
     {
         if (const char* env = std::getenv("SHRINK_BENCH_AUDIT_FREQ"); env != nullptr && *env != '\0')
@@ -384,8 +496,7 @@ try
 
     const Int freq_reset = get_freq_reset(iter_max);
 
-    // CHUNK_PMP_MAX_THREADS (pmp_chunk.h) is omp_get_max_threads() with OpenMP
-    // and the literal 1 without, so no #ifdef is needed here any more.
+    // The backend's thread count (pmp_chunk.h); 1 in a serial build.
     const Int max_thr = CHUNK_PMP_MAX_THREADS;
 
     CONSTEXPR const bool stats     = have_stats();
@@ -491,6 +602,13 @@ try
     // Quantised field: no single second value to declare, it registers one per
     // level it lands on (bench_array.h::bench_double_bands).
     Array<double> array_quant(sz);
+    // A temperature field with known constants (bench_array.h::temp_ambient):
+    // in zero_any, built with its CompressOnly list (bench_temp_compress_only()).
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    Array<double> array_temp(sz, bench_temp_compress_only());
+#else
+    Array<double> array_temp(sz);
+#endif
 
     // Two aggregate element types (bench_struct.h): the library asks nothing
     // of them beyond the element contract, and their runs of null elements
@@ -539,15 +657,14 @@ try
     // chunk filling rates and the pools of a single run.
     BenchBoolBitsArray array_bool_bits(sz);
 
-    // Large and mostly NOT constant: random masks and scattered flags between
+    // Large, 40 % of it not constant: random masks and scattered flags between
     // whole constant segments (bench_phase_mask.cpp). BitArray in a
     // zero_or_value build, std::vector<bool> in the baseline (BenchMaskArray).
     // Size 1 under --no_mask: its phases are skipped (BenchArrays::with_mask).
     // mask_scale * sz (--mask_scale, default 1/32): computed in 64 bits and
     // capped at the largest whole number of 1024-element blocks the build's Int
-    // holds -- at --mask_scale 8, the size array_mask was created with, 8 x 10^9
-    // wrapped a 32-bit Int to -589934592 and zero_any::Array<bool, int> threw
-    // std::length_error. The int64 builds take the full size.
+    // holds (--mask_scale 8 asks for 8 x 10^9 in perf mode, past a 32-bit Int).
+    // The int64 builds take the full size.
     const long long mask_want = std::max(std::llround(mask_scale * static_cast<double>(sz)), 1LL);
     const Int       mask_sz = mask_want > static_cast<long long>(std::numeric_limits<Int>::max())
                                   ? static_cast<Int>(static_cast<long long>(std::numeric_limits<Int>::max()) & ~0x3FFLL)
@@ -582,33 +699,16 @@ try
                   << bench_conn_nx << " cells, --conn_scale " << conn_scale << ")\n";
     }
 
-    // Handle on the nineteen arrays, passed to the extracted phases. References,
+    // Handle on the twenty arrays, passed to the phases. References,
     // so main() stays the owner -- it builds them and destroys them.
     BenchArrays bench_arrays{
         arr1,          arr2,        arr3,        arr4,       arr5,       array_int,   array_bool,  array_bool_bits,
-        array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant, array_point,
-        array_cell,    array_mask,  array_conn,  sz,         interval,   !no_struct,  !no_mask,    !no_array_conn};
+        array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant, array_temp,
+        array_point,   array_cell,  array_mask,  array_conn, sz,         interval,    !no_struct,  !no_mask,
+        !no_array_conn};
 
     // The end-of-life stats print these next to the table number.
-    maybe_set_debug_name(arr1, "arr1");
-    maybe_set_debug_name(arr2, "arr2");
-    maybe_set_debug_name(arr3, "arr3");
-    maybe_set_debug_name(arr4, "arr4");
-    maybe_set_debug_name(arr5, "arr5");
-    maybe_set_debug_name(array_int, "array_int");
-    maybe_set_debug_name(array_bool, "array_bool");
-    maybe_set_debug_name(array_bool_bits, "array_bool_bits");
-    maybe_set_debug_name(array_complex, "array_complex");
-    maybe_set_debug_name(array_float, "array_float");
-    maybe_set_debug_name(array_short, "array_short");
-    maybe_set_debug_name(array_char, "array_char");
-    maybe_set_debug_name(array_long, "array_long");
-    maybe_set_debug_name(array_ulong, "array_ulong");
-    maybe_set_debug_name(array_quant, "array_quant");
-    maybe_set_debug_name(array_point, "array_point");
-    maybe_set_debug_name(array_cell, "array_cell");
-    maybe_set_debug_name(array_mask, "array_mask");
-    maybe_set_debug_name(array_conn, "array_conn");
+    bench_arrays.for_each([](const char* name, auto& arr) { maybe_set_debug_name(arr, name); });
 
     Singleton<GlobalStatsChunkList>::get_ref().print();
 
@@ -618,12 +718,17 @@ try
 
     std::cout << tc.white << "Elapsed time creation : " << tc.bold << elapsed_seconds.count() << "s" << tc.reset
               << "\n";
-    // useless in chunk mode arrays are set to zero by default
 
     if (bench_args.test_prealloc)
     {
         run_prealloc_checks(sz);
     }
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    if (mode_check)
+    {
+        run_compress_only_check();
+    }
+#endif
 
     // Initial fill: bench_phase_fill.cpp (see bench_phases.h).
     bench_phase_fill(bench_arrays, start, end, elapsed_seconds);
@@ -641,11 +746,8 @@ try
     array_short.resize(sz, 0);
     array_char.resize(sz);
 
-    // `if constexpr` rather than #ifdef: bench_config.h exposes print_mem for
-    // exactly this, and memory_consumption is declared in every build. The body
-    // therefore stays TYPE-CHECKED even when discarded, which a #ifdef does not
-    // do -- dead code under a directive rots unnoticed, and this file has
-    // already paid for that.
+    // `if constexpr` rather than #ifdef: the body stays type-checked even when
+    // discarded.
     if constexpr (print_mem)
     {
         std::cout << "\n";
@@ -678,7 +780,7 @@ try
     std::vector<Int> array_threshold1(iter_max);
     std::vector<Int> array_threshold2(iter_max);
 
-    // no parallel in OpenMP
+    // Serial: one generator, its draws in this order.
     for (Int k = 0; k < iter_max; ++k)
     {
         const Int size   = size_distribution(rng);
@@ -706,15 +808,10 @@ try
     double        v_real       = 0;
     double        v_im         = 0;
 
-    // Checksums: bench_stats.cpp.
-
-    // Value census and filling rates: lbd_fill_values, lbd_fill_chunk and
-    // lbd_stats, in bench_stats.cpp.
-
     // Random abort injection (TEST_CAPTUR_BUG). The draws sit inside the
     // `if constexpr`, so a normal build never touches std::random_device -- the
-    // statement is compiled, never executed, and r stays -1, which the test at
-    // the injection site below rejects.
+    // statement is compiled, never executed, and injection stays -1, which the
+    // test at the injection site below rejects.
     Int injection  = -1;
     Int cycle_alea = -1;
     if constexpr (test_captur_bug)
@@ -727,12 +824,10 @@ try
         cycle_alea = dist1(rng0);
     }
 
-    // ── Chunk-size advisor (STEP 0: observation only, dyn+zero_any builds) ──
-    // Every --advisor_period iterations (0 = disabled),
-    // estimate each representative array's memory across candidate chunk
-    // sizes and print the table + the analysis cost. Runs at this SERIAL
-    // point of the loop (quiescent enough for observation; states may still
-    // include not-yet-drained deferred ops). No mutation whatsoever.
+    // ── Chunk-size advisor and re-chunk decider (dynamic builds, every variant) ──
+    // Every --advisor_period iterations (0 = disabled), RechunkDecider::consider()
+    // runs the advisor on each advised array and re-chunks it when the policy
+    // says so (--rechunk_dry_run: log only). Runs at a serial point of the loop.
     // Period derived from the run length, not fixed. An absolute default is
     // wrong at both ends: at 500 the first move lands at iteration 1000 and a
     // 300-iteration run never re-chunks at all; at 50 a 2000-iteration run
@@ -748,14 +843,14 @@ try
     // --advisor_period overrides; 0 disables.
     const Int advisor_period =
         bench_args.advisor_period >= 0 ? bench_args.advisor_period : std::max<Int>(10, iter_max / 20);
-    // Phase-3A decider (dry-run): persists across ticks, keyed by array address.
-    // `advisor_call` increments once per advisor_tick so cooldown/stability count
+    // The decider: persists across ticks, keyed by array address.
+    // `advisor_call` increments once per advisor pass so cooldown/stability count
     // in ticks, not iterations. Policy defaults: 3 stable ticks, 8 MB deadband,
-    // 5-tick cooldown, dry_run=true (never mutates).
+    // 5-tick cooldown; the bench turns dry_run off unless --rechunk_dry_run.
     // The library owns the whole decision: RechunkDecider::consider() runs the
-    // advisor on the array, applies the memory + hysteresis policy, and re-chunks
-    // it when worthwhile. dry_run=false makes it act (rechunk is now parallel and
-    // cheap, so we gate purely on memory gain + hysteresis, not CPU cost).
+    // advisor on the array, applies the policy (memory gain, a coarsening's gain
+    // per second of estimated rebuild, hysteresis), and re-chunks it when
+    // worthwhile.
     // The --rechunk_* / --force_rechunk* options set the policy's fields: the
     // library reads none of them from the environment.
     const RechunkPolicy rechunk_policy = [&bench_args]
@@ -819,11 +914,10 @@ try
             // Every other array too, advised by default: a dynamic run then
             // starts like the static S=64 build and ends below the static S=256
             // one (zero_any, 64 threads: 6.57 GB against 7.26 GB; with only the
-            // five arrays above advised, the other ten stay at S=64, ~12.5 GB).
-            // --advise_five advises only the five, for runs that must compare
-            // with earlier campaigns. array_bool and array_bool_bits excepted: both
-            // stay at their birth geometry, so the two bool containers are
-            // compared as they are, not after a re-chunk -- unless
+            // five arrays above advised, the others stay at S=64, ~12.5 GB).
+            // --advise_five leaves them out. array_bool and array_bool_bits
+            // excepted: both stay at their birth geometry, so the two bool
+            // containers are compared as they are, not after a re-chunk -- unless
             // --advise_bool hands them over too (below).
             if (!bench_args.advise_five)
             {
@@ -836,6 +930,7 @@ try
                 rechunk_decider.consider<long>(array_long, tick, iter, "array_long");
                 rechunk_decider.consider<unsigned long>(array_ulong, tick, iter, "array_ulong");
                 rechunk_decider.consider<double>(array_quant, tick, iter, "array_quant");
+                rechunk_decider.consider<double>(array_temp, tick, iter, "array_temp");
                 if (!no_struct)
                 {
                     rechunk_decider.consider<Cell>(array_cell, tick, iter, "array_cell");
@@ -846,7 +941,7 @@ try
                 }
             }
             // --advise_bool: the two bool containers, re-chunked like the rest.
-            // array_bool_bits is an BitArray in a zero_or_value build
+            // array_bool_bits is a BitArray in a zero_or_value build
             // (value_type Bit, as array_mask), array_bool's own type elsewhere.
             if (bench_args.advise_bool)
             {
@@ -854,7 +949,7 @@ try
                 rechunk_decider.consider<BenchBoolBitsArray::value_type>(array_bool_bits, tick, iter,
                                                                          "array_bool_bits");
             }
-            // array_mask: an BitArray in a zero_or_value build, whose advisor
+            // array_mask: a BitArray in a zero_or_value build, whose advisor
             // knows the packed layout (the other variants' Array<bool> is not
             // what this array is for).
             if constexpr (chunk_config::use_zero_or_value)
@@ -870,18 +965,16 @@ try
                 if (shrink_array::logging::enabled(shrink_array::logging::Channel::compress,
                                                    shrink_array::logging::Level::info))
                 {
-                    // STEP B — second-value GC mark report (read-only) : zero_any::Array-only API
-                    // (per-chunk second_value pointer registry has no equivalent on zero /
-                    // zero_or_value, which have no per-chunk GC-able registry to report on).
+                    // Read-only report of the second values the chunks still use: zero_any
+                    // only, the others have no such registry.
                     CHUNK_LOG(info, compress, "second-value-gc @ iter {}", k_iter);
                     // Spelled out rather than Array<T>: the enclosing
                     // `if constexpr` is in a plain lambda, so its discarded
                     // branch is still checked, and Array<T> is zero::Array<T> --
                     // which has no gc_mark_report -- in a zero/zero_or_value build. `Int`
                     // is what matters here: zero_any::Array<double> would take the
-                    // default IndexType (int), a DIFFERENT instantiation from the
-                    // one the bench fills in an int64 build, and the report would
-                    // be of an array nothing ever touched.
+                    // default IndexType (int), another instantiation than the one
+                    // the bench fills in an int64 build.
                     zero_any::Array<double, Int>::gc_mark_report();
                     zero_any::Array<short, Int>::gc_mark_report();
                     zero_any::Array<ComplexDouble, Int>::gc_mark_report();
@@ -969,6 +1062,10 @@ try
 
     auto last = std::chrono::steady_clock::now();
 
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    // array_temp's report: the double second values registered from here on.
+    const std::size_t temp_handed_out_before = Array<double>::second_value_stats().handed_out;
+#endif
     for (Int k = 0; k < iter_max; ++k)
     {
         if (k > 0)
@@ -1037,14 +1134,13 @@ try
         //     assumes "all threads participate" will surface here.
         //
         //     With ONE thread there is nobody to leave out, but the block
-        //     still runs, on that thread: what the bench WRITES must not
+        //     still runs, on that thread: what the bench writes must not
         //     depend on the thread count. Every seed-pinned oracle (the fuzz
-        //     sweep's sequential reference, the seq/omp compare) assumes so,
-        //     and an OMP_NUM_THREADS=1 run that skipped this window had a
+        //     sweep's sequential reference, the seq/omp compare) assumes so:
+        //     an OMP_NUM_THREADS=1 run that skipped this window would have a
         //     different long_val_sum from every multi-thread run of the same
-        //     seed -- a bench artefact reported as a content mismatch. The
-        //     floor of 2 also covers the serial build (max_thr is 1 there,
-        //     and the num_threads clause is ignored).
+        //     seed. The floor of 2 also covers the serial build (max_thr is 1
+        //     there, and the team size is ignored).
 
         if (k % 5 == 2)
         {
@@ -1056,12 +1152,11 @@ try
         }
 
         // (b) schedule(dynamic, grain) — scatters iterations so several
-        //     threads land on the SAME chunk simultaneously. Stresses the
+        //     threads land on the same chunk simultaneously. Stresses the
         //     CAS / Dekker paths that stay mostly idle under the default
         //     static schedule.
-        //     Grain sizing (cs = EFFECTIVE chunk size — active_chunk_size():
-        //     the runtime geometry in dynamic builds, == static_chunk_size in
-        //     static builds where the seed is never changed):
+        //     Grain sizing (cs = active_chunk_size(): the starting geometry in
+        //     dynamic builds, static_chunk_size in static ones):
         //       — grain = 1        → OMP dispatch dominates
         //       — grain = cs       → 1 task per chunk, no intra-chunk
         //                            contention
@@ -1072,25 +1167,24 @@ try
         {
             const Int beg_s = std::max<Int>(start0 / 2, 0);
             const Int end_s = std::min(beg_s + (interval / 4), sz);
-            // NOT static_chunk_size: in dynamic builds that is the compile-time
-            // default (64), while arrays run at chunk_dyn_size (512) — grain
-            // would be 16, i.e. 32 tasks per 512-chunk instead of the 4
-            // documented above.
+            // Not static_chunk_size: in dynamic builds the arrays start at
+            // chunk_dyn_size. A re-chunk changes its array's size, not
+            // active_chunk_size(): a coarsened array then gets more tasks per chunk
+            // than the 4 above.
             [[maybe_unused]] const Int grain = std::max<Int>(1, static_cast<Int>(active_chunk_size()) / 4);
 
             bench_phase_stress_dynamic(bench_arrays, grain, beg_s, end_s);
         }
         // (c) fill_range / copy_range -- the bulk range API, one decision per
-        //     CHUNK where operator[] takes one per element. Serial contract
+        //     chunk where operator[] takes one per element. Serial contract
         //     (no synchronisation with concurrent writers or with a
-        //     compression pass), so it runs OUTSIDE any parallel region, and
-        //     therefore stays SMALL: a fixed window of 1029 elements -- a few
-        //     chunks at any geometry, unaligned on both ends, and the SAME in
-        //     every build (the vector reference has no chunk size to agree
-        //     on) -- on the k-modulo slot the two stress tests above leave
-        //     free. The phase end just flushed every deferred op, hence
-        //     assume_drained: without it each call drains the WHOLE array
-        //     (every chunk, every rank), which dwarfed the parallel work of
+        //     compression pass), so it runs outside any parallel region, and
+        //     therefore stays small: a fixed window of 1029 elements, unaligned
+        //     on both ends, at least two chunks up to a size of 1024, and the
+        //     same in every build (the vector reference has no chunk size to
+        //     agree on). The phase end just flushed every deferred op, hence
+        //     assume_drained: without it each call drains the whole array
+        //     (every chunk, every rank), which would dwarf the parallel work of
         //     the iteration. The same call sites compile against std::vector
         //     (vector_range_ops.h) and against the chunked arrays
         //     (range_ops.h): the reference data written by the
@@ -1101,12 +1195,6 @@ try
             const auto r0 = static_cast<std::size_t>(std::max<Int>(start0 / 4, 0)) + 3;
             const auto r1 = std::min(r0 + 1029, static_cast<std::size_t>(sz));
 
-            // DO NOT strip the  below: this file's `using
-            // namespace shrink_array` is itself under #ifdef SHRINK_ARRAY, so it
-            // is absent from the std::vector baseline build, where
-            // assume_drained would then be invisible (ADL does not apply to a
-            // variable). An IDE inspection already erased them once, silently
-            // breaking that variant.
             // Constant fills, one per outcome on a chunked array: the second
             // value (a fully covered chunk goes constant outright on zero_any),
             // the first value (its buffer is released), a plain value
@@ -1135,10 +1223,10 @@ try
 
             copy_range(arr5, r0, r1, src.begin(), assume_drained);
         }
-        // (d) fill_range_mt -- the bulk range API from EVERY thread at once:
+        // (d) fill_range_mt -- the bulk range API from every thread at once:
         //     one write session per chunk span (pending ops, compressor wait,
         //     Dekker announce, raw stores, queue). 64-element blocks dealt
-        //     round-robin, so each chunk is shared by several threads; eight
+        //     round-robin, so each chunk is shared by several threads; nine
         //     arrays, every constant outcome plus a plain value alternating
         //     between blocks. Larger than (c) -- interval/2 elements, from
         //     start0/3, unaligned -- since it is parallel and ~8x cheaper per
@@ -1206,38 +1294,27 @@ try
 
         bench_check_all(bench_arrays, k, bench_io_flags);
 
-        // Runtime::force_compression() and bench_phase_compress_all() are both
-        // declared and defined in EVERY variant (the latter is a no-op in the
-        // std::vector build), so the whole block can be a runtime-discarded
-        // `if constexpr` rather than a directive.
         if constexpr (need_compression)
         {
-            // to activate to check compression embededd
-            // The `omp parallel` below is what needs the guard: without
-            // OpenMP the pragma is ignored and force_compression() would run
-            // once on the master instead of once per thread.
+            // OpenMP builds with an OMPT tool only: each thread of the region
+            // compresses its own candidates.
             if constexpr (chunk_config::use_fast_block_compression && chunk_config::has_ompt &&
                           build_config::use_openmp)
             {
                 const bool compress_now = k % freq_compress == 0;
                 if (compress_now)
                 {
-                    bench_par::region(
-                        [&]([[maybe_unused]] bench_par::Team& team)
-                        {
-                            // Compiled in the std::vector build too: a no-op there.
-                            Runtime::force_compression();
-                        });
+                    bench_par::region([&]([[maybe_unused]] bench_par::Team& team) { Runtime::force_compression(); });
                 }
             }
 
 
             // zero and zero_or_value always; zero_any only with fast block
-            // compression (normally useless for zero_or_value and zero_any, whose writes
-            // compress as they go).
-            // Periodic, plus the last iteration so no end-of-run miss escapes.
-            // A persisting miss stays visible at the next audit: a
-            // materialised constant chunk stays so until it is written.
+            // compression (a threaded build).
+            // Periodic, plus iteration iter_max - 1. A check run stops before it
+            // (iter_stop): what the audit misses there is left to bench_teardown().
+            // A persisting miss stays visible at the next audit: a materialised
+            // constant chunk stays so until it is written.
             const bool audit_now = (k % freq_audit == 0) || (k + 1 == iter_max);
 
             if constexpr (chunk_config::use_zero || chunk_config::use_zero_or_value ||
@@ -1274,6 +1351,10 @@ try
     std::cout << "mask_count = " << mask_count << "\n";
     std::cout << "conn_sum   = " << conn_sum << "\n";
 
+#ifdef CHUNK_VARIANT_ZERO_ANY
+    print_temp_report(array_temp, temp_handed_out_before);
+#endif
+
     bench_print_checksums(bench_arrays, check_sum);
 
     if CONSTEXPR (stats)
@@ -1288,13 +1369,9 @@ try
     memory_consumption("end");
     std::cout << "\n";
 
-    // Number of committed re-chunks performed during the run (dynamic builds only;
-    // static builds never re-chunk, so the line is omitted entirely there).
+    // The re-chunks of the run (dynamic builds only: static builds never re-chunk).
     if constexpr (has_advisor)
     {
-        // Full re-chunk report: the advisor/decider runs in every dynamic-chunked
-        // build (CHUNK_VARIANT_ZERO*), so rechunk_decider (and its per-event
-        // log) exists here for all of them.
         std::cout << tc.bold;
         rechunk_decider.print_rechunk_log(stdout);
         std::cout << tc.reset << "\n";
@@ -1306,11 +1383,8 @@ try
     }
 
     // Self-checks, array release, final report and library shutdown:
-    // bench_teardown.cpp. The ORDER in there carries meaning, hence the single
-    // block.
-    bench_teardown(bench_arrays, test_stl);
-
-    return 0;
+    // bench_teardown.cpp.
+    return bench_teardown(bench_arrays, test_stl) ? 0 : 1;
 }
 catch (const std::exception& e)
 {

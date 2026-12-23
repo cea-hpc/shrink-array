@@ -143,7 +143,9 @@ class Array : public zero_any::ArrayImpl<Array<T, IntType>>
      *      the array was built): no buffer is released, no candidate list holds it.
      * @param chunk_index Chunk index.
      * @param elems     The chunk's elements, chunk_size() of them.
-     * @return false, and nothing done, when the chunk is not at the first constant.
+     * @return false, and nothing done, when the chunk is not at the first constant, or
+     *         when the motif region refuses the motif (no segment left for its size:
+     *         MotifStats::full). import_chunk() then writes the elements instead.
      */
     bool install_motif(int chunk_index, const T* elems);
 
@@ -165,7 +167,8 @@ class Array : public zero_any::ArrayImpl<Array<T, IntType>>
      * @brief The motif registry's reclaim alone: mark the motif every chunk of every
      *        pattern::Array<T> points at, whatever its index type, and free the others
      *        (MotifRegion::reclaim_unmarked()).
-     * @return How many motifs were freed.
+     * @return How many motifs were freed; 0, counted in MotifStats::refused_parallel,
+     *         when called inside a parallel region (refused).
      * @pre As reclaim_second_values().
      */
     static std::size_t reclaim_motifs();

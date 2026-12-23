@@ -24,7 +24,7 @@ chunk's own value.
 | state | `values` points to | the element `j` |
 |---|---|---|
 | compressed to zero | `zero_any`'s shared constant buffer | 0 |
-| compressed to a second value | `zero_any`'s registry array of the value | the value |
+| compressed to a second value | the value's identifier in `zero_any`'s registry | the value |
 | compressed to a motif | an entry of the **motif region** (§3) | `motif[j] + offset` |
 | materialised | a buffer owned by the chunk | the buffer's |
 
@@ -87,14 +87,18 @@ path of every element.
   sighting in a few hundred.
 - **Reclaim.** `pattern::Array<T>::reclaim_second_values()`, at a sequential point: the
   constants as `zero_any` does, then the motifs no chunk points at; their identifiers are reused, the
-  index is rebuilt and the probation table cleared.
+  index is rebuilt and the probation table cleared. A segment left without a motif goes back to
+  the region: its pages to the system, the segment to the next size that needs one. One
+  surviving motif keeps its whole segment, and nothing is given back without a call.
+  `reclaim_motifs()`, the motifs alone, is refused inside a parallel region and counted
+  (`MotifStats::refused_parallel`), as the constants' reclaim is.
 
 ## 4. When a chunk becomes a compression candidate
 
 The only signal is the writes, and a connectivity is written once, often in order. To
 `zero_any`'s criteria `pattern` adds the **completion rule**: a write of a chunk's **first or last
 element** queues it (`pattern::Proxy::is_completion_write()`, in the fast pre-check and in the
-predicate). The scan says whether the chunk is really a motif; one queued too early is examined
+predicate); on an array's partial last chunk, the last element below `size()`. The scan says whether the chunk is really a motif; one queued too early is examined
 again at the next write of those positions. The rule also catches the uniform chunks
 `zero_any`'s marking misses (a last write landing on an element whose old value was neither
 constant). Known limit: a chunk filled in a random order, its first and last elements before
@@ -119,9 +123,9 @@ The course of the pass; the steps up to the scan are those of `zero_any`
 flowchart TD
     A["zero_any's pass up to the scan:<br/>flush check, steal_mark, start"] --> E["classify_candidate at the entry's size:<br/>scan_constants against 0 and element 0"]
     E -->|"all = 0"| F["type 0: slot reset_release,<br/>CAS values -> first_value_buffer_"]
-    E -->|"all = element 0"| G["type 1: find_or_register_second_value_release,<br/>CAS values -> the registry array"]
+    E -->|"all = element 0"| G["type 1: find_or_register_second_value_release,<br/>CAS values -> the value's identifier"]
     E -->|"neither"| M["classify_motif: read_block,<br/>subtract element 0, hash, find_or_admit"]
-    M -->|"registered motif"| MC["motif_candidates_, claim kept"]
+    M -->|"registered motif"| MC["motif_candidates(), claim kept"]
     M -->|"not admitted"| N["steal_unmark: stays materialised"]
     MC --> O["compress_motif_candidates, after the constants:<br/>block_clear_motif"]
     O --> O1["1 offset -> slot, release store<br/>2 type slot = ConstSlot::motif<br/>3 CAS buffer -> motif"]
@@ -162,11 +166,25 @@ implemented:
 - every rewrite of the slot of a chunk of a member with the motif state is a **release** atomic
   store (`SecondValueRef::reset_release()`, `set_from_array_release()`), made after the pass saw
   the materialised buffer: a reader that sees the new slot cannot see the old pointer again;
-- the slot first, the pointer second; an ABA (compressed back to the same motif) is harmless.
+- the slot first, the pointer second; a direct ABA (compressed back to the same motif) is
+  harmless: the pointer and the slot then describe the new state together;
+- a pass **inside a region** (`read_reclaim::PassScope`) that compresses to a motif first waits
+  for the readers in flight (`read_reclaim::wait_for_readers()`), once per batch in
+  `compress_motif_candidates()`, per chunk in `compress_to_motif()`. Without it, the pointer can
+  come back to a reader's motif **through another state**: the reader loads motif A; a writer
+  materialises the chunk; a pass compresses it to a constant V (the slot holds V), releases its
+  claim and is still in its grace period -- `PassScope` waits in its destructor; the reader loads
+  the slot, V; a writer materialises the constant and leaves A plus o2; a second pass, on another
+  thread, stores o2 and switches the pointer back to A. The reader's re-check sees A again and
+  returns `A[j] + V`, a value the chunk never held. With the wait, a reader that loaded A before
+  the chunk was materialised has ended before the pointer can return to A; an optimistic reader
+  sees the epoch the wait bumps. A pass between regions has no reader alongside: no wait (F8,
+  [formal_models.md](formal_models.md) section 8.9).
 
-Checked for every target, up to 3 readers or 3 reads, under RC11 and IMM; each part of the rule is
-load-bearing (the model's mutations). Cost: one acquire load and a second load of the pointer,
-from the same cache line, on the read of a motif chunk only.
+Checked for every target, up to 3 readers or 3 reads, under RC11 and IMM, and for the two-pass
+ABA (`TWO_PASSES`); each part of the rule is load-bearing (the model's mutations). Cost: one
+acquire load and a second load of the pointer, from the same cache line, on the read of a motif
+chunk only; one grace period per in-region pass that compresses to a motif.
 
 ## 7. The write
 
@@ -177,7 +195,7 @@ parked on the writer's flag (handshake 1) until `end_write`. `wait_before_materi
 at once on this path; its wait loop serves the callers without a flag (`alloc_chunk`, a flush
 replay). The offset stays in the slot (§2).
 
-The course of a write in an OpenMP build: the engine steps are those of §7.2 of
+The course of a write in a threaded build (OpenMP or std): the engine steps are those of §7.2 of
 [algo_zero_or_value.md](algo_zero_or_value.md), the body that of `zero_any` (§6 of
 [algo_zero_any.md](algo_zero_any.md)), both compressed here; the diagram shows where `pattern`
 differs.
@@ -215,7 +233,7 @@ pass compresses each candidate at its own size.
 - **Rechunk.** `rechunk_to()` rebuilds the array from the old chunks' values: a motif chunk is
   read as its motif plus its offset, never as `zero_any`'s "same second constant" shortcut
   (`is_second_value()` holds for a motif chunk since, for the write engine, it is compressed). The
-  rebuilt chunks, written through the proxies, are queued by the completion rule and compressed
+  rebuilt chunks, written by `copy_range()`, are queued by the completion rule and compressed
   to motifs of the new size by the next pass.
 - **Advisor.** `ChunkSizeAdvisor` counts the motif chunks apart (`ChunkSizeEstimate::motif`),
   exactly at the current size, with one motif entry per distinct motif in the memory model. At

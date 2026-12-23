@@ -34,6 +34,7 @@
 #include "chunk/internal/deferred_lifecycle_check.h" // DEFERRED_LIFECYCLE sentinels
 #include "chunk/internal/chunk_stats.h"              // inc_chunk_gate_* (the handshake, rare side)
 #include "chunk/internal/immortal.h"                 // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/isolated.h"                 // IsolatedAtomic: hard_inflight_, stealing_inflight_
 #include "chunk/internal/same_value.h"               // same_value
 
 namespace shrink_array
@@ -42,22 +43,17 @@ namespace shrink_array
 /**
  * @brief The flush-replay flag and its RAII bracket, shared by both thread models.
  *
- * @details TRUE while THIS thread is replaying deferred ops from a flush drain
- *          (flush_deferred / flush_chunk_all_ranks batch loops, and the
- *          re-chunk refill). In that context execute_operation() applies the
- *          write DIRECTLY instead of consulting the compression-active gate:
- *          both drains run under begin_flush(), which makes start() early-out,
- *          and have already drained the hard compressors, so no compressor can
- *          steal values during the replay.
+ * @details True while this thread replays deferred ops (flush_deferred(),
+ *          flush_chunk_all_ranks(), erase_own_rank_op()) or runs the re-chunk refill.
+ *          The write engine then applies the write directly, without the compression
+ *          gate: the drains run under announce_flush() and have waited out the stealing
+ *          compressors.
  *
- *          One base for the two CompressionManagerThreadPolicy specialisations:
- *          the threaded policy's own drains set the flag, and the serial build
- *          still consults it from execute_operation(). Keyed by (T, ChunkT)
- *          like the policy, so each manager has its own flag.
+ *          A base of both CompressionManagerThreadPolicy specialisations (the serial build
+ *          reads it too). Keyed by (T, ChunkT), so each manager has its own flag.
  *
- * @warning Without it, a replayed op hitting the gate would re-enqueue itself:
- *          the queue never drains and every written element re-triggers a
- *          flush.
+ * @warning Without it, a replayed op hitting the gate would re-enqueue itself and the
+ *          queue would never drain.
  *
  * @tparam T         Element type
  * @tparam ChunkT Chunk variant the manager coordinates
@@ -94,16 +90,12 @@ struct FlushReplayState
 };
 
 /**
- * @brief All of CompressionManager's OpenMP-only machinery.
+ * @brief All of CompressionManager's threaded-only machinery (OpenMP or std backend).
  *
- * @details The inflight counters, per-rank flush locks, deferred-op queues and
- *          pending counters, dangerous-list tracking and the start()/finish()
- *          session verbs exist only when there are threads to coordinate (same
- *          split as ChunkFastCompPolicy, ChunkDeferredOpsPolicy,
- *          zero_or_value::ProxyFastCompPolicy), so the serial build carries no such state.
- *
- *          The serial specialisation is (nearly) empty: every call site of a
- *          member below sits in a branch discarded by `if constexpr` there.
+ * @details The inflight counters, per-rank flush locks, deferred-op queues and pending
+ *          counters, dangerous-list tracking and the start()/finish() session verbs. The
+ *          serial specialisation is (nearly) empty: every call to a member below sits in
+ *          a branch `if constexpr` discards there.
  *
  * @tparam T         Element type
  * @tparam ChunkT Chunk variant the manager coordinates
@@ -113,8 +105,7 @@ template <typename T, typename ChunkT, bool Enabled = build_config::threaded>
 class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
 {
   public:
-    // Dependent base: the drains in compression_manager_inline.h name the guard
-    // unqualified, so bring it into scope here.
+    // Dependent base: bring the guard into scope for compression_manager_inline.h.
     using FlushReplayGuard = FlushReplayState<T, ChunkT>::FlushReplayGuard; // C++20: no typename in an alias
 
     /**
@@ -180,23 +171,20 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
 
         /// Liveness sentinel, poisoned by destroy(). A wrong value in
         /// write_body() means the op is being flushed twice.
-        /// @note Unconditional on purpose (DEFERRED_LIFECYCLE): keeping the
-        ///       member makes the op layout identical across every translation
-        ///       unit regardless of DEBUG/CHECK_OPTIM. Only the verification in
-        ///       write_body() is gated on build_config::any_check.
+        /// @note Unconditional (DEFERRED_LIFECYCLE), so the op layout is the same in every
+        ///       translation unit; only the check in write_body() depends on
+        ///       build_config::any_check.
         std::uint64_t magic_ = deferred_lifecycle::op_alive_magic;
 
         /// Set once write_body() has run, so a second replay is detectable.
         bool executed_ = false;
 
-        /// Guards destroy() so its teardown runs exactly once: the first caller
-        /// wins the exchange, the rest return immediately.
+        /// Guards destroy() so its teardown runs exactly once.
         ///
-        /// @warning Not cosmetic. The own-rank flush_deferred() and the
-        ///          cross-rank flush_chunk_all_ranks() can both hold the SAME op
-        ///          and both call destroy(). A non-atomic `if (ctx)` gate lets
-        ///          both free the ctx: the block lands on the free list twice
-        ///          and is later handed to two owners.
+        /// @details The per-rank flush lock already gives each op to one drain; this is
+        ///          the second guard. Atomic: two threads that both reached destroy()
+        ///          would both pass a plain `if (ctx_)`, and the block freed twice would
+        ///          be handed to two owners.
         std::atomic<bool> destroyed_{false};
     };
 
@@ -221,11 +209,9 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /**
      * @brief Size the per-rank tracking structures this policy owns, once.
      * @details Called when the manager of (T, ChunkT) is registered
-     *          (TypeStateRegistry::register_manager): before the first array of the
-     *          type, and before any fan-out can reach these structures. Not by
-     *          the constructor of a static: that runs at an unspecified point
-     *          of the static initialisation, possibly after a global array's
-     *          construction.
+     *          (TypeStateRegistry::register_manager), before the first array of the type
+     *          and any fan-out. Not by the constructor of a static, which may run after a
+     *          global array's construction.
      */
     static void ensure_initialised();
 
@@ -241,24 +227,21 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      * @brief Open a compression window: the compressor's side of the Dekker
      *        handshake against writers and flushers.
      *
-     * @details In order: enter hard_inflight_ (the compressor is parked, which
-     *          steers writers away from its marked chunks); give up at once if a
-     *          flush is in progress; dekker::heavy_barrier(); wait, bounded by
-     *          CHUNK_COMPRESS_MAX_YIELDS, until no writer flag points to a
-     *          marked chunk (any writer at all without the per-chunk marks);
-     *          enter stealing_inflight_ (the compressor may now CAS-steal
-     *          buffers); look at the flushers again and back off if one
-     *          announced itself meanwhile -- the look that pairs with
-     *          announce_flush(). Every give-up undoes its counters and returns
-     *          false: the candidates stay queued, nothing is lost.
-     *          docs/synchronisation_dekker_fr.md §5.3 explains each step.
+     * @details In order: enter hard_inflight_ (the compressor is parked, its chunk marks
+     *          steering writers away); give up at once if a flush is in progress;
+     *          dekker::heavy_barrier(); wait, bounded by CHUNK_COMPRESS_MAX_YIELDS, until
+     *          no writer flag points to a marked chunk; enter stealing_inflight_ (buffers
+     *          may now be CAS-stolen); back off if a flusher announced itself meanwhile
+     *          (the load that pairs with announce_flush()). Every give-up undoes its
+     *          counters and returns false: the candidates stay queued.
+     *          docs/synchronisation_dekker.md §5.3 explains each step.
      *
      * @tparam ProxyT proxy whose WriteCompressSyncPolicy is consulted for the
      *                   Dekker handshake against writers and flushers
      * @return true if the caller may scan and steal its marked chunks, and must
      *         then call finish(); false if it gave up
      *
-     * @pre OpenMP build; the caller has marked its candidates (steal_mark())
+     * @pre Threaded build; the caller has marked its candidates (steal_mark())
      */
     template <typename ProxyT>
     bool start();
@@ -266,13 +249,12 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /**
      * @brief Close the window opened by a start() that returned true.
      *
-     * @details Leaves stealing_inflight_ first (waiters on it may go on), then
-     *          hard_inflight_; the last compressor out marks its rank's
-     *          candidate list safe again.
+     * @details Leaves stealing_inflight_ first, then hard_inflight_; the last compressor
+     *          out marks its rank's candidate list safe again.
      *
      * @tparam ProxyT same proxy type the matching start() was called with
-     * @note Handles a negative remaining count explicitly: see hard_inflight_'s
-     *       signed-counter contract for why that state is tolerated.
+     * @pre The matching start() returned true (a start() that gave up has already
+     *      undone its own counts).
      */
     template <typename ProxyT>
     void finish();
@@ -280,11 +262,10 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /**
      * @brief Enqueue-side bracket around the deferred-map insert.
      * @param thr_rank rank whose map is being inserted into
-     * @details Takes the same per-rank, owner-recursive shard lock the drains
-     *          use: a pairwise exclusion per rank. A global back-off here
-     *          convoys every enqueuer.
-     * @note Public on purpose, so to_be_queued_for_deferred_processing() can bracket its insert; the raw
-     *       acquire/release stay private to the drain paths.
+     * @details The same per-rank, owner-recursive shard lock as the drains. A global
+     *          back-off here convoys every enqueuer.
+     * @note Public for to_be_queued_for_deferred_processing(); the raw acquire/release
+     *       stay private to the drain paths.
      */
     static void enqueue_lock(int thr_rank) noexcept
     {
@@ -301,10 +282,8 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /// @brief The calling thread's "may hold deferred ops" hint, read by the
     ///        thread itself for its own decision.
     /// @return false only when the calling thread certainly holds no op
-    /// @note A plain load: the flag is thread-local and every store to it is
-    ///       the owner's own (mark_thread_has_ops from its enqueue, clear_ from
-    ///       its own drains), so program order is all the ordering there is.
-    ///       Read after every fast-path write (the backlog check).
+    /// @note A plain load: the flag is thread-local, so program order is enough. Read
+    ///       after every fast-path write (the backlog check).
     [[nodiscard]] static bool thread_may_have_ops_own() noexcept
     {
         return get_thread_ops_flag_tls().v;
@@ -357,75 +336,52 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /**
      * @brief Cross-thread targeted flush: drain one chunk's pending ops.
      *
-     * @details Flushes all pending ops for a single chunk, under the per-rank
-     *          flush lock so the scan of other ranks' maps is race-free. Called
-     *          by wait_for_availability() when a reader on rank R touches a
-     *          chunk that may have ops enqueued by another rank.
+     * @details Under the per-rank flush lock, so the scan of other ranks' maps is
+     *          race-free. Called by wait_for_availability() when a reader touches a chunk
+     *          that may have ops enqueued by another rank.
      *
      * @param chunk     chunk whose ops are drained
      * @param self_only when true, drain ONLY the caller's rank for this chunk,
      *                  costing O(1) locks; when false, walk every rank
      * @return true if any op was flushed
-     * @note self_only exists because the overwhelmingly common case on the write
-     *       path is "the pending op is my own, enqueued a few elements ago on
-     *       this very chunk" -- hence the two-stage logic in
-     *       wait_for_availability().
+     * @note self_only exists because on the write path the pending op is overwhelmingly
+     *       the caller's own, enqueued a few elements ago on this chunk.
      */
     static bool flush_chunk_all_ranks(ChunkT* chunk, bool self_only = false) noexcept;
 
     /**
-     * @brief WAW guard: discard a superseded same-offset op on the OWN rank.
+     * @brief WAW guard: apply, then erase, a superseded same-offset op of the OWN rank.
      *
-     * @details On the DIRECT write path, a deferred op still queued for the same
-     *          offset is about to be superseded by the write that immediately
-     *          follows; replaying it later would clobber the fresh store. This
-     *          drops it WITHOUT replaying, applying the exact per-op bookkeeping
-     *          of the flush erase path (dec_pending_ops(), the per-chunk
-     *          pending_ops_ decrement and the tracking-structure cleanup).
+     * @details On the direct write path, a deferred op queued for the same offset is about
+     *          to be superseded; replaying it later would clobber the fresh store. It is
+     *          applied now (its body also marks the chunk for compression), then erased
+     *          with the bookkeeping of the flush erase path (dec_pending_ops(), the
+     *          chunk's pending_ops_, the tracking structures).
      *
      * @param thr   caller's rank -- the op must be on this rank
      * @param chunk chunk holding the queued op
      * @param elem_offset   offset within the chunk; a no-op when nothing is queued there
      * @note Runs under this rank's owner-recursive shard lock, uncontended.
-     * @warning Resolves only same-thread W(defer) -> W(direct). Cross-thread
-     *          unsynchronised WAW stays non-deterministic, by design.
+     * @warning Resolves only same-thread W(defer) -> W(direct). Unsynchronised
+     *          cross-thread WAW stays non-deterministic, by design.
      */
     static void erase_own_rank_op(int thr, ChunkT* chunk, int elem_offset) noexcept;
 
     /**
-     * @brief Might the calling rank hold deferred ops?
-     * @return false only when it certainly holds none
-     * @warning Do not replace with an .empty() check on the deferred table: an
-     *          unlocked read races its erase. The per-thread flag has no false
-     *          negatives and may only lag a cross-thread drain (which defers a
-     *          compression, never skips a needed flush), and keeps the hot
-     *          write path off the shard lock.
-     */
-    [[nodiscard]] static bool have_deferred_queue() noexcept
-    {
-        return thread_may_have_ops();
-    }
-
-    /**
      * @brief Hot write-path gate: must this write keep off @p chunk?
      * @param chunk The chunk about to be written.
-     * @return with the per-chunk marks, true if a compressor's pass has this
-     *         chunk marked; without them, if any hard compression is in
-     *         flight, parked or stealing
-     * @note With the marks: one acquire load on the chunk's header line --
-     *       the line `values` was just loaded from -- and nothing global.
-     *       The compressor's window waits only for the writers whose flag
-     *       points to a marked chunk (any_thread_writing_on_marked), so the
-     *       others need no steering. The handshake needs no stronger order
-     *       from this load: the compressor's heavy barrier sits between its
-     *       mark stores and its loads of the writer flags, and the writer's
-     *       announce_write() precedes this load -- one side always sees the
-     *       other (see announce_write()). Never seq_cst: on AArch64 that load
-     *       stalls behind the preceding barrier, a large cost on the write path.
-     * @note "In flight" means per (variant, T): these statics are per template
-     *       instantiation, so a compression on double does not gate writes on
-     *       int. The rank's own "dangerous" flag is not a gate: it decides,
-     *       AFTER the write, whether this thread drives a compression
+     * @return true if a compressor's pass has this chunk marked; always false without
+     *         chunk_config::concurrent_passes
+     * @note One acquire load on the chunk's header line (where `values` was just loaded
+     *       from), nothing global: the compressor's window waits only for writers on
+     *       marked chunks (any_thread_writing_on_marked). The compressor's heavy barrier
+     *       sits between its mark stores and its loads of the writer flags, and
+     *       announce_write() precedes this load: one side always sees the other. Never
+     *       seq_cst: on AArch64 that load stalls behind the preceding barrier, a large
+     *       cost on the write path.
+     * @note "In flight" means per (variant, T): a compression on double does not gate
+     *       writes on int. The rank's "dangerous" flag is not a gate: it decides, after
+     *       the write, whether this thread drives a compression
      *       (write_with_optional_lock_impl).
      */
     [[nodiscard]] static bool must_defer_write(const ChunkT& chunk) noexcept __attribute__((always_inline));
@@ -434,11 +390,9 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      * @brief Run @p fn as the slow-path compression driver.
      * @tparam F callable to run inside the driver bracket
      * @param fn the driver body, typically perform_compression()
-     * @details No counter of drivers in flight: nothing would read it (the
-     *          write-path gate reads hard_inflight_ or the chunk's mark), and
-     *          nothing may wait on one (see hard_inflight_'s deadlock
-     *          invariant). NO heavy barrier here either: the exclusion a driver
-     *          needs comes from start(), inside fn, with its own announce.
+     * @details No counter of drivers in flight: nothing would read it, and nothing may
+     *          wait on one (see hard_inflight_'s deadlock invariant). No heavy barrier
+     *          here: the exclusion comes from start(), inside fn.
      */
     template <typename F>
     static void run_slow_path(F&& fn)
@@ -450,9 +404,8 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /// @brief Is a compressor inside the CAS-stealing window?
     /// @return true while stealing_inflight_ is positive: a compressor past the
     ///         writer gate, which may CAS-steal and free a chunk's `values`
-    /// @details The predicate create_value() and the flush drains spin on.
-    ///          Never hard_inflight_ (a parked compressor): see the deadlock
-    ///          invariant on hard_inflight_ and stealing_inflight_.
+    /// @details What the flush drains spin on. Never hard_inflight_: see the deadlock
+    ///          invariant there.
     [[nodiscard]] static bool is_hard_compression_inflight() noexcept
     {
         return stealing_inflight_.load(std::memory_order_seq_cst) > 0;
@@ -463,16 +416,13 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      *        its next write, once applied, drives perform_compression().
      * @param thr_rank rank whose list becomes dangerous
      *
-     * @details A FLAG, not a counter: incremented on every write above the
-     *          threshold and decremented once per compression, a counter keeps
-     *          the rank "dangerous" long after its list was drained, and sends
-     *          every one of its writes through run_slow_path() for a
-     *          perform_compression() that finds nothing to do.
+     * @details A flag, not a counter: a counter keeps the rank "dangerous" long after its
+     *          list was drained, sending every write through run_slow_path() for a pass
+     *          that finds nothing.
      *
-     *          Own-rank state: set by the owning thread's trigger, read by its
-     *          own write engine, cleared by its own perform_compression() (and
-     *          by finish()). The load-then-store avoids dirtying the line on
-     *          every write above the threshold.
+     *          Own-rank state: set by the owning thread's trigger, read by its write
+     *          engine, cleared by its perform_compression() (and by finish()). The
+     *          load-then-store avoids dirtying the line on every write above the threshold.
      */
     static void mark_list_dangerous_for_thread(int thr_rank) noexcept
     {
@@ -501,24 +451,17 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /**
      * @brief Writer-side bounded wait for the gate to open on @p chunk.
      *
-     * Called by the write engine when must_defer_write(chunk) is true, BEFORE
-     * announce_write(): the caller holds no writer flag, so a parked
-     * compressor's "no writer" window is not held shut by the wait, and the
-     * compressor past that window takes no rank lock and drains nothing, so
-     * nothing the caller may hold (its own rank's flush lock, see the
-     * own-replay exclusion in write_with_optional_lock_impl) is on the
-     * compressor's path. Bounded: past the budget the caller defers the
-     * write, so every progress argument of the deferred path still holds.
+     * Called by the write engine when must_defer_write(chunk) is true, before
+     * announce_write(): the caller holds no writer flag, so it does not keep a parked
+     * compressor's "no writer" window shut; a compressor past that window takes no rank
+     * lock, so a flush lock the caller holds is not on its path. Bounded: past the budget
+     * the caller defers the write.
      *
-     * What is waited for: a parked compressor (microseconds -- the window
-     * opens as soon as the writers in flight finish, and this thread is not
-     * one of them) or, with the marks, the compressor's pass reaching this
-     * chunk (it unmarks each chunk as it goes, a chunk at the end of a long
-     * list waits the longest). Without the marks it is the whole pass, scan
-     * included: a few hundred microseconds to a millisecond.
+     * Waits for a parked compressor (microseconds) or for the pass to reach this chunk
+     * (it unmarks each chunk as it goes).
      *
-     * Why wait rather than defer: a deferred write costs an enqueue, a replay
-     * and the op's memory until the flush (a few % of wall time, more peak RSS).
+     * Why wait rather than defer: a deferred write costs an enqueue, a replay and the op's
+     * memory until the flush (a few % of wall time, more peak RSS).
      *
      * @note Spin discipline of the library: CHUNK_CPU_PAUSE, a yield every 1000,
      *       CHUNK_WRITE_WAIT_MAX_YIELDS yields at most (-D tunable).
@@ -529,25 +472,22 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     /**
      * @brief Owner-recursive mutual exclusion for one rank's deferred-op map.
      *
-     * @details begin_flush() blocks compressors and same-rank writers, but not
-     *          two readers on DIFFERENT ranks flushing the same chunk: both
-     *          would drain and destroy the same deferred op (double free).
+     * @details announce_flush() blocks compressors, but not two readers on different
+     *          ranks flushing the same chunk, which would both destroy the same op
+     *          (double free).
      *
-     *          The lock protects the per-rank op-map arr[r] (an ankerl map whose
-     *          erase/insert rehashes the whole backing vector) against concurrent
-     *          structural mutation, so its granularity is the RANK: flushes of
-     *          different ranks' maps run in parallel.
+     *          The lock protects the per-rank op map arr[r] (an ankerl map, whose
+     *          erase/insert rehashes the backing vector), so flushes of different ranks'
+     *          maps run in parallel. Owner-recursive because a direct write holds its own
+     *          rank's lock while ops of that rank are pending on the chunk, and may then call
+     *          erase_own_rank_op() or flush_deferred(), which take it again.
+     *          @c owner is the holding rank (-1 when free); @c depth is touched only by the
+     *          owner.
      *
-     *          Owner-recursive because a drain runs write_body(), which may
-     *          RE-ENQUEUE onto the same rank. @c owner is the holding rank (-1
-     *          when free); @c depth is touched only by the owner (plain int).
-     *
-     * @warning Do not shard per CHUNK: it would forbid erasing from arr[r]
-     *          (erase rehashes, racing across shards), so arr[r] would grow to
-     *          O(distinct chunks). Per-rank keeps the erase and bounds memory.
-     * @note Per rank, not one lock per type: flush_chunk_all_ranks() is hot on
-     *       the read path, and a single lock serialises every cross-thread
-     *       flush and stops scaling at high thread counts.
+     * @warning Do not shard per chunk: it would forbid erasing from arr[r] (the rehash
+     *          races across shards), so arr[r] would grow to O(distinct chunks).
+     * @note Per rank, not one lock per type: flush_chunk_all_ranks() is hot on the read
+     *       path, and a single lock stops scaling at high thread counts.
      */
     struct alignas(128) PaddedFlushLock
     {
@@ -563,9 +503,8 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     };
 
     /// @brief "This thread may hold deferred ops" hint.
-    /// @note A plain bool: a thread_local, reached only through
-    ///       get_thread_ops_flag_tls() by the thread that owns it -- no other
-    ///       thread ever reads or writes it, so there is nothing to order.
+    /// @note A plain bool: thread_local, reached only by the owning thread through
+    ///       get_thread_ops_flag_tls(), so there is nothing to order.
     struct ThreadOpsFlag
     {
         bool v = false; ///< the thread may hold deferred ops
@@ -602,9 +541,7 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
     };
 
     /// @brief Decrement hard_inflight_ and return the new value.
-    /// @return remaining hard-inflight count (finish() reports on the last one
-    ///         out, at 0); may transiently be negative (see hard_inflight_'s
-    ///         signed-counter contract)
+    /// @return remaining hard-inflight count (finish() acts on the last one out, at 0)
     static int decrement_inflight() noexcept
     {
         return hard_inflight_.fetch_sub(1, std::memory_order_seq_cst) - 1;
@@ -643,14 +580,6 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
         get_thread_ops_flag_tls().v = false;
     }
 
-    /// @brief Conservative check: might this thread hold deferred ops?
-    /// @note No rank argument: the flag is thread-local, not rank-indexed.
-    /// @return false only when the calling thread certainly holds none
-    [[nodiscard]] static bool thread_may_have_ops() noexcept
-    {
-        return get_thread_ops_flag_tls().v;
-    }
-
     /**
      * @brief Allocate the per-rank deferred-op structures.
      * @post The chunk sets, pending-op shards and flush locks are all sized to
@@ -684,80 +613,87 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
 
     // ─── Unified compression state ───────────────────────────────────────
 
-    /// Compressors between start() and finish(), parked ones included. The
-    /// write-path gate reads it (must_defer_write, without the per-chunk
-    /// marks): a parked compressor steers new writers away, which is what
-    /// opens its "no writer" window.
+    /// Compressors between start() and finish(), parked ones included. finish() uses it
+    /// to find the last compressor out; no write gate reads it (writers are kept off by
+    /// the chunk marks, must_defer_write()).
     ///
-    /// @warning DEADLOCK INVARIANT. Code that must let a flush-draining slow
-    ///          path proceed (create_value(), the flush drain loops) waits on
-    ///          stealing_inflight_ ONLY, through is_hard_compression_inflight().
-    ///          Never on a count of slow-path drivers: a driver may be merely
-    ///          draining flush_deferred(), blocked on an xflush lock the waiter
-    ///          holds transitively. Never on this counter: see
+    /// @warning DEADLOCK INVARIANT. Code that must let a flush-draining slow path proceed
+    ///          (the flush drain loops) waits on stealing_inflight_ only, through
+    ///          is_hard_compression_inflight(). Never on a count of slow-path
+    ///          drivers: a driver may be draining flush_deferred(), blocked on an xflush
+    ///          lock the waiter holds transitively. Never on this counter: see
     ///          stealing_inflight_.
     ///
-    /// @warning SIGNED on purpose -- part of the contract, do not make it
-    ///          unsigned. Some give-up interleavings decrement twice (start()'s
-    ///          yield-to-flush and bounded-wait paths, plus finish(), which
-    ///          handles `remaining < 0` explicitly). A transient -1 keeps the
-    ///          gate predicate (load > 0) false; unsigned, it wraps to ~4e9 and
-    ///          the gate never opens again.
-    ///
+    /// @note Signed: each start() that gives up decrements once, and finish() runs only
+    ///       after one that succeeded, so the count stays >= 0. A miscount to -1 would,
+    ///       unsigned, keep any `load > 0` test true for good.
     /// @note Every access is seq_cst: required by the Dekker pairing with
     ///       WriteCompressSyncPolicy's flushing/writing flags in start() and in
     ///       the flush drains.
-    alignas(128) static inline std::atomic<std::int32_t> hard_inflight_{0};
+    ///
+    /// IsolatedAtomic, not alignas(128) on the variable: that aligns its start only,
+    /// and the linker may pack other globals after it.
+    static inline IsolatedAtomic<std::int32_t> hard_inflight_{0};
 
     /// Compressors PAST the writer gate: Dekker established, allowed to
     /// CAS-steal `values`. A stealer depends on no writer flag, so waiters on
     /// this counter always drain.
     ///
-    /// @details Parked vs stealing, two states, two counters. hard_inflight_
-    ///          counts every compressor between start() and finish(),
-    ///          INCLUDING one parked in start()'s bounded any_thread_writing()
-    ///          wait. The write-path gate must see parked compressors -- that
-    ///          opens the "no writer" window and gives compressors priority --
-    ///          but create_value() and the flush drains must NOT wait on them.
+    /// @details Parked and stealing are two states with two counters. The marks steer
+    ///          writers away from the chunks a parked compressor will scan, but the
+    ///          flush drains must not wait on it.
     ///
-    /// @warning Keep the two counters; both ways of merging them fail.
-    ///          Waiting on hard_inflight_ from under a writer flag livelocks
-    ///          (parked compressors wait for the writers, the writers in
-    ///          create_value() wait for them, the drains wait on both).
-    ///          Releasing hard while parked removes compressor priority:
-    ///          compression starves and memory doubles.
-    alignas(128) static inline std::atomic<std::int32_t> stealing_inflight_{0};
+    /// @warning Keep the two counters; both ways of merging them fail. Waiting on
+    ///          hard_inflight_ from under a writer flag livelocks (the parked compressor
+    ///          waits for that writer, the writer for it). Releasing hard while parked
+    ///          removes compressor priority: compression starves and memory doubles.
+    static inline IsolatedAtomic<std::int32_t> stealing_inflight_{0};
 
     /// ensure_initialised() runs the sizing once.
     static inline constinit std::once_flag init_once_{};
 
-    /// One lock per rank; sized at init_deferred_queues() with max_thr entries.
+    /// One lock per rank; sized to the thread capacity by init_deferred_queues().
     static inline constinit internal::Immortal<std::vector<PaddedFlushLock>> xflush_lock_rank_storage_{};
-    static inline std::vector<PaddedFlushLock>& xflush_lock_rank = xflush_lock_rank_storage_.value;
+    static std::vector<PaddedFlushLock>& xflush_lock_rank; // defined below the class (nvc++)
 
     /// Per rank: "this rank's candidate list has crossed the threshold and
     /// perform_compression() has not looked at it since". Read by the rank's
     /// own write engine after each write (write_with_optional_lock_impl).
     static inline constinit internal::Immortal<std::vector<PaddedDangerousFlag>> dangerous_lists_per_thread_storage_{};
-    static inline std::vector<PaddedDangerousFlag>&                              dangerous_lists_per_thread =
-        dangerous_lists_per_thread_storage_.value;
+    static std::vector<PaddedDangerousFlag>& dangerous_lists_per_thread; // defined below the class (nvc++)
 
     /// Per rank: the chunks with deferred ops queued on it (what
     /// flush_deferred() walks). Written under the rank's flush lock.
     static inline constinit internal::Immortal<std::vector<UnorderedSetDeferredChunks>>
-                                                           deferred_chunk_per_thread_storage_{};
-    static inline std::vector<UnorderedSetDeferredChunks>& deferred_chunk_per_thread =
-        deferred_chunk_per_thread_storage_.value;
+                                                    deferred_chunk_per_thread_storage_{};
+    static std::vector<UnorderedSetDeferredChunks>& deferred_chunk_per_thread; // defined below the class (nvc++)
 
     /// Per-rank pending-op counts, the mechanism that makes cross-thread ops
     /// visible to a reader running on a different rank than the writer.
-    /// @details Incremented at enqueue BEFORE the map insert is published, and
-    ///          decremented at flush AFTER the op is drained. A reader sums the
-    ///          shards: zero means no chunk anywhere has a pending op, so the
-    ///          sync can early-out without scanning.
+    /// @details Incremented at enqueue after the map insert (the release increment
+    ///          publishes it), decremented at flush after the op is drained. A reader sums
+    ///          the shards: zero means nothing is pending anywhere.
     static inline constinit internal::Immortal<std::vector<PaddedPendingCounter>> pending_ops_shard_storage_{};
-    static inline std::vector<PaddedPendingCounter>& pending_ops_shard = pending_ops_shard_storage_.value;
+    static std::vector<PaddedPendingCounter>& pending_ops_shard; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::PaddedFlushLock>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::xflush_lock_rank =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::xflush_lock_rank_storage_.value;
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::PaddedDangerousFlag>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::dangerous_lists_per_thread =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::dangerous_lists_per_thread_storage_.value;
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::UnorderedSetDeferredChunks>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::deferred_chunk_per_thread =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::deferred_chunk_per_thread_storage_.value;
+template <typename T, typename ChunkT, bool Enabled>
+std::vector<typename CompressionManagerThreadPolicy<T, ChunkT, Enabled>::PaddedPendingCounter>&
+    CompressionManagerThreadPolicy<T, ChunkT, Enabled>::pending_ops_shard =
+        CompressionManagerThreadPolicy<T, ChunkT, Enabled>::pending_ops_shard_storage_.value;
 
 /**
  * @brief Serial specialisation: no threads to coordinate, so nothing to hold.
@@ -768,24 +704,6 @@ template <typename T, typename ChunkT>
 class CompressionManagerThreadPolicy<T, ChunkT, false> : public FlushReplayState<T, ChunkT>
 {
   public:
-    /**
-     * @brief Serial builds queue nothing, so no rank can hold deferred ops.
-     *
-     * @details Mirrors the threaded policy's have_deferred_queue(). The write path
-     *          calls it unconditionally -- see Proxy::apply_compound_operation,
-     *          where the guard reads
-     *          `v_old != zero || CompressionManagerType::have_deferred_queue()`.
-     *          That call sits in a plain `else`, not a discarded `if constexpr`
-     *          branch, so the name must exist in EVERY configuration: clang and
-     *          icpx resolve this non-dependent name at phase 1 (gcc does not).
-     *
-     * @return always false: nothing is ever deferred without OpenMP.
-     */
-    [[nodiscard]] static constexpr bool have_deferred_queue() noexcept
-    {
-        return false;
-    }
-
     /// @brief Nothing to size serially.
     static void ensure_initialised() noexcept {}
 };
@@ -793,12 +711,9 @@ class CompressionManagerThreadPolicy<T, ChunkT, false> : public FlushReplayState
 /**
  * @brief Manages compression lifecycle and thread synchronization
  *
- * @details Coordinates compression against concurrent writers and flushes. Most
- *          of that coordination only exists under OpenMP and lives in
- *          CompressionManagerThreadPolicy, which this class inherits; what remains
- *          here is what the serial build also needs: the pure predicate
- *          should_mark_for_compression(), and the flush-replay guard consulted
- *          by execute_operation() in both modes.
+ * @details Most of the coordination exists only in threaded builds, in the inherited
+ *          CompressionManagerThreadPolicy; here is what the serial build also needs:
+ *          should_mark_for_compression().
  *
  * @tparam T         Element type
  * @tparam ChunkT Chunk variant the manager coordinates

@@ -22,43 +22,41 @@
  *
  * @par The hazard
  * A pure read (ChunkBase::element_at) loads a chunk's `values` pointer, then dereferences
- * it. A compression pass run INSIDE a region (perform_compression, or compress() from a
- * region) CASes `values` to the constant and releases the old buffer. The write/compress
- * handshake waits for WRITERS only, so without this protocol a reader between its load and
- * its dereference reads a released buffer (use-after-free, or a recycled block holding a
- * value the chunk never held).
+ * it. A compression pass run inside a region (perform_compression, or compress() or
+ * Runtime::force_compression() from a region) CASes `values` to the constant and releases the old buffer. The
+ * write/compress handshake waits for writers only: without this protocol a reader reads a released buffer
+ * (use-after-free, or a recycled block holding a value the chunk never held).
  *
  * @par The protocol
- *  - READER (ReadSection, around element_at's load + dereference): a per-thread
- *    sequence number, odd while a read is in flight. Entry: a release store of
- *    the odd value, then the LIGHT side of the asymmetric Dekker (a compiler
- *    barrier when membarrier() is registered, a seq_cst fence otherwise).
- *    Exit: a release store of the next even value. Both releases order the
- *    element load before them: the reclaimer trusts an even value, and, after
- *    waiting for an odd slot to move, the next odd one as well.
- *  - RECLAIMER (PassScope, around a pass run inside a region): every buffer the
- *    pass releases is collected instead of freed. At the end of the pass,
- *    dekker::heavy_barrier() (membarrier: every running thread of the process
- *    executes a full barrier), then each reader slot is read: a reader seen
- *    even either finished before, or loads `values` after the barrier and sees
- *    the constant; a reader seen odd may hold an old pointer, and the
- *    reclaimer waits until its sequence moves. Then the buffers are released
- *    as an unscoped pass releases them -- to the reuse list, at once.
+ *  - READER (ReadSection, around element_at's load + dereference): a per-thread sequence
+ *    number, odd while a read is in flight. Entry: a release store of the odd value, then
+ *    the LIGHT side of the asymmetric Dekker (a compiler barrier when membarrier() is
+ *    registered, a seq_cst fence otherwise). Exit: a release store of the next even value.
+ *    Both releases order the element load before them: the reclaimer trusts an even value,
+ *    and, after waiting for an odd slot to move, the next odd one as well.
+ *  - RECLAIMER (PassScope, around a pass run inside a region): every buffer the pass
+ *    releases is collected instead of freed. At the end of the pass,
+ *    dekker::heavy_barrier() (membarrier: every running thread of the process executes a
+ *    full barrier), then each reader slot is read: a reader seen even either finished
+ *    before, or loads `values` after the barrier and sees the constant; a reader seen odd
+ *    may hold an old pointer, and the reclaimer waits until its sequence moves. Then the
+ *    buffers are released as an unscoped pass releases them: to the reuse list, at once.
  *
- *    One membarrier per PASS, not per chunk; reuse stays immediate (deferring it to the end
- *    of the region would make every materialisation in a long region allocate afresh). The
- *    wait is only for reads in flight -- nanoseconds, unless the reader was preempted.
+ *    One membarrier per pass, not per chunk; reuse stays immediate (deferring it to the
+ *    end of the region would make every materialisation in a long region allocate
+ *    afresh). The wait is only for reads in flight: nanoseconds, unless the reader was
+ *    preempted.
  *
- *    Passes run between regions (the OMPT / finalize_parallel_phase drain) are
- *    not scoped: no user read runs then.
+ *    Passes run between regions (the OMPT / finalize_parallel_phase drain) are not
+ *    scoped: no user read runs then.
  *
  * @par Optimistic reads (chunk_config::optimistic_reads)
- * Where the argument below holds, a pure read does not announce itself: no store,
- * no fence per read. It loads the reclaim epoch (acquire), loads `values` and the
- * element, then loads the epoch again; if a grace period began in between, it reads
- * again, taking the new epoch with acquire, so that it loads the swapped pointer.
- * wait_for_readers() bumps the epoch (seq_cst) after the pass's swaps and before its
- * releases; the releases stay immediate, as with the announce: no memory held longer.
+ * Where the argument below holds, a pure read does not announce itself: no store, no fence
+ * per read. It loads the reclaim epoch (acquire), loads `values` and the element, then
+ * loads the epoch again; if a grace period began in between, it reads again, taking the
+ * new epoch with acquire, so that it loads the swapped pointer. wait_for_readers() bumps
+ * the epoch (seq_cst) after the pass's swaps and before its releases; the releases stay
+ * immediate, as with the announce.
  *  - The re-check must come after the element load. It is ordered there by an address
  *    dependency on the value (ReadSection::retry_after(): the epoch's address is
  *    `&epoch + (v ^ v)`, the xor hidden from the compiler), or, for a block, on the OR
@@ -66,29 +64,29 @@
  *    That is the hardware's ordering (AArch64, x86), not C++'s, as for
  *    rcu_dereference(): formal/optimistic_read.c passes GenMC under ARMv8 and TSO and
  *    fails under RC11 / IMM, as expected. Hence x86-64 and AArch64 only.
- *  - A read that loses the race reads a buffer a pass released, maybe already reused:
- *    it must not fault. Value buffers come from the fast allocator's pools, whose slabs
- *    the chunk layer never unmaps (MADV_DONTNEED keeps the mapping): a stale read
- *    returns garbage that the re-check discards. Hence the fast allocator only. No read
- *    uses a value it loaded from a buffer as an address before its re-check.
- *  - The compressor's own scans (ScanSection) keep the announce: an array torn down
- *    inside a region waits for them (ArrayChunkCore::await_chunk_readers()). They are
- *    rare, so they take a seq_cst fence (announce_fence()) and the grace period a
- *    seq_cst fence too, without membarrier: the symmetric Dekker
- *    (formal/reader_reclaim.c, SHAPE_SYMMETRIC).
+ *  - A read that loses the race reads a released buffer, maybe already reused: it must not
+ *    fault. Value buffers come from the fast allocator's pools, whose slabs the chunk layer
+ *    never unmaps (MADV_DONTNEED keeps the mapping): a stale read returns garbage that the
+ *    re-check discards. Hence the fast allocator only. No read uses a value it loaded from
+ *    a buffer as an address before its re-check.
+ *  - The compressor's own scans (ScanSection) keep the announce: an array torn down inside
+ *    a region waits for them (ArrayChunkCore::await_chunk_readers()). They are rare, so
+ *    they take a seq_cst fence (announce_fence()) and the grace period a seq_cst fence
+ *    too, without membarrier: the symmetric Dekker (formal/reader_reclaim.c,
+ *    SHAPE_SYMMETRIC).
  *  - In C++ terms the stale read is a data race: off under ThreadSanitizer.
- * Elsewhere (CHUNK_OPTIMISTIC_READS=OFF, CHUNK_STD_ALLOC, other architectures, TSan)
- * every pure read announces itself as above.
+ * Elsewhere (CHUNK_OPTIMISTIC_READS=OFF, CHUNK_STD_ALLOC, other architectures, TSan) every
+ * pure read announces itself as above.
  *
- * @note OpenMP builds only; a serial build compiles all of this out.
+ * @note Threaded builds with embedded compression only (chunk_config::concurrent_passes);
+ *       the others compile all of this out.
  * @warning The ordering argument is the one of the write/compress handshake
- *          (write_compress_sync_policy.h). Re-run read_reclaim_validation (with
- *          and without CHUNK_TEST_READ_DELAY_EVERY, under ASan in std-alloc)
- *          whenever any of it is touched.
+ *          (write_compress_sync_policy.h). Re-run read_reclaim_validation (with and
+ *          without CHUNK_TEST_READ_DELAY_EVERY, under ASan in std-alloc) whenever any
+ *          of it is touched.
  */
 
 #include <array>       // std::array (g_slots)
-#include <algorithm>   // std::min
 #include <atomic>      // std::atomic, std::atomic_thread_fence, std::memory_order
 #include <cstddef>     // std::size_t (retry_after, fold)
 #include <cstdint>     // std::uint64_t, std::uintptr_t
@@ -98,64 +96,93 @@
 #include <vector>      // std::vector
 
 #include "chunk/config.h"                              // build_config::threaded
+#include "chunk/internal/abi_settings.h"               // CHUNK_READ_RECLAIM_SLOTS
 #include "chunk/internal/chunk_size_policy.h"          // t_active_chunk_size / t_alloc_key, restored per released block
-#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE
+#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE, spin_wait_while
 #include "chunk/internal/def_force_inline.h"           // CHUNK_FORCE_INLINE (retry_after, retry, fold)
+#include "chunk/internal/immortal.h"                   // internal::reusable_thread_local (PassScope's batch)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::heavy_barrier / asymmetric_active
 
-#ifndef CHUNK_READ_RECLAIM_SLOTS
-    #define CHUNK_READ_RECLAIM_SLOTS 1024
-#endif
 
 namespace shrink_array::read_reclaim
 {
 
-/// @brief The protocol is compiled in: OpenMP builds only.
-inline constexpr bool enabled = build_config::threaded;
+/// @brief The protocol is compiled in: a pass can run beside the readers.
+inline constexpr bool enabled = chunk_config::concurrent_passes;
 
 /// @brief Pure reads are optimistic (see the file comment): they announce nothing.
 inline constexpr bool optimistic = enabled && chunk_config::optimistic_reads;
 static_assert(!optimistic || build_config::use_fast_alloc,
               "optimistic reads need the fast allocator: a free()d buffer may be unmapped");
 
-/// @brief An optimistic block read orders its re-check by the OR of its values (AArch64:
-///        an acquire fence is a dmb ishld there, read-bulk +4 % on Grace); elsewhere by an
-///        acquire fence (x86: loads are not reordered with loads, the fence is free, and
-///        the per-value OR cost read-bulk +40 % under gcc).
+/// @brief An optimistic block read orders its re-check by the OR of its values on AArch64
+///        (an acquire fence is a dmb ishld there, read-bulk +4 % on Grace); elsewhere by an
+///        acquire fence (free on x86, where the per-value OR cost read-bulk +40 % under gcc).
 #if defined(__aarch64__)
 inline constexpr bool fold_block = true;
 #else
 inline constexpr bool fold_block = false;
 #endif
 
-/// @brief Reader slots: one per thread that has ever read, a cache line each.
+/// @brief Reader slots: one per live thread that has read, a cache line each.
 inline constexpr int slot_count = CHUNK_READ_RECLAIM_SLOTS;
 
 /// @brief One reader's sequence number, on a cache line of its own.
 struct alignas(64) ReaderSlot
 {
-    std::atomic<std::uint64_t> seq{0}; ///< Odd while a read is in flight.
+    std::atomic<std::uint64_t> seq{0};       ///< Odd while a read is in flight.
+    std::atomic<bool>          taken{false}; ///< A live thread owns the slot.
 };
 
-inline std::array<ReaderSlot, slot_count> g_slots;     ///< The reader slots, claimed in order.
-inline std::atomic<int>                   g_nslots{0}; ///< Slots claimed so far (may exceed slot_count).
-/// @brief Readers past slot_count: counted in one shared RMW (seq_cst), slow but
-///        correct. A program with more reader threads than slot_count raises
-///        CHUNK_READ_RECLAIM_SLOTS.
+inline std::array<ReaderSlot, slot_count> g_slots;     ///< The reader slots, the lowest free one claimed first.
+inline std::atomic<int>                   g_nslots{0}; ///< Slots ever claimed: the grace period walks these.
+/// @brief Readers past slot_count share one counter (seq_cst RMW): slow but correct.
+///        With more reader threads at once than slot_count, raise CHUNK_READ_RECLAIM_SLOTS.
 inline std::atomic<long>        g_overflow_readers{0};
 inline thread_local ReaderSlot* t_slot     = nullptr; ///< This thread's slot, once claimed.
 inline thread_local bool        t_overflow = false;   ///< This thread found no slot left.
 
-/// @brief First read of this thread: claim a slot (or join the overflow).
+/**
+ * @brief Gives the thread's slot back when the thread ends.
+ * @details The release store hands the sequence number over to the next owner,
+ *          which continues from it: the reclaimer never sees a value twice. A
+ *          read from a later thread_local destructor of this thread goes through
+ *          the overflow counter: the slot may already be another thread's.
+ */
+struct SlotReturn
+{
+    SlotReturn() noexcept                    = default;
+    SlotReturn(const SlotReturn&)            = delete;
+    SlotReturn& operator=(const SlotReturn&) = delete;
+    SlotReturn(SlotReturn&&)                 = delete;
+    SlotReturn& operator=(SlotReturn&&)      = delete;
+
+    ~SlotReturn();
+};
+
+/// @brief First read of this thread: claim a free slot (or join the overflow).
 inline ReaderSlot* claim_slot() noexcept
 {
     if (t_overflow)
     {
         return nullptr;
     }
-    if (const int slot_idx = g_nslots.fetch_add(1, std::memory_order_acq_rel); slot_idx < slot_count) [[likely]]
+    for (int i = 0; i < slot_count; ++i)
     {
-        t_slot = &g_slots[slot_idx];
+        ReaderSlot& slot = g_slots[i];
+        if (slot.taken.load(std::memory_order_relaxed) || slot.taken.exchange(true, std::memory_order_acquire))
+        {
+            continue;
+        }
+        // Raised, or seen raised, before the announce and its fence: the grace
+        // period then walks this slot.
+        for (int n = g_nslots.load(std::memory_order_acquire);
+             n <= i && !g_nslots.compare_exchange_weak(n, i + 1, std::memory_order_acq_rel, std::memory_order_acquire);)
+        {
+            // a failed exchange reloaded n: test it again
+        }
+        [[maybe_unused]] thread_local const SlotReturn at_thread_exit;
+        t_slot = &slot;
         return t_slot;
     }
     t_overflow = true;
@@ -164,10 +191,10 @@ inline ReaderSlot* claim_slot() noexcept
 
 /**
  * @brief The announcer's fence, after its odd store.
- * @details Optimistic reads: only the compressor's scans announce, and they are rare --
- *          a seq_cst fence each, so that the grace period needs no membarrier (the
- *          symmetric Dekker, wait_for_readers()). Otherwise every pure read announces:
- *          the light side, free with membarrier registered, a fence otherwise.
+ * @details Optimistic reads: only the compressor's scans announce, rarely: a seq_cst
+ *          fence each, so that the grace period needs no membarrier (symmetric Dekker,
+ *          wait_for_readers()). Otherwise every pure read announces: the light side, free
+ *          with membarrier registered, a fence otherwise.
  */
 inline void announce_fence() noexcept
 {
@@ -186,15 +213,16 @@ inline void announce_fence() noexcept
 }
 
 /**
- * @brief An announced read: from before the `values` load to after the element
- *        load, the thread's slot is odd (the protocol above).
- * @details Every pure read when reads are not optimistic (ReadSection holds one);
- *          the compressor's scans always (ScanSection).
+ * @brief An announced read: the thread's slot is odd from before the `values` load to
+ *        after the element load.
+ * @details Every non-optimistic pure read (through ReadSection), and the compressor's
+ *          scans always (ScanSection).
  */
 class AnnouncedSection
 {
   public:
     /// @brief Enter: the slot's sequence goes odd, then the light fence.
+    /// @pre No other section of this thread is open (the check builds stop).
     AnnouncedSection() noexcept;
     /// @brief Leave: the sequence goes even, released after the element load.
     ~AnnouncedSection();
@@ -243,11 +271,10 @@ inline constexpr DepEntry dep_entry{};
 /**
  * @brief Brackets one pure read: from before the `values` load to after the
  *        element load(s).
- * @details Optimistic reads: the entry loads the epoch, and the caller loops
- *          until retry_after() (one value) or retry() (a block, its values
- *          fold()ed) says no grace period began meanwhile. Otherwise the
- *          section announces the read (AnnouncedSection) and both return false:
- *          the same loop runs once.
+ * @details Optimistic reads: the entry loads the epoch, and the caller loops until
+ *          retry_after() (one value) or retry() (a block, its values fold()ed) says no
+ *          grace period began meanwhile. Otherwise the section announces the read
+ *          (AnnouncedSection), both return false and the loop runs once.
  */
 class ReadSection
 {
@@ -264,9 +291,9 @@ class ReadSection
     ReadSection(ReadSection&&)                 = delete;
     ReadSection& operator=(ReadSection&&)      = delete;
 
-    /// @brief True when a grace period began since the entry (or the last retry): the
-    ///        caller reads again. The re-check is ordered after the load of @p value by
-    ///        an address dependency. False when reads announce.
+    /// @brief True when a grace period began since the entry (or last retry): read again.
+    ///        The re-check is ordered after the load of @p value by an address
+    ///        dependency. False when reads announce.
     template <typename V>
     [[nodiscard]] bool retry_after(const V& value) const noexcept;
 
@@ -283,17 +310,15 @@ class ReadSection
     [[nodiscard]] std::uintptr_t dep() const noexcept;
 
   private:
-    /// @brief The announce, when reads are not optimistic: held for its constructor and
-    ///        destructor only (RAII), hence maybe_unused.
+    /// @brief The announce of a non-optimistic read, held for RAII only (hence maybe_unused).
     [[no_unique_address, maybe_unused]] std::conditional_t<optimistic, NoAnnounce, AnnouncedSection> announce_;
     mutable std::uint64_t                                                                            seq_ = 0;
     mutable std::uintptr_t                                                                           acc_ = 0;
 };
 
 /**
- * @brief The grace period: every read in flight when it starts has ended when
- *        it returns. The caller has already swapped the pointers it is about
- *        to release.
+ * @brief The grace period: every read in flight when it starts has ended when it
+ *        returns. The caller has already swapped the pointers it is about to release.
  */
 inline void wait_for_readers() noexcept
 {
@@ -314,7 +339,7 @@ inline void wait_for_readers() noexcept
     {
         dekker::heavy_barrier(); // seq_cst fence + membarrier: orders the CASes before the slot reads
     }
-    const int         nslots = std::min(g_nslots.load(std::memory_order_acquire), slot_count);
+    const int         nslots = g_nslots.load(std::memory_order_acquire);
     const ReaderSlot* mine   = t_slot;
     for (int i = 0; i < nslots; ++i)
     {
@@ -327,31 +352,15 @@ inline void wait_for_readers() noexcept
         {
             continue;
         }
-        for (int spins = 0; g_slots[i].seq.load(std::memory_order_acquire) == seq;)
-        {
-            CHUNK_CPU_PAUSE();
-            if (++spins == 1000)
-            {
-                std::this_thread::yield(); // the reader may have been preempted on this CPU
-                spins = 0;
-            }
-        }
+        // The yield: the reader may have been preempted on this CPU.
+        spin_wait_while([&] { return g_slots[i].seq.load(std::memory_order_acquire) == seq; });
     }
-    for (int spins = 0; g_overflow_readers.load(std::memory_order_acquire) != 0;)
-    {
-        CHUNK_CPU_PAUSE();
-        if (++spins == 1000)
-        {
-            std::this_thread::yield();
-            spins = 0;
-        }
-    }
+    spin_wait_while([] { return g_overflow_readers.load(std::memory_order_acquire) != 0; });
 }
 
-/// @brief A buffer a pass released, with what its release needs: the chunk
-///        (for the type), the rank, and the per-thread geometry and allocation
-///        key in force when the pass let it go (dynamic builds route the free
-///        by them).
+/// @brief A released buffer with what its release needs: the chunk (for the type), the
+///        rank, and the per-thread geometry and allocation key in force then (dynamic
+///        builds route the free by them).
 struct Deferred
 {
     void (*release)(void* chunk, int thr, void* block) noexcept; ///< The chunk type's release.
@@ -366,11 +375,21 @@ struct Deferred
 ///        appends here instead of releasing.
 inline thread_local std::vector<Deferred>* t_batch = nullptr;
 
+/// @brief Does a scoped pass run on this thread (a PassScope is open): may other
+///        threads be reading the chunks it compresses?
+[[nodiscard]] inline bool in_pass_scope() noexcept
+{
+    if constexpr (enabled)
+    {
+        return t_batch != nullptr;
+    }
+    return false;
+}
+
 /**
  * @brief Scope of a compression pass that may run while other threads read.
- * @details Collects the buffers the pass releases, then -- one grace period
- *          for the whole pass -- releases them. Nested scopes fold into the
- *          outermost one.
+ * @details Collects the buffers the pass releases, then releases them after one grace
+ *          period. Nested scopes fold into the outermost one.
  */
 class PassScope
 {
@@ -389,8 +408,8 @@ class PassScope
     /// @brief Per-thread, reused: a pass does not allocate its batch afresh.
     static std::vector<Deferred>& storage() noexcept
     {
-        thread_local std::vector<Deferred> batch;
-        return batch;
+        // Still usable from a static destructor: see internal::reusable_thread_local().
+        return internal::reusable_thread_local<std::vector<Deferred>, PassScope>();
     }
     bool owner_ = false;
 };

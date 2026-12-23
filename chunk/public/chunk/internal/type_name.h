@@ -30,7 +30,7 @@ template <typename T>
 std::string type_name()
 {
     int         status    = -1;
-    char*       demangled = abi::__cxa_demangle(typeid(T).name(), nullptr, nullptr, &status);
+    char* const demangled = abi::__cxa_demangle(typeid(T).name(), nullptr, nullptr, &status);
     std::string result    = (status == 0) ? demangled : typeid(T).name();
     std::free(demangled);
     return result;

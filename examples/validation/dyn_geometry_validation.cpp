@@ -21,10 +21,9 @@
 // ============================================================================
 //
 // Guards ONE property, at every runtime chunk size: an array must read back
-// exactly what was written into it. No re-chunk, no compression pass driven by
-// hand, no second phase — write, read, compare. That deliberate narrowness is
-// the point: when this fails, the cause is in the geometry/allocation pairing
-// and nowhere else.
+// exactly what was written into it. The round trip has no re-chunk, no
+// compression pass driven by hand, no second phase: write, read, compare. When it
+// fails, the cause is in the geometry/allocation pairing and nowhere else.
 //
 // WHAT IT CATCHES
 //
@@ -34,22 +33,25 @@
 //     - the buffer comes from the per-size allocator pool, which only knows the
 //       sizes declared to it through Runtime::register_chunk_size().
 //   Declare one without the other and the two disagree silently: chunks claim n
-//   elements while holding a buffer sized for a different geometry, so every
-//   read past that width returns a neighbouring chunk's data. Nothing asserts,
-//   nothing crashes — the values are simply wrong.
+//   elements while holding a buffer sized for a different geometry, so an access
+//   past that width reaches a neighbouring chunk's data. Nothing asserts.
 //
-//   The failure looks like a re-chunk bug when the only harness exercising
-//   several geometries is rechunk_validation; it is about neither re-chunk
-//   nor any one variant.
+//   One path allocates outside the proxy: zero_or_value's set_second_value()
+//   gives the chunks folded to the old value a buffer each. Those must take the
+//   array's geometry, not the one the last array the thread served left
+//   (second_value_geometry(), the only case with a compression pass).
+//
+//   refused_sizes(): a size the library cannot serve is refused with one warning,
+//   and changes nothing.
 //
 // WHAT IT DOES NOT COVER
 //
 //   Only the supported usage is asserted (register, then use). The unregistered
-//   path is left untested on purpose: pinning down today's corruption pattern
-//   would turn a bug into a specification.
+//   path is left untested on purpose: its outcome is no contract.
 //
-// Compile OMP or non-OMP, dyn, check. Exit 0 = every size round-trips.
+// Dyn builds only, any threading backend. Exit 0 = every check holds.
 
+#include <string>      // std::to_string
 #include <string_view> // std::string_view (to_string)
 #include <vector>      // std::vector
 
@@ -63,7 +65,7 @@
 
 using namespace shrink_array;
 
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h" // release_chunk_pools
 #include "validation_harness.h"        // run() is called by validation_driver.cpp
 #include "validation_variant.h"        // Array, variant_name, maybe_set_second_value
 
@@ -145,11 +147,77 @@ static int round_trip_at(unsigned int csz, long count)
     return 0;
 }
 
+/**
+ * @brief zero_or_value: set_second_value() materialises the chunks folded to the
+ *        old value in THIS array's geometry, after another array of a smaller
+ *        chunk size was written last on the thread.
+ * @return 0 on success, 1 otherwise (details on stdout). 0 for other variants.
+ */
+static int second_value_geometry()
+{
+    if constexpr (!chunk_config::use_zero_or_value)
+    {
+        return 0;
+    }
+    else
+    {
+        constexpr unsigned int wide   = 256;
+        constexpr unsigned int narrow = 64;
+        constexpr long         count  = 4 * wide;
+        Runtime::register_chunk_size(wide);
+        Runtime::register_chunk_size(narrow);
+
+        set_active_chunk_size(wide);
+        set_thread_chunk_size(wide);
+        Array<double> a(count);
+        maybe_set_second_value(a, 1.0);
+        for (long i = 0; i < count; ++i)
+        {
+            a[i] = 1.0;
+        }
+        a.compress();
+        if (a.written_chunk_count() != 0)
+        {
+            println("[{}] second value geometry: FAIL: chunks not folded to 1.0 (precondition)", variant_name());
+            return 1;
+        }
+
+        // Written last: leaves the thread's ambient geometry at 64.
+        set_active_chunk_size(narrow);
+        set_thread_chunk_size(narrow);
+        Array<double> b(count);
+        for (long i = 0; i < count; ++i)
+        {
+            b[i] = 7.0 + double(i);
+        }
+
+        maybe_set_second_value(a, 3.0); // chunk 0 gets a buffer of its own, full of 1.0
+
+        long bad = 0;
+        for (long i = 0; i < count; ++i)
+        {
+            bad += a[i] != 1.0 ? 1 : 0;
+        }
+        for (long i = 0; i < count; ++i)
+        {
+            a[i] = double(i % 5);
+        }
+        for (long i = 0; i < count; ++i)
+        {
+            bad += a[i] != double(i % 5) ? 1 : 0;
+            bad += b[i] != 7.0 + double(i) ? 1 : 0;
+        }
+        println("[{}] second value geometry: {}", variant_name(),
+                bad == 0 ? "OK" : std::to_string(bad) + " mismatches: FAILED");
+        return bad == 0 ? 0 : 1;
+    }
+}
+
 // The refusals the round-trips stop short of: a size wider than
 // const_buffer_size, or not a power of two nor a multiple of 64. Each setter
 // refuses it with one warning on the rechunk channel and keeps the geometry
 // (set_active_chunk_size, an array's rechunk_to); chunk_size_error says why,
-// to_string in words. The coverage report had these refusals at 0 %.
+// to_string in words.
 static int g_rechunk_warnings = 0;
 
 static void count_rechunk_warnings(const logging::Record& record, void* /*user*/) noexcept
@@ -234,17 +302,17 @@ static int run_body(int argc, char** argv)
     int fails = 0;
 
     // Up to const_buffer_size: past that ceiling the shared constant buffers are
-    // too narrow and the library refuses the geometry by design: refused_sizes()
-    // tests that refusal, apart.
+    // too narrow and the library refuses the geometry (refused_sizes()).
     for (unsigned int csz = 64; csz <= shrink_array::const_buffer_size; csz <<= 1)
     {
         fails += round_trip_at(csz, count);
     }
+    fails += second_value_geometry();
     fails += refused_sizes();
 
     println("\n[{}] {}", variant_name(),
             fails == 0 ? "=== ALL GEOMETRIES ROUND-TRIP ===" : "=== GEOMETRY FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 int run(int argc, char** argv)

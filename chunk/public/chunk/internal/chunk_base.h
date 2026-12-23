@@ -72,36 +72,26 @@ class TCTypeAllocator;
 #include "chunk/vendor/flat_hash_map.hpp"        // ska::flat_hash_map
 #include "chunk/vendor/ankerl/unordered_dense.h" // ankerl::unordered_dense::map
 
-// The vendored unordered_dense.h keeps upstream's include guard: in a
-// translation unit that includes a user's own copy first, that copy is the
-// one compiled here. Any 5.x has what chunk uses; another major is refused
-// here, by name, rather than deep inside a template.
+// The vendored unordered_dense.h keeps upstream's include guard: a user's copy
+// included first is the one compiled here. Another major than 5 is refused by name.
 static_assert(ANKERL_UNORDERED_DENSE_VERSION_MAJOR == 5,
               "chunk needs ankerl::unordered_dense 5.x: another major version of "
               "ankerl/unordered_dense.h was included before chunk's headers");
 
-// deferred_ops_storage.h does not depend on _OPENMP and costs nothing when
-// never instantiated (serial builds): always included, so ChunkDeferredOpsPolicy
-// below can name it unconditionally.
+// Included in serial builds too (no _OPENMP dependency): ChunkDeferredOpsPolicy names it.
 #include "chunk/internal/deferred_ops_storage.h" // DeferredOpsStorage
 #include "chunk/internal/immortal.h"             // Immortal / LazyImmortal: statics safe for global arrays
 
 namespace shrink_array
 {
-// Forward declaration: only named here, in contexts that depend on T. The
-// definition (chunk/internal/compression_manager.h) comes with the _inline tails.
+// Defined in chunk/internal/compression_manager.h (comes with the _inline tails).
 template <typename T, typename ChunkT>
 struct CompressionManager;
 
-// STAYS a directive. Not a twin of the declaration at the top of this file:
-// that one is in fast_alloc, this one is inside `namespace shrink_array`.
-//
-// Load-bearing: in a SERIAL build this incomplete declaration deliberately
-// SHADOWS the real (threaded, per-rank) fast_alloc::TCTypeCAllocator for the rest
-// of the namespace, so the threaded-only allocator pool below (allocator_pool_,
-// alloc_chunk_allocator_thr) parses against a type that is never completed nor
-// instantiated. Removing the guard or the declaration would bind those uses to
-// the real type; no `if constexpr` can "declare a different type".
+// STAYS a directive. Load-bearing: in a SERIAL build this incomplete declaration
+// deliberately SHADOWS the real per-rank fast_alloc::TCTypeCAllocator, so the
+// threaded-only pool below (allocator_pool_, alloc_chunk_allocator_thr) parses
+// against a type never completed nor instantiated. No `if constexpr` can do that.
 #if !FAST_ALLOC_PMP_THREADED
 template <typename T>
 class TCTypeCAllocator;
@@ -113,16 +103,11 @@ using fast_alloc::TCTypeAllocator;
 
 
 // ============================================================================
-// DeferredReadGate: read-side visibility gate, selected by compile-time mode
-// ----------------------------------------------------------------------------
-// The read gate (reader_sync + ArrayChunkBase::sync_chunk) as a CRTP policy, in
-// the same style as zero::ChunkCounterPolicy / zero_or_value::ChunkCounterPolicy. Not `if
-// constexpr`: pending_ops_ / wait_for_availability exist in
-// some builds only, and a discarded branch would still phase-1-look-up a
-// missing member. Each specialization names ONLY the members of its config.
-//
-//   None    (serial, !threaded)               : nothing can be pending -> no-op
-//   precise (threaded + per-chunk pending_ops_): precise pending_ops_ load
+// DeferredReadGate: read-side visibility gate (reader_sync + sync_chunk) as a
+// CRTP policy. Not `if constexpr`: a discarded branch would still look up
+// members that exist in some builds only.
+//   none    (serial, or no embedded compression): no-op
+//   precise (threaded + per-chunk pending_ops_): load of pending_ops_
 // ============================================================================
 enum class DeferReadGate : std::uint8_t
 {
@@ -131,47 +116,34 @@ enum class DeferReadGate : std::uint8_t
 };
 
 inline constexpr DeferReadGate defer_read_gate_mode =
-    build_config::threaded ? DeferReadGate::precise : DeferReadGate::none;
+    chunk_config::concurrent_passes ? DeferReadGate::precise : DeferReadGate::none;
 
 template <typename Derived, DeferReadGate Mode = defer_read_gate_mode>
 class DeferredReadGate; // primary left undefined: only the 2 specializations exist
 
-// ── Pending-visibility protocol: THE invariants, in one place ────────────────
-// This policy is the single owner of every access to the per-chunk pending
-// counter. Nothing outside it may touch pending_ops_ directly. The verbs:
-//
-//   pending_publish()   enqueue side. +1 RELEASE, called BEFORE the map insert
-//                       (to_be_queued), so pending_any()>0 spans a pending op's
-//                       ENTIRE lifetime: no window for a reader's stale read.
-//                       The op itself is published to flushers via the Dekker
-//                       write flag (begin_write/end_write), not this counter.
-//   pending_retire(n)   drain side. -n RELEASE, called AFTER the ops' write
-//                       bodies ran (flush_deferred / flush_chunk_all_ranks /
-//                       erase_own_rank_op), so a reader that acquire-observes
-//                       the decrement also observes the drained results.
-//   pending_any()       gate side. ACQUIRE load > 0; pairs with the publish.
-//                       False can only mean "nothing pending on this chunk".
-//   read_gate_should_wait(i) / reader_sync(i)
-//                       read-side gates built on the above.
-//   precise             constexpr: true iff the per-chunk counter exists, for
-//                       `if constexpr`-selecting counter-only code (e.g.
-//                       the check-build asserts of array_chunk_base.h).
-//
-// Storage: the counter stays declared in ChunkBase, so the object layout (the
-// cache-line placement of `values`) does not depend on this policy. The policy
-// owns the ACCESS, not the storage.
+// ── Pending-visibility protocol: THE invariants ──────────────────────────────
+// Only this policy touches pending_ops_ (stored in ChunkBase, so that the object
+// layout does not depend on the policy).
+//   pending_publish()   +1 RELEASE, BEFORE the map insert (to_be_queued), so
+//                       pending_any() spans a pending op's ENTIRE lifetime. The
+//                       flushers find the op in the map, under the rank's shard lock.
+//   pending_retire(n)   -n RELEASE, AFTER the ops' write bodies ran
+//                       (flush_deferred / flush_chunk_all_ranks / erase_own_rank_op),
+//                       so a reader seeing the decrement sees the results.
+//   pending_any()       ACQUIRE load > 0; pairs with the publish.
+//   read_gate_should_wait(i) / reader_sync(i)   read-side gates on the above.
+//   precise             true iff the counter exists (for `if constexpr`).
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Serial build: the deferred-op machinery does not exist, nothing is ever
-// pending, so the gate is a pure no-op (and names no OpenMP-only member).
+// No pass runs next to the accesses (serial build, or no embedded compression): no write
+// is deferred, the gate is a no-op.
 template <typename Derived>
 class DeferredReadGate<Derived, DeferReadGate::none>
 {
   public:
     static constexpr bool precise = false;
 
-    /// @brief Read-side gate check: always false (serial build has no
-    ///        deferred writes, so nothing can ever be pending).
+    /// @brief Read-side gate check: always false (nothing can ever be pending).
     /// @param offset Element offset being read; unused.
     /// @return Always false.
     [[nodiscard]] bool read_gate_should_wait([[maybe_unused]] int offset) const noexcept
@@ -179,26 +151,26 @@ class DeferredReadGate<Derived, DeferReadGate::none>
         return false;
     }
 
-    /// @brief No-op: nothing to synchronise against in a serial build.
+    /// @brief No-op: nothing to synchronise against.
     /// @param offset Element offset being read; unused.
     static void reader_sync([[maybe_unused]] int offset) noexcept {}
 
-    /// @brief No-op: no per-chunk pending counter exists in a serial build.
+    /// @brief No-op: no per-chunk pending counter in this mode.
     /// @param thr Calling thread's rank; unused.
     static void pending_publish([[maybe_unused]] int thr) noexcept {}
 
-    /// @brief No-op: no per-chunk pending counter exists in a serial build.
+    /// @brief No-op: no per-chunk pending counter in this mode.
     /// @param count Number of operations retired; unused.
     static void pending_retire([[maybe_unused]] int32_t count) noexcept {}
 
-    /// @brief Always false: nothing can ever be pending in a serial build.
+    /// @brief Nothing can ever be pending.
     /// @return Always false.
     [[nodiscard]] static bool pending_any() noexcept
     {
         return false;
     }
 
-    /// @brief Always false: nothing can ever be pending in a serial build.
+    /// @brief Nothing can ever be pending.
     /// @param thr Calling thread's rank; unused.
     /// @param offset Element offset; unused.
     /// @return Always false.
@@ -208,8 +180,7 @@ class DeferredReadGate<Derived, DeferReadGate::none>
     }
 };
 
-// OpenMP + per-chunk counter: precise gate. A flat acquire load pairs with the
-// release fetch_add at enqueue; >0 means this chunk has a pending op.
+// Threaded + per-chunk counter: precise gate.
 template <typename Derived>
 class DeferredReadGate<Derived, DeferReadGate::precise>
 {
@@ -227,8 +198,8 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     ///        reaches <= 0).
     /// @param count Number of operations being retired.
     void pending_retire(int32_t count) noexcept;
-    /// @brief Whether anything is currently pending on this chunk (either
-    ///        OFF or ON encoding, decoded correctly either way).
+    /// @brief Whether anything is currently pending on this chunk (count
+    ///        sign-extended from the packed [owner|count] word).
     /// @return true if the (sign-extended) pending count is > 0.
     [[nodiscard]] bool pending_any() const noexcept
     {
@@ -240,21 +211,22 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
     /// @param thr Calling (writing) thread's rank.
     /// @param offset Element offset being written; unused (the check is per-chunk).
     /// @return true iff something is pending and it was not published by `thr`.
+    /// @note owner_multi is several ranks, or one past the owner field (pending_publish):
+    ///       foreign for every rank, 4094 included, whose rank + 1 is that very value.
     [[nodiscard]] bool foreign_pending([[maybe_unused]] int thr, [[maybe_unused]] int offset) const noexcept
     {
         const auto packed =
             static_cast<uint32_t>(static_cast<const Derived&>(*this).pending_ops_.load(std::memory_order_acquire));
-        return sign_extend_count(packed) > 0 && (packed >> count_bits) != static_cast<uint32_t>(thr) + 1u;
+        const uint32_t owner = packed >> count_bits;
+        return sign_extend_count(packed) > 0 && (owner == owner_multi || owner != static_cast<uint32_t>(thr) + 1u);
     }
 
     /// @brief Read-side gate check: does a reader need to wait/drain before
     ///        reading element `i`?
-    /// @details Through pending_any(), never a raw `pending_ops_.load() > 0`:
-    ///          once a second rank publishes, the owner field is owner_multi
-    ///          (0xFFF), bit 31 of the word is set, the raw int32 is NEGATIVE,
-    ///          and a raw `> 0` gate opens while ops are pending -- the reader
-    ///          then consumes the stale pre-op value.
-    /// @return pending_any(). (`i` unused: the check is per-chunk, not per-offset.)
+    /// @details Through pending_any(), never a raw `pending_ops_.load() > 0`: with
+    ///          owner_multi (0xFFF) bit 31 is set, the raw int32 is NEGATIVE, and
+    ///          the gate would open while ops are pending (stale read).
+    /// @return pending_any(). (`i` unused: the check is per-chunk.)
     [[nodiscard]] bool read_gate_should_wait(int /*i*/) const noexcept
     {
         return pending_any();
@@ -272,12 +244,11 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
 
   private:
     // ── Pending word ────────────────────────────────────────────────────────
-    // [owner:12|count:20]. owner = publishing rank + 1, owner_multi once a
-    // second rank publishes while count > 0, cleared when count drops to <= 0;
-    // foreign_pending() reads it. count is two's complement in 20 bits, read
-    // through sign_extend_count(): an over-retire goes negative and self-heals
-    // at the next publish, as a plain signed counter would. Never let it wrap
-    // as an unsigned count: the gates would stay poisoned for good.
+    // [owner:12|count:20]. owner = publishing rank + 1, owner_multi once a second
+    // rank publishes while count > 0, cleared when count drops to <= 0. count is
+    // two's complement in 20 bits (sign_extend_count()): an over-retire goes
+    // negative and self-heals at the next publish. Never let it wrap as an unsigned
+    // count: the gates would stay poisoned for good.
     static constexpr uint32_t count_bits  = 20;
     static constexpr uint32_t count_mask  = (uint32_t{1} << count_bits) - 1;
     static constexpr uint32_t owner_multi = 0xFFFu;
@@ -293,21 +264,18 @@ class DeferredReadGate<Derived, DeferReadGate::precise>
 };
 
 // ============================================================================
-// ChunkAllocPolicy: OpenMP vs serial chunk allocation, selected by
-// build_config::threaded. A genuine two-implementation split: BOTH modes
-// allocate, initialise and keep stats/ledger in sync; only OpenMP tries the
-// per-thread free list first. static_cast<Derived&>(*this) rather than a second
-// CRTPSupport<Derived> base, which would make ChunkBase's derived()/self()
-// ambiguous.
+// ChunkAllocPolicy: threaded vs serial chunk allocation; only the threaded one
+// tries the per-thread free list first. static_cast<Derived&> and not a second
+// CRTPSupport<Derived> base, which would make derived()/self() ambiguous.
 // ----------------------------------------------------------------------------
 template <typename T, typename Derived, bool Threaded = build_config::threaded>
 struct ChunkAllocPolicy; // primary left undefined: only the 2 specializations exist
 
-// OpenMP: thread-local free-list reuse first, fresh allocation otherwise.
+// Threaded: thread-local free-list reuse first, fresh allocation otherwise.
 template <typename T, typename Derived>
 struct ChunkAllocPolicy<T, Derived, true>
 {
-    /// @brief Allocate a chunk with thread-local caching (OpenMP version).
+    /// @brief Allocate a chunk with a per-thread free list (threaded builds).
     /// @tparam InitReused Initialiser applied to a buffer popped from the reuse list
     /// @tparam InitFresh  Initialiser applied to a freshly allocated buffer
     /// @param thr_rank Thread rank/ID
@@ -317,12 +285,9 @@ struct ChunkAllocPolicy<T, Derived, true>
     ///        the allocator hands out -- zeroed by svcalloc_align, raw from the
     ///        pooled allocator
     /// @return Pointer to the allocated and initialized chunk
-    /// @note The two-functor form is what lets zero share this path. A zero::Chunk is
-    ///       compressed only when it is all-zero, so a buffer coming back from
-    ///       the reuse pool is already zero and re-filling it would memset the
-    ///       hot path (most materialisations) for nothing. zero_or_value/zero_any compress to
-    ///       an arbitrary constant and must initialise both branches alike: they
-    ///       call the single-functor overload below.
+    /// @note Two functors because of zero: it compresses only all-zero chunks, so a
+    ///       reused buffer is already zero and need not be re-filled (hot path).
+    ///       zero_or_value/zero_any use the single-functor overload below.
     template <typename InitReused, typename InitFresh>
     T* allocate_chunk_internal(int thr_rank, InitReused init_reused, InitFresh init_fresh);
 
@@ -338,12 +303,11 @@ struct ChunkAllocPolicy<T, Derived, true>
     }
 };
 
-// Serial: always allocate fresh -- no per-thread free list to contend over,
-// so there is nothing to reuse from.
+// Serial: always allocate fresh, there is no free list.
 template <typename T, typename Derived>
 struct ChunkAllocPolicy<T, Derived, false>
 {
-    /// @brief Allocate a chunk (non-OpenMP version).
+    /// @brief Allocate a chunk (serial builds).
     /// @tparam InitReused Unused here: serially there is no reuse list to pop from
     /// @tparam InitFresh  Initialiser applied to the freshly allocated buffer
     /// @param thr_rank Thread rank (unused in single-threaded mode)
@@ -369,16 +333,11 @@ struct ChunkAllocPolicy<T, Derived, false>
 };
 
 // ============================================================================
-// ChunkDeferredOpsPolicy: the whole OpenMP-only deferred-write subsystem --
-// type aliases, CAS, thread-local free-list plumbing, and the deferred-op
-// enqueue/flush/read-gate methods -- in ONE policy, because they are tightly
-// coupled (bodies out-of-line in chunk_base_inline.h). Every name they use is
-// declared in every build; the true specialization is never instantiated in a
-// serial build.
-// Storage: `values` and `pending_ops_` stay on ChunkBase for layout stability
-// (as for DeferredReadGate); the policy owns the access, through
-// static_cast<Derived&>(*this), not CRTPSupport<Derived> (which would make
-// ChunkBase's derived()/self() ambiguous).
+// ChunkDeferredOpsPolicy: the threaded-only deferred-write subsystem (types, CAS,
+// free-list plumbing, enqueue/flush/read gate; bodies in chunk_base_inline.h).
+// The threaded specialization is never instantiated in a serial build. `values`
+// and `pending_ops_` stay on ChunkBase for layout stability; static_cast and not
+// CRTPSupport<Derived>, as above.
 // ----------------------------------------------------------------------------
 template <typename T, typename Derived, bool Threaded = build_config::threaded>
 class ChunkDeferredOpsPolicy; // primary left undefined: only the 2 specializations exist
@@ -399,19 +358,12 @@ class ChunkDeferredOpsPolicy<T, Derived, true>
     /// @return true on failure (caller owns values_loc and must reclaim it).
     ///         false on success (values now points to values_loc).
     ///
-    /// Fast path: a relaxed load of values lets us skip the CAS altogether when
-    /// the chunk has obviously moved away from the expected constant state. This
-    /// saves the cache line exclusive transition that compare_exchange_strong
-    /// would force, which matters on ARM/AArch64 under contention.
+    /// A relaxed load first skips the CAS when the chunk has obviously left the
+    /// expected state (no exclusive line transfer, which matters on AArch64).
     ///
-    /// Safety on weak memory models (ARM, POWER):
-    ///   - The relaxed load is never dereferenced; it is only compared to a
-    ///     statically-known pointer, so stale reads cannot cause UB.
-    ///   - A stale "match" (load sees old == expected while reality has moved)
-    ///     is caught by the strong CAS that follows; the CAS is authoritative.
-    ///   - A stale "mismatch" (load sees a newer value than what the CAS will
-    ///     observe) is a benign spurious failure; the caller re-checks state.
-    ///   - The acq_rel CAS on success provides the only ordering we rely on.
+    /// Weak memory models: the relaxed value is only compared, never dereferenced;
+    /// a stale "match" is caught by the strong CAS, a stale "mismatch" is a benign
+    /// failure (the caller re-checks). The acq_rel CAS is the only ordering relied on.
     [[nodiscard]] bool compare_and_swap_gen(T* values_loc, T* m_ptr_const_val) noexcept;
 
     /// @brief Compare-and-swap against first constant value
@@ -438,10 +390,8 @@ class ChunkDeferredOpsPolicy<T, Derived, true>
 
     /// @brief Block until every deferred operation pending on this chunk has
     ///        been applied (drains this chunk across all thread ranks).
-    /// @param elem_offset Element offset being read; currently unused -- the drain is
-    ///            per-chunk, not per-offset. Kept because the call sites have
-    ///            the offset in hand and the DeferredReadGate modes must agree
-    ///            on one signature.
+    /// @param elem_offset Unused (the drain is per-chunk); kept so that the
+    ///            DeferredReadGate modes share one signature.
     void wait_for_availability(int elem_offset) const;
 
     /// @brief Current per-thread deferred-ops array, or nullptr if it has not
@@ -465,21 +415,16 @@ class ChunkDeferredOpsPolicy<T, Derived, true>
     }
 };
 
-// Serial: none of the above exists -- no deferred writes, no CAS
-// (nothing concurrent to protect against), no thread-local free list
-// (nothing to contend over).
+// Serial: none of the above exists.
 template <typename T, typename Derived>
 class ChunkDeferredOpsPolicy<T, Derived, false>
 {
 };
 
 // ============================================================================
-// ChunkDynamicAllocPolicy: the CHUNK_DYNAMIC-only per-size allocator pools
-// (allocator_pool_/allocator_pool_serial_) and their registration methods.
-// Static members, so moving them off ChunkBase has no object-layout cost.
-// Selected by build_config::chunk_dynamic. get_chunk_allocator() (on
-// ChunkBase) reaches them through route_omp_dynamic_alloc() /
-// route_serial_dynamic_alloc().
+// ChunkDynamicAllocPolicy: the CHUNK_DYNAMIC per-size allocator pools and their
+// registration (static members: no object-layout cost), reached through
+// route_omp_dynamic_alloc() / route_serial_dynamic_alloc().
 // ----------------------------------------------------------------------------
 template <typename T, typename Derived, bool IsDynamic = build_config::chunk_dynamic>
 class ChunkDynamicAllocPolicy; // primary left undefined: only the 2 specializations exist
@@ -498,23 +443,32 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
     /// @param key Affinity key (0 = shared rank pool). See pool_key().
     static void register_chunk_size(unsigned int size, int max_thr, int block_size, unsigned int key = 0);
 
+    /// @brief Does no allocator of the set (@p key, @p size) hold a live block? True when the
+    ///        set is not registered. Sequential context only.
+    [[nodiscard]] static bool keyed_set_idle(unsigned int key, unsigned int size) noexcept;
+
+    /// @brief Destroy the allocator set (@p key, @p size), key != 0: its empty slabs go back
+    ///        to the value arena, resident.
+    /// @details Sequential context only. A slab names its allocator (TCSlab::owner), so a
+    ///          live block would be left pointing at freed memory.
+    /// @pre keyed_set_idle(@p key, @p size)
+    static void unregister_keyed_set(unsigned int key, unsigned int size);
+
     /// @brief Register (create + init) the single allocator for `size`, once.
     /// @details Mirrors the serial init_allocator() convention:
-    ///          init(storage_units(size), block_size, value_slab_reserve), where size is the
-    ///          chunk's element count (alloc_chunk_count() in a dynamic build)
-    ///          and chunk_config::value_slab_reserve (-1) = never munmap a value
-    ///          slab (as init_allocator() / init_allocators()).
+    ///          init(storage_units(size), block_size, value_slab_reserve), size being
+    ///          the chunk's element count; value_slab_reserve -1 = never munmap a
+    ///          value slab.
     /// @param size Chunk element count this allocator serves.
     /// @param block_size Slab byte budget.
     static void register_chunk_size_serial(unsigned int size, int block_size);
 
     // ── Routing ──
-    // Lives here, not in get_chunk_allocator()'s body: allocator_pool_ exists
-    // only in THIS specialization, and a discarded `if constexpr` branch naming
-    // it there would still be phase-1-looked-up (same trap as DeferredReadGate).
+    // Here and not in get_chunk_allocator(): allocator_pool_ exists only in this
+    // specialization.
 
     /// @brief Route to the allocator for this thread's active chunk size. The
-    ///        size must have been registered (set_chunk_size) beforehand.
+    ///        size must have been registered (register_chunk_size()) beforehand.
     /// @param thr_rank Calling thread's rank.
     /// @param key      Affinity key of the array (0: the rank's shared pool).
     /// @return Reference to the per-thread allocator for the active size, or
@@ -522,9 +476,7 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
     ///         the active size was never registered.
     static auto& route_omp_dynamic_alloc(int thr_rank, unsigned int key = 0) noexcept;
 
-    /// @brief Serial mirror of route_omp_dynamic_alloc(); no per-thread
-    ///        dimension. Registered by register_chunk_size_serial() via
-    ///        set_chunk_size before any alloc.
+    /// @brief Serial mirror of route_omp_dynamic_alloc(); no per-thread dimension.
     /// @return Reference to the allocator for the active size, or to the
     ///         legacy single allocator (Derived::allocator_data) if
     ///         unregistered.
@@ -532,12 +484,10 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
 
   private:
     // ---------------------------------------------------------------------
-    // Multi-size support (dynamic builds): per-thread allocator arrays, keyed by
-    // chunk size. register_chunk_size() (from the sequential
-    // ArrayChunkBase::set_chunk_size, before any parallel alloc) is the ONLY
-    // writer; get_chunk_allocator() only reads, so parallel regions never look
-    // up a map being mutated. std::map: references stay valid across inserts,
-    // as a new size may be registered while old entries are in use.
+    // Per-thread allocator arrays, keyed by pool_key(affinity key, chunk size). The only
+    // writers, register_chunk_size() and unregister_keyed_set(), are sequential, so
+    // parallel regions never read a map being mutated. std::map: references stay
+    // valid across inserts, as a new size may be added while others are in use.
     // ---------------------------------------------------------------------
     /// @brief Registry key: (affinity key, chunk size). Key 0 is the rank's
     ///        shared pool; a non-zero key is one array's own allocator set, so that its
@@ -551,19 +501,14 @@ class ChunkDynamicAllocPolicy<T, Derived, true>
     static inline constinit internal::LazyImmortal<std::map<std::uint64_t, std::vector<TCTypeCAllocator<T>>>>
         allocator_pool_;
 
-    // Serial counterpart of allocator_pool_: one allocator per chunk size, no
-    // per-thread dimension. Held by unique_ptr: TCTypeAllocator is polymorphic
-    // and non-movable. Written by register_chunk_size_serial() (sequential
-    // set_chunk_size path), read by route_serial_dynamic_alloc(). Required for a
-    // re-chunk in serial fast-alloc builds: old and new sizes coexist during
-    // rechunk_refill, so re-initialising the single allocator_data would not do.
+    // Serial counterpart of allocator_pool_ (unique_ptr: TCTypeAllocator is
+    // non-movable). Needed for a re-chunk: old and new sizes coexist during
+    // rechunk_refill.
     static inline constinit internal::LazyImmortal<std::map<unsigned int, std::unique_ptr<TCTypeAllocator<T>>>>
         allocator_pool_serial_;
 };
 
-// Static (non-dynamic) builds: a single fixed geometry, so there is no
-// per-size pool to keep -- allocator_data (on ChunkBase) is the only
-// allocator that ever exists. Both routing methods just return it directly.
+// Static builds: one fixed geometry, allocator_data is the only allocator.
 template <typename T, typename Derived>
 class ChunkDynamicAllocPolicy<T, Derived, false>
 {
@@ -605,7 +550,7 @@ class ChunkBase : public CRTPSupport<Derived>,
                   "(see concept_array_chunk_element.h)");
 
   public:
-    // Atomic pointer type conditional on OpenMP availability
+    // Atomic in a threaded build only
     using AtomicPtrT = std::conditional_t<build_config::threaded, std::atomic<T*>, T*>;
 
     using ProxyType = ChunkTraits<Derived>::ProxyType;
@@ -613,10 +558,8 @@ class ChunkBase : public CRTPSupport<Derived>,
     using CRTPSupport<Derived>::derived;
     using CRTPSupport<Derived>::self;
 
-    // std-alloc placeholder for `allocator_data`: no-op stubs of the fast
-    // allocator's interface, so manager code shared by both modes compiles in
-    // std builds. Never does real work: std-alloc allocates through svalloc, and
-    // every call site is behind `if constexpr (build_config::use_fast_alloc)`.
+    // Stand-in for `allocator_data` in std-alloc builds: no-op stubs so that shared
+    // manager code compiles. std-alloc allocates through svalloc.
     struct NullValueAllocator
     {
         /// @brief No pool to set up.
@@ -634,9 +577,7 @@ class ChunkBase : public CRTPSupport<Derived>,
         /// @brief Nothing to return to a pool.
         static void free_elem_pow2(const T* /*ptr*/) noexcept {}
 
-        /// @brief No-op counterpart to TCTypeAllocator::set_arena, so call
-        ///        sites that set the arena unconditionally (before init())
-        ///        compile in std-alloc builds too.
+        /// @brief No-op counterpart to TCTypeAllocator::set_arena.
         static void set_arena(fast_alloc::ArenaKind /*k*/) noexcept {}
     };
 
@@ -669,11 +610,11 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @return Pointer to the chunk data
     [[nodiscard]] T* values_load() const noexcept;
 
-    /// @brief values_load() for a pure read (element_at): the same acquire, or a relaxed
-    ///        load whose users must reach memory only THROUGH the returned pointer --
-    ///        under chunk_config::optimistic_dep_entry at an address offset by @p dep
+    /// @brief values_load() for a pure read (element_at): acquire, or a relaxed load
+    ///        whose users must reach memory only THROUGH the returned pointer --
+    ///        under optimistic_dep_entry at an address offset by @p dep
     ///        (ReadSection::dep(): 0, ordered after the epoch's load), under
-    ///        chunk_config::read_dep_order (experimental, AArch64) plain.
+    ///        read_dep_order (experimental, AArch64) plain.
     [[nodiscard]] const T* values_load_for_read(std::uintptr_t dep = 0) const noexcept;
 
     /// @brief Store a pointer to the values with appropriate memory ordering
@@ -691,8 +632,9 @@ class ChunkBase : public CRTPSupport<Derived>,
         return current_value == ChunkBase::first_value_ptr();
     }
 
-    /// @brief Check if chunk points to the first constant value
-    /// @return true if chunk is compressed to first constant value
+    /// @brief Is @p current_value the first constant's buffer?
+    /// @param current_value values pointer already loaded from a chunk
+    /// @return true if it denotes a chunk compressed to the first constant value
     [[nodiscard]] bool is_first_value(const T* current_value) const noexcept
     {
         return current_value == ChunkBase::first_value_ptr();
@@ -702,11 +644,8 @@ class ChunkBase : public CRTPSupport<Derived>,
     // Value reading operations
     // ========================================================================
 
-    /// @brief Element read performed by an INTERNAL scan (compression
-    ///        candidate detection), not by the application.
-    /// @details Counted separately: these scans read the whole chunk twice
-    ///          per element, which would otherwise dominate `read` and make
-    ///          the read hit-rate meaningless.
+    /// @brief Element read by an INTERNAL compression scan, counted apart from the
+    ///        application reads (it would swamp the read hit-rate).
     /// @param offset Index in the chunk.
     /// @return Value at index i.
     [[nodiscard]] T read_value_scan(int offset) const noexcept
@@ -720,7 +659,7 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     /// @brief read_value_scan() of an element another thread may be writing:
     ///        a relaxed atomic load (relaxed_element.h). The marking filter's.
-    /// @pre internal::relaxed_element_access_v<T>.
+    /// @pre internal::relaxed_parts_access_v<T> (part by part: may be torn, a hint only).
     [[nodiscard]] T read_value_scan_relaxed(int offset) const noexcept
     {
         if constexpr (chunk_config::stats)
@@ -733,18 +672,10 @@ class ChunkBase : public CRTPSupport<Derived>,
     /**
      * @brief One walk over the materialised buffer against two constants.
      *
-     * @details Tracks "all @p first_v" and "all @p second_v" together and stops
-     *          as soon as both are disproved; once one is, the rest of the walk
-     *          compares against the other only. When the two constants coincide a
-     *          constant run satisfies both; it is reported as `first` ONLY --
-     *          which is what every caller wants (classify_candidate files it
-     *          once, compress_int must not clear it twice). Loads the values
-     *          pointer once; the reads are counted as scan work, not as
-     *          application reads (see read_value_scan).
-     *
-     *          This is THE constant test of the library: the compression
-     *          candidates, the end-of-run audits and the size predictor all go
-     *          through it.
+     * @details Stops as soon as both hypotheses are disproved. When the two
+     *          constants coincide, a constant run is reported as `first` only
+     *          (a pass must not compress it twice). Loads the values pointer
+     *          once; reads count as scan work.
      *
      * @param first_v  first hypothesis, usually first_value
      * @param second_v second hypothesis
@@ -785,14 +716,11 @@ class ChunkBase : public CRTPSupport<Derived>,
     [[nodiscard]] T read_value(int offset) const noexcept;
     /// @brief read_value() for a caller inside its WRITE SESSION: no ReadSection.
     /// @details The write/compress handshake keeps every pass off a chunk while a
-    ///          writer is in it, so the buffer cannot be released under this read:
-    ///          the caller reads the buffer it writes (a read-modify-write body,
-    ///          the marking after a store). ProxyBase::load_value().
+    ///          writer is in it, so the buffer cannot be released under this read
+    ///          (read-modify-write body, marking after a store).
     [[nodiscard]] T read_value_in_session(int offset) const noexcept;
 
-    // reader_sync(i) -- the read-side visibility gate of the pure-read proxy
-    // entry points -- is inherited from DeferredReadGate<Derived> above
-    // (None/precise per build).
+    // reader_sync(i) is inherited from DeferredReadGate<Derived>.
 
     // ========================================================================
     // Read-only operator[]
@@ -807,22 +735,18 @@ class ChunkBase : public CRTPSupport<Derived>,
      * @brief Copy elements [@p first, @p first + @p count) into @p out under ONE
      *        read section.
      *
-     * @details The reads of @p count element_at() calls for the price of one
-     *          read_reclaim::ReadSection: `values` is loaded once, the elements
-     *          are copied, the section closes. A compression pass running in
-     *          the region waits for the copy (bounded, no caller code inside)
-     *          before releasing the buffer, exactly as it waits for one
-     *          element_at(). The block is what the chunk held at that load.
+     * @details One read_reclaim::ReadSection for @p count elements: `values` is
+     *          loaded once. A compression pass of the region waits for the copy
+     *          (bounded, no caller code inside) before releasing the buffer. The
+     *          block is what the chunk held at that load.
      *
-     *          Raw like element_at(): no stats, no NaN check. The bulk reads
-     *          (ArrayChunkBase::for_each_value / read_range) use it only in
-     *          builds without those.
+     *          Raw like element_at(): no stats, no NaN check; the bulk reads use it
+     *          only in builds without those.
      * @param first first offset in the chunk
      * @param count number of elements, first + count <= chunk size
      * @param out   destination, @p count elements
      */
-    // Forced: with the optimistic re-read loop gcc 16 kept it out of line, a call per
-    // bulk block -- read-bulk +9 % (zero_or_value) and +32 % (zero), x86.
+    // Forced: gcc 16 keeps it out of line otherwise, a call per bulk block (up to +32 %).
     CHUNK_FORCE_INLINE void
     read_block(int first, int count, T* out) const noexcept; // NOSONAR(cpp:S3548): forced on both
 
@@ -840,12 +764,10 @@ class ChunkBase : public CRTPSupport<Derived>,
     /**
      * @brief read_block(), unless the chunk is compressed: then its constant.
      *
-     * @details The same single load of `values` under one read section. A
-     *          chunk compressed to the first constant -- or, zero_any, to its
-     *          second -- sets @p constant and leaves @p out untouched, so the caller
-     *          takes the rest of the chunk at once
-     *          (ArrayChunkBase::for_each_span). A zero_or_value chunk on its second constant
-     *          points at a filled buffer and is read as a block.
+     * @details Same single load of `values` under one read section. A chunk
+     *          compressed to the first constant -- or, zero_any, to its second --
+     *          sets @p constant and leaves @p out untouched. A zero_or_value chunk
+     *          on its second constant points at a filled buffer, read as a block.
      * @return true when @p constant was set, false when @p out was filled
      */
     bool read_block_or_constant(int first, int count, T* out, T& constant) const noexcept;
@@ -862,21 +784,11 @@ class ChunkBase : public CRTPSupport<Derived>,
     // operator() - Direct access without checks
     // ========================================================================
 
-    /// @brief Direct read-write access to chunk elements without safety checks
+    /// @brief Direct read-write access to chunk elements; a check build stops on a
+    ///        chunk that is not materialised
     /// @param offset Index in the chunk
-    /// @return Reference to value at index i
+    /// @return Reference to the value at @p offset
     T& operator()(int offset) const noexcept;
-
-    // ========================================================================
-    // Block initialization
-    // ========================================================================
-
-    /// @brief Initialize the current chunk's memory block
-    void init_block() noexcept
-    {
-        T* val = values_load();
-        init_block(val);
-    }
 
     // ========================================================================
     // Chunk allocation with free block cache management
@@ -894,24 +806,18 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @param thr_rank Calling thread's rank; forwarded to free_values(T*, int).
     void free_values([[maybe_unused]] int thr_rank = 0)
     {
-        T* ptr = values_load();
+        T* const ptr = values_load();
         free_values(ptr, thr_rank);
     }
 
     /// @brief Get the allocator to use for the current thread and active
     ///        chunk size.
-    /// @details Only meaningful when build_config::use_fast_alloc is set;
-    ///          otherwise aborts (this build never uses a fast allocator, so
-    ///          this path should never be reached). Dynamic-vs-static
-    ///          routing (per-size pool vs the single legacy allocator) is
-    ///          delegated to Derived::route_omp_dynamic_alloc()/
-    ///          route_serial_dynamic_alloc(), selected on
-    ///          build_config::threaded.
-    /// @param thr_rank Calling thread's rank; only meaningful in OpenMP
+    /// @details Aborts unless build_config::use_fast_alloc.
+    /// @param thr_rank Calling thread's rank; only meaningful in threaded
     ///                 builds (ignored in serial builds).
     /// @return Reference to the allocator to use for this thread/build mode.
-    /// @param key Affinity key of the array being served (0 = shared rank
-    ///            pool). Only the dynamic OpenMP registry honours it so far.
+    /// @param key Affinity key of the array being served (0 = shared rank pool);
+    ///            only the dynamic threaded registry honours it.
     static auto& get_chunk_allocator([[maybe_unused]] int          thr_rank,
                                      [[maybe_unused]] unsigned int key = thread_alloc_key()) noexcept;
 
@@ -931,8 +837,8 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     /**
      * @brief Units of T to allocate for a chunk of @p n_elems elements.
-     * @details One per element: element i is values[i]. A packed chunk
-     *          (ChunkBits: 8 bools per byte) hides this with fewer, and every
+     * @details One per element: element i is values[i]. A chunk of Bit (bit.h,
+     *          8 bools per byte) needs fewer (bits::bytes_for(n) / sizeof(T)), and every
      *          allocation, allocator geometry and byte count goes through
      *          Derived::storage_units(), never through the element count alone.
      */
@@ -943,36 +849,31 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     static inline constinit internal::LazyImmortal<AllocatorType> allocator_data;
 
-    /// First constant value for compression: the value-initialised T. Spelled
-    /// T{} and not 0 everywhere in the library, so that an aggregate (a struct
-    /// of doubles, a std::array) is a first-class element type -- `T{0}` would
-    /// initialise its first member only, `T(0)` not compile.
+    /// First constant value for compression: T{}, not 0, everywhere in the library,
+    /// so that an aggregate (struct, std::array) is a first-class element type.
     static inline T first_value{};
 
     // MM_PROTECT: the read-only mapping that first_value_ptr() returns, mapped once.
     static T* map_first_value_buffer();
 
-    // alignas: a Bit chunk compressed to the first constant points here, and
-    // its reads load 64-bit words (element_access.h). constinit, every element
-    // T{} (= first_value): a global array reaches it before any dynamic
-    // initialisation. Unused under MM_PROTECT (null; see first_value_ptr()).
-    alignas(bits::WordT) static inline constinit FirstValueBuffer first_value_buffer_{};
+    // alignas: compressed Bit chunks point here and load 64-bit words. constinit:
+    // a global array reaches it before dynamic initialisation. Unused under
+    // MM_PROTECT (null; see first_value_ptr()). const: lands in .rodata, so a write
+    // through arr(i) into a compressed chunk faults instead of silently changing
+    // every such chunk.
+    alignas(bits::WordT) static inline constinit const FirstValueBuffer first_value_buffer_{};
 
   protected:
     /**
-     * @brief The rank sweep of the compression passes (compress_queued
-     *        of every chunk type): each rank drains ITS OWN candidate list.
+     * @brief The rank sweep of the compression passes (compress_queued of every
+     *        chunk type): each rank drains ITS OWN candidate list.
      *
      * @details Inside a parallel region: @p in_region(rank) for the calling rank
-     *          only -- opening the region below from inside one would make every
-     *          thread sweep every rank's list at once. Outside: one region where
-     *          each rank runs @p sweep(rank), then, when @p mop_up, @p sweep for
-     *          the ranks [team size, CHUNK_PMP_RANK_BOUND) serially -- the lists
-     *          are sized by the thread capacity, and a team smaller than an
-     *          earlier one leaves the upper ranks' lists (and their candidate
-     *          flags) behind otherwise; empty lists are cheap. The OMPT callbacks
-     *          are disarmed for the duration, so nothing re-enters the
-     *          compression machinery underneath.
+     *          only (opening a region there would make every thread sweep every
+     *          list). Outside: one region where each rank runs @p sweep(rank), then,
+     *          when @p mop_up, @p sweep serially for the ranks beyond the team (the
+     *          lists are sized by the thread capacity). The observation of
+     *          regions (OMPT, or the libgomp interposition) is suspended meanwhile.
      * @param in_region the calling rank's pass inside a region (int rank)
      * @param sweep     one rank's pass outside a region (int rank)
      * @param mop_up    sweep the ranks beyond the team too
@@ -987,13 +888,13 @@ class ChunkBase : public CRTPSupport<Derived>,
 
     constexpr static T zero{};
 
-    /// @brief Debug-only assertion: abort if offset j is not currently
+    /// @brief Check builds: abort if @p offset is not currently
     ///        written (a clear on an unwritten offset is a bug). Compiled
     ///        out entirely when build_config::any_check is off.
     /// @param offset Element offset expected to be written.
     void debug_check_written(int offset) const noexcept;
 
-    /// @brief Debug-only assertion: abort if this chunk is not currently
+    /// @brief Check builds: abort if this chunk is not currently
     ///        written. Compiled out entirely when build_config::any_check is
     ///        off.
     void debug_check_written() const noexcept;
@@ -1028,51 +929,38 @@ class ChunkBase : public CRTPSupport<Derived>,
     // Member variables
     // ========================================================================
 
-    /// Pointer to chunk data (atomic if OpenMP enabled)
+    /// Pointer to chunk data (atomic in a threaded build)
     alignas(std::atomic<T*>) AtomicPtrT values_;
 
   public:
 #if FAST_ALLOC_PMP_THREADED
-    /// Per-chunk count of deferred ops currently pending (enqueued but not yet
-    /// drained), plus its owner tag: see DeferredReadGate<Derived, precise>.
-    /// Present only where the deferred-op machinery exists: threaded builds.
-    /// Protocol: see DeferredReadGate (publish before the map insert, retire
-    /// after the drain, acquire-loaded by the read gates).
+    /// Count of deferred ops pending on this chunk, plus its owner tag: protocol
+    /// in DeferredReadGate. Threaded builds only.
     ///
-    /// A `#if`, not `if constexpr`: gcc still phase-1-looks-up a member named in
-    /// a discarded branch. Its readers live in DeferredReadGate<precise>, which
-    /// is selected under the same condition (threaded).
+    /// A `#if`, not `if constexpr`: gcc still looks up a member named in a
+    /// discarded branch.
     std::atomic<int32_t> pending_ops_{0};
 
   private:
     /// @brief "A compressor is about to scan and may steal this chunk's
     ///        buffer": the per-chunk half of the write/compress handshake.
     ///
-    /// Set (release) by a compressor on every chunk of its candidate list
-    /// BEFORE its start(), and cleared (release) per chunk as the pass goes:
-    /// right after the scan for a chunk that stays materialised, right after
-    /// the CAS-steal for one that is compressed. A writer reads it (acquire,
-    /// after its own announce_write) on the line it loads `values` from
-    /// anyway: it waits, then defers, ONLY when its chunk is marked. Every
-    /// other writer goes on writing while the compressor scans, instead of the
-    /// whole team paying a global exclusion window per pass.
+    /// Set (release) by a compressor on every chunk of its candidate list BEFORE
+    /// its start(), cleared (release) per chunk after the scan or the CAS-steal. A
+    /// writer reads it (acquire, after its own announce_write) and waits, then
+    /// defers, ONLY when its chunk is marked.
     ///
-    /// Lives in the 4 bytes of padding after pending_ops_ (8 + 4 + 4: an OpenMP
-    /// chunk stays at 16 bytes). Same \#if as pending_ops_, for the same gcc
-    /// phase-1 lookup reason (chunk_config::use_chunk_steal_mark).
+    /// In the padding after pending_ops_ (8 + 4 + 4: the chunk stays at 16 bytes).
+    /// Same \#if as pending_ops_ (chunk_config::use_chunk_steal_mark).
     std::atomic<uint32_t> steal_mark_{0};
 
   public:
     /// @brief Is a compressor's pass in flight on this chunk?
     ///
-    /// @details ACQUIRE, not relaxed. start()'s heavy barrier publishes the
-    ///          WRITERS' announces to the compressor; it does not push the
-    ///          compressor's own mark store into a writer already in flight.
-    ///          The mark travels compressor -> writer and needs its own
-    ///          release/acquire pair, or a writer can read it clear after it
-    ///          was set and write while the scan reads.
-    ///
-    ///          Read once per write: an ldar in place of an ldr on AArch64.
+    /// @details ACQUIRE, not relaxed: start()'s heavy barrier publishes the
+    ///          WRITERS' announces to the compressor, not the compressor's mark to
+    ///          a writer in flight. The mark needs its own release/acquire pair,
+    ///          or a writer can write while the scan reads.
     [[nodiscard]] bool steal_marked() const noexcept
     {
         return steal_mark_.load(std::memory_order_acquire) != 0;
@@ -1108,8 +996,7 @@ class ChunkBase : public CRTPSupport<Derived>,
         steal_mark_.store(0, std::memory_order_release);
     }
 #else
-    // No mark in a serial build (no concurrent compressor): the write gate
-    // is the global one.
+    // No mark in a serial build: no concurrent compressor.
     /// @brief No per-chunk mark in this configuration: never marked.
     [[nodiscard]] static constexpr bool steal_marked() noexcept
     {
@@ -1146,8 +1033,8 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @brief Where walk_constant() stopped, and whether the run held (constant_walk.h).
     using ConstantWalk = internal::ConstantWalk;
 
-    /// @brief The constant walk of is_constant_to(), from element @p from:
-    ///        branch-free blocks of scan_block, an exit between them.
+    /// @brief The constant walk of is_constant_to() and scan_constants(), from element
+    ///        @p from: branch-free blocks of scan_block, an exit between them.
     /// @pre Not packed (Bit): @p vals is an array of T.
     [[nodiscard]] static ConstantWalk
     walk_constant(const T* vals, InT<T> value, unsigned int from, unsigned int count) noexcept;
@@ -1167,7 +1054,7 @@ class ChunkBase : public CRTPSupport<Derived>,
      *          chunk compressed to a second constant points at an identifier
      *          slot that holds nothing (second_value_registry.h), so its value
      *          comes from the registry: one pointer range test on the read
-     *          path, in this one place rather than seven.
+     *          path.
      *
      * @note NOT used by operator()(int): it hands out a mutable reference
      *       into the buffer, which a registry lookup cannot stand in for.
@@ -1200,26 +1087,24 @@ class ChunkBase : public CRTPSupport<Derived>,
     template <bool Relaxed>
     [[nodiscard]] T element_at_unguarded(int offset, std::uintptr_t dep = 0) const noexcept;
 
-    /// @brief Return @p ptr to the allocator instance that carved it, found
-    ///        through its slab (InPayloadSlab::owner / owner_rank), never
-    ///        through the caller's rank.
-    /// @details A slab chain may only be mutated by the rank that owns it while
-    ///          a region is open. So the block is freed directly when it is
-    ///          ours, unranked (serial pools), or when no region is open; a
-    ///          foreign block inside a region is parked on OUR list under ITS
-    ///          affinity key, where this rank may reuse it for that array and
-    ///          the next drain routes it home. Never free through the caller's
-    ///          instance (get_chunk_allocator(thr_rank)): for a foreign block
-    ///          that mutates another rank's chains from the wrong thread.
+    /// @brief Return @p ptr to the allocator instance that carved it, found through
+    ///        its slab (InPayloadSlab::owner / owner_rank), never through the
+    ///        caller's rank.
+    /// @details Only the owning rank may mutate a slab chain while a region is open.
+    ///          The block is freed directly when ours, unranked (serial pools), or
+    ///          outside a region; a foreign block inside a region is parked on OUR
+    ///          list under ITS affinity key, and the next drain routes it home.
+    ///          Freeing through get_chunk_allocator(thr_rank) would mutate another
+    ///          rank's chains from the wrong thread.
     /// @pre fast-alloc build.
     void release_to_owner(int thr_rank, T* ptr);
 
     template <bool Relaxed>
     [[nodiscard]] static T load_at(const T* vals, int offset) noexcept;
-    /// @brief load_at() for element_at_unguarded: under chunk_config::optimistic_int_load
-    ///        a pure read's 8-byte element is loaded as an integer (memcpy into a
-    ///        std::uint64_t), then bit_cast, so that the re-check's dependency comes
-    ///        from an integer register. The block reads keep load_at() (vectorised).
+    /// @brief load_at() for element_at_unguarded: under optimistic_int_load a pure
+    ///        read's 8-byte element is loaded as an integer then bit_cast, so that
+    ///        the re-check's dependency comes from an integer register. Block reads
+    ///        keep load_at() (vectorised).
     template <bool Relaxed>
     [[nodiscard]] static T load_element(const T* vals, int offset) noexcept;
 };

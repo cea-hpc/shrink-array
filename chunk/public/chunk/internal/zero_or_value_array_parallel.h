@@ -23,8 +23,8 @@
  *
  * @details make_block_compression() does not join ParallelSupport
  *          (array_chunk_parallel_common.h): its gate is
- *          chunk_config::use_fast_block_compression, which is STRICTER than
- *          threaded (it also needs embedded -- i.e. not manual -- compression).
+ *          chunk_config::use_fast_block_compression (equal to
+ *          build_config::threaded, config.h), not ParallelSupport's.
  *
  * @see zero_or_value_array_parallel_inline.h for the body
  * @see zero_array_parallel.h for zero's version of the same split
@@ -32,7 +32,7 @@
 
 #include "chunk/config.h"                               // chunk_config::use_fast_block_compression
 #include "chunk/internal/chunk_traits.h"                // ArrayChunkTraits
-#include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport (zero_array.h uses it through this header)
+#include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport (zero_or_value_array.h takes it from here)
 
 namespace shrink_array
 {
@@ -50,8 +50,9 @@ namespace shrink_array::zero_or_value
  * @tparam Enabled defaulted to chunk_config::use_fast_block_compression; never
  *         pass it explicitly outside of tests.
  *
- * @details Not virtual: the only call site (SecondValueArrayBase::resize_common)
- *          goes through CRTP, and no type-erased pass drives live arrays.
+ * @details Not virtual: its callers (resize_common, set_second_value, compress_int,
+ *          and the public make_block_compression()) reach it through CRTP or the
+ *          concrete type, and no type-erased pass drives live arrays.
  */
 template <typename Derived, bool Enabled = chunk_config::use_fast_block_compression>
 class FastBlockSupport;
@@ -126,9 +127,8 @@ class FastBlockSupport<Derived, true>
 /**
  * @brief Inert specialisation: nothing queues block-compression candidates.
  *
- * @details Kept (rather than removed) so that SecondValueArrayBase::resize_common,
- *          which guards the call with the same condition, still names a
- *          declared member in every mode.
+ * @details Kept (rather than removed) so that the public make_block_compression()
+ *          exists in every mode, as a no-op where nothing queues candidates.
  */
 template <typename Derived>
 class FastBlockSupport<Derived, false>

@@ -22,15 +22,13 @@
 #include "chunk/config.h"                    // build_config::not_threaded, chunk_config::use_fast_block_compression
 #include "chunk/internal/chunk_traits.h"     // is_zero_any_family_v
 #include "chunk/internal/in_t.h"             // InT<T>
-#include "chunk/internal/pmp_chunk.h"        // CHUNK_PMP_IN_PARALLEL_REGION, pmp::team
-#include "chunk/internal/read_reclaim.h"     // read_reclaim::PassScope (perform_compression / compress in a region)
+#include "chunk/internal/pmp_chunk.h"        // CHUNK_PMP_IN_PARALLEL_REGION
 
 namespace shrink_array
 {
 /**
  * @brief The part of zero_or_value::Array and zero_any::Array that the two share, on top of
- *        ArrayChunkBase: chunk allocation, compress(), and the common part of
- *        resize().
+ *        ArrayChunkBase: chunk allocation and the common part of resize().
  */
 template <typename Derived>
 class SecondValueArrayBase : public ArrayChunkBase<Derived>
@@ -86,30 +84,14 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
     // flush_pending_deferred_ops() lives in ParallelSupportCommon / ...Serial
     // (array_chunk_parallel_common.h), a sibling base: reach it through derived().
 
-    /// @brief Compress every compressible chunk now, by every thread of the
-    ///        team compress_int() runs on (the caller's region, or one opened
-    ///        here when called outside any).
-    void compress()
-    {
-        if (CHUNK_PMP_IN_PARALLEL_REGION)
-        {
-            // Inside the caller's region: other threads may be reading, so
-            // the buffers released wait for a grace period (read_reclaim.h).
-            const read_reclaim::PassScope pass_scope;
-            derived().compress_int();
-        }
-        else
-        {
-            pmp::team(pmp::Options{}, [&](pmp::Team& team) { derived().compress_int(team); });
-        }
-    }
-
   protected:
-    /// @brief The part of resize() both second-value variants share: compress the
-    ///        pending candidates, drain the deferred ops, then grow or shrink
-    ///        chunk_list_ (with its dirty bitset and the manager's counters).
-    ///        The variant's resize() materialises or seeds the new chunks.
-    void resize_common(IndexType newsz)
+    /// @brief The part of resize() both second-value variants share: drain the
+    ///        deferred ops, compress the pending candidates, then
+    ///        ArrayChunkBase::resize_storage() with @p size_tables. The variant's
+    ///        resize() materialises or seeds the new chunks.
+    /// @return The old chunk count.
+    template <typename SizeTables>
+    int resize_common(IndexType newsz, SizeTables&& size_tables)
     {
         // Drain deferred ops on the CURRENT chunks while chunk_count, chunk_list_ and the dirty
         // bitset still have the OLD size (after chunk_count grows, is_chunk_dirty(j) would read
@@ -122,8 +104,8 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         derived().flush_pending_deferred_ops(/*force=*/true);
 
         // Compress the pending list BEFORE chunk_list_ is reallocated: the candidate lists hold
-        // &chunk_list_[j] pointers that a reallocation would leave dangling. Needed in non-OMP
-        // too, where the sequential compression path also queues chunks. This pass queues
+        // &chunk_list_[j] pointers that a reallocation would leave dangling. Needed in a serial
+        // zero_any build too, whose compression also queues chunks. This pass queues
         // nothing, so afterwards every list is empty and every dedup flag 0 -- the
         // precondition of zero_any::Proxy::resize_chunk_tables(array_id, ...).
         if constexpr (chunk_config::use_fast_block_compression ||
@@ -142,41 +124,7 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
             }
         }
 
-        const int old_chunk_count = chunk_count_;
-        this->set_element_count(newsz);
-        chunk_count_ = this->chunks_for(newsz);
-
-        if (chunk_count_ < old_chunk_count)
-        {
-            // Shrink: release the chunks past the new end NOW (same release as clear_core()).
-            // Do not return early keeping them: teardown loops stop at chunk_count, so their
-            // buffers would leak. The pass above left none of them referenced.
-            derived().release_chunk_range(chunk_count_, old_chunk_count);
-            this->await_chunk_readers();
-            chunk_list_.resize(static_cast<std::size_t>(chunk_count_));
-            Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
-
-            // Fewer chunks alive: so is the count the compression threshold and reuse budget use.
-            ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-            ManagerType::compute_max_parked_buffers();
-            ManagerType::compute_size_max_number_of_chunk_to_check_compress();
-            return;
-        }
-        if (chunk_count_ == old_chunk_count)
-        {
-            return;
-        }
-
-        this->await_chunk_readers();
-        chunk_list_.resize(chunk_count_);
-        Base::reallocate_dirty_bitset(old_chunk_count, chunk_count_);
-
-        ManagerType::inc_total_chunk_create(chunk_count_ - old_chunk_count);
-        ManagerType::compute_max_parked_buffers();
-        ManagerType::compute_size_max_number_of_chunk_to_check_compress();
-        // An array built empty (the default) only becomes worth its own slabs
-        // here; idempotent for one that already has a key.
-        this->assign_alloc_key();
+        return this->resize_storage(newsz, size_tables);
     }
 };
 

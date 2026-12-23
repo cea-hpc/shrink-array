@@ -15,7 +15,7 @@
  */
 
 // ============================================================================
-// Bystander harness. Every variant, default static size.
+// Bystander harness. Every variant, default static size, at 1 and 8 threads.
 // ============================================================================
 //
 // The arrays of a type share state: the constant blocks compressed chunks
@@ -31,9 +31,14 @@
 // `a` (the constant v1 too, compressed onto the same block as `c`) and `b`
 // (the constant v2, or a ramp for zero) go through one operation -- copy-
 // assign, move-assign, swap, clear, shrink_to_fit -- and then every live
-// element of `a` and of `b` is rewritten (sequentially, then in a region).
-// Checked: `c` and `d` read what they held, `c` has as many compressed chunks
-// as before, and `a` and `b` read what the operation and the writes say.
+// element of `a`, and of `b` but after a move or a swap, is rewritten
+// (sequentially, then in a region). Checked: `c` and `d` read what they held,
+// `c` has as many compressed chunks as before, and `a` and `b` read what the
+// operation and the writes say (a moved-from `b` is not checked).
+//
+// Then a bystander whose chunks are queued for compression, while a temporary
+// array dies -- of the same type, then of another family: its queue must
+// outlive the temporary's teardown.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
@@ -41,16 +46,19 @@
 #include <type_traits> // std::conditional_t
 #include <utility>     // std::as_const, std::move
 
-#include "chunk/zero_array.h"          // zero::Array
-#include "chunk/zero_or_value_array.h" // zero_or_value::Array
-#include "chunk/zero_any_array.h"      // zero_any::Array
-#include "chunk/runtime.h"             // Runtime::init
-#include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
-#include "chunk/config.h"              // chunk_config::use_zero_any, use_zero_or_value
-#include "chunk/print.h"               // shrink_array::println
+#include "chunk/zero_array.h"                   // zero::Array
+#include "chunk/zero_or_value_array.h"          // zero_or_value::Array
+#include "chunk/zero_any_array.h"               // zero_any::Array
+#include "chunk/runtime.h"                      // Runtime::init
+#include "chunk/internal/zero_chunk.h"          // release_chunk_pools, Runtime::shutdown
+#include "chunk/config.h"                       // chunk_config::use_zero_any, use_zero_or_value
+#include "chunk/phases.h"                       // compress_all
+#include "chunk/internal/singleton.h"           // Singleton
+#include "chunk/internal/type_state_registry.h" // TypeStateRegistry::queued_candidates
+#include "chunk/print.h"                        // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
-#include "validation_variant.h" // Array, variant_name, begin_phase / end_phase
+#include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, run_empty_phase
 
 namespace validation::bystander_validation
 {
@@ -185,6 +193,13 @@ int run_case(Op op)
     declare(c, v1);
     declare(a, v1);
     declare(b, v2);
+    // Materialised first: zero's v1 written into a chunk never written allocates
+    // nothing, and there would be nothing to compress.
+    for (long i = 0; i < count; ++i)
+    {
+        c[static_cast<Index>(i)] = ramp(i);
+        a[static_cast<Index>(i)] = ramp(i);
+    }
     for (long i = 0; i < count; ++i)
     {
         c[static_cast<Index>(i)] = v1;
@@ -232,7 +247,8 @@ int run_case(Op op)
     {
         rewrite(a, wa);
     }
-    // After the move `b` is not rewritten (its content is unspecified).
+    // Not rewritten: `b` after the move (its content is unspecified), nor after the swap (it is
+    // checked for `a`'s old content).
     const bool b_rewritten = op != move_assign && op != swap;
     if (b_rewritten)
     {
@@ -310,11 +326,7 @@ long queued_run(Queue q, bool with_temporary)
             tmp.resize(static_cast<Index>(chunk_sz));
             tmp[0] = 4.0;
         }
-#pragma omp parallel
-        {
-            begin_phase();
-        }
-        end_phase();
+        run_empty_phase();
     }
     else
     {
@@ -335,6 +347,7 @@ long queued_run(Queue q, bool with_temporary)
         }
         end_phase();
     }
+    pass_of_aggressive_mode();
     const long bad = mismatches(std::as_const(e), count, [](long) { return v1; });
     return bad != 0 ? -bad : compressed(std::as_const(e), chunk_sz);
 }
@@ -351,12 +364,73 @@ int run_queued(Queue q)
         println("{} FAIL: e reads elements other than {:g}", tag, v1);
         return 1;
     }
+    if (control == 0)
+    {
+        println("{} FAIL premise: no chunk of e compressed in the control run", tag);
+        return 1;
+    }
     if (tested < control)
     {
         println("{} FAIL: the temporary's teardown dropped {} queued chunk(s) of e", tag, control - tested);
         return 1;
     }
     return 0;
+}
+
+// ── the same, with a temporary of another family ───────────────────────────
+//
+// The candidate lists of every family are walked by one registry pass. `e`, a
+// zero_or_value array, has every chunk queued (written to 5, then back to 0) at
+// a sequential point; a temporary of family Tmp dies; the next phase end must
+// still find `e`'s chunks: a teardown must not empty the other families' lists.
+
+template <typename Tmp>
+long cross_run(bool with_temporary)
+{
+    zero_or_value::Array<double> e;
+    using Idx           = zero_or_value::Array<double>::IndexType;
+    const auto chunk_sz = static_cast<long>(e.chunk_size());
+    const long count    = n_chunks * chunk_sz;
+    e.resize(static_cast<Idx>(count));
+    for (const double value : {5.0, 0.0})
+    {
+        for (long i = 0; i < count; ++i)
+        {
+            e[static_cast<Idx>(i)] = value;
+        }
+    }
+    if (with_temporary)
+    {
+        Tmp tmp;
+        tmp.resize(static_cast<typename Tmp::IndexType>(chunk_sz));
+        tmp[0] = 4.0;
+    }
+    compress_all();
+    // Nothing is queued: the lists the second values are registered with are not
+    // candidates.
+    if (const auto queued = Singleton<TypeStateRegistry>::get_ref().queued_candidates(); queued != 0)
+    {
+        println("[bystander/queued] FAIL: {} candidate(s) counted after compress_all()", queued);
+        return -1;
+    }
+    long folded = 0;
+    for (long c = 0; c < n_chunks; ++c)
+    {
+        folded += std::as_const(e).written(static_cast<Idx>(c * chunk_sz)) ? 0 : 1;
+    }
+    return folded;
+}
+
+template <typename Tmp>
+int run_cross(const char* family)
+{
+    const long control = cross_run<Tmp>(false);
+    const long tested  = cross_run<Tmp>(true);
+    const bool fine    = control == n_chunks && tested == n_chunks;
+    println("[bystander/queued, a {} temporary] a zero_or_value array compressed: {}/{} in the control run, {}/{} "
+            "with the temporary destroyed {}",
+            family, control, n_chunks, tested, n_chunks, fine ? "OK" : "FAIL");
+    return fine ? 0 : 1;
 }
 
 } // namespace
@@ -373,6 +447,8 @@ int run(int /*argc*/, char** /*argv*/)
     }
     fails += run_queued(Queue::sequential);
     fails += run_queued(Queue::in_region);
+    fails += run_cross<zero_any::Array<double>>("zero_any");
+    fails += run_cross<zero::Array<double>>("zero");
     release_chunk_pools();
     Runtime::shutdown();
     println("\n[{}] {}", variant_name(), fails ? "=== BYSTANDER FAILED ===" : "=== BYSTANDER OK ===");

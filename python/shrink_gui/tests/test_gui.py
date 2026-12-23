@@ -387,7 +387,7 @@ def test_one_job_of_several_nodes(gui, site, monkeypatch):
     assert pump(lambda: qos_max(w, "test", "gh200-bxi") == 3 * 3600, 10)
     from test_nodes_job import MQINFO
     from shrink_gui import qos
-    w.qos_rows = qos.parse_mqinfo(MQINFO)            # inti's real limits (xlong: 128 cores per user)
+    w.qos_rows = qos.parse_mqinfo(MQINFO)            # xlong: 200 cores per user
     w.fill_qos("auto")
     w.program.setCurrentText("compile_all.sh")
     assert pump(lambda: w.form.schema is not None and "pool" in w.form.widgets)
@@ -573,6 +573,21 @@ def test_branch_list_and_switch(gui, site, tmp_path):
     assert w.branch.currentData() == "dev" and not w.bswitch.isEnabled()
     w.branch.setCurrentIndex(w.branch.findData("origin/feature"))
     assert w.bswitch.isEnabled()
+
+    # the periodic fetch: a push, then a pull made in a terminal, show in the
+    # row, and the branch being chosen in the list stays chosen
+    git(up, "checkout", "-q", "dev")
+    (up / "f").write_text("2\n")
+    git(up, "commit", "-qam", "two")
+    git(up, "push", "-q", "origin", "dev")
+    assert pump(lambda: not w.git_busy)
+    w.watch_git()
+    assert pump(lambda: "<b>1</b> en retard" in w.git_state.text()), w.git_state.text()
+    git(site.home / "c", "pull", "-q")
+    assert pump(lambda: not w.git_busy)
+    w.watch_git()
+    assert pump(lambda: "en retard" not in w.git_state.text()), w.git_state.text()
+    assert w.branch.currentData() == "origin/feature" and w.bswitch.isEnabled()
     w.bswitch.click()
     want = git(up, "rev-parse", "feature")
     assert pump(lambda: getattr(w, "inti_git", {}).get("branch") == "feature")
@@ -1069,3 +1084,92 @@ def test_options_in_alphabetical_order(gui):
     acts = [{"flags": [], "dest": "b"}, {"flags": ["--Zed"], "dest": "z"}, {"flags": ["-a", "--alpha"], "dest": "a"},
             {"flags": [], "dest": "a_pos"}, {"flags": ["--no_io"], "dest": "n"}, {"flags": ["--mode"], "dest": "m"}]
     assert [ac["dest"] for ac in OptionsForm.display_order(acts)] == ["b", "a_pos", "a", "m", "n", "z"]
+
+
+def test_a_call_that_never_returns_is_given_up(gui, site, monkeypatch):
+    """A stalled "list": given up after a while, with a message, and the table
+    is refreshed again; so it is when ssh cannot be started at all."""
+    from shrink_gui import remote
+    w, pump = gui
+    assert pump(lambda: not w.list_busy)
+    ssh = remote.SSH
+    hang = site.bin / "ssh_hang"
+    hang.write_text('#!/bin/bash\n[ "$1" = "-O" ] && exit 0\nexec sleep 60\n')
+    hang.chmod(0o755)
+    monkeypatch.setattr(remote, "ANSWER_MS", 1000)
+    monkeypatch.setattr(remote, "SSH", str(hang))
+    w.refresh()
+    assert w.list_busy and pump(lambda: not w.list_busy, 10)
+    assert "pas de réponse après 1 s" in w.last_error
+    monkeypatch.setattr(remote, "SSH", str(site.bin / "no_such_ssh"))
+    w.refresh()
+    assert pump(lambda: not w.list_busy, 10) and "no_such_ssh" in w.last_error
+    monkeypatch.setattr(remote, "ANSWER_MS", 60000)
+    monkeypatch.setattr(remote, "SSH", ssh)
+    assert pump(lambda: not w.remote.procs, 10)
+
+
+def test_an_unreadable_run_is_shown(gui, site):
+    w, pump = gui
+    for rid, meta in (("u1", '{"program": "x'), ("u2", "{}")):
+        (site.runs / rid).mkdir(parents=True)
+        (site.runs / rid / "meta.json").write_text(meta)
+    assert pump(lambda: not w.list_busy)
+    w.refresh()
+    assert pump(lambda: w.table.rowCount() == 2, 10)
+    assert "illisible" in next(r for r in w.runs if r["id"] == "u1")["status"]
+    for row in range(2):
+        w.table.selectRow(row)
+        pump(lambda: False, 0.3)
+
+
+def test_a_partly_refused_submission_can_be_stopped(gui, site):
+    """Three jobs of one node asked, the third refused: the two accepted ones
+    would do the whole campaign in a third of its time -- stopped on demand."""
+    w, pump = gui
+    w.program.setCurrentText("compile_all.sh")
+    assert pump(lambda: w.form.schema is not None and "pool" in w.form.widgets)
+    w.mode.setCurrentIndex(w.mode.findData("msub"))
+    w.nodes.setValue(3)
+    w.nodes_layout.setCurrentIndex(w.nodes_layout.findData("jobs"))
+    (site.queue / "max_jobs").write_text("2")
+    w.delay_on.setChecked(True)
+    w.delay.setValue(600)                      # pending: nothing is compiled
+    w.launch(command="true")
+    assert pump(lambda: "soumission incomplète, 2 job(s) arrêté(s)" in (w.last_error or ""), 30), w.last_error
+    assert "QOSMaxSubmitJobPerUserLimit" in w.last_error
+    runs = sorted(p.name for p in site.runs.iterdir())
+    assert len(runs) == 3 and [(site.runs / r / "stopped").exists() for r in runs] == [True, True, False]
+
+
+def test_the_form_edited_during_the_check(gui, monkeypatch):
+    """The options are checked on the cluster first: what is submitted is the
+    form as it was at the click, not as edited meanwhile."""
+    from shrink_gui import config
+    w, pump = gui
+    _choose_fake(w, pump)
+    monkeypatch.setitem(config.PROGRAMS, "fake_stress.py",
+                        dict(config.PROGRAMS["fake_stress.py"], scan="argparse", validate=True))
+    call, held = w.remote.helper, []
+
+    def helper(action, args, done, **kw):
+        if action == "validate":
+            held.append(done)
+        else:
+            call(action, args, done, **kw)
+
+    monkeypatch.setattr(w.remote, "helper", helper)
+    w.form.set_values({"runs": "2"})
+    seconds = w.time_s.value()
+    w.launch()
+    assert len(held) == 1
+    w.form.set_values({"runs": "77"})
+    w.time_s.setValue(seconds + 3600)
+    held.pop()({"skipped": "test"})
+    assert pump(lambda: len(w.runs) == 1, 20)
+    meta = w.runs[0]["meta"]
+    assert "77" not in meta["command"] and "77" not in json.dumps(meta["values"]) and meta["time_s"] == seconds
+    w.launch()
+    w.remote.host_fn = lambda: "elsewhere"
+    held.pop()({"skipped": "test"})
+    assert "rien soumis" in w.last_error

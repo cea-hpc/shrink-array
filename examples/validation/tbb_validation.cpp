@@ -36,19 +36,23 @@
 //     serial point;
 //   - the index form, step 1 and step 3 (the elements the step skips keep the
 //     previous phase's values);
-//   - in every piece: in_parallel() and the application phase are on, the
-//     rank is the thread's (get_thr_rank_fast() == shrink_array::thread_rank()), below
-//     the capacity, the same for a thread all phase long and distinct between
-//     threads; after the call: no phase, no parallel;
+//   - in every piece: in_parallel() and the application phase are on (std
+//     backend), the rank is the thread's (get_thr_rank_fast() ==
+//     shrink_array::thread_rank()), below the capacity, the same for a thread
+//     all phase long and distinct between threads; after the call: no phase, no parallel;
 //   - work in the phase: one index per array (grain 1), each compresses its
 //     array in the middle of its piece (a pass on the calling thread: no team
 //     of the std backend in the phase), rewrites part of it and writes its share of
 //     a shared array, one write in 7 deferred (test_hooks::force_defer_every,
-//     check builds) -- drained by the adaptor's finalize_parallel_phase();
+//     where chunk_config::concurrent_passes) -- drained by the adaptor's
+//     finalize_parallel_phase();
 //   - a nested oneapi::tbb::parallel_for inside the body, with phase_body();
 //   - a body that throws: the exception reaches the caller, the phase is
 //     closed, and the next call runs normally; a step of 0 is refused
 //     (std::invalid_argument, as TBB) before any phase opens;
+//   - chunks put back to T{} by a call are folded when it returns;
+//   - the index form up to the ends of its index type (int, std::size_t): every
+//     index once, none other;
 //   - the library's own teams on TBB's threads (use_tbb_for_library_teams()):
 //     2000 teams with a static loop, a barrier, a single and a dynamic loop,
 //     every rank above 0 on a TBB thread; then 500 more from a second thread
@@ -66,11 +70,12 @@
 //   std::vector that received the same writes.
 //
 // Std and serial builds with CHUNK_WITH_TBB=ON (CMake registers it there):
-// an OpenMP build refuses the adaptor. Exit 0 = every element matches.
+// an OpenMP build refuses the adaptor. Exit 0 = every check holds, 1 otherwise.
 
 #include <algorithm> // std::max, std::min
 #include <atomic>    // std::atomic
-#include <climits>   // INT_MAX (past_int_max)
+#include <climits>   // INT_MIN, INT_MAX, SCHAR_MIN, SCHAR_MAX (past_int_max, index_extremes)
+#include <cstdint>   // SIZE_MAX (index_extremes)
 #include <map>       // std::map (thread -> rank)
 #include <mutex>     // std::mutex, std::scoped_lock
 #include <stdexcept> // std::runtime_error (the throwing body), std::invalid_argument (step 0)
@@ -85,7 +90,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/internal/pmp_chunk.h"    // pmp::*, CHUNK_PMP_* (THREAD_CAPACITY: the registry), get_thr_rank_fast
 #include "chunk/threads.h"               // shrink_array::thread_rank (each piece's rank, against the registry's)
 #include "chunk/tbb_adaptor.h"           // shrink_array::tbb::parallel_for, phase_body, use_tbb_for_library_teams
@@ -316,7 +321,7 @@ int index_form(const char* label, long N, int phases, long step, const Scenario<
     int         fails = 0;
     for (int p = 0; p < phases; ++p)
     {
-        // The piece check once per index here: the index form has no piece hook.
+        // The piece check at one index in run_len: the index form has no piece hook.
         auto f = [&](long i)
         {
             if (i % run_len == 0)
@@ -514,6 +519,31 @@ int nested(const char* label, long N, int phases, const Scenario<T>& sc)
     return fails == 0 ? 0 : 1;
 }
 
+/// @brief A call leaves nothing for a later pass: chunks written varied, then put back to T{}
+///        by a second call, are folded when it returns -- on the serial backend too, where
+///        finalize_parallel_phase() drains the zero_any family's backlog.
+template <typename T>
+int folded_by_the_call(const char* label, const Scenario<T>& sc)
+{
+    const long n = 4 * run_len;
+    Array<T>   arr(n);
+    maybe_set_second_value(arr, sc.second);
+    shrink_array::tbb::parallel_for(0L, n, [&](long i) { arr[i] = sc.varied(i, 0); });
+    shrink_array::tbb::parallel_for(blocked_range<long>(0, n),
+                                    [&](const blocked_range<long>& r)
+                                    {
+                                        for (long i = r.begin(); i != r.end(); ++i)
+                                        {
+                                            arr[i] = T(0);
+                                        }
+                                    });
+    pass_of_aggressive_mode(); // the calls leave the queue to the writers in that mode
+    const int left = arr.written_chunk_count();
+    println("[{}/folded {}] {}: {} chunk(s) left materialised after the call", variant_name(), label,
+            left == 0 ? "OK" : "FAIL", left);
+    return left == 0 ? 0 : 1;
+}
+
 /// A body that throws: the exception reaches the caller, the phase is closed.
 template <typename T>
 int throwing_body(const char* label, long N, const Scenario<T>& sc)
@@ -586,6 +616,33 @@ int throwing_body(const char* label, long N, const Scenario<T>& sc)
     println("[{}/{}] throwing body: {}", variant_name(), label, fails == 0 ? "OK" : "FAIL");
     arr.clear();
     return fails == 0 ? 0 : 1;
+}
+
+// The count of the index form, where last - first or step - 1 added to it overflows the index:
+// computed in the index type, it would wrap to 0 (no index run, silently) or be a signed overflow.
+static_assert(shrink_array::tbb::internal::iterations<std::size_t>(0, SIZE_MAX, 2) == (SIZE_MAX / 2) + 1);
+static_assert(shrink_array::tbb::internal::iterations<int>(0, INT_MAX, 2) == (INT_MAX / 2) + 1UL);
+static_assert(shrink_array::tbb::internal::iterations<int>(INT_MIN, INT_MAX, 1) == UINT_MAX);
+static_assert(shrink_array::tbb::internal::iterations<signed char>(SCHAR_MIN, SCHAR_MAX, 1) == UCHAR_MAX);
+static_assert(shrink_array::tbb::internal::iterations<int>(3, 3, 1) == 0);
+static_assert(shrink_array::tbb::internal::iterations<int>(5, 3, 1) == 0);
+
+/// @brief The index form up to the ends of its index type: every index once, none other.
+template <typename Index>
+int index_extremes(const char* label, Index first, Index last, Index step, const std::vector<Index>& expect)
+{
+    std::mutex         guard;
+    std::vector<Index> seen;
+    shrink_array::tbb::parallel_for(first, last, step,
+                                    [&](Index i)
+                                    {
+                                        const std::scoped_lock lock(guard);
+                                        seen.push_back(i);
+                                    });
+    std::ranges::sort(seen);
+    const bool ok = seen == expect;
+    println("[{}/index-extremes] {}: {} indices{}", variant_name(), label, seen.size(), ok ? "" : "  <-- WRONG");
+    return ok ? 0 : 1;
 }
 
 /// @brief 64-bit indices through the adaptor: an Array<char, long> past
@@ -775,6 +832,14 @@ int run(int argc, char** argv)
             fails += nested<double>("double", N, phases, sd);
             fails += nested<int>("int", N, phases, si);
             fails += throwing_body<double>("double", N, sd);
+            fails += folded_by_the_call<double>("double", sd);
+            fails += folded_by_the_call<int>("int", si);
+            fails += folded_by_the_call<bool>("bool", sb);
+            fails += index_extremes<int>("int, the whole range", INT_MIN, INT_MAX, 1 << 30,
+                                         {INT_MIN, -(1 << 30), 0, 1 << 30});
+            fails += index_extremes<std::size_t>("size_t, the whole range", 0, SIZE_MAX, (SIZE_MAX / 2) + 1,
+                                                 {0, (SIZE_MAX / 2) + 1});
+            fails += index_extremes<int>("int, a step of INT_MAX", 0, 10, INT_MAX, {0});
             fails += library_teams(nt, 2000);
             if constexpr (chunk_config::tsan_build)
             {

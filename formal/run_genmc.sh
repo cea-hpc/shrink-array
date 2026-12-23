@@ -27,9 +27,11 @@ run() {
     local actual
     if grep -q "No errors were detected" <<<"$out"; then
         actual=ok
-    # "Unordered writes": since GenMC 0.20, in-place revisiting (on by default) stops on it as on
+    # GenMC's own verdict lines only: a model that does not compile, a missing file or an option
+    # it refuses is "unknown", never the error a mutation expects ("error:", "ERROR:", "trace").
+    # "Unordered writes", a warning: since GenMC 0.20, in-place revisiting (on by default) stops on it as on
     # an error, before the access it leads to (MUT_RELEASE_BEFORE_UNMARK, two passes).
-    elif grep -qE "Error detected|Error:|violation|race|Assertion|assertion|use-after-free|freed memory|Liveness|liveness|Non-terminating|non-terminating|Unordered writes|Verification unsucc" <<<"$out"; then
+    elif grep -qE '^(Error: |Error detected|Warning: Unordered writes)' <<<"$out"; then
         actual=error
     else
         actual=unknown
@@ -96,11 +98,16 @@ run ok    "source, 3 reads per reader"                       --check-liveness --
 run ok    "source, 3 readers x 2 reads"                      --check-liveness -- -DNREADERS=3 -DNREADS=2 $M3
 run ok    "source, overflow reader"                          --check-liveness -- -DOVERFLOW_READER $M3
 run ok    "source, overflow reader, 2 reads"                 --check-liveness -- -DOVERFLOW_READER -DNREADS=2 $M3
+run ok    "slot handoff, 2 readers, 1 slot"                  --check-liveness -- -DSLOT_HANDOFF $M3
+run ok    "slot handoff, 2 readers, 1 slot, 2 reads"         --check-liveness -- -DSLOT_HANDOFF -DNREADS=2 $M3
+run ok    "slot handoff, 3 readers, 2 slots"                 --check-liveness -- -DSLOT_HANDOFF -DNREADERS=3 -DNSLOTS=2 $M3
 echo "-- mutations: each must be refused --"
 run error "MUT_NO_GRACE (the hazard itself)"                 -- -DMUT_NO_GRACE $M3
 run error "MUT_NO_HEAVY_BARRIER"                             -- -DMUT_NO_HEAVY_BARRIER $M3
 run error "MUT_LEAVE_RELAXED (the even store must be release)" -- -DMUT_LEAVE_RELAXED $M3
 run error "SHAPE_ASYMMETRIC_NAKED (reader without its fence)" -- -DSHAPE_ASYMMETRIC_NAKED $M3
+run error "MUT_HANDOFF_RELAXED (slot given back and claimed)" --disable-ipr -- -DSLOT_HANDOFF -DMUT_HANDOFF_RELAXED $M3
+run error "MUT_MARK_AFTER_ANNOUNCE (slot not walked)"         -- -DSLOT_HANDOFF -DMUT_MARK_AFTER_ANNOUNCE $M3
 echo "-- the two behaviours the model changed in the source (F3, F4) --"
 run error "MUT_ENTER_RELAXED, 2 reads (F3, before)"          -- -DNREADS=2 -DMUT_ENTER_RELAXED $M3
 run ok    "MUT_ENTER_RELAXED, 1 read: the hole needs back-to-back reads" -- -DMUT_ENTER_RELAXED $M3
@@ -116,13 +123,18 @@ run ok    "source, second constant"                          --check-liveness --
 run ok    "source, 3 reads"                                  --check-liveness -- -DNREADS=3 $M4
 run ok    "source, 2 readers x 2 reads"                      --check-liveness -- -DNREADERS=2 -DNREADS=2 $M4
 run ok    "source, 3 readers"                                --check-liveness -- -DNREADERS=3 $M4
+run ok    "source, two passes (ABA through a constant)"      --check-liveness -- -DTWO_PASSES $M4
+run ok    "source, two passes, 2 readers"                    --check-liveness -- -DTWO_PASSES -DNREADERS=2 $M4
 echo "-- mutations: each must be refused --"
-run error "MUT_SLOT_LOAD_RELAXED (the re-check needs acquire)" -- -DMUT_SLOT_LOAD_RELAXED $M4
-run error "MUT_SLOT_STORE_RELAXED (the pass's store must be release)" -- -DMUT_SLOT_STORE_RELAXED $M4
+# On a constant target: towards a motif, the pass's first wait covers them too.
+run error "MUT_SLOT_LOAD_RELAXED (the re-check needs acquire)" -- -DMUT_SLOT_LOAD_RELAXED -DTARGET_SECOND_VALUE $M4
+run error "MUT_SLOT_STORE_RELAXED (the pass's store must be release)" -- -DMUT_SLOT_STORE_RELAXED -DTARGET_SECOND_VALUE $M4
+run error "MUT_SLOT_LOAD_RELAXED, two passes"                -- -DMUT_SLOT_LOAD_RELAXED -DTWO_PASSES $M4
 run error "MUT_CAS_BEFORE_SLOT (algo_pattern.md section 6: the slot first)" -- -DMUT_CAS_BEFORE_SLOT $M4
+run error "MUT_NO_MOTIF_WAIT (two passes: the motif pass waits first)" -- -DTWO_PASSES -DMUT_NO_MOTIF_WAIT $M4
 run error "MUT_NO_GRACE (calibration)"                       -- -DMUT_NO_GRACE $M4
 echo "-- the behaviours the model changed in the source (F5) --"
-run error "MUT_NO_RECHECK, another motif (F5, before)"       -- -DMUT_NO_RECHECK $M4
+run ok    "MUT_NO_RECHECK, another motif: the wait covers it" -- -DMUT_NO_RECHECK $M4
 run error "MUT_NO_RECHECK, first constant (F5, before)"      -- -DMUT_NO_RECHECK -DTARGET_FIRST_VALUE $M4
 run error "MUT_NO_RECHECK, second constant (F5, before)"     -- -DMUT_NO_RECHECK -DTARGET_SECOND_VALUE $M4
 run ok    "MUT_NO_RECHECK, the same motif: harmless"         -- -DMUT_NO_RECHECK -DTARGET_SAME_MOTIF $M4
@@ -197,6 +209,12 @@ run error "SHAPE_FENCE --rc11 (reader fence alone: no writer fence)" --rc11 -- -
 run ok    "SHAPE_FENCE + PASS_RELEASE_FENCE --rc11 (the C11 seqlock)" --rc11 -- -DSHAPE_FENCE -DPASS_RELEASE_FENCE -DNELEMS=2 $M7
 run ok    "SHAPE_FENCE + PASS_RELEASE_FENCE --imm"               --imm -- -DSHAPE_FENCE -DPASS_RELEASE_FENCE -DNELEMS=2 $M7
 run error "  ... but reused by another thread --rc11 (its stores need a release too)" --rc11 -- -DSHAPE_FENCE -DPASS_RELEASE_FENCE -DRECYCLER_THREAD -DNELEMS=2 $M7
+
+M=rank_bound.c
+run ok    "the rank bound read after the barrier --rc11"      --rc11 -- $M
+run ok    "the rank bound read after the barrier --imm"       --imm -- $M
+run error "MUT_BOUND_BEFORE_BARRIER"                          --rc11 -- -DMUT_BOUND_BEFORE_BARRIER $M
+run error "MUT_NO_FENCE_COMPRESSOR (rank bound)"              --rc11 -- -DMUT_NO_FENCE_COMPRESSOR $M
 EXTRA=("${SAVED_EXTRA[@]}")
 
 exit $fail

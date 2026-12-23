@@ -18,12 +18,9 @@
 
 #include <algorithm>   // std::fill_n
 #include <array>       // std::array
-#include <deque>       // second_value_buffers: grows without moving its arrays
-#include <cstddef>     // std::size_t
 #include <tuple>       // the candidate-list entries
 #include <type_traits> // std::is_same_v, std::conditional_t
 #include <vector>      // std::vector
-#include <cstring>     // std::memset (the Bit second constant)
 
 #include "chunk/internal/chunk_size_config.h"                  // static_chunk_size
 #include "chunk/internal/chunk_size_policy.h"                  // ChunkElems, DynamicChunkSize
@@ -42,12 +39,10 @@
 #include "chunk/internal/chunk_tuples.h"                       // CandidateList (the candidate lists)
 #include "chunk/internal/immortal.h"          // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/second_value_info.h" // SecondValueInfo (ArrayInfo)
-#include "chunk/internal/chunk_array_new.h"   // chunk_array_new::init_chunks (init_chunks_const_val)
 
 namespace shrink_array
 {
-// Forward declaration: only named here, in contexts that depend on T. The
-// definition (chunk/internal/compression_manager.h) comes with the _inline tails.
+// Forward declaration: the definition (chunk/internal/compression_manager.h) comes with the _inline tails.
 template <typename T, typename ChunkT>
 struct CompressionManager;
 
@@ -66,13 +61,21 @@ template <typename T>
 class ChunkSpec
 {
   public:
-    // The registered second-constant arrays. A chunk compressed to one stores its ADDRESS as
-    // `values`, so the container must never move them: use a std::deque grown at the end, not a
-    // std::vector (a reallocation would leave every such chunk pointing at freed memory).
-    // zero_or_value_registry_growth_validation guards it. MM_PROTECT holds pointers to its own
-    // mappings, which never move.
-    using VecArrayChunkSizeMax =
-        std::conditional_t<build_config::use_mm_protect, std::vector<T*>, std::deque<std::array<T, const_buffer_size>>>;
+    // The registered second-constant arrays: pointers to read-only blocks (map_second_value_block),
+    // which never move: a chunk compressed to one stores its ADDRESS as `values`.
+    // zero_or_value_registry_growth_validation guards it.
+    using VecArrayChunkSizeMax = std::vector<T*>;
+
+    /*!
+     * \brief A new second-constant block: const_buffer_size copies of @p value, then read-only
+     *        for good, so that arr(i) = v on a chunk compressed to it faults instead of changing
+     *        every chunk that shares it.
+     * \details Carved from reservations of at least 2 MiB, each block rounded up to a page.
+     *          Called at the registration of a new second value, never on the write path.
+     * \param value The second value.
+     * \return The block, never unmapped.
+     */
+    [[nodiscard]] static T* map_second_value_block(InT<T> value);
 
     /*!
      * \brief Gets the pointer to the second constant value.
@@ -111,18 +114,15 @@ class ChunkSpec
 
   protected:
     /*!
-     * \brief Whether `vals` is ANY of the registered second-constant pointers,
-     *        regardless of index. For teardown, where the chunk's own index is not
-     *        to hand: is_second_value(vals, second_index) with a wrong index would read the marker
-     *        of a chunk compressed at another index as a live buffer.
+     * \brief Whether `vals` is ANY of the registered second-constant pointers. For teardown,
+     *        where the chunk's own index is not to hand: a wrong index would read the marker of a
+     *        chunk compressed at another index as a live buffer.
      * \param vals Pointer to test.
      * \return True if vals matches the second constant at some index.
      */
     [[nodiscard]] static bool is_any_second_value(const T* vals) noexcept;
 
   private:
-    static constexpr bool use_mm_protect = build_config::use_mm_protect;
-
     /*!
      * \brief Checks that this chunk is NOT currently compressed to the
      *        second constant at index `second_index`.
@@ -148,7 +148,9 @@ class ChunkSpec<T>
      */
     [[nodiscard]] static T* second_value_ptr() noexcept
     {
-        return second_value_buffer_.data();
+        // const_cast: chunks hold T*, never written through on this buffer (written() is false
+        // on a chunk pointing here); a stray write faults (.rodata).
+        return const_cast<T*>(reinterpret_cast<const T*>(second_value_buffer_.data())); // NOSONAR(cpp:S859)
     }
 
     /*!
@@ -170,14 +172,19 @@ class ChunkSpec<T>
     static void init_block_2nd_value(T* values_loc);
 
   protected:
-    // Bit: every BIT set -- the buffer is read as 64-bit words, hence the
-    // bytes 0xFF (a Bit{true} object is the byte 0x01) and the alignment.
-    alignas(bits::WordT) static inline std::array<T, const_buffer_size> second_value_buffer_ = []
+    // Bit: every BIT set (the buffer is read as 64-bit words; a Bit{true} object is the byte 0x01).
+    // Const, in .rodata: arr(i) = v on a chunk compressed to `true` faults instead of changing
+    // every such chunk of every array of T.
+    using SecondValueStorage =
+        std::conditional_t<is_packed_bit_v<T>,
+                           std::array<bits::WordT, const_buffer_size * sizeof(T) / sizeof(bits::WordT)>,
+                           std::array<T, const_buffer_size>>;
+    alignas(bits::WordT) static inline constinit const SecondValueStorage second_value_buffer_ = []
     {
-        std::array<T, const_buffer_size> arr{};
+        SecondValueStorage arr{};
         if constexpr (is_packed_bit_v<T>)
         {
-            std::memset(static_cast<void*>(arr.data()), 0xFF, sizeof(arr)); // raw words, not Bit objects
+            arr.fill(~bits::WordT{0});
         }
         else
         {
@@ -221,16 +228,6 @@ class ChunkCounterPolicy
         n_val_eq_second_value_ = count;
     }
 
-    /// @brief Whether every element in the chunk currently equals the second
-    ///        constant (the chunk is a candidate for type-2 compression).
-    /// @param size Chunk geometry; defaults to the compile-time size (callers that know the
-    ///             runtime geometry, e.g. under DynamicChunkSize, pass it).
-    /// @return true if n_val_eq_second_value_ == size.
-    [[nodiscard]] bool is_full_second_value(unsigned int size = static_chunk_size) const noexcept
-    {
-        return static_cast<CounterValueT>(n_val_eq_second_value_) == size;
-    }
-
     /// @brief Increment the second-value counter (one more element now
     ///        equals the second constant).
     void inc_n_val_eq_second_value() noexcept
@@ -272,15 +269,6 @@ class ChunkCounterPolicy
         n_val_eq_first_value_ = count;
     }
 
-    /// @brief Whether every element in the chunk currently equals the first
-    ///        constant (the chunk is a candidate for type-1 compression).
-    /// @param size Chunk geometry; see is_full_second_value().
-    /// @return true if n_val_eq_first_value_ == size.
-    [[nodiscard]] bool is_full_first_value(unsigned int size = static_chunk_size) const noexcept
-    {
-        return static_cast<CounterValueT>(n_val_eq_first_value_) == size;
-    }
-
     /// @brief Current first-value counter.
     /// @return Number of elements currently equal to the first constant.
     [[nodiscard]] CounterValueT get_n_first_value() const noexcept
@@ -304,20 +292,17 @@ class ChunkCounterPolicy
     }
 
     // [[no_unique_address]] and two distinct tags: when disabled both counters are empty and
-    // share offset 0, so the policy is empty and `values` stays at offset 0 (see
-    // ChunkCounterPolicy for the padding this saves).
+    // share offset 0, so `values` stays at offset 0 (see zero::ChunkCounterPolicy).
     [[no_unique_address]] ConditionalCounter<EnableCounters, 0> n_val_eq_first_value_;
     [[no_unique_address]] ConditionalCounter<EnableCounters, 1> n_val_eq_second_value_;
 };
+
 /**
- * @brief zero_or_value's OpenMP-only surface: per-thread materialisation and clearing.
+ * @brief zero_or_value's threaded-only surface: per-thread materialisation and clearing.
  *
- * @details A serial build has no thread ranks, no CAS window and no per-thread
- *          free-lists, and maintains per-chunk element counters that the parallel
- *          path does not; each specialisation declares exactly the verbs its mode
- *          has (as ChunkThreadPolicy does for zero). Sits between
- *          zero_or_value::ChunkFastCompPolicy and SecondValueChunkBase, so zero_or_value inherits both through one
- * path.
+ * @details A serial build instead maintains per-chunk element counters; each specialisation
+ *          declares exactly the verbs its mode has (as zero::ChunkThreadPolicy). Sits
+ *          between zero_or_value::ChunkFastCompPolicy and SecondValueChunkBase.
  *
  * @tparam T       stored element type
  * @tparam Derived CRTP derived chunk type (zero_or_value::Chunk<T>)
@@ -337,16 +322,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
     using Base::is_bool;
     using Base::is_not_bool;
     using Base::values_;
-
-    /// @brief Array-new for chunks: allocates and points every chunk at the
-    ///        first constant (init_chunks_const_val).
-    /// @warning `new zero_or_value::Chunk<T>[n]` runs the default constructors after this, which
-    ///          overwrite that initialisation; it only matters for placement-new
-    ///          arrays. The library never array-news a chunk (zero::Array* use a
-    ///          std::vector<ChunkType>).
-    void* operator new[](std::size_t sz);
-    /// @brief Matching array-delete.
-    void operator delete[](void* ptr);
 
     /*!
      * \brief Materialise this chunk's buffer (allocate + init), for a
@@ -431,16 +406,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
     void release_buffer(int second_index, int thr_rank);
 
   private:
-    /// @brief Point @p count freshly allocated chunks at the first constant.
-    /// @details Parallel past 500 chunks, and only from OUTSIDE a parallel region. Inside
-    ///          one it stays on the calling thread: only that thread allocates, and an
-    ///          orphaned `omp for` would hang waiting for the others. Shared by the
-    ///          variants (chunk_array_new::init_chunks).
-    static void init_chunks_const_val(Chunk<T>* chunks, std::size_t count) noexcept
-    {
-        chunk_array_new::init_chunks(chunks, count, [](Chunk<T>& chunk) { chunk.init_after_constructor(); });
-    }
-
     /**
      * \brief Shared body of create_value() and create_value_bool().
      * \tparam IsBoolCas true to publish with compare_and_swap_bool, false with
@@ -450,17 +415,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>
      */
     template <bool IsBoolCas, typename InitFn>
     void create_value_impl(int thr_rank, InitFn&& init_func, int second_index, bool need_set_second_value) noexcept;
-
-    /*!
-     * \brief Compress this chunk to its second constant at index `second_index`
-     *        (OpenMP/deferred-queue algorithm). Non-bool.
-     * \param second_index Index of the second constant to compress to.
-     * \param thr_rank Calling thread's rank.
-     */
-    void clear(int second_index, int thr_rank)
-    {
-        Base::clear_impl(second_index, thr_rank);
-    }
 };
 
 /**
@@ -534,9 +488,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     using Base::first_value;
     using Base::values_;
 
-    // Local aliases, as ChunkFastCompPolicy carries its own rather than reaching into Derived.
-    // (chunk, chunk_index, array_id, n_elems) -- n_elems is the chunk's OWN geometry, carried
-    // from the candidate queue so the clear loop can pin the thread to it before freeing.
+    // (chunk, chunk_index, array_id, n_elems): n_elems is the chunk's OWN geometry, carried
+    // so the clear loop can pin the thread to it before freeing.
     using CandidateTuples = std::vector<std::tuple<Chunk<T>*, int, int, unsigned int>>;
     using ArrayInfo       = SecondValueInfo<T>;
 
@@ -556,8 +509,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
 
 
     /**
-     * @brief CAS a chunk's second-value slot from its expected constant state
-     *        to a newly materialised buffer.
+     * @brief CAS this chunk's `values` from the constant it is expected to hold to
+     *        a newly materialised buffer.
      * @param values_loc New buffer to install on success.
      * @param second_index Index used to resolve the expected second-value constant.
      * @param expected_second_value Whether the expected current state is the
@@ -600,7 +553,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
 
     /*!
      * \brief Drain the compression-candidate queue for the given second
-     *        value, across all threads.
+     *        value: every rank's list outside a parallel region, the calling
+     *        rank's inside one.
      * \param array_info (second_value, index, ...) identifying the candidate list.
      * \param apply true: compress the constant candidates; false: walk only.
      */
@@ -612,9 +566,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      */
     static void compress_queued_bool(bool apply);
 
-    /// @brief One rank's share of compress_queued() for one second
-    ///        value: the body its region runs on each thread. Public for
-    ///        TypeStateRegistry's single sweep region (TypeState::sweep_rank).
+    /// @brief One rank's share of compress_queued(): the body its region runs on each thread.
+    ///        Public for TypeStateRegistry's single sweep region (TypeState::sweep_rank).
     static void compress_sweep_rank(int thr_rank, const ArrayInfo& array_info, bool apply)
     {
         compress_rank_queue(thr_rank, array_info, apply);
@@ -663,13 +616,13 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      *        second_value), RELEASE the buffer of every candidate found constant,
      *        and clear the list.
      * @tparam FillFunc Fills the two candidate buckets (type-1/type-2).
-     * @tparam ClearFunc Clears one candidate chunk's constant slot.
+     * @tparam ClearFunc Compresses one candidate chunk to a constant.
      * @param thr_rank Thread whose candidate list to drain.
      * @param second_value The constant value candidates are being compressed to.
      * @param trigger_proxy Owning proxy (null for the thread-only sweep); pins the active chunk
      *               size and runs the compression-manager start/finish protocol.
      * @param fill_func Fills the candidate buckets (bool vs non-bool).
-     * @param clear_func Clears one candidate's slot (bool vs non-bool).
+     * @param clear_func Compresses one candidate (bool vs non-bool).
      */
     template <typename FillFunc, typename ClearFunc>
     static void make_block_compression_impl(int         thr_rank,
@@ -766,8 +719,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
      * \param chunk_index This chunk's index within its array.
      * \param array_id Which array this chunk belongs to.
      * \param get_second_value Supplies the second constant to compare against.
-     * \param check_second_value Whether to test the second constant (skipped when the
-     *                        chunk is already known to hold it).
+     * \param check_second_value False when the chunk is already compressed to the
+     *                        second constant: nothing is scanned then.
      * \param n_elems Element count of this chunk (the owning array's geometry).
      */
     template <typename SecondValueFunc>
@@ -817,9 +770,8 @@ class ChunkFastCompPolicy : public ChunkSpec<T>, public ChunkThreadPolicy<T, Der
     }
 };
 
-/// @brief zero_or_value::ChunkFastCompPolicy with fast block compression compiled out:
-///        no candidate list, so every query answers "empty" and every pass
-///        is a no-op.
+/// @brief zero_or_value::ChunkFastCompPolicy with fast block compression compiled out: every
+///        query answers "empty" and every pass is a no-op.
 template <typename T, typename Derived>
 class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Derived>, public ChunkSpec<T>
 {
@@ -830,7 +782,7 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
     using ArrayInfo = SecondValueInfo<T>;
 
     /// @name No-op counterparts of the true specialization's queries and passes
-    ///       (same pattern as ChunkFastCompPolicy<T, Derived, false>)
+    ///       (same pattern as zero::ChunkFastCompPolicy<T, Derived, false>, zero_chunk.h)
     /// @{
     static bool has_queued(T /*second_value*/, int /*max_thr*/)
     {
@@ -874,11 +826,12 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
 };
 
 /*!
- * \brief Block compression class (power of 2) 2 values automatic detection
+ * \brief zero_or_value chunk: compressed to the first value or to its array's second value,
+ *        or materialised.
  */
 template <typename T>
-// no move operations on purpose -- a move falls back to
-// the copy, which carries the per-chunk state the way the copy constructor documents.
+// No move operations on purpose: a move falls back to the copy, which carries the per-chunk
+// state the way the copy constructor documents.
 // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions)
 class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_counter>,
               public ChunkFastCompPolicy<T, Chunk<T>, chunk_config::use_fast_block_compression>
@@ -903,8 +856,7 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     using FastCompPolicy = ChunkFastCompPolicy<T, Chunk, chunk_config::use_fast_block_compression>;
     using ThreadPolicy   = ChunkThreadPolicy<T, Chunk, build_config::threaded>;
 
-    // Both ThreadPolicy specialisations declare these (with mode-specific
-    // signatures); the in-class bodies below call them unqualified.
+    // The in-class bodies below call these unqualified.
     using ThreadPolicy::block_clear;
     using ThreadPolicy::compress_to_constant;
     using ThreadPolicy::create_value;
@@ -913,9 +865,8 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     using CandidateTuples = std::vector<std::tuple<Chunk*, int, int>>;
 
     using Manager = TypeState<Chunk, T>;
-    // (second value, index, array_id). Redeclared here on purpose: the policy
-    // bases declare the same name, and this one hides theirs so zero_or_value's own
-    // members see one type. It must stay THEIR type -- checked below.
+    // (second value, index, array_id). Redeclared to hide the policy bases' same
+    // name; it must stay THEIR type, checked below.
     using ArrayInfo = SecondValueInfo<T>;
 
     // Statistics variant tag (CHUNK_STATS): 1 = zero_or_value.
@@ -933,13 +884,10 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     /// @brief Get reference to the chunk manager (static access)
     /// @return Reference to the Manager static instance
     /// @details On the class, not on the threaded policy: ChunkBase::release_to_owner()
-    ///          names derived().get_manager() in every build (unreachable serially but
-    ///          must compile).
-    ///
-    ///          An `inline static` member, NOT a function-local static: the lazy guard's
-    ///          first init can happen from compress() inside an OpenMP region and
-    ///          deadlock threads on __cxa_guard_acquire. An inline static is built during
-    ///          static init, before any thread. The manager ctor is trivial.
+    ///          names derived().get_manager() in every build.
+    ///          A LazyImmortal, NOT a function-local static: the first init can happen
+    ///          from compress() inside an OpenMP region and deadlock threads on
+    ///          __cxa_guard_acquire (immortal.h).
     static auto& get_manager() noexcept
     {
         return *s_manager_;
@@ -949,21 +897,14 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
      * @brief Copy constructor: copies the values pointer (shallow) AND the
      *        zero_or_value::ChunkCounterPolicy counters.
      * @param other Chunk to copy from.
-     * @warning The counter base MUST be copied: default-constructed, the counters restart
-     *          at 0 and can no longer reach `size`, so the chunk's compression is missed
-     *          for good. This ctor also suppresses the implicit move, so every
-     *          std::vector<zero_or_value::Chunk> reallocation goes through it. Same rule as zero
-     *          (zero_chunk.h). `values` is atomic and is copied by hand.
+     * @warning The counter base MUST be copied: counters restarting at 0 could no longer
+     *          reach `size` and the chunk's compression would be missed for good.
+     *          std::vector reallocation goes through this ctor (no implicit move).
      */
     Chunk(const Chunk& other);
 
-    /**
-     * @brief Copy assignment: copies the values pointer (shallow) AND the counters.
-     * @param other Chunk to copy from.
-     * @return *this.
-     * @see Chunk(const Chunk&) for why the counters must follow `values`.
-     */
-    Chunk<T>& operator=(const Chunk<T>& other);
+    /// @brief No assignment: the copy is shallow, two chunks would own one buffer.
+    Chunk<T>& operator=(const Chunk<T>& other) = delete;
 
     /*!
      * \brief Point this chunk's values at the shared first-constant buffer
@@ -1005,9 +946,8 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
      * \brief Whether this chunk owns a real heap buffer that must be
      *        parked/freed at teardown, as opposed to pointing at first_value or
      *        ANY second_value marker.
-     * \note clear_core must key on THIS, not written(second_index): a single index misclassifies
-     *       chunks compressed at other indices, and their static markers would be
-     *       parked/freed as if allocated.
+     * \note clear_core must key on THIS, not written(second_index): a single index takes the
+     *       markers of chunks compressed at other indices for live buffers.
      * \return True if the chunk's values pointer is a live, owned buffer.
      */
     [[nodiscard]] bool owns_live_buffer() const noexcept;
@@ -1075,13 +1015,11 @@ class Chunk : public ChunkCounterPolicy<chunk_config::use_compression_with_count
     static_assert(
         std::is_same_v<ArrayInfo,
                        typename ChunkFastCompPolicy<T, Chunk<T>, chunk_config::use_fast_block_compression>::ArrayInfo>,
-        "zero_or_value::Chunk::array_info_t must be the policies' array_info_t");
+        "zero_or_value::Chunk::ArrayInfo must be the policies' ArrayInfo");
 
-    // --- where the rest of zero_or_value lives ----------------------------------
     // Materialisation and clearing (create_value*, clear*, block_clear) are on
-    // zero_or_value::ChunkThreadPolicy, one specialisation per mode; the queue-driven compression
-    // (compress*, fill_list*, compress_queued*) is on
-    // zero_or_value::ChunkFastCompPolicy<T, zero_or_value::Chunk, true>, next to make_block_compression.
+    // zero_or_value::ChunkThreadPolicy; the queue-driven compression is on
+    // zero_or_value::ChunkFastCompPolicy<T, zero_or_value::Chunk, true>.
 
   private:
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)

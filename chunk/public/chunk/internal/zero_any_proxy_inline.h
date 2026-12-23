@@ -49,26 +49,18 @@
  * @file zero_any_proxy_inline.h
  * @brief Out-of-line definitions of zero_any::ProxyImpl and zero_any::ProxyFastCompPolicy.
  *
- * zero_any stores TWO constants: a global `first_value` and a per-chunk
- * `second_value`. A chunk is first_value, second_value, or materialised on the heap;
- * this file moves between those states without losing a concurrent write:
- * metadata arming (set_info_on_chunk() and siblings), compression driving
- * (trigger_compression_if_needed(), perform_compression()), materialisation
- * (ensure_writable_storage()), and the write bodies, each with an `_async`
- * twin replayed from a deferred op.
+ * zero_any stores TWO constants, a global `first_value` and a per-chunk
+ * `second_value`; this file moves chunks between first_value, second_value and
+ * materialised without losing a concurrent write.
  *
  * The `_async` protocol: a replay runs long after its write was issued, so it
- * rebuilds a fresh proxy from the context, checks that `chunk.values` is a heap
- * buffer BEFORE storing and re-reads it AFTER -- a change means a compressor
- * swapped the buffer and the store was lost, so the whole body retries
- * (internal::replay_retry).
+ * rebuilds a proxy from the context, checks that `chunk.values` is a heap buffer
+ * BEFORE storing and re-reads it AFTER -- a change means a compressor swapped the
+ * buffer and the store was lost, so the whole body retries (internal::replay_retry).
  *
  * Under dynamic geometry every materialisation first pins the per-thread chunk
- * size to the chunk being written: allocating at the flushing thread's ambient
- * size overflows the buffer.
- *
- * @see zero_any_proxy.h for the declarations, proxy_base_inline.h for the write engine
- *      these bodies are handed to, zero_any_array.h for the chunk itself.
+ * size to the chunk being written: the flushing thread's ambient size would
+ * overflow the buffer.
  */
 
 namespace shrink_array
@@ -86,11 +78,9 @@ inline constexpr int replay_retry_spin = 64;
  * @brief One more turn of a deferred-replay retry loop (the `_async` bodies
  *        below and lbd_equal_asynch).
  *
- * @details A retry means a compressor finished in between: progress was made,
- *          so the loop is NOT bounded in release (an abort would turn a
- *          contention spike into a lost run). Past replay_retry_spin the thread
- *          yields; at replay_retry_cap a check build fails and a release build
- *          warns once per process and keeps going.
+ * @details A retry means a compressor finished in between (progress), so the loop
+ *          is NOT bounded in release. Past replay_retry_spin the thread yields; at
+ *          replay_retry_cap a check build fails, a release build warns once.
  *
  * @param retry_count the loop's counter, starting at 0
  * @param where       the loop and path, for the message
@@ -135,16 +125,11 @@ inline void replay_retry(int&                        retry_count,
 }
 } // namespace internal
 
-// Metadata arming. Order matters -- array_id must be resolved before any pointer
-// is computed, since every table is indexed by it. The assignment bodies
-// (handle_*_assignment) arm only what the write engine has not.
+// Metadata arming: array_id first, every table is indexed by it.
 
 // Full arming: resolves array_id, then every cached pointer.
-// Forced inline: every write runs it (the engine's lbd_info). Called out of line,
-// it writes into the proxy -- on the caller's stack -- with 8- and 4-byte stores,
-// and the caller then reloads the proxy's fields with 16-byte loads that span
-// them: a store the core cannot forward, so each write waited for it to reach
-// the cache (x86, 1 thread: write-varied 14.5 -> 8.9 ns, rmw 17.1 -> 9.8 ns).
+// Forced inline: every write runs it, and called out of line its narrow stores into
+// the proxy defeat the caller's 16-byte reloads (store forwarding, x86: ~2x cost).
 template <typename T, typename Derived, typename ChunkT>
 CHUNK_FORCE_INLINE void zero_any::ProxyImpl<T, Derived, ChunkT>::set_info_on_chunk() noexcept
 {
@@ -174,17 +159,15 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::set_second_value_slot() noexcept
     }
 }
 
-// Re-reads the slot through second_value_slot; prefer the explicit-old-value
-// variant below wherever the caller already knows it. bool carries no per-chunk
-// second value, so it routes to the plain ProxyBase form.
+// Re-reads the slot: prefer the explicit-old-value variant below. bool carries no
+// per-chunk second value, so it routes to the form without one.
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(InT<T>                    new_value,
                                                                              [[maybe_unused]] const T* vals) const
 {
     if constexpr (is_not_bool)
     {
-        // Called BEFORE the store (handle_no_bool_assignment): the memory check
-        // must expect the old value -- see mark_for_compression_before_store.
+        // Called BEFORE the store: the memory check must expect the old value.
         SecondValueBase::mark_for_compression_before_store(BaseSpec::second_value_slot_.get(), new_value,
                                                            ChunkT::first_value, vals);
     }
@@ -194,9 +177,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed(InT
     }
 }
 
-// Explicit-old-value variant: preferred, as it does not re-read the slot (which
-// could race with another writer). bool routes to SecondValueProxyBase's (old, new) form;
-// this arm is not instantiated today, so a wrong qualifier would not be caught.
+// Preferred: does not re-read the slot (which could race with another writer).
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_with_value(InT<T> old_value,
                                                                                         InT<T> new_value) const
@@ -212,24 +193,21 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::mark_for_compression_if_needed_wit
     }
 }
 
-// Grow the three per-array tables in lockstep. They are indexed by the same
-// array_id, so they must always share the same outer length.
+// The four per-array tables are indexed by array_id: grow them in lockstep.
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_count)
 {
     BaseSpec::resize(array_count);
     const_slots.resize(array_count);
     Base::candidate_flags.resize(array_count);
+    compress_only_filters.resize(static_cast<std::size_t>(array_count));
 }
 
-// Grow one array's per-chunk tables. BaseSpec::resize() and const_slots keep
-// existing entries, but candidate_flags is REALLOCATED:
-// every "queued for compression" flag goes back to 0. Safe only if no chunk of
-// this array is queued -- a queued chunk with a cleared flag could be queued twice
-// (pointing into the chunk_list_ just reallocated).
-// SecondValueArrayBase::resize_common() guarantees it by flushing the deferred ops
-// (whose replay can queue chunks) BEFORE the compression pass that empties every
-// list. Do not swap those two steps. Asserted below (flag 1 <=> entry in a list).
+// Grow one array's per-chunk tables. candidate_flags is REALLOCATED (every "queued"
+// flag back to 0): safe only if no chunk of this array is queued, or a chunk could
+// be queued twice. SecondValueArrayBase::resize_common() flushes the deferred ops
+// (whose replay can queue chunks) BEFORE the compression pass that empties the
+// lists. Do not swap those two steps. Asserted below.
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_id, int chunk_count_old, int chunk_count)
 {
@@ -248,8 +226,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_id, 
             }
         }
     }
-    // Every flag 0; the new type-of-constant entries ConstSlot::first. Both
-    // constructed by a team for a large array (parallel_storage_init).
+    // Constructed by a team for a large array (parallel_storage_init).
     Base::candidate_flags[static_cast<std::size_t>(array_id)] =
         parallel_storage_init::make_filled<std::atomic<char>>(static_cast<std::size_t>(chunk_count), char{0});
     parallel_storage_init::resize_filled(const_slots[array_id], static_cast<std::size_t>(chunk_count),
@@ -259,9 +236,8 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::resize_chunk_tables(int array_id, 
 /**
  * @brief Flags this thread's candidate list as worth a compression pass.
  *
- * Called after every fast-path write. It does NOT compress: past the threshold
- * it marks the list "dangerous", so the next write takes the slow path into
- * perform_compression(), which clears the mark. OpenMP-only.
+ * Does NOT compress: past the threshold it marks the list "dangerous", and the next
+ * write takes the slow path into perform_compression(). Threaded builds only.
  *
  * @param thr_rank Rank whose candidate list is examined.
  */
@@ -291,16 +267,14 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::trigger_compression_if_needed(int 
 /**
  * @brief Compresses this thread's candidate chunks, if there are enough of them.
  *
- * The write engine's slow path, and the sequential build's only compression
- * driver. Self-gating: below half the configured maximum it does nothing.
- * Above, it drains the thread's deferred ops first (they must be applied
- * before their chunks are compressed), then runs the block compression.
+ * The write path's compression driver, serial builds included. Does nothing below half
+ * the configured maximum; above, drains the thread's deferred ops first (they must be
+ * applied before compressing).
  */
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_compression() noexcept
 {
-    // Runs inside a region, next to pure readers: the buffers this pass
-    // releases wait for one grace period (read_reclaim.h).
+    // Runs next to pure readers: released buffers wait for one grace period.
     const read_reclaim::PassScope pass_scope;
     const int                     szm = Manager::get_size_max_number_of_chunk_to_check_compress();
 
@@ -310,28 +284,25 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_compression() noexcept
 
     const auto sz_before = static_cast<int>(candidates.size());
 
+    // Half the trigger's threshold (> szm, trigger_compression_if_needed()): a serial build
+    // calls this after every write (proxy_base_inline.h), so this is its threshold, a pass
+    // every szm / 2 candidates (docs/algo_zero_any.md, section 6). Threaded, the list that
+    // marked the rank is past szm already: the same pass as zero's.
     if (const int sz_threshold = szm / 2; sz_before > sz_threshold)
     {
-        // Serial builds defer nothing, and flush_deferred exists only in the
-        // threaded policy specialisation.
+        // Serial builds defer nothing.
         if constexpr (build_config::threaded)
         {
             static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
         }
 
-        // free_values picks its allocator from thread_chunk_size, which an op on
-        // a different-size array may have left stale: pin it to THIS chunk, or
+        // free_values picks its allocator from thread_chunk_size: pin it to THIS chunk, or
         // the block is freed into the wrong-size slab (fast-alloc).
-        if constexpr (build_config::chunk_dynamic)
-        {
-            shrink_array::set_thread_chunk_size(this->chunk_size());
-            shrink_array::set_thread_alloc_key(this->alloc_key());
-        }
+        this->pin_alloc_geometry();
         ChunkT::make_block_compression(thr_rank, static_cast<Derived*>(this));
     }
-    // Cleared whether or not there was work. Do not move it inside the `if`:
-    // a list drained meanwhile would keep the rank on the slow path for every
-    // write (see mark_list_dangerous_for_thread). OpenMP only, as the trigger.
+    // Cleared whether or not there was work: inside the `if`, a list drained meanwhile
+    // would keep the rank on the slow path for good.
     if constexpr (build_config::threaded)
     {
         CompressionManagerType::mark_list_safe_for_thread(thr_rank);
@@ -355,16 +326,13 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
                 CHUNK_LOG(debug, rechunk, "ensure_writable_storage: used={} live={} frozen={}", used, live, frozen);
             }
         }
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
+        this->pin_alloc_geometry();
     }
     const bool is_second = is_second_value();
 
-    // The cached per-chunk pointers are armed here, never earlier. Under fast
-    // block compression the write engine already armed array_id and the
-    // queued-flag pointer (write_with_optional_lock_info's lbd_info, as
-    // handle_no_bool_assignment() relies on): only the type-of-constant slot
-    // and the second value are left -- set_info_on_chunk() redid both lookups.
+    // The cached per-chunk pointers are armed here, never earlier. Under fast block
+    // compression the write engine already armed array_id and the queued-flag pointer:
+    // only the type-of-constant slot and the second value are left.
     if constexpr (chunk_config::use_fast_block_compression)
     {
         const_slot_ = &const_slots[array_id_][chunk_index_];
@@ -375,16 +343,9 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
         set_info_on_chunk();
     }
 
-    // Allocate from THIS array's chunk-size pool: the per-thread size may be
-    // stale (left by an op on another array), and a smaller buffer written at
-    // this array's offsets overflows. The in-place path reaches create_value
-    // only through here; zero_any::Proxy::create_value (zero_any_proxy.h) does the same on
-    // the direct-assignment path.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    // Allocate from THIS array's chunk-size pool: the per-thread size may be stale, and
+    // a smaller buffer overflows. ProxyImpl::create_value() does the same.
+    this->pin_alloc_geometry();
 
     if constexpr (is_not_bool)
     {
@@ -413,13 +374,11 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
 /**
  * @brief Materialises a constant chunk from a replay context.
  *
- * Async twin of zero_any::Proxy::ensure_writable_storage(): the state is read from a
- * proxy rebuilt by the caller rather than from `*this`, and no metadata arming
- * happens here — make_proxy_with_info() already did it.
+ * Async twin of zero_any::Proxy::ensure_writable_storage(), on a proxy rebuilt by the
+ * caller (already armed).
  *
  * @param proxy Proxy rebuilt from the deferred-operation context.
- * @note Reached only from the async materialisers, never from a deferred
- *       replay, so `proxy.chunk_size()` is the live geometry here.
+ * @note `proxy.chunk_size()` is the op's geometry, frozen at enqueue.
  */
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::ensure_writable_storage_async(
@@ -428,11 +387,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::ensure_writable
     const bool is_second = proxy.is_second_value();
 
     // THIS array's chunk-size pool: see ensure_writable_storage() above.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(proxy.chunk_size());
-        shrink_array::set_thread_alloc_key(proxy.alloc_key());
-    }
+    proxy.pin_alloc_geometry();
 
     if constexpr (is_not_bool)
     {
@@ -463,8 +418,8 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::ensure_writable
  *
  * Three outcomes, cheapest first:
  *  -# the second value onto a chunk that already reads it back: no-op;
- *  -# from first_value to the second value: materialise, then store;
- *  -# otherwise materialise if still constant, then store.
+ *  -# the second value onto a first_value chunk: materialise, then store;
+ *  -# any other write: materialise if the chunk is at a constant, then store.
  *
  * @param vals The chunk's values pointer, loaded by the caller inside the write
  *        session; every state test reads it instead of reloading `values`.
@@ -494,10 +449,8 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_core_assignment(T* vals, I
 
     if constexpr (has_motif_state_v<ChunkT>)
     {
-        // A motif chunk: its elements are motif + offset, and its slot holds the
-        // offset, not a second value. None of the shortcuts below applies (they
-        // read the slot as a second value, the element raw): materialise from
-        // the motif, then store.
+        // A motif chunk (elements motif + offset, slot = offset): the shortcuts below do
+        // not apply; materialise from the motif, then store.
         if (ChunkT::is_motif_ptr(vals)) [[unlikely]]
         {
             if constexpr (chunk_config::stats)
@@ -573,14 +526,11 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_no_bool_assignment(InT<T> v
 {
     if constexpr (is_not_bool)
     {
-        // ONE load of the values pointer, as in Proxy::assign_impl: inside the
-        // write session no compressor can change it, and no writer once it is
-        // not a constant. A concurrent materialisation is what
-        // perform_core_assignment() reloads after.
+        // ONE load of the values pointer: inside the write session no compressor can change
+        // it (a concurrent materialisation: perform_core_assignment() reloads).
         T* const vals = chunk_.values_load();
 
-        // With fast block compression the engine already armed array_id and the
-        // queued-flag pointer (write_with_optional_lock_with_set_ptr).
+        // With fast block compression the engine already armed array_id and the flag pointer.
         if constexpr (!chunk_config::use_fast_block_compression)
         {
             set_array_id();
@@ -639,10 +589,9 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::handle_bool_assignment(InT<T> valu
     }
 }
 
-// Entry point of every assignment: early-out on first_value onto first_value, the
-// body through the write engine, a deferred op when the engine refuses. The
-// deferred body does not reuse handle_*_assignment: a replay cannot trust the
-// cached metadata, so it works off a fresh values pointer under the retry protocol.
+// Entry of every assignment. The deferred body does not reuse handle_*_assignment:
+// a replay cannot trust the cached metadata, so it works off a fresh values pointer
+// under the retry protocol.
 template <typename T, typename Derived, typename ChunkT>
 template <typename U>
 T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
@@ -673,11 +622,10 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
     {
         if (need_async)
         {
-            // The context stores the operand by value: U itself, or the type
-            // behind the large-operand operator='s `const U&`.
+            // The context stores the operand by value (U may be `const U&`).
             using CtxType = ArithmeticAffectationContext<T, std::remove_cvref_t<U>, ChunkType, Derived>;
 
-            auto* ctx = pool_new_ctx<CtxType>(static_cast<Derived&>(*this), value, ptr_on_array_);
+            auto* const ctx = pool_new_ctx<CtxType>(static_cast<Derived&>(*this), value, ptr_on_array_);
 
             auto lbd_equal_asynch = [ctx] // the operand lives in the context: no second copy in the closure
             {
@@ -685,9 +633,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
                 const int  elem_offset = ctx->elem_offset;
                 const auto proxy       = Base::template make_proxy_with_info<Derived>(ctx);
 
-                // The flusher's ambient chunk size is unrelated to THIS op's chunk:
-                // pin the frozen per-op geometry, restored on exit for the
-                // flusher's own in-flight write.
+                // Pin the frozen per-op geometry (the flusher's ambient size is unrelated).
                 [[maybe_unused]] const DynChunkSizeGuard sz_guard{proxy.chunk_size()};
 
                 int retry_count = 0;
@@ -707,7 +653,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
                         }
                     }
 
-                    T* values_before = chunk.values_load();
+                    T* const values_before = chunk.values_load();
 
                     // Pre-store guard: ensure values_before is a heap buffer.
                     if (chunk.is_constant_ptr(values_before)) [[unlikely]]
@@ -723,9 +669,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
 
                     if constexpr (build_config::any_check)
                     {
-                        // Catch an out-of-range index BEFORE it writes. Compare against
-                        // proxy.chunk_size() (frozen at enqueue), NOT the static
-                        // static_chunk_size, which is only the default in a dynamic build.
+                        // Bound against proxy.chunk_size() (frozen at enqueue), NOT static_chunk_size.
                         if (const unsigned int csz_guard = proxy.chunk_size();
                             std::cmp_greater_equal(elem_offset, csz_guard))
                         {
@@ -736,9 +680,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
 
                         CHUNK_CHECK_VALUES_PTR_C(values_before, "deferred2A.pre_store", &chunk);
 
-                        // Narrow-race re-check: a chunk (re)compressed since
-                        // values_load() goes back through the retry loop instead of
-                        // being written blind.
+                        // A chunk (re)compressed since values_load() is retried, not written blind.
                         if (proxy.is_first_value() || proxy.is_second_value()) [[unlikely]]
                         {
                             if (++retry_count > internal::replay_retry_cap)
@@ -756,12 +698,11 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
                     }
 
                     // raw-read: deferred replay, after materialisation -- flushes exclude the stealers.
-                    // A relaxed atomic store where zero_any's element stores must be one
-                    // (relaxed_element.h): other writers' scans (may_become_uniform)
-                    // read this element meanwhile -- as the compound ops' replay does.
+                    // A relaxed atomic store where needed (relaxed_element.h): other writers' scans
+                    // (may_become_uniform) read this element meanwhile.
                     if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
                     {
-                        internal::store_element_relaxed(values_before + elem_offset, static_cast<T>(ctx->operand));
+                        internal::store_parts_relaxed(values_before + elem_offset, static_cast<T>(ctx->operand));
                     }
                     else
                     {
@@ -807,10 +748,8 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(InT<U> value) noexcept
                         }
                     }
 
-                    // As the compound ops' replay (execute_simple_operation_async): a
-                    // replayed write that makes the chunk uniform queues it, or it
-                    // waits for the next direct write. After the store, unlike
-                    // the direct path: a flush excludes the passes.
+                    // A replayed write that makes the chunk uniform must queue it. After the store,
+                    // unlike the direct path: a flush excludes the passes.
                     SecondValueBase::mark_for_compression_if_needed_with_value_async(proxy, v_old,
                                                                                      static_cast<T>(ctx->operand));
                     break;
@@ -836,19 +775,12 @@ template <typename T, typename Derived, typename ChunkT>
 template <typename ModifyFn>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_simple_operation(ModifyFn modify_fn)
 {
-    // Under fast block compression the body (arithmetic_assign's, the only
-    // caller) marks from its own (old, new) pair, read in the same session:
-    // marking here as well read the element twice more and ran the same test
-    // a second time.
+    // Under fast block compression the body marks from its own (old, new) pair.
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        // A materialised chunk has nothing to materialise: skip
-        // ensure_writable_storage(), which re-armed the per-chunk pointers the
-        // engine's set_info_on_chunk() (lbd_info) has just armed and tested both
-        // constants -- about 44 instructions on every a[i] += x. Inside the
-        // write session a materialised chunk stays so (no compressor can take
-        // it back to a constant). pattern::Array keeps the full path: its motif
-        // chunks are neither constant.
+        // A materialised chunk stays so inside the write session: skip
+        // ensure_writable_storage() (~44 instructions on every a[i] += x). pattern::Array
+        // keeps the full path: its motif chunks are neither constant.
         if (has_motif_state_v<ChunkT> || !chunk_.written())
         {
             ensure_writable_storage();
@@ -890,7 +822,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_
 
         const InT<T> v_old = Base::read_values_async(ctx);
 
-        T* values_before = ctx->chunk.values_load();
+        T* const values_before = ctx->chunk.values_load();
 
         if (ctx->chunk.is_constant_ptr(values_before)) [[unlikely]]
         {
@@ -919,8 +851,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_simple_
  * Computes in `std::common_type_t<T, U>`, truncates to T, then:
  *  - second_value chunk, result != second value: materialise, @p modify_fn stores;
  *  - materialised chunk: store and re-mark for compression;
- *  - second_value chunk, result == second value: nothing (a compressed chunk whose
- *    value does not change must not be materialised).
+ *  - second_value chunk, result == second value: nothing (not materialised).
  *
  * @tparam Op       Binary operation type.
  * @tparam ModifyFn Callable storing the result on the materialised path.
@@ -937,16 +868,24 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
 {
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
-    if constexpr (build_config::chunk_dynamic)
+    this->pin_alloc_geometry();
+
+    // A motif chunk (pattern) counts as compressed to its OFFSET: without materialising
+    // first, a result equal to the offset would drop the write. No pass can compress it
+    // again before the store (write session).
+    if constexpr (has_motif_state_v<ChunkT>)
     {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
+        if (ChunkT::is_motif_ptr(chunk_.values_load())) [[unlikely]]
+        {
+            chunk_.create_value(true, BaseSpec::second_value_slot_);
+        }
     }
 
     const InT<T> v_old = read_values();
 
-    const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
-    const auto        v_new_truncated = static_cast<T>(v_new_precise);
+    const auto v_new_precise =
+        static_cast<ComputeType>(op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand)));
+    const auto v_new_truncated = static_cast<T>(v_new_precise);
 
     const bool second_value = is_second_value();
 
@@ -991,8 +930,8 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
 /**
  * @brief Replay twin of execute_arithmetic_compound_operation().
  *
- * Same three-way branch, each arm under the retry protocol. The no-op arm is
- * re-tested before exiting: the state it was decided on may have changed.
+ * Same three-way branch, each arm under the retry protocol; the no-op arm is
+ * re-tested before exiting.
  *
  * @tparam Op  Binary operation type.
  * @tparam Body Callable storing the result on the materialised path.
@@ -1019,19 +958,12 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
         // Rebuilt each iteration: it caches state that must be fresh.
         const Derived proxy = Base::template make_proxy_with_info<Derived>(ctx);
 
-        // create_value below must allocate at THIS op's frozen geometry, not the
-        // stale per-thread size: otherwise the store overflows the buffer (heap
-        // corruption detected only at a later free).
-        if constexpr (build_config::chunk_dynamic)
-        {
-            shrink_array::set_thread_chunk_size(proxy.chunk_size());
-            shrink_array::set_thread_alloc_key(proxy.alloc_key());
-        }
+        // create_value below must allocate at THIS op's frozen geometry, or the store
+        // overflows the buffer.
+        proxy.pin_alloc_geometry();
 
-        // A motif chunk (pattern): its elements are motif + offset, the slot
-        // holds the offset, not a second value -- the read and the branches below
-        // would take it for a constant. Materialised first, as the write path does
-        // (perform_core_assignment).
+        // A motif chunk (pattern): materialise first, else the branches below would take
+        // its offset for a constant.
         if constexpr (has_motif_state_v<ChunkT>)
         {
             if (ChunkT::is_motif_ptr(ctx->chunk.values_load())) [[unlikely]]
@@ -1041,9 +973,10 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
             }
         }
 
-        const InT<T>      v_old           = Base::read_values_async(ctx);
-        const ComputeType v_new_precise   = op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand));
-        const auto        v_new_truncated = static_cast<T>(v_new_precise);
+        const InT<T> v_old = Base::read_values_async(ctx);
+        const auto   v_new_precise =
+            static_cast<ComputeType>(op(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand)));
+        const auto v_new_truncated = static_cast<T>(v_new_precise);
 
         const bool second_value = proxy.is_second_value();
 
@@ -1114,9 +1047,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
         }
         else
         {
-            // bool: the same protocol, second value = true. Unreachable today (no
-            // compound operator on a bool proxy); kept complete so a future one
-            // does not skip the protocol.
+            // bool: same protocol, second value = true.
             if (const bool will_be_not_second_value = !v_new_truncated && second_value; will_be_not_second_value)
             {
                 ctx->chunk.create_value_bool(true);
@@ -1180,8 +1111,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
  * Like execute_simple_operation(), but the body writes through the values array.
  *
  * @note The old value is snapshotted BEFORE materialising here, AFTER in
- *       execute_simple_operation(). Same value either way, but do not assume
- *       the two wrappers order these steps alike.
+ *       execute_simple_operation().
  *
  * @tparam ModifyFn Callable taking the values array.
  * @param modify_fn Write body.
@@ -1214,12 +1144,10 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
 
         derived().ensure_writable_storage_async(proxy);
 
-        // After the materialisation, as execute_simple_operation_async: a motif
-        // chunk (pattern) read raw would miss its offset. Best-effort; re-checked
-        // by the post-store test.
+        // After the materialisation: a motif chunk read raw would miss its offset.
         const InT<T> v_old = Base::read_values_async(ctx);
 
-        T* values_before = ctx->chunk.values_load();
+        T* const values_before = ctx->chunk.values_load();
 
         if (ctx->chunk.is_constant_ptr(values_before)) [[unlikely]]
         {
@@ -1260,10 +1188,9 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_inplace
 /**
  * @brief Compound operation entry point, with an absorbing-element short-circuit.
  *
- * Applies any foreign deferred write on this offset first, so the RMW sees a
- * truthful old value, then delegates to ProxyBase::apply_atomic_op(). Skipped
- * when the current value is `first_value`, which absorbs the callers'
- * operations (`0 * v == 0`).
+ * Applies any foreign deferred write on this offset first, then delegates to
+ * ProxyBase::apply_atomic_op(). Skipped when the current value is `first_value`,
+ * which absorbs the callers' operations (`0 * v == 0`).
  *
  * @tparam U  Operand type.
  * @tparam Op Binary operation type.
@@ -1275,30 +1202,23 @@ template <typename U, typename Op>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, InT<U> operand) noexcept
 {
     this->check_not_stale();
-    // No set_info_on_chunk() here: nothing before apply_atomic_op() reads the
-    // cached pointers, and under fast block compression the engine arms them
-    // (write_with_optional_lock_info's lbd_info). Arming here would do it twice.
+    // No set_info_on_chunk() here: the engine arms the cached pointers.
 
     // Apply any foreign deferred write to this offset before reading v_old, so
     // the RMW cannot clobber it (see arithmetic_assign). Outside begin_write.
     chunk_.reader_sync(elem_offset_);
 
-    // Outside the write session: read under a ReadSection, or a pass may release
-    // (and a materialisation zero-fill) the buffer between the pointer and the
-    // element loads, and the shortcut below would drop the operation
+    // Outside the write session: read under a ReadSection, or a pass may release the
+    // buffer under the load and the shortcut below would drop the operation
     // (read_reclaim_validation, mode `compound`).
     const InT<T> v_old = Base::read_values_outside_session();
 
-    // first_value absorbs (0 * operand == 0) when the operation keeps it. Racy
-    // but safe: a concurrent writer cannot make the "was first_value" branch
-    // wrong, provided v_old is a value the element really held (hence the
-    // ReadSection).
+    // first_value absorbs when the operation keeps it. Racy but safe, provided v_old
+    // is a value the element really held (hence the ReadSection).
     if (const auto first = static_cast<T>(ChunkT::first_value); same_value(v_old, first))
     {
-        // Not kept (0 / 0, 0 * inf: NaN; 0 * -1: -0.0, see op_keeps_value): the
-        // result is op(first, operand), written as an assignment, which
-        // materialises a constant chunk. Not apply_atomic_op(): it takes the
-        // chunk for materialised, and would write into the shared constant.
+        // Not kept (0 / 0, 0 * inf, 0 * -1: see op_keeps_value): written as an assignment.
+        // Not apply_atomic_op(): it would write into the shared constant.
         if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
         {
             if (!op_keeps_value(op, first, operand))
@@ -1309,8 +1229,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, In
     }
     else
     {
-        // Serial build: apply_atomic_op() runs the body without the engine's
-        // lbd_info, and the body reads second_value_slot.
+        // Serial: apply_atomic_op() does not run lbd_info, and the body reads second_value_slot.
         if constexpr (!chunk_config::use_fast_block_compression)
         {
             set_info_on_chunk();
@@ -1329,7 +1248,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, In
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::PointerMap<ChunkT, SmallN>
+// zero_any::PointerMap<ChunkT, SmallN>
 // ---------------------------------------------------------------------------
 
 template <typename ChunkT, size_t SmallN>
@@ -1399,9 +1318,9 @@ void zero_any::PointerMap<ChunkT, SmallN>::insert(Key key, int array_id)
         {
             using_big_ = true;
             big_.reserve(small_.size());
-            for (const auto& [key, arr] : small_)
+            for (const auto& [small_key, arr] : small_)
             {
-                big_[key] = arr;
+                big_[small_key] = arr;
             }
             small_.clear();
         }
@@ -1510,7 +1429,7 @@ void zero_any::PointerMap<ChunkT, SmallN>::for_each_key(F&& func) const
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxySpec<T, Derived, ChunkT>
+// zero_any::ProxySpec<T, Derived, ChunkT>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, typename ChunkT>
@@ -1531,9 +1450,8 @@ void zero_any::ProxySpec<T, Derived, ChunkT>::resize(int array_count, int chunk_
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxySpec<T, Derived, ChunkT>::clear([[maybe_unused]] int array_id)
 {
-    // Released, not just emptied: a re-chunk destroys the old storage under its own
-    // array_id, so a row left allocated leaks at every re-chunk. Swap with an empty
-    // row: `= {}` would keep the capacity.
+    // Released (swap, not `= {}`): a re-chunk destroys the old storage under its own
+    // array_id, a row left allocated leaks each time.
     if (array_id >= 0 && static_cast<std::size_t>(array_id) < array_second_value.size())
     {
         SecondValueRowT().swap(array_second_value[static_cast<std::size_t>(array_id)]);
@@ -1541,7 +1459,7 @@ void zero_any::ProxySpec<T, Derived, ChunkT>::clear([[maybe_unused]] int array_i
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxySpec<bool, Derived, ChunkT>
+// zero_any::ProxySpec<bool, Derived, ChunkT>
 // ---------------------------------------------------------------------------
 
 template <typename Derived, typename ChunkT>
@@ -1558,7 +1476,7 @@ void zero_any::ProxySpec<bool, Derived, ChunkT>::resize(int array_count, int chu
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ProxyImpl<T, Derived, ChunkT>
+// zero_any::ProxyImpl<T, Derived, ChunkT>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, typename ChunkT>
@@ -1576,8 +1494,7 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::operator=(const ProxyImpl& from) noexce
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::set_array_id() noexcept
 {
-    // Armed by the array's operator[]: nothing to look up. A proxy armed otherwise
-    // (replay reconstruction, only the array pointer set) resolves it through the registry.
+    // Armed by the array's operator[]; a replay reconstruction resolves it here.
     if (array_id_ >= 0) [[likely]]
     {
         if constexpr (build_config::any_check)
@@ -1605,8 +1522,7 @@ template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::clear_chunk_tables(int array_id)
 {
     BaseSpec::clear(array_id);
-    // Released, not just emptied (clear() keeps the capacity): every re-chunk would
-    // leave one byte per old chunk behind.
+    // Released, not just emptied, or every re-chunk leaks a byte per old chunk.
     parallel_storage_init::NoInitVector<ConstSlot>().swap(const_slots[array_id]);
     // Same for the candidate flags.
     Base::release_chunk_tables(array_id);
@@ -1615,13 +1531,8 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::clear_chunk_tables(int array_id)
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> second_value_slot) const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        // Set the per-thread active size from THIS array right before materialising, so a
-        // write on any worker allocates from the right size pool.
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    // Pin the active size to THIS array so that any worker allocates from the right pool.
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.create_value(is_second_value(), second_value_slot);
@@ -1636,11 +1547,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> sec
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value_bool() const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
     if constexpr (is_bool)
     {
         chunk_.create_value_bool(is_second_value());
@@ -1675,16 +1582,23 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::should_mark_for_compression(InT<T> old_
     const bool discover = (same_value(second_value, first_value) && !same_value(new_value, first_value));
     const bool leave    = (!same_value(second_value, first_value) && same_value(old_value, second_value) &&
                            !same_value(new_value, second_value));
-    if (!discover && !leave) // NOSONAR(cpp:S6004): leave reads as the pair of discover
+    // elsewhere: the chunk has a second value V and this write is of a third value W
+    // over anything but V (a chunk compressed to V, mixed, rewritten at W). Only with
+    // the filter: without it every varied write into such a chunk would queue it.
+    bool elsewhere = false;
+    if constexpr (internal::relaxed_parts_access_v<T>)
+    {
+        elsewhere = !same_value(second_value, first_value) && !same_value(new_value, first_value) &&
+                    !same_value(new_value, second_value);
+    }
+    if (!discover && !leave && !elsewhere) // NOSONAR(cpp:S6004): leave reads as the pair of discover
     {
         return false;
     }
     if constexpr (chunk_config::use_fast_block_compression)
     {
-        // Flag up: queued (queue_as_candidate() is then a no-op), or being handed
-        // back by its pass (it notes the write: queue_flag.h) -- no need for the filter
-        // either way. One relaxed load; the filter's reads are only paid once the pass
-        // has reset the flag.
+        // Flag up: queued, or being handed back by its pass (queue_flag.h). One relaxed
+        // load; the filter's reads are paid only once the pass has reset the flag.
         if (this->candidate_flag_ != nullptr && this->candidate_flag_->load(std::memory_order_relaxed) != 0)
         {
             return true;
@@ -1696,15 +1610,13 @@ zero_any::ProxyImpl<T, Derived, ChunkT>::should_mark_for_compression(InT<T> old_
 template <typename T, typename Derived, typename ChunkT>
 [[nodiscard]] bool zero_any::ProxyImpl<T, Derived, ChunkT>::may_become_uniform(InT<T> value) const noexcept
 {
-    if constexpr (!internal::relaxed_element_access_v<T>)
+    if constexpr (!internal::relaxed_parts_access_v<T>)
     {
         return true;
     }
     else
     {
-        // The elements below size(): the last reference element of an array's partial
-        // last chunk is its last one below the size, never one of the tail past it
-        // (which keeps the old constant, and would refuse every such chunk).
+        // Last element below size(), never in the tail past it (which keeps the old constant).
         const auto chunk_sz = static_cast<int>(this->candidate_elems().at(this->chunk_index_).scan_count());
         if (chunk_sz < 3) [[unlikely]]
         {

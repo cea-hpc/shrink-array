@@ -31,17 +31,49 @@ The whole matrix (GNU, LLVM, oneAPI, AOCC, NVHPC, sanitizers, statistics, std-al
 | `--exec=<glob>` | build only some executables in each configuration |
 | `--fresh-cache` | after a change to a `CMakeLists.txt` or to an option, so no stale cached value is used |
 | `--jobs=<n>` | fewer configurations at once when the node runs out of memory (`CHUNK_MEM_PER_JOB_MB` sets the memory per compiler) |
+| `--tmp[=<dir>]` | on a node whose sources and build trees are on NFS or Lustre (GH200: compilers waiting on the disks): sources and builds in `<dir>` (`/tmp/shrink-array-$USER` by default), no ccache, the logs copied back |
 | `--with-ledger` | add the Debug build with the block ledger (`CHUNK_FORCE_LEDGER=ON`), for allocator work |
 
 ## 2. Test
 
 `ctest` in a build directory runs the harnesses and the source checks; `ctest -L validation`
-only those. `python/bench_and_test.py` runs them over a set of builds, with the benchmark in
+leaves out `check_doxygen`, the examples and the formal models, and with `-E '^check_'` runs the
+harnesses only. `python/bench_and_test.py` runs them over a set of builds, with the benchmark in
 check mode and the performance sweep (see `docs/example_bench_test.txt`).
 
 This library's defects are mostly **rare races**. A change to a concurrent path is not
 tested until it has run under ThreadSanitizer, at several thread counts, and many times: use
 `python/multi_launch_stress.py` (see `docs/example_multi_launch_stress.txt`).
+
+**Run ThreadSanitizer on the std backend** (`-DCHUNK_THREADS=std`, `compile_all_gnu.sh`'s
+`cmake-build-std-gnu-relwithdebinfo-thread-sanitizer`): it must report nothing. A TSan build on
+OpenMP with GCC is a known failure, not a defect: libgomp is not instrumented, so TSan does not see
+a team start, a barrier or a team end, and reports every value the main thread writes before a
+region and a worker reads in it, in the `cmake-build-omp-gnu-*-thread-sanitizer` builds (279 of the
+482 tests fail; 136 000 reports on a Turin node before 0.5.0, all with one side before a region or
+on a team that ended, none in the std build of the same sources). Its reports tell nothing: do not
+read them as races. TSan on OpenMP needs an instrumented runtime, LLVM's libomp with Archer
+(`libarcher.so`, shipped with LLVM), which this repository does not set up.
+
+The harnesses run at 1, 4 or 8 threads: on a big machine the library takes paths that such a
+run hardly ever reaches -- a compression `start()` giving up past its yield budget, writes
+deferred past the writer's wait, the per-rank tables beyond 64 ranks. Configure with
+`-DCHUNK_VALIDATION_STRESS=ON` for the `stress` tests, out of `ctest` and of the CI otherwise:
+every harness registered with thread counts also runs at each count of
+`CHUNK_VALIDATION_STRESS_THREADS` (`32;64` by default), and at 8 threads with one write in 5
+deferred and one `start()` in 3 given up (`CHUNK_TEST_FORCE_DEFER_EVERY`,
+`CHUNK_TEST_START_GIVEUP_EVERY`; the harness prints how often each fired). `ctest -L stress`
+runs them.
+
+Before a release, on a whole node of each architecture -- a Grace node (72 cores) and a Turin
+node -- in a check build (`CHUNK_CHECK_OPTIM` or Debug, OpenMP):
+
+```shell
+cmake -B build-stress -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_VALIDATION_STRESS=ON \
+      -DCHUNK_VALIDATION_STRESS_THREADS="8;<the node's cores>"
+cmake --build build-stress -j && ctest --test-dir build-stress -L "validation|stress"
+python/multi_launch_stress.py --builds <that build> --regen-ref --runs 500 --max_threads <the node's cores>
+```
 
 What to run, depending on what the change touches:
 
@@ -62,13 +94,13 @@ The source checks run with the others (`ctest -R check_`):
 |---|---|
 | `check_includes` | every `#include` says why it is there; system and project headers are not mixed in one block |
 | `check_naming` | the naming convention of section 3, as far as a line shows it: snake_case constants, enumerators, functions and variables, PascalCase types, aliases and template parameters, no reserved `__` name |
-| `check_inline_bodies` | no member function body longer than 5 lines inside a class of `chunk/` or `fast_allocators/`: the body is in the header's `<header>_inline.h` companion |
+| `check_inline_bodies` | no member function body longer than 5 lines inside a class of `chunk/` or `fast_allocators/`: the body is in the header's `<header>_inline.h` companion; a header without one may keep one or two such bodies |
 | `check_headers` | every C++ file opens with the Apache license header (years up to date) and carries no IDE `Created by` stamp; scripts and build files (`.py`, `.sh`, `.cmake`, `CMakeLists.txt`) carry `# Copyright ... CEA` and `# SPDX-License-Identifier: Apache-2.0`; the vendored headers, their upstream SPDX line; `scripts/check_headers.py --fix` repairs |
 | `check_raw_reads` | every raw read of a chunk buffer in the library says why it is safe |
 | `check_tracked` | every file the sources name (a quoted `#include`, a relative Python import, a CMake source or harness, a Markdown link) is tracked by git, not only present on disk |
 | `check_public_api` | the public headers and names are those `scripts/public_api.txt` lists: fails when one is added, moved, removed or renamed |
 | `check_format` | every C++ file of `chunk/`, `fast_allocators/` and `examples/` is as clang-format 23 leaves it (`scripts/check_format.py --fix` rewrites them); registered only when CMake finds that version |
-| `check_doxygen` | the Doxygen documentation builds without a warning; registered only when CMake finds Doxygen, skipped before 1.9 |
+| `check_doxygen` | the Doxygen documentation builds without a warning; registered only when CMake finds Doxygen, skipped before 1.9.8 |
 | `check_docs` | links, code names cited in the documents, English/French pairs, no history markers in comments, the files cited in comments exist |
 
 ## 3. Code rules
@@ -78,7 +110,8 @@ The source checks run with the others (`ctest -R check_`):
 - **No fixup commit is pushed.** A `fixup!`, `squash!` or `amend!` commit is squashed into its
   target before the push (`git rebase -i --autosquash origin/<branch>`): once published it can
   only stay. The CI refuses a push that brings one.
-- **clang-format** with the repository's `.clang-format`, on the lines you touch.
+- **clang-format** with the repository's `.clang-format`, on the whole file: `check_format` wants every
+  file as clang-format 23 leaves it.
 - **Names.** One convention, the standard library's for what it names and PascalCase for the
   types:
 

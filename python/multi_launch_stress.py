@@ -33,12 +33,21 @@ Two ways to name the binaries:
     <arch> is the machine (aarch64, x86_64): the build root is shared by
     both, so are the session directories.
 
+    A configuration compile_all.sh builds a few binaries of only
+    (omp-gnu-region-end, omp-gnu-automatic-phases: CONFIG_ONLY_VARIANTS,
+    bench_runner/settings.py) runs those, where --exec and --size are not given.
+
   --regen-ref regenerates the reference before the runs, with the vector
   (std::vector) check binary: in the current directory in the historical
   mode, in every build's binary directory under --builds -- each build's
   reference comes from its own compiler. With --only-checksum, that
   reference holds the checksums only (no data): a mismatch aborts the run,
-  a full reference is needed to locate it.
+  a full reference is needed to locate it. The vector binary's SHA-256 goes
+  into data_array_ORACLE_COMPLETE.marker beside the reference; without
+  --regen-ref, a build whose reference has no such marker, or another
+  binary's fingerprint in it, stops the script before the first run (a
+  reference from another compiler or other flags fails the checks in the
+  last bits); --allow-stale-ref makes it a warning.
 
   --pool ID (shrink_gui's "Nœuds" field: one batch job per node, the same
   command plus --pool=<the submission>): the jobs given the same ID share the
@@ -274,7 +283,8 @@ parser.add_argument(
     default=None,
     metavar="{zero,zero_or_value,zero_any,tbb_zero,tbb_zero_or_value,tbb_zero_any,all}[,...]",
     help="Variant(s) to run, comma-separated or 'all' (the six). Default: zero_or_value "
-         "and tbb_zero_or_value unless --all_exec is given. tbb_<variant>: the TBB bench "
+         "and tbb_zero_or_value unless --all_exec is given, or what a partly built "
+         "configuration has (omp-gnu-region-end...). tbb_<variant>: the TBB bench "
          "(shrink_bench_tbb_<variant>_<size>, std-backend builds made with "
          "CHUNK_WITH_TBB); a build without it is skipped for those, silently "
          "unless the variant is named here."
@@ -292,6 +302,10 @@ parser.add_argument("--numa-interleave", choices=list(_numa.MODES), default="aut
                     help="auto: launch under `numactl --interleave=<nodes>` when the run spans "
                          "2+ NUMA nodes (the CPU nodes of the cores it uses). off: never.")
 
+parser.add_argument("--run-timeout", type=float, default=6 * 3600, metavar="S",
+                    help="Kill a run still going after S seconds and stop on it as on a failed run "
+                         "(return code 124 in the summary): a deadlock, which would otherwise last until "
+                         "the job's time limit and leave no trace. 0: no limit. Default: 21600 (6 h)")
 parser.add_argument("--keep-stderr", action="store_true",
                     help="Keep the stderr of SUCCESSFUL runs as stderr_<run>_<build>_<exe>.txt "
                          "(default: removed; error_*.txt is kept for failed runs only).")
@@ -304,6 +318,14 @@ parser.add_argument("--pool", default=None, metavar="ID",
                          "or ID itself when it holds a /) and runs that index's build; the first "
                          "failure stops them all. Each job writes its own run directory "
                          "(suffixed with the job).")
+
+# No "regen" in this help either: the GUI's option filter matches flags AND help text.
+parser.add_argument("--allow-stale-ref", action="store_true",
+                    help="Run even when a build's reference files were not written by that "
+                         "build's current vector check binary (no completeness marker, or "
+                         "another binary's fingerprint in it): a warning instead of a refusal. "
+                         "A reference from another compiler or other flags differs in the last "
+                         "bits and fails the checks.")
 
 args = parser.parse_args()
 if args.peak_threads is not None and not args.min_threads <= args.peak_threads <= args.max_threads:
@@ -502,16 +524,21 @@ def _select_in_build(build_root, config):
     """--builds mode: bench_and_test.py's resolve_exe knows every layout a
     build directory may have (flat, examples/shrink_bench, the $arch level of
     the cluster), so the selection is the same wherever this runs."""
+    from bench_runner.settings import built_selection
+    # A configuration built with a few binaries only: those, not the defaults
+    # (zero_or_value in dyn), which it does not have. --exec / --size still narrow it.
+    pairs = built_selection(config, args.exec, args.size)
+    if pairs is None:
+        pairs = [(v, sz) for v in variants for sz in sizes]
     found, missing = [], []
-    for v in variants:
-        for sz in sizes:
-            exe = resolve_exe(build_root, config, f"{v}@{sz}", "check")
-            if exe:
-                found.append(exe)
-            elif v in _TBB_VARIANTS and not _tbb_named:
-                _tbb_absent.append(_shown(config, f"{v}_{sz}"))
-            else:
-                missing.append(_shown(config, f"{v}_{sz}"))
+    for v, sz in pairs:
+        exe = resolve_exe(build_root, config, f"{v}@{sz}", "check")
+        if exe:
+            found.append(exe)
+        elif v in _TBB_VARIANTS and not _tbb_named:
+            _tbb_absent.append(_shown(config, f"{v}_{sz}"))
+        else:
+            missing.append(_shown(config, f"{v}_{sz}"))
     return found, missing
 
 
@@ -599,8 +626,13 @@ def _pool_stop(why):
 
 def _ref_claim(build):
     """The pool's claim of a build's reference: its binary directory is shared
-    by the nodes, so is the oracle --regen-ref writes there."""
-    return "ref_" + (build or "cwd")
+    by the nodes, so is the oracle --regen-ref writes there. Named after the
+    physical build: a run-time mode (-have-aggressive-compression) runs in its
+    base build's directory, so the two share one reference and one claim."""
+    if not build:
+        return "ref_cwd"
+    from bench_runner.builds import physical_config
+    return "ref_" + physical_config(build_root, build)
 
 
 # --regen-ref under --pool: the builds whose reference another job claimed,
@@ -612,14 +644,17 @@ REF_WAIT_S = int(os.environ.get("CHUNK_POOL_REF_WAIT", 6 * 3600))   # a full-siz
 def _wait_ref(build):
     """Wait for the reference another job of the pool regenerates for @p
     build (its done marker), polling; False when the pool was stopped
-    meanwhile. Past REF_WAIT_S, this job gives up: the claimer died (time
-    limit, node lost) without stopping the pool, or is far too slow."""
+    meanwhile. This job gives up when the claimer died (time limit, node
+    lost) without stopping the pool, or is far too slow (REF_WAIT_S)."""
     claim = _ref_claim(build)
     label = build or os.path.basename(_bin_dir)
     t0, said = time.time(), False
     while not pool.marked(claim, "done"):
         if pool.stopped():
             return False
+        if pool.dead(claim):
+            sys.exit(f"❌ [pool] the reference for {label} was claimed by {pool.owner(claim)}, which gives no "
+                     "sign of life any more: giving up")
         if time.time() - t0 > REF_WAIT_S:
             sys.exit(f"❌ [pool] the reference for {label} was claimed by {pool.owner(claim) or 'another job'} "
                      f"and is still not regenerated after {REF_WAIT_S}s (no {pool.path(claim, 'done')}): "
@@ -633,6 +668,68 @@ def _wait_ref(build):
         print(f"✅ [pool] reference for {label} ready after {time.time() - t0:.0f}s")
     ref_pending.discard(build)
     return True
+
+# 🔏 Which binary wrote a reference: the completeness marker bench_and_test.py
+# writes beside its oracles (bench_runner/builds.py), with the SHA-256 of the
+# vector check binary. A reference from another binary of the build (another
+# compiler, other flags, a bench change) differs from what the current
+# binaries compute -- in the last bits for a codegen change -- and every check
+# run then aborts on it (GH200, 2026-12-08: omp-llvm against an older oracle,
+# errors of 1e-16..1e-10). Copied alone next to the binaries, without
+# bench_runner, the script uses the same format from the definitions below.
+try:
+    from bench_runner.builds import ORACLE_EXE_KEY, ORACLE_MARKER, exe_fingerprint, oracle_exe_fingerprint
+except ImportError:
+    import hashlib
+
+    ORACLE_MARKER = "data_array_ORACLE_COMPLETE.marker"
+    ORACLE_EXE_KEY = "exe-sha256: "
+
+    def exe_fingerprint(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        return h.hexdigest()
+
+    def oracle_exe_fingerprint(marker_path):
+        try:
+            with open(marker_path) as f:
+                for line in f:
+                    if line.startswith(ORACLE_EXE_KEY):
+                        return line[len(ORACLE_EXE_KEY):].strip()
+        except OSError:
+            pass
+        return None
+
+
+def _write_oracle_marker(ref_dir, vector_exe):
+    """The marker of a reference @p vector_exe has just written in full in
+    @p ref_dir, in bench_and_test.py's format (bench_runner/phases/check.py)."""
+    with open(os.path.join(ref_dir, ORACLE_MARKER), "w") as f:
+        f.write(f"generated by {vector_exe} (multi_launch_stress.py --regen-ref), "
+                f"{time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+        f.write(f"{ORACLE_EXE_KEY}{exe_fingerprint(vector_exe)}\n")
+
+
+def _stale_reference(build):
+    """Why @p build's reference cannot be trusted by its current binaries, or
+    None when it can (or cannot be checked: no vector check binary)."""
+    ref_dir = ref_dir_of[build] or os.getcwd()
+    if not glob.glob(os.path.join(ref_dir, "data_*.bin*")):
+        return f"no reference file (data_*.bin*) in {ref_dir}"
+    if vector_of[build] is None:
+        print(f"⚠️ {build or os.path.basename(os.path.abspath(ref_dir))}: no vector check binary, "
+              "the reference's origin is not checked")
+        return None
+    recorded = oracle_exe_fingerprint(os.path.join(ref_dir, ORACLE_MARKER))
+    if recorded is None:
+        return (f"no {ORACLE_MARKER} with the writer's fingerprint in {ref_dir} "
+                "(written before this check, by bench_and_test.py elsewhere, or interrupted)")
+    if recorded != exe_fingerprint(vector_of[build]):
+        return f"written by another vector binary than {vector_of[build]} (rebuilt since)"
+    return None
+
 
 # 🧬 Reference regeneration: the vector (std::vector) check binary writes the
 # data_array_* oracle the chunk binaries compare against. Once per build, in the
@@ -648,8 +745,18 @@ if args.regen_ref:
     # exercise, and at the top of the range its memory bandwidth, not its
     # thread count, is what bounds it.
     ref_threads = str(max(1, min(max_threads // 2, os.cpu_count() or 1)))
+    first_of_dir = {}  # directory -> the build whose reference this job wrote (or waits for) there
     for build in builds:
         ref_dir = ref_dir_of[build] or os.getcwd()
+        # A run-time mode shares its base build's directory, so its reference:
+        # written once, not removed and written again -- and, when another job
+        # of the pool writes it, waited for like the base build's.
+        first = first_of_dir.setdefault(os.path.realpath(ref_dir), build)
+        if first != build:
+            if first in ref_pending:
+                ref_pending.add(build)
+            print(f"🧬 Reference for {build}: {first}'s, in {ref_dir}")
+            continue
         if pool and not pool.claim(_ref_claim(build)):
             # Another job of the pool regenerates it: waited for before the
             # build's first run here, the other builds' references meanwhile.
@@ -660,6 +767,9 @@ if args.regen_ref:
         old = glob.glob(os.path.join(ref_dir, "data_*.bin*"))
         for f in old:
             os.remove(f)
+        # The marker goes too: it vouches for the files just removed.
+        if os.path.exists(os.path.join(ref_dir, ORACLE_MARKER)):
+            os.remove(os.path.join(ref_dir, ORACLE_MARKER))
         label = build or os.path.basename(os.path.abspath(ref_dir))
         print(f"🧬 Regenerating the reference for {label} in {ref_dir} "
               f"({len(old)} old file(s) removed, {ref_threads} threads)...")
@@ -680,9 +790,25 @@ if args.regen_ref:
             sys.exit(f"❌ Reference regeneration failed for {label} (return code {result.returncode}, "
                      f"see {log_name})")
         n_new = len(glob.glob(os.path.join(ref_dir, "data_*.bin*")))
+        _write_oracle_marker(ref_dir, vector_of[build])
         print(f"✅ Reference for {label}: {n_new} file(s) in {wall:.1f}s")
         if pool:
             pool.mark(_ref_claim(build), "done", f"{n_new} file(s)\n")
+elif not no_io:
+    # 🔏 The existing references, used as they are: each must come from its
+    # build's current vector binary (_stale_reference). Checked before the
+    # first run, not found out by a failure hours into the job.
+    stale = {}
+    for b in builds:
+        why = _stale_reference(b)
+        if why:
+            stale[b] = why
+    for b, why in stale.items():
+        print(f"{'⚠️' if args.allow_stale_ref else '❌'} reference of {b or 'the current directory'}: {why}")
+    if stale and not args.allow_stale_ref:
+        sys.exit(f"❌ {len(stale)} of {len(builds)} build(s) without a reference from their current "
+                 "vector binary: not started. Add --regen-ref to write them again (or "
+                 "--allow-stale-ref to run against them anyway).")
 
 # 📄 Summary CSV
 summary_file = "timings_summary.csv"
@@ -824,11 +950,13 @@ for i in _run_indices():
             # cwd: the build's own directory under --builds (its oracle lives
             # there), the current directory otherwise (None).
             if no_io:
-                result = subprocess.run(numa_prefix + [exe] + MODE_ARGS, check=False, env=env, cwd=ref_dir_of[build])
+                result = subprocess.run(numa_prefix + [exe] + MODE_ARGS, check=False, env=env, cwd=ref_dir_of[build],
+                                        timeout=args.run_timeout or None)
             else:
                 with open(stdout_file, "w") as stdout, open(stderr_file, "w") as stderr:
                     result = subprocess.run(numa_prefix + [exe] + MODE_ARGS, check=False, stdout=stdout,
-                                            stderr=stderr, env=env, cwd=ref_dir_of[build])
+                                            stderr=stderr, env=env, cwd=ref_dir_of[build],
+                                            timeout=args.run_timeout or None)
 
             wall_seconds = time.perf_counter() - t0
             returncode = result.returncode
@@ -870,7 +998,8 @@ for i in _run_indices():
 
         except Exception as e:
             wall_seconds = time.perf_counter() - t0
-            print(f"⚠️ Exception during run {i+1}/{n} for {exe_label}: {e} (elapsed {wall_seconds:.3f}s)")
+            code = 124 if isinstance(e, subprocess.TimeoutExpired) else -1     # 124: as timeout(1)
+            print(f"❌ Exception during run {i+1}/{n} for {exe_label}: {e} (elapsed {wall_seconds:.3f}s)")
             with open(summary_file, "a", newline="") as csvf:
                 writer = csv.writer(csvf)
                 writer.writerow([
@@ -879,8 +1008,9 @@ for i in _run_indices():
                     exe_tag,
                     exe_threads,
                     f"{wall_seconds:.6f}",
-                    -1,
+                    code,
                     "" if no_io else stdout_file,
                     "" if no_io else stderr_file
                 ] + _node_col)
-            break
+            _pool_stop(f"run {i + 1}/{n}, {exe_label}, {e}")
+            sys.exit(code if code > 0 else 1)

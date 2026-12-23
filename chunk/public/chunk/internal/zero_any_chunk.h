@@ -16,7 +16,6 @@
 
 #pragma once
 
-#include <cstddef>     // std::size_t
 #include <cstdint>     // uint32_t / uintptr_t (the ring-log chunk id)
 #include <tuple>       // the candidate-list entries
 #include <type_traits> // std::is_same_v (concurrent-ops base)
@@ -35,9 +34,8 @@
 #include "chunk/internal/second_value_chunk_base.h" // SecondValueChunkBase
 #include "chunk/internal/chunk_stats.h"             // inc_chunk_write
 
-#include "chunk/internal/chunk_tuples.h"    // ZeroAnyCompOf, CandidateList
-#include "chunk/internal/immortal.h"        // Immortal / LazyImmortal: statics safe for global arrays
-#include "chunk/internal/chunk_array_new.h" // chunk_array_new::init_chunks (init_chunks_const_val)
+#include "chunk/internal/chunk_tuples.h" // ZeroAnyCompOf, CandidateList
+#include "chunk/internal/immortal.h"     // Immortal / LazyImmortal: statics safe for global arrays
 
 
 namespace shrink_array
@@ -62,11 +60,10 @@ class TypeState;
 namespace zero_any
 {
 
-// ─── Concurrent (OMP) chunk operations extracted from zero_any ──────────────
-// CRTP policy base with the lock-free CAS operations of OpenMP builds only: zero_any inherits it
-// through the OpenMP specialisation of zero_any::ChunkThreadPolicy, so in a serial build the methods do not
-// exist. Reaches zero_any's bases via self() (Base = SecondValueChunkBase, Holder = SecondValueRegistry).
-/// @brief zero_any's lock-free CAS operations on `values` (OpenMP builds only).
+// ─── Threaded-only lock-free CAS operations of zero_any ─────────────────────
+// Inherited through the threaded specialisation of zero_any::ChunkThreadPolicy;
+// reaches zero_any's bases via self().
+/// @brief zero_any's lock-free CAS operations on `values` (threaded builds only).
 template <typename T, typename Derived>
 class ChunkConcurrentOps
 {
@@ -82,12 +79,17 @@ class ChunkConcurrentOps
 
   protected:
     /// @brief Publish @p values_loc as this chunk's buffer, expecting the
-    ///        chunk to still be compressed to the constant the caller saw
-    ///        (@p expected_second_value: the second value, else the first).
-    /// @return true when the swap FAILED (someone else materialised the chunk
-    ///         first; the caller recycles @p values_loc), the convention of
-    ///         ChunkBase::compare_and_swap_gen().
-    [[nodiscard]] bool compare_and_swap(T* values_loc, bool expected_second_value) noexcept;
+    ///        chunk to still hold @p expected, the constant the caller filled
+    ///        @p values_loc from (loaded BEFORE the fill).
+    /// @param values_loc the buffer to publish, already filled from @p expected
+    /// @param expected the constant the chunk must still point at: the first
+    ///        value's buffer or a second value's shared array
+    /// @param expected_second_value whether @p expected is a second value (the
+    ///        check builds' invariant and the ring log only)
+    /// @return true when the swap FAILED (the chunk left @p expected: someone
+    ///         else materialised it; the caller recycles @p values_loc), the
+    ///         convention of ChunkBase::compare_and_swap_gen().
+    [[nodiscard]] bool compare_and_swap(T* values_loc, T* expected, bool expected_second_value) noexcept;
 
   private:
     static constexpr bool is_not_bool = !std::is_same_v<T, bool>;
@@ -121,8 +123,7 @@ class ChunkConcurrentOps
     }
 };
 
-// Read-side counterpart of zero_any::ChunkConcurrentOps: lock-free classification of `values`. Needed in
-// every build, so mixed into zero_any UNCONDITIONALLY (not gated on threaded).
+// Lock-free classification of `values`. Needed in every build, mixed in UNCONDITIONALLY.
 /// @brief zero_any's lock-free reads of its constant state (first_value / second_value / written), every build.
 template <typename T, typename Derived>
 class ChunkStateQueries
@@ -136,10 +137,9 @@ class ChunkStateQueries
     [[nodiscard]] bool is_second_value() const noexcept;
 
     /// @brief is_second_value() asked of a pointer the caller already loaded.
-    /// @details element_at() must test and read the SAME load: asking the chunk
-    ///          loads `values` a second time, and a compressor claiming it in
-    ///          between swaps that pointer for a region identifier, which the
-    ///          read then indexes as a buffer.
+    /// @details element_at() must test and read the SAME load: a compressor claiming
+    ///          the chunk in between swaps the pointer for a region identifier, which
+    ///          the read would index as a buffer.
     [[nodiscard]] bool is_second_value_ptr_of(const T* ptr) const noexcept;
 
     /**
@@ -147,9 +147,7 @@ class ChunkStateQueries
      *        read from the registry, for a pointer the caller already loaded.
      *
      * @pre @p ptr satisfies is_second_value_ptr_of().
-     * @details Used by ChunkBase::element_at(). Must NOT dereference @p ptr (it names
-     *          an identifier, not a buffer): id_of_ptr() is arithmetic, value_of_id()
-     *          one load of the value table.
+     * @details Must NOT dereference @p ptr (it names an identifier, not a buffer).
      */
     [[nodiscard]] T second_value_from_ptr(const T* ptr) const noexcept;
 
@@ -203,14 +201,11 @@ class ChunkStateQueries
 };
 
 /**
- * @brief zero_any's OpenMP-only surface: per-thread materialisation and clearing.
+ * @brief zero_any's threaded-only surface: per-thread materialisation and clearing.
  *
- * @details A serial build has no thread ranks, no CAS window and no in-flight
- *          compression to wait out, so it materialises and clears a chunk
- *          differently; each specialisation below declares exactly the verbs
- *          its mode has -- the technique of ChunkThreadPolicy / zero_or_value::ChunkThreadPolicy.
- *          The OpenMP specialisation also carries the CAS operations
- *          (zero_any::ChunkConcurrentOps).
+ * @details A serial build has no thread ranks, CAS window nor in-flight
+ *          compression, so each specialisation declares exactly the verbs of its
+ *          mode. The threaded one also carries zero_any::ChunkConcurrentOps.
  *
  *          Sits between zero_any and SecondValueChunkBase in the inheritance chain.
  *
@@ -230,15 +225,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
     using Base::is_bool;
     using Base::is_not_bool;
     using Base::values_;
-
-    /// @brief Array-new for chunks: allocates and points every chunk at the
-    ///        first constant (init_chunks_const_val).
-    /// @warning `new zero_any::Chunk<T>[n]` runs the DEFAULT CONSTRUCTORS after this, overwriting
-    ///          that initialisation; it pays off only for a placement-new array. Nothing in
-    ///          the library array-news a chunk (zero::Array* hold a std::vector).
-    void* operator new[](std::size_t sz);
-    /// @brief Matching array-delete.
-    void operator delete[](void* ptr);
 
     /*!
      * \brief Materialise this chunk's buffer (allocate + fill + CAS-publish),
@@ -266,17 +252,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
     void create_value_bool(bool need_set_second_value)
     {
         create_value_bool(need_set_second_value, get_thr_rank_fast());
-    }
-
-    /*!
-     * \brief Compress this chunk back to a constant, if it is materialised.
-     * \param const_slot     Slot of the per-chunk type table to update.
-     * \param second_value_slot The chunk's second-value slot.
-     * \param thr_rank         Rank whose pool receives the released buffer.
-     */
-    void clear(ConstSlot* const_slot, SecondValueRef<T> second_value_slot, int thr_rank)
-    {
-        Base::clear_impl(std::nullopt, thr_rank, const_slot, second_value_slot);
     }
 
     /*!
@@ -331,18 +306,6 @@ class ChunkThreadPolicy : public SecondValueChunkBase<T, Derived>, public ChunkC
      *      writer, no pass, no reader): the refill's source.
      */
     void release_buffer(ConstSlot* const_slot, SecondValueRef<T> second_value_slot, int thr_rank);
-
-  private:
-    /// @brief Point @p count freshly allocated chunks at the first constant.
-    /// @details Parallel past 500 chunks, and only when called from OUTSIDE a
-    ///          parallel region (inside one it stays on the calling thread: an
-    ///          allocation is made by one thread, and an orphaned `omp for`
-    ///          would hang waiting for the others). Shared by the three
-    ///          variants -- chunk_array_new::init_chunks.
-    static void init_chunks_const_val(Derived* chunks, std::size_t count) noexcept
-    {
-        chunk_array_new::init_chunks(chunks, count, [](Derived& chunk) { chunk.init_after_constructor(); });
-    }
 };
 
 /**
@@ -380,9 +343,9 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
     void create_value_bool(bool need_set_second_value);
 
     /*!
-     * \brief The full type-2 clear (find_or_set path), so the sequential
-     *        compression can register a second_value exactly like the OpenMP path.
-     *        thr_rank is 0 with OpenMP off.
+     * \brief The full type-2 clear (find_or_register_second_value() path), so the sequential
+     *        compression can register a second_value exactly like the threaded path.
+     *        thr_rank is 0 in a serial build.
      */
     void compress_to_constant(int               const_index,
                               ConstSlot*        const_slot,
@@ -394,7 +357,7 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
     /// @brief Compress to the FIRST constant and forget the second value, if materialised.
     void clear(ConstSlot* const_slot, SecondValueRef<T> second_value_slot);
 
-    /// @brief Unconditional twin of clear(char*, T*): no written() test.
+    /// @brief Unconditional twin of clear(ConstSlot*, SecondValueRef<T>): no written() test.
     void compress_to_first(ConstSlot* const_slot, SecondValueRef<T> second_value_slot);
 
     /// @brief Release the buffer outright (no rank pool) and point at a constant.
@@ -409,11 +372,8 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
  * @brief The body of zero_any::Chunk, shared by the zero_any family
  *        (chunk_traits.h): a member's chunk class derives from
  *        ChunkImpl<T, itself>.
- * @details Everything that names the chunk type names Derived: the candidate
- *          lists, the manager (ChunkTraits<Derived>::ManagerType) and the proxy
- *          (Base::ProxyType) are per chunk type, so a member gets its own.
- *          zero_any::Chunk<T> derives from ChunkImpl<T, Chunk<T>> and adds
- *          nothing.
+ *        Everything that names the chunk type names Derived, so each member has
+ *        its own candidate lists, manager and proxy.
  * @tparam T       Element type.
  * @tparam Derived The member's chunk class.
  */
@@ -444,11 +404,10 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     using Holder = SecondValueRegistry<T>;
 
-    // block_clear / compress_to_constant / clear / create_value* live on
+    // block_clear / compress_to_constant / create_value* live on
     // zero_any::ChunkThreadPolicy, one specialisation per mode (see above). Both declare
     // these names; the in-class bodies below call them unqualified.
     using ThreadPolicy::block_clear;
-    using ThreadPolicy::clear;
     using ThreadPolicy::compress_to_constant;
     using ThreadPolicy::create_value;
     using ThreadPolicy::create_value_bool;
@@ -512,24 +471,20 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
         *const_slot = const_slot_of(const_index);
     }
 
-    /**
-     * @brief Initialize values depending on constant type
-     * @param const_slot Pointer to constant type indicator
-     */
-    /// @param second_value_slot The chunk's second-value slot: the array to
-    ///        point at when the type says second_value is found by value in the
-    ///        registry (there is no per-chunk copy of it). May be null when
-    ///        the type is first_value.
+    /// @brief Point `values` at the constant the chunk's type slot names.
+    /// @param const_slot The chunk's type slot.
+    /// @param second_value_slot The chunk's second-value slot: when the type is
+    ///        second_value, the shared slot is found in the registry by this value.
+    ///        May be null when the type is first_value.
     void init_values_const_val(const ConstSlot* const_slot, SecondValueRef<T> second_value_slot) noexcept;
 
     /// @brief Get reference to the chunk manager (static access)
     /// @return Reference to the Manager static instance
-    ///
     static auto& get_manager() noexcept
     {
-        // Do not use a function-local static (lazy Meyers singleton): its first init can
-        // happen from compress() inside an OpenMP region and deadlock threads on
-        // __cxa_guard_acquire. The inline static member is built before any thread.
+        // Not a function-local static: its first init could happen inside an OpenMP region
+        // and deadlock on __cxa_guard_acquire. A LazyImmortal: built at the first access, under
+        // its own mutex (immortal.h).
         return *s_manager_;
     }
 
@@ -547,7 +502,7 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     /// @brief alloc_chunk(), per-thread variant.
     /// @param second_value_slot The second value to fill from.
-    /// @param thr_rank Calling thread's rank (OpenMP builds; ignored in serial
+    /// @param thr_rank Calling thread's rank (threaded builds; ignored in serial
     ///        builds).
     void alloc_chunk(SecondValueRef<T> second_value_slot, [[maybe_unused]] int thr_rank);
 
@@ -561,11 +516,12 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     static void compress_sweep_rank(int thr, bool apply);
 
     /// @brief Does that pass also sweep, serially, the ranks past the team?
-    ///        Only the OpenMP non-OMPT apply pass, which drains with
-    ///        make_block_compression().
+    ///        The passes that empty the lists: every OMPT pass
+    ///        (compress_rank_queue()), and without OMPT the apply pass, which
+    ///        drains with make_block_compression().
     [[nodiscard]] static constexpr bool compress_sweep_mops_up(bool apply) noexcept
     {
-        return build_config::threaded && chunk_config::not_use_compression_with_ompt && apply;
+        return build_config::threaded && (chunk_config::use_compression_with_ompt || apply);
     }
     static bool has_queued(int max_thr);
 
@@ -584,10 +540,9 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     static void compress_rank_queue(int thr, bool apply);
 
-    // Chunk geometry is PER ENTRY in dynamic builds: every queued tuple carries the owning
-    // array's chunk size (field <3>, from push_candidate). The scan bounds come from
-    // that field. Do not add a `= static_chunk_size` default: it would scan only the first
-    // static_chunk_size values of a wider chunk, declare it constant and destroy the rest.
+    // Chunk geometry is PER ENTRY in dynamic builds (field <3> of the queued tuple). Do
+    // not add a `= static_chunk_size` default: it would scan a wider chunk partially,
+    // declare it constant and destroy the rest.
     static void classify_rank_candidates(int                   thr,
                                          CandidateTuples&      compressible_to_first,
                                          CandidateValueTuples& compressible_to_second,
@@ -603,8 +558,8 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     static inline constinit internal::LazyImmortal<Manager> s_manager_;
 };
 
-/// @brief Chunk of values compressible to the first constant or to a second constant shared through the
-///        SecondValueRegistry registry, detected automatically. All of it is ChunkImpl's, shared by the
+/// @brief Chunk of values compressible to the first constant or to a second constant shared through
+///        SecondValueRegistry, detected automatically. All of it is ChunkImpl's, shared by the
 ///        zero_any family.
 /// @tparam T Element type.
 template <typename T>

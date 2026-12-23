@@ -19,7 +19,7 @@
 #include <algorithm>   // std::min, std::copy_n, std::ranges::fill (the resize copy)
 #include <cstdlib>     // std::abort (debug stubs)
 #include <iostream>    // std::cerr (debug stubs)
-#include <memory>      // std::unique_ptr, std::addressof (operator=: operator& is deleted)
+#include <memory>      // std::unique_ptr, std::shared_ptr, std::addressof (operator=: operator& is deleted)
 #include <type_traits> // std::is_same_v
 #include <utility>     // std::pair, std::swap
 #include <vector>      // std::vector
@@ -45,6 +45,7 @@
 #include "chunk/internal/stable_table.h"                // StableTable: the outer per-array tables
 #include "chunk/internal/cold_path_lock.h"              // registry_mutex (zero_any::PointerMap)
 #include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/compress_only_filter.h"        // CompressOnlyFilter: compress_only_filters
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, resize_filled, for_each_chunk
 #include "chunk/internal/same_value.h"                  // same_value
 
@@ -69,9 +70,9 @@ template <typename T>
 class Chunk;
 
 /**
- * @brief Registry mapping array keys (pointers) to their table number, for
- *        zero_any: a linear-scan vector while small, switching once and for all
- *        to a hash map past SmallN entries.
+ * @brief Registry mapping array keys (pointers) to their table number: a
+ *        linear-scan vector, switching once and for all to a hash map past
+ *        SmallN entries.
  * @tparam ChunkT Chunk type of the registered arrays: the keys are arrays of
  *         ChunkT (zero_any::Chunk<T>, or another member of the zero_any family).
  * @tparam SmallN Entry count past which the hash map is used.
@@ -100,10 +101,9 @@ class PointerMap
 
     /**
      * @brief Remove the entry for `key`, if present. Idempotent. Must be called
-     *        when an array is destroyed: a later array at the same address (stack
-     *        arrays, e.g. rechunk_to's tmp) would otherwise get the stale array_id
-     *        from get_array_id() (FIRST match in phase "small") and read another
-     *        array's metadata.
+     *        when an array is destroyed: a later array at the same address would
+     *        otherwise get the stale array_id (FIRST match in phase "small") and
+     *        read another array's metadata.
      * @param key Key to remove.
      */
     void erase(Key key) noexcept;
@@ -117,9 +117,8 @@ class PointerMap
     void insert(Key key, int array_id);
 
     /**
-     * @brief Re-map an EXISTING key to a new array_id, in place. Do not use insert()
-     *        for this: in phase "small" it appends a duplicate, and get_array_id()
-     *        returns the stale first match.
+     * @brief Re-map an EXISTING key to a new array_id, in place. Not insert(): in
+     *        phase "small" it appends a duplicate, and the stale first match wins.
      * @param key Key to update.
      * @param new_array_id New table number.
      * @return false if the key was not present (caller error); true otherwise.
@@ -127,8 +126,7 @@ class PointerMap
     bool set_array_id(Key key, int new_array_id) noexcept;
 
     /**
-     * @brief Swap the array_id values of two existing keys (rechunk_to's array swap,
-     *        where two arrays exchange storage and identities).
+     * @brief Swap the array_id values of two existing keys (rechunk_to's array swap).
      * @param key_a First key.
      * @param key_b Second key.
      * @return true if both keys were found (and swapped); false otherwise.
@@ -151,19 +149,11 @@ class PointerMap
 
 } // namespace zero_any
 
-/*!
- * \brief zero_any::ProxySpec: static per-array, per-chunk second-value storage for zero_any::Proxy
- *        (indexed array_second_value[array_id][chunk_index]), so the proxy never manages
- *        the container itself.
- *
- * \tparam T Type of the second value stored in the chunk.
- */
-
 /// @brief Reallocate @p ptr from @p old_size to @p new_size elements,
 ///        keeping the first min(old_size, new_size).
 /// @warning Elements [old_size, new_size) are left INDETERMINATE: the caller
-///          fills them (zero_any::ProxySpec<bool>::resize does). Default-initialised on
-///          purpose: a zero-fill would be overwritten by the copy and the fill.
+///          fills them (as zero_any::ProxySpec<bool>::resize). No zero-fill: it
+///          would be overwritten.
 template <typename T>
 void realloc_unique(std::unique_ptr<T[]>& ptr, std::size_t old_size, std::size_t new_size)
 {
@@ -180,29 +170,29 @@ void realloc_unique(std::unique_ptr<T[]>& ptr, std::size_t old_size, std::size_t
 namespace zero_any
 {
 
-/// @brief Per-table, per-chunk second-value storage used by zero_any::Proxy (see the description above realloc_unique).
+/// @brief Static second-value storage of zero_any::Proxy, indexed
+///        array_second_value[array_id][chunk_index].
+/// @tparam T Type of the second value stored in the chunk.
 template <typename T, typename Derived, typename ChunkT>
 class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
 {
   public:
     using SecondValueBase = SecondValueProxyBase<Derived, T, ChunkT>;
 
-    /// @brief What a slot holds: the value, or for a wide T the identifier
-    ///        of its shared array (SecondValueTraits) -- 4 bytes per chunk
-    ///        instead of 8 or 16.
+    /// @brief What a slot holds: the value, or for a wide T the identifier of its
+    ///        shared array (SecondValueTraits), 4 bytes per chunk.
     using SecondValueSlotT = SecondValueTraits<T>::SlotT;
 
-    /// @brief One array's slots, one per chunk: same element type, filled by
-    ///        a team for a large array (resize_filled).
+    /// @brief One array's slots, one per chunk; filled by a team for a large array.
     using SecondValueRowT = parallel_storage_init::NoInitVector<SecondValueSlotT>;
 
     using SecondValueBase::SecondValueBase;
 
     /*!
-     * \brief Retrieves a pointer to a specific second value in the chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
-     * \return Pointer to the second value.
+     * \brief Returns a reference to a chunk's second value.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
+     * \return Reference to the second value (SecondValueRef).
      */
     [[nodiscard]] static SecondValueRef<T> get_array_second_value(int array_id, int chunk_index) noexcept
     {
@@ -210,8 +200,8 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
     }
 
     /*!
-     * \brief Retrieves the vector of second values for a specific arr.
-     * \param array_id Index of the arr.
+     * \brief Retrieves the vector of second values for a specific array.
+     * \param array_id Index of the array.
      * \return Reference to the vector of second values.
      */
     [[nodiscard]] static SecondValueRowT& get_array_second_value(int array_id) noexcept
@@ -219,17 +209,16 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
         return array_second_value[static_cast<std::size_t>(array_id)];
     }
 
-    /// @brief How many rows there are: one per array_id ever handed out. A
-    ///        released row is empty (clear()).
+    /// @brief Number of rows: one per array_id, taken or free (released: empty).
     [[nodiscard]] static std::size_t second_value_row_count() noexcept
     {
         return array_second_value.size();
     }
 
     /*!
-     * \brief Sets a specific second value in a array and chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
+     * \brief Sets a specific second value for an array and chunk.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
      * \param value Value to assign.
      */
     static void set(int array_id, int chunk_index, InT<T> value)
@@ -251,12 +240,12 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
      * \brief Resizes the number of chunks in a specific array and initializes values to zero.
      * \param array_count Index of the array to resize.
      * \param chunk_count_old Number of chunks before the resize.
-     * \param chunk_count New number of chunks in the arr.
+     * \param chunk_count New number of chunks in the array.
      */
     static void resize(int array_count, int chunk_count_old, int chunk_count);
 
     /*!
-     * \brief Clears all second values in a specific arr.
+     * \brief Clears all second values in a specific array.
      * \param array_id Index of the array to clear.
      */
     static void clear([[maybe_unused]] int array_id);
@@ -269,14 +258,20 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, ChunkT>
      * Indexed as array_second_value[array_id][chunk_index].
      */
     static inline constinit internal::Immortal<internal::StableTable<SecondValueRowT>> array_second_value_storage_{};
-    static inline internal::StableTable<SecondValueRowT>& array_second_value = array_second_value_storage_.value;
+    static internal::StableTable<SecondValueRowT>& array_second_value; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T, typename Derived, typename ChunkT>
+internal::StableTable<typename ProxySpec<T, Derived, ChunkT>::SecondValueRowT>&
+    ProxySpec<T, Derived, ChunkT>::array_second_value =
+        ProxySpec<T, Derived, ChunkT>::array_second_value_storage_.value;
 
 } // namespace zero_any
 
 /*!
  * \brief Specialization of zero_any::ProxySpec for bool: one flag per chunk in a plain
- *        unique_ptr<bool[]> row per arr.
+ *        unique_ptr<bool[]> row per array.
  */
 
 namespace zero_any
@@ -302,10 +297,10 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     }
 
     /*!
-     * \brief Retrieves a pointer to a specific second value in the chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
-     * \return Pointer to the second value.
+     * \brief Returns a reference to a chunk's second value.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
+     * \return Reference to the second value (SecondValueRef).
      */
     [[nodiscard]] static SecondValueRef<bool> get_array_second_value(int array_id, int chunk_index) noexcept
     {
@@ -313,8 +308,8 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     }
 
     /*!
-     * \brief Retrieves the vector of second values for a specific arr.
-     * \param array_id Index of the arr.
+     * \brief Retrieves the vector of second values for a specific array.
+     * \param array_id Index of the array.
      * \return Reference to the vector of second values.
      */
     [[nodiscard]] static std::unique_ptr<bool[]>& get_array_second_value(int array_id) noexcept
@@ -323,9 +318,9 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     }
 
     /*!
-     * \brief Sets a specific second value in a array and chunk.
-     * \param array_id Index of the arr.
-     * \param chunk_index Index of the chunk within the arr.
+     * \brief Sets a specific second value for an array and chunk.
+     * \param array_id Index of the array.
+     * \param chunk_index Index of the chunk within the array.
      * \param value Value to assign.
      */
     static void set(int array_id, int chunk_index, bool value) noexcept
@@ -346,13 +341,13 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
     /*!
      * \brief Resizes the number of chunks in a specific array and initializes values to zero.
      * \param array_count Index of the array to resize.
-     * \param chunk_count_old Old number of chunks in the arr.
-     * \param chunk_count New number of chunks in the arr.
+     * \param chunk_count_old Old number of chunks in the array.
+     * \param chunk_count New number of chunks in the array.
      */
     static void resize(int array_count, int chunk_count_old, int chunk_count);
 
     /*!
-     * \brief Clears all second values in a specific arr.
+     * \brief Clears all second values in a specific array.
      * \param array_id Index of the array to clear.
      */
     static void clear([[maybe_unused]] int array_id)
@@ -370,16 +365,20 @@ class ProxySpec<bool, Derived, ChunkT> : public SecondValueProxyBase<Derived, bo
      * Indexed as array_second_value[array_id][chunk_index].
      */
     static inline constinit internal::Immortal<internal::StableTable<std::unique_ptr<bool[]>>>
-                                                                  array_second_value_storage_{};
-    static inline internal::StableTable<std::unique_ptr<bool[]>>& array_second_value =
-        array_second_value_storage_.value;
+                                                           array_second_value_storage_{};
+    static internal::StableTable<std::unique_ptr<bool[]>>& array_second_value; // defined below the class (nvc++)
 };
+
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename Derived, typename ChunkT>
+internal::StableTable<std::unique_ptr<bool[]>>& ProxySpec<bool, Derived, ChunkT>::array_second_value =
+    ProxySpec<bool, Derived, ChunkT>::array_second_value_storage_.value;
 
 } // namespace zero_any
 
 /**
- * @brief Policy to handle Fast Block Compression specific logic for zero_any::Proxy.
- * Encapsulates per-thread list management and trigger logic.
+ * @brief Fast-block-compression logic of zero_any::Proxy: per-thread candidate
+ *        lists and triggers.
  */
 
 namespace zero_any
@@ -401,7 +400,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived, ChunkT>
 
     using BaseSpec::BaseSpec;
 
-    // --- per-thread candidate list plumbing (OpenMP only) -----------------
+    // --- per-thread candidate list plumbing (threaded only) ---------------
     template <typename Lambda>
     void execute_simple_operation_async(auto* ctx, Lambda operation);
 
@@ -464,12 +463,11 @@ namespace zero_any
 
 /**
  * @brief Body of the proxy to one element of a zero_any-family chunk
- *        (zero_any::Proxy, and later pattern::Proxy).
+ *        (zero_any::Proxy, pattern::Proxy).
  *
- * Reads/writes one slot of a ChunkT, with fast-path/slow-path locking around
- * compression, and manages the per-chunk metadata (second values, type-of-constant
- * flags, compression bookkeeping). The tables are static members: one set per
- * instantiation, so per member of the family.
+ * Reads/writes one slot, with fast-path/slow-path locking around compression,
+ * and manages the per-chunk metadata. The tables are static: one set per member
+ * of the family.
  *
  * @tparam T Element type.
  * @tparam Derived The final proxy type (CRTP), e.g. zero_any::Proxy<T>.
@@ -493,16 +491,15 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     friend BaseFastCompPolicy;
     friend Derived; // pattern::Proxy widens pre_check_mark_for_compression() (its completion rule)
 
-    // Qualified: an unqualified friend template would declare a new
-    // zero_any::ProxyBaseFastCompPolicy, and make_proxy_with_info's requires
-    // checks on the private setters would then fail silently.
+    // Qualified: unqualified, this would declare a new zero_any template, and
+    // make_proxy_with_info's requires checks on the private setters would fail silently.
     template <typename, typename, typename, bool>
     friend class shrink_array::ProxyBaseFastCompPolicy;
 
     /**
      * @brief Construct the proxy of element @p elem_offset of @p chunk.
-     * @param values reference to array pointer (atomic in OpenMP builds)
-     * @param elem_offset index within array
+     * @param values reference to the chunk's values pointer (atomic in threaded builds)
+     * @param elem_offset index within the chunk
      * @param chunk owning chunk
      */
     explicit ProxyImpl(BaseFastCompPolicy::ValuesTypeRef values, int elem_offset, ChunkT& chunk) noexcept
@@ -528,10 +525,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     }
 
     /**
-     * @brief Proxy-to-proxy assignment, `a[i] = b[j]`: read @p from's value
-     *        through operator T() (the gated read), then write it through
-     *        assign_impl() -- Proxy::operator='s meaning. The final class
-     *        forwards its own copy assignment here.
+     * @brief Proxy-to-proxy assignment, `a[i] = b[j]`: a gated read of @p from,
+     *        then a write through assign_impl().
      * @param from Proxy to read the value from.
      * @return *this.
      */
@@ -550,7 +545,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     void set_array_id() noexcept;
 
     /**
-     * @brief Initialize per-chunk pointers for this proxy (must call set_array_id first).
+     * @brief Resolve array_id (set_array_id()), then this proxy's per-chunk pointers.
      */
     void set_info_on_chunk() noexcept;
 
@@ -558,8 +553,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     void set_second_value_slot() noexcept;
 
     /// @brief The second-value slot of this proxy's chunk, where a motif chunk
-    ///        keeps its offset (has_motif_state_v members only). Does not arm
-    ///        anything: array_id is looked up when the proxy has not resolved it.
+    ///        keeps its offset. Arms nothing: array_id is looked up if unresolved.
     [[nodiscard]] const T* motif_offset_slot() const noexcept
         requires has_motif_state_v<ChunkT>
     {
@@ -567,8 +561,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
         return BaseSpec::get_array_second_value(arr, chunk_index_).slot;
     }
 
-    /// @brief This proxy's array index (ProxyBase::get_array_id(), re-exported
-    ///        past the policy layers).
+    /// @brief This proxy's array index, re-exported past the policy layers.
     [[nodiscard]] int get_array_id() const noexcept
     {
         return Base::get_array_id();
@@ -581,7 +574,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     static void resize_chunk_tables(int array_count);
 
     /**
-     * @brief Resize per-array per-chunk containers for a given arr.
+     * @brief Resize the per-chunk containers of a given array.
      * @param array_id array index
      * @param chunk_count_old previous chunk count for the array
      * @param chunk_count new chunk count for the array
@@ -592,7 +585,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     static void resize_chunk_tables(int array_id, int chunk_count_old, int chunk_count);
 
     /**
-     * @brief Clear per-chunk arrays for a arr.
+     * @brief Release the per-chunk tables of an array.
      * @param array_id array index
      */
     static void clear_chunk_tables(int array_id);
@@ -602,8 +595,28 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      */
     static inline constinit internal::Immortal<internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>>
         const_slots_storage_{}; ///< type-of-constant flags
-    static inline internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>& const_slots =
-        const_slots_storage_.value;
+    static internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>&
+        const_slots; // defined below the class (nvc++)
+
+    /// @brief A row of compress_only_filters: the array's CompressOnly list, null for none.
+    ///        Shared: a copy of the array, and the re-chunk's temporary, take the same list.
+    using CompressOnlyRow = std::shared_ptr<const internal::CompressOnlyFilter<T>>;
+
+    /**
+     * @brief Per-array row: the second values the array's constructor allowed
+     *        (zero_any::Array(n, CompressOnly)), null when any value is.
+     * @details Written by the array's owner at its sequential points; read by the
+     *          passes that make a chunk a second-value chunk.
+     */
+    static inline constinit internal::Immortal<internal::StableTable<CompressOnlyRow>> compress_only_storage_{};
+    static internal::StableTable<CompressOnlyRow>& compress_only_filters; // defined below the class (nvc++)
+
+    /// @brief Whether array @p array_id may compress a chunk to @p value (its CompressOnly list).
+    [[nodiscard]] static bool allows_second_value(int array_id, InT<T> value) noexcept
+    {
+        const CompressOnlyRow& row = compress_only_filters[static_cast<std::size_t>(array_id)];
+        return row == nullptr || row->allows(value);
+    }
 
     /**
      * @brief Mapping from pointer to array information for chunk lookup.
@@ -663,8 +676,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
 
     /// @brief Materialise this proxy's chunk with the constant it was compressed to
     ///        (first value, or @p second_value_slot). Not for bool.
-    /// @note Dynamic geometry: allocates from THIS array's chunk-size pool, whatever
-    ///       the calling thread's ambient size.
+    /// @note Dynamic geometry: allocates from THIS array's chunk-size pool.
     void create_value(SecondValueRef<T> second_value_slot) const noexcept;
 
     /// @brief create_value() for bool, whose second value is the chunk flag itself.
@@ -685,18 +697,20 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
      * @return true if the chunk should be marked for compression
      *
      * @details Beyond the shared predicate (a write of one of the two constants
-     *          over something else), zero_any queues two writes of its own:
+     *          over something else), zero_any queues writes of its own:
      *          - discover: any non-first value on a chunk with no second value yet;
      *          - leave: old == second, new is neither constant. The chunk may be
      *            turning uniform at a third value W, which the pass compresses
-     *            (classify_candidate scans against values[0]). Without this
-     *            clause a chunk once compressed to V, later uniformly W, is never
-     *            queued again until it passes through first_value.
+     *            (classify_candidate scans against values[0]);
+     *          - elsewhere (types with the filter below: scalars, and part by part
+     *            std::complex, std::array, CHUNK_VALUE_IDENTITY aggregates): new is
+     *            neither constant, whatever the old value. Without it, a chunk once
+     *            compressed to V, mixed, then rewritten uniformly at W stays
+     *            materialised for good.
      *
-     *          Both clauses also require may_become_uniform(new_value): otherwise
-     *          a chunk of varied data is re-queued by every write and the writer
-     *          drives make_block_compression on the slow path again and again
-     *          (microseconds per write). Non-static: the filter reads the chunk.
+     *          Every clause also requires may_become_uniform(new_value): otherwise
+     *          every write re-queues a chunk of varied data and drives
+     *          make_block_compression on the slow path (microseconds per write).
      */
     [[nodiscard]] bool should_mark_for_compression(InT<T> old_value,
                                                    InT<T> new_value,
@@ -704,28 +718,26 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
                                                    InT<T> first_value) const noexcept;
 
     /// @brief Could the chunk be uniform at @p value once this write lands?
-    /// @details NECESSARY condition: two other elements of the chunk (the first
-    ///          and the last below size(), or their neighbours when one is the element being
-    ///          written) already hold @p value, so the write completing a uniform
-    ///          chunk always passes. Read with the scan accessor (counted as
-    ///          internal in CHUNK_STATS). Two concurrent final writes landing on the
-    ///          two reference elements may both read the other's old value and
-    ///          skip: a missed hint (chunk stays materialised), never a wrong value.
+    /// @details NECESSARY condition: two other elements of the chunk (the first and
+    ///          last below size(), or their neighbours when one is being written)
+    ///          already hold @p value, so the write completing a uniform chunk
+    ///          always passes. Two concurrent final writes on the two reference
+    ///          elements may both read the old value and skip: a missed hint, never
+    ///          a wrong value.
     ///
-    ///          Tolerating a stale value does not make the read race-free: the two
-    ///          elements belong to other writers, so both sides are relaxed atomics
-    ///          (relaxed_element.h; the stores in store_value()). A type that cannot
-    ///          take them (the aggregates) skips the filter and always queues.
+    ///          Those elements belong to other writers, so both sides are relaxed
+    ///          atomics (relaxed_element.h; the stores in store_value()), part by
+    ///          part for std::complex, std::array and CHUNK_VALUE_IDENTITY
+    ///          aggregates. A type that cannot take them skips the filter and
+    ///          always queues. Scan reads count as internal in CHUNK_STATS.
     [[nodiscard]] bool may_become_uniform(InT<T> value) const noexcept;
 
     /**
      * @brief zero_any-specific fast pre-check guarding the marking path.
      *
-     * @details Shadows SecondValueProxyBase::pre_check_mark_for_compression(), whose strict
-     *          constant-to-constant test would reject the extra clauses of
-     *          should_mark_for_compression() above (discovering the second
-     *          constant is not a constant-to-constant transition): those chunks
-     *          would never be queued and their buffers never reused.
+     * @details Shadows SecondValueProxyBase::pre_check_mark_for_compression(), whose
+     *          strict constant-to-constant test would reject the extra clauses of
+     *          should_mark_for_compression(): those chunks would never be queued.
      *
      *          Invariant (SecondValueProxyBase::passes_mark_pre_check()): the
      *          pre-check must never reject what the predicate would accept.
@@ -738,8 +750,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     [[nodiscard]] bool
     pre_check_mark_for_compression(InT<T> new_value, InT<T> first_value, InT<T> second_val) const noexcept
     {
-        // The "leave" clause depends on the old value, which this filter does not see: let
-        // any write of a non-second value through; the predicate decides on the old value.
+        // The "leave" clause depends on the old value, unseen here: let any write of a
+        // non-second value through, the predicate decides.
         return this->pre_check_mark_for_compression_strict(new_value, first_value, second_val) ||
                (same_value(second_val, first_value) && !same_value(new_value, first_value)) ||
                (!same_value(second_val, first_value) && !same_value(new_value, second_val));
@@ -748,8 +760,8 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     /**
      * @brief Ensures the chunk has allocated storage for modification
      *
-     * @details Materialises a chunk in constant mode (first_value or second_value). Arms
-     * the cached metadata itself (set_info_on_chunk()), after sampling is_second_value().
+     * @details Materialises a chunk in constant mode. Arms the cached metadata itself
+     * (set_info_on_chunk()), after sampling is_second_value().
      *
      * @post Chunk has allocated storage for modifications
      */
@@ -787,6 +799,14 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     ConstSlot* const_slot_ = nullptr; ///< pointer into const_slots[array_id]
 };
 
+// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+template <typename T, typename Derived, typename ChunkT>
+internal::StableTable<parallel_storage_init::NoInitVector<ConstSlot>>& ProxyImpl<T, Derived, ChunkT>::const_slots =
+    ProxyImpl<T, Derived, ChunkT>::const_slots_storage_.value;
+template <typename T, typename Derived, typename ChunkT>
+internal::StableTable<typename ProxyImpl<T, Derived, ChunkT>::CompressOnlyRow>&
+    ProxyImpl<T, Derived, ChunkT>::compress_only_filters = ProxyImpl<T, Derived, ChunkT>::compress_only_storage_.value;
+
 /**
  * @brief Proxy to one element of a zero_any::Chunk<T> chunk: ProxyImpl with
  *        itself as the proxy type and zero_any::Chunk<T> as the chunk type.
@@ -805,13 +825,14 @@ class Proxy : public ProxyImpl<T, Proxy<T>, Chunk<T>>
     using Impl::Impl;
     using Impl::operator=; // the value assignments (clean and trap paths)
 
-    /// @brief Write the element's value, read through proxy.read_values(), to @p os.
+    /// @brief Write the element's value, read through proxy.read_pure(), to @p os.
     /// @return @p os.
     friend std::ostream& operator<<(std::ostream& os, const Proxy& proxy)
     {
-        // Through the proxy's read entry: values[] directly is wrong for a chunk
-        // compressed to a second constant (an unbacked slot).
-        os << proxy.read_values();
+        // Through the read entry, like operator T() and the other proxies: read_values()
+        // is the write path's raw read (no sync), stale while a deferred op pends on this
+        // offset. read_pure() also handles a chunk compressed to a second constant.
+        os << proxy.read_pure();
         return os;
     }
 

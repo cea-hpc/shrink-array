@@ -19,7 +19,10 @@
 // Out-of-line template method bodies for ArrayChunkBase<Derived>. Included at the
 // end of array_chunk_base.h (after the class), so every TU that uses the class
 // sees the definitions. Kept separate to keep array_chunk_base.h to declarations.
+#include <algorithm>   // std::min, std::max (push_back)
 #include <iterator>    // std::forward_iterator, std::distance (assign)
+#include <limits>      // std::numeric_limits (push_back)
+#include <new>         // std::bad_alloc (resize_storage)
 #include <stdexcept>   // std::out_of_range (at()), std::length_error (check_length)
 #include <string>      // std::string (check_length's message)
 #include <type_traits> // std::is_signed_v (check_length)
@@ -38,6 +41,7 @@
 #include "chunk/phases.h"                     // parallel_phase -- write_range_by_chunks
 #include "chunk/internal/parallel_storage_init.h" // use_own_team -- write_range_by_chunks
 #include "chunk/internal/cold_path_lock.h"        // ColdPathLock: construction, teardown, resize
+#include "chunk/internal/array_ids.h"             // ArrayIds: the array_id taken and given back
 #include "chunk/internal/array_users.h"           // ArrayUsers: a row per array
 #include "chunk/log.h"                            // CHUNK_LOG (set_chunk_size refusal)
 #include "chunk/internal/chunk_stats.h"           // inc_chunk_dirty_gate (sync_chunk, CHUNK_STATS)
@@ -48,8 +52,7 @@ namespace shrink_array
 template <typename Derived>
 void ArrayChunkBase<Derived>::check_length(IndexType count, const char* who)
 {
-    // A negative count used to go through: resize(-1) left size() == -1,
-    // reserve(-1) a capacity of 2^32 (the count cast to size_type).
+    // Refused here: cast to size_type, a negative count is a huge one.
     if constexpr (std::is_signed_v<IndexType>)
     {
         if (count < 0) [[unlikely]]
@@ -69,8 +72,15 @@ void ArrayChunkBase<Derived>::create(IndexType sz)
     TypeStateRegistry::ensure_manager<ManagerType>();
 
     create_common();
-
-    derived().rebuild_storage(sz);
+    try
+    {
+        derived().rebuild_storage(sz);
+    }
+    catch (...)
+    {
+        undo_construction();
+        throw;
+    }
 }
 
 template <typename Derived>
@@ -80,13 +90,93 @@ void ArrayChunkBase<Derived>::create_common()
 
     chunk_config::CheckNaN<chunk_config::do_check>::update(true);
 
-    derived().pre_create_hook();
-    internal::ArrayUsers<ChunkType>::resize(array_count);
+    const int array_id = internal::ArrayIds<ChunkType>::take();
+    try
+    {
+        internal::ArrayUsers<ChunkType>::resize(internal::ArrayIds<ChunkType>::count());
 
-    // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
-    // its array_* containers (array_second_value, ...) even without OpenMP; for
-    // zero::Proxy / zero_or_value::Proxy it is a no-op stub outside OpenMP.
-    ProxyType::resize_chunk_tables(array_count);
+        // In ALL modes, do not gate on use_fast_block_compression: zero_any::Proxy needs
+        // its array_* containers (array_second_value, ...) in a serial build too; for
+        // zero::Proxy / zero_or_value::Proxy it is a no-op stub there.
+        ProxyType::resize_chunk_tables(internal::ArrayIds<ChunkType>::count());
+        derived().pre_create_hook(array_id);
+    }
+    catch (...)
+    {
+        internal::ArrayIds<ChunkType>::give_back(array_id);
+        throw;
+    }
+}
+
+template <typename Derived>
+void ArrayChunkBase<Derived>::undo_construction() noexcept
+{
+    derived().clear();
+    if constexpr (!is_zero_any_family_v<ChunkType>) // zero_any's clear() did it
+    {
+        ProxyType::release_chunk_tables(ProxyType::array_registry->get_array_id(this->registry_key()));
+    }
+    retire_identity();
+}
+
+template <typename Derived>
+template <typename SizeTables>
+int ArrayChunkBase<Derived>::resize_storage(IndexType count, SizeTables&& size_tables)
+{
+    const int old_chunk_count = chunk_count_;
+    const int new_chunk_count = chunks_for(count);
+
+    if (new_chunk_count >= old_chunk_count)
+    {
+        this->await_chunk_readers();
+        parallel_storage_init::resize_unfilled(chunk_list_, static_cast<std::size_t>(new_chunk_count));
+        this->reallocate_dirty_bitset(old_chunk_count, new_chunk_count);
+        // An array built empty (the default) only becomes worth its own slabs here.
+        this->assign_alloc_key(new_chunk_count);
+        size_tables(old_chunk_count, new_chunk_count);
+
+        // Nothing throws from here on.
+        chunk_count_ = new_chunk_count;
+        set_element_count(count);
+    }
+    else
+    {
+        chunk_count_ = new_chunk_count;
+        set_element_count(count);
+        // Release the dropped chunks' buffers NOW (~Chunk() releases nothing, and the
+        // teardown loops stop at chunk_count_). The caller's pass left none of them queued.
+        derived().release_chunk_range(new_chunk_count, old_chunk_count);
+        this->await_chunk_readers();
+        chunk_list_.resize(static_cast<std::size_t>(new_chunk_count));
+        try
+        {
+            this->reallocate_dirty_bitset(old_chunk_count, new_chunk_count);
+            size_tables(old_chunk_count, new_chunk_count);
+        }
+        catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): the longer tables serve
+        {
+            // kept at their old length, which covers the shorter array
+        }
+    }
+    // The compression threshold and the reuse budget follow the chunks alive.
+    ManagerType::inc_total_chunk_create(new_chunk_count - old_chunk_count);
+    ManagerType::compute_max_parked_buffers();
+    ManagerType::compute_size_max_number_of_chunk_to_check_compress();
+    return old_chunk_count;
+}
+
+template <typename Derived>
+void ArrayChunkBase<Derived>::retire_identity() noexcept
+{
+    auto&     registry = *ProxyType::array_registry;
+    const int array_id = registry.get_array_id(this->registry_key());
+    registry.erase(this->registry_key());
+    if (array_id < 0) [[unlikely]]
+    {
+        return; // not registered: no id to give back
+    }
+    internal::ArrayUsers<ChunkType>::forget(array_id);
+    internal::ArrayIds<ChunkType>::give_back(array_id);
 }
 
 template <typename Derived>
@@ -132,12 +222,28 @@ void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_c
             return;
         }
     }
+    if constexpr (build_config::chunk_dynamic)
+    {
+        // The size's allocators and lists must exist. Registering them writes tables
+        // the other threads of a region read without a lock: a size never used
+        // before is refused there.
+        if (!runtime_chunk_size_registered(new_chunk_size))
+        {
+            if (CHUNK_PMP_IN_PARALLEL_REGION) [[unlikely]]
+            {
+                CHUNK_LOG(warn, rechunk,
+                          "set_chunk_size({}) refused: a size no array has used yet, inside a parallel region "
+                          "(a sequential point only)",
+                          new_chunk_size);
+                return;
+            }
+            register_runtime_chunk_size(new_chunk_size);
+        }
+    }
     size_policy_.set_size(new_chunk_size); // no-op under StaticChunkSize
     if constexpr (build_config::chunk_dynamic)
     {
-        // Ensure the allocators for this size exist (sequential, idempotent) and
-        // make it this thread's active size, so its allocations route there.
-        register_runtime_chunk_size(new_chunk_size);
+        // This thread's active size, so that its allocations route there.
         set_thread_chunk_size(new_chunk_size);
     }
 }
@@ -336,8 +442,7 @@ ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::back()
 // ---------------------------------------------------------------------------
 
 // `inline` is not needed for the ODR (a template), but it is GCC's and Clang's
-// inlining hint: in class, the body had it implicitly, and lost it when it was
-// moved out of class. Kept on purpose for the iterator read (02fffc622).
+// inlining hint: keep it for the iterator read.
 template <typename Derived>
 [[nodiscard]] inline ArrayChunkBase<Derived>::const_iterator::reference
 ArrayChunkBase<Derived>::const_iterator::operator*() const noexcept
@@ -461,7 +566,16 @@ void ArrayChunkBase<Derived>::push_back(InT<T> val)
     // that resize()'s compression pass can release -- and the write below
     // re-use, filled with the constant, before val is read.
     const T value = val;
-    derived().resize(m_size_ + 1);
+    // The capacity doubles: a resize() to one more chunk each time drains the
+    // candidate lists and recopies the dirty bitset once per chunk appended. The
+    // spare chunks hold no buffer, only their descriptor and table slots.
+    // Bounded by the index type and by the int chunk numbers (chunks_for()).
+    constexpr auto  max_index = static_cast<size_type>(std::numeric_limits<IndexType>::max());
+    const size_type max_count = std::min(max_index, static_cast<size_type>(std::numeric_limits<int>::max() - 1) *
+                                                        static_cast<size_type>(chunk_size()));
+    const size_type needed    = static_cast<size_type>(m_size_) + 1;
+    reserve(static_cast<IndexType>(std::max(needed, std::min(2 * capacity(), max_count))));
+    set_element_count(m_size_ + 1);
     (*this)[m_size_ - 1] = value;
 }
 
@@ -526,8 +640,8 @@ void ArrayChunkBase<Derived>::for_each_span(IndexType first, IndexType last, F&&
                                     {
                                         // A compressed chunk stays so for the rest of the
                                         // call (no writer): the constant covers [j, hi).
-                                        T constant{};
-                                        if (read_chunk_block_or_constant(ch, chunk_index, j, len, buf.data(), constant))
+                                        if (T constant{};
+                                            read_chunk_block_or_constant(ch, chunk_index, j, len, buf.data(), constant))
                                         {
                                             check_no_write_during_bulk_read(ch, chunk_index, j);
                                             func(std::as_const(constant), static_cast<std::size_t>(hi - j));
@@ -643,8 +757,7 @@ void ArrayChunkBase<Derived>::swap(Derived& other) noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T&
-ArrayChunkBase<Derived>::operator()(IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T& ArrayChunkBase<Derived>::operator()(IndexType index) noexcept
 {
     const int   chunk_index = chunk_index_of(index);
     const int   elem_offset = offset_in_chunk(index);
@@ -667,8 +780,7 @@ ArrayChunkBase<Derived>::operator()(IndexType index) noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
 {
     const int   chunk_index = chunk_index_of(index);
     const int   elem_offset = offset_in_chunk(index);
@@ -687,8 +799,7 @@ ArrayChunkBase<Derived>::operator()(IndexType index) const noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T
-ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::T ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
 {
     const int chunk_index = chunk_index_of(index);
     const int elem_offset = offset_in_chunk(index);
@@ -713,8 +824,7 @@ ArrayChunkBase<Derived>::operator[](IndexType index) const noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::reference
-ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::reference ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
 {
     if constexpr (build_config::strict_element_ref)
     {
@@ -727,8 +837,7 @@ ArrayChunkBase<Derived>::operator[](IndexType index) noexcept
 }
 
 template <typename Derived>
-CHUNK_FLATTEN CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType
-ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
+CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
 {
     const int chunk_index = chunk_index_of(index);
     auto&     chunk_t     = chunk_list_[chunk_index];
@@ -739,14 +848,14 @@ ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
     ProxyType val = chunk_t[elem_offset];
 
     // Arm ptr_on_array / chunk_index in ALL modes, not only under fast block
-    // compression: in non-OpenMP builds too, set_array_id() and
+    // compression: in serial builds too, set_array_id() and
     // get_info_second_value() look ptr_on_array up in array_registry.
     val.set_this_and_chunk_index(registry_key(), chunk_index, array_id_);
     val.arm_storage_generation(&storage_generation_); // check builds only
 
     // zero_or_value only: arm the proxy with this array's registry mirror, so the
-    // write path copies (second_value, second_index, array_id) instead of scanning
-    // array_registry. Tested on the DECLARED proxy type, not a `requires`:
+    // write path copies (second_value, second_index, array_id) instead of looking
+    // it up in array_registry. Tested on the DECLARED proxy type, not a `requires`:
     // a renamed member must fail to compile, not fall back silently.
     if constexpr (std::is_same_v<ProxyType, zero_or_value::Proxy<T>>)
     {
@@ -757,8 +866,8 @@ ArrayChunkBase<Derived>::element_proxy(IndexType index) noexcept
     // (ChunkBase::reader_sync), and a same-offset WAW is handled on the
     // direct write path. The const accessors and T& operator() keep sync_chunk.
     // No NaN check here: the written values are checked where they are stored
-    // (ProxyBase::check_nan_written). A check of `val` -- the proxy -- picked
-    // global_check_nan's do-nothing template and never fired.
+    // (ProxyBase::check_nan_written). A check of `val` -- the proxy -- would
+    // pick global_check_nan's do-nothing template and never fire.
 
     return val;
 }
@@ -868,13 +977,13 @@ template <typename Derived>
 CHUNK_FORCE_INLINE void
 ArrayChunkBase<Derived>::sync_chunk(const ChunkType& chunk_t, int chunk_index, int offset) const noexcept
 {
-    if constexpr (build_config::threaded)
+    if constexpr (chunk_config::concurrent_passes)
     {
         // Coarse pre-filter: the deferred-enqueue path marks this bit with
         // the CHUNK index (proxy_base_inline.h), so a clear bit means no
-        // deferred op was ever queued for this chunk: skip the gate. This
-        // keeps the hot read path cheap. The bit is sticky until
-        // clear_dirty_bitset(); the authoritative gate is the chunk's own
+        // deferred op was queued for this chunk since the last
+        // clear_dirty_bitset(): skip the gate. This keeps the hot read
+        // path cheap. The authoritative gate is the chunk's own
         // pending counter, in sync_chunk_dirty(). The test is the relaxed
         // hint: no ordered operation in the caller's loop.
         if (derived().is_chunk_dirty_hint(chunk_index)) [[unlikely]]
@@ -921,6 +1030,22 @@ void ArrayChunkBase<Derived>::reset_regrown_tail(IndexType old_size, IndexType n
     {
         derived()[i] = T{};
     }
+}
+
+// ---------------------------------------------------------------------------
+// shrink_array::ArrayChunkBase<Derived>
+// ---------------------------------------------------------------------------
+
+template <typename Derived>
+[[nodiscard]] int ArrayChunkBase<Derived>::chunks_for(IndexType count) const noexcept
+{
+    if (const auto chunks = size_policy_.chunk_of(count);
+        std::cmp_greater_equal(chunks, std::numeric_limits<int>::max())) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("{} elements need {} chunks of {}: past INT_MAX chunks (use larger chunks)", count,
+                               chunks, size_policy_.size());
+    }
+    return chunk_index_of(count) + 1;
 }
 
 } // namespace shrink_array

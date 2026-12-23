@@ -22,12 +22,14 @@
 
 #include "chunk/pattern_array.h"         // the class these bodies belong to
 #include "chunk/internal/motif_region.h" // pattern::MotifRegion (install_motif)
+#include "chunk/internal/const_slot.h"   // ConstSlot::motif (install_motif)
+#include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_IN_PARALLEL_REGION (the reclaims' refusal)
 
 namespace shrink_array
 {
 
 // ---------------------------------------------------------------------------
-// shrink_array::Array<T, IntType>
+// shrink_array::pattern::Array<T, IntType>
 // ---------------------------------------------------------------------------
 
 template <ArrayChunkElement T, typename IntType>
@@ -57,8 +59,18 @@ bool pattern::Array<T, IntType>::install_motif(int chunk_index, const T* elems)
         motif[j] = ChunkT::wrapping_sub(elems[j], elems[0]);
     }
     const T* const entry = MotifRegion<T>::find_or_register(motif.data(), count);
+    if (entry == nullptr)
+    {
+        // The region refused it (no segment left for this size: MotifStats::full). Stored, the
+        // null would be read as a buffer of the chunk's own: a fault at the first access.
+        return false;
+    }
     // The offset first, then the pointer: the order of the compression to come.
     Array::ProxyType::BaseSpec::set(this->array_id_, chunk_index, elems[0]);
+    // The type, as block_clear_motif() sets it: left at `first`, a path that rebuilds a
+    // constant chunk from its type (init_values_const_val()) would make this chunk the
+    // first value, where a motif refuses to be rebuilt.
+    Array::ProxyType::const_slots[this->array_id_][chunk_index] = ConstSlot::motif;
     // Never written through: a motif chunk materialises first.
     chunk.values_store(const_cast<T*>(entry)); // NOSONAR(cpp:S859)
     return true;
@@ -79,6 +91,15 @@ template <ArrayChunkElement T, typename IntType>
 std::size_t pattern::Array<T, IntType>::reclaim_motifs()
 {
     using ChunkT = typename Array::ChunkType; // GCC needs typename: ChunkType is a dependent base's
+    if (CHUNK_PMP_IN_PARALLEL_REGION)
+    {
+        // A sequential point (MotifRegion::reclaim_unmarked()): inside a region another
+        // thread may write or compress a chunk of a pattern::Array<T> while the mark runs,
+        // and a motif missed by the mark would be handed to another. Refused and counted,
+        // as zero_any's reclaim_second_values() does (MotifStats::refused_parallel).
+        MotifRegion<T>::note_refused_parallel();
+        return 0;
+    }
     std::vector<std::uint8_t> referenced(MotifRegion<T>::ids_carved() + 1, 0);
     Array::ProxyType::array_registry->for_each_key(
         [&referenced](ArrayKey<ChunkT> arr)

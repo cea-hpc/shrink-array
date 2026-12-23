@@ -28,7 +28,7 @@
 #include <type_traits> // std::is_same_v
 
 #include "bench_config.h"  // the CONSTEXPR macro
-#include "bench_prelude.h" // zero_or_value::Proxy<T>::array_registry (share_info line)
+#include "bench_prelude.h" // Int, ComplexDouble, chunk_config::, shrink_array::pmp (the census sums)
 #include "bench_phases.h"  // bench_stats, bench_print_checksums (defined here)
 #include "bench_utils.h"   // calculate_checksum
 
@@ -51,6 +51,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
     auto& array_point     = bench_arr.array_point;
     auto& array_cell      = bench_arr.array_cell;
     auto& array_mask      = bench_arr.array_mask;
@@ -121,8 +122,9 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
         const Int  n_values = census[1];
         const Int  n        = census[2];
 
-        // Over the array's own size: array_float and array_char hold 2 * sz
-        // elements, array_short sz / 2, array_mask mask_scale * sz, array_conn whole rows.
+        // Over the array's own size: array_mask holds mask_scale * sz, array_conn
+        // whole rows (array_float and array_char were created at 2 * sz,
+        // array_short at sz / 2; all three are back to sz by now).
         const double pc  = double(n) / double(ssz);
         const double pcz = double(n_zero) / double(ssz);
         const double pcv = double(n_values) / double(ssz);
@@ -167,7 +169,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
     }
 
     // array_quant has one second value per level it lands on (up to
-    // bench_double_bands), not one: its census is zeros and the rest.
+    // 2 * bench_double_bands + 1), not one: its census is zeros and the rest.
     auto lbd_fill_quant = [](const std::string& name, const auto& arr)
     {
         const Int ssz = arr.size();
@@ -192,12 +194,8 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
                                  100.0 * double(n) / double(ssz));
     };
 
-    // One lambda instead of two. The body of a generic lambda is a TEMPLATE, so
-    // here `if constexpr` really discards: arr.stats(), which std::vector has
-    // no member for, is never instantiated in the baseline build. That is the
-    // difference with a plain function, where the dead branch would still be
-    // type-checked -- and is why most of the other SHRINK_ARRAY guards in this
-    // directory have to stay directives.
+    // The body of a generic lambda is a template: arr.stats(), which std::vector
+    // has no member for, is not instantiated in the baseline build.
     auto lbd_fill_chunk = []([[maybe_unused]] const std::string& name, [[maybe_unused]] const auto& arr)
     {
         if constexpr (chunk_config::is_shrink_enabled)
@@ -228,6 +226,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
             lbd_fill_values("array_long", array_long, second_value_l);
             lbd_fill_values("array_ulong", array_ulong, second_value_ul);
             lbd_fill_quant("array_quant", array_quant);
+            lbd_fill_values("array_temp", array_temp, temp_ambient);
             if (bench_arr.with_mask) // --no_mask
             {
                 lbd_fill_values("array_mask", array_mask, second_value_b);
@@ -246,37 +245,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
             {
                 std::cout << "\n";
 
-                lbd_fill_chunk("arr1", arr1);
-                lbd_fill_chunk("arr2", arr2);
-                lbd_fill_chunk("arr3", arr3);
-                lbd_fill_chunk("arr4", arr4);
-                lbd_fill_chunk("arr5", arr5);
-
-                lbd_fill_chunk("array_int", array_int);
-                lbd_fill_chunk("array_bool", array_bool);
-                lbd_fill_chunk("array_bool_bits", array_bool_bits);
-
-                lbd_fill_chunk("array_complex", array_complex);
-
-                lbd_fill_chunk("array_float", array_float);
-                lbd_fill_chunk("array_short", array_short);
-                lbd_fill_chunk("array_char", array_char);
-                lbd_fill_chunk("array_long", array_long);
-                lbd_fill_chunk("array_ulong", array_ulong);
-                lbd_fill_chunk("array_quant", array_quant);
-                if (bench_arr.with_mask)
-                {
-                    lbd_fill_chunk("array_mask", array_mask);
-                }
-                if (bench_arr.with_conn)
-                {
-                    lbd_fill_chunk("array_conn", array_conn);
-                }
-                if (bench_arr.with_struct)
-                {
-                    lbd_fill_chunk("array_point", array_point);
-                    lbd_fill_chunk("array_cell", array_cell);
-                }
+                bench_arr.for_each_present(lbd_fill_chunk);
             }
         }
     };
@@ -287,12 +256,12 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
 namespace
 {
 
-template <typename... Tabs>
-void print_checksums(const char* const* names, const Tabs&... tabs)
+template <typename... Arrays>
+void print_checksums(const char* const* names, const Arrays&... arrays)
 {
     std::cout << std::hex;
     std::size_t index = 0;
-    ((std::cout << "\n" << names[index++] << " check_sum = " << calculate_checksum(tabs)), ...);
+    ((std::cout << "\n" << names[index++] << " check_sum = " << calculate_checksum(arrays)), ...);
     std::cout << std::dec << "\n";
 }
 
@@ -317,6 +286,7 @@ void bench_print_checksums(BenchArrays& bench_arr, bool check_sum)
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
     auto& array_point     = bench_arr.array_point;
     auto& array_cell      = bench_arr.array_cell;
     auto& array_conn      = bench_arr.array_conn;
@@ -328,15 +298,16 @@ void bench_print_checksums(BenchArrays& bench_arr, bool check_sum)
             static constexpr std::array names{"arr1",          "arr2",        "arr3",        "arr4",
                                               "arr5",          "array_int",   "array_bool",  "array_bool_bits",
                                               "array_complex", "array_float", "array_short", "array_char",
-                                              "array_long",    "array_ulong", "array_quant", "array_point",
-                                              "array_cell"};
-            // array_bool_bits' checksum equals array_bool's: a Bit is one byte
-            // holding 0 or 1, as a bool.
+                                              "array_long",    "array_ulong", "array_quant", "array_temp",
+                                              "array_point",   "array_cell"};
+            // array_bool_bits' checksum equals array_bool's: checksum_word() takes a
+            // Bit, a bool and the baseline's short by value (0 or 1).
             print_checksums(names.data(), arr1, arr2, arr3, arr4, arr5, array_int, array_bool, array_bool_bits,
-                            array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant);
+                            array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant,
+                            array_temp);
             if (bench_arr.with_struct) // --no_struct
             {
-                print_checksums(names.data() + 15, array_point, array_cell);
+                print_checksums(names.data() + 16, array_point, array_cell);
             }
             if (bench_arr.with_conn) // --no_conn
             {

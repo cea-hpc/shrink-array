@@ -25,7 +25,7 @@
  *          TypeStateRegistry without pulling in the full zero/zero_or_value/zero_any
  *          definitions.
  *
- * @see type_state.h for the TypeStateInterface interface this class dispatches
+ * @see type_state_interface.h for the TypeStateInterface interface this class dispatches
  *      through, and phases.h for the phase transitions that drive it.
  */
 

@@ -18,8 +18,8 @@
 // The synchronisation of pmp::Team (fast_allocators/internal/pmp_loops.h),
 // alone: no array, no variant -- the backend of the build (OpenMP, std or
 // serial). Under the std backend: its SpinBarrier and lock-free single, with
-// the spinning waits (default) and without (CHUNK_PMP_SPIN_US=0, the second
-// ctest).
+// the spinning waits (default) and without (CHUNK_PMP_SPIN_US=0:
+// team_sync_validation_nospin and team_sync_validation_storm).
 // ============================================================================
 //
 // Teams of 2, 3, 8 threads and the backend's default size:
@@ -34,12 +34,19 @@
 //      exactly once (a fast thread may be many singles ahead of a slow one);
 //   4. singles mixed with nowait dynamic loops (the constructs share one
 //      count): each single once, each iteration of each loop once;
-//   5. many teams in a row: each runs every rank once.
+//   5. many teams in a row: each runs every rank once;
+//   6. std backend, first of all: workers that cannot be started (RLIMIT_NPROC)
+//      -- the team runs on one thread, and at full size once they can be. Not
+//      checked as root, whom the limit does not bind.
+//
+// `--storm [seconds]`: barriers in a row by a team of 8, for that time (10 s by
+// default). With CHUNK_PMP_SPIN_US=0 a wake-up lost by the barrier leaves the
+// team asleep: the ctest's time limit is the check.
 //
 // `--bench [threads]`: the cost of a barrier, of a single (wait) and of a
 // team open + close, at that team size (default: the backend's).
 //
-// Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 
 #include <atomic>  // std::atomic (the counters)
 #include <chrono>  // std::chrono::steady_clock (--bench)
@@ -48,6 +55,9 @@
 #include <cstdlib> // std::atoi
 #include <cstring> // std::strcmp
 #include <vector>  // std::vector
+
+#include <sys/resource.h> // setrlimit (6)
+#include <unistd.h>       // geteuid
 
 #include "fast_allocators/internal/pmp_loops.h"   // fast_alloc::pmp::team, Team, Options, WaitMode
 #include "fast_allocators/internal/pmp_runtime.h" // fast_alloc::pmp::max_threads
@@ -91,6 +101,31 @@ void check_barrier(int nt)
                   }
               });
     check(size >= 1 && bad.load() == 0, "1: past a barrier, every thread has arrived", nt);
+}
+
+int storm(int seconds)
+{
+    const auto end    = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    long long  rounds = 0;
+    bool       more   = true; // written by rank 0 between two barriers, read by all after the second
+    pmp::team(pmp::Options{.num_threads = 8},
+              [&](pmp::Team& team)
+              {
+                  for (bool go = true; go;)
+                  {
+                      team.barrier();
+                      if (team.rank() == 0)
+                      {
+                          ++rounds;
+                          more = std::chrono::steady_clock::now() < end;
+                      }
+                      team.barrier();
+                      go = more;
+                      team.barrier();
+                  }
+              });
+    std::printf("team_sync_validation --storm: %lld rounds of 3 barriers in %d s\n", rounds, seconds);
+    return 0;
 }
 
 void check_single_wait(int nt)
@@ -234,7 +269,7 @@ int bench(int nt)
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < reps; ++r)
                   {
-                      team.single([] {});
+                      team.single([] { /* empty: only the construct's barrier is tested */ });
                   }
                   team.masked(
                       [&]
@@ -249,31 +284,32 @@ int bench(int nt)
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
                   {
-                      team.for_dynamic(0, n, 1, [](int) {});
+                      team.for_dynamic(0, n, 1, [](int) { /* empty body: the loop's scheduling is tested */ });
                   }
                   team.masked([&] { dyn_wait_ns = ns_per(t0, dyn_reps); });
-                  // ... without it, many in a row (every thread at the mutex at once) ...
+                  // ... without it, many in a row (every thread at the loop's slot at once) ...
                   team.barrier();
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
                   {
-                      team.for_dynamic(0, n, 1, [](int) {}, pmp::nowait);
+                      team.for_dynamic(
+                          0, n, 1, [](int) { /* empty body: the loop's scheduling is tested */ }, pmp::nowait);
                   }
                   team.barrier();
                   team.masked([&] { dyn_nowait_ns = ns_per(t0, dyn_reps); });
-                  // ... and the rebuild loop's shape: 16 x size iterations, chunk 16.
+                  // ... and 16 x size iterations, in blocks of 16.
                   team.barrier();
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
                   {
-                      team.for_dynamic(0, 16 * n, 16, [](int) {});
+                      team.for_dynamic(0, 16 * n, 16, [](int) { /* empty body: the loop's scheduling is tested */ });
                   }
                   team.masked([&] { dyn_rebuild_ns = ns_per(t0, dyn_reps); });
               });
     const auto t0 = std::chrono::steady_clock::now();
     for (int k = 0; k < n_teams; ++k)
     {
-        pmp::team(pmp::Options{.num_threads = nt}, [](pmp::Team&) {});
+        pmp::team(pmp::Options{.num_threads = nt}, [](pmp::Team&) { /* empty team: its start and join are tested */ });
     }
     const double team_ns = ns_per(t0, n_teams);
     std::printf("[team-sync] %d threads: barrier %.2f us | single (wait) %.2f us | team open+close %.2f us\n", size,
@@ -286,12 +322,43 @@ int bench(int nt)
 
 } // namespace
 
+/// @brief 6. Before any other team: the pool has no worker yet.
+void check_no_worker()
+{
+    if constexpr (pmp::backend == pmp::BackendKind::std_threads)
+    {
+        const auto ranks_run = []
+        {
+            std::atomic<int> ran{0};
+            pmp::team({.num_threads = 4}, [&ran](auto&) { ran.fetch_add(1); });
+            return ran.load();
+        };
+        rlimit saved{};
+        if (getrlimit(RLIMIT_NPROC, &saved) != 0 || geteuid() == 0)
+        {
+            return; // root is not bound by the limit
+        }
+        rlimit none   = saved;
+        none.rlim_cur = 1;
+        setrlimit(RLIMIT_NPROC, &none);
+        const int alone = ranks_run();
+        setrlimit(RLIMIT_NPROC, &saved);
+        check(alone == 1, "no worker can start: a team of one", 4);
+        check(ranks_run() == 4, "workers can start again: the full team", 4);
+    }
+}
+
 int main(int argc, char** argv)
 {
+    if (argc > 1 && std::strcmp(argv[1], "--storm") == 0)
+    {
+        return storm(argc > 2 ? std::atoi(argv[2]) : 10);
+    }
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0)
     {
         return bench(argc > 2 ? std::atoi(argv[2]) : 0);
     }
+    check_no_worker();
     for (const int nt : {2, 3, 8, 0})
     {
         check_barrier(nt);

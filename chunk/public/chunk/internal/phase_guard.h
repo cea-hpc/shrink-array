@@ -25,21 +25,20 @@
  * flagged dangerous), and it is the application that drains those queues
  * between regions: begin_parallel_phase() by every thread inside the region,
  * finalize_parallel_phase() (or the only_flush / after_flush pair) outside
- * it. Skip the brackets and a deferred write of one region lands AFTER a
+ * it. Skip the brackets and a deferred write of one region lands after a
  * direct write of the next one: values silently wrong, only on the deferred
  * chunks, only at thread counts that push a list past the threshold.
  *
- * Measured (8 threads, forced deferrals, team size changing from region to
- * region): finalize forgotten between regions replays a freed deferred op
- * (DEFERRED_LIFECYCLE: op magic poisoned); begin and finalize both forgotten
- * leave wrong values with no message in a release build. With a fixed team
- * both went unnoticed -- the trap only springs when the team changes.
+ * When the team size changes from region to region, finalize forgotten between
+ * regions replays a freed deferred op (DEFERRED_LIFECYCLE: op magic poisoned),
+ * and begin and finalize both forgotten leave wrong values with no message in a
+ * release build. With a fixed team neither shows.
  *
  * The guard is a generation counter: every phase end bumps it, every
  * begin_parallel_phase() stamps the calling thread with the current value.
  * Two checks:
  *  - finalize forgotten: a begin_parallel_phase() by a thread whose stamp is
- *    ALREADY current -- it began in this phase and no phase end came since
+ *    already current -- it began in this phase and no phase end came since
  *    (check_begin()). Deterministic: it does not wait for a write to be
  *    deferred, which a normal run almost never does. Only at the outermost
  *    level: a region nested in it runs on the same thread, in the same
@@ -51,14 +50,21 @@
  *    without the brackets is legitimate (region_storage_validation). What
  *    needs the brackets is a write left queued in a rank's queue.
  *
- * Only where the protocol is manual (build_config::needs_explicit_phases, OpenMP):
- * under OMPT the runtime callbacks make the calls themselves (`tracked`).
- * The finalize check runs in EVERY such build, release included: it costs
- * one level query and one comparison per thread and per region, never per
- * write, and what it stops is a freed op replayed or values silently wrong.
- * The begin check is a check-build one (`active`, build_config::any_check):
- * alone, a forgotten begin leaves the values right. shrink_array::
- * parallel_phase() (phases.h) makes both calls for the program.
+ * Only in a threaded build whose phases run by call (`tracked`: OpenMP without
+ * OMPT, and the std backend): under OMPT the runtime callbacks end the phases.
+ * Both checks run in every such build, release included, except the finalize
+ * check with automatic_phases, where the library makes the calls and the program
+ * may make them too. The finalize check costs one level query and one
+ * comparison per thread and per region, never per write. The begin check runs
+ * only where a write is deferred, a path a normal run almost never takes: there it is one in-region query and one
+ * comparison. It has to be a release check: with both calls forgotten -- a
+ * bare `#pragma omp parallel`, the drop-in use -- the finalize check never
+ * runs (no begin). Since a wrong value can only come from a deferred write,
+ * stopping at the first deferral by an unarmed thread leaves no silent case: either nothing is
+ * deferred and the values are right (memory higher: no compression pass
+ * between regions), or the program stops with the message below. The cost:
+ * a program that forgets only begin, which reads back right, stops too.
+ * shrink_array::parallel_phase() (phases.h) makes both calls for the program.
  *
  * One top-level team at a time: the generation is global, so with two
  * teams started by different host threads one team's phase end makes the
@@ -99,12 +105,11 @@ inline void next_phase() noexcept
     return armed_for == generation.load(std::memory_order_relaxed);
 }
 
-/// @brief The protocol is manual in this build (OpenMP without OMPT): the
-///        generations are kept and the finalize check runs, in every build type.
-inline constexpr bool tracked = build_config::threaded && build_config::needs_explicit_phases;
+/// @brief The phases run by call in this build (a threaded build without OMPT:
+///        OpenMP, or the std backend): the generations are kept and the checks
+///        run, in every build type.
+inline constexpr bool tracked = build_config::threaded && build_config::phases_by_call;
 
-/// @brief ... and it is a check build: the begin check (check_write) runs too.
-inline constexpr bool active = tracked && build_config::any_check;
 
 /// @brief begin_parallel_phase(): fail if the calling thread already began in
 ///        this phase (finalize forgotten), then stamp it.
@@ -127,7 +132,8 @@ inline void check_begin() noexcept
         {
             return;
         }
-        if (level == 1 && !in_app && armed()) [[unlikely]]
+        // With automatic_phases the region has begun it already: the program may still make the call.
+        if (!build_config::automatic_phases && level == 1 && !in_app && armed()) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED(
                 "[PHASE PROTOCOL] begin_parallel_phase() twice in the same phase on thread {}: the region before "
@@ -147,7 +153,7 @@ inline void check_begin() noexcept
 template <typename ChunkT>
 void check_write(const ChunkT* chunk, long elem_offset) noexcept
 {
-    if constexpr (active)
+    if constexpr (tracked)
     {
         if (CHUNK_PMP_IN_PARALLEL_REGION && !armed()) [[unlikely]]
         {
@@ -156,7 +162,9 @@ void check_write(const ChunkT* chunk, long elem_offset) noexcept
                 "begin_parallel_phase() since the last finalize_parallel_phase(): without OMPT every thread of a "
                 "region that writes calls begin_parallel_phase() before its first write, and "
                 "finalize_parallel_phase() runs after the region, or this write replays after a later region's "
-                "writes -- or let shrink_array::parallel_phase() do both. chunk={} elem_offset={}",
+                "writes (wrong values, no message, once the team size changes) -- or let "
+                "shrink_array::parallel_phase() do both, or build with OMPT (Clang, oneAPI), where a bare "
+                "#pragma omp parallel needs neither. chunk={} elem_offset={}",
                 chunk_pmp_team_rank(), chunk, elem_offset);
         }
     }
@@ -166,8 +174,8 @@ void check_write(const ChunkT* chunk, long elem_offset) noexcept
 // phase drains every rank's queue: two top-level teams writing arrays at once --
 // opened by two host threads -- share ranks 0..n-1, one team's phase end replays
 // the other's writes in the middle of its region, and their writers clear each
-// other's flags (wrong values in a release build). The second team is refused,
-// in every build, once an array exists (before, nothing is shared):
+// other's flags (wrong values). The second team is refused,
+// in every OpenMP build, once an array exists (before, nothing is shared):
 //  - OMPT: the parallel_begin / parallel_end callbacks count the top-level
 //    regions (outer_team_begin / outer_team_end, manage_ompt.cpp);
 //  - otherwise: every begin_parallel_phase() at level 1 takes its rank for
@@ -182,7 +190,7 @@ inline std::atomic<bool> arrays_exist{false};
 /// @brief Top-level regions running now (OMPT builds).
 inline std::atomic<int> outer_active{0};
 
-/// @brief Per rank: the thread that holds it in the open phase (manual protocol),
+/// @brief Per rank: the thread that holds it in the open phase (no OMPT),
 ///        or null. Sized to the capacity on first use, immortal.
 [[nodiscard]] inline std::atomic<const void*>* rank_holders() noexcept
 {
@@ -200,6 +208,7 @@ inline std::atomic<int> outer_active{0};
 /// @brief A top-level region begins (OMPT parallel_begin): refuse a second one.
 inline void outer_team_begin() noexcept
 {
+    chunk_level0_release(); // a phase boundary: level 0 is any host thread's after it (pmp_chunk.h)
     const int before = outer_active.fetch_add(1, std::memory_order_acq_rel);
     if (before > 0 && arrays_exist.load(std::memory_order_acquire)) [[unlikely]]
     {
@@ -216,10 +225,11 @@ inline void outer_team_begin() noexcept
 /// @brief A top-level region ended (OMPT parallel_end).
 inline void outer_team_end() noexcept
 {
+    chunk_level0_release();
     outer_active.fetch_sub(1, std::memory_order_acq_rel);
 }
 
-/// @brief begin_parallel_phase() at level 1 (manual protocol): the calling
+/// @brief begin_parallel_phase() at level 1 (OpenMP without OMPT): the calling
 ///        thread takes its rank for the phase; a rank another live thread
 ///        already holds in it means two teams at once. Every thread checks,
 ///        not only the master: the workers of a second team write as soon as
@@ -247,12 +257,13 @@ inline void manual_begin(int rank) noexcept
     holder.store(me, std::memory_order_release); // no array yet: nothing shared, take it over
 }
 
-/// @brief The phase ended (manual protocol): every rank is free for the next one.
+/// @brief The phase ended (no OMPT): every rank is free for the next one.
 inline void manual_end() noexcept
 {
+    chunk_level0_release(); // level 0 too: the next phase may be another host thread's (pmp_chunk.h)
     // Every rank handed out so far (serial builds: 1), a seq_cst load of the registry's high-water mark.
-    const int bound   = CHUNK_PMP_RANK_BOUND;
-    auto*     holders = rank_holders();
+    const int   bound   = CHUNK_PMP_RANK_BOUND;
+    auto* const holders = rank_holders();
     for (int r = 0; r < bound; ++r)
     {
         holders[r].store(nullptr, std::memory_order_relaxed);

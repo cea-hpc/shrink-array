@@ -116,7 +116,12 @@ def summary_line():
     """"[pool] <id>: n1 did 7 unit(s), left 5 to the other jobs", "" without --pool."""
     if not active():
         return ""
-    return "[pool] %s: %s did %d unit(s), left %d to the other jobs" % (pool.id, pool.tag, units[0], units[1])
+    line = "[pool] %s: %s did %d unit(s), left %d to the other jobs" % (pool.id, pool.tag, units[0], units[1])
+    lost = sorted(n for n in _others if pool.dead(n) and not pool.stopped())
+    if lost:
+        line += "\n" + yellow("⚠️  [pool] claimed by job(s) that gave no sign of life for long, perhaps not done: "
+                              + ", ".join("%s (%s)" % (n, who(n)) for n in lost))
+    return line
 
 
 def stop(why):
@@ -166,8 +171,8 @@ def _pending(cfg):
 def wait_oracle(cfg, label):
     """Wait, polling, until no other job of the pool is making @p cfg's
     oracle; True then (whether it is complete is the caller's test, as
-    without --pool). False after ORACLE_WAIT_S: the generator died (time
-    limit, node lost) without stopping the pool, or is far too slow -- the
+    without --pool). False when the generator died (time limit, node lost)
+    without stopping the pool (Pool.dead), or is far too slow (ORACLE_WAIT_S) -- the
     caller skips what needs the oracle and records why. PoolStopped when the
     pool is stopped meanwhile. Without --pool: True at once."""
     if not active():
@@ -178,7 +183,7 @@ def wait_oracle(cfg, label):
         if name is None:
             break
         check_stopped()
-        if time.time() - t0 > ORACLE_WAIT_S:
+        if pool.dead(name) or time.time() - t0 > ORACLE_WAIT_S:
             return False
         if not said:
             sys.stdout.write("\n" + dim("   ⏳ [pool] oracle of %s made by %s: waiting for it..."
@@ -194,6 +199,10 @@ def wait_oracle(cfg, label):
 def oracle_timeout_entry(cfg, label):
     """The error recorded when wait_oracle gave up."""
     holder = _pending(cfg)
+    if holder and pool.dead(holder):
+        return ("POOL_ORACLE_OWNER_DEAD: the oracle of %s was claimed by %s, which gives no sign of life any more: "
+                "what needs it is skipped in this job, and what that job had claimed is not done"
+                % (label, who(holder)))
     return ("POOL_ORACLE_TIMEOUT: the oracle of %s, claimed by %s, still not ready after %ds "
             "(no %s marker): what needs it is skipped in this job (CHUNK_POOL_REF_WAIT sets the wait)"
             % (label, who(holder) if holder else "another job", ORACLE_WAIT_S,

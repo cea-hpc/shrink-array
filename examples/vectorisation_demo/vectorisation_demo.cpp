@@ -16,7 +16,6 @@
 
 #include <chrono>    // std::chrono::steady_clock
 #include <cmath>     // std::cos, std::sin, std::sqrt
-#include <cstdlib>   // std::abort
 #include <exception> // std::exception (main's catch)
 #include <ctime>     // std::time
 #include <iostream>  // std::cout, std::cerr
@@ -35,7 +34,8 @@
 #include "chunk/runtime.h"    // Runtime, Runtime::shutdown
 #include "chunk/zero_array.h" // zero::Array
 #include "chunk/threads.h"    // shrink_array::max_threads
-#include "chunk/config.h"     // chunk_config::stats
+#include "chunk/config.h"     // chunk_config::stats, build_config::needs_explicit_phases
+#include "chunk/phases.h"     // begin_parallel_phase, finalize_parallel_phase (without OMPT)
 
 #include "example_utils.h" // initialize_rng, report_memory_mib
 
@@ -89,7 +89,7 @@ void calculate(double                  val,
     // clause (clang 23 honours it).
     if constexpr (std::is_same_v<V, std::vector<double>>)
     {
-#pragma omp for simd nowait
+#pragma omp for simd schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -97,7 +97,7 @@ void calculate(double                  val,
     }
     else
     {
-#pragma omp for nowait
+#pragma omp for schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -123,7 +123,7 @@ void calculate1(double                     val,
     // As in calculate: two loops, simd on the std::vector one only.
     if constexpr (std::is_same_v<V, std::vector<double>>)
     {
-#pragma omp for simd nowait
+#pragma omp for simd schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -131,7 +131,7 @@ void calculate1(double                     val,
     }
     else
     {
-#pragma omp for nowait
+#pragma omp for schedule(static) nowait
         for (int i = start0; i < end0; ++i)
         {
             body(i);
@@ -259,11 +259,8 @@ try
         for (int p = 0; p < 10; ++p)
         {
             const int win_sz = std::uniform_int_distribution<int>(1, 1 + (nsz / 100))(gen);
-            // A window [win_start, win_start + win_sz) strictly inside [1, nsz). Drawn
-            // directly: the former rejection loop (draw win_start in [1, nsz],
-            // retry while win_start + win_sz >= nsz) never terminates once nsz is
-            // small -- the interval sizes go down to a few elements, and
-            // one such iteration hung the run for good.
+            // A window [win_start, win_start + win_sz) inside [1, nsz - 1). None fits in an
+            // interval of a few elements: a rejection loop would never end there.
             if (nsz - win_sz - 1 < 1)
             {
                 break;
@@ -291,10 +288,7 @@ try
                 }
             }
 
-            // Bounded: the run of non-zeros can reach the end of the arrays,
-            // and the unbounded form read arr1[sz] (the libstdc++ assertion
-            // of the hardened Debug build caught it, intermittently -- the
-            // layout depends on the shuffle's time seed).
+            // Bounded: the run of non-zeros can reach the end of the arrays.
             while (i < sz && arr1[i] != 0)
             {
                 arr1[i] = arr2[i] = arr3[i] = 0;
@@ -306,10 +300,24 @@ try
         {
 #pragma omp parallel
             {
-                // To simulate behavior of a code where we read more than we write
+                // The chunk arrays are written in this region: unless the library sees the
+                // regions (OMPT, or CHUNK_PHASES=auto with libgomp), the phase is the
+                // application's to mark (chunk/phases.h).
+                if constexpr (build_config::needs_explicit_phases)
+                {
+                    begin_parallel_phase();
+                }
+                // To simulate the behaviour of a code where we read more than we write
 
                 init(start0, end0, k, array_threshold1, array_threshold2, arr1, arr2, arr3);
                 init(start0, end0, k, array_threshold1, array_threshold2, array_chunk1, array_chunk2, array_chunk3);
+                // The calculations read arr2[index[i]], an element another thread
+                // initialised: every init done first. After it, only array_vec[index[i]] and
+                // arr1[index[i]] are written, each by one thread only: index is a
+                // permutation of [start0, end0), and every loop shares that interval out
+                // the same way (schedule(static), same bounds), so calculate and
+                // calculate1, nowait, meet on no written element.
+#pragma omp barrier
 
                 for (int p = 0; p < 5; ++p)
                 {
@@ -321,6 +329,10 @@ try
                     calculate1(val1, start0, end0, index, array_vec, arr1, arr2, arr3);
                     calculate1(val2, start0, end0, index, array_vec, array_chunk1, array_chunk2, array_chunk3);
                 }
+            }
+            if constexpr (build_config::needs_explicit_phases)
+            {
+                finalize_parallel_phase();
             }
         }
         const double progress = (static_cast<double>(k) / iter_max) * 100;

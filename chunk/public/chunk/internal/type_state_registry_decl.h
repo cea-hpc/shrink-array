@@ -31,16 +31,14 @@
  * @brief Type-erased registry of every per-type chunk manager of the process:
  *        the declarations, without the template bodies.
  *
- * @details For a header that must name TypeStateRegistry while a variant's array
- *          class is still being defined: array_chunk_base_inline.h, whose
- *          ArrayChunkBase::create() calls ensure_manager(). The bodies
- *          (type_state_registry_inline.h) reach the managers, then zero_any and
- *          zero_any_array.h -- included from there, inside second_value_array_base.h,
- *          they closed a cycle and SecondValueArrayBase was not yet declared. They
- *          come with type_state_registry.h, which each variant's _inline.h
- *          includes after its class.
+ * @details For array_chunk_base_inline.h, whose ArrayChunkBase::create() calls
+ *          ensure_manager() while the array class is still being defined. The
+ *          bodies (type_state_registry_inline.h) reach zero_any_array.h: included
+ *          from there they would close an include cycle. They come with
+ *          type_state_registry.h, which each variant's _inline.h includes after
+ *          its class.
  *
- * @see type_state.h for the TypeStateInterface interface this class dispatches
+ * @see type_state_interface.h for the TypeStateInterface interface this class dispatches
  *      through, and phases.h for the phase transitions that drive it.
  */
 
@@ -59,22 +57,14 @@ template <template <typename> class ChunkT, typename T>
 class TypeState; // type_state.h; named by fill_type_state, complete where it is instantiated
 
 // ===========================================================================
-// Build-dependent halves of the registry's surface.
-//
-// A method cannot be declared conditionally, so the build-dependent halves of
-// TypeStateRegistry live in policies selected by a constexpr; TypeStateRegistry inherits
-// both. They mirror (and forward to) TypeStateInterface's
-// TypeStateParallelInterface / DynInterface.
-//
-// The bodies stay in type_state_registry.cpp, whose explicit instantiation names
-// exactly one specialisation of each policy: the other is never type-checked,
-// which lets the OpenMP bodies call manager virtuals a serial build does not
-// declare.
+// Build-dependent halves of the registry's surface, in policies selected by a
+// constexpr (a method cannot be declared conditionally). The bodies stay in
+// type_state_registry.cpp, whose explicit instantiation names one
+// specialisation of each: the other is never type-checked.
 //
 // Each body reaches the registry with an inline static_cast, not a self()
-// helper or CRTPSupport<Derived> (same rule as ChunkAllocPolicy /
-// ChunkDeferredOpsPolicy): TypeStateRegistry inherits both policies, so a helper
-// named in both would be ambiguous on TypeStateRegistry.
+// helper or CRTPSupport<Derived>: TypeStateRegistry inherits both policies, so
+// a helper named in both would be ambiguous.
 // ===========================================================================
 
 /**
@@ -85,37 +75,36 @@ class TypeState; // type_state.h; named by fill_type_state, complete where it is
 template <typename Derived, bool Enabled = build_config::threaded>
 class TypeStateRegistryParallelInterface; // primary left undefined: only the 2 specializations exist
 
-/// @brief OpenMP builds: per-thread allocators, per-thread free lists, and a
+/// @brief Threaded builds: per-thread allocators, per-thread free lists, and a
 ///        deferred-write queue to drain.
 template <typename Derived>
 class TypeStateRegistryParallelInterface<Derived, true>
 {
   public:
-    /**
-     * @brief Releases the buffers freed by a preceding flush, for every type.
-     *
-     * @param in_parallel True when called from inside a parallel region (each
-     *        thread then handles its own share); false for a joined, serial call.
-     */
-    void destroy_after_flush(bool in_parallel) const;
+    /// @brief Releases the deferred-op storage of every type once its ops are applied.
+    ///        Outside any region: the team has joined.
+    void destroy_after_flush() const;
 
     /**
      * @brief Applies the pending deferred write ops of every type.
      *
-     * Clears `g_need_flush_deferred` for the duration of the pass, then
-     * sets it again on exit. When at least one manager actually flushed and the
-     * call is not in-region, destroy_after_flush(false) is chained here so the
-     * released buffers are reclaimed immediately.
+     * Outside a region: clears `g_need_flush_deferred` for the duration of the pass and
+     * sets it again on exit; when at least one manager actually flushed, chains
+     * destroy_after_flush(); returns false at once while another such flush runs.
      *
      * @param in_parallel True when called from inside a parallel region: each
-     *        thread drains its OWN queue using its in-region rank, and the
-     *        buffer reclaim is left to a later destroy_after_flush().
+     *        thread drains its own queue using its in-region rank, and the
+     *        reclaim is left to a later destroy_after_flush().
      * @return True when at least one deferred op was applied.
      */
     bool flush_all_deferred(bool in_parallel);
 
     /// Redistributes the free blocks of every type across threads.
     void load_balance_reuse_list() const;
+
+    /// @brief Every type's rehome_parked_buffers(), if a park asked for it
+    ///        (internal::g_rehome_pending); one atomic load otherwise. Sequential point only.
+    void rehome_parked_buffers() const noexcept;
 
     /// @return True as soon as one type's free lists are unbalanced enough to be worth a pass.
     [[nodiscard]] bool need_load_balance_reuse_list() const;
@@ -128,23 +117,14 @@ class TypeStateRegistryParallelInterface<Derived, true>
 
   protected:
     /**
-     * @brief The per-rank structures of ONE manager, at its registration:
-     *        free-block lists, chunk lists and counters sized to the team, the
-     *        per-rank allocator array, and every rank's allocator geometry --
-     *        set from the registering thread, rank by rank (an allocator is a
-     *        slot indexed by rank, not a thread-local; its slab comes at the
+     * @brief The per-rank structures of one manager, at its registration:
+     *        free-block lists sized to the thread capacity, the per-rank allocator
+     *        array, and every rank's allocator geometry (the slab comes at the
      *        rank's first allocation). Any thread, no parallel region.
      * @param manager    The manager being registered.
      * @param block_size Allocation block (slab) size, in bytes.
      */
     void init_manager(TypeStateInterface& manager, int block_size) const;
-
-  private:
-    /// Resizes every manager's per-thread free-block lists to the current thread count.
-    void resize_all_reuse_lists() const;
-
-    /// Allocates the first block of each per-thread allocator (no-op in std-alloc builds).
-    void alloc_chunk_allocator_thr() const;
 };
 
 /// @brief Serial builds: one allocator per type, and nothing deferred.
@@ -156,12 +136,14 @@ class TypeStateRegistryParallelInterface<Derived, false>
     void delete_chunk_allocator() const;
 
     /// Serial build: nothing is deferred, so there is nothing to reclaim.
-    static void destroy_after_flush(bool /*in_parallel*/) {}
+    static void destroy_after_flush() {}
     /// Serial build: writes are applied inline, so there is no queue to drain.
     static bool flush_all_deferred(bool /*in_parallel*/)
     {
         return false;
     }
+    /// Serial build: one list, no buffer parked away from its owner's.
+    static void rehome_parked_buffers() noexcept {}
 
   protected:
     /**
@@ -187,13 +169,9 @@ struct TypeStateRegistryDynInterface<Derived, true>
     /**
      * @brief Declares a chunk geometry to every type's manager.
      *
-     * Present in EVERY dynamic build, fast-alloc and std-alloc alike: fast-alloc
-     * also creates the per-thread allocators for that size, but std-alloc still
-     * needs the per-size reuse free-list slot. The manager handles the mode
-     * split with `if constexpr`.
-     *
-     * Remembered too, for the managers registered after it: register_manager
-     * replays the list. Sequential context.
+     * Present in every dynamic build: std-alloc also needs the per-size reuse
+     * free-list slot. Remembered for the managers registered later
+     * (register_manager replays the list). Sequential context.
      *
      * @param size       Chunk size, in elements, being registered.
      * @param block_size Allocation block (slab) size, in bytes, for that size.
@@ -210,30 +188,21 @@ struct TypeStateRegistryDynInterface<Derived, false>
 /**
  * @brief Process-wide registry of the per-type chunk managers, reached as a singleton.
  *
- * A TypeState is parameterised by both a chunk template (zero / zero_or_value /
- * zero_any) and an element type, so there is one manager per combination and no
- * single type can name them all. TypeStateRegistry owns them behind
- * TypeStateInterface pointers and offers the "do it for every type" operations the
- * rest of the library needs: allocator setup, deferred-write flush,
- * compression passes, free-list load balancing and teardown.
- *
- * Every public method below is a fan-out: it walks get_list_type_chunk() and
- * forwards to the matching TypeStateInterface virtual, so the semantics of each
- * one are those of the manager method it calls, applied to all types at once.
+ * A TypeState is parameterised by a chunk template (zero / zero_or_value /
+ * zero_any) and an element type. TypeStateRegistry owns them behind
+ * TypeStateInterface pointers and fans each public method out to the matching
+ * virtual of every manager: allocator setup, deferred-write flush, compression
+ * passes, free-list load balancing and teardown.
  *
  * Access is through <tt>Singleton\<TypeStateRegistry\>\::get_ref()</tt>. The registry starts
- * empty and fills itself: the first array of each (chunk template, element
- * type) registers its manager from its create() (ensure_manager). The first
- * array of the process also runs Runtime::init(true) if the program
- * has not called it (ensure_ready), so an array may be constructed anywhere,
- * a global one included. A program may also register a list of types up front
- * with Runtime::init<Types>().
+ * empty: the first array of each (chunk template, element type) registers its
+ * manager from its create() (ensure_manager). The first array of the process
+ * also runs Runtime::init(true) if the program has not (ensure_ready), so a
+ * global array is allowed. A program may also register types up front with
+ * Runtime::init<Types>().
  *
- * @note The available surface depends on the build, and the parts that vary
- *       live in the two policies above:
- *       TypeStateRegistryParallelInterface picks the per-thread allocator and
- *       free-list methods over the single-allocator ones,
- *       TypeStateRegistryDynInterface adds register_chunk_size().
+ * @note TypeStateRegistryParallelInterface picks the per-thread or single
+ *       allocator surface, TypeStateRegistryDynInterface adds register_chunk_size().
  */
 class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateRegistry>,
                           public TypeStateRegistryDynInterface<TypeStateRegistry>
@@ -249,12 +218,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
     using ManagerIntT = TypeStateInterface;
 
     /**
-     * @brief Builds an EMPTY registry; managers arrive with the first array of
-     *        each type (ensure_manager), or up front through initialize<Types>().
-     *
-     * Private-by-convention: instances are created only by
-     * `Singleton<TypeStateRegistry>`, which is a friend.
-     *
+     * @brief Builds an EMPTY registry. Created only by `Singleton<TypeStateRegistry>`.
      * @note Out of line (type_state_registry.cpp): it checks, once per process,
      *       that the OMPT tool of an OMPT build is loaded
      *       (check_ompt_tool_loaded, phases.h).
@@ -307,24 +271,26 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      */
     static void ensure_ready();
 
-    /// Compresses every compressible chunk of every type, ignoring the candidate lists.
+    /// Compresses the calling rank's queued candidates of every type (force_compression()).
     void force_compress_all() const;
 
     /**
      * @brief Drains the compression-candidate backlog of every type.
      *
-     * @param apply true: every candidate found constant is compressed -- what
-     *        the between-region passes want; false: the lists are walked,
-     *        their flags reset and (zero_or_value) emptied, and NOTHING is
-     *        compressed -- the terminal sweep of a dying array uses it to
-     *        purge its chunks from the lists. false does NOT drain: a
-     *        caller counting "misses" after it sees only what it un-queued.
+     * @param apply true: every candidate found constant is compressed, what every
+     *        caller asks for. false depends on the variant: zero compresses all
+     *        the same, zero_or_value empties its lists and resets the flags
+     *        without compressing, zero_any does nothing.
      */
     void run_compress_pass(bool apply) const;
 
     /// @return True as soon as one type has at least one pending compression candidate.
     [[nodiscard]] bool has_candidates() const;
-    /// Frees the allocation blocks of every type (no-op in std-alloc builds).
+    /// @return True when @p size has been declared (register_chunk_size()).
+    [[nodiscard]] bool chunk_size_registered(unsigned int size);
+    /// @brief Chunks queued for compression, every type and rank; no thread writing.
+    [[nodiscard]] std::size_t queued_candidates() const;
+    /// Frees the allocation blocks of every type (serial fast-alloc builds; a no-op otherwise).
     void destroy_block_chunk() const;
 
     /**
@@ -336,7 +302,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      *          nothing about what is still held when a run ends; this does (the
      *          pools can hold most of the resident memory).
      *
-     * @note Declared in every build, not in the OpenMP policy: the reuse pools
+     * @note Declared in every build, not in the threaded policy: the reuse pools
      *       exist in every build, and so does the CHUNK_STATS block of
      *       runtime.cpp that prints them.
      */
@@ -348,10 +314,11 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      * @details Keeps @p keep_per_thread buffers per (geometry, rank) and frees
      *          the rest, then hands the pages back to the kernel. See
      *          TypeState::trim_reuse_pools for why this is needed and when to
-     *          call it. The pools are a no-op under the fast allocator; there,
-     *          the value arena's recycled slabs that nobody took (left by the
-     *          re-chunks) have their pages given back instead
-     *          (SlabArena::advise_recycled), whatever @p keep_per_thread.
+     *          call it. Under the fast allocator the excess goes back to
+     *          its slabs, the empty ones are swept, and the value arena's
+     *          recycled slabs that nobody took (left by the re-chunks) have their
+     *          pages given back (SlabArena::advise_recycled), whatever
+     *          @p keep_per_thread.
      *
      * @param keep_per_thread working margin kept in each list
      * @return bytes returned to the allocator
@@ -393,7 +360,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      *        templates the build compiles arrays for.
      *
      * Called by `Runtime::init<Types>()`, hence public.
-     * Optional since the arrays register their own types: what it buys is
+     * Optional, the arrays register their own types: what it buys is
      * having every manager in place before the first parallel region, at the
      * cost of managers for types the program may never use.
      *
@@ -449,9 +416,6 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
         for_each_type<Types>([this]<typename T> { this->register_manager<TypeState<ChunkT, T>>(); });
     }
 
-    /// Resizes every manager's compression-candidate list to the current thread count.
-    void resize_candidate_lists() const;
-
     /// The managers, owned; touched only under registry_mutex_.
     std::vector<std::unique_ptr<TypeStateInterface>> owned_;
     /// Every slot table published so far, the current one last (see above).
@@ -468,8 +432,9 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
     static inline bool registered_ = false;
 
     /// Set by Runtime::init(): the registry accepts managers only
-    /// once the block size (and the stats) exist. An array constructed before
-    /// that aborts with a message naming the call.
+    /// once the block size (and the stats) exist. ensure_manager() runs
+    /// ensure_ready() first, so reaching register_manager() unready is a
+    /// library bug (invariant failure).
     bool ready_      = false;
     int  block_size_ = 0;
 

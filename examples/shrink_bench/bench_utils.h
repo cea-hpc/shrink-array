@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include "bench_prelude.h" // Int, chunk_config::has_ompt
+#include "bench_prelude.h" // Int, chunk_config::observes_regions
 
 #include <atomic>      // std::atomic
 #include <bit>         // std::bit_cast (checksum_word)
@@ -107,15 +107,16 @@ struct is_atomic_pointer<std::atomic<U*>> : public std::true_type
 // a hash of the element's VALUE MIXED WITH ITS INDEX. A sum of the bytes alone,
 // which no index enters, would miss two chunks swapped, a chunk's content
 // copied to the wrong index while another took its place, compensating byte
-// errors -- the very class of geometry / re-chunk bugs the check runs hunt.
+// errors -- the class of geometry / re-chunk bugs the check runs hunt.
 // The sum stays order-free (a parallel reduction, modulo 2^64).
-//   - integral elements hash their VALUE, not their bytes: array_bool is a
+//   - integral elements hash their value, not their bytes: array_bool is a
 //     std::vector<short> in the baseline and an Array<bool> in a shrink build
 //     (bench_array.h), and their checksums must agree; so does a packed Bit
-//     (array_bool_bits and array_mask in a zero_or_value build), hashed as its bool --
-//     its byte folded would never match the baseline's bool / short;
-//   - floating-point elements their bit pattern (-0.0 == T{} is skipped, as it
-//     always was: the library compresses it to +0.0 by design);
+//     (array_bool_bits and array_mask in a zero_or_value build), hashed as its
+//     bool -- its byte folded would never match the baseline's bool / short;
+//   - floating-point elements their bit pattern. -0.0 == T{}, so it is skipped
+//     like +0.0: a lost sign of zero, which the library does keep
+//     (same_value.h), would not show here;
 //   - aggregates (complex, Point3, Cell -- no padding, bench_struct.h) their
 //     bytes, folded into one word.
 // Changing it changes every reference checksum: regenerate the reference
@@ -200,7 +201,7 @@ uint64_t calculate_checksum(const V& vec)
 
     constexpr T zero{}; // T{}, not 0: the struct element types have no conversion from Int
 
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(false);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
 
     // `omp parallel for schedule(static) reduction(+ : ...)` with OpenMP.
     checksum = shrink_array::pmp::parallel_sum<uint64_t, 1>(Int{0}, nn, shrink_array::pmp::Options{},
@@ -215,7 +216,7 @@ uint64_t calculate_checksum(const V& vec)
                                                                 }
                                                             })[0];
 
-    chunk_config::OMPTcc<chunk_config::has_ompt>::update(true);
+    chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
 
     // Return the bitwise complement.
     return ~checksum;
@@ -270,8 +271,8 @@ struct VectorChecksum
 };
 
 // -----------------------------------------------------------------------------
-// Detect at compile time whether the array type has a set_second_value(v)
-// member (only zero_or_value::Array / zero_any::Array do; plain std::vector doesn't).
+// Call arr.set_second_value(value) where the array type has that member
+// (zero_or_value::Array only); nothing on the others.
 // -----------------------------------------------------------------------------
 template <typename Arr, typename Val>
 void maybe_set_second_value(Arr& arr, const Val& value)

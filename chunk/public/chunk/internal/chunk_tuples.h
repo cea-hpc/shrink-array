@@ -43,12 +43,6 @@ using CandidateList = std::vector<std::tuple<ChunkTemplate<T>*, int, int, ChunkE
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroOrValueCompByValue = std::map<T, std::shared_ptr<CandidateList<ChunkTemplate, T>>, ValueLess<T>>;
 
-/// @brief zero_or_value's candidate lists, one per second value.
-/// @details Copied into zero_or_value_candidates_map_thr's shared_ptr
-///          (zero_or_value::Array::set_second_value): same tuples as ZeroOrValueCompByValue.
-template <template <typename> class ChunkTemplate, typename T>
-using ZeroOrValueComp = std::vector<CandidateList<ChunkTemplate, T>>;
-
 /// @brief zero_any's candidate list.
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroAnyComp = CandidateList<ChunkTemplate, T>;
@@ -59,7 +53,7 @@ using ZeroAnyComp = CandidateList<ChunkTemplate, T>;
 template <typename ChunkType>
 using ZeroAnyCompOf = std::vector<std::tuple<ChunkType*, int, int, ChunkElems>>;
 
-/// @brief Chunk's candidate list (tuples: see CandidateList).
+/// @brief zero's candidate list (tuples: see CandidateList).
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroComp = CandidateList<ChunkTemplate, T>;
 
@@ -85,16 +79,12 @@ struct alignas(128) PerThreadSlot : public Container
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroAnyCompThr = std::vector<PerThreadSlot<ZeroAnyComp<ChunkTemplate, T>>>;
 
-/// @brief zero_or_value's candidate lists, one slot per thread.
-template <template <typename> class ChunkTemplate, typename T>
-using ZeroOrValueCompThr = std::vector<PerThreadSlot<ZeroOrValueComp<ChunkTemplate, T>>>;
-
-/// @brief Chunk's candidate lists, one slot per thread.
+/// @brief zero's candidate lists, one slot per thread.
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroCompThr = std::vector<PerThreadSlot<CandidateList<ChunkTemplate, T>>>;
 
 /// @brief zero_or_value's candidate store: one map keyed by second value per thread.
-/// @details Only the OpenMP fast-block code reaches it; a serial build keeps
+/// @details Only the fast-block code of a threaded build reaches it; a serial build keeps
 ///          it empty.
 template <template <typename> class ChunkTemplate, typename T>
 using ZeroOrValueCompMap = std::vector<PerThreadSlot<ZeroOrValueCompByValue<ChunkTemplate, T>>>;

@@ -16,12 +16,12 @@
 
 /**
  * @file bench_phases.h
- * @brief The OMPT phase-transition wrappers, and the bench phases themselves.
+ * @brief The phase wrappers of the workload's parallel regions, and the bench
+ *        phases themselves.
  *
- * Shared by the workload's parallel regions, each in its own translation
- * unit: every one opens with begin_parallel_phase_g() and closes with the
- * matching finalize. `inline` (no anonymous namespace) keeps the "no library
- * header change" property across TUs.
+ * Every region that writes the arrays opens with begin_parallel_phase_g() and
+ * closes with finalize_parallel_phase_only_flush_g(), then, after it,
+ * finalize_parallel_phase_after_flush_g().
  */
 
 #pragma once
@@ -33,37 +33,39 @@
 #include "bench_array.h" // BenchArrays
 #include "bench_par.h"   // bench_par::region_ends_phase
 
-// Guarded inline wrappers around the OMPT phase transitions. Semantics are
-// strictly identical to the manual `if constexpr (build_config::needs_explicit_phases)
-// { ... }` blocks they replace: the `if constexpr` is evaluated at compile
-// time, so under `has_ompt` the body is elided and the call becomes a no-op
-// that the optimizer folds away. Kept in an anonymous namespace so linkage
-// is local and no library header change is required.
-//
-// The TBB bench (bench_par::region_ends_phase): bench_par::region() begins and
-// ends the phase itself, as OMPT does; the wrappers are no-ops there too.
+/// @brief The bench makes the phase calls (chunk/phases.h) itself: not under OMPT nor
+///        CHUNK_PHASES=auto, where the library makes them, nor where it compresses at
+///        the regions' ends (CHUNK_PHASES=between with libgomp), which needs none.
+/// @details The wrappers below are no-ops when it is false, and in the TBB bench
+///          (bench_par::region_ends_phase), where bench_par::region() begins and ends
+///          the phase.
+inline constexpr bool needs_phase_calls =
+    build_config::needs_explicit_phases && !shrink_array::chunk_config::compress_at_region_end;
+
 inline void begin_parallel_phase_g()
 {
-    if constexpr (build_config::needs_explicit_phases && !bench_par::region_ends_phase)
+    if constexpr (needs_phase_calls && !bench_par::region_ends_phase)
     {
         shrink_array::begin_parallel_phase();
     }
 }
 
-/// @brief Without OMPT: shrink_array::finalize_parallel_phase_only_flush(); no-op otherwise.
+/// @brief shrink_array::finalize_parallel_phase_only_flush(), where the bench makes the
+///        phase calls (needs_phase_calls); no-op otherwise.
 /// @details OpenMP only: the split end needs a barrier of the application's
 ///          team, which only OpenMP gives the library (phases.h). The
 ///          other backends end the phase after the region, in one call
 ///          (finalize_parallel_phase_after_flush_g()).
 inline void finalize_parallel_phase_only_flush_g()
 {
-    if constexpr (build_config::needs_explicit_phases && build_config::use_openmp && !bench_par::region_ends_phase)
+    if constexpr (needs_phase_calls && build_config::use_openmp && !bench_par::region_ends_phase)
     {
         shrink_array::finalize_parallel_phase_only_flush();
     }
 }
 
-/// @brief Without OMPT: shrink_array::finalize_parallel_phase_after_flush(); no-op otherwise.
+/// @brief shrink_array::finalize_parallel_phase_after_flush(), where the bench makes the
+///        phase calls (needs_phase_calls); no-op otherwise.
 /// @details Std and serial backends: shrink_array::finalize_parallel_phase(),
 ///          the serial end of the phase contract -- it drains every rank's
 ///          queue itself, after the region's team has joined.
@@ -73,11 +75,11 @@ inline void finalize_parallel_phase_after_flush_g()
     {
         // bench_par::region() has ended the phase.
     }
-    else if constexpr (build_config::needs_explicit_phases && build_config::use_openmp)
+    else if constexpr (needs_phase_calls && build_config::use_openmp)
     {
         shrink_array::finalize_parallel_phase_after_flush();
     }
-    else if constexpr (build_config::needs_explicit_phases)
+    else if constexpr (needs_phase_calls)
     {
         shrink_array::finalize_parallel_phase();
     }
@@ -93,7 +95,8 @@ inline void finalize_parallel_phase_after_flush_g()
  * @param end see start.
  * @param elapsed_seconds see start.
  *
- * @details One `omp parallel` region holding a dozen `omp for nowait` loops,
+ * @details A dozen `omp for nowait` loops in one `omp parallel` region, four
+ *          where compression waits for the regions' end (CHUNK_PHASES=between),
  *          the largest block of the workload after the compute loop. An
  *          ORDINARY function compiled once -- not a template the caller would
  *          re-instantiate -- for the build time.
@@ -103,9 +106,9 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                       std::chrono::steady_clock::time_point& end,
                       std::chrono::duration<double>&         elapsed_seconds);
 
-/// @brief Store sqrt(@p value) at index @p index of @p arr. For a zero::Array, the raw reference arr(index) is used
-/// only
-///        when the chunk is written, operator[] otherwise.
+/// @brief Store sqrt(@p value) at index @p index of @p arr: through the raw reference
+///        arr(index) for a zero::Array whose chunk is materialised, else through
+///        operator[].
 /// @param arr Destination array.
 /// @param index Element index.
 /// @param value Value whose square root is stored.
@@ -115,15 +118,12 @@ void neutral_sqrt_assign(Arr& arr, Int index, T value)
     // zero: the raw reference arr(index) is valid on a MATERIALISED chunk only. The
     // write that computed value (arr2[index] = fmod(...)) can itself have compressed
     // the chunk -- a 0 completing an all-zero chunk, which the serial (counter)
-    // build folds at once -- and the raw store then went into the shared
-    // constant (harmless for sqrt(0) = 0, an CHUNK_INVARIANT_FAILED in checked
-    // builds; seed-dependent). Same value either way, so the reference data
-    // do not change.
+    // build folds at once -- and the raw store would go into the shared constant.
     if constexpr (chunk_config::use_zero)
     {
         if (arr.written(index))
         {
-            arr(index) = std::sqrt(value); // discarded quand Arr=std::vector : never typed
+            arr(index) = std::sqrt(value); // not instantiated when Arr is a std::vector
         }
         else
         {
@@ -152,11 +152,11 @@ void neutral_sqrt_assign(Arr& arr, Int index, T value)
  * @param v_real see val_sum.
  * @param v_im see val_sum.
  *
- * @details Six `omp for` loops inside a single `omp parallel reduction`
- *          region -- the largest block of the bench.
- * @note The reduction is done on zero-initialised LOCALS and added to the
- *       caller's accumulators on return: the same arithmetic as reducing
- *       straight into them, with no reference in the reduction clause.
+ * @details One region (bench_par::region) of nowait worksharing loops -- the
+ *          largest block of the bench.
+ * @note The sums go into zero-initialised LOCALS, each thread adding its
+ *       partial atomically (no reduction clause), and are added to the
+ *       caller's accumulators on return.
  */
 void bench_phase_compute(BenchArrays&            bench_arr,
                          Int                     iter,
@@ -237,7 +237,7 @@ void bench_phase_stress_dynamic(BenchArrays& bench_arr, Int grain, Int beg_s, In
 /**
  * @brief Stress (d): fill_range_mt from every thread, over [beg_s, end_s).
  * @details 64-element blocks dealt round-robin, so chunks are shared between
- *          threads; eight arrays, every constant outcome plus a plain value
+ *          threads; nine arrays, every constant outcome plus a plain value
  *          alternating between neighbouring blocks. @p iter picks which of the
  *          two value sets runs, so chunks go back and forth across the run.
  *          See bench_phase_ranges.cpp.
@@ -254,16 +254,16 @@ void bench_phase_range_d(BenchArrays& bench_arr, Int beg, Int seg_end);
 /// @}
 
 /**
- * @brief Compress all thirteen arrays, one `omp single nowait` each.
+ * @brief Compress every array (twenty, fewer under --no_struct / --no_mask /
+ *        --no_conn).
  *
- * @note Brackets itself with the OMPT phase update: a caller cannot forget
- *       what it need not write.
- * @details The thirteen compress calls go through the compress_one(auto&)
- *          template, so the body needs no #ifdef. `single nowait` per array
- *          rather than a loop: the arrays have thirteen DIFFERENT types, so
- *          there is nothing to loop over -- the region hands one array to
- *          whichever thread arrives, and nowait lets the next start
- *          immediately.
+ * @note Suspends the library's observation of the regions (OMPT, libgomp interposed)
+ *       around its own region.
+ * @details The calls go through the compress_one(auto&) template, so the body
+ *          needs no #ifdef. The queued candidates are compressed first, at a
+ *          serial point (threaded builds). Then, in a team region, every thread
+ *          calls each array's compress() and one thread prints its name (single
+ *          nowait); TBB builds compress each array once at a serial point.
  * @note Does strictly nothing in the std::vector baseline build.
  */
 void bench_phase_compress_all(BenchArrays& bench_arr);
@@ -290,9 +290,9 @@ struct BenchIoFlags
  *
  * @param idx the iteration index, or -1 for the pass that runs before the loop.
  *
- * @details lbd_check is GENERIC (`const auto& arr`): it is called with all
- *          thirteen array types, so it lives in the same file as its caller,
- *          instantiated once there, behind this ordinary function.
+ * @details lbd_check is GENERIC (`const auto& arr`): it is called with every
+ *          array type of BenchArrays, so it lives in the same file as its
+ *          caller, instantiated once there, behind this ordinary function.
  */
 void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io);
 
@@ -304,7 +304,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io);
  *        stays clear of the mode machinery.
  *
  * @details lbd_stats calls lbd_fill_values and lbd_fill_chunk, both generic
- *          over the array type since they are applied to all eleven arrays:
+ *          over the array type since they are applied to every array:
  *          the three live together in one file, behind this ordinary function.
  */
 void bench_stats(BenchArrays& bench_arr, bool stats);
@@ -328,7 +328,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats);
 void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int start0, Int end0);
 
 /**
- * @brief Print the thirteen checksums.
+ * @brief Print the arrays' checksums.
  * @param check_sum have_check_sum(): false in perf mode, where nothing is read
  *        back and the census would only cost time.
  * @details With the variadic print_checksums helper it alone needs.
@@ -352,13 +352,14 @@ void bench_init_library();
  *
  * @param test_stl passed straight through to the --test_stl self-checks, which
  *        run just before the teardown proper.
+ * @return false when a self-check failed (the teardown is done all the same).
  *
  * @details The ORDER inside is load-bearing, which is why it is one function
  *          rather than a handful of calls main() could reorder by accident:
  *            1. array_*.clear() -- clear() runs clear_core(), which is what feeds
  *               the teardown_clear counter;
  *            2. only THEN chunk_stats(), or the counter always reads 0;
- *            3. the compression check, the pool breakdown, and last the
- *               library's own pool release.
+ *            3. the compression check, and last the library's own pool
+ *               release.
  */
-void bench_teardown(BenchArrays& bench_arr, bool test_stl);
+[[nodiscard]] bool bench_teardown(BenchArrays& bench_arr, bool test_stl);

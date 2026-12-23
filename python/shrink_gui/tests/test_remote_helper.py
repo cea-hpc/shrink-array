@@ -55,10 +55,11 @@ def test_shell_script_is_read_not_run(site):
     sh = site.home / "build.sh"
     sh.write_text('#!/bin/bash\ntouch "$HOME/EXECUTED"\nusage() {\n    cat >&2 <<EOF\n'
                   'Usage: $0 [--fast]\n\n  --fast        Go fast.\n  --jobs=N      N at once,\n'
-                  '                continued here.\nEOF\n}\nusage\n')
+                  '                continued here.\n  --tmp[=DIR]   On a local disk.\nEOF\n}\nusage\n')
     r = site.helper("options", "~", "build.sh", "help", "bash")
     flags = {a["flags"][0]: a for a in r["actions"]}
-    assert set(flags) == {"--fast", "--jobs"} and flags["--jobs"]["eq"]
+    assert set(flags) == {"--fast", "--jobs", "--tmp"} and flags["--jobs"]["eq"]
+    assert flags["--tmp"]["kind"] == "_StoreTrueAction"
     assert "continued here" in flags["--jobs"]["help"]
     assert not (site.home / "EXECUTED").exists()
     (site.home / "nousage.sh").write_text("#!/bin/bash\necho hi\n")
@@ -488,13 +489,13 @@ def test_rerun_command():
     from shrink_gui.config import PROGRAMS
     from shrink_gui.runscripts import rerun_command
     spec = PROGRAMS["bench_and_test.py"]["rerun"]
-    cmd = 'python3 bench_and_test.py --mode fast --output-dir "/ccc/work/$USER/b" --no-full-log'
+    cmd = 'python3 bench_and_test.py --mode fast --output-dir "/scratch/$USER/b" --no-full-log'
     once = rerun_command(cmd, spec, 3, "run_logs/rerun-1")
-    assert once == ('python3 bench_and_test.py --mode fast --output-dir "/ccc/work/$USER/b" '
+    assert once == ('python3 bench_and_test.py --mode fast --output-dir "/scratch/$USER/b" '
                     "--rerun-failed --rerun-repeat 3 --full-log-dir run_logs/rerun-1")
     # a replay of a replay: the options are replaced, not repeated
     assert rerun_command(once, spec, 1, "run_logs/rerun-2").endswith(
-        '"/ccc/work/$USER/b" --rerun-failed --rerun-repeat 1 --full-log-dir run_logs/rerun-2')
+        '"/scratch/$USER/b" --rerun-failed --rerun-repeat 1 --full-log-dir run_logs/rerun-2')
     assert rerun_command("", spec, 1, "d") == "--rerun-failed --rerun-repeat 1 --full-log-dir d"
 
 
@@ -638,3 +639,47 @@ def test_eta_follows_a_slower_end_of_campaign():
     assert rh.eta_from_progress(uniform, start) == pytest.approx(2.0 * 1000)
     ev = [dict(start, total_runs=2000)] + progs
     assert rh.progress_from_events(ev)[2] == pytest.approx(eta)
+
+
+def test_current_run_of():
+    """thread_speedup.py's run_progress records: the last one until a run or
+    the script ends after it."""
+    from shrink_gui import remote_helper as rh
+    rp = lambda t, k: {"t": t, "kind": "run_progress", "exe": "shrink_bench_omp_zero_dyn", "threads": 4,
+                       "rep": 1, "k": k, "iters": 2000, "elapsed": t - 10}
+    assert rh.current_run_of([]) is None
+    ev = [{"t": 1, "kind": "start", "total_runs": 3}, {"t": 5, "kind": "progress", "done": 1, "total": 3},
+          rp(10, None), rp(40, 839)]
+    cur = rh.current_run_of(ev)
+    assert (cur["k"], cur["iters"], cur["threads"], cur["elapsed"]) == (839, 2000, 4, 30)
+    assert rh.current_run_of(ev + [{"t": 41, "kind": "progress", "done": 2, "total": 3}]) is None
+    assert rh.current_run_of(ev + [{"t": 41, "kind": "end"}]) is None
+
+
+def test_one_unreadable_run_does_not_hide_the_others(site):
+    """A meta.json cut short (full quota), a pid file that is no number: that
+    run is listed as it is, the others as usual, and it can be deleted."""
+    for rid, meta in (("r1", "{}"), ("r2", '{"program": "x'), ("r3", ""), ("r4", "[1]"), ("r5", "{}")):
+        (site.runs / rid).mkdir(parents=True)
+        (site.runs / rid / "meta.json").write_text(meta)
+    (site.runs / "r5" / "pid").write_text("12x")
+    (site.runs / "r5" / "host").write_text(__import__("socket").gethostname())
+    runs = {r["id"]: r for r in site.helper("list", "~/shrink_runs")["runs"]}
+    assert sorted(runs) == ["r1", "r2", "r3", "r4", "r5"]
+    assert runs["r1"]["status"] == "inconnu" and runs["r5"]["status"] == "interrompu"
+    for rid in ("r2", "r3", "r4"):
+        assert runs[rid]["status"].startswith("illisible") and runs[rid]["meta"] == {}
+    assert site.helper("delete", "~/shrink_runs", "r2").get("ok") and not (site.runs / "r2").exists()
+
+
+def test_a_scheduler_command_that_hangs(site):
+    """squeue without an end: the list comes back all the same."""
+    import time
+    (site.bin / "squeue").write_text("#!/bin/bash\nexec sleep 60\n")
+    (site.runs / "q1").mkdir(parents=True)
+    (site.runs / "q1" / "meta.json").write_text("{}")
+    (site.runs / "q1" / "jobid").write_text("123")
+    site.env["SHRINK_GUI_CMD_TIMEOUT"] = "0.5"
+    t0 = time.time()
+    (run,) = site.helper("list", "~/shrink_runs")["runs"]
+    assert run["status"] == "inconnu (pas de squeue)" and time.time() - t0 < 20

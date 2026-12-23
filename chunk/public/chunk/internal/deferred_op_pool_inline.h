@@ -104,9 +104,23 @@ void* FastAllocatorConcrete<T, Arena>::allocate_raw()
         // use-after-recycle that the free-list would hide (stale but mapped data).
         return ::operator new(sizeof(T));
     }
-    if (auto& fl = free_list(); !fl.empty())
+    auto& fl = free_list();
+    if constexpr (build_config::use_fast_alloc)
     {
-        T* block = fl.back();
+        // The blocks other threads freed back to this one (recycle(), cross-rank flush): reused here.
+        if (fl.empty() && allocator().has_remote())
+        {
+            for (void* node = allocator().take_remote(); node != nullptr;)
+            {
+                void* const next = ByteAlloc::next_remote(node);
+                fl.push_back(static_cast<T*>(node));
+                node = next;
+            }
+        }
+    }
+    if (!fl.empty())
+    {
+        T* const block = fl.back();
         fl.pop_back();
         // Check-build guard: a firing here blames the free-list (a corrupt
         // recycled pointer), not the slab.
@@ -119,7 +133,7 @@ void* FastAllocatorConcrete<T, Arena>::allocate_raw()
 
     if constexpr (build_config::use_fast_alloc)
     {
-        std::byte* raw = allocator().alloc();
+        std::byte* const raw = allocator().alloc();
         // Check-build guard: a firing here blames TCTypeAllocator itself
         // (corrupt block/bump state).
         if constexpr (build_config::any_check)
@@ -144,29 +158,32 @@ void FastAllocatorConcrete<T, Arena>::recycle(void* block)
     }
     if constexpr (build_config::use_fast_alloc)
     {
-        // Foreign block (cross-thread drain): drop it (see above).
+        // Foreign block (cross-thread drain): hand it back to the thread whose slab it is.
         if (!allocator().is_free_able_elem(static_cast<std::byte*>(block)))
         {
+            if (allocator().free_to_owner(static_cast<std::byte*>(block)))
+            {
+                return;
+            }
             if constexpr (build_config::any_check)
             {
-                // Expected, not an anomaly: recycle=debug reports the
-                // first, then on a doubling schedule with the running total
-                // (~log2(N) lines per thread); recycle=trace one line per
-                // block.
+                // Only a slab that names no owner reaches here (free_to_owner() refused
+                // it). recycle=debug reports the first, then on a doubling schedule with the
+                // running total (~log2(N) lines per thread); recycle=trace one line per block.
                 thread_local std::size_t n_foreign = 0;
                 ++n_foreign;
                 if (std::has_single_bit(n_foreign))
                 {
                     CHUNK_LOG(debug, recycle,
-                              "dropped FOREIGN block {} (not owned by this thread's slab) -- cross-thread drain, "
-                              "would be use-after-munmap if recycled; {} on this thread so far",
+                              "dropped FOREIGN block {} (its slab names no owner) -- cross-thread drain, "
+                              "left alone; {} on this thread so far",
                               block, n_foreign);
                 }
                 else
                 {
                     CHUNK_LOG(trace, recycle,
-                              "dropped FOREIGN block {} (not owned by this thread's slab) -- cross-thread drain, "
-                              "would be use-after-munmap if recycled; {} on this thread so far",
+                              "dropped FOREIGN block {} (its slab names no owner) -- cross-thread drain, "
+                              "left alone; {} on this thread so far",
                               block, n_foreign);
                 }
             }
@@ -192,7 +209,8 @@ template <typename T, fast_alloc::ArenaKind Arena>
 FastAllocatorConcrete<T, Arena>::ByteAlloc& FastAllocatorConcrete<T, Arena>::allocator()
 {
     // T-tagged storage against -fipa-icf folding: see DeferredByteAllocSlot.
-    thread_local DeferredByteAllocSlot<T> slot;
+    // Still usable from a static destructor: see internal::reusable_thread_local().
+    auto& slot = internal::reusable_thread_local<DeferredByteAllocSlot<T>, FastAllocatorConcrete>();
 
     if (!slot.initialized)
     {
@@ -211,10 +229,11 @@ FastAllocatorConcrete<T, Arena>::ByteAlloc& FastAllocatorConcrete<T, Arena>::all
         const uintptr_t slab_request =
             std::max<uintptr_t>(deferred_pool_slab_granularity(), uintptr_t{64} * element_size);
 
-        // n_max_block_empty = -1: NEVER munmap an empty slab. A freed op
-        // slab's address could be remapped by fast_alloc::map_anonymous() for
-        // the VALUE pool on another thread and overwrite a still-live op. Op
-        // slabs are small and bounded.
+        // n_max_block_empty = -1: NEVER munmap an empty slab while its thread
+        // lives. A freed op slab's address could be remapped by
+        // fast_alloc::map_anonymous() for the VALUE pool on another thread and
+        // overwrite a still-live op. The slabs go with the allocator, after the
+        // thread's exit and the flush of its ops (retire_exited_thread_pools()).
         slot.alloc().init(element_size, slab_request, -1);
         slot.initialized = true;
     }
@@ -290,8 +309,12 @@ FastAllocatorBase* AllocatorRegistry<Tag>::find_or_create()
         }
     }
 
-    auto               ptr = std::make_unique<FastAllocatorConcrete<T, arena_of_tag<Tag>::value>>();
-    FastAllocatorBase* raw = ptr.get();
+    // Keyed on the size, not on T: the same pool whichever type of that size comes first.
+    constexpr auto arena = arena_of_tag<Tag>::value;
+    using Block          = PoolBlock<sizeof(T), arena>;
+    static_assert(sizeof(Block) == sizeof(T));
+    auto                     ptr = std::make_unique<FastAllocatorConcrete<Block, arena>>();
+    FastAllocatorBase* const raw = ptr.get();
     allocators.push_back(std::move(ptr));
     return raw;
 }

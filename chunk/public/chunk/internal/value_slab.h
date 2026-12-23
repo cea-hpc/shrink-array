@@ -47,7 +47,7 @@ namespace shrink_array
  *          middle of a slab (TCSlab::slab_bytes_for).
  */
 template <typename T>
-[[nodiscard]] inline std::size_t value_slab_request(int block_size, std::size_t max_element_bytes) noexcept
+[[nodiscard]] std::size_t value_slab_request(int block_size, std::size_t max_element_bytes) noexcept
 {
     constexpr int     per_word = std::max(static_cast<int>(8 / sizeof(T)), 1);
     static const long page     = ::sysconf(_SC_PAGESIZE);
@@ -55,6 +55,17 @@ template <typename T>
     auto bytes = static_cast<std::size_t>(block_size / per_word);
     bytes      = std::max(bytes, page > 0 ? static_cast<std::size_t>(page) : std::size_t{4096});
     return std::max(bytes, max_element_bytes + sizeof(void*));
+}
+
+/**
+ * @brief Slab request, in bytes, of a serial build's value allocators: @p block_size as
+ *        it is, floored at the largest buffer plus the slab's back-pointer.
+ * @param block_size Runtime's block size.
+ * @param max_element_bytes As for value_slab_request().
+ */
+[[nodiscard]] inline std::size_t value_slab_request_serial(int block_size, std::size_t max_element_bytes) noexcept
+{
+    return std::max(static_cast<std::size_t>(block_size), max_element_bytes + sizeof(void*));
 }
 
 } // namespace shrink_array

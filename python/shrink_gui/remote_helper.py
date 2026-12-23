@@ -46,8 +46,27 @@ def read(p, default=None):
         return default
 
 def write(p, text):
-    with open(p, "wb") as f:
-        f.write(text.encode("utf-8"))
+    """Whole or not at all: another window can be listing the runs."""
+    tmp = "%s.%d.tmp" % (p, os.getpid())
+    try:
+        with open(tmp, "wb") as f:
+            f.write(text.encode("utf-8"))
+        os.rename(tmp, p)
+    except (IOError, OSError):
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+def meta_of(d):
+    """The meta.json of run dir @p d; {} when there is none, or it cannot be
+    read (cut short by a full quota)."""
+    try:
+        m = json.loads(read(os.path.join(d, "meta.json"), "") or "{}")
+    except ValueError:
+        return {}
+    return m if isinstance(m, dict) else {}
 
 def text_open(p):
     """open() for reading text, UTF-8 whatever the locale (see read)."""
@@ -103,10 +122,13 @@ def run_activity(d, cache):
         return "maybe"
     return "active" if run_alive(d, int(pid)) else None
 
+CMD_TIMEOUT = float(os.environ.get("SHRINK_GUI_CMD_TIMEOUT", 60))    # s, a scheduler command
+
 def cmd_out(argv):
+    """The output of @p argv, or None: missing, failed, or no answer in CMD_TIMEOUT."""
     try:
-        return subprocess.check_output(argv, stderr=subprocess.STDOUT, universal_newlines=True)
-    except (OSError, subprocess.CalledProcessError):
+        return subprocess.check_output(argv, stderr=subprocess.STDOUT, universal_newlines=True, timeout=CMD_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
         return None
 
 def last_line(path):
@@ -147,7 +169,7 @@ def after_runs(after):
 def pending_detail(d, st):
     """A waiting run whose start condition can no longer be met: a run it
     waits for failed (Slurm keeps such a job pending, DependencyNeverSatisfied)."""
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+    meta = meta_of(d)
     after = meta.get("after")
     if after and after.get("cond", "ok") == "ok":
         for rid in after_runs(after):
@@ -184,7 +206,7 @@ def status(d, q):
     host = (read(os.path.join(d, "host")) or "").strip()
     if host != socket.gethostname():
         return "en cours ? (lancé depuis %s)" % host, None
-    if run_alive(d, int(pid)):
+    if pid.strip().isdigit() and run_alive(d, int(pid)):
         if os.path.exists(os.path.join(d, "waiting")):
             return pending_detail(d, "en attente"), None
         return "en cours", None
@@ -335,7 +357,7 @@ def act_check(a):
         r["git"] = git_info(a[0])
     print(json.dumps(r))
 
-HELP_RE = re.compile(r"^\s{1,8}(?:-\w,\s*)?(--[A-Za-z][\w-]*)(=\S+)?(?=\s|$)\s*(.*)$")
+HELP_RE = re.compile(r"^\s{1,8}(?:-\w,\s*)?(--[A-Za-z][\w-]*)(\[=\S+\]|=\S+)?(?=\s|$)\s*(.*)$")
 
 USAGE_RE = re.compile(r"^usage\(\)\s*\{[^\n]*\n\s*cat\b[^\n]*<<-?\s*['\"]?(\w+)['\"]?[^\n]*\n(.*?)\n\1\s*$",
                       re.M | re.S)
@@ -343,6 +365,8 @@ USAGE_RE = re.compile(r"^usage\(\)\s*\{[^\n]*\n\s*cat\b[^\n]*<<-?\s*['\"]?(\w+)[
 def scan_help(path, interp):
     """The options of a shell script, from its help text: lines
     "  --flag[=<value>]   description", continued by deeper-indented lines.
+    "--flag[=<value>]", brackets included (an optional value: --tmp), is a
+    checkbox; another value than the default goes in the free arguments.
 
     The text is READ from the script's usage() here-document, never obtained
     by running it: this runs on the login node, and compile_all.sh loads its
@@ -362,6 +386,8 @@ def scan_help(path, interp):
         m = HELP_RE.match(ln)
         if m and m.group(1) not in ("--help",):
             flag, val, desc = m.group(1), m.group(2), m.group(3)
+            if val and val.startswith("["):
+                val = None
             if flag in seen:
                 cur = None
                 continue
@@ -701,11 +727,30 @@ def progress_from_events(ev):
     done = prog["done"] if prog else 0
     total = prog["total"] if prog else (start or {}).get("total_runs", 0)
     eta = None
-    if prog and start and done and total and phase != "fin":
+    if prog and prog.get("eta_s") is not None and phase != "fin":
+        # The script's own estimate (thread_speedup.py: per run, by thread
+        # count), less the time since it was made.
+        eta = max(0.0, prog["eta_s"] - max(0.0, time_now() - prog.get("t", time_now())))
+    elif prog and start and done and total and phase != "fin":
         eta = eta_from_progress(progs, start)
     if prog and prog.get("phase") and prog["phase"] != phase and phase != "fin":
         phase = prog["phase"]
     return [done, total, eta, phase]
+
+def current_run_of(ev):
+    """The run under way (thread_speedup.py's run_progress records): {exe,
+    threads, rep, k, iters, elapsed, t} of the last one, or None when a run
+    ended after it (a progress record) or the script did."""
+    cur = None
+    for e in ev or []:
+        kind = e.get("kind")
+        if kind == "run_progress":
+            cur = e
+        elif kind in ("progress", "end", "phase_end") and cur is not None and e.get("t", 0) >= cur.get("t", 0):
+            cur = None
+    if cur is None:
+        return None
+    return dict((key, cur.get(key)) for key in ("exe", "threads", "rep", "k", "iters", "elapsed", "t"))
 
 def progress_of(path, meta, ev=None):
     """(done, total, eta_s[, phase]): bench_and_test.py's events.jsonl when
@@ -874,6 +919,32 @@ def time_now():
     import time as _time
     return _time.time()
 
+def list_entry(rid, d, q):
+    """What act_list says of run dir @p d."""
+    meta = json.loads(read(os.path.join(d, "meta.json"), ""))
+    if not isinstance(meta, dict):
+        raise ValueError("meta.json")
+    st, code = status(d, q)
+    ev = read_events(d)
+    return {"id": rid, "meta": meta, "status": st, "code": code,
+            "errors": errors_of(d, meta, st, ev),
+            "jobid": (read(os.path.join(d, "jobid")) or "").strip(),
+            "progress": run_progress(d, meta, ev),
+            "current": current_run_of(ev) if st in ("en cours", "démarrage") else None,
+            "git_start": (read(os.path.join(d, "git_start")) or "").strip(),
+            "times": run_times(d, st in ("fini", "arrêté", "interrompu")
+                               or st.startswith("terminé")),
+            "last": last_line(os.path.join(d, "out.log"))}
+
+def unreadable_entry(rid, d, err):
+    """A run whose files cannot be read (a meta.json cut short by a full
+    quota): listed as such, to be looked at or deleted, rather than no list at
+    all."""
+    return {"id": rid, "meta": {}, "status": "illisible (meta.json ou fichiers du run)", "code": None,
+            "errors": None, "jobid": (read(os.path.join(d, "jobid")) or "").strip(), "progress": None,
+            "current": None, "git_start": "", "times": [None, None],
+            "last": "%s : %s" % (type(err).__name__, err)}
+
 def act_list(a):
     base = rdir(a[0])
     runs = []
@@ -881,20 +952,12 @@ def act_list(a):
     if os.path.isdir(base):
         for rid in sorted(os.listdir(base), reverse=True)[:200]:
             d = os.path.join(base, rid)
-            meta = read(os.path.join(d, "meta.json"))
-            if meta is None:
+            if not os.path.isfile(os.path.join(d, "meta.json")):
                 continue
-            st, code = status(d, q)
-            meta = json.loads(meta)
-            ev = read_events(d)
-            runs.append({"id": rid, "meta": meta, "status": st, "code": code,
-                         "errors": errors_of(d, meta, st, ev),
-                         "jobid": (read(os.path.join(d, "jobid")) or "").strip(),
-                         "progress": run_progress(d, meta, ev),
-                         "git_start": (read(os.path.join(d, "git_start")) or "").strip(),
-                         "times": run_times(d, st in ("fini", "arrêté", "interrompu")
-                                            or st.startswith("terminé")),
-                         "last": last_line(os.path.join(d, "out.log"))})
+            try:
+                runs.append(list_entry(rid, d, q))
+            except Exception as e:      # one run's files: the others are still listed
+                runs.append(unreadable_entry(rid, d, e))
     # "now" by the cluster's clock: the window counts a running run's time
     # from it, whatever the offset of the laptop's clock.
     print(json.dumps({"host": socket.gethostname(), "now": int(time_now()), "runs": runs}))
@@ -967,11 +1030,26 @@ def act_stop(a):
     except (OSError, ValueError, TypeError) as e:
         print(json.dumps({"error": str(e)}))
 
+class Base64Out(object):
+    """A file object that writes to stdout in base64 as it goes: an out.log has
+    no limit, and the login node's memory has."""
+    def __init__(self):
+        self.rest = b""
+    def write(self, data):
+        size, data = len(data), self.rest + bytes(data)
+        n = len(data) // 3 * 3
+        self.rest = data[n:]
+        sys.stdout.write(base64.b64encode(data[:n]).decode())
+        return size
+    def close(self):
+        sys.stdout.write(base64.b64encode(self.rest).decode())
+        self.rest = b""
+
 def act_pack(a):
     d = rdir(a[0], a[1])
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}"))
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+    meta = meta_of(d)
+    out = Base64Out()
+    with tarfile.open(fileobj=out, mode="w|gz") as t:
         for name in sorted(os.listdir(d)):
             t.add(os.path.join(d, name), arcname="run/" + name)
         m = re.search(meta.get("out_re") or r"$^", read(os.path.join(d, "out.log"), "")[:400000])
@@ -981,7 +1059,7 @@ def act_pack(a):
                 for p in sorted(glob.glob(os.path.join(od, pat)))[:200]:
                     if os.path.isfile(p):
                         t.add(p, arcname="outputs/" + os.path.basename(p))
-    sys.stdout.write(base64.b64encode(buf.getvalue()).decode())
+    out.close()
 
 def own_copy(d, name):
     """The run's own copy of output file @p name, kept in its directory when
@@ -1063,7 +1141,7 @@ def act_summary(a):
     build, or the last rows of another program's summary CSV as they are."""
     import csv, statistics
     d = rdir(a[0], a[1])
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}"))
+    meta = meta_of(d)
     kind, name = meta.get("summary"), meta.get("summary_file")
     phases = (pooled_phases_section(d, meta) if is_bench_chart(meta) and len(pool_members(d, meta)) > 1
               else phases_section(read_events(d)))
@@ -1346,7 +1424,7 @@ def act_points(a):
     seconds, returncode]}; bench_and_test.py: bench_points."""
     import csv
     d = rdir(a[0], a[1])
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}"))
+    meta = meta_of(d)
     if is_speedup_chart(meta):
         print(json.dumps(speedup_points(d, meta)))
         return
@@ -1449,8 +1527,9 @@ def outputs_to_delete(base, rid, d, meta, own):
     od = os.path.expanduser(od)
     real = os.path.realpath(od)
     home = os.path.realpath(os.path.expanduser("~"))
+    repos = [os.path.realpath(os.path.expanduser(r)) for r in ("~/shrink-array", meta.get("repo")) if r]
     if (not os.path.isabs(od) or real in ("/", home) or real.count(os.sep) < 3
-            or os.path.realpath(os.path.join(home, "shrink-array")).startswith(real)):
+            or any((r + os.sep).startswith(real + os.sep) for r in repos)):
         return None, "dossier de sortie refusé : %s" % od
     if not os.path.isdir(od):
         return [], None                        # already gone: nothing to do
@@ -1573,7 +1652,7 @@ def delete_run(base, rid, opts, keep_others=False, cache=None):
     kept = None
     members = [(d, meta)]
     if opts.get("own"):
-        meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+        meta = meta_of(d)
         # A job of N nodes: each node's output directory (bench_and_test.py
         # and thread_speedup.py write one per node), checked one by one.
         members = pool_members(d, meta) if is_job_layout(meta) else [(d, meta)]
@@ -1623,7 +1702,7 @@ def act_errors(a):
     shared and bench_errors.log rewritten by each run): the files may be its."""
     base, rid = rdir(a[0]), a[1]
     d = os.path.join(base, rid)
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+    meta = meta_of(d)
     opts = json.loads(base64.b64decode(a[2]).decode()) if len(a) > 2 and a[2] else {}
     pats = [p for p in opts.get("files") or [] if p and os.sep not in p and p not in (".", "..")]
     if opts.get("fail_re"):
@@ -1891,7 +1970,7 @@ def act_errfile(a):
     output of a failure. Nothing outside the directory is read."""
     base, rid = rdir(a[0]), a[1]
     d = os.path.join(base, rid)
-    meta = json.loads(read(os.path.join(d, "meta.json"), "{}") or "{}")
+    meta = meta_of(d)
     opts = json.loads(base64.b64decode(a[2]).decode()) if len(a) > 2 and a[2] else {}
     pb = pooled_bench(d, meta)
     od = pb[0] if pb else out_dir(d, meta)       # a pool: the paths are relative to the jobs' parent

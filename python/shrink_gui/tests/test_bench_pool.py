@@ -190,11 +190,12 @@ def _fake_tree(root, calls):
     """Three flat builds whose binaries record each call (an atomic mkdir
     of calls/c_<n>, what: name, arguments, cwd); vector_check writes the
     oracle (data_array_x_0.bin, after 1 s), a check without it in its cwd exits 4,
-    the other modes exit 0 at once."""
+    the other modes exit 0 at once (a fuzz case prints its checksum line)."""
     body = ("#!/bin/bash\n"
             f"k=1; until mkdir \"{calls}/c_$k\" 2>/dev/null; do k=$((k+1)); done\n"
             f"echo \"$(basename \"$0\") $* cwd=$PWD\" > \"{calls}/c_$k/what\"\n"
             "sleep ${FAKE_BENCH_SLEEP:-0.05}\n"
+            "case \" $* \" in *\" --divisor \"*) echo 'k : 33 val_sum = 1 long_val_sum = 7 cv_val_sum = (0,0)';; esac\n"
             "case \" $* \" in *\" --mode perf \"*|*\" --test_stl \"*|*\" --no_io \"*) exit 0;; esac\n"
             "case \"$(basename \"$0\")\" in *vector_check) sleep 1; echo x > data_array_x_0.bin; exit 0;; esac\n"
             "[ -f data_array_x_0.bin ] || { echo \"no oracle in $PWD\" >&2; exit 4; }\n")
@@ -328,6 +329,68 @@ def test_an_interrupted_job_stops_the_pool(tmp_path):
     assert "🛑 [pool] P4: stopped by " in outs[1] and "this job (n2) claims nothing more" in outs[1]
 
 
+@pytest.mark.parametrize("signame, code", [("SIGTERM", 143), ("SIGKILL", -9)])
+def test_a_killed_job_keeps_its_timings(tmp_path, signame, code):
+    """scancel / ccc_mdel / the time limit (SIGTERM, then SIGKILL): the points
+    already timed are in bench_summary.csv and its kept copy. SIGTERM also
+    leaves the time to stop the pool and to close the events."""
+    import signal
+    _fake_tree(tmp_path / "root", tmp_path / "calls")
+    kept = tmp_path / "gui" / "P5-n1" / "bench_summary.csv"
+
+    def kill_in_perf(procs):
+        t0 = time.time()
+        while not kept.exists() and time.time() - t0 < 60:     # the first point is timed
+            time.sleep(0.02)
+        procs[0].send_signal(getattr(signal, signame))
+        if signame == "SIGTERM":
+            procs[0].send_signal(signal.SIGTERM)               # as timeout(1), twice
+
+    codes, outs = _run_pool(tmp_path, "P5", jobs=1, extra=["--skip-check"], on_start=kill_in_perf,
+                            env_extra={"FAKE_BENCH_SLEEP": "0.4"})
+    assert codes == [code], outs
+    arch = tmp_path / "out" / results_dir_name()
+    for p in (kept, arch / "pool_P5" / "n1" / "bench_summary.csv"):
+        with open(p) as f:
+            rows = list(csv.DictReader(f))
+        assert 1 <= len(rows) < 10 and rows[0]["Variant"] == "vector" and float(rows[0]["AvgTime_s"]) > 0
+    events = [json.loads(ln) for ln in (kept.parent / "events.jsonl").read_text().splitlines()]
+    if signame == "SIGTERM":
+        assert events[-1]["kind"] == "end" and events[-1]["interrupted"]
+        assert "Stopped from outside (SIGTERM" in outs[0]
+        assert (arch / ".pools" / "P5" / "stop").read_text().strip().endswith(": n1 interrupted")
+    else:
+        assert events[-1]["kind"] != "end"
+
+
+def test_sigterm_kills_the_ctest_tree(tmp_path):
+    """The ctest phase runs in a session of its own: a SIGTERM to the runner
+    takes its tree down too, no orphan test left to load the machine."""
+    import signal
+    pidfile = tmp_path / "pid"
+    code = ("import sys; from bench_runner import cli, runs\n"
+            "cli._raise_on_sigterm()\n"
+            "runs.run_capture_stdout_streaming(['bash', '-c', 'sleep 60 & echo $! > %s; wait'], {}, 50)\n" % pidfile)
+    p = subprocess.Popen([sys.executable, "-c", code], cwd=str(PYDIR), stderr=subprocess.DEVNULL)
+    t0 = time.time()
+    while not (pidfile.exists() and pidfile.read_text().strip()) and time.time() - t0 < 20:
+        time.sleep(0.02)
+    p.send_signal(signal.SIGTERM)
+    assert p.wait(timeout=20) != 0
+
+    def alive(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except OSError:
+            return False
+
+    pid, t0 = int(pidfile.read_text()), time.time()
+    while alive(pid) and time.time() - t0 < 5:
+        time.sleep(0.05)
+    assert not alive(pid)
+
+
 def test_rerun_failed_replays_the_whole_pool(tmp_path):
     """--rerun-failed with --pool: the failures every job recorded, in one job."""
     _fake_tree(tmp_path / "root", tmp_path / "calls")
@@ -364,3 +427,90 @@ def test_without_pool_the_paths_are_unchanged(tmp_path):
     assert sorted(x.name for x in arch.iterdir()) == ["bench_errors.log", "bench_output.log", "bench_summary.csv",
                                                        "failed_cases.jsonl", "oracle", "run_logs"]
     assert "[pool]" not in o
+
+
+def test_a_dead_job_is_not_waited_for(pooled, monkeypatch):
+    """A job killed outright leaves its claims unsettled: once it gave no sign of
+    life for DEAD_S, its oracle is given up at once, and its units are named."""
+    from bench_runner import pool as pool_mod
+    share, p = pooled
+    _other_claims(p, "oracle_cfg")
+    _other_claims(p, "perf/b")
+    assert not p.dead("oracle_cfg")                            # never a sign of life: unknown
+    os.makedirs(p.path("alive"), exist_ok=True)
+    beat = p.path("alive", "otherhost.1")
+    with open(beat, "w"):
+        pass
+    assert not p.dead("oracle_cfg") and not share.take("perf", "b")
+    assert "no sign of life" not in share.summary_line()
+    old = time.time() - pool_mod.DEAD_S - 60
+    os.utime(beat, (old, old))
+    t0 = time.time()
+    assert not share.wait_oracle("cfg", "cfg") and time.time() - t0 < 5
+    assert share.oracle_timeout_entry("cfg", "cfg").startswith("POOL_ORACLE_OWNER_DEAD: the oracle of cfg")
+    assert "perf/b (otherhost.1)" in share.summary_line()
+
+
+def test_a_pool_shows_signs_of_life(tmp_path, monkeypatch):
+    from bench_runner import pool as pool_mod
+    monkeypatch.setattr(pool_mod, "BEAT_S", 0.05)
+    p = pool_mod.Pool("L", str(tmp_path))
+    p.open("test")
+    beat = p.path("alive", p.me)
+    os.utime(beat, (1, 1))
+    t0 = time.time()
+    while os.path.getmtime(beat) < 10 and time.time() - t0 < 10:
+        time.sleep(0.02)
+    assert os.path.getmtime(beat) > 10
+
+
+def test_a_timeout_takes_the_whole_tree(tmp_path):
+    """--rerun-failed replays a hung test: the test ctest started holds the
+    pipes, and goes with it."""
+    from bench_runner import runs
+    t0 = time.time()
+    ok, _dur, code, _out, tail = runs._run_capture_stdout_impl(["bash", "-c", "sleep 30 & wait"], {}, 1)
+    assert not ok and code == -9 and "TIMEOUT" in tail and time.time() - t0 < 15
+
+
+def _replay(tmp_path, cases, mode=0o600):
+    """--rerun-failed over a list of @p cases: (exit code, output)."""
+    import argparse
+    import contextlib
+    import io
+    from bench_runner import runs
+    (tmp_path / "failed_cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+    (tmp_path / "failed_cases.jsonl").chmod(mode)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = runs.run_rerun_failed(argparse.Namespace(rerun_failed="", rerun_repeat=1,
+                                                        errors_log=str(tmp_path / "bench_errors.log")))
+    return code, out.getvalue()
+
+
+def test_rerun_failed_exit_codes_and_whose_list(tmp_path):
+    mark = tmp_path / "ran"
+    ok = {"summary": "a", "runs": [{"executor": "capture", "cmd": ["touch", str(mark)], "timeout": 10}]}
+    code, out = _replay(tmp_path, [ok], mode=0o664)                 # others can write it: its commands are not run
+    assert code == 2 and "nothing replayed" in out and not mark.exists()
+    assert _replay(tmp_path, [ok])[0] == 0 and mark.exists()
+    assert _replay(tmp_path, [ok, {"summary": "a comparison", "runs": []}])[0] == 3      # a failure remains
+    assert (tmp_path / "failed_cases.jsonl").stat().st_mode & 0o077 == 0
+
+
+def test_compression_only_config_compared_to_its_base(tmp_path):
+    """-have-aggressive-compression does not time vector again: its rows and
+    the memory guard take the base configuration's."""
+    import csv
+    from bench_runner import report
+    base, aggr = "cmake-build-omp-gnu", "cmake-build-omp-gnu-have-aggressive-compression"
+    results = {(base, "vector", 4): (2.0, 100.0), (base, "zero@256", 4): (1.0, 50.0),
+               (aggr, "zero@256", 4): (4.0, 400.0), (aggr, "zero@256", 8): (4.0, 400.0)}
+    report.write_summary_csv(results, str(tmp_path / "s.csv"), "vector")
+    with open(tmp_path / "s.csv") as f:
+        rows = {r["Threads"]: r for r in csv.DictReader(f) if "aggressive" in r["Config"]}
+    assert [rows["4"][k] for k in ("Speedup_vs_baseline", "MemRatio_vs_baseline", "MemSaved_Mo_vs_baseline")] == \
+        ["0.500", "0.250", "-300.0"]
+    assert rows["8"]["Speedup_vs_baseline"] == ""                   # no baseline at 8 threads
+    (err,) = report._memory_guard_errors(results, "vector", None, 1.5)
+    assert "ratio=4.00" in err and "threads=4" in err

@@ -40,14 +40,11 @@
  *               family's machinery runs for pattern::Array: its own manager,
  *               candidate lists and tables);
  *            B  every fifth element of the uniform and motif chunks rewritten;
- *            C  the uniform chunks made uniform again at a new value. Not
- *               all of them compress, in zero_any as here: a chunk whose LAST
- *               write lands on an element B changed (old value neither
- *               constant) is not queued, the write-path marking only queues
- *               a write from or to one of the chunk's two constants.
- *               pattern::Array also queues a chunk whose first or last element
- *               is written (its completion rule, docs/algo_pattern.md,
- *               section 4): every uniform chunk is compressed again;
+ *            C  the uniform chunks made uniform again at a new value.
+ *               pattern::Array compresses every one of them: it queues a chunk
+ *               whose first or last element is written (its completion rule,
+ *               docs/algo_pattern.md, section 4). zero_any marks on the values
+ *               alone, so it may leave some;
  *            D  a copy (equal, then unequal after one write in it);
  *            E  a move (the source left empty);
  *            F  a shrinking then a growing resize (std::vector semantics);
@@ -74,6 +71,11 @@
  *            K  reads through the write proxy: right, and nothing materialised;
  *            L  a compound += on motif chunks (the old value read through the
  *               proxy), then the same comparison.
+ *            L2 *=, /= and %= on motif chunks (apply_atomic_op(), not the
+ *               path of +=), with other chunks on the same motifs: the
+ *               motifs left as they were.
+ *            L3 a compound result equal to the chunk's offset (*= 0 at
+ *               offset 0): written, not taken for "the second value again".
  *          M  fill_range over motif chunks (int, short): part of one with its
  *             own first element, all of one with a uniform chunk's value; the
  *             fill and the motif around it read back.
@@ -102,28 +104,64 @@
  *          S  (dynamic geometry) the advisor's motif forecast: a connectivity --
  *             one motif, regular offsets -- keeps its motifs at twice the chunk
  *             size, and the model says the coarsening gains; four local motifs
- *             with irregular offsets lose them, and the model says it loses (the
- *             advisor once saw only the metadata gain: a x51 re-chunk).
+ *             with irregular offsets lose them, and the model says it loses.
+ *          T  install_motif() once MotifRegion<T> has no segment left (every
+ *             segment taken by another motif size; unsigned short, which no
+ *             other case uses): refused, counted in MotifStats::full, the chunk
+ *             left at the first constant, and written afterwards like any other.
+ *          U  a connectivity written in bulk (copy_range, copy_range_mt from every
+ *             thread, transform_ranges_mt) over chunks holding random values:
+ *             compressed to motifs at the next pass, as written element by element.
+ *          V  after T, reclaim_motifs(): every segment left without a motif goes
+ *             back to the region -- other sizes fill it again, three times over, with
+ *             no new identifier -- and the motif a chunk points at stays.
+ *          X  install_motif() gives its chunk the motif type; the last element below
+ *             size() of a partial last chunk is a completion write; reclaim_motifs()
+ *             inside a parallel region is refused and counted
+ *             (MotifStats::refused_parallel).
+ *          Y  a global array compressed to motifs from a static destructor, after the
+ *             main thread's thread_local destructors: the pass's scratch containers
+ *             are still usable (in a child: the old code wrote into a freed buffer).
+ *             Then, where the forced deferrals are compiled in, every element written
+ *             again down the deferred path: its op and its context come from per-thread
+ *             pools, destroyed too (the old code ended on a signal). Then a bulk copy
+ *             (copy_range_mt: the thread's span buffer) and compress() inside a region
+ *             (the batch of buffers waiting for the readers): two more per-thread
+ *             objects the old code used after their destruction
+ *          Z  (where the forced deferrals are compiled in) compress() outside a region
+ *             while writes are still deferred: it replays them first, and every chunk
+ *             of a known motif is compressed (the old code scanned the buffers without
+ *             them, and left most of the chunks materialised for good)
+ *          W  (check builds) a raw store into a motif, which every chunk pointing at
+ *             it would read, ends the process, in a child of this harness: a(i) = v
+ *             without alloc_chunk() at operator()'s check, a store through the motif's
+ *             own address on the read-only pages of the region. After alloc_chunk(),
+ *             the same a(i) = v changes its chunk alone.
  *
  *          Usage: pattern_validation [chunks]
  */
 
-#include <algorithm> // std::copy (the motif chunks), std::fill (M)
+#include <algorithm> // std::copy (the motif chunks), std::fill (M), std::count (Y)
+#include <atomic>    // std::atomic (X: the region's results)
 #include <cstdint>   // std::uint64_t (the random values)
+#include <cstdio>    // std::fflush, stdout (W's child), std::printf (Y's child, at exit)
+#include <string>    // std::string (W's child)
 #include <utility>   // std::as_const, std::move, std::pair (the motif writes)
 #include <vector>    // std::vector, the reference
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/zero_any_array.h"        // zero_any::Array (H)
 #include "chunk/pattern_array.h"         // pattern::Array, pattern::MotifRegion
-#include "chunk/range_ops.h"             // fill_range (M)
+#include "chunk/range_ops.h"             // fill_range (M), copy_range, copy_range_mt, transform_ranges_mt (U)
 #include "chunk/chunk_size_advisor.h"    // ChunkSizeAdvisor (R, S)
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::use_zero_any, build_config::needs_explicit_phases
-#include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
+#include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS, pmp::team (X), CHUNK_PMP_IN_PARALLEL_REGION
+#include "chunk/internal/const_slot.h"   // ConstSlot::motif (X)
 #include "chunk/phases.h"                // finalize_parallel_phase
 #include "chunk/internal/env_parse.h"    // arg_number (checked, not atoi)
+#include "chunk/internal/test_hooks.h"   // force_defer_every, forced_deferrals (Y)
 #include "chunk/print.h"                 // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
@@ -138,8 +176,8 @@ static_assert(chunk_config::use_zero_any, "pattern_validation runs in the zero_a
 
 static int fails = 0;
 
-/// @brief End a write phase. Serial zero_any has no between-region pass: run
-///        the writers' pass of @p Arr.
+/// @brief End a write phase. Without OpenMP, also run the pass of @p Arr: a
+///        serial finalize_parallel_phase() leaves the queue alone in aggressive mode.
 template <typename Arr>
 static void end_phase()
 {
@@ -147,6 +185,7 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
+    validation::pass_of_aggressive_mode();
     if constexpr (!build_config::use_openmp)
     {
         Arr::make_block_compression();
@@ -560,7 +599,86 @@ static void motif_state(const char* tname, long nch)
             e       = static_cast<T>(e + 5);
         }
         expect_same("L  compound += on motif chunks", arr2, ref2);
-        expect_eq("L  motif chunks materialised", materialised(arr2, 1), n_motif2);
+        if constexpr (shrink_array::chunk_config::write_marking)
+        {
+            expect_eq("L  motif chunks materialised", materialised(arr2, 1), n_motif2);
+        }
+        else
+        {
+            // The += gave every chunk the same new motif. The pass scans them all, not only
+            // those a write queued: all but the first sightings are on it.
+            expect_true("L  the new motif shared", materialised(arr2, 1) < n_motif2);
+        }
+    }
+    // L, by *=, /= and %=: apply_atomic_op(), not arithmetic_assign(). It must
+    // materialise a motif chunk, never store into the shared motif, which every
+    // chunk on it reads.
+    {
+        std::vector<T> ref3(static_cast<std::size_t>(n), T{});
+        Arr            arr3(n);
+        const long     n_motif3 = install(arr3, ref3, 2, 23);
+        // Two chunks on the motif of each written one: the motif is shared.
+        static_cast<void>(install(arr3, ref3, 1, 29));
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp single
+            for (long c = 2; c < nch; c += 3)
+            {
+                const long i = c * csz + 5 + (c % 3);
+                switch ((c / 3) % 3)
+                {
+                    case 0:
+                        arr3[i] *= static_cast<T>(3);
+                        break;
+                    case 1:
+                        arr3[i] /= static_cast<T>(2);
+                        break;
+                    default:
+                        arr3[i] %= static_cast<T>(7);
+                        break;
+                }
+            }
+        }
+        end_phase<Arr>();
+        for (long c = 2; c < nch; c += 3)
+        {
+            auto& e = ref3[static_cast<std::size_t>(c * csz + 5 + (c % 3))];
+            switch ((c / 3) % 3)
+            {
+                case 0:
+                    e = static_cast<T>(e * 3);
+                    break;
+                case 1:
+                    e = static_cast<T>(e / 2);
+                    break;
+                default:
+                    e = static_cast<T>(e % 7);
+                    break;
+            }
+        }
+        expect_same("L2 compound *=, /=, %= on motif chunks", arr3, ref3);
+        expect_eq("L2 motif chunks materialised", materialised(arr3, 2), n_motif3);
+    }
+    // L3: a result equal to the chunk's OFFSET. The motif chunk counts as compressed
+    // for the write engine, but its slot holds the offset, not a second value: the
+    // shortcut "the result is the second value, nothing changes" must not apply.
+    // Chunk 2 at offset 0, its element 5 at 13, times 0.
+    {
+        std::vector<T> ref4(static_cast<std::size_t>(n), T{});
+        Arr            arr4(n);
+        static_cast<void>(install(arr4, ref4, 2, (nch / 2 - 2) * 1000003L));
+        const long i = 2 * csz + 5;
+        expect_eq("L3 element before (offset 0)", static_cast<long>(static_cast<T>(std::as_const(arr4)[i])), 13);
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp single
+            arr4[i] *= static_cast<T>(0);
+        }
+        end_phase<Arr>();
+        ref4[static_cast<std::size_t>(i)] = T{};
+        expect_same("L3 *= 0 on a motif chunk at offset 0", arr4, ref4);
     }
 }
 
@@ -623,6 +741,66 @@ static void fill_over_motifs(const char* tname, long nch)
     expect_same("M  after a pass", arr, ref);
 }
 
+/// @brief Case U: a connectivity written in bulk -- copy_range, copy_range_mt from every
+///        thread, transform_ranges_mt -- over chunks that hold a buffer (random values)
+///        compresses to motifs at the next pass, as when written element by element.
+template <typename T>
+static void bulk_motifs(const char* tname, long nch)
+{
+    using Arr      = pattern::Array<T, long>;
+    using Ch       = pattern::Chunk<T>;
+    const auto csz = static_cast<long>(Arr(0).chunk_size());
+    const long n   = nch * csz;
+    println("--- pattern::Array<{}>  motifs written in bulk", tname);
+
+    std::vector<T> conn(static_cast<std::size_t>(n));
+    std::vector<T> noise(static_cast<std::size_t>(n));
+    std::uint64_t  seed = 77;
+    for (long i = 0; i < n; ++i)
+    {
+        conn[static_cast<std::size_t>(i)] =
+            Ch::wrapping_add(static_cast<T>(((i % csz) % 7) * 3 + (i % csz) / 8 + 1), static_cast<T>((i / csz) * 1000));
+        seed                               = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        noise[static_cast<std::size_t>(i)] = static_cast<T>(seed >> 33U);
+    }
+    const long first_sightings = 2L * CHUNK_PMP_MAX_THREADS; // as case M
+
+    const char* const names[] = {"U  copy_range", "U  copy_range_mt", "U  transform_ranges_mt"};
+    for (int k = 0; k < 3; ++k)
+    {
+        const char* how = names[k];
+        Arr         arr(n);
+        write_range(arr, noise, 0, n); // every chunk materialised, none a motif
+        if (k == 0)
+        {
+            copy_range(arr, 0, static_cast<std::size_t>(n), conn.begin());
+        }
+        else if (k == 1)
+        {
+#pragma omp parallel
+            {
+                begin_phase();
+#pragma omp for schedule(static)
+                for (long c = 0; c < nch; ++c)
+                {
+                    copy_range_mt(arr, static_cast<std::size_t>(c * csz), static_cast<std::size_t>((c + 1) * csz),
+                                  conn.begin() + (c * csz));
+                }
+            }
+            end_phase<Arr>();
+        }
+        else
+        {
+            transform_ranges_mt(arr, 0, static_cast<std::size_t>(n), [](T v) { return v; }, conn);
+        }
+        write_range(arr, conn, 0, 0); // a pass
+        expect_same(how, arr, conn);
+        const long nm = motif_chunks(arr, nch);
+        println("  {:<44} {} of {}", how, nm, nch);
+        expect_true(how, nm >= nch - first_sightings);
+    }
+}
+
 /// @brief Cases M to P on pattern::Array<T> (see the file comment): the
 ///        compression to motifs, by the write path and the pass.
 template <typename T>
@@ -661,8 +839,7 @@ static void motif_compression(const char* tname, long nch)
     };
     // A first sighting leaves its chunk materialised: one per motif, one per thread when the
     // threads' passes see it at once, and a few more: the probation tag has 8 bits, so two
-    // chunks can count as one sighter (find_or_admit()). A bound, not a count: 55 of 64 came
-    // up at 8 threads on a loaded machine, every element right.
+    // chunks can count as one sighter (find_or_admit()). A bound, not a count.
     const long first_sightings = 2L * CHUNK_PMP_MAX_THREADS;
 
     // M: the connectivity written in order.
@@ -673,7 +850,9 @@ static void motif_compression(const char* tname, long nch)
     expect_same("M  written in order", arr, ref);
     const long nm = motif_chunks(arr, nch);
     println("  {:<44} {} of {}", "M  motif chunks", nm, nch);
-    expect_true("M  every chunk but the first sightings", nm >= nch - first_sightings && nm <= nch - 1);
+    // Without write_marking a second pass scans the first sighting again, and compresses it.
+    const long at_most = shrink_array::chunk_config::write_marking ? nch - 1 : nch;
+    expect_true("M  every chunk but the first sightings", nm >= nch - first_sightings && nm <= at_most);
     expect_eq("M  motifs registered", static_cast<long>(Region::stats().registered - before.registered), 1);
     {
         std::vector<T> out(static_cast<std::size_t>(n));
@@ -694,7 +873,14 @@ static void motif_compression(const char* tname, long nch)
         }
         write_some(arr, writes);
         expect_same("N  one write in every other chunk", arr, ref);
-        expect_eq("N  motif chunks left", motif_chunks(arr, nch), nm - hit);
+        if constexpr (shrink_array::chunk_config::write_marking)
+        {
+            expect_eq("N  motif chunks left", motif_chunks(arr, nch), nm - hit);
+        }
+        else
+        {
+            expect_true("N  motif chunks left, or on the new motif", motif_chunks(arr, nch) >= nm - hit); // as L
+        }
     }
 
     // O: random chunks: no motif is admitted (each is a first sighting).
@@ -728,7 +914,8 @@ static void motif_compression(const char* tname, long nch)
         write_range(arr, ref, 0, n);
         expect_same("P  the connectivity again", arr, ref);
         const long nm2 = motif_chunks(arr, nch);
-        expect_true("P  compressed again", nm2 >= nch - first_sightings && nm2 <= nch - 1);
+        println("  {:<44} {} of {}", "P  motif chunks again", nm2, nch);
+        expect_true("P  compressed again", nm2 >= nch - first_sightings && nm2 <= at_most);
     }
 
     // Q (dynamic geometry): the connectivity rechunked to twice, half, four times and
@@ -886,6 +1073,390 @@ static void advisor_motif_forecast(const char* tname, long nch)
     }
 }
 
+/// @brief T (see the file comment): install_motif() on a full motif region. Takes
+///        every segment of MotifRegion<T>: T must be a type no other case uses. Then V,
+///        the reclaim that gives them back.
+template <typename T>
+static void motif_region_full(const char* tname)
+{
+    using Arr    = pattern::Array<T, long>;
+    using Region = pattern::MotifRegion<T>;
+    println("--- pattern::Array<{}>  install_motif() on a full motif region", tname);
+
+    Arr            arr(2 * static_cast<long>(Arr(0).chunk_size()));
+    const auto     csz = static_cast<std::size_t>(arr.chunk_size());
+    std::vector<T> motif(4 * Region::segment_count);
+    for (std::size_t j = 0; j < motif.size(); ++j)
+    {
+        motif[j] = static_cast<T>(j); // normalised: motif[0] = 0
+    }
+    // One motif per size other than the chunk size: each size opens a segment of its own.
+    std::size_t taken = 0;
+    for (std::size_t count = 1; count < motif.size(); ++count)
+    {
+        if (count == csz)
+        {
+            continue;
+        }
+        if (Region::find_or_register(motif.data(), count) == nullptr)
+        {
+            break;
+        }
+        ++taken;
+    }
+    expect_true("every segment taken", taken >= 1 && Region::stats().full >= 1);
+
+    const auto     full_before = static_cast<long>(Region::stats().full);
+    std::vector<T> elems(csz);
+    for (std::size_t j = 0; j < csz; ++j)
+    {
+        elems[j] = static_cast<T>(7 + ((j * j) % 11));
+    }
+    expect_true("install_motif refused", !arr.install_motif(0, elems.data()));
+    expect_eq("  the refusal counted (MotifStats::full)", static_cast<long>(Region::stats().full) - full_before, 1);
+    expect_true("  chunk 0 left at the first constant", !arr.written(0) && !is_motif_chunk(arr, 0));
+    std::vector<T> ref(2 * csz, T{});
+    expect_same("  values: all T{}", arr, ref);
+
+    // Written like any other chunk; the pass's own registration is refused too.
+    std::copy(elems.begin(), elems.end(), ref.begin());
+    write_range(arr, ref, 0, static_cast<long>(csz));
+    expect_same("  values after writing chunk 0", arr, ref);
+    expect_true("  chunk 0 materialised, not a motif", arr.written(0) && !is_motif_chunk(arr, 0));
+
+    // V: no chunk points at any of those motifs. The reclaim gives every segment back, so a
+    // new size finds one, the identifiers are reused, and the region can be filled again.
+    println("--- pattern::Array<{}>  a reclaim gives the empty segments back", tname);
+    expect_eq("V  segments before the reclaim", static_cast<long>(Region::stats().segments),
+              static_cast<long>(Region::segment_count));
+    const auto carved = static_cast<long>(Region::ids_carved());
+    expect_eq("V  motifs freed", static_cast<long>(Arr::reclaim_motifs()), static_cast<long>(taken));
+    expect_eq("V  segments after it", static_cast<long>(Region::stats().segments), 0);
+    expect_eq("V  entry sizes after it", static_cast<long>(Region::stats().sizes), 0);
+    expect_true("V  install_motif accepted", arr.install_motif(1, elems.data()));
+    std::copy(elems.begin(), elems.end(), ref.begin() + static_cast<std::ptrdiff_t>(csz));
+    expect_same("V  values", arr, ref);
+    // Sizes above the array's, one per segment left and one refused: the longest has
+    // csz + segment_count elements.
+    std::vector<T> longer(csz + Region::segment_count);
+    for (std::size_t j = 0; j < longer.size(); ++j)
+    {
+        longer[j] = static_cast<T>(j);
+    }
+    for (int round = 0; round < 3; ++round)
+    {
+        std::size_t again = 0;
+        for (std::size_t count = csz + 1;
+             count <= longer.size() && Region::find_or_register(longer.data(), count) != nullptr; ++count)
+        {
+            ++again;
+        }
+        expect_eq("V  sizes registered beside the array's", static_cast<long>(again),
+                  static_cast<long>(Region::segment_count) - 1);
+        expect_eq("V  freed again", static_cast<long>(Arr::reclaim_motifs()), static_cast<long>(again));
+        expect_eq("V  the array's segment stays", static_cast<long>(Region::stats().segments), 1);
+        expect_same("V  values after the reclaim", arr, ref);
+    }
+    expect_eq("V  identifiers carved: none more", static_cast<long>(Region::ids_carved()), carved);
+}
+
+/// @brief W, in the child: two chunks at one motif, then the raw store @p how into chunk 0:
+///        "reference" (a(1) = v), "address" (through the motif's address) or "alloc"
+///        (a(1) = v after alloc_chunk(), the contract).
+/// @return 0 when the store went through and chunk 1 kept its values.
+static int raw_store_child(const std::string& how)
+{
+    using Arr = pattern::Array<int, long>;
+    Arr              arr(2 * static_cast<long>(Arr(0).chunk_size()));
+    const auto       csz = static_cast<std::size_t>(arr.chunk_size());
+    std::vector<int> elems(2 * csz);
+    for (std::size_t j = 0; j < 2 * csz; ++j)
+    {
+        elems[j] = static_cast<int>((j % csz) * (j % csz) % 11) + (j < csz ? 7 : 107);
+    }
+    expect_true("child: two motif chunks",
+                arr.install_motif(0, elems.data()) && arr.install_motif(1, elems.data() + csz));
+    if (how == "alloc")
+    {
+        arr.alloc_chunk(1);
+    }
+    println("[raw store] {}: motifs in place", how);
+    std::fflush(stdout); // the store may end the process
+    if (how == "address")
+    {
+        std::vector<int> motif(csz);
+        for (std::size_t j = 0; j < csz; ++j)
+        {
+            motif[j] = elems[j] - elems[0];
+        }
+        const int* const entry     = pattern::MotifRegion<int>::find_or_register(motif.data(), csz);
+        const_cast<int*>(entry)[1] = 42; // NOSONAR(cpp:S859): the store under test
+    }
+    else
+    {
+        arr(1)   = 42;
+        elems[1] = 42;
+    }
+    expect_same("child: values after the store", arr, elems);
+    println("[raw store] {}: RAN TO THE END", how);
+    return fails == 0 ? 0 : 1;
+}
+
+/// @brief Y: the global array the child fills, and what compresses it at exit.
+static pattern::Array<int, long> late_array; // NOLINT(cert-err58-cpp)
+
+/// @brief Y's value of element @p i at @p round: chunks of one motif, each at its own offset.
+static int late_value(long i, long csz, long round)
+{
+    return static_cast<int>((i % csz) * (i % csz) % 11 + (i / csz) * 100 + round * 1000);
+}
+
+/// @brief Y's bulk copy and passes inside a region, at @p round: copy_range_mt() borrows the
+///        calling thread's span buffer, and compress() inside a region parks the buffers
+///        it releases in the thread's batch until the readers have gone.
+/// @return The elements that do not read back.
+static long late_range_and_region(long elements, long csz, long round)
+{
+    std::vector<int> src(static_cast<std::size_t>(elements));
+    for (long i = 0; i < elements; ++i)
+    {
+        src[static_cast<std::size_t>(i)] = late_value(i, csz, round);
+    }
+    copy_range_mt(late_array, 0, static_cast<std::size_t>(elements), src.begin());
+    long bad = 0;
+    for (long i = 0; i < elements; ++i)
+    {
+        bad += std::as_const(late_array)[i] == src[static_cast<std::size_t>(i)] ? 0 : 1;
+    }
+    // Twice: motif chunks, then one constant a chunk -- each pass releases every buffer.
+    for (long turn = 0; turn < 2; ++turn)
+    {
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp for schedule(static)
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = src[static_cast<std::size_t>(i)];
+            }
+#pragma omp master
+            late_array.compress();
+#pragma omp barrier
+#pragma omp for schedule(static)
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = static_cast<int>(i / csz + round + turn);
+            }
+#pragma omp master
+            late_array.compress();
+        }
+        end_phase<pattern::Array<int, long>>();
+    }
+    for (long i = 0; i < elements; ++i)
+    {
+        bad += std::as_const(late_array)[i] == static_cast<int>(i / csz + round + 1) ? 0 : 1;
+    }
+    return bad;
+}
+
+/// @brief Built before main() and after late_array: destroyed before it, and after the
+///        main thread's thread_local objects.
+struct LatePass
+{
+    long elements = 0; ///< elements of late_array; 0: not the child
+
+    ~LatePass()
+    {
+        if (elements == 0)
+        {
+            return;
+        }
+        const auto csz = static_cast<long>(late_array.chunk_size());
+        // The pass first, without a forced deferral (a CHUNK_FORCE_DEFER_EVERY build): a
+        // chunk with a deferred write is not compressed, and every chunk is counted below.
+        test_hooks::force_defer_every = 0;
+        // Blocks of the size of the pass's scratch buffer (a chunk's elements), taken now: one
+        // that this thread's thread_local destructors have just freed is handed out again here.
+        constexpr int                 sentinel = 0x5A5A5A5A;
+        std::vector<std::vector<int>> probes(256, std::vector<int>(static_cast<std::size_t>(csz), sentinel));
+        for (long i = 0; i < elements; ++i)
+        {
+            late_array[i] = late_value(i, csz, 1);
+        }
+        late_array.compress(); // the pass: find_motif()'s scratch, the candidate list
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(late_array)[i] == late_value(i, csz, 1) ? 0 : 1;
+        }
+        // A probe written by the pass: the pass wrote through a pointer to freed memory.
+        for (const auto& probe : probes)
+        {
+            bad += std::count(probe.begin(), probe.end(), sentinel) == csz ? 0 : 1;
+        }
+        std::printf("late pass wrong: %ld, materialised: %ld\n", bad,
+                    static_cast<long>(late_array.written_chunk_count()));
+        std::fflush(stdout);
+        if constexpr (test_hooks::force_defer_compiled)
+        {
+            // Every write deferred: an op and a context each, from this thread's pools.
+            const auto before             = test_hooks::forced_deferrals.load();
+            test_hooks::force_defer_every = 1;
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = late_value(i, csz, 2);
+            }
+            test_hooks::force_defer_every = 0;
+            bad                           = test_hooks::forced_deferrals.load() == before ? 1 : 0;
+            for (long i = 0; i < elements; ++i)
+            {
+                bad += std::as_const(late_array)[i] == late_value(i, csz, 2) ? 0 : 1;
+            }
+            std::printf("late deferred writes wrong: %ld\n", bad);
+            std::fflush(stdout);
+        }
+        // Blocks of every small size, taken now: the freed span buffer and the freed batch
+        // are handed out again among them.
+        constexpr char                 mark = 0x5A;
+        std::vector<std::vector<char>> blocks;
+        for (std::size_t bytes = 16; bytes <= 8192; bytes += 16)
+        {
+            blocks.insert(blocks.end(), 4, std::vector<char>(bytes, mark));
+        }
+        bad = late_range_and_region(elements, csz, 5);
+        for (const auto& block : blocks)
+        {
+            bad += std::count(block.begin(), block.end(), mark) == static_cast<long>(block.size()) ? 0 : 1;
+        }
+        // The span buffer has a chunk's size: it may be one of the probes taken first.
+        for (const auto& probe : probes)
+        {
+            bad += std::count(probe.begin(), probe.end(), sentinel) == csz ? 0 : 1;
+        }
+        std::printf("late range and region wrong: %ld\n", bad);
+        std::fflush(stdout);
+    }
+
+    LatePass()                           = default;
+    LatePass(const LatePass&)            = delete;
+    LatePass& operator=(const LatePass&) = delete;
+    LatePass(LatePass&&)                 = delete;
+    LatePass& operator=(LatePass&&)      = delete;
+};
+static LatePass late_pass; // NOLINT(cert-err58-cpp)
+
+/// @brief Y, in the child: the array compressed to motifs once in main (this thread's scratch
+///        containers now exist), then again by LatePass.
+static int late_pass_child()
+{
+    const auto csz      = static_cast<long>(late_array.chunk_size());
+    const long elements = 40 * csz;
+    late_array.resize(elements);
+    for (long i = 0; i < elements; ++i)
+    {
+        late_array[i] = late_value(i, csz, 0);
+    }
+    late_array.compress();
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        // This thread's op and context pools now exist too: LatePass finds them destroyed.
+        pattern::Array<int> warm(csz);
+        test_hooks::force_defer_every = 1;
+        for (long i = 0; i < csz; ++i)
+        {
+            warm[i] = late_value(i, csz, 3);
+        }
+        test_hooks::force_defer_every = 0;
+        warm.compress();
+    }
+    // This thread's span buffer and batch now exist too.
+    if (late_range_and_region(elements, csz, 4) != 0)
+    {
+        return 1;
+    }
+    late_pass.elements = elements;
+    return 0;
+}
+
+/// @brief Z (see the file comment).
+static void pass_replays_deferred_writes()
+{
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        println("--- pattern::Array<int>  compress() with writes still deferred");
+        pattern::Array<int, long> arr;
+        const auto                csz      = static_cast<long>(arr.chunk_size());
+        const long                elements = 40 * csz;
+        arr.resize(elements);
+        const auto saved = test_hooks::force_defer_every;
+        // The motif registered first, every write on the normal path.
+        test_hooks::force_defer_every = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            arr[i] = late_value(i, csz, 0);
+        }
+        arr.compress();
+        // Then one write in three deferred, from serial code: nothing replays them before the pass.
+        const auto before             = test_hooks::forced_deferrals.load();
+        test_hooks::force_defer_every = 3;
+        for (long i = 0; i < elements; ++i)
+        {
+            arr[i] = late_value(i, csz, 1);
+        }
+        test_hooks::force_defer_every = saved;
+        expect_true("Z  writes were deferred", test_hooks::forced_deferrals.load() != before);
+        arr.compress();
+        expect_eq("Z  chunks left materialised", static_cast<long>(arr.written_chunk_count()), 0);
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(arr)[i] == late_value(i, csz, 1) ? 0 : 1;
+        }
+        expect_eq("Z  wrong values", bad, 0);
+    }
+}
+
+/// @brief Y (see the file comment).
+static void late_pass_survives(const char* self)
+{
+    println("--- pattern::Array<int>  a pass from a static destructor");
+    validation::ProcessOptions opt;
+    opt.no_core                           = true;
+    const validation::ProcessResult child = validation::run_self(self, {"--late-pass"}, opt);
+    expect_true("Y  the child ends normally", child.ok());
+    expect_true("Y  the late pass: values right, every chunk a motif",
+                child.output.find("late pass wrong: 0, materialised: 0") != std::string::npos);
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        expect_true("Y  the late deferred writes: values right",
+                    child.output.find("late deferred writes wrong: 0") != std::string::npos);
+    }
+    expect_true("Y  the late bulk copy and the late passes in a region: values right",
+                child.output.find("late range and region wrong: 0") != std::string::npos);
+}
+
+/// @brief W (see the file comment).
+static void raw_store_stopped(const char* self)
+{
+    println("--- pattern::Array<int>  a raw store into a motif");
+    for (const char* const how : {"alloc", "reference", "address"})
+    {
+        validation::ProcessOptions opt;
+        opt.no_core                                = true;
+        const validation::ProcessResult child      = validation::run_self(self, {"--raw-store", how}, opt);
+        const bool                      in_place   = child.output.find("motifs in place") != std::string::npos;
+        const bool                      to_the_end = child.output.find("RAN TO THE END") != std::string::npos;
+        if (std::string(how) == "alloc")
+        {
+            expect_true("W  after alloc_chunk(): its chunk alone changes", child.ok() && to_the_end);
+        }
+        else
+        {
+            expect_true(how, in_place && child.stopped() && !to_the_end);
+        }
+    }
+}
+
 /// @brief H (see the file comment): the registry shared with zero_any.
 static void shared_registry(long nch)
 {
@@ -931,9 +1502,82 @@ static void shared_registry(long nch)
     expect_same("pattern values", pa, constants(7000));
 }
 
+template <typename T>
+static void pattern_contracts(const char* tname)
+{
+    using Arr      = pattern::Array<T, long>;
+    using Region   = pattern::MotifRegion<T>;
+    const auto csz = static_cast<long>(Arr(0).chunk_size());
+    println("--- X  {}: install_motif's type, a partial chunk's completion write, reclaim_motifs() in a region", tname);
+
+    // An installed motif chunk is typed as a compressed one is: ConstSlot::motif.
+    {
+        Arr            arr(3 * csz);
+        std::vector<T> vals(static_cast<std::size_t>(csz));
+        for (long j = 0; j < csz; ++j)
+        {
+            vals[static_cast<std::size_t>(j)] = static_cast<T>(10 + (3 * j));
+        }
+        expect_true("X  install_motif accepted", arr.install_motif(1, vals.data()));
+        expect_true("X  the installed chunk's type is motif",
+                    Arr::ProxyType::const_slots[arr.array_id_][1] == ConstSlot::motif);
+        expect_eq("X  its last element", static_cast<long>(std::as_const(arr)[(2 * csz) - 1]),
+                  static_cast<long>(vals.back()));
+    }
+
+    // The completion rule on an array's partial last chunk: its last element below
+    // size() completes it, the one before does not.
+    if (csz >= 8)
+    {
+        const long n = (2 * csz) + (csz / 2);
+        Arr        arr(n);
+        expect_true("X  a[size-1] (partial last chunk) is a completion write",
+                    arr.element_proxy(n - 1).is_completion_write());
+        expect_true("X  a[size-2] is not", !arr.element_proxy(n - 2).is_completion_write());
+        expect_true("X  a full chunk's last element still is", arr.element_proxy((2 * csz) - 1).is_completion_write());
+        expect_true("X  a full chunk's first element still is", arr.element_proxy(2 * csz).is_completion_write());
+    }
+
+    // reclaim_motifs() is a sequential point: refused inside a region, counted.
+    {
+        const auto        refused_before = static_cast<long>(Region::stats().refused_parallel);
+        std::atomic<long> in_region{0};
+        std::atomic<long> freed{0};
+        pmp::team(pmp::Options{},
+                  [&](pmp::Team& team)
+                  {
+                      team.masked(
+                          [&]
+                          {
+                              in_region.store(CHUNK_PMP_IN_PARALLEL_REGION ? 1 : 0);
+                              freed.store(static_cast<long>(Arr::reclaim_motifs()));
+                          });
+                  });
+        if (in_region.load() != 0)
+        {
+            expect_eq("X  reclaim_motifs() in a region: nothing freed", freed.load(), 0);
+            expect_eq("X  the refusal counted", static_cast<long>(Region::stats().refused_parallel) - refused_before,
+                      1);
+        }
+        else
+        {
+            println("    (no parallel region in this build: the refusal is not exercised)");
+        }
+    }
+}
+
 int run(int argc, char** argv)
 {
     Runtime::init(true);
+
+    if (argc > 1 && std::string(argv[1]) == "--late-pass")
+    {
+        return late_pass_child();
+    }
+    if (argc > 2 && std::string(argv[1]) == "--raw-store")
+    {
+        return raw_store_child(argv[2]);
+    }
 
     const long nch = argc > 1 ? shrink_array::arg_number<long>(argv[1], 64, "chunks") : 64;
     println("=== pattern_validation  chunks={}  threads={} ===", nch, CHUNK_PMP_MAX_THREADS);
@@ -972,8 +1616,18 @@ int run(int argc, char** argv)
     motif_compression<int>("int", nch);
     motif_compression<unsigned>("unsigned", nch);
     motif_compression<short>("short", nch);
+    bulk_motifs<int>("int", nch);
+    bulk_motifs<short>("short", nch);
     advisor_agrees<int>("int", nch);
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
+    motif_region_full<unsigned short>("unsigned short");
+    pattern_contracts<int>("int");
+    pass_replays_deferred_writes();
+    late_pass_survives(argv[0]);
+    if constexpr (build_config::any_check)
+    {
+        raw_store_stopped(argv[0]);
+    }
 
     release_chunk_pools();
     Runtime::shutdown();

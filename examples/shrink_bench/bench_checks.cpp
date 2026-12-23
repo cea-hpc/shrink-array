@@ -21,7 +21,7 @@
 #include <iostream> // std::cout
 #include <string>   // std::string, std::to_string
 
-#include "bench_config.h" // the CONSTEXPR macro, empty since the check/perf merge
+#include "bench_config.h" // the CONSTEXPR macro
 #include "bench_phases.h" // bench_check_all (defined here), BenchIoFlags
 #include "bench_io.h"     // write_binary_file, read_check_binary_file
 #include "bench_utils.h"  // calculate_checksum
@@ -45,6 +45,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
     auto& array_long      = bench_arr.array_long;
     auto& array_ulong     = bench_arr.array_ulong;
     auto& array_quant     = bench_arr.array_quant;
+    auto& array_temp      = bench_arr.array_temp;
     auto& array_point     = bench_arr.array_point;
     auto& array_cell      = bench_arr.array_cell;
     auto& array_mask      = bench_arr.array_mask;
@@ -71,11 +72,10 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
         {
             write_binary_file(filename, arr, checksum, special_writing, no_compress, checksum_only);
         }
-        // io_res == 2 is unreachable without a shrink build (get_io_mode returns
-        // 1, never 2), so this is dead code there -- but it now COMPILES there:
-        // read_check_binary_file is a template whose chunk-only parts are
-        // `if constexpr`-guarded on a dependent object, so they are not
-        // instantiated for a std::vector. That is what retired the directive.
+        // Without a shrink build, io_res == 2 comes from the INPUT_DATA prompt only
+        // (get_io_mode() returns 1). It compiles there: the chunk-only parts of the
+        // read_check_binary_file template are `if constexpr`-guarded on a dependent
+        // object, not instantiated for a std::vector.
         else if (io_res == 2)
         {
             read_check_binary_file(kk, array_name, filename, arr, checksum, no_compress, read_trace, write_trace);
@@ -106,6 +106,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
             std::uint64_t array_long_ch      = 0;
             std::uint64_t array_ulong_ch     = 0;
             std::uint64_t array_quant_ch     = 0;
+            std::uint64_t array_temp_ch      = 0;
             std::uint64_t array_point_ch     = 0;
             std::uint64_t array_cell_ch      = 0;
             std::uint64_t array_mask_ch      = 0;
@@ -128,6 +129,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
             VectorChecksum vec_long_ch(array_long);
             VectorChecksum vec_ulong_ch(array_ulong);
             VectorChecksum vec_quant_ch(array_quant);
+            VectorChecksum vec_temp_ch(array_temp);
             VectorChecksum vec_point_ch(array_point);
             VectorChecksum vec_cell_ch(array_cell);
             VectorChecksum vec_mask_ch(array_mask);
@@ -159,9 +161,11 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
                     calculate_checksum_0(team, vec_long_ch.vec, vec_long_ch.checksum_thr);
                     calculate_checksum_0(team, vec_ulong_ch.vec, vec_ulong_ch.checksum_thr);
                     calculate_checksum_0(team, vec_quant_ch.vec, vec_quant_ch.checksum_thr);
+                    calculate_checksum_0(team, vec_temp_ch.vec, vec_temp_ch.checksum_thr);
                     calculate_checksum_0(team, vec_point_ch.vec, vec_point_ch.checksum_thr);
                     calculate_checksum_0(team, vec_cell_ch.vec, vec_cell_ch.checksum_thr);
                     calculate_checksum_0(team, vec_mask_ch.vec, vec_mask_ch.checksum_thr);
+                    calculate_checksum_0(team, vec_conn_ch.vec, vec_conn_ch.checksum_thr);
                 });
 
             for (Int thr = 0; thr < CHUNK_PMP_MAX_THREADS; ++thr)
@@ -183,6 +187,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
                 array_long_ch += vec_long_ch.checksum_thr[thr];
                 array_ulong_ch += vec_ulong_ch.checksum_thr[thr];
                 array_quant_ch += vec_quant_ch.checksum_thr[thr];
+                array_temp_ch += vec_temp_ch.checksum_thr[thr];
                 array_point_ch += vec_point_ch.checksum_thr[thr];
                 array_cell_ch += vec_cell_ch.checksum_thr[thr];
                 array_mask_ch += vec_mask_ch.checksum_thr[thr];
@@ -206,6 +211,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
             array_long_ch  = ~array_long_ch;
             array_ulong_ch = ~array_ulong_ch;
             array_quant_ch = ~array_quant_ch;
+            array_temp_ch  = ~array_temp_ch;
             array_point_ch = ~array_point_ch;
             array_cell_ch  = ~array_cell_ch;
             array_mask_ch  = ~array_mask_ch;
@@ -250,6 +256,7 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
                     team.single([&] { lbd_check(idx, "array_long", array_long, array_long_ch); }, bench_par::nowait);
                     team.single([&] { lbd_check(idx, "array_ulong", array_ulong, array_ulong_ch); }, bench_par::nowait);
                     team.single([&] { lbd_check(idx, "array_quant", array_quant, array_quant_ch); }, bench_par::nowait);
+                    team.single([&] { lbd_check(idx, "array_temp", array_temp, array_temp_ch); }, bench_par::nowait);
                     team.single(
                         [&]
                         {

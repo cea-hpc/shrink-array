@@ -30,13 +30,15 @@
 //   over_data     the same onto a target that already holds data everywhere;
 //   kept_compressed  two sources on one pattern: the chunks where both read
 //                 T{} are not materialised in the target (builds whose bulk
-//                 reads go by blocks: threaded, no statistics, no checks);
+//                 reads go by blocks: threaded, no statistics, no CHUNK_DO_CHECK);
 //   mixed         three sources: a chunked array of double, a chunked array
 //                 of int, a std::vector<double>;
 //   element_path  a bool source (read element by element), and a std::vector
 //                 as the target;
 //   bounds        an empty range, a range past size(), a range inside one
 //                 chunk: nothing written outside it;
+//   nested        an operation that itself calls transform_ranges_mt() and
+//                 copy_range_mt() on the thread's own arrays;
 //   geometry (dyn) a source re-chunked to another size than the target's.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise. Any thread count (the
@@ -48,7 +50,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools, Runtime::shutdown
+#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/config.h"                // chunk_config::stats, do_check; build_config::chunk_dynamic
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/threads.h"               // team_size, thread_rank (the slices of the team)
@@ -322,6 +324,50 @@ int check_bounds(long count, long chunk)
     return verify("bounds", std::as_const(dst), want);
 }
 
+int check_nested(long count, long chunk)
+{
+    const Array<double> a = make_source<double>(count, chunk, 0);
+    const Array<double> b = make_source<double>(count, chunk, 1);
+    std::vector<double> want(static_cast<std::size_t>(count));
+    for (long i = 0; i < count; ++i)
+    {
+        want[static_cast<std::size_t>(i)] = pattern(i, chunk, 0) + 2.0 * pattern(i, chunk, 1);
+    }
+    Array<double> dst(static_cast<int>(count));
+    maybe_set_second_value(dst, second);
+    std::vector wrong(static_cast<std::size_t>(CHUNK_PMP_MAX_THREADS), 0);
+    for_each_slice(count,
+                   [&](std::size_t first, std::size_t last)
+                   {
+                       // The inner arrays, larger than a chunk, are the thread's own.
+                       const auto        size = static_cast<std::size_t>(2 * chunk);
+                       const std::vector minus(size, -1.0);
+                       Array<double>     from(static_cast<int>(size));
+                       Array<double>     to(static_cast<int>(size));
+                       long              calls = 0;
+                       const auto        op    = [&](double x, double y)
+                       {
+                           if (++calls % 101 == 50)
+                           {
+                               copy_range_mt(from, 0, size, minus.begin());
+                               from[3] = x;
+                               transform_ranges_mt(
+                                   to, 0, size, [](double u, double v) { return u - v; }, std::as_const(from), minus);
+                               wrong[static_cast<std::size_t>(pmp::thread_rank())] +=
+                                   static_cast<double>(std::as_const(to)[3]) != x + 1.0;
+                           }
+                           return x + 2.0 * y;
+                       };
+                       transform_ranges_mt(dst, first, last, op, a, b);
+                   });
+    int bad = verify("nested", std::as_const(dst), want);
+    for (const int count_wrong : wrong)
+    {
+        bad += count_wrong != 0 ? 1 : 0;
+    }
+    return bad;
+}
+
 int check_geometry([[maybe_unused]] long count, [[maybe_unused]] long chunk)
 {
     int bad = 0;
@@ -371,6 +417,7 @@ int run(int /*argc*/, char** /*argv*/)
     fails += check_mixed(count, chunk);
     fails += check_element_path(count, chunk);
     fails += check_bounds(count, chunk);
+    fails += check_nested(count, chunk);
     fails += check_geometry(count, chunk);
 
     release_chunk_pools();

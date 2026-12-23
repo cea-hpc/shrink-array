@@ -17,44 +17,38 @@
 /**
  * @file region_storage_validation.cpp
  * @brief An array created, grown, shrunk and grown again INSIDE a parallel
- *        region -- one per thread, and one under `omp single` -- reads back
+ *        region -- one per thread, or one shared under `omp single` -- reads back
  *        exactly what std::vector would.
  *
  * @details The storage paths (create, resize, resize with a value, the
- *          written-chunk count) used to fall back on an orphaned `omp for` when
- *          called inside a region. That is right only when the whole team runs
- *          it for the same array; called by ONE thread of the team -- under
- *          `omp single` or `omp masked`, the way a program grows an array in the
- *          middle of a parallel section -- the loop's implicit barrier is one
- *          the rest of the team never reaches (a hang; with `nowait`, 1/N of the
- *          range silently done).
+ *          written-chunk count) must never open an orphaned `omp for` when called
+ *          inside a region. It is right only when the whole team runs it for the
+ *          same array; called by ONE thread of the team -- under `omp single` or
+ *          `omp masked`, the way a program grows an array in the middle of a
+ *          parallel section -- the loop's implicit barrier is one the rest of the
+ *          team never reaches (a hang; with `nowait`, 1/N of the range silently
+ *          done).
  *
- *          Only one thread at a time for those: a resize is a sequential point
- *          of the library (it drains the deferred ops and runs a compression
- *          pass over lists shared by every array of the element type), so
- *          resizing several arrays from several threads at once is outside its
- *          contract. The other threads wait, at single's barrier or at the
- *          region's end.
+ *          Only one thread at a time for a shared array: its resize is a
+ *          sequential point of the library. The other threads wait, at single's
+ *          barrier or at the region's end.
  *
- *          The last case is the whole team at once: every thread builds, fills,
- *          reads back and destroys work arrays of its own, while the team also
- *          writes a shared array. Construction and destruction take the
- *          cold-path lock (internal/cold_path_lock.h); the element accesses
- *          take none. Before the lock, two constructors grew the per-array
- *          tables at once (heap corruption, a crash in most runs). Each thread
- *          also grows its array there, with chunks of the shared one in its
- *          candidate list: resize()'s pass, which takes no writer handshake,
+ *          Then the whole team at once: every thread builds, fills, reads back
+ *          and destroys work arrays of its own, while the team also writes a
+ *          shared array. Construction and destruction take the cold-path lock
+ *          (internal/cold_path_lock.h), which keeps two constructors from growing
+ *          the per-array tables at once; the element accesses take none. Each
+ *          thread also grows its array there, with chunks of the shared one in
+ *          its candidate list: resize()'s pass, which takes no writer handshake,
  *          runs on the resized array's candidates only
- *          (internal/own_candidates.h) -- it used to run on the whole list,
- *          under the other threads' writes.
+ *          (internal/own_candidates.h), never under the other threads' writes.
  *
  *          And a SHARED array resized under `omp single`, the team waiting at
  *          the single's barrier (docs/getting_started.md, section 5): every
- *          thread has chunks of it in its candidate list by then. resize()
- *          took "inside a region" for "a work array of the calling thread" and
- *          purged the calling rank's list only: the other ranks kept pointers
- *          into the chunk list resize() reallocates, and flags in the row it
- *          replaces.
+ *          thread has chunks of it in its candidate list by then. resize() must
+ *          purge the lists of every rank, not the caller's alone: the others
+ *          would keep pointers into the chunk list it reallocates, and flags in
+ *          the row it replaces.
  *
  *          Each case checks every element. A hang shows as the ctest timeout.
  */
@@ -319,7 +313,11 @@ int run(int /*argc*/, char** /*argv*/)
         long bad_masked = 0;
 #pragma omp parallel
         {
-#pragma omp masked
+#ifdef __NVCOMPILER // no `masked` in nvc++ 26.3: `master` is the same construct
+    #pragma omp master
+#else
+    #pragma omp masked
+#endif
             {
                 Arrays arr(count); // the primary thread; the others go to the region's end
                 bad_masked = life_of_one_array(arr, count);

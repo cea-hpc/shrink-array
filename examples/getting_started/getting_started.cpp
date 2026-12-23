@@ -56,20 +56,16 @@ try
 
         // Write, in parallel. a[i] is a write proxy: it decides whether the
         // chunk must be materialised, and queues it for compression when it
-        // becomes uniform. parallel_phase() opens the region and, without an
-        // OMPT-enabled runtime (GCC's libgomp), marks the phase for the
-        // library: begin_parallel_phase() by every thread, then
-        // finalize_parallel_phase() once the region is over. With OMPT
-        // (Clang, oneAPI) the runtime's callbacks do that.
+        // becomes uniform. parallel_phase() opens the region and marks the
+        // phase for the library: begin_parallel_phase() by every thread, then
+        // finalize_parallel_phase() once the region is over. With OMPT (Clang,
+        // oneAPI) or CHUNK_PHASES=auto (GCC) the library sees the region and
+        // does that itself. The loop is shared
+        // by the team itself, for_static(): an `omp for` under OpenMP, and a
+        // share per rank with the std backend too, where a `#pragma omp for`
+        // is gone and every rank would run the whole loop.
         sa::parallel_phase(
-            [&]
-            {
-#pragma omp for
-                for (int i = 0; i < count / 2; ++i)
-                {
-                    arr[i] = expected(i, count);
-                }
-            });
+            [&] { sa::pmp::current_team().for_static(0, count / 2, [&](int i) { arr[i] = expected(i, count); }); });
 
         // Read, through a const reference: operator[] then returns a double.
         const auto& ca = std::as_const(arr);

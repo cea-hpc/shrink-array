@@ -20,13 +20,17 @@ set(CHUNK_PATCH_VERSION ${shrink_array_VERSION_PATCH})
 set(CHUNK_VERSION
         ${CHUNK_MAJOR_VERSION}.${CHUNK_MINOR_VERSION}.${CHUNK_PATCH_VERSION})
 
+# CMAKE_INSTALL_INCLUDEDIR / LIBDIR: before the targets, whose INSTALL_INTERFACE
+# names the include directory.
+include(GNUInstallDirs)
+
 if (CHUNK_OMP)
   find_package(OpenMP REQUIRED)
 endif ()
 # Threads::Threads, linked PUBLIC by every variant (see chunk_add_variant).
 find_package(Threads REQUIRED)
 
-option(CHUNK_STD_ALLOC "Use standard allocator for chunk." OFF)
+# CHUNK_STD_ALLOC: declared in the top-level CMakeLists.txt.
 # Pure reads re-checked against the reclaim epoch instead of announced (read_reclaim.h).
 # Takes effect only where the argument holds -- x86-64 / AArch64, the fast allocator,
 # no ThreadSanitizer (chunk_config::optimistic_reads); OFF: the announce everywhere.
@@ -86,6 +90,42 @@ option(CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT "Default of the run-time aggressive-
 if (CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
   message(STATUS "CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT=ON → aggressive scheduling by default (CHUNK_AGGRESSIVE_COMPRESSION=0 turns it off)")
 endif()
+
+# --- Phases: who marks them, and when the library compresses ---------------
+# One option, three ways (docs/getting_started.md, section 5):
+#   manual   compression during the regions; the program makes the phase calls, except where
+#            the runtime has OMPT (Clang, oneAPI), which makes them;
+#   auto     the same, and the calls are the library's with GCC's libgomp too:
+#            private/gomp_region_end.cpp defines libgomp's entry points in front of the runtime's;
+#   between  no compression during a region, so no write is ever deferred and no phase call is
+#            needed: with libgomp a pass at the regions' ends, by the same means; elsewhere at
+#            compress_all(). chunk_config::embedded_compression is then false.
+set(CHUNK_PHASES "manual" CACHE STRING
+    "Phases of the parallel regions: manual (calls in the program, or OMPT), auto (made by the library, GCC's libgomp included), between (no compression during a region)")
+set_property(CACHE CHUNK_PHASES PROPERTY STRINGS manual auto between)
+if (NOT CHUNK_PHASES MATCHES "^(manual|auto|between)$")
+  message(FATAL_ERROR "CHUNK_PHASES=${CHUNK_PHASES}: manual, auto or between")
+endif()
+set(_libgomp OFF)
+if (CHUNK_OMP AND NOT CHUNK_HAVE_OMPT AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_libgomp ON)
+endif()
+set(CHUNK_EMBEDDED ON)
+set(CHUNK_REGION_END_HOOK OFF)
+set(CHUNK_AUTOMATIC_PHASES_HOOK OFF)
+if (CHUNK_PHASES STREQUAL "between")
+  set(CHUNK_EMBEDDED OFF)
+  set(CHUNK_REGION_END_HOOK ${_libgomp})
+elseif (CHUNK_PHASES STREQUAL "auto" AND CHUNK_OMP AND NOT CHUNK_HAVE_OMPT)
+  if (NOT _libgomp)
+    message(FATAL_ERROR "CHUNK_PHASES=auto needs GCC's libgomp on Linux, or an OpenMP runtime with OMPT")
+  endif()
+  set(CHUNK_AUTOMATIC_PHASES_HOOK ON)
+endif()
+set(CHUNK_AUTOMATIC_PHASES_HOOK ${CHUNK_AUTOMATIC_PHASES_HOOK} PARENT_SCOPE) # examples/getting_started
+message(STATUS "CHUNK_PHASES = ${CHUNK_PHASES}")
+# Prototype, with CHUNK_PHASES=between only.
+option(CHUNK_WRITE_MARKING "Writes queue the chunks they may have made uniform (OFF, prototype: a pass scans every chunk with a buffer)" ON)
 
 # --- Read-side deferred-op sync -----------------------------------------
 # Permanent: pending ops are synchronised at the read entry points, not
@@ -159,6 +199,10 @@ _chunk_opt(CHUNK_OPT_STATS CHUNK_STATS)
 _chunk_opt(CHUNK_OPT_MM_PROTECT CHUNK_MM_PROTECT)
 _chunk_opt(CHUNK_OPT_SECOND_VALUE_INDEXED CHUNK_SECOND_VALUE_INDEXED)
 _chunk_opt(CHUNK_OPT_AGGRESSIVE_COMPRESSION CHUNK_AGGRESSIVE_COMPRESSION_DEFAULT)
+_chunk_opt(CHUNK_OPT_EMBEDDED_COMPRESSION CHUNK_EMBEDDED)
+_chunk_opt(CHUNK_OPT_COMPRESS_AT_REGION_END CHUNK_REGION_END_HOOK)
+_chunk_opt(CHUNK_OPT_WRITE_MARKING CHUNK_WRITE_MARKING)
+_chunk_opt(CHUNK_OPT_AUTOMATIC_PHASES CHUNK_AUTOMATIC_PHASES_HOOK)
 _chunk_opt(CHUNK_OPT_POOL_NO_REUSE CHUNK_POOL_NO_REUSE)
 _chunk_opt(CHUNK_OPT_OPTIMISTIC_READS CHUNK_OPTIMISTIC_READS)
 _chunk_opt(CHUNK_OPT_ALIGN_CHECK CHUNK_ALIGN_CHECK)
@@ -261,9 +305,12 @@ endif()
 # An element passed through `...` -- std::printf("%f", a[i]) -- is the write
 # proxy, an object, not the value: GCC accepts it ("conditionally supported",
 # a -Wformat warning at most) and printf then prints garbage; clang refuses
-# it. An error with GCC too, for the library and every consumer (installed
-# ones included): write double(a[i]).
-target_compile_options(chunk_hardening INTERFACE $<$<CXX_COMPILER_ID:GNU>:-Werror=conditionally-supported>)
+# it. An error with GCC too, for the library and the programs of this tree
+# only: the option applies to a whole file and also refuses the dlsym idiom
+# (a cast between function and object pointers), so an installed consumer is
+# not given it (docs/api.md says to add it). Write double(a[i]).
+target_compile_options(chunk_hardening INTERFACE
+        $<BUILD_INTERFACE:$<$<CXX_COMPILER_ID:GNU>:-Werror=conditionally-supported>>)
 
 install(TARGETS chunk_hardening EXPORT chunk-targets)
 
@@ -337,6 +384,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/array_chunk_rechunk_refill_inline.h
         public/chunk/internal/array_chunk_rechunk_trace.h
         public/chunk/internal/array_chunk_rechunk_trace_inline.h
+        public/chunk/internal/atomic_fetch_max.h
         public/chunk/internal/bad_ptr_check.h
         public/chunk/internal/zero_any_chunk_inline.h
         public/chunk/internal/second_value_chunk_base.h
@@ -355,6 +403,8 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/zero_chunk_inline.h
         public/chunk/internal/compression_manager.h
         public/chunk/internal/compression_manager_inline.h
+        public/chunk/internal/compress_only.h
+        public/chunk/internal/compress_only_filter.h
         public/chunk/internal/concept_array_chunk_element.h
         public/chunk/internal/concept_chunk.h
         public/chunk/internal/concept_composite_arithmetic.h
@@ -374,8 +424,10 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/global_check.h
         public/chunk/internal/host_device.h
         public/chunk/internal/immortal.h
+        public/chunk/internal/isolated.h
         public/chunk/internal/in_t.h
         public/chunk/internal/invariant_check.h
+        public/chunk/internal/abi_settings.h
         public/chunk/internal/link_check.h
         public/chunk/internal/live_arrays.h
         public/chunk/internal/type_state.h
@@ -389,10 +441,9 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/reuse_pools_inline.h
         public/chunk/internal/drain_probe.h
         public/chunk/internal/same_value.h
-        public/chunk/internal/map_helper.h
         public/chunk/internal/phase_guard.h
         public/chunk/internal/zero_or_value_pointer_map.h
-        public/chunk/internal/pointer_map_linear.h
+        public/chunk/internal/pointer_map_base.h
         public/chunk/internal/pool_ledger.h
         public/chunk/internal/zero_proxy.h
         public/chunk/internal/zero_or_value_proxy.h
@@ -430,7 +481,6 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/array_chunk_dirty_bitset_inline.h
         public/chunk/internal/bit_words.h
         public/chunk/internal/block_pass_precheck.h
-        public/chunk/internal/chunk_array_new.h
         public/chunk/internal/chunk_index_sample.h
         public/chunk/internal/chunk_size_policy_inline.h
         public/chunk/internal/churn_counters.h
@@ -447,7 +497,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/parallel_storage_init.h
         public/chunk/internal/pattern_array_inline.h
         public/chunk/internal/pattern_chunk_inline.h
-        public/chunk/internal/pointer_map_linear_inline.h
+        public/chunk/internal/pointer_map_base_inline.h
         public/chunk/internal/process_verbs.h
         public/chunk/internal/queue_flag.h
         public/chunk/internal/read_reclaim.h
@@ -458,6 +508,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/stable_table.h
         public/chunk/internal/stable_table_inline.h
         public/chunk/internal/second_value_registry_inline.h
+        public/chunk/internal/array_ids.h
         public/chunk/internal/array_users.h
         public/chunk/internal/teardown_park.h
         public/chunk/internal/teardown_probe.h
@@ -488,6 +539,7 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/config.h
         public/chunk/log.h
         public/chunk/print.h
+        public/chunk/value_identity.h
         public/chunk/threads.h
 )
 
@@ -500,6 +552,7 @@ set(CHUNK_SOURCES
         private/runtime.cpp
         private/chunk_std.cpp
         private/manage_ompt.cpp
+        private/region_events.h
         private/ring_log_debug.cpp
         private/link_check.cpp
 )
@@ -545,6 +598,10 @@ function(chunk_add_variant target_name variant_define size is_dyn)
   if ("NO_OMPT_TOOL" IN_LIST ARGN)
     list(REMOVE_ITEM _variant_sources private/manage_ompt.cpp)
   endif()
+  if (CHUNK_REGION_END_HOOK OR CHUNK_AUTOMATIC_PHASES_HOOK)
+    list(APPEND _variant_sources private/gomp_region_end.cpp)
+    target_link_libraries(${target_name} PUBLIC ${CMAKE_DL_LIBS}) # dlsym, dladdr: a library of its own before glibc 2.34
+  endif()
   target_sources(${target_name} PRIVATE
           ${_variant_sources}
           ${CHUNK_INTERNAL_HEADERS}
@@ -581,7 +638,7 @@ function(chunk_add_variant target_name variant_define size is_dyn)
 
   if (CHUNK_STD_ALLOC)
     # No fast_allocators library here, but some of its headers -- svalloc.h,
-    # singleton.h, log_core.h, fatal.h, raw_memory.h and the threading backend (pmp_loops.h,
+    # singleton.h, log_core.h, env_parse.h, fatal.h, raw_memory.h and the threading backend (pmp_loops.h,
     # pmp_runtime.h, pmp_std.h, pmp_std_state.h), standard library (and
     # <omp.h>) only -- are chunk's too (one copy, see them): their directory
     # stays on the include path. Installed below.
@@ -638,7 +695,7 @@ function(chunk_add_variant target_name variant_define size is_dyn)
           PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/public>
           $<BUILD_INTERFACE:${CHUNK_GENERATED_INCLUDE_DIR}>
           $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/third_party>
-          $<INSTALL_INTERFACE:include>)
+          $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
   # The soname says what find_package() says (_chunk_compatibility below): at
   # 0.x a MINOR release may break, so 0.3 and 0.4 must not share
@@ -649,9 +706,12 @@ function(chunk_add_variant target_name variant_define size is_dyn)
   else()
     set(_chunk_soversion ${CHUNK_MAJOR_VERSION})
   endif()
+  # PIC: an installed .a can be linked into a user's shared object (a plugin,
+  # a Python extension). Cost measured on Turin below the run-to-run noise.
   set_target_properties(${target_name} PROPERTIES
           VERSION ${CHUNK_VERSION}
           SOVERSION ${_chunk_soversion}
+          POSITION_INDEPENDENT_CODE ON
   )
 endfunction()
 
@@ -703,9 +763,26 @@ endforeach()
 # the failure only shows up at compile time — hence these explicit wrappers.
 # INTERFACE wrappers (not ALIASes) so usage requirements propagate reliably
 # across directory scopes.
+# The first of CHUNK_STATIC_SIZES unless the user names another. The cache
+# keeps the user's choice only, empty by default, and the size is worked out at
+# every configure: it follows CHUNK_STATIC_SIZES when the list changes instead
+# of going stale. A value no longer in the list (a cache of an older
+# configuration) is reported and replaced by the first size.
 list(GET CHUNK_STATIC_SIZES 0 _chunk_first_size)
-set(CHUNK_DEFAULT_SIZE ${_chunk_first_size} CACHE STRING
-    "Static size bound to the bare chunk_<variant> targets.")
+set(CHUNK_DEFAULT_SIZE "" CACHE STRING
+    "Static size bound to the bare chunk_<variant> targets (empty: the first of CHUNK_STATIC_SIZES)")
+if (CHUNK_DEFAULT_SIZE STREQUAL "")
+  set(_chunk_default_size ${_chunk_first_size})
+elseif (NOT CHUNK_DEFAULT_SIZE IN_LIST CHUNK_STATIC_SIZES)
+  message(WARNING "CHUNK_DEFAULT_SIZE=${CHUNK_DEFAULT_SIZE} is not in CHUNK_STATIC_SIZES=${CHUNK_STATIC_SIZES}: "
+                  "${_chunk_first_size} is used (empty it to follow the first size)")
+  set(_chunk_default_size ${_chunk_first_size})
+else()
+  set(_chunk_default_size ${CHUNK_DEFAULT_SIZE})
+endif()
+# The worked-out size, for this directory and for the examples (a sibling).
+set(CHUNK_DEFAULT_SIZE ${_chunk_default_size})
+set(CHUNK_DEFAULT_SIZE ${_chunk_default_size} PARENT_SCOPE)
 message(STATUS "CHUNK_DEFAULT_SIZE = ${CHUNK_DEFAULT_SIZE} (bare chunk_<variant> targets)")
 
 foreach(_vname IN LISTS _chunk_variant_names)
@@ -768,7 +845,7 @@ endforeach()
 # The fast_allocators version chunk-config.cmake asks for (find_dependency).
 # fast_allocators/CMakeLists.txt, configured after this file, checks it against
 # its own ALLOCATORS_VERSION through this global property.
-set(CHUNK_FAST_ALLOCATORS_VERSION 3.0.0)
+set(CHUNK_FAST_ALLOCATORS_VERSION 4.0.0)
 set_property(GLOBAL PROPERTY CHUNK_FAST_ALLOCATORS_VERSION ${CHUNK_FAST_ALLOCATORS_VERSION})
 
 install(TARGETS ${_chunk_install_targets}
@@ -793,13 +870,15 @@ install(FILES ${CHUNK_GENERATED_INCLUDE_DIR}/chunk/build_options.h
         COMPONENT chunk-devel)
 
 # A std-alloc build installs no fast_allocators, yet chunk's headers include
-# its svalloc.h, singleton.h, log_core.h, fatal.h, raw_memory.h, the backend's
+# its svalloc.h, singleton.h, log_core.h, env_parse.h, fatal.h, raw_memory.h, the backend's
 # pmp_*.h, and what those include in turn (append_text.h, the *_inline.h
 # bodies): install those with chunk then. The list is the closure of the
 # includes chunk's headers reach outside their CHUNK_OPT_FAST_ALLOC blocks;
 # scripts/check_tracked.py (rule 6) recomputes it and fails when one is missing.
 if (CHUNK_STD_ALLOC)
-  install(FILES ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/append_text.h
+  install(FILES ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/abi_settings.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/append_text.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/env_parse.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/fatal.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/log_core.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_loops.h
@@ -851,7 +930,10 @@ write_basic_package_version_file(
         VERSION ${CHUNK_VERSION}
         COMPATIBILITY ${_chunk_compatibility})
 
-install(EXPORT chunk-targets NAMESPACE chunk:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/chunk/cmake)
+# In the component of the config file that includes it: a per-component install
+# (cmake --install --component chunk-devel, CPack) gets both.
+install(EXPORT chunk-targets NAMESPACE chunk:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/chunk/cmake
+        COMPONENT chunk-devel)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/chunk-config.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/chunk-config-version.cmake

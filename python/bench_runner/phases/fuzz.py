@@ -105,6 +105,7 @@ def run_fuzz_phase(args, extra_ldpath, errors):
                 f"{var[:VARIANT_W]:<{VARIANT_W}} | div={divisor:<4} it={itmax:<5} "
                 f"{threads:3}th seed={seed:<11} | ")
         n_total += 1
+        printed = {}    # "ref" / "got": each run's long_val_sum, read from its stdout
 
         # Sequential reference first, then the threaded run, same pinned seed.
         _write_pinned_seed(args.output_dir, itmax, seed)
@@ -112,18 +113,18 @@ def run_fuzz_phase(args, extra_ldpath, errors):
         sys.stdout.flush()
         ok_seq, _, code_seq, tail_seq, _ = run_cmd(
             [exe] + bench_args, {"OMP_NUM_THREADS": "1"}, to,
-            extra_ld_library_path=extra_ldpath, cwd=args.output_dir)
-
-        ref = _parse_last_long_val_sum(tail_seq) if ok_seq else None
+            extra_ld_library_path=extra_ldpath, cwd=args.output_dir,
+            on_stdout=lambda s, p=printed: p.__setitem__("ref", _parse_last_long_val_sum(s)))
 
         _write_pinned_seed(args.output_dir, itmax, seed)
         sys.stdout.write("\r" + lead + f"{threads}th…     ")
         sys.stdout.flush()
         ok_omp, dur, code_omp, tail_omp, _ = run_cmd(
             [exe] + bench_args, {"OMP_NUM_THREADS": str(threads)}, to,
-            extra_ld_library_path=extra_ldpath, cwd=args.output_dir)
+            extra_ld_library_path=extra_ldpath, cwd=args.output_dir,
+            on_stdout=lambda s, p=printed: p.__setitem__("got", _parse_last_long_val_sum(s)))
 
-        got = _parse_last_long_val_sum(tail_omp) if ok_omp else None
+        ref, got = printed.get("ref"), printed.get("got")
 
         if not ok_seq or not ok_omp:
             which = "sequential" if not ok_seq else f"{threads}-thread"
@@ -135,7 +136,15 @@ def run_fuzz_phase(args, extra_ldpath, errors):
                       f"  stderr_tail:\n    " + tail.replace('\n', '\n    '))
             errors.append(_entry)
             _append_error_now(args.errors_log, _entry)
-        elif ref is not None and got is not None and ref != got:
+        elif ref is None or got is None:
+            # Nothing to compare: an error, or the oracle could go silent unnoticed.
+            sys.stdout.write("\r" + lead + red("NO CHECKSUM") + "\n")
+            _entry = (f"FUZZ_NO_CHECKSUM: {exe} {' '.join(bench_args)} "
+                      f"OMP_NUM_THREADS={threads} seed={seed}: no long_val_sum line in the output "
+                      f"(sequential: {ref}, {threads}-thread: {got})")
+            errors.append(_entry)
+            _append_error_now(args.errors_log, _entry)
+        elif ref != got:
             sys.stdout.write("\r" + lead + red("CHECKSUM MISMATCH") + "\n")
             _entry = (f"FUZZ_CHECKSUM: {exe} {' '.join(bench_args)} seed={seed}\n"
                       f"  sequential long_val_sum = {ref}\n"

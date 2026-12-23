@@ -16,7 +16,8 @@
 
 /**
  * @file baseline_vector.h
- * @brief The std::vector of the baseline build, zeroed in parallel.
+ * @brief The std::vector the examples and shrink_bench compare the chunked
+ *        arrays with, zeroed in parallel.
  *
  * `std::vector<T> v(n)` value-initialises its n elements: one thread writes
  * every byte. That costs the creation time, and it places every page on that
@@ -24,7 +25,7 @@
  * a multi-node machine -- a cost the chunked arrays, which allocate nothing at
  * creation, do not pay. BaselineVector allocates without writing
  * (DefaultInitAllocator), then zeroes the elements in a parallel loop with
- * the static schedule of the bench's loops: each page is first touched by the
+ * the static schedule of the timed loops: each page is first touched by the
  * thread that works on it. std::complex is zeroed the same way: its default
  * constructor writes (0, 0) -- one thread over the whole array, 48 GB for the
  * 3e9 elements of a --multiply 3 run -- so the allocator leaves it unwritten
@@ -115,8 +116,8 @@ class DefaultInitAllocator : public A
  *        the static schedule that works on it.
  *
  * Only for a trivially default-constructible T and std::complex; any other T
- * is initialised by its
- * constructor, sequentially, as std::vector does. bool keeps
+ * is initialised by its constructor, sequentially, as std::vector does (so the
+ * library's chunk list is not one: see ArrayChunkCore::ChunkListType). bool keeps
  * std::vector<bool>, packed bits that it zeroes itself and that two threads
  * cannot write side by side.
  */
@@ -158,9 +159,9 @@ class BaselineVector : public std::vector<T, DefaultInitAllocator<T>>
     {
         if constexpr (baseline_detail::zeroed_in_parallel_v<T>)
         {
-            T* const             ptr       = this->data();
-            const std::ptrdiff_t first_idx = static_cast<std::ptrdiff_t>(first);
-            const std::ptrdiff_t last      = static_cast<std::ptrdiff_t>(this->size());
+            T* const   ptr       = this->data();
+            const auto first_idx = static_cast<std::ptrdiff_t>(first);
+            const auto last      = static_cast<std::ptrdiff_t>(this->size());
             // `omp parallel for schedule(static) if (...)` with OpenMP.
             pmp::parallel_for(first_idx, last,
                               pmp::Options{.use_team = static_cast<std::size_t>(last - first_idx) >= parallel_min},

@@ -19,12 +19,14 @@ uniform at 3.5 and its neighbour uniform at −1 are both compressed, without de
 | state | type (1 byte per chunk) | `values` points to |
 |---|---|---|
 | compressed to zero | 0 | the shared constant buffer `first_value_buffer_` |
-| compressed to a second value | 1 | the shared array of the **registry** filled with this value (§3) |
+| compressed to a second value | 1 | the **identifier** of this value in the registry (§3) |
 | materialised | — | a buffer owned by the chunk |
 
-A chunk compressed to a second value therefore owns no buffer: it points to a
-read-only array, shared by **all** the chunks, of all the arrays of the same type,
-that have this value. The read is exactly the same as in the other variants.
+A chunk compressed to a second value therefore owns no buffer: it points to an
+identifier, shared by **all** the chunks, of all the arrays of the same type,
+that have this value. Nothing is stored there: a read tests whether `values` lies in the registry's
+region and, if so, takes the value from the registry's table. The other variants have no such test.
+`bool` is the exception: its only second value, `true`, has one real shared array.
 
 The library: `shrink_array::zero_any` (it defines `CHUNK_VARIANT_ZERO_ANY`). Code: `chunk/internal/zero_any_chunk.h`, `chunk/zero_any_array.h`,
 `internal/zero_any_chunk_inline.h`, `internal/zero_any_array_inline.h`, `internal/zero_any_proxy.h`,
@@ -41,7 +43,7 @@ Each array has, indexed by its number (`array_id`), three rows with one entry pe
 | `candidate_flags` | 1 byte | "already in compression list" |
 
 With the CMake option **`CHUNK_SECOND_VALUE_INDEXED`** (disabled by default), the second-value
-slot of types larger than 4 bytes holds the **identifier** of the registry array
+slot of types larger than 4 bytes holds the value's **identifier** in the registry
 (4 bytes) instead of the value (8 for a `double`, 16 for a complex): −3.8% memory
 on the reference run of 50 million chunks, but +3% write time (one more dependent
 read on each write to a materialised chunk). Reserve it for workloads limited
@@ -59,7 +61,7 @@ the old storage behind: 3.5 GB on the benchmark, with 15 rechunked arrays.
 ## 3. The second-value registry
 
 `second_value_registry.h`. For each element type, a registry **unique to the process**
-(`GlobalVecHolder`) holds an array filled with each distinct second value encountered.
+(`GlobalVecHolder`) gives an identifier to each distinct second value encountered.
 
 - It is organised as chained **segments of 64 slots**, rather than as a resizable
   array: registering a new value never invalidates a pointer that another
@@ -67,14 +69,15 @@ the old storage behind: 3.5 GB on the benchmark, with 15 rechunked arrays.
 - Finding a value that is **already known** (the case for every chunk after the first one for each
   value) is a **lock-free** lookup in a hashed index. Only a truly
   new value takes the insertion lock (`insert_mutex`).
-- An array is **filled before it is published** (write with *release* semantics): a
-  chunk adopts it only by installing it as its `values` pointer.
+- A value is **written in the table before its identifier is published** (write with *release*
+  semantics): a chunk adopts it only by installing the identifier as its `values` pointer.
 - To know whether a chunk is compressed to a second value, it is enough to test whether its
   pointer falls within the registry **region** (`region_contains`).
 - Nothing is stored in the region: a slot is an **identifier**, and the value is read from
   the **value table** (`value_by_id`, one `T` per identifier). The region and the table are
-  two `mmap(MAP_NORESERVE)` reservations made at the type's first array: address space only,
-  the pages backed as identifiers are handed out, given back at the last clear, and the table
+  two `mmap(MAP_NORESERVE)` reservations made at the type's first array: address space only.
+  The region is never backed (an access to it faults); the table's pages are backed as identifiers
+  are handed out and given back at the last clear, and the table is
   sized by `CHUNK_SECOND_VALUE_ID_LIMIT` when it is set. Until November 2026 the table was a static
   array of 4 Mi values per element type (32 MiB of bss for a `double`, 332 MiB in all in the
   benchmark): free while untouched for a trivial type, but a type whose default constructor is
@@ -86,17 +89,19 @@ the old storage behind: 3.5 GB on the benchmark, with 15 rechunked arrays.
   referenced (chunks compressed to them, per-chunk second-value slots) over every array of
   the type and frees the others, whose identifiers are then reused. Without it, a workload
   that produces a very large number of distinct values makes the registry grow until its
-  identifiers run out, which stops the run. In the benchmark, `CHUNK_BENCH_ULONG_BANDS`
+  identifiers run out; past that, a chunk at a new constant stays materialised (its values
+  right, its buffer kept; `second_value_stats().exhausted` counts the refusals; a warning
+  says it when it happens, and their count when the last array of the type goes). In the benchmark, `CHUNK_BENCH_ULONG_BANDS`
   limits the number of distinct values of the `unsigned long` array, `CHUNK_LOG=compress=info`
   prints the state of the registry and `CHUNK_SECOND_VALUE_RECLAIM=N` reclaims every N iterations.
 
 `find_or_register_second_value(value, slot)` registers the value if needed, writes it into the
-chunk's second-value slot, and returns the shared array to install.
+chunk's second-value slot, and returns the identifier to install, as a pointer.
 
 ## 4. When a chunk becomes a compression candidate
 
 In addition to the criterion common to the two-constant variants (a write of one of the
-chunk's constants over something else), `zero_any` puts a chunk in the list in two cases of
+chunk's constants over something else), `zero_any` puts a chunk in the list in cases of
 its own:
 
 - **discovery**: a write of a non-zero value into a chunk that does not yet have a
@@ -104,13 +109,33 @@ its own:
 - **departure**: a write that **leaves** the chunk's second value for a value that
   is neither zero nor this second value. The chunk may be becoming uniform at
   a third value; without this case, a chunk compressed once at V that then became uniform at W
-  was never put back in the list (100 out of 100 in a probe from September 2026).
+  was never put back in the list (100 out of 100 in a probe from September 2026);
+- **elsewhere** (the types the filter below can read: the scalars, and part by part
+  `std::complex`, `std::array` and the aggregates declared with `CHUNK_VALUE_IDENTITY`): a write of a value that is
+  neither zero nor the chunk's second value, over any value. Departure alone missed a chunk
+  compressed at V, then rewritten with varied data, then uniformly at W: no write left V, and
+  the chunk stayed materialised until a `compress()` (`shrink_to_fit()` only drains the lists). The pass
+  compresses it at W (it scans against the chunk's first element, not the registered value).
 
-Both cases are filtered by a **necessary condition** (`may_become_uniform`): two
+All these cases are filtered by a **necessary condition** (`may_become_uniform`): two
 other elements of the chunk (the first and the last, or their neighbours if one of them is
 the written element) already hold the written value. Without this filter, a chunk of varied data
 was put in the list, re-read, found non-uniform, removed, then put back in the list by the next
 write: ~3 µs per write on `shrink_bench_omp_zero_any_256` at 64 threads.
+
+**A known limit, left alone on purpose.** The filter is asked before the store. Two threads that
+complete a chunk at the same moment, one on its first element and one on its last, can each miss the
+other's store: neither queues the chunk, which stays materialised although uniform. The values are
+right, and `compress()` called outside a region folds it. A fix was measured on 2026-12-22 (the write
+of one of these two elements asks again after its store, behind a full fence) and not kept:
+
+- *what is lost without it*: on Turin, filling 65,536 chunks with one value, at most 2 stayed
+  materialised (4 KiB out of 128 MiB) and the median was 0, over six loop schedules at 32, 160 and 320
+  threads and with 64 threads on 32 cores; only `schedule(dynamic, 100)`, which cuts across the chunks,
+  lost any. `shrink_bench_omp_zero_any_256` ends with the same memory with and without the fix, and no
+  gain shows on its peak (12 runs of each at 32 and 160 threads);
+- *what the fix costs*: `a[i] += x` 4 to 7 % slower on Turin (32 and 160 threads), about 7 % on Grace
+  (144 threads), on `access_cost_zero_any_256`.
 
 ## 5. The compression pass
 
@@ -120,13 +145,19 @@ each element with the first element of the chunk):
 
 - chunks **uniform at zero** are compressed to type 0: `values` goes back to `first_value_buffer_`;
 - chunks **uniform at another value** are compressed to type 1:
-  `find_or_register_second_value` registers the value and returns the shared array, which
+  `find_or_register_second_value` registers the value and returns its identifier, which
   `compress_to_constant` installs by CAS as the chunk's `values` pointer.
 
 The freed buffer joins the thread's reuse list after the read sections' grace period. The
 trigger threshold is
 `total_chunk_create / (50 × number of threads)`, with a floor of 500 candidates (constants of
 `zero_any_chunk_def.h`).
+
+An array built with a `CompressOnly` list ([api.md](api.md), section 3) is compressed only to zero and
+to the listed values: the pass leaves a chunk uniform at another value materialised, and registers
+nothing. `compress()`, outside a region, drains the lists, then compresses the uniform chunks that no
+write had queued; inside one, it only takes the calling thread's candidates (nothing with
+`CHUNK_PHASES=between`).
 
 The course of the pass, in the style of §8.4 of [algo_zero_or_value.md](algo_zero_or_value.md):
 
@@ -141,8 +172,8 @@ flowchart TD
     E -->|"all = 0"| F["list compressible_to_first"]
     E -->|"all = element 0"| G["list compressible_to_second"]
     E -->|"otherwise"| N["steal_unmark at once"]
-    F --> F1["compress_to_constant, type 0: slot reset,<br/>type first_value_buffer_, CAS values -> first_value_buffer_"]
-    G --> G1["find_or_register_second_value: value registered,<br/>written in the slot, then compress_to_constant, type 1:<br/>CAS values -> the registry array"]
+    F --> F1["compress_to_constant, type 0: slot reset,<br/>type slot 0, CAS values -> first_value_buffer_"]
+    G --> G1["find_or_register_second_value: value registered,<br/>written in the slot, then compress_to_constant, type 1:<br/>CAS values -> the value's identifier"]
     F1 --> R["free_block_to_pool after a grace period,<br/>steal_unmark"]
     G1 --> R
     R --> K["queue flags: hand_back after the scan, release at the end,<br/>written meanwhile -> queued again,<br/>trigger's chunk queued again, finish()"]
@@ -170,14 +201,15 @@ these differences:
 - writing a value different from its constant into a compressed chunk materialises it,
   pre-filled with **this constant**, behind `wait_before_materialise`;
 - in sequential builds, the engine calls `perform_compression` after every write; it does
-  nothing below half the trigger threshold.
+  nothing below half the trigger threshold. The candidates left wait for
+  `finalize_parallel_phase()`, `compress_all()` or `compress()`, in a sequential build too.
 
 The proxy finds the chunk's metadata rows through the array number. An
 "armed" variant, where the write `operator[]` gave the proxy the row addresses directly,
 was removed: its gain (~0.4% on `shrink_bench_omp_zero_any_256` at 64 threads) did not justify
 the resynchronisation invariant it imposed on each reallocation of the rows.
 
-The course of a write in an OpenMP build: the engine steps are those of §7.2 of
+The course of a write in a threaded build (OpenMP or std): the engine steps are those of §7.2 of
 [algo_zero_or_value.md](algo_zero_or_value.md), compressed here; the rest is where `zero_any`
 differs (for `bool`, `handle_bool_assignment` plays the same part, with `true` as the second
 value).
@@ -192,7 +224,7 @@ flowchart TD
     D -->|no| E["body handle_no_bool_assignment:<br/>load values, arm the chunk's second-value slot"]
     E --> F{"chunk at its second value<br/>and value = that value?"}
     F -->|yes| F1["nothing to do"]
-    F -->|no| G{"BEFORE the store: a constant written<br/>over something else, or discover / leave<br/>passing may_become_uniform?"}
+    F -->|no| G{"BEFORE the store: a constant written<br/>over something else, or discovery / departure /<br/>elsewhere passing may_become_uniform?"}
     G -->|yes| G1["queue_as_candidate"]
     G -->|no| H
     G1 --> H{"perform_core_assignment:<br/>state of the chunk?"}

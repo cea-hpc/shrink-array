@@ -80,6 +80,7 @@ void TypeStateRegistry::ensure_manager()
     [[maybe_unused]] static const bool registered = []
     {
         link_check::CHUNK_LINK_CHECK(); // links only against a library built with this TU's settings
+        link_check::shared_settings();  // and the same shared settings (sanitizers, -D layouts)
         ensure_ready();                 // init(true) if the program has not run it
         Singleton<TypeStateRegistry>::get_ref().register_manager<ManagerT>();
         return true;
@@ -90,9 +91,8 @@ template <typename Types>
 void TypeStateRegistry::initialize()
 {
     // Only the variants this build compiles arrays for: a manager is not free
-    // (init_manager primes a per-thread allocator, register_chunk_size a set
-    // per geometry, and the arena never releases), so registering unused
-    // variants multiplies the primed memory. Three independent `if constexpr`:
+    // (allocators, reuse lists and candidate lists for every rank, and a set
+    // of allocators per geometry). Three independent `if constexpr`:
     // a build may select more than one (chunk_config::use_zero*).
     if constexpr (chunk_config::use_zero)
     {

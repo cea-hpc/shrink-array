@@ -30,25 +30,30 @@
 //   - the correct uses run to the end and read back what a std::vector does:
 //     the brackets by hand, parallel_phase() (a reduction in its body),
 //     the only_flush / after_flush pair, a begin in a nested region, a begin
-//     outside any region;
+//     outside any region, a smaller team between the writes and the finalize
+//     (libgomp then ends threads whose deferred writes are still queued);
 //   - a forgotten finalize stops at the next begin, in every build (release
 //     included: the check is per region, not per write);
-//   - check builds: a forgotten begin stops at the first deferred write, and
-//     release_chunk_pools() inside a region stops, as does an explicit
+//   - a forgotten begin stops at the first deferred write, in every build,
+//     and so does a bare `#pragma omp parallel` (begin and finalize both
+//     forgotten);
+//   - check builds: release_chunk_pools() inside a region stops, as does an explicit
 //     make_block_compression() (a sequential point: without a proxy it takes
 //     no writer handshake and no reader grace period);
 //   - a forgotten begin with a stale rank cache (every thread handed another
-//     thread's rank, as a team that changed would leave it): release builds
-//     re-read the rank on every use (get_thr_rank_fast) and read back right;
-//     check builds stop on the stale cache.
+//     thread's rank, as a team that changed would leave it): check builds stop
+//     on the stale cache, release builds at the first deferred write.
 //
-// OpenMP without OMPT only (the protocol is manual there); 77 = skipped.
+// Needs OpenMP, a manual protocol (neither OMPT nor CHUNK_PHASES=auto), passes
+// inside the regions (not CHUNK_PHASES=between) and the test hooks; 77 = skipped.
 // ============================================================================
 
+#include <chrono>   // std::chrono::milliseconds
 #include <cstdlib>  // std::atoi
 #include <cstring>  // std::strcmp
 #include <iterator> // std::size
 #include <string>   // std::string
+#include <thread>   // std::this_thread::sleep_for
 #include <utility>  // std::as_const
 #include <vector>   // std::vector, the reference
 
@@ -78,21 +83,21 @@ static_assert(chunk_config::use_zero || chunk_config::use_zero_or_value || chunk
 constexpr int n_items   = 1 << 18;
 constexpr int n_regions = 6;
 
-/// Region r's value of element i: a third of the chunks constant (they
+/// Region @p round's value of element @p index: a third of the chunks constant (they
 /// compress between regions), the rest varied.
 int value(int round, int index)
 {
     return ((index >> 8) % 3 == 0) ? round : (index % 5) + round;
 }
 
-/// Region r's team: 2 to 8 threads, a different size from one region to the
+/// Region @p round's team: 2 to 8 threads, a different size from one region to the
 /// next -- what makes a forgotten call spring.
 int team(int round)
 {
     return 2 + (round * 5) % 7;
 }
 
-/// Region r's schedule chunk: the owner of an element changes too.
+/// Region @p round's schedule chunk: the owner of an element changes too.
 int sched(int round)
 {
     return 1 << (4 + round % 5);
@@ -108,6 +113,8 @@ enum class Bracket
     begin_serial, ///< by_hand, plus a begin outside any region first
     no_finalize,  ///< begin, never finalize
     no_begin,     ///< finalize, never begin
+    neither,      ///< no begin, no finalize: a bare #pragma omp parallel
+    smaller_team, ///< by_hand, plus a region of 2 threads before finalize
     stale_rank,   ///< no_begin, each thread's rank cache set to another thread's rank
 };
 
@@ -122,6 +129,8 @@ long regions(Bracket how)
 {
     Array<int>  arr(n_items);
     std::vector ref(n_items, 0);
+    Array<int>  other(n_items); // written between the region and its finalize (smaller_team)
+    std::vector other_ref(n_items, 0);
     helper_sum = 0;
     for (int r = 0; r < n_regions; ++r)
     {
@@ -157,7 +166,7 @@ long regions(Bracket how)
                 // clears it (no OMPT, no begin): another thread's rank.
                 chunk_rank_cache() = (chunk_pmp_team_rank() + 1) % team(r);
             }
-            else if (how != Bracket::no_begin)
+            else if (how != Bracket::no_begin && how != Bracket::neither)
             {
                 begin_parallel_phase();
             }
@@ -178,8 +187,25 @@ long regions(Bracket how)
         {
             finalize_parallel_phase_after_flush();
         }
-        else if (how != Bracket::no_finalize)
+        else if (how != Bracket::no_finalize && how != Bracket::neither)
         {
+            if (how == Bracket::smaller_team)
+            {
+                // libgomp ends the threads the smaller team does not need,
+                // their deferred writes still queued; the same phase then
+                // queues more, whose blocks must not be those writes'.
+#pragma omp parallel num_threads(2)
+                {
+                    // the team starts and ends, nothing more
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the threads exit on their own time
+#pragma omp          parallel for schedule(static) num_threads(2)
+                for (int i = 0; i < n_items; ++i)
+                {
+                    other[i]     = value(r, i) + 1;
+                    other_ref[i] = value(r, i) + 1;
+                }
+            }
             finalize_parallel_phase();
         }
     }
@@ -188,6 +214,7 @@ long regions(Bracket how)
     for (int i = 0; i < n_items; ++i)
     {
         bad += (ca[i] != ref[i]) ? 1 : 0;
+        bad += (std::as_const(other)[i] != other_ref[i]) ? 1 : 0;
     }
     if (how == Bracket::helper)
     {
@@ -246,12 +273,14 @@ const Case case_table[] = {
     {"only_flush / after_flush pair", Bracket::split, InRegion::nothing, Builds::all, nullptr},
     {"begin in a nested region", Bracket::nested_begin, InRegion::nothing, Builds::all, nullptr},
     {"begin outside any region", Bracket::begin_serial, InRegion::nothing, Builds::all, nullptr},
+    {"smaller team before finalize", Bracket::smaller_team, InRegion::nothing, Builds::all, nullptr},
     {"finalize forgotten", Bracket::no_finalize, InRegion::nothing, Builds::all, msg_twice},
-    {"begin forgotten (deferred write)", Bracket::no_begin, InRegion::nothing, Builds::check_only, msg_deferred},
+    {"begin forgotten (deferred write)", Bracket::no_begin, InRegion::nothing, Builds::all, msg_deferred},
     {"release_chunk_pools() in a region", Bracket::by_hand, InRegion::release_pools, Builds::check_only, msg_in_region},
     {"make_block_compression() in a region", Bracket::by_hand, InRegion::block_pass, Builds::check_only, msg_block},
     {"stale rank cache, no begin", Bracket::stale_rank, InRegion::nothing, Builds::check_only, msg_stale},
-    {"stale rank cache, no begin", Bracket::stale_rank, InRegion::nothing, Builds::release_only, nullptr},
+    {"stale rank cache, no begin", Bracket::stale_rank, InRegion::nothing, Builds::release_only, msg_deferred},
+    {"begin and finalize forgotten", Bracket::neither, InRegion::nothing, Builds::all, msg_deferred},
 };
 constexpr int n_cases = static_cast<int>(std::size(case_table));
 

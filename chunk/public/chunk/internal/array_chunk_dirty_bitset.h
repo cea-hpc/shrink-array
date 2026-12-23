@@ -18,16 +18,15 @@
 
 /**
  * @file array_chunk_dirty_bitset.h
- * @brief The per-chunk "dirty" bitset — an OpenMP-only concern, isolated in its
+ * @brief The per-chunk "dirty" bitset — a threaded-build-only concern, isolated in its
  *        own mixin so it disappears entirely from a serial build.
  *
  * @details The bitset is the coarse pre-filter of the deferred-op read gate: the
  *          enqueue path sets a chunk's bit (mark_chunk_dirty) and
  *          ArrayChunkBase::sync_chunk tests it before paying for the precise
- *          per-chunk gate. Both the marking and the testing exist only under
- *          OpenMP — in a serial build there is no deferred path, sync_chunk
- *          compiles to nothing and the flush loops are behind
- *          `if constexpr (build_config::threaded)`.
+ *          per-chunk gate. Both the marking and the testing exist only in a
+ *          threaded build — in a serial build there is no deferred path, and
+ *          sync_chunk and the flush loops compile to nothing.
  *
  *          Splitting it into DirtyBitsetSupport<Derived, threaded> makes the
  *          serial version an empty class (no member, no allocation, zero bytes
@@ -36,7 +35,8 @@
  *          allocation plus one padded word (build_config::dirty_word_align
  *          bytes) per 64 chunks that nothing ever reads.
  *
- * @see ArrayChunkBase::sync_chunk — the sole hot-path reader of the bits
+ * @see ArrayChunkBase::sync_chunk and the pure read of zero's proxy — the hot-path
+ *      readers of the bits
  */
 
 #include <atomic>  // std::atomic, std::memory_order, std::atomic_thread_fence
@@ -70,7 +70,7 @@ static_assert(sizeof(PaddedDirtyWord) == build_config::dirty_word_align,
               "PaddedDirtyWord: exactly one padded line per word");
 
 /**
- * @brief Per-chunk dirty bitset, present only when the build has OpenMP.
+ * @brief Per-chunk dirty bitset, present only in a threaded build.
  *
  * @tparam Derived the array core that owns it, ArrayChunkCore<ChunkType>
  *         (needed by clear_all_dirty_bitsets to walk the per-type registry,
@@ -82,9 +82,9 @@ static_assert(sizeof(PaddedDirtyWord) == build_config::dirty_word_align,
 template <typename Derived, bool Enabled = build_config::threaded>
 class DirtyBitsetSupport;
 
-// ── OpenMP build: the real bitset ────────────────────────────────────────────
+// ── Threaded build: the real bitset ──────────────────────────────────────────
 /**
- * @brief OpenMP specialisation: owns the bit array and the dirty-bit verbs.
+ * @brief Threaded-build specialisation: owns the bit array and the dirty-bit verbs.
  * @copydetails DirtyBitsetSupport
  */
 template <typename Derived>
@@ -104,7 +104,7 @@ class DirtyBitsetSupport<Derived, true>
      *       load sees the bit set too (read-read coherence; only
      *       clear_dirty_bitset() resets it, at a quiescent point), and the
      *       bit is a pre-filter only -- the op itself is published by the
-     *       chunk's pending counter (inc_chunk_gate_deferred), after this.
+     *       chunk's pending counter (pending_publish()), after this.
      */
     void mark_chunk_dirty(int chunk_idx) noexcept;
 
@@ -146,21 +146,6 @@ class DirtyBitsetSupport<Derived, true>
     static void clear_all_dirty_bitsets();
 
   protected:
-    /**
-     * @brief Allocate a fresh, all-clear bitset for @p chunk_count chunks.
-     * @param chunk_count number of chunks the owning array now has
-     * @note Drops whatever bits were set: the creation / full-resize paths call
-     *       this exactly where the chunk list itself is rebuilt.
-     */
-    void alloc_dirty_bitset(int chunk_count)
-    {
-        n_words_ = words_for(chunk_count);
-        // + 1: the "some bit was set" flag (any_marked_word), after the bits.
-        // Built whole (atomic words are not movable), all clear, by a team for
-        // a large array.
-        bitset_ = parallel_storage_init::make_filled<PaddedDirtyWord>(static_cast<std::size_t>(n_words_) + 1);
-    }
-
     /**
      * @brief Reallocates and copies the dirty bitset during resize.
      * @param old_chunk_count chunk count the current bitset was sized for
@@ -211,7 +196,7 @@ class DirtyBitsetSupport<Derived, true>
         return (chunk_count + chunks_per_word - 1) / chunks_per_word;
     }
 
-    /// One bit per chunk, one cache line per 64 chunks, then the flag word.
+    /// One bit per chunk, one padded word per 64 chunks, then the flag word.
     /// mutable: the words are atomics, marked and read through const paths
     /// (any_marked_word).
     mutable parallel_storage_init::NoInitVector<PaddedDirtyWord> bitset_;
@@ -224,10 +209,10 @@ class DirtyBitsetSupport<Derived, true>
 /**
  * @brief Serial specialisation: an empty class with the same verbs, all inert.
  *
- * @details Nothing in a serial build ever queries a dirty bit — sync_chunk is
- *          behind `if constexpr (build_config::threaded)` and every
- *          flush_pending_deferred_ops() body is too — so is_chunk_dirty() can
- *          answer false unconditionally and the array carries no bitset at all.
+ * @details Nothing in a serial build ever queries a dirty bit — sync_chunk
+ *          and every flush_pending_deferred_ops() body compile to nothing —
+ *          so is_chunk_dirty() can answer false unconditionally and the array
+ *          carries no bitset at all.
  *          The verbs are kept (rather than compiled out at every call site) so
  *          the creation, resize, swap and re-chunk paths stay mode-agnostic.
  */
@@ -260,10 +245,6 @@ class DirtyBitsetSupport<Derived, false>
   protected:
     /// @name No-op verbs (no bitset in this mode)
     /// @{
-    static void alloc_dirty_bitset(int /*chunk_count*/) noexcept
-    {
-        // no bitset in this mode: nothing to mark, size or clear
-    }
     static void reallocate_dirty_bitset(int /*old_chunk_count*/, int /*new_chunk_count*/) noexcept
     {
         // no bitset in this mode: nothing to mark, size or clear

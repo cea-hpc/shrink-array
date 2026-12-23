@@ -61,9 +61,9 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                  {
                      // Recovery 3 arrays by material could be "chunk" or vector
 
-                     auto& arr0_idx = get_mat_vec(tabs[0]);
-                     auto& arr1_idx = get_mat_vec(tabs[1]);
-                     auto& arr2_idx = get_mat_vec(tabs[2]);
+                     auto& arr0_idx = get_mat_vec(arrays[0]);
+                     auto& arr1_idx = get_mat_vec(arrays[1]);
+                     auto& arr2_idx = get_mat_vec(arrays[2]);
                      auto& frac_idx = get_mat_vec(frac);
 
                      loops.omp_for_nowait_simd(0, mesh_size,
@@ -126,9 +126,9 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
 
                          // Recovery 3 arrays by material could be "chunk" or vector
 
-                         auto& arr0_idx = get_mat_vec(tabs[0]);
-                         auto& arr1_idx = get_mat_vec(tabs[1]);
-                         auto& arr2_idx = get_mat_vec(tabs[2]);
+                         auto& arr0_idx = get_mat_vec(arrays[0]);
+                         auto& arr1_idx = get_mat_vec(arrays[1]);
+                         auto& arr2_idx = get_mat_vec(arrays[2]);
                          auto& frac_idx = get_mat_vec(frac);
 
                          // The material's interval this iteration: ll_idx[p] == start + p,
@@ -193,16 +193,14 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                      {
                          const auto& ll_idx = ll[mat];
 
-                         const auto& arr0_idx = get_mat_vec(tabs[0]);
-                         const auto& arr1_idx = get_mat_vec(tabs[1]);
-                         const auto& arr2_idx = get_mat_vec(tabs[2]);
+                         const auto& arr0_idx = get_mat_vec(arrays[0]);
+                         const auto& arr1_idx = get_mat_vec(arrays[1]);
+                         const auto& arr2_idx = get_mat_vec(arrays[2]);
                          const auto& frac_idx = get_mat_vec(frac);
 
-                         // This second lambda allows you to vectorize (1)(2) the loop on
-                         // the arrays in direct addressing and no to do it when the arrays
-                         // are of compressed types (1) when the compiler gets there .. this was the
-                         // case with the classic Intel compiler (2) With IntelOneAPI / aocc / clang++
-                         // this doesn't seem to vectorize
+                         // The second lambda, the loop body, lets the policy ask for the
+                         // vectorisation of the loop on the arrays in direct addressing and
+                         // not on the compressed ones.
 
                          for (int p = 0; p < 5; ++p) // so that the calculation loop lasts longer -->
                          // We read arrays more often than we write them
@@ -225,12 +223,11 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                          }
                      });
 
-        // Manual executable only: the field arrays are compressed by an
-        // explicit pass. In the embedded one the write path queued the chunks
-        // that became constant and the library compresses them itself -- in
-        // the loop when a thread's list fills, and at the end of the region
-        // through its OMPT tool -- so there is nothing to call
-        // (config.h).
+        // Manual executable only: an explicit pass on the field arrays. In the
+        // embedded one there is nothing to call: the write path queued the
+        // chunks that became constant, and the library compresses them itself
+        // -- in the loop when a thread's list fills, and at the end of the
+        // region through the OMPT tool of manage_ompt.cpp (config.h).
         const bool manual_pass = !multi_mat::embedded_compression && option_chunk != 2 && it % freq_compress == 0;
         if (manual_pass)
         {
@@ -245,7 +242,7 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                          {
                              if (dispatch.is_chunk(m))
                              {
-                                 auto& arr0_idx = get_mat_vec(tabs[0]);
+                                 auto& arr0_idx = get_mat_vec(arrays[0]);
                                  using V        = std::remove_reference_t<decltype(arr0_idx)>;
 
                                  using VecChunkReal = MatZeroArray<double>;
@@ -255,11 +252,11 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
 
                                  if constexpr (std::is_same_v<V, VecChunkReal>)
                                  {
-                                     auto& arr1_idx = get_mat_vec(tabs[1]);
-                                     auto& arr2_idx = get_mat_vec(tabs[2]);
+                                     auto& arr1_idx = get_mat_vec(arrays[1]);
+                                     auto& arr2_idx = get_mat_vec(arrays[2]);
 
-                                     //  If we find "chunk_size" zero contiguous in the arrays then we compress it into
-                                     //  a single value
+                                     // Inside a region: the chunks of the array that the calling
+                                     // thread queued and that are all zero.
                                      arr0_idx.compress(verbose);
                                      arr1_idx.compress(verbose);
                                      arr2_idx.compress(verbose);

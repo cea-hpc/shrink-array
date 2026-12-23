@@ -16,17 +16,20 @@
 
 // ============================================================================
 // fast_alloc::detail::FlatAddressSet (fast_allocators/internal/flat_address_set.h),
-// the set of SlabArena's live slabs, against std::unordered_set:
+// the set of SlabArena's live slabs, against std::unordered_map (key -> tag):
 //
 //   1. random inserts, erases and lookups of slab-aligned addresses (the
-//      arena's case: 64 KiB alignment, low bits zero), every result compared;
-//   2. the same with unaligned addresses (any non-zero key);
+//      arena's case: 64 KiB alignment, low bits zero), every result compared,
+//      and every tag (log2 of the slab size) as it was inserted;
+//   2. the same at the least alignment a key may have (FlatAddressSet::tag_align),
+//      and at twice that;
 //   3. growth from an empty table, then erase everything, then refill: the
 //      backward-shift erase must leave no chain broken;
-//   4. dense runs of consecutive slabs (one region carved back to back).
+//   4. reserve_more(n) keeps the keys, and the next n insert() succeed;
+//   5. dense runs of consecutive slabs (one region carved back to back).
 //
 // `--bench [n]`: insert then erase n slab addresses, both containers.
-// Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 // ============================================================================
 
 #include <chrono>        // std::chrono::steady_clock (--bench)
@@ -35,7 +38,8 @@
 #include <cstdlib>       // std::atoll
 #include <cstring>       // std::strcmp
 #include <random>        // std::mt19937_64
-#include <unordered_set> // the reference
+#include <unordered_map> // the reference (key -> tag)
+#include <unordered_set> // the reference of the benchmark
 #include <vector>        // std::vector
 
 #include "fast_allocators/internal/flat_address_set.h" // fast_alloc::detail::FlatAddressSet, under test
@@ -65,20 +69,34 @@ void random_ops(std::uintptr_t align, std::size_t pool, std::size_t ops, std::ui
     {
         k = ((rng() | 1U) & ~(align - 1)) | align; // non-zero, aligned
     }
-    FlatAddressSet                     flat;
-    std::unordered_set<std::uintptr_t> ref;
-    std::size_t                        mismatches = 0;
+    FlatAddressSet                               flat;
+    std::unordered_map<std::uintptr_t, unsigned> ref; // key -> its tag
+    std::size_t                                  mismatches = 0;
     for (std::size_t n = 0; n < ops; ++n)
     {
         const std::uintptr_t key = keys[rng() % pool];
         switch (rng() % 3)
         {
             case 0:
-                mismatches += flat.insert(key) != ref.insert(key).second ? 1 : 0;
+            {
+                const auto tag = static_cast<unsigned>(rng() % FlatAddressSet::tag_align); // log2(size)
+                mismatches += flat.insert(key, tag) != ref.emplace(key, tag).second ? 1 : 0;
                 break;
+            }
             case 1:
-                mismatches += flat.erase(key) != ref.erase(key) ? 1 : 0;
+            {
+                // The tag comes back as inserted, after any grow and backward shift.
+                unsigned   tag = 0;
+                const auto it  = ref.find(key);
+                const bool in  = it != ref.end();
+                mismatches += flat.erase(key, &tag) != (in ? 1U : 0U) ? 1 : 0;
+                if (in)
+                {
+                    mismatches += tag != it->second ? 1 : 0;
+                    ref.erase(it);
+                }
                 break;
+            }
             default:
                 mismatches += flat.contains(key) != ref.contains(key) ? 1 : 0;
                 break;
@@ -91,7 +109,7 @@ void random_ops(std::uintptr_t align, std::size_t pool, std::size_t ops, std::ui
     }
     std::printf("[flat-set] align %6zu, pool %7zu, %8zu ops: %zu mismatch(es), %zu keys left\n",
                 static_cast<std::size_t>(align), pool, ops, mismatches, ref.size());
-    check(mismatches == 0, "random operations agree with std::unordered_set");
+    check(mismatches == 0, "random operations agree with std::unordered_map (keys and tags)");
 }
 
 void grow_erase_refill()
@@ -125,6 +143,28 @@ void grow_erase_refill()
     ok = ok && flat.size() == n;
     std::printf("[flat-set] grow, erase all, refill (%zu keys): %s\n", n, ok ? "ok" : "FAIL");
     check(ok, "grow / erase all / refill");
+}
+
+/// @brief reserve_more(n): the keys stay, and the next n insert() fit.
+void reserve_keeps_keys()
+{
+    constexpr std::uintptr_t align = 1U << 16U;
+    FlatAddressSet           flat;
+    bool                     ok = true;
+    std::uintptr_t           k  = 0;
+    for (const std::size_t n : {0, 1, 8, 9, 100, 5000})
+    {
+        flat.reserve_more(n);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            ok = ok && flat.insert(++k * align);
+        }
+        for (std::uintptr_t i = 1; i <= k; ++i)
+        {
+            ok = ok && flat.contains(i * align);
+        }
+    }
+    check(ok && flat.size() == k, "reserve_more");
 }
 
 void dense_runs()
@@ -220,9 +260,10 @@ int main(int argc, char** argv)
     }
     random_ops(std::uintptr_t{1} << 16U, 5000, 2000000, 1);
     random_ops(std::uintptr_t{1} << 16U, 200000, 2000000, 2);
-    random_ops(1, 3000, 2000000, 3);
-    random_ops(8, 100000, 2000000, 4);
+    random_ops(FlatAddressSet::tag_align, 3000, 2000000, 3);
+    random_ops(FlatAddressSet::tag_align * 2, 100000, 2000000, 4);
     grow_erase_refill();
+    reserve_keeps_keys();
     dense_runs();
     std::printf("flat_address_set_validation: %s\n", g_fails == 0 ? "OK" : "FAILED");
     return g_fails == 0 ? 0 : 1;

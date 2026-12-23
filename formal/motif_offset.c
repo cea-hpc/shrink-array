@@ -49,9 +49,10 @@
  *                                 branch: fill from motif + slot, CAS against the motif pointer
  *   pass(), TARGET_MOTIF(_SAME)   internal/pattern_chunk_inline.h  block_clear_motif()
  *   pass(), TARGET_FIRST_VALUE    internal/second_value_chunk_base_inline.h block_clear_common():
- *                                 second_value_slot.reset(), then the CAS
- *   pass(), TARGET_SECOND_VALUE   internal/zero_any_chunk_inline.h  find_or_register_second_value()
- *                                 (set_from_array() on the slot), then block_clear()
+ *                                 second_value_slot.reset_release(), then the CAS
+ *   pass(), TARGET_SECOND_VALUE   internal/zero_any_chunk_inline.h
+ *                                 find_or_register_second_value_release()
+ *                                 (set_from_array_release() on the slot), then compress_to_constant()
  *
  * PROPERTIES (asserted):
  *   P1  a reader never dereferences the freed buffer;
@@ -65,27 +66,43 @@
  *   -DTARGET_SAME_MOTIF       {20, 25}: motif A again, offset 20 (the pointer comes back: ABA);
  *   -DTARGET_FIRST_VALUE      {0, 0}: zero_any's first constant, the slot reset to 0;
  *   -DTARGET_SECOND_VALUE     {30, 30}: zero_any's second constant, the slot set to 30.
+ *   -DTWO_PASSES              two cycles: the writer leaves {30, 30}, the pass compresses it to
+ *                             the second constant (slot 30); the writer then materialises the
+ *                             constant again and leaves {20, 25}, and a SECOND pass, on another
+ *                             thread, compresses that to motif A with offset 20 while the first
+ *                             is still in its grace period (PassScope waits in its destructor,
+ *                             after the claims are released). The pointer comes back to A
+ *                             through a constant: the ABA the re-check alone cannot see -- the
+ *                             reader loads A, then the slot 30, then A again, and would return
+ *                             5 + 30 = 35, a value the chunk never held.
  *
- * THE SOURCE MODELLED (the fix of F5, docs/formal_models.md section 8.6):
+ * THE SOURCE MODELLED (docs/formal_models.md, sections 8.6 and 8.9):
  *   reader: load `values`; a motif: load the slot ACQUIRE, load `values` again; if it moved,
  *           start over (the value is that of the state the two loads bracket);
  *   pass:   every rewrite of the slot of a chunk of a member with the motif state is an atomic
- *           RELEASE store, before the CAS.
+ *           RELEASE store, before the CAS;
+ *           a pass that compresses to a MOTIF first waits for the readers in flight
+ *           (read_reclaim::wait_for_readers(), once per batch in compress_motif_candidates()):
+ *           a reader still holding a motif pointer loaded in an earlier state of the chunk ends
+ *           before the pointer can come back to that motif.
  *
  * MUTATIONS -- each must be refused, but where stated:
- *   -DMUT_NO_RECHECK           the reader as stage 2 left it: slot relaxed, no second load of
- *                              `values` (F5, before). Refused for TARGET_MOTIF, CST1, CST2;
- *                              passes for TARGET_SAME_MOTIF (the slot then holds the offset of
- *                              the same motif: the new state, a value the chunk holds).
+ *   -DMUT_NO_RECHECK           slot loaded relaxed, no second load of `values` (F5). Refused for
+ *                              the two constants and TWO_PASSES; passes for TARGET_SAME_MOTIF (the
+ *                              slot then holds the offset of the same motif: the new state, a value
+ *                              the chunk holds) and, because the motif pass waits first, for
+ *                              TARGET_MOTIF.
  *   -DMUT_SLOT_LOAD_RELAXED    the re-check, the slot load relaxed: the second load of `values`
- *                              may still return the motif it rewrote.
- *   -DMUT_SLOT_STORE_RELAXED   the pass's slot store relaxed instead of release.
+ *                              may still return the motif it rewrote. Refused for the
+ *                              constants and TWO_PASSES (the motif wait covers TARGET_MOTIF).
+ *   -DMUT_SLOT_STORE_RELAXED   the pass's slot store relaxed instead of release (likewise).
  *   -DMUT_SLOT_STORE_PLAIN     the pass's slot store non-atomic, as zero_any's reset() and
- *                              set_from_array() are (F5, before, for the two constants): a data
- *                              race with the reader's atomic load.
+ *                              set_from_array() are: a data race with the reader's atomic load.
  *   -DMUT_CAS_BEFORE_SLOT      the pass switches the pointer before it rewrites the slot: the
  *                              order of section 6 is load-bearing.
  *   -DMUT_NO_GRACE             the pass frees the buffer without the grace period (calibration).
+ *   -DMUT_NO_MOTIF_WAIT        the motif pass without its first wait (F8): refused with
+ *                              TWO_PASSES; with one pass the re-check is enough.
  *
  * CONFIGURATIONS: -DNREADERS=n, -DNREADS=k.
  *
@@ -109,14 +126,25 @@
 #define NELEMS   2
 #define J        1                                       /* the element the readers read */
 #define POISON   77                                      /* a value the chunk never holds */
-#define MAXTRY   (NELEMS + 2)                            /* P3: `values` changes twice at most */
+#ifdef TWO_PASSES
+    #define MAXTRY 6                                     /* P3: `values` changes four times at most */
+#else
+    #define MAXTRY (NELEMS + 2)                          /* P3: `values` changes twice at most */
+#endif
 
-/* The former names (TARGET_CST1/2, and TARGET_CONST1/2 that run_genmc.sh passed but this file
-   never read) would silently fall back to TARGET_MOTIF: refuse them. */
+/* These names would silently fall back to TARGET_MOTIF: refuse them. */
 #if defined(TARGET_CST1) || defined(TARGET_CST2) || defined(TARGET_CONST1) || defined(TARGET_CONST2)
     #error "TARGET_CST1/2 and TARGET_CONST1/2 are TARGET_FIRST_VALUE / TARGET_SECOND_VALUE"
 #endif
-#if !defined(TARGET_MOTIF) && !defined(TARGET_SAME_MOTIF) && !defined(TARGET_FIRST_VALUE) \
+#if defined(TWO_PASSES) && (defined(TARGET_MOTIF) || defined(TARGET_SAME_MOTIF) || defined(TARGET_FIRST_VALUE) \
+                            || defined(TARGET_SECOND_VALUE))
+    #error "TWO_PASSES fixes its targets: the second constant, then motif A again"
+#endif
+#if defined(TWO_PASSES)
+    #define TARGET_SECOND_VALUE 1                        /* the first pass */
+    #define W2_0 20                                      /* the second writer: motif A, offset 20 */
+    #define W2_1 25
+#elif !defined(TARGET_MOTIF) && !defined(TARGET_SAME_MOTIF) && !defined(TARGET_FIRST_VALUE) \
     && !defined(TARGET_SECOND_VALUE)
     #define TARGET_MOTIF 1
 #endif
@@ -148,6 +176,7 @@ static atomic_int           motif_b[NELEMS];             /* {0, 7} */
 static atomic_int           cst1[NELEMS];                /* the first constant, 0 */
 static atomic_int           cst2[NELEMS];                /* the second constant's registry entry, 30 */
 static atomic_int           marked;                      /* the writer's mark: the pass may take the chunk */
+static atomic_int           marked2;                     /* TWO_PASSES: the second write's mark */
 
 typedef struct
 {
@@ -168,7 +197,7 @@ static uint_fast64_t read_enter(int r)
 {
     const uint_fast64_t s = atomic_load_explicit(&rslot[r].seq, memory_order_relaxed) + 1;
     atomic_store_explicit(&rslot[r].seq, s, memory_order_release);
-    atomic_thread_fence(memory_order_seq_cst);           /* light_fence(), symmetric shape */
+    atomic_thread_fence(memory_order_seq_cst);           /* announce_fence(), symmetric shape */
     return s;
 }
 
@@ -237,7 +266,11 @@ static void* reader(void* arg)
         const uint_fast64_t s = read_enter(r);
         const int           v = read_element();
         read_leave(r, s);
+#ifdef TWO_PASSES
+        assert(v == 15 || v == W1 || v == W2_1);         /* P2: a value element 1 held */
+#else
         assert(v == 15 || v == W1);                      /* P2: a value element 1 held */
+#endif
     }
     return NULL;
 }
@@ -263,6 +296,25 @@ static void* writer(void* arg)
     atomic_store_explicit(&buf[0], W0, memory_order_relaxed);
     atomic_store_explicit(&buf[1], W1, memory_order_relaxed);
     atomic_store_explicit(&marked, 1, memory_order_release);
+#ifdef TWO_PASSES
+    /* The second write: once the first pass has switched the chunk to its constant (its claim
+       released, its grace period maybe not over), materialise the constant -- its value from the
+       pointer -- and leave {20, 25}. */
+    atomic_int* cst;
+    while ((cst = atomic_load_explicit(&values, memory_order_acquire)) == buf) {}
+    atomic_int* buf2 = malloc(sizeof(atomic_int) * NELEMS);
+    for (int j = 0; j < NELEMS; ++j)
+    {
+        atomic_init(&buf2[j], atomic_load_explicit(&cst[0], memory_order_relaxed));
+    }
+    expected = cst;
+    const bool won2 = atomic_compare_exchange_strong_explicit(&values, &expected, buf2, memory_order_acq_rel,
+                                                              memory_order_acquire);
+    assert(won2);
+    atomic_store_explicit(&buf2[0], W2_0, memory_order_relaxed);
+    atomic_store_explicit(&buf2[1], W2_1, memory_order_relaxed);
+    atomic_store_explicit(&marked2, 1, memory_order_release);
+#endif
     return NULL;
 }
 
@@ -271,7 +323,7 @@ static void* writer(void* arg)
 static void slot_store(int v)
 {
 #if defined(MUT_SLOT_STORE_PLAIN)
-    *slot_plain = v;                                     /* SecondValueRef::reset() / set_from_array() */
+    *slot_plain = v;                                     /* as SecondValueRef::reset() / set_from_array() */
 #elif defined(MUT_SLOT_STORE_RELAXED)
     atomic_store_explicit(&slot, v, memory_order_relaxed);
 #else
@@ -281,8 +333,8 @@ static void slot_store(int v)
 
 static void* pass(void* arg)
 {
-    (void)arg;
-    while (atomic_load_explicit(&marked, memory_order_acquire) == 0) {}  /* the chunk is queued, claimed */
+    atomic_int* const mark = arg;                        /* &marked, or &marked2 (TWO_PASSES) */
+    while (atomic_load_explicit(mark, memory_order_acquire) == 0) {}     /* the chunk is queued, claimed */
     atomic_int* const old = atomic_load_explicit(&values, memory_order_acquire);
     const int         e0  = atomic_load_explicit(&old[0], memory_order_relaxed);   /* the scan */
     const int         e1  = atomic_load_explicit(&old[1], memory_order_relaxed);
@@ -298,6 +350,12 @@ static void* pass(void* arg)
         target     = (e1 - e0 == 5) ? motif_a : motif_b; /* classify_motif(): find_or_admit() */
         slot_value = e0;                                 /* the offset: element 0 */
     }
+#ifndef MUT_NO_MOTIF_WAIT
+    if (is_motif(target))
+    {
+        wait_for_readers();                              /* compress_motif_candidates(): before the batch */
+    }
+#endif
 #ifdef MUT_CAS_BEFORE_SLOT
     atomic_store_explicit(&values, target, memory_order_release);
     slot_store(slot_value);
@@ -338,6 +396,7 @@ int main(void)
 #endif
     atomic_init(&values, motif_a);                       /* the chunk holds {10, 15} */
     atomic_init(&marked, 0);
+    atomic_init(&marked2, 0);
     for (int i = 0; i < NREADERS; ++i)
     {
         atomic_init(&rslot[i].seq, 0);
@@ -347,17 +406,26 @@ int main(void)
 #endif
 
     pthread_t tr[NREADERS], tw, tp;
+#ifdef TWO_PASSES
+    pthread_t tp2;
+#endif
     for (long i = 0; i < NREADERS; ++i)
     {
         pthread_create(&tr[i], NULL, reader, (void*)i);
     }
     pthread_create(&tw, NULL, writer, NULL);
-    pthread_create(&tp, NULL, pass, NULL);
+    pthread_create(&tp, NULL, pass, &marked);
+#ifdef TWO_PASSES
+    pthread_create(&tp2, NULL, pass, &marked2);
+#endif
     for (int i = 0; i < NREADERS; ++i)
     {
         pthread_join(tr[i], NULL);
     }
     pthread_join(tw, NULL);
     pthread_join(tp, NULL);
+#ifdef TWO_PASSES
+    pthread_join(tp2, NULL);
+#endif
     return 0;
 }

@@ -38,7 +38,8 @@ matter. [variants.md](variants.md) compares them on a real workload.
 With Spack, the recipe is in the repository: see [the README](../README.md#install)
 (`spack install shrink-array`). From the sources, with a C++20 compiler (tested with GCC 13
 and 14 and Clang 18; the build scripts also cover oneAPI, AOCC and NVHPC; the `cpp23`
-branch needs C++23, GCC 14 or later) and CMake ≥ 3.20:
+branch needs C++23, GCC 14 or Clang 18, or later) and CMake ≥ 3.20 (and the bzip2 headers,
+`libbz2-dev` or `bzip2-devel`, for the benchmark, unless `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`):
 
 ```sh
 cmake -S shrink-array -B build -G Ninja \
@@ -57,6 +58,9 @@ The options that matter to a user:
 | `CHUNK_THREADS` | empty | threading backend of the library: `openmp`, `std` (`std::jthread` workers of its own, no OpenMP) or `serial`; empty: `openmp` with `CHUNK_OPENMP=ON`, `serial` otherwise. Set, it sets `CHUNK_OPENMP` to match |
 | `CHUNK_STATIC_SIZES` | `auto` | the compile-time chunk sizes built, one library per size and variant; `auto`: `256;1024`, but `256` alone in a Debug or sanitizer build of this project (not of a project that includes it) |
 | `CHUNK_BUILD_DYN` | `ON` | also build the libraries whose chunk size is chosen at run time, and can change (`_dyn`) |
+| `CHUNK_VARIANTS` | `zero;zero_or_value;zero_any` | the variants built |
+| `CHUNK_PHASES` | `manual` | who marks the phases of the OpenMP regions, and when the library compresses: `manual`, `auto` or `between` (§5) |
+| `CHUNK_NATIVE_TUNING` | `ON` | tune for the machine that compiles (`-march=native`). `OFF` to install for other processors: your own flags apply. `OFF` by default in a project that includes this one |
 | `CHUNK_STD_ALLOC` | `OFF` | allocate the chunk buffers with the standard allocator instead of the bundled `fast_allocators` (useful under AddressSanitizer) |
 
 The first build compiles the examples and the benchmark too, which takes a while. To build
@@ -75,7 +79,7 @@ library's tool, which the executable carries; a runtime that does not (Ubuntu 24
 cmake_minimum_required(VERSION 3.20)
 project(my_app LANGUAGES CXX)
 
-find_package(shrink_array 0.4 REQUIRED)        # -DCMAKE_PREFIX_PATH=<install prefix>
+find_package(shrink_array 0.5 REQUIRED)        # -DCMAKE_PREFIX_PATH=<install prefix>
 
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE shrink_array::zero_any)
@@ -121,8 +125,9 @@ With it, `shrink_array::vector` builds the same program on plain `std::vector`s,
 easiest way to compare memory and time.
 
 `find_package(shrink_array)` also sets `shrink_array_STATIC_SIZES`, `shrink_array_DEFAULT_SIZE`, `shrink_array_HAS_DYN`,
-`shrink_array_OPENMP`, `shrink_array_OMPT` and `shrink_array_STD_ALLOC`, for a project that wants to check what the
-installation holds.
+`shrink_array_OPENMP`, `shrink_array_THREADS`, `shrink_array_OMPT`,
+`shrink_array_AUTOMATIC_PHASES` and `shrink_array_STD_ALLOC`, for a project that wants to check
+what the installation holds.
 
 ## 4. A first program, parallel and multi-threaded
 
@@ -177,15 +182,21 @@ int main()
 2. **A new array** reads `T{}` everywhere and allocates no buffer.
 3. **`parallel_phase()`** opens a parallel region and runs the lambda on every thread. Without
    OMPT (§5) it also marks the phase for the library: `begin_parallel_phase()` on every thread
-   before the lambda, `finalize_parallel_phase()` after the region. With OMPT, and in a serial
-   build, those two calls compile to nothing.
+   before the lambda, `finalize_parallel_phase()` after the region. With OMPT those two calls
+   compile to nothing. The `#pragma omp for` shares the loop in an OpenMP build only: a serial
+   build runs the lambda once, and the std backend (`CHUNK_THREADS=std`) runs it on every rank
+   of its team with the pragma gone, so that every rank would write every element. For a loop
+   that every backend shares out (an `omp for` under OpenMP), write it with the team:
+   `sa::pmp::current_team().for_static(0, n / 2, [&](int i) { a[i] = ...; });`, as
+   [examples/getting_started/getting_started.cpp](../examples/getting_started/getting_started.cpp) does.
 4. **Reading**: through a `const` array, `operator[]` returns a `T`. On a non-const array it
    returns a *proxy* (§6).
 5. **`shrink_to_fit()`** runs a full compression pass, at a sequential point (§5). You do not
    need to call it: chunks are compressed as the program runs. It is there for when you want
    the memory back at a specific point.
-6. **Destroying the array** gives its buffers back. The library prints one line per array at
-   that point, with its compression ratio.
+6. **Destroying the array** gives its buffers back. With `CHUNK_LOG=compress=info` the library
+   logs one line per array at that point, with its compression ratio; by default it writes
+   nothing.
 7. **The shutdown pair**, at the end of the program, after the last array. Optional too: the
    process can simply exit. With an array still alive (a global or `static` one, destroyed
    after `main` returns), the pair keeps what that array will need and only empties the free
@@ -243,6 +254,20 @@ int main()
 }
 ```
 
+**Three ways with GCC.** Clang and oneAPI have OMPT: nothing to choose. GCC's libgomp has not; the
+build of the library decides who marks the phases and when the memory is given back:
+
+| CMake option of the library | the program's regions | compression | memory during a region |
+|---|---|---|---|
+| `-DCHUNK_PHASES=manual` (default) | phase calls, or `parallel_phase()` | during the regions, and between them | given back as chunks become uniform |
+| `-DCHUNK_PHASES=auto` | unchanged | the same, as with OMPT | the same |
+| `-DCHUNK_PHASES=between` | unchanged | at the end of the regions only | grows until the region ends |
+
+For a large program whose regions cannot be edited, take the second one: it keeps the memory of the
+default. The third makes each access cheaper, at the price of that memory: a region that fills whole
+arrays holds them uncompressed until it ends. `rechunk_to()` works in the three, outside any region
+as always. Each is described below. Measured: [performance_measurement.md](performance_measurement.md), section 2.6.
+
 **Phases, without OMPT.** When a writer meets a compression in progress on its chunk, the
 library **defers** its write and replays it later. It also compresses between parallel regions.
 With OMPT (Clang, oneAPI builds) the OpenMP runtime tells the library where regions begin and
@@ -251,22 +276,26 @@ end. Without it (GCC's libgomp), your program does:
 ```cpp
 #pragma omp parallel
 {
-    shrink_array::begin_parallel_phase();     // every thread, before its first access
+    if constexpr (sa::build_config::needs_explicit_phases)
+        sa::begin_parallel_phase();           // every thread, before its first access
     // ... omp for loops on the arrays ...
 }
-shrink_array::finalize_parallel_phase();      // once, after the region
+if constexpr (sa::build_config::needs_explicit_phases)
+    sa::finalize_parallel_phase();            // once, after the region
 ```
 
-Forget them and nothing fails right away. With the same team from region to region the values
-still come out right, but the compression passes between regions do not run: memory stays
-higher than it should. When the team size changes from one region to the next, a forgotten
-`finalize_parallel_phase()` replays a deferred write that was already freed, and with both
-calls forgotten, values come out wrong, silently. The program stops, in every build, on a
-`begin_parallel_phase()` with no `finalize_parallel_phase()` since the previous region; check
-builds (Debug, `CHUNK_CHECK_OPTIM`) also stop on a deferred write by a thread that skipped
-`begin_parallel_phase()`.
-Writing them behind `if constexpr (sa::build_config::needs_explicit_phases)`, as above, keeps one
-source for both runtimes.
+Forget them and the values never come out wrong without a message. As long as no write is
+deferred, they stay right, but the compression passes between regions do not run: memory stays
+higher than it should. The program stops, in every build, release included, at the first
+write deferred by a thread that skipped `begin_parallel_phase()` -- a bare `#pragma omp
+parallel` stops there -- and on a `begin_parallel_phase()` with no `finalize_parallel_phase()`
+since the previous region. Before these checks, a team size changing from one region to the
+next replayed a freed deferred write (finalize forgotten) or left values wrong (both
+forgotten). Deferrals are rare, so a run can pass without one and stop on a larger input or
+thread count: run the program once in a check build (Debug, `CHUNK_CHECK_OPTIM`), or use
+`parallel_phase()` below.
+The `if constexpr (sa::build_config::needs_explicit_phases)` keeps one source for both runtimes:
+under OMPT the calls are left out, the runtime's callbacks make them.
 
 `shrink_array::parallel_phase()` writes the region and both calls for you, and leaves them out
 under OMPT:
@@ -287,8 +316,59 @@ With OMPT you may also write no phase at all: plain `#pragma omp parallel for` l
 code as on a `std::vector`.
 [`examples/getting_started/getting_started_ompt.cpp`](../examples/getting_started/getting_started_ompt.cpp)
 is the program of §4 written that way: one function fills a `std::vector<double>` and a
-`zero_any::Array<double>`, and the program checks that they read back the same. It refuses to
-compile against a library without OMPT; its test runs with `CHUNK_REQUIRE_OMPT=1`.
+`zero_any::Array<double>`, and the program checks that they read back the same. CMake builds it
+only against a library that sees the regions: with the OMPT tool, or, with GCC, built with
+`-DCHUNK_PHASES=auto` (below). Its source refuses to compile against another OpenMP library
+(a serial build compiles it: the pragmas are then ignored); its test runs with
+`CHUNK_REQUIRE_OMPT=1`.
+
+**Without OMPT, compressing between the regions only.** A large program compiled with GCC may have
+hundreds of `#pragma omp parallel` regions that cannot be edited. Build the library with
+`-DCHUNK_PHASES=between`: no compression runs inside a region any more, so the regions
+stay as they are, with no phase call. With GCC's libgomp the library compresses by itself at the
+end of the regions: GCC turns each region into a call to `GOMP_parallel()`, which the library
+defines in front of libgomp's. The program calls nothing.
+
+- The pass runs after an outermost region opened by the program's main thread, once enough chunks
+  wait for it. `CHUNK_COMPRESS_AT_REGION_END=0` in the environment turns it off for a run.
+- Where the library cannot see the regions' ends -- regions opened by another thread, another
+  library's `GOMP_parallel` found first (a warning at the first array) -- the program compresses
+  itself, outside any region, for instance once per time step: `shrink_array::compress_all();`
+  (`chunk/phases.h`, every array). libgomp linked statically is refused: the program stops, with
+  a message.
+- During a region the memory only grows: a chunk that became uniform keeps its buffer until the
+  next pass.
+- `a.compress()` outside a region compresses every array's queued chunks too. Inside a region,
+  `compress_all()` and `a.compress()` do nothing: the chunks wait for the next pass.
+- Accesses are faster, writes above all: nothing has to be checked against a compression in
+  progress ([performance_measurement.md](performance_measurement.md)).
+- It is an option of the library's build, not a macro of the program: the library and the
+  program must agree on it. The program reads it in `chunk_config::embedded_compression`.
+- The other rules hold: one top-level team at a time, and the sequential points below.
+
+<a id="gcc-as-with-ompt"></a>
+**Without OMPT, compressing during the regions: GCC as with OMPT.** `-DCHUNK_PHASES=auto`,
+with embedded compression left on, does with GCC's libgomp what OMPT does with Clang: the regions stay
+as they are, and memory is given back while they run. `getting_started_ompt.cpp` then compiles and
+runs with GCC, unchanged. The library defines libgomp's entry points for the regions and the barriers
+in front of the runtime's, and makes the phase calls there. The program needs no phase call of its own
+(`build_config::needs_explicit_phases` is false), and may keep those it has.
+
+OMPT is a standard interface; this is not. What it rests on, and what happens when it fails:
+
+- **The names of libgomp's entry points**, which GCC may change or add to. A new form of region would
+  not be seen: a write deferred there stops the program, in every build, with a message. A new form of
+  barrier would not be seen either, and that has **no message**: a thread may then read, after that
+  barrier, the value from before another thread's write. After a change of GCC, run
+  `automatic_phases_validation`, which crosses the common forms of region and
+  barrier.
+- **The library's `GOMP_parallel` found first.** If another library defines it too (a profiler, an
+  OpenMP shim), the program is stopped at its first array. libgomp linked statically is refused too.
+- **GCC for every region that uses the arrays.** Code compiled by Clang or Intel enters its regions
+  through another runtime, which the library does not see.
+- **One top-level team at a time**, as with OMPT, whether or not the second one uses the arrays.
+
+Where Clang or oneAPI is possible, prefer OMPT.
 
 **Sequential points.** Everything that rebuilds an array's storage is a sequential point:
 `resize()`, `reserve()`, `push_back()` beyond the capacity, `clear()`, `assign()`, `swap()`,
@@ -298,10 +378,11 @@ pass over lists that every array of the element type shares. Call it outside any
 region, or inside one from a single thread while the rest of the team leaves the arrays alone:
 under `omp single` or `omp masked`, or behind a lock of the program's that every other thread
 waits on. Two threads of a region never run sequential points at the same time, and no thread
-writes or reads an array meanwhile. An explicit `make_block_compression()` and
-`shrink_to_fit()` are the exceptions: inside a region they are refused, under `omp single` too
-(check builds stop, the others print an error and skip the pass) -- there the writers' own
-passes compress, and `shrink_to_fit()` comes after the region.
+writes or reads an array meanwhile. An explicit `make_block_compression()`, `shrink_to_fit()`
+and `rechunk_to()` are the exceptions: inside a region they are refused, under `omp single` too.
+For the first two, check builds stop, the others print an error and skip the pass -- there the
+writers' own passes compress, and `shrink_to_fit()` comes after the region. `rechunk_to()`, and
+the adaptive decider that calls it, leave the array as it is, with a warning.
 
 **Work arrays inside a region.** A thread of a region may build arrays of its own
 (`zero_any::Array<double> work(n);`), write and read them, and let them be destroyed, while
@@ -342,10 +423,10 @@ all of it. What that asks of them:
   `OMP_NUM_THREADS`; a component that opens larger teams needs `CHUNK_THREAD_CAPACITY` set
   before the first array.
 - **Process-wide calls.** `Runtime::init()` sets the allocation block size of the
-  whole process: one call, at the start, by the program (a later one leaves the arrays already
-  built intact). `release_chunk_pools()` and `Runtime::shutdown()` empty everyone's free
-  lists (an array still alive keeps what it needs): once, at the end of the program, or not at
-  all. `reclaim_second_values()` covers every array of a type; `CHUNK_LOG` and
+  whole process: one call, at the start, by the program (a later one that asks for
+  another size is ignored, with a warning). `release_chunk_pools()` and `Runtime::shutdown()`
+  empty everyone's free lists (an array still alive keeps what it needs): once, at the end of the
+  program, or not at all. `reclaim_second_values()` covers every array of a type; `CHUNK_LOG` and
   `logging::set_sink()` are one setting for all.
 
 **Without OpenMP: your own threads, TBB.** A library built with `CHUNK_THREADS=std` runs its own
@@ -391,8 +472,8 @@ threads: for the others, use the std backend.
   later. In code ported from `std::vector`, replace `auto` with the element type. Every build
   refuses to compile a use of such a `v`, and says so.
 - **Convert an element before handing it on.** `std::printf("%f", arr[i])` would pass the proxy,
-  not the value: refused (GCC through `-Werror=conditionally-supported`, which the library sets;
-  clang always). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` and a generic function
+  not the value: clang refuses it, GCC accepts it and prints garbage (add
+  `-Werror=conditionally-supported` to your GCC flags to have it refused). `std::format("{}", arr[i])`, `std::max(arr[i], 2.0)` and a generic function
   that takes `arr[i]` by value are refused too. Write `double(arr[i])`, or `T(arr[i])`.
 - **No `T&` on an element.** `arr[i].x = 1` does not compile; read the element, change it,
   write it back. `data()`, mutable iterators and an in-place `std::sort` do not exist either:
@@ -408,14 +489,23 @@ threads: for the others, use the std backend.
   (arithmetic types, `bool`, `std::complex`, enums, `std::array` and aggregates of those). A
   type that owns a resource (`std::string`) is refused at compile time. `zero_or_value` also needs an
   order on the second value: a struct of doubles declares `auto operator<=>(const T&) const =
-  default;`. An element reads back the bits written: the library tells `-0.0` from `+0.0`
-  (bit comparison for `float`, `double`, `std::complex`, `std::array`), but compares the
+  default;`, or uses `CHUNK_VALUE_IDENTITY` (below). An element reads back the bits written: the
+  library tells `-0.0` from `+0.0` (bit comparison for `float`, `double`, `std::complex`,
+  `std::array`), but compares the
   members of an aggregate with its `==`, which merges the two zeros -- specialise
-  `shrink_array::ValueIdentity<T>` (`chunk/internal/same_value.h`) to keep the sign of a zero
-  member. On a `bool` element, `a[i] += 1` and the other arithmetic assignments (`-= *= /=
-  %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
+  `shrink_array::ValueIdentity<T>` (`chunk/value_identity.h`) to keep the sign of a zero
+  member, or write `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` after the type, with every member
+  in order. With `zero_or_value`, a specialisation written by hand must also define `less()`, or
+  the array does not compile; the macro writes it. On a `bool` element, `a[i] += 1` and the other
+  arithmetic assignments (`-= *= /= %= <<= >>=`) do not compile: write `=`, `&=`, `|=` or `^=`.
 - **`zero_or_value` compresses only to its declared second value.** Without `set_second_value()`, a
   `zero_or_value` array compresses to zero only.
+- **No `fork()` without `exec`.** A child created by `fork()` once the parent has created its
+  first array must not use the library: it gets one thread only, and a lock that another thread of
+  the parent held at that moment (allocator, log) stays taken, so its first allocation or log line
+  can block for good; with the std backend, its first team waits on workers that no longer exist.
+  `fork()` followed by `exec` (`system()`, `popen()`, `posix_spawn()`) is fine. With Python's
+  `multiprocessing`, use the `spawn` or `forkserver` start method.
 - **Measure memory with the right tool.** `VmRSS` lags behind on many threads; see
   [performance_measurement.md](performance_measurement.md).
 

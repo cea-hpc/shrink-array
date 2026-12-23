@@ -77,7 +77,7 @@ class Singleton
     }
 
   private:
-    /// IMMORTAL raw pointer, created once under the mutex and NEVER deleted.
+    /// Raw pointer, created once under the mutex; never deleted except by delete_instance().
     /// Do not make it a std::unique_ptr: its exit-time destructor would race
     /// worker-thread TLS destructors that still touch the singleton. Atomic so
     /// get_instance() can read it without the mutex (double-checked locking).
@@ -92,8 +92,8 @@ class Singleton
     /// @return Never null.
     static T* get_instance()
     {
-        // Fast path: one acquire load, no lock (reached by every thread at each
-        // barrier). The acquire pairs with the release store below: seeing the
+        // Fast path: one acquire load, no lock (every thread of a team gets here
+        // at a phase end). The acquire pairs with the release store below: seeing the
         // pointer implies seeing the constructed T.
         if (T* instance = unique_instance.load(std::memory_order_acquire)) [[likely]]
         {
@@ -104,7 +104,7 @@ class Singleton
         T*                     instance = unique_instance.load(std::memory_order_relaxed); // under the lock
         if (instance == nullptr)
         {
-            instance = new T();               // immortal: never deleted
+            instance = new T();               // immortal unless delete_instance()
             FAST_ALLOC_LSAN_IGNORE(instance); // intentional leak, not a real one
             unique_instance.store(instance, std::memory_order_release);
         }

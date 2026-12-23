@@ -23,14 +23,17 @@
 
 #pragma once
 
+#include <algorithm>   // std::max
 #include <memory>      // std::uninitialized_fill_n
 #include <type_traits> // std::remove_reference_t
 #include <vector>      // std::vector
 
-#include "chunk/internal/pmp_chunk.h"   // pmp::Team, pmp::nowait, get_size_max_array_omp, CHUNK_PMP_THREAD_RANK
-#include "chunk/internal/chunk_stats.h" // inc_chunk_teardown_clear, add_chunk_released
-#include "chunk/internal/pool_ledger.h" // CHUNK_LEDGER_PARK
-#include "chunk/config.h"               // chunk_config::stats
+#include "chunk/internal/pmp_chunk.h"             // pmp::Team/Options/nowait, get_size_max_array_omp, CHUNK_PMP_*
+#include "chunk/internal/chunk_stats.h"           // inc_chunk_teardown_clear, add_chunk_released
+#include "chunk/internal/pool_ledger.h"           // CHUNK_LEDGER_PARK
+#include "chunk/internal/chunk_size_policy.h"     // thread_chunk_size, set_thread_chunk_size
+#include "chunk/internal/parallel_storage_init.h" // MappedAllocator
+#include "chunk/config.h"                         // chunk_config::stats
 
 namespace shrink_array::internal
 {
@@ -40,6 +43,108 @@ enum class ParkedBuffer
 {
     as_is,      ///< the chunk's values, untouched
     zero_filled ///< every element T{} (zero::Array)
+};
+
+/// @brief Below this many chunks, a teardown parks on the calling thread alone.
+/// @details Waking the team costs more than parking a few hundred buffers: an
+///          array of 257 chunks, created and destroyed 2,000 times by a serial
+///          program, spends 0.28 to 0.5 s in its teardowns at 20 threads (about
+///          80 futex calls each; 0.8 s with OMP_WAIT_POLICY=active), 0.008 s at
+///          1 thread. The same bound as a teardown's census and audit loops.
+inline constexpr int teardown_team_min_chunks = 500;
+
+/// @brief The team a teardown's park step runs on: the whole team for a large
+///        array, the calling thread alone (a region of one, which wakes no
+///        thread) for a small one or inside a caller's region.
+[[nodiscard]] inline pmp::Options teardown_team_options(int chunk_count)
+{
+    return pmp::Options{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count > teardown_team_min_chunks};
+}
+
+/**
+ * @brief Where a thread releasing an array, or its share of one, parks each buffer.
+ * @details A rank pops its own reuse list only: a buffer parked on another list than its next
+ *          user's is allocated anew, and a loop of constructions and destructions grows without
+ *          bound. The right list is the one of the rank that owns the buffer's slab.
+ *          - One thread for the whole range, outside a region, OpenMP builds: nobody else runs,
+ *            the buffer goes to that list (std-alloc: nobody owns it, the rank a static loop
+ *            gives the chunk).
+ *          - Otherwise a rank touches its own list only (the std backend's application threads
+ *            may be running outside a region). The buffers parked away from home are counted, and
+ *            the first phase end past the reuse budget moves them (ReusePools::rehome_parked()).
+ * @tparam Chunk the chunk type.
+ * @tparam T the element type.
+ */
+template <typename Chunk, typename T>
+class BufferParker
+{
+  public:
+    /// @param alone      this thread releases the whole range.
+    /// @param chunk_size the array's chunk size, and the ambient one on this thread.
+    /// @param expected   the buffers about to be parked, if known: a list too short grows once.
+    BufferParker(bool alone, unsigned int chunk_size, std::size_t expected = 0)
+        : own_(&Chunk::Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, chunk_size))
+        , any_list_(alone && build_config::use_openmp && !CHUNK_PMP_IN_PARALLEL_REGION)
+        , rank_(CHUNK_PMP_THREAD_RANK)
+        , chunk_size_(chunk_size)
+    {
+        if (const std::size_t needed = own_->size() + expected; needed > own_->capacity())
+        {
+            own_->reserve(std::max(needed, 2 * own_->capacity()));
+        }
+    }
+    BufferParker(const BufferParker&)            = delete;
+    BufferParker& operator=(const BufferParker&) = delete;
+    BufferParker(BufferParker&&)                 = delete;
+    BufferParker& operator=(BufferParker&&)      = delete;
+    /// @brief Hand the count of the misplaced buffers over.
+    ~BufferParker()
+    {
+        if constexpr (!build_config::use_fast_alloc)
+        {
+            // No owner to compare with: a list over the budget is worth a look at the balance.
+            misplaced_ = any_list_ ? 0 : static_cast<long>(own_->size());
+        }
+        Chunk::Manager::note_misplaced(misplaced_);
+    }
+
+    /// @brief Park @p values, the buffer of chunk @p index of a range of @p count chunks.
+    void park(T* values, int index, int count)
+    {
+        int home = rank_;
+        if constexpr (build_config::use_fast_alloc)
+        {
+            const auto* const slab = Chunk::get_chunk_allocator(rank_).slab_of(values);
+            if (slab != nullptr && slab->owner_rank >= 0)
+            {
+                home = slab->owner_rank;
+            }
+        }
+        else if (any_list_)
+        {
+            home = static_cast<int>(static_cast<long long>(index) * CHUNK_PMP_MAX_THREADS / std::max(count, 1));
+        }
+        if (home == rank_)
+        {
+            own_->push_back(values);
+        }
+        else if (any_list_)
+        {
+            Chunk::Manager::get_reuse_list_for_size(home, chunk_size_).push_back(values);
+        }
+        else
+        {
+            own_->push_back(values);
+            ++misplaced_;
+        }
+    }
+
+  private:
+    Chunk::Manager::ReuseList* own_;           ///< this rank's list at the array's geometry
+    bool                       any_list_;      ///< no other thread runs: any rank's list may be touched
+    int                        rank_;          ///< this thread's rank
+    unsigned int               chunk_size_;    ///< the array's chunk size
+    long                       misplaced_ = 0; ///< buffers parked here that another rank owns
 };
 
 /**
@@ -74,8 +179,11 @@ void park_live_chunks(pmp::Team&   team,
 {
     using Chunk = std::remove_reference_t<decltype(chunk_list[0])>;
 
-    std::vector<Chunk*> live;
-    live.reserve(get_size_max_array_omp(chunk_count));
+    // One thread takes the whole range: reserved at once, and mapped when it is large. Grown by
+    // doubling, the heap would keep the smaller blocks resident, on every rank that ran a `single`.
+    const bool                                   alone = CHUNK_PMP_NUM_THREADS == 1;
+    std::vector<Chunk*, MappedAllocator<Chunk*>> live;
+    live.reserve(static_cast<std::size_t>(alone ? chunk_count : get_size_max_array_omp(chunk_count)));
 
     team.for_static<int>(
         0, chunk_count,
@@ -98,17 +206,29 @@ void park_live_chunks(pmp::Team&   team,
     {
         return;
     }
-    auto& lbf = Chunk::Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, chunk_size);
-    for (Chunk* chunk : live)
+    // The parker looks for slabs at the ambient geometry.
+    [[maybe_unused]] const unsigned int ambient = thread_chunk_size();
+    if constexpr (build_config::chunk_dynamic)
     {
-        T* values = chunk->values_;
-        if constexpr (fill == ParkedBuffer::zero_filled)
+        set_thread_chunk_size(chunk_size);
+    }
+    {
+        BufferParker<Chunk, T> parker(alone, chunk_size, live.size());
+        for (Chunk* chunk : live)
         {
-            std::uninitialized_fill_n(values, chunk_size, T{});
+            T* const values = chunk->values_;
+            if constexpr (fill == ParkedBuffer::zero_filled)
+            {
+                std::uninitialized_fill_n(values, chunk_size, T{});
+            }
+            CHUNK_LEDGER_PARK(values, "clear_core.teardown_park");
+            parker.park(values, static_cast<int>(chunk - &chunk_list[0]), chunk_count);
+            neutralise(*chunk);
         }
-        CHUNK_LEDGER_PARK(values, "clear_core.teardown_park");
-        lbf.push_back(values);
-        neutralise(*chunk);
+    }
+    if constexpr (build_config::chunk_dynamic)
+    {
+        set_thread_chunk_size(ambient);
     }
 }
 

@@ -7,6 +7,7 @@ from .. import killinfo, share
 from ..builds import (
     _run_dir, int64_variant, resolve_exe, short_config_label, skip_variant_on_config,
 )
+from ..parsing import parse_compute_time_s
 from ..progress import CONFIG_W, VARIANT_W
 from ..runs import _append_error_now, effective_timeout, run_cmd
 from ..settings import (
@@ -33,6 +34,16 @@ def run_scaling_phase(args, extra_ldpath, errors):
     1.5x and beyond). Each variant is its own curve: a regression confined to
     one container (a lock only zero_or_value takes, a pass only zero runs) is
     exactly what a single-variant guard would miss.
+
+    A point is the run's computation time (shrink_bench's "Elapsed time
+    computation", the timed iterations), its wall time beside it: the fill and
+    initialisation before them are first-touch work the runtime and the kernel
+    dominate. On GH200 (job 1244209, 2026-12-09) llvm zero_any@dyn went from
+    8.07 s to 10.35 s wall between 128 and 256 threads, x1.28, while its
+    computation went 4.36 s -> 4.60 s, as gnu's (4.34 -> 4.54): the 2.3 s were
+    the init loops under libomp, and the guard failed on them. A curve one of
+    whose points does not print the computation time is read on the wall time
+    from that point on, against the best wall time, never one against the other.
 
     Everything it needs is a constant at the top of this file, deliberately:
     seven knobs for a guard that either says "still scales" or names the point
@@ -143,8 +154,12 @@ def run_scaling_phase(args, extra_ldpath, errors):
         for var, exe in variants:
             rdir = _run_dir(args.output_dir, "scaling", label, var)
             v_pass = v_total = 0
-            best_t = best_dur = None
-            first_dur = None
+            # Per metric: the best point and the first one. The curve is read
+            # on the computation time while every point prints it, on the wall
+            # time of the whole run otherwise (see the docstring).
+            best = {"compute": None, "wall": None}      # metric -> (threads, seconds)
+            first = {"compute": None, "wall": None}
+            use_compute = True
             for tc in threads:
                 v_total += 1
                 lead = (f"{dim(_hms())} {label[:CONFIG_W]:<{CONFIG_W}} | "
@@ -152,11 +167,13 @@ def run_scaling_phase(args, extra_ldpath, errors):
                 sys.stdout.write("\r" + lead + "running…       ")
                 sys.stdout.flush()
 
+                printed = {}
                 ok, dur, code, err_tail, _ = run_cmd(
                     [exe] + bench_args, {"OMP_NUM_THREADS": str(tc)},
                     (max(SCALING_TIMEOUT, effective_timeout(args.timeout, args.timeout_per_thread, tc))
                      if is_int64 else effective_timeout(args.timeout, args.timeout_per_thread, tc)),
-                    extra_ld_library_path=extra_ldpath, cwd=rdir, numa_mode=SCALING_NUMA_INTERLEAVE)
+                    extra_ld_library_path=extra_ldpath, cwd=rdir, numa_mode=SCALING_NUMA_INTERLEAVE,
+                    on_stdout=lambda s, p=printed: p.__setitem__("compute", parse_compute_time_s(s)))
 
                 if not ok:
                     oom = killinfo.OOM_KILL_MARK in (err_tail or "")
@@ -185,29 +202,43 @@ def run_scaling_phase(args, extra_ldpath, errors):
                         break
                     continue
 
-                if first_dur is None:
-                    first_dur = dur
-                speedup = first_dur / dur if dur > 0 else 0.0
-                ratio   = (dur / best_dur) if best_dur else 1.0
-                regress = best_dur is not None and ratio > SCALING_MAX_SLOWDOWN
+                comp = printed.get("compute")
+                if comp is None or comp <= 0:
+                    use_compute = False          # this point has no computation time: wall from here on
+                metric = "compute" if use_compute else "wall"
+                val = comp if use_compute else dur
+                values = {"wall": dur, "compute": comp}
+                for m, v in values.items():
+                    if v is not None and v > 0 and first[m] is None:
+                        first[m] = v
+
+                best_t, best_val = best[metric] if best[metric] else (None, None)
+                speedup = first[metric] / val if val > 0 else 0.0
+                ratio   = (val / best_val) if best_val else 1.0
+                regress = best_val is not None and ratio > SCALING_MAX_SLOWDOWN
 
                 note = f" x{speedup:5.2f} vs {threads[0]}th"
-                if best_dur is not None:
+                if best_val is not None:
                     note += f", {ratio:4.2f}x the best ({best_t}th)"
+                note += f" (wall {dur:.2f}s)" if use_compute else " (wall: no computation time)"
                 if regress:
-                    sys.stdout.write("\r" + lead + red(f"{dur:7.2f}s") + red(note) + "\n")
+                    sys.stdout.write("\r" + lead + red(f"{val:7.2f}s") + red(note) + "\n")
+                    wall_best = best["wall"]
                     _entry = (f"SCALING_REGRESSION: {label} "
-                              f"{var} best {best_t}th {best_dur:.2f}s -> {tc}th {dur:.2f}s "
-                              f"({ratio:.2f}x, limit {SCALING_MAX_SLOWDOWN})\n"
-                              f"  ({' '.join(bench_args)})\n")
+                              f"{var} {metric} best {best_t}th {best_val:.2f}s -> {tc}th {val:.2f}s "
+                              f"({ratio:.2f}x, limit {SCALING_MAX_SLOWDOWN})"
+                              + (f"; wall {wall_best[1]:.2f}s ({wall_best[0]}th) -> {dur:.2f}s"
+                                 if use_compute and wall_best else "")
+                              + f"\n  ({' '.join(bench_args)})\n")
                     errors.append(_entry)
                     _append_error_now(args.errors_log, _entry)
                 else:
                     v_pass += 1
-                    sys.stdout.write("\r" + lead + bold(f"{dur:7.2f}s") + dim(note) + "\n")
+                    sys.stdout.write("\r" + lead + bold(f"{val:7.2f}s") + dim(note) + "\n")
                 sys.stdout.flush()
-                if best_dur is None or dur < best_dur:
-                    best_t, best_dur = tc, dur
+                for m, v in values.items():
+                    if v is not None and v > 0 and (best[m] is None or v < best[m][1]):
+                        best[m] = (tc, v)
             n_pass  += v_pass
             n_total += v_total
             if v_pass != v_total:

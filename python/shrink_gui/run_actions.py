@@ -273,11 +273,14 @@ class RunActions:
     def fetch(self):
         ids = self.selected_ids()
         if len(ids) > 1:
-            todo = list(ids)
+            todo, failed = list(ids), []
 
             def next_one():
                 if todo:
-                    self.fetch_one(todo.pop(0), then=next_one)
+                    rid = todo.pop(0)
+                    self.fetch_one(rid, then=lambda ok: (None if ok else failed.append(rid), next_one()))
+                elif failed:
+                    self.error(f"{len(ids) - len(failed)} run(s) récupéré(s), en échec : {', '.join(failed)}")
                 else:
                     self.info(f"{len(ids)} run(s) récupéré(s) dans {self.local_dir.text().strip()}")
             return next_one()
@@ -288,7 +291,9 @@ class RunActions:
         dest = os.path.join(os.path.expanduser(self.local_dir.text().strip()), rid)
 
         def done(blob):
-            if blob is None:
+            if blob is None:           # the status bar says why; the next ones still come
+                if then:
+                    then(False)
                 return
             try:
                 data = base64.b64decode(blob)
@@ -303,11 +308,11 @@ class RunActions:
             except (ValueError, tarfile.TarError, OSError) as e:
                 self.error(f"récupération : {e}")
                 if then:
-                    then()
+                    then(False)
                 return
             self.info(f"{len(members)} fichier(s) → {dest}")
             if then:
-                then()
+                then(True)
 
         self.info(f"récupération de {rid}…")
         self.remote.helper("pack", [self.runs_dir.text().strip(), rid], done, binary=True)

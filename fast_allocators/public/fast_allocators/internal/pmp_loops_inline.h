@@ -25,7 +25,7 @@ namespace fast_alloc
 {
 
 // ---------------------------------------------------------------------------
-// fast_alloc::Team
+// fast_alloc::pmp::Team
 // ---------------------------------------------------------------------------
 
 template <typename Index, typename Body>
@@ -222,7 +222,13 @@ template <typename F>
 void pmp::Team::masked(F&& func)
 {
     #ifdef _OPENMP
-        #pragma omp masked
+        #ifdef __NVCOMPILER
+            // nvc++ (26.3) does not know `masked` ("invalid text in pragma");
+            // `master` is the same construct with its OpenMP 5.0 name.
+            #pragma omp master
+        #else
+            #pragma omp masked
+        #endif
     func();
     #else
     func();

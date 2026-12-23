@@ -41,7 +41,10 @@ void RechunkHooks<Derived, true>::rechunk_drop_candidates()
     // through the rebuild and never be re-queued. compress() is guarded against
     // an already-compressed chunk (zero: the zero sentinel); each entry carries its
     // own element count. See RechunkSupport::rechunk_to for why the drop happens
-    // at the owning geometry.
+    // at the owning geometry. Their "queued" flags are cleared with them: a
+    // re-chunk that succeeds leaves this flag row to tmp, which dies; one that
+    // gives up (std::bad_alloc) keeps it, and a chunk left flagged in no list
+    // would never be queued again.
     if constexpr (chunk_config::use_fast_block_compression)
     {
         int array_id = 0;
@@ -73,6 +76,7 @@ void RechunkHooks<Derived, true>::rechunk_drop_candidates()
                     {
                         std::get<0>(tup)->compress(thr, std::get<3>(tup).count());
                     }
+                    ProxyType::clear_candidate_flag(array_id, std::get<1>(tup));
                 }
             }
         };

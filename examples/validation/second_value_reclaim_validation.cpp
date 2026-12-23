@@ -22,7 +22,8 @@
  * @details zero_any's registry of second values (GlobalVecHolder) keeps every
  *          value it has seen until the last array of the type is destroyed. A
  *          workload whose constants drift registers a new one at each
- *          compression, and the identifiers run out -- which stops the run.
+ *          compression, until the identifiers run out: a new value is then
+ *          refused and its chunk stays materialised.
  *          The reclaim marks what is still referenced and frees the rest.
  *          Its failure mode is a WRONG VALUE: an identifier freed while a
  *          chunk still holds it goes to another value, and the chunk reads
@@ -46,17 +47,26 @@
  *               refused (a team of one runs it: nothing else is running),
  *               and second_value_stats() counts the refusal;
  *            F  under a lowered identifier limit (a child process), rounds
- *               that register four times the limit run to the end when each
+ *               that register four times the limit refuse no value when each
  *               round reclaims;
  *            G  (CHUNK_DYNAMIC) a re-chunk to 2S and back: the reclaims around
  *               it keep exactly what the chunks at the new geometry hold, and
- *               one during a re-chunk rebuild is refused and counted.
+ *               one during a re-chunk rebuild is refused and counted;
+ *            H  (CHUNK_TEST_HOOKS) each allocation of a reclaim failed in turn:
+ *               std::bad_alloc, nothing freed, and the values are right after the
+ *               next reclaim and as many new values;
+ *            I  (a child process) a global array filled in run() reads its values
+ *               during the static destruction.
  *
  *          Usage: second_value_reclaim_validation [chunks]
  */
 
-#include <cstdio> // std::snprintf
-#include <string> // std::string, std::to_string, std::getline
+#include <cstdlib> // std::exit
+#include <cstdio>  // std::fprintf
+#include <format>  // std::format
+#include <new>     // std::bad_alloc
+#include <string>  // std::string, std::to_string, std::getline
+#include <utility> // std::as_const
 
 #include "chunk/internal/chunk_traits.h"      // forward decls (zero_any::Chunk) + default IntType = int
 #include "chunk/zero_any_array.h"             // zero_any::Array, zero_any::Chunk complete (its registry types)
@@ -66,6 +76,7 @@
 #include "chunk/phases.h"                     // finalize_parallel_phase
 #include "chunk/internal/env_parse.h"         // arg_number (checked, not atoi)
 #include "chunk/print.h"                      // shrink_array::println
+#include "chunk/internal/test_hooks.h"        // fail_alloc_in (H)
 #include "chunk/internal/chunk_size_policy.h" // active_chunk_size, set_active_chunk_size (G)
 
 #include "validation_harness.h" // run_self; run() is called by validation_driver.cpp
@@ -88,7 +99,9 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Serial zero_any has no between-region pass: run the writers' pass.
+    validation::pass_of_aggressive_mode();
+    // Without OpenMP, the pass of the type as well: a serial
+    // finalize_parallel_phase() leaves the queue alone in aggressive mode.
     if constexpr (!build_config::use_openmp)
     {
         Arr::make_block_compression();
@@ -103,23 +116,39 @@ static double constant(double base, long chunk_index)
 
 /// @brief Write chunk j of @p arr whole at constant(base, j) -- the chunks for which
 ///        @p only_even is false or j is even -- then the between-region pass.
+///        Each thread writes whole chunks: with more threads than chunks a chunk
+///        split between ranks is written by several at once, and the pass may miss
+///        such a chunk (a candidate marked by one rank while another still writes it).
 static void fill(Arr& arr, long nch, long chunk_sz, double base, bool only_even = false)
 {
-    const auto ni = static_cast<int>(nch * chunk_sz);
+    const auto n_chunks = static_cast<int>(nch);
 #pragma omp parallel
     {
         begin_phase();
 #pragma omp for schedule(static)
-        for (int i = 0; i < ni; ++i)
+        for (int chunk = 0; chunk < n_chunks; ++chunk)
         {
-            const long chunk_index = i / chunk_sz;
+            const long chunk_index = chunk;
             if (!only_even || chunk_index % 2 == 0)
             {
-                arr[i] = constant(base, chunk_index);
+                for (long i = chunk_index * chunk_sz; i < (chunk_index + 1) * chunk_sz; ++i)
+                {
+                    arr[i] = constant(base, chunk_index);
+                }
             }
         }
     }
     end_phase();
+    // Every chunk is uniform: the pass must have left none materialised, or what
+    // follows checks a registry nothing refers to.
+    long       eligible = 0;
+    const long kept     = validation::kept_materialised(arr, eligible);
+    if (kept != 0 || eligible != nch)
+    {
+        std::fprintf(stderr, "fill: %ld of %ld chunks still materialised (%ld expected)  <-- WRONG\n", kept, eligible,
+                     nch);
+        std::exit(1);
+    }
 }
 
 static int fails = 0;
@@ -196,6 +225,9 @@ static int run_rounds_child(long nch, long rounds)
     // was first used).
     expect_eq("child: capacity (CHUNK_SECOND_VALUE_ID_LIMIT)", static_cast<long>(Arr::second_value_stats().capacity),
               3 * nch);
+    // Past the limit a new value is refused and its chunk stays materialised, which the run
+    // survives: the reclaims kept every value compressible only if none was refused.
+    expect_eq("child: values refused (exhausted)", static_cast<long>(Arr::second_value_stats().exhausted), 0L);
     expect_values("child: last round", arr, nch, chunk_sz, 1.0e6 + 1000. * static_cast<double>(rounds - 1),
                   1.0e6 + 1000. * static_cast<double>(rounds - 1));
     println("[rounds] {} distinct second values, reclaimed each round: RAN TO THE END", nch * rounds);
@@ -210,7 +242,7 @@ static void check_rounds_under_limit(const char* self, long nch)
     const long limit = 3 * nch;
     // The child: this harness again, no shell (validation_process.h).
     validation::ProcessOptions opt;
-    opt.env                               = {"CHUNK_SECOND_VALUE_ID_LIMIT=" + std::to_string(limit)};
+    opt.env                               = {std::format("CHUNK_SECOND_VALUE_ID_LIMIT={}", limit)};
     const validation::ProcessResult child = validation::run_self(self, {"--rounds", std::to_string(nch), "12"}, opt);
     const bool                      ok    = child.ok();
     const bool                      said  = child.output.find("RAN TO THE END") != std::string::npos;
@@ -222,8 +254,97 @@ static void check_rounds_under_limit(const char* self, long nch)
     }
 }
 
+/// @brief H: each allocation of a reclaim fails in turn.
+static void check_reclaim_out_of_memory(long nch, long chunk_sz)
+{
+    println("H  out of memory");
+    const long nch_h = 8 * nch; // past one segment of the registry
+    for (unsigned nth = 1;; ++nth)
+    {
+        Arr        arr(static_cast<int>(nch_h * chunk_sz));
+        const auto where = [nth](const char* what) { return std::format("allocation {}: {}", nth, what); };
+        fill(arr, nch_h, chunk_sz, 14000.);
+        fill(arr, nch_h, chunk_sz, 15000., true); // the even chunks' first values are free
+        const long before         = entries();
+        bool       threw          = false;
+        test_hooks::fail_alloc_in = nth;
+        try
+        {
+            (void)reclaim();
+        }
+        catch (const std::bad_alloc&)
+        {
+            threw = true;
+        }
+        test_hooks::fail_alloc_in = 0;
+        if (!threw)
+        {
+            expect_le("allocations failed, at least", 5, static_cast<long>(nth) - 1);
+            break; // it has no nth allocation
+        }
+        expect_eq(where("entries").c_str(), entries(), before);
+        expect_eq(where("identifiers in use = entries").c_str(), in_use(), entries());
+        {
+            Arr other(static_cast<int>(nch_h * chunk_sz));
+            fill(other, nch_h, chunk_sz, 16000.);
+        }
+        (void)reclaim();
+        Arr fresh(static_cast<int>(2 * nch_h * chunk_sz));
+        fill(fresh, 2 * nch_h, chunk_sz, 17000.);
+        expect_values(where("new values").c_str(), fresh, 2 * nch_h, chunk_sz, 17000., 17000.);
+        expect_values(where("values").c_str(), arr, nch_h, chunk_sz, 15000., 14000.);
+    }
+}
+
+/// @brief I: the global array the child fills, and what reads it at exit.
+static Arr late_array; // NOLINT(cert-err58-cpp)
+
+/// @brief Built before main() and after late_array: destroyed before it.
+struct LateReader
+{
+    long elements = 0; ///< elements of late_array to read; 0: not the child
+
+    LateReader()                             = default;
+    LateReader(const LateReader&)            = delete;
+    LateReader& operator=(const LateReader&) = delete;
+    ~LateReader()
+    {
+        if (elements == 0)
+        {
+            return;
+        }
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(late_array)[static_cast<int>(i)] == 7.5 ? 0 : 1;
+        }
+        std::printf("late reads wrong: %ld\n", bad);
+        std::fflush(stdout);
+    }
+};
+static LateReader late_reader;
+
+/// @brief The child of I.
+static int run_late_read_child()
+{
+    const auto elements = 10 * static_cast<long>(late_array.chunk_size());
+    late_array.resize(static_cast<int>(elements));
+    for (long i = 0; i < elements; ++i)
+    {
+        late_array[static_cast<int>(i)] = 7.5;
+    }
+    late_array.compress();
+    late_reader.elements = elements;
+    return late_array.written_chunk_count() == 0 ? 0 : 1;
+}
+
 int run(int argc, char** argv)
 {
+    if (argc > 1 && std::string(argv[1]) == "--late-read")
+    {
+        Runtime::init(true);
+        return run_late_read_child();
+    }
     if (argc > 3 && std::string(argv[1]) == "--rounds")
     {
         Runtime::init(true);
@@ -249,21 +370,15 @@ int run(int argc, char** argv)
         {
             const double base = 1000. * (r + 1);
             fill(arr, nch, chunk_sz, base);
-            char where[64];
-            std::snprintf(where, sizeof where, "round %d: entries before the reclaim", r);
-            expect_eq(where, entries(), r == 0 ? nch : 2 * nch);
-            std::snprintf(where, sizeof where, "round %d: freed", r);
+            const auto where = [r](const char* what) { return std::format("round {}: {}", r, what); };
+            expect_eq(where("entries before the reclaim").c_str(), entries(), r == 0 ? nch : 2 * nch);
             const long freed = reclaim();
             freed_a += freed;
-            expect_eq(where, freed, r == 0 ? 0 : nch);
-            std::snprintf(where, sizeof where, "round %d: entries after", r);
-            expect_eq(where, entries(), nch);
-            std::snprintf(where, sizeof where, "round %d: identifiers in use (stats)", r);
-            expect_eq(where, in_use(), entries());
-            std::snprintf(where, sizeof where, "round %d: identifiers handed out", r);
-            expect_le(where, handed_out(), 2 * nch);
-            std::snprintf(where, sizeof where, "round %d: values", r);
-            expect_values(where, arr, nch, chunk_sz, base, base);
+            expect_eq(where("freed").c_str(), freed, r == 0 ? 0 : nch);
+            expect_eq(where("entries after").c_str(), entries(), nch);
+            expect_eq(where("identifiers in use (stats)").c_str(), in_use(), entries());
+            expect_le(where("identifiers handed out").c_str(), handed_out(), 2 * nch);
+            expect_values(where("values").c_str(), arr, nch, chunk_sz, base, base);
         }
         const SecondValueStats after_a = Arr::second_value_stats();
         expect_eq("stats: reclaims counted", static_cast<long>(after_a.reclaims - before_a.reclaims), 4);
@@ -332,7 +447,11 @@ int run(int argc, char** argv)
             int               team           = 0;
 #pragma omp parallel
             {
-#pragma omp masked
+#ifdef __NVCOMPILER // no `masked` in nvc++ 26.3: `master` is the same construct
+    #pragma omp master
+#else
+    #pragma omp masked
+#endif
                 {
                     team      = CHUNK_PMP_NUM_THREADS;
                     in_region = reclaim();
@@ -392,7 +511,16 @@ int run(int argc, char** argv)
             set_thread_chunk_size(ambient);
         }
     }
+    if constexpr (test_hooks::fail_alloc_compiled)
+    {
+        check_reclaim_out_of_memory(nch, chunk_sz);
+    }
     expect_eq("all arrays destroyed: entries", entries(), 0);
+
+    println("I  global array read during the static destruction");
+    const ProcessResult late = run_self(argv[0], {"--late-read"});
+    expect_eq("child: compressed, and ended with 0", late.ok() ? 0 : 1, 0);
+    expect_eq("child: right values", late.output.find("late reads wrong: 0\n") != std::string::npos ? 0 : 1, 0);
 
     // F: under a lowered identifier limit, reclaiming rounds run to the end.
     check_rounds_under_limit(argv[0], nch);

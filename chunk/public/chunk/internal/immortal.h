@@ -30,10 +30,20 @@
 //   Immortal<T>      for a T whose default constructor is constexpr
 //                    (std::vector, std::array...): constant-initialised, so it
 //                    exists before any code runs; never destroyed. Declared
-//                    with a reference of the old name next to it, the access
-//                    is unchanged and costs nothing:
+//                    with a reference under the access name next to it, the
+//                    access is unchanged and costs nothing:
 //                        static inline constinit Immortal<V> x_storage_{};
 //                        static inline V& x = x_storage_.value;
+//                    In a class template the reference is declared in the
+//                    class and defined after it, because nvc++ (EDG, every
+//                    nvhpc from 22.2 to 26.3 at least) rejects an in-class
+//                    `static inline V& x = ...;` of a template ("has already
+//                    been initialized"):
+//                        static V& x;                           // in the class
+//                        template <typename T>                  // after it
+//                        V& C<T>::x = C<T>::x_storage_.value;
+//                    with a nested V spelt `typename C<T>::V`. Still a
+//                    reference to constant-initialised storage.
 //   LazyImmortal<T>  for the others (std::map, std::unordered_map, the pointer
 //                    maps...): constant-initialised empty storage, the T built
 //                    in place at the first access, never destroyed. Reached
@@ -121,5 +131,47 @@ class LazyImmortal
     std::atomic<bool> ready_{false};
     std::mutex        mutex_;
 };
+
+/// @brief A per-thread object (a scratch container, a pool) that stays usable after
+///        its thread's thread_local destructors have run.
+/// @details The main thread's thread_local objects are destroyed BEFORE the static
+///          objects: a global array compressed or written from a static destructor would
+///          reach a destroyed object, whose buffer is freed and whose pointers still name it.
+///          Here the thread_local is a pointer, which has no destructor and so outlives
+///          them; a second thread_local destroys the object at thread exit and clears the
+///          pointer, so that a later call builds another (not freed: the process is
+///          exiting). Clearing the object in its own destructor would not do: the
+///          compiler may drop a store into an object whose lifetime ends (GCC's
+///          -flifetime-dse).
+/// @tparam T   The object's type, default-constructible.
+/// @tparam Tag Tells apart two objects of the same type.
+/// @return This thread's object.
+template <typename T, typename Tag>
+[[nodiscard]] T& reusable_thread_local()
+{
+    struct Owner
+    {
+        explicit Owner(T** slot_in) noexcept : slot(slot_in) {}
+        ~Owner()
+        {
+            delete *slot; // NOLINT(cppcoreguidelines-owning-memory)
+            *slot = nullptr;
+        }
+        Owner(const Owner&)            = delete;
+        Owner& operator=(const Owner&) = delete;
+        Owner(Owner&&)                 = delete;
+        Owner& operator=(Owner&&)      = delete;
+
+        T** slot; ///< The thread's pointer.
+    };
+    thread_local T* object = nullptr;
+    if (object == nullptr) [[unlikely]]
+    {
+        object = new T(); // NOLINT(cppcoreguidelines-owning-memory)
+        // Built once per thread: after its destruction the container above is not freed.
+        [[maybe_unused]] thread_local const Owner owner(&object);
+    }
+    return *object;
+}
 
 } // namespace shrink_array::internal

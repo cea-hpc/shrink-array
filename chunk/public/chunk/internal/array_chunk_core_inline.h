@@ -64,7 +64,7 @@ void ArrayChunkCore<ChunkT>::await_chunk_readers() const noexcept
 }
 
 template <typename ChunkT>
-void ArrayChunkCore<ChunkT>::assign_alloc_key()
+void ArrayChunkCore<ChunkT>::assign_alloc_key([[maybe_unused]] int chunk_count)
 {
     if constexpr (build_config::alloc_affinity_min_bytes == 0 || !build_config::chunk_dynamic ||
                   !build_config::use_fast_alloc || !build_config::threaded)
@@ -73,7 +73,7 @@ void ArrayChunkCore<ChunkT>::assign_alloc_key()
     }
     // An array built inside a region shares the pool: registering an allocator
     // set writes tables the other threads' allocations are reading.
-    if (chunk_count_ <= 0 || CHUNK_PMP_IN_PARALLEL_REGION)
+    if (chunk_count <= 0 || CHUNK_PMP_IN_PARALLEL_REGION)
     {
         return;
     }
@@ -85,24 +85,16 @@ void ArrayChunkCore<ChunkT>::assign_alloc_key()
     {
         return;
     }
-    if (const std::size_t meta_bytes = static_cast<std::size_t>(chunk_count_) * sizeof(ChunkType);
+    if (const std::size_t meta_bytes = static_cast<std::size_t>(chunk_count) * sizeof(ChunkType);
         meta_bytes < build_config::alloc_affinity_min_bytes)
     {
         return;
     }
     const unsigned int key = (alloc_key_ != 0) ? alloc_key_ : next_alloc_key_.fetch_add(1, std::memory_order_relaxed);
     // Keep the key ONLY if the manager built its allocator set: a key with no registered
-    // set makes route_omp_dynamic_alloc fall through to the legacy single allocator,
-    // which is neither this size's nor this array's.
-    alloc_key_ = ManagerType::register_alloc_key(key, size_policy_.size(), chunk_count_) ? key : 0u;
-}
-
-template <typename ChunkT>
-void ArrayChunkCore<ChunkT>::acquire_chunk_list(std::size_t count)
-{
-    // Only reserves (NoInitAllocator): the caller's init loop (static schedule) is the
-    // first touch, page faults and NUMA placement included.
-    chunk_list_.resize(count);
+    // set makes route_omp_dynamic_alloc look it up in vain at every allocation, then
+    // take the shared set (key 0) of that size.
+    alloc_key_ = ManagerType::register_alloc_key(key, size_policy_.size(), chunk_count) ? key : 0u;
 }
 
 template <typename ChunkT>
@@ -113,11 +105,26 @@ void ArrayChunkCore<ChunkT>::release_chunk_list()
 }
 
 template <typename ChunkT>
-void ArrayChunkCore<ChunkT>::drain_own_reuse_list() noexcept
+void ArrayChunkCore<ChunkT>::drain_own_reuse_list(bool retire) noexcept
 {
-    if (alloc_key_ != 0 && !CHUNK_PMP_IN_PARALLEL_REGION)
+    if (alloc_key_ == 0)
     {
-        ManagerType::drain_reuse_list_for_size(size_policy_.size());
+        return;
+    }
+    if (CHUNK_PMP_IN_PARALLEL_REGION)
+    {
+        // Neither the drain (its own region) nor the retire here: the set is left for
+        // the next retire at a sequential point.
+        if (retire)
+        {
+            ManagerType::retire_alloc_key_later(alloc_key_, size_policy_.size());
+        }
+        return;
+    }
+    ManagerType::drain_reuse_list_for_size(size_policy_.size());
+    if (retire)
+    {
+        ManagerType::retire_alloc_key(alloc_key_, size_policy_.size());
     }
 }
 

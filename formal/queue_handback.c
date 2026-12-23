@@ -76,7 +76,7 @@
  * CAS, and on a 3 queues the chunk again itself (queue_flag::release). Must PASS, one pass or two.
  *
  * MUTATIONS, each must FAIL:
- *   -DMUT_OLD_HANDBACK           steal_unmark(), then the flag reset to 0 -- the source before
+ *   -DMUT_OLD_HANDBACK           steal_unmark(), then the flag reset to 0
  *                                (F6, docs/formal_models.md section 8.7): between the two a writer
  *                                writes directly (no mark), its CAS 0->1 meets the flag still up
  *                                and gives up, then the reset drops the chunk. Fails Q1.
@@ -86,9 +86,9 @@
  *                                Fails Q1.
  *   -DMUT_RELEASE_BEFORE_UNMARK  the hand-back loop releases the flag, THEN gives the mark back
  *                                (the order release_candidates() forbids). With -DTWO_PASSES:
- *                                fails P1 or P2 (pass B's claim erased). With one pass there is
- *                                no other claim to erase: it passes, which is why the one-pass
- *                                model could not give the order a verdict.
+ *                                fails P1 or P2 (pass B's claim erased; RC11 stops earlier, on
+ *                                the two unordered writes of the mark). With one pass there is
+ *                                no other claim to erase: it passes.
  *
  * FORCED SCHEDULE (-DNATIVE -DDEMO_SCHEDULE, with -DTWO_PASSES): a native run cannot hit a window
  * a few instructions wide, so this one opens them with sleeps, in the order the erased claim
@@ -269,7 +269,7 @@ static bool any_writer_on_chunk(void)
 
 static void unmark(void) { atomic_store_explicit(&mark, 0, memory_order_release); }
 
-/* queue_flag::release (or the old reset): the end of the hand-back of the one candidate. */
+/* queue_flag::release (or MUT_OLD_HANDBACK's reset): the end of the hand-back of the one candidate. */
 static void release_flag(int rank)
 {
 #ifdef HANDBACK

@@ -15,20 +15,19 @@
  */
 
 // ============================================================================
-// NaN-check harness (CHUNK_DO_CHECK builds; a no-op that passes elsewhere).
+// NaN-check harness (CHUNK_DO_CHECK builds; skipped elsewhere, exit 77).
 // Variant-agnostic: zero / zero_or_value / zero_any by the compile-time macro.
 // ============================================================================
 //
 // Guards two properties of the NaN check on written values:
-//   1. every write path is checked, the compound operations included:
-//      `a[i] += NAN` and `a[i] /= 0.0` on a zero used to go unreported (only
-//      the plain assignment was checked);
+//   1. the plain assignment and the compound operations are checked:
+//      `a[i] += NAN`, `a[i] /= 0.0` on a zero;
 //   2. the report names the element's index in the ARRAY, not its position in
 //      its chunk.
 // Each case runs in a child (`--case <name>`), which writes a NaN to element
 // k = 3 * chunk_size + 5 of a double array and must stop with
 // "element <k> of the array is NaN". The parent also writes ordinary values,
-// infinities included, which must not be reported.
+// infinities included, which must not be reported. Exit 0 when all hold, 1 otherwise.
 // ============================================================================
 
 #include <format> // std::format
@@ -156,7 +155,7 @@ int run(int argc, char** argv)
     if constexpr (!build_config::do_check)
     {
         println("[{}] skipped: the NaN check is compiled in with CHUNK_DO_CHECK only", variant_name());
-        return 0;
+        return 77;
     }
 
     write_ordinary(chunk_sz);

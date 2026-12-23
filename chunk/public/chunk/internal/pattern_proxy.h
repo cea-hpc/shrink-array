@@ -69,10 +69,18 @@ class Proxy : public zero_any::ProxyImpl<T, Proxy<T>, Chunk<T>>
     Proxy(const Proxy& other) = default;
 
     /// @brief Does this write complete its chunk: its first or its last element
-    ///        (docs/algo_pattern.md, section 4)?
+    ///        (docs/algo_pattern.md, section 4)? The last below size() on an array's
+    ///        partial last chunk, whose tail past it is never written (scan_count(),
+    ///        as range_ops' completes_pattern_chunk()).
     [[nodiscard]] bool is_completion_write() const noexcept
     {
-        return this->elem_offset_ == 0 || this->elem_offset_ == static_cast<int>(this->chunk_size()) - 1;
+        const int offset = this->elem_offset_;
+        if (offset == 0 || offset == static_cast<int>(this->chunk_size()) - 1)
+        {
+            return true;
+        }
+        // A proxy not armed by an index (chunk_index_ -1) knows no chunk: no partial tail.
+        return this->chunk_index_ >= 0 && offset == static_cast<int>(this->fold_extent()) - 1;
     }
 
     /// @brief zero_any's fast pre-check (ProxyImpl::pre_check_mark_for_compression()),

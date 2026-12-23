@@ -8,7 +8,10 @@
 #   e.g.: ./diag_alloc.sh fast 100
 #         ./diag_alloc.sh tsan 5
 # Environment: CHUNK_BUILD_ROOT (where the build trees go; default: the
-# repository), GCC_MODULE / GCC_TSAN_MODULE (the compiler modules; CEA defaults).
+# repository), GCC_MODULE / GCC_TSAN_MODULE (the compiler modules; the defaults
+# are module names of the CEA machines: set them elsewhere).
+# The logs go to <build tree>/diag-logs, emptied with the tree at every run:
+# nothing in /tmp, and the race count reads this run's logs only.
 set -u
 
 # ── Paths ────────────────────────────────────────────────────────────────────
@@ -66,20 +69,22 @@ bench=shrink_bench_omp_zero_any_dyn
 # ── 2) configure ─────────────────────────────────────────────────────────────
 step "cmake configure  (build dir: $B)"
 rm -rf "$B"
+L="$B/diag-logs"
+mkdir -p "$L" || { echo "!! cannot create $L"; exit 1; }
 extra=""
 [ "$san" = "tsan" ] && extra='-DCMAKE_CXX_COMPILER='"$(which g++)"' -DCMAKE_C_COMPILER='"$(which gcc)"' -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread'
-if ! cmake -S "$SRC" -B "$B" -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $opt $extra >/tmp/cfg_$name.log 2>&1; then
-  echo "  !! CONFIGURE FAILED:"; tail -20 /tmp/cfg_$name.log; exit 1
+if ! cmake -S "$SRC" -B "$B" -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $opt $extra >"$L/cfg.log" 2>&1; then
+  echo "  !! CONFIGURE FAILED:"; tail -20 "$L/cfg.log"; exit 1
 fi
-grep -q "Manually-specified variables were not used" /tmp/cfg_$name.log \
+grep -q "Manually-specified variables were not used" "$L/cfg.log" \
   && echo "  !! option ignored ($opt): sources not up to date?"
 echo "         configure OK"
 
 # ── 3) build (timed) ─────────────────────────────────────────────────────────
 step "cmake build  (compiling, be patient...)"
 t0=$(date +%s)
-if ! cmake --build "$B" --target "$bench" -j >/tmp/build_$name.log 2>&1; then
-  echo "  !! BUILD FAILED:"; tail -25 /tmp/build_$name.log; exit 1
+if ! cmake --build "$B" --target "$bench" -j >"$L/build.log" 2>&1; then
+  echo "  !! BUILD FAILED:"; tail -25 "$L/build.log"; exit 1
 fi
 echo "         build OK in $(( $(date +%s)-t0 ))s"
 # Every target carries its size (_256, _1024, _dyn); the perf mode is a
@@ -97,8 +102,8 @@ c=0 races=0 T0=$(date +%s)
 for i in $(seq 1 "$runs"); do
   r0=$(date +%s)
   if [ "$san" = "tsan" ]; then
-    TSAN_OPTIONS="history_size=7:halt_on_error=0" OMP_NUM_THREADS=64 "./$bench" --mode perf >/tmp/${name}_$i.log 2>&1
-    nr=$(grep -c "data race" /tmp/${name}_$i.log); races=$((races+nr)); st="races=$nr"
+    TSAN_OPTIONS="history_size=7:halt_on_error=0" OMP_NUM_THREADS=64 "./$bench" --mode perf >"$L/run_$i.log" 2>&1
+    nr=$(grep -c "data race" "$L/run_$i.log"); races=$((races+nr)); st="races=$nr"
   else
     OMP_NUM_THREADS=64 "./$bench" --mode perf >/dev/null 2>&1 && st="ok" || { st="CRASH"; c=$((c+1)); }
   fi
@@ -113,7 +118,7 @@ echo "════════════════════════�
 if [ "$san" = "tsan" ]; then
   echo " [$(ts)] TSan RESULT: $races 'data race' reports over $runs runs"
   echo " Race sites (grouped):"
-  grep -h -A3 "SUMMARY: ThreadSanitizer" /tmp/${name}_*.log 2>/dev/null \
+  grep -h -A3 "SUMMARY: ThreadSanitizer" "$L"/run_*.log 2>/dev/null \
     | grep -oE "chunk[a-z_0-9]*\.h:[0-9]+|unordered_dense\.h:[0-9]+|flat_hash_map\.hpp:[0-9]+|compression_manager[a-z_]*\.h:[0-9]+" \
     | sort | uniq -c | sort -rn | sed 's/^/    /'
 else

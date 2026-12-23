@@ -190,14 +190,14 @@ if [ "$(uname -m)" = "aarch64" ]; then
     [ -n "$newest_binutils" ] && chunk_module_load_first binutils/2.43 "$newest_binutils"
     module load gcc/16.1.0
     chunk_check_binutils gnu || exit 1
-    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-mcpu=native -DCMAKE_CXX_STANDARD=23"
+    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-mcpu=native -DCHUNK_COMPILE_PIPE=ON -DCMAKE_CXX_STANDARD=23"
 else
     # Same compiler as aarch64. The g++-16 x86_64 -O3 ICEs have their
     # workarounds in place: -fno-tree-vectorize on shrink_bench.cpp
     # (examples/shrink_bench/CMakeLists.txt) and the O2 pins of bench_utils.h.
     echo "[x86_64 detected] Loading gcc/16.1.0 with -march=native"
     module load gcc/16.1.0
-    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-march=native"
+    ARCH_FLAGS="-DCMAKE_CXX_FLAGS=-march=native -DCHUNK_COMPILE_PIPE=ON"
 fi
 
 # The standard of the tree, when one is set (CHUNK_CXX_STANDARD, functions_for_compile.sh),
@@ -339,6 +339,38 @@ else
       "gnu openmp std allocator"
 fi
 
+# No compression inside the parallel regions (CHUNK_PHASES=between):
+# with libgomp the library compresses at their end, and the bench makes no phase
+# call. The option is one of the whole library, hence a build directory; three
+# executables only, to keep the build time down (~80 s on a Turin node, against
+# some fifteen benches in omp-gnu): the zero_any bench, whose memory peak this
+# mode changes, vector_check, which writes the reference its --mode check
+# reads, and vector_perf, the baseline bench_and_test.py times it against (its
+# list: CONFIG_ONLY_VARIANTS, python/bench_runner/settings.py). By hand:  ctest -R '^shrink_bench_omp_(vector_check|zero_any_check_256)$'
+# $INT64_OPT only declares the int64 benches: they are built when --exec names
+# them (--exec='*int64*'), not by default.
+if skip_release; then
+    echo "[debug-only] skipping gnu openmp, compression at the regions' ends"
+else
+    compile_with_cmake "$build_root/cmake-build-omp-gnu-region-end${ICF_SUFFIX}/$arch" \
+      "-DCHUNK_PHASES:STRING=between -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT $INT64_OPT" \
+      "gnu openmp, compression at the regions' ends" "" \
+      shrink_bench_omp_zero_any_256 shrink_bench_omp_vector_check shrink_bench_omp_vector_perf
+fi
+
+# Embedded compression with libgomp, the phase calls made by the library at the
+# regions and barriers (CHUNK_PHASES=auto), as OMPT does with clang: a pass
+# runs next to the writes, hence the configuration to give multi_launch_stress.py.
+# Four executables only (CONFIG_ONLY_VARIANTS again).
+if skip_release; then
+    echo "[debug-only] skipping gnu openmp, automatic phases"
+else
+    compile_with_cmake "$build_root/cmake-build-omp-gnu-automatic-phases${ICF_SUFFIX}/$arch" \
+      "-DCHUNK_PHASES:STRING=auto -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo $ARCH_FLAGS $ICF_CMAKE_OPT" \
+      "gnu openmp, automatic phases" "" \
+      shrink_bench_omp_zero_any_256 shrink_bench_omp_zero_or_value_256 shrink_bench_omp_vector_check shrink_bench_omp_vector_perf
+fi
+
 # No -have-aggressive-compression build any more: the switch is a run-time one
 # (CHUNK_AGGRESSIVE_COMPRESSION=1, chunk/config.h); bench_and_test.py and
 # multi_launch_stress.py run cmake-build-omp-gnu with it under that name.
@@ -408,6 +440,13 @@ fi
 compile_with_cmake "$build_root/cmake-build-omp-gnu-debug${ICF_SUFFIX}/$arch" \
   "-DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=Debug $ARCH_FLAGS $ICF_CMAKE_OPT" \
   "gnu debug openmp"
+
+# The regions'-end configuration above (CHUNK_PHASES=between) in Debug: the
+# invariant checks of that mode. The same three executables.
+compile_with_cmake "$build_root/cmake-build-omp-gnu-debug-region-end${ICF_SUFFIX}/$arch" \
+  "-DCHUNK_PHASES:STRING=between -DCHUNK_OPENMP:BOOL=ON -DCMAKE_BUILD_TYPE=Debug $ARCH_FLAGS $ICF_CMAKE_OPT" \
+  "gnu debug openmp, compression at the regions' ends" "" \
+  shrink_bench_omp_zero_any_256 shrink_bench_omp_vector_check shrink_bench_omp_vector_perf
 
 # Debug OpenMP WITH the pool ledger forced on. The ledger is off by default
 # under OpenMP (its global mutex serialises every alloc/free and distorts the

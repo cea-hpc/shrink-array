@@ -37,7 +37,10 @@ estimée (métadonnées + données matérialisées).
 Les candidates : les rapports en puissances de deux (S×2 à S×16, S÷2 et S÷4), et entre ces
 bornes tout multiple de 64 dont C / 64 a au plus `Options::grid_bits` bits significatifs
 (`RechunkPolicy::advisor_grid_bits`, `--rechunk_grid_bits` dans le banc ; 2 par défaut : 192, 384, 768, 1536... : des pas de 50 % au plus ;
-3 ajoute 320, 448, 640, 896... : des pas de 25 %). Chaque ligne découpe le tableau en fenêtres de C éléments, lues sur les chunks actuels :
+3 ajoute 320, 448, 640, 896... : des pas de 25 %). Seule la taille courante peut être inférieure à
+64 (`Options::min_size`), et aucune ne dépasse `const_buffer_size`, la plus grande taille que
+`rechunk_to()` accepte. Chaque ligne découpe le tableau en fenêtres de C éléments, lues sur les
+chunks actuels :
 
 - une fenêtre **dans une suite de chunks compressés à la même constante** est compressée :
   comptée exactement, à partir des seuls états des chunks ;
@@ -91,7 +94,7 @@ champs ; le banc les expose en options (entre parenthèses) :
 | `max_backoff_ticks` | 8 | un tableau dont le verdict est un « pas de mouvement » établi (déjà optimal, gain sous le seuil) n'est réanalysé qu'après 2, 4, puis jusqu'à 8 passages ; tout autre verdict le ramène à chaque passage (`--rechunk_backoff_max`, 0 ou 1 désactive) |
 | `advisor_grid_bits` | 2 | les tailles candidates de l'advisor entre les puissances de deux, voir §2 (`--rechunk_grid_bits`) |
 | `trace_array` | vide | les traces par tableau (ligne `churn` de `CHUNK_LOG=rechunk=debug`, table de l'advisor de `CHUNK_LOG=advisor=debug`) pour ce tableau seulement ; vide : tous les tableaux (`--rechunk_trace_array`) |
-| `force_size`, `force_at`, `force_toggle`, `force_alt` | 0, 0, non, 64 | tests : rechunk de chaque tableau vers `force_size` à partir de l'itération `force_at`, quoi que dise l'advisor ; `force_toggle` alterne avec `force_alt` à chaque passage (`--force_rechunk`, `--force_rechunk_at`, `--force_rechunk_toggle`, `--force_rechunk_alt`) |
+| `force_size`, `force_at`, `force_toggle`, `force_alt` | 0, 0, non, 64 | tests : rechunk de chaque tableau vers `force_size` à partir de l'itération `force_at`, quoi que dise l'advisor ; `force_toggle` alterne avec `force_alt` à chaque passage ; ignorés sous `dry_run` (`--force_rechunk`, `--force_rechunk_at`, `--force_rechunk_toggle`, `--force_rechunk_alt`) |
 
 Un grossissement est accepté si **l'une** des deux branches passe : la branche
 **métadonnées** (gain de métadonnées au-dessus de son plancher, et débit suffisant au regard
@@ -134,32 +137,40 @@ mesure à données constantes et la possibilité de revenir en arrière.
    jusqu'à 640 Mo de pages touchées par tableau) ;
 4. **flush+swap** : échanger les identités entre l'ancien et le nouveau stockage ;
 5. **tmp teardown** : détruire l'ancien stockage ;
-6. **old-pool drain** : vider les réserves de l'ancienne taille et rendre au système les
-   slabs devenus vides.
+6. **old-pool drain** : vider les réserves de l'ancienne taille ;
+7. **slab sweep** : remettre les slabs devenus vides à l'arène des valeurs, toujours résidents :
+   les rechunks et les écritures suivants les réutilisent sans défaut de page.
+   `CHUNK_RECHUNK_SWEEP_ADVISE=1` rend plutôt leurs pages au système
+   ([reglages_developpeur_fr.md](reglages_developpeur_fr.md)).
+
+`rechunk_to()` refuse, avec un avertissement, un appel dans une région parallèle ou une taille
+invalide (ni puissance de deux ni multiple de 64, ou trop grande). Si ses tables ne peuvent pas être
+allouées, il lève `std::bad_alloc` et le tableau garde ses éléments et sa taille de chunk ;
+`RechunkDecider` renonce alors au rechunk avec un avertissement ([api_fr.md](api_fr.md), section 3).
 
 Chaque variante libère chaque ancien chunk dès qu'il est recopié (`release_buffer()` : le
 tampon retourne à la réserve, le chunk à la première constante ; un chunk à une seconde
-constante pointe sur un tableau partagé et n'est pas touché) et, avec l'allocateur rapide
-sous threads, reconstruit **par tranches** (16 ; `BitArray`, compacté bit à bit,
-garde une seule passe). Entre deux tranches, les réserves de l'ancienne
-taille sont vidées et les slabs vidés rendus au système, y compris dans la **réserve
-partagée** quand l'ancien stockage s'y trouve : sans cela, la mémoire de l'ancien stockage
-restait acquise jusqu'à la fin de la reconstruction (sur `rechunk_validation`, pic de la
-reconstruction 78 → 22 Mo). Mesuré sur `zero` à 64 threads : pic de +6,9 Go en une passe,
-+1,7 Go avec 16 tranches. Sur `zero_or_value` (x86-64, 2 threads, 10^8 éléments, 1 000
-itérations, trois runs chacun, novembre 2026), le pic du run passe de 1 772 à 1 724 Mo : un
-rechunk d'un stockage qui a ses propres slabs ajoute 0 à 60 Mo au lieu de 65 à 196 Mo. Le
-premier rechunk d'un tableau part encore de la réserve partagée (affinité paresseuse,
-section 5), dont les slabs ne se vident pas ; le mode immédiat n'y a pas fait mieux (pic
-1 732 Mo). Le pic de `zero_any`, sur ce banc, est celui de l'initialisation : ses rechunks
-matérialisent peu.
+constante pointe sur des données partagées et n'est pas touché) et, avec l'allocateur rapide
+sous threads, reconstruit **par tranches** (16 au plus, moins pour un petit tableau ; `BitArray`,
+compacté bit à bit, garde une seule passe). Entre deux tranches, les réserves de l'ancienne taille
+sont vidées et les slabs vidés recyclés pour la tranche suivante, y compris dans la **réserve
+partagée** quand l'ancien stockage s'y trouve : sans cela, la mémoire de l'ancien stockage restait
+acquise jusqu'à la fin de la reconstruction (sur `rechunk_validation`, pic de la reconstruction 78 →
+22 Mo). Mesuré sur `zero` à 64 threads : pic de +6,9 Go en une passe, +1,7 Go avec 16 tranches. Sur
+`zero_or_value` (x86-64, 2 threads, 10^8 éléments, 1 000 itérations, trois runs chacun, novembre
+2026), le pic du run passe de 1 772 à 1 724 Mo : un rechunk d'un stockage qui a ses propres slabs
+ajoute 0 à 60 Mo au lieu de 65 à 196 Mo. Le premier rechunk d'un tableau part encore de la réserve
+partagée (affinité paresseuse, section 5), dont les slabs ne se vident pas ; le mode immédiat n'y a
+pas fait mieux (pic 1 732 Mo). Le pic de `zero_any`, sur ce banc, est celui de l'initialisation :
+ses rechunks matérialisent peu.
 
 ## 5. Les allocateurs par tableau (affinité)
 
 Un tableau dont les métadonnées dépassent 16 Mio (`CHUNK_ALLOC_AFFINITY_MIN_BYTES`) peut
 avoir son **propre jeu d'allocateurs** (une clé d'affinité), par rang et par taille. Ses
 tampons ne partagent alors aucun slab avec un autre tableau : quand il est reconstruit ou
-détruit, ses slabs se vident entièrement et sont rendus au système.
+détruit, ses slabs se vident entièrement et retournent à l'arène des valeurs, où les allocations
+suivantes les réutilisent.
 
 Le prix : un slab entamé par couple (rang, tableau, taille). Avec les slabs de 1 Mio de l'ancien
 plancher de seize pages (pages de 64 Kio), c'était ~780 Mio sur les 16 tableaux du banc à 64 threads ;
@@ -175,7 +186,7 @@ D'où deux modes, fixés par variante :
 Ce choix a été mesuré contre l'autre mode (Milan, `shrink_bench` int64 dyn, 64 threads, trois
 runs chacun, octobre 2026) : `zero` en mode paresseux prend +9,8 % de temps, +14,6 % au pic et
 +11,8 % en fin ; `zero_any` en mode immédiat +7,4 % au pic ; `zero_or_value` est identique dans
-les deux. Le mode n'est plus une variable d'environnement (`CHUNK_ALLOC_AFFINITY_EAGER` a disparu).
+les deux.
 
 ## 6. Ce qui doit disparaître avec l'ancien stockage
 

@@ -4,8 +4,10 @@
 
 [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) explique les trois protocoles de la
 bibliothèque et argumente leur correction sur le papier. `formal/` contient les mêmes protocoles
-sous forme de **modèles réduits** : de petits programmes C11, un par protocole (et un quatrième,
-la case d'offset de pattern::Array, section 7), qui ne gardent
+sous forme de **modèles réduits** : de petits programmes C11, un par protocole, et d'autres
+pour la case d'offset de pattern::Array (section 7) et pour des points plus étroits (les lecteurs
+optimistes, la borne d'un balayage, la restitution de la file, le bord commun de deux
+remplissages), qui ne gardent
 que les atomiques du source avec leurs ordres mémoire exacts, et qu'un vérificateur de modèles --
 [GenMC](https://github.com/MPI-SWS/genmc) -- explore exhaustivement sous le modèle mémoire C11
 (RC11, et IMM en contre-vérification). Ce document dit ce que sont les modèles, comment les lancer, ce
@@ -47,14 +49,15 @@ Vérifier le build avec `run_genmc.sh` avant de croire un verdict : un GenMC con
 verdicts, mutations acceptées et seqlock C11 refusé, dans tous les modèles. Ensuite, depuis le dépôt :
 
 ```shell
-formal/run_genmc.sh            # toutes les configurations et mutations, RC11 ; sortie 1 sur un verdict inattendu
-formal/run_genmc.sh --imm      # la même chose sous IMM
+formal/run_genmc.sh            # toutes les configurations et mutations, RC11 ou le modèle propre au cas ; sortie 1 sur un verdict inattendu
+formal/run_genmc.sh --imm      # la même chose sous IMM, sauf les cas qui nomment leur modèle
 genmc --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT formal/writer_compressor.c   # un cas à la main
 ```
 
 Avec CMake, `ctest -L formal` lance `formal_genmc` (quand `genmc` est sur le PATH ou que
-`-DGENMC_EXECUTABLE=` le nomme) et `formal_native_*` : chaque modèle compilé comme un programme
-ordinaire et lancé 300 fois, ce qui prouve que le modèle est un vrai programme et sert d'oracle
+`-DGENMC_EXECUTABLE=` le nomme) et `formal_native_*` : chaque modèle sauf `rank_bound.c`,
+compilé comme un programme ordinaire et lancé à répétition (300 fois, moins pour les programmes qui
+bouclent eux-mêmes), ce qui prouve que le modèle est un vrai programme et sert d'oracle
 faible pour le protocole. Ils sont compilés avec `-UNDEBUG` quel que soit le type de build :
 leurs `assert()` sont le test. Rien de `formal/` n'entre dans la bibliothèque ni n'est installé.
 
@@ -126,6 +129,12 @@ lecture relaxed, rien ne l'ordonne après le CAS de la passe, donc son `values_l
 l'ancien tampon -- celui que la passe vient de rendre -- et l'écriture tombe dans une mémoire
 libérée. L'acquire s'apparie avec le release de `steal_unmark()` et emporte le CAS avec lui.
 
+**La borne du balayage (`formal/rank_bound.c`).** Le compresseur balaie les drapeaux d'écrivains
+au-dessous du plus grand rang vu, et un thread peut prendre entre-temps un rang plus élevé ; le nombre
+d'écrivains de `writer_compressor.c` est fixe, il ne peut donc pas le voir. La borne doit être lue après
+la barrière lourde : lue avant, comme le faisait la bibliothèque, le drapeau du nouveau rang peut
+échapper au balayage alors que cet écrivain manque la marque (`MUT_BOUND_BEFORE_BARRIER`).
+
 ## 5. Le modèle du protocole 2 : compresseur contre flush
 
 `formal/compressor_flush.c` ajoute la section 5.4 par-dessus le protocole 1. NWRITERS écrivains (1
@@ -134,7 +143,8 @@ n° 2 voit la marque de la passe, direct sinon -- et un écrivain qui a différ�
 propre rang, comme la bibliothèque le fait au-delà du seuil d'arriéré : `announce_flush()`
 (incrément seq_cst, barrière), l'attente des voleurs sur `stealing_inflight_`, puis l'application
 exactement comme `lbd_equal_asynch` le fait : une écriture **simple** (« les flushes excluent les
-voleurs »), la confirmation après écriture, la boucle de reprise. La passe a ses deux regards sur
+voleurs » ; la bibliothèque la fait relâchée pour les types d'éléments de `relaxed_element.h`, que
+d'autres écrivains peuvent lire), la confirmation après écriture, la boucle de reprise. La passe a ses deux regards sur
 les flushs, la sortie anticipée après `hard_inflight_++` et le second regard après
 `stealing_inflight_++`. Une quatrième propriété rejoint les trois du protocole 1 : **P4**,
 l'écriture simple de l'application n'est jamais en course avec le parcours de la passe (la détection de
@@ -165,14 +175,19 @@ tomber après la lecture de la confirmation).
 `formal/reader_reclaim.c` transcrit la section 5.5 (`internal/read_reclaim.h`). Un chunk tenant un
 tampon tout à zéro ; NREADERS lecteurs (2 par défaut, 3 vérifiés) faisant chacun NREADS lectures
 pures (1 par défaut ; 2 et 3 exercent la règle « attendre que la séquence bouge, pas qu'elle soit
-paire »), à travers `ReadSection` comme `element_at()` : l'écriture impaire d'entrée et la
-barrière légère, `values_load()`, la lecture de l'élément, l'écriture paire de sortie (release).
+paire »), à travers l'annonce que font toujours les balayages du compresseur, et les lectures
+simples dans un build sans lectures optimistes (section 6.1) : l'écriture impaire d'entrée et sa
+barrière, `values_load()`, la lecture de l'élément, l'écriture paire de sortie (release).
 Une passe lancée en région vole le tampon (CAS vers la constante), attend la période de grâce
 comme `PassScope` -- barrière lourde, puis chaque slot, les impairs jusqu'à ce qu'ils bougent,
 puis le compteur de débordement -- et recycle le bloc, modélisé par une écriture de poison (la
 valeur qu'un autre chunk y mettrait) suivie du `free`. `OVERFLOW_READER` envoie un lecteur sur le
 chemin du compteur partagé d'un programme qui a plus de threads lecteurs que
-`CHUNK_READ_RECLAIM_SLOTS`. Les propriétés : un lecteur ne déréférence jamais un tampon libéré, ne
+`CHUNK_READ_RECLAIM_SLOTS`. `SLOT_HANDOFF` modélise les slots rendus : chaque lecteur prend le
+plus petit slot libre parmi `NSLOTS`, relève la marque haute que la passe parcourt, et rend le slot
+en se terminant, pour qu'un autre reprenne son numéro de séquence ; celui qui n'en trouve pas passe
+par le débordement. La boucle bornée sur la marque tient lieu de celle de la bibliothèque : écrite
+sans borne, GenMC signale une violation de vivacité sur une itération qui sort. Les propriétés : un lecteur ne déréférence jamais un tampon libéré, ne
 lit jamais une valeur que le chunk n'a jamais tenue, et la période de grâce se termine.
 
 | cas | attendu | verdict | exécutions |
@@ -180,6 +195,7 @@ lit jamais une valeur que le chunk n'a jamais tenue, et la période de grâce se
 | source, 2 lecteurs ; 3 lecteurs ; une lecture chacun, vivacité vérifiée | passe | passe | 25 ; 125 |
 | source, 2 lectures par lecteur ; 3 lectures ; 3 lecteurs × 2 lectures | passe | passe | 225 ; 1 089 ; 3 375 |
 | source, lecteur en débordement ; avec 2 lectures | passe | passe | 15 ; 90 |
+| `SLOT_HANDOFF` : 2 lecteurs, 1 slot ; 2 lectures ; 3 lecteurs, 2 slots | passe | passe | 68 ; 316 ; 8 868 |
 | `MUT_ENTER_RELAXED`, 2 lectures : l'écriture impaire d'entrée telle qu'elle était -- **F3** | échoue | **accès à une mémoire libérée** | 19 |
 | `MUT_ENTER_RELAXED`, 1 lecture : le trou demande des lectures enchaînées | passe | passe | 25 |
 | `MUT_WAIT_FOR_EVEN`, 2 lectures (l'issue de F3 côté passe, non retenue) | passe | passe | 169 |
@@ -188,6 +204,8 @@ lit jamais une valeur que le chunk n'a jamais tenue, et la période de grâce se
 | `MUT_LEAVE_RELAXED` : l'écriture paire de sortie relaxed au lieu de release | échoue | accès à une mémoire libérée | -- |
 | `SHAPE_ASYMMETRIC_NAKED` : le lecteur sans sa barrière (pas de `membarrier()`) | échoue | accès à une mémoire libérée | -- |
 | `MUT_OVERFLOW_NO_FENCE` : l'annonce de débordement telle qu'elle était -- **F4** | échoue | accès à une mémoire libérée | -- |
+| `MUT_HANDOFF_RELAXED` : le slot rendu et repris en relaxed (`--disable-ipr`) | échoue | accès à une mémoire libérée | -- |
+| `MUT_MARK_AFTER_ANNOUNCE` : la marque haute relevée après la barrière d'annonce | échoue | accès à une mémoire libérée | -- |
 
 Le protocole tient, toutes les mutations sont refusées, et les deux lignes marquées F3 et F4 sont
 la bibliothèque telle qu'elle était avant ce travail (section 8) : refusée telle qu'elle était,
@@ -222,7 +240,7 @@ protocole) :
 faux) : il passe, le bloc réemployé par le thread de la passe (8 exécutions) ou par un autre (13),
 GenMC 0.20 construit contre LLVM 19, 2026-11-27, tous les autres verdicts de `run_genmc.sh` conformes
 (110 cas). Son build natif (`formal/CMakeLists.txt`) tourne à chaque push, sur x86 et AArch64
-(`ctest -L formal`, ci.yml).
+(`ctest -L formal`, ci.yml) ; le job `genmc` de ci.yml lance aussi `run_genmc.sh`.
 
 ## 7. Le modèle du protocole 4 : lecteurs d'un motif contre réécritures de la case d'offset
 
@@ -237,7 +255,11 @@ vers une constante. Le modèle a un chunk de deux éléments au motif A plus 10 
 comme `element_at(offset, slot)` ; un écrivain qui matérialise le chunk depuis son motif et écrit
 les deux éléments ; une passe qui compresse le tampon vers sa CIBLE -- un autre motif, le même
 motif (le pointeur revient : un ABA), la première ou la seconde constante -- par l'écriture de la
-case puis le CAS, puis attend la période de grâce et recycle le tampon. L'écrivain et la passe ne
+case puis le CAS, puis attend la période de grâce et recycle le tampon ; une passe vers un motif
+attend d'abord les lecteurs. `TWO_PASSES` ajoute un second cycle (section 8.9) : la première passe
+rend le chunk égal à la seconde constante, l'écrivain le rematérialise et laisse le motif A plus
+20, et une seconde passe, sur son propre thread, le remet sur A pendant que la première est
+peut-être encore dans sa période de grâce. L'écrivain et la passe ne
 travaillent jamais en même temps sur le chunk : c'est le protocole 1, supposé acquis (la passe
 attend la marque de l'écrivain). La propriété : un lecteur rend une valeur que l'élément 1 a tenue
 à un moment, et n'accède jamais à la case en course avec une écriture non atomique ; les sections
@@ -248,20 +270,23 @@ de lecture et la libération du tampon sont vérifiées comme en section 6.
 | `values`, `slot` | `internal/chunk_base.h` `ChunkBase::values_` ; la `SecondValueRef<T>::slot` du chunk |
 | `read_element()` | `internal/chunk_base_inline.h` `element_at_unguarded(offset, slot)`, `read_block()`, `read_block_or_constant()` ; `internal/proxy_base_inline.h` `read_values_at()` ; `pattern_chunk.h` `Chunk::motif_offset()` |
 | `writer()` | `internal/zero_any_chunk_inline.h` `create_value()`, la branche motif |
-| `pass()`, un motif | `internal/pattern_chunk_inline.h` `block_clear_motif()` |
+| `pass()`, un motif | `internal/pattern_chunk_inline.h` `block_clear_motif()` ; sa première `wait_for_readers()` : `compress_motif_candidates()`, `compress_to_motif()` (dans un `PassScope`) |
 | `pass()`, une constante | `internal/second_value_chunk_base_inline.h` `block_clear_common()` (`reset_release()`) ; `internal/zero_any_chunk_inline.h` `find_or_register_second_value_release()` |
 
 | cas | attendu | verdict | exécutions |
 |---|---|---|---|
-| source : un autre motif ; le même motif ; première constante ; seconde constante | passe | passe | 23 chacun |
-| source, 3 lectures ; 2 lecteurs × 2 lectures ; 3 lecteurs | passe | passe | 287 ; 10 201 ; 12 167 |
-| `MUT_NO_RECHECK` : le lecteur tel que l'étape 2 l'a laissé -- **F5**, un autre motif ; première constante ; seconde constante | échoue | **violation de sûreté** (une valeur que le chunk n'a jamais tenue) | 2 |
+| source : un autre motif ; le même motif ; première constante ; seconde constante | passe | passe | 15 ; 15 ; 23 ; 23 |
+| source, 3 lectures ; 2 lecteurs × 2 lectures ; 3 lecteurs | passe | passe | 506 ; 12 544 ; 3 375 |
+| source, `TWO_PASSES` ; avec 2 lecteurs | passe | passe | 121 ; 14 285 |
+| `MUT_NO_RECHECK` : le lecteur tel que l'étape 2 l'a laissé -- **F5**, première constante ; seconde constante | échoue | **violation de sûreté** (une valeur que le chunk n'a jamais tenue) | 2 |
+| `MUT_NO_RECHECK`, un autre motif (la première exécution de F5) : l'attente de la passe motif le couvre désormais | passe | passe | 11 |
 | `MUT_NO_RECHECK`, le même motif : la case tient alors l'offset du nouvel état | passe | passe | 11 |
 | `MUT_SLOT_STORE_PLAIN` : l'écriture de la passe comme `reset()` et `set_from_array()` de `zero_any` -- **F5** | échoue | **course non atomique** | -- |
-| `MUT_SLOT_LOAD_RELAXED` : la relecture avec une lecture relaxed de la case | échoue | violation de sûreté | 17 |
-| `MUT_SLOT_STORE_RELAXED` : l'écriture de la case par la passe en relaxed | échoue | violation de sûreté | 17 |
+| `MUT_SLOT_LOAD_RELAXED` : la relecture avec une lecture relaxed de la case ; seconde constante ; `TWO_PASSES` | échoue | violation de sûreté | 17 ; 85 |
+| `MUT_SLOT_STORE_RELAXED` : l'écriture de la case par la passe en relaxed ; seconde constante | échoue | violation de sûreté | 17 |
 | `MUT_CAS_BEFORE_SLOT` : le pointeur basculé avant la réécriture de la case | échoue | violation de sûreté | 6 |
-| `MUT_NO_GRACE` : le tampon libéré sans période de grâce (calibration) | échoue | accès à une mémoire libérée | 1 |
+| `MUT_NO_MOTIF_WAIT`, `TWO_PASSES` : la passe motif sans sa première attente -- **F8** | échoue | **violation de sûreté** (5 + 30 = 35) | 111 |
+| `MUT_NO_GRACE` : le tampon libéré sans période de grâce (calibration) | échoue | accès à une mémoire libérée | 4 |
 
 Les mêmes verdicts sous IMM. L'argument de la note de conception contre ce danger ne tenait pas
 (section 8.6) : le modèle l'a trouvé en deux exécutions, et le source a été corrigé avant que la
@@ -365,9 +390,10 @@ de la passe dans un ordre unique avec les deux lectures, et le vérificateur tro
 store buffering -- le lecteur charge l'ancien tampon pendant que la passe lit le compteur à zéro et
 le libère. Sur AArch64 un `ldaddal` retient un `ldar` ultérieur derrière lui et sur x86 un RMW
 verrouillé est une barrière complète, donc, comme F3, le trou est celui du standard ; contrairement
-à F3 le correctif est gratuit : `light_fence()` après l'incrément, comme sur le chemin des slots
-(une barrière de compilateur sous `membarrier()`, une barrière sinon, sur un chemin qu'un programme
-n'emprunte qu'avec plus d'un millier de threads lecteurs). Appliqué ; `MUT_OVERFLOW_NO_FENCE` est la
+à F3 le correctif est gratuit : `announce_fence()` après l'incrément, comme sur le chemin des
+slots (une barrière `seq_cst` avec les lectures optimistes ; sans elles, une barrière de compilateur
+sous `membarrier()`, une barrière sinon), sur un chemin qu'un programme
+n'emprunte qu'avec plus d'un millier de threads lecteurs. Appliqué ; `MUT_OVERFLOW_NO_FENCE` est la
 ligne telle qu'elle était.
 
 ### 8.6 F5 : un lecteur de motif pouvait ajouter à son motif la case d'un autre état (corrigé avant publication)
@@ -397,8 +423,9 @@ l'offset est celui de l'état que les deux lectures encadrent, et la valeur est
 l'écriture de `block_clear_motif()`, déjà release) ; elles s'apparient à la lecture acquire du
 lecteur et portent ce que la passe a vu du tampon matérialisé, si bien qu'un lecteur qui voit la
 nouvelle case ne peut plus revoir l'ancien pointeur de motif (`MUT_SLOT_LOAD_RELAXED`,
-`MUT_SLOT_STORE_RELAXED`). L'ABA -- la passe qui recompresse vers le même motif -- est sans danger,
-avec ou sans relecture : le pointeur et la case décrivent alors ensemble le nouvel état. La case
+`MUT_SLOT_STORE_RELAXED`). L'ABA direct -- la passe qui recompresse vers le même motif -- est sans
+danger, avec ou sans relecture : le pointeur et la case décrivent alors ensemble le nouvel état.
+Un ABA qui passe par un autre état ne l'est pas : section 8.9. La case
 d'abord, le pointeur ensuite (section 6 de la note) reste indispensable (`MUT_CAS_BEFORE_SLOT`).
 
 Coût : sur le chemin de lecture d'un chunk motif seulement, une lecture acquire au lieu d'une
@@ -542,6 +569,39 @@ valeur (les clauses « discover » et « leave ») : une écriture de l'une des 
 mise en file sans lui. Une barrière sur son « non » serait payée par chaque écriture de données
 variées ; il est laissé tel quel.
 
+### 8.9 F8 : le pointeur de motif pouvait revenir en passant par une constante (corrigé)
+
+Trouvé à la lecture du source (l'audit de develop, 2026-12-18), puis modélisé. La relecture de la
+section 8.6 suppose qu'un pointeur vu deux fois signifie un seul état. Ce n'est pas vrai quand le
+chunk passe par un autre état et revient entre les deux lectures du lecteur :
+
+1. le lecteur lit le motif A (offset 10 dans la case) ;
+2. un écrivain matérialise le chunk et l'écrit ;
+3. la passe X le compresse vers une constante, la case à sa seconde valeur 30 (release), puis le
+   pointeur ; elle libère son claim, et n'attend les lecteurs que dans le destructeur de
+   `PassScope` ;
+4. le lecteur lit la case : 30 ;
+5. un écrivain matérialise la constante et laisse A plus 20 ;
+6. la passe Y, sur un autre thread, écrit 20 dans la case et remet le pointeur sur A ;
+7. le lecteur relit le pointeur : A. La relecture passe, et la lecture rend `A[1] + 30` = 35, là
+   où le chunk a tenu 15, 30, puis 25.
+
+Un lecteur optimiste n'est pas à l'abri non plus : sa relecture de l'époque peut précéder
+l'incrément de X, qui attend le destructeur de X, alors que le CAS de Y est déjà visible.
+
+La passe unique du modèle ne pouvait pas le voir ; `TWO_PASSES` ajoute le second écrivain et la
+seconde passe (section 7), et sans le correctif (`MUT_NO_MOTIF_WAIT`) le vérificateur trouve le
+35. Le correctif : une passe dans une région (`PassScope`) qui compresse vers un motif attend
+d'abord les lecteurs en cours -- une fois par lot dans `compress_motif_candidates()`, par chunk
+dans `compress_to_motif()`. Tout candidat est alors matérialisé et tenu par la passe : un lecteur
+qui a lu plus tôt le motif d'un candidat a fini avant que le pointeur puisse y revenir, et un
+lecteur optimiste voit l'époque que l'attente incrémente. Une passe entre régions n'a aucun
+lecteur à côté et n'attend pas. Avec l'attente, la relecture reste indispensable pour les passes
+vers une constante : les mutations sur l'ordre de la case de la section 7 tournent désormais sur
+cette cible.
+
+Coût : une période de grâce par passe en région qui compresse au moins un chunk vers un motif.
+
 ## 9. Limites
 
 - **Fidélité.** Le modèle est une réduction écrite à la main depuis le source : une ligne que le
@@ -550,9 +610,11 @@ variées ; il est laissé tel quel.
   un modèle qui ne prouve rien.
 - **Bornes.** Jusqu'à 5 écrivains (protocole 1 ; 3 pour le protocole 2, chacun avec son flush ;
   3 lecteurs et 3 lectures chacun pour le protocole 3 ; 3 lecteurs, ou 2 lecteurs de 2 lectures,
-  et une matérialisation puis une compression pour le protocole 4), un chunk, une passe, une écriture chacun
-  (5 écrivains avec matérialisation : 9 637 exécutions, 7 s). Un bug qui demande deux
-  passes ou un chunk recyclé deux fois est hors champ.
+  et une matérialisation puis une compression pour le protocole 4, ou deux cycles avec
+  `TWO_PASSES`), un chunk, une passe, une écriture chacun (5 écrivains avec matérialisation :
+  9 637 exécutions, 7 s). Hormis les cas `TWO_PASSES` du protocole 4 et de la
+  restitution de la file (section 8.7), un bug qui demande deux passes ou un
+  chunk recyclé deux fois est hors champ.
 - **`membarrier()`.** Aucun modèle mémoire de langage ne l'a. Le vérificateur vérifie la forme
   symétrique ; l'asymétrique repose sur la section 4.2 et sur le contrat de `membarrier(2)`. GenMC
   traite aussi `atomic_signal_fence()` comme une barrière de thread, donc la barrière de
@@ -565,5 +627,5 @@ variées ; il est laissé tel quel.
 
 ## 10. Prochaines étapes
 
-- Dartagnan sur les trois mêmes fichiers, sous le modèle AArch64 officiel : la dernière limite
+- Dartagnan sur les modèles des protocoles, sous le modèle AArch64 officiel : la dernière limite
   ci-dessus tombe pour la machine que vise la bibliothèque.

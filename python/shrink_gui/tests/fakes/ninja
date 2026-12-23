@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright 2026 CEA (www.cea.fr)
+# SPDX-License-Identifier: Apache-2.0
 # Fake ninja -C DIR [-f MANIFEST] -n TARGETS...: work to do when DIR holds a file
 # STALE, only the build stamp's when it holds STAMP (HEAD moved). Without -f, as the real one on build.ninja when CMake's glob check is due
 # (always, with CONFIGURE_DEPENDS): that step, and nothing about the targets.

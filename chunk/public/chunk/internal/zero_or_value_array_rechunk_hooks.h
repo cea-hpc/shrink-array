@@ -23,7 +23,7 @@
  *
  * @details Like RechunkHooks for zero, but zero_or_value overrides all SIX hooks: it
  *          resolves array_id from the registry, carries the array-level second
- *          value across the swap, and re-owns its array_info_map_ entry. They run
+ *          value across the swap, and refreshes its array_info_map_ record. They run
  *          only under RechunkSupport<Derived, true>::rechunk_to(); the static
  *          specialisation keeps the signatures as no-ops so zero_or_value::Array's
  *          using-declarations stay valid in both modes.
@@ -68,9 +68,9 @@ class RechunkHooks<Derived, true>
     void rechunk_drop_candidates();
 
     /**
-     * @brief Drain the reuse free-list of the target geometry.
-     * @param target_size the chunk size the array is moving to
-     * @details The buffers parked there were sized for an older geometry.
+     * @brief Drain the reuse free-list of one geometry.
+     * @param target_size the chunk size the array is moving to, then, at the end of
+     *        rechunk_to(), the one it left
      */
     void rechunk_drain_reuse_list(unsigned int target_size) const
     {
@@ -95,12 +95,13 @@ class RechunkHooks<Derived, true>
     bool rechunk_swap_identity(Derived& tmp);
 
     /**
-     * @brief Re-own the array_info_map_ entry after the identity swap.
+     * @brief Refresh the array_info_map_ record after the identity swap.
      * @param tmp   scratch array the storage came from
      * @param state value returned by rechunk_capture_state()
-     * @details Re-points the shared entry at the SURVIVOR's array_info member, so
-     *          that tmp's destructor does not erase an entry the survivor still
-     *          needs -- see zero_or_value::Array's destructor, second warning.
+     * @details Copies tmp's (second_value, second_index) into this array's mirror,
+     *          refreshes the value's array_info_map_ record (a copy: no lifetime tie
+     *          to either array), then re-reads both arrays' registry mirrors after
+     *          the swap.
      */
     void rechunk_reown_after_swap(Derived& tmp, InT<value_type> state);
 

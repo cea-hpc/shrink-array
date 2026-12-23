@@ -20,24 +20,19 @@
  * @file proxy_base_inline.h
  * @brief Out-of-line definitions of ProxyBase and ProxyBaseFastCompPolicy.
  *
- * Holds the parts of the proxy write engine that are too large to sit in the
- * class body, and the free helpers they use. Three concerns live here:
+ * Holds the parts of the proxy write engine too large for the class body, and their
+ * helpers:
  *
- *  - **compression bookkeeping**: queue_as_candidate() and its async /
- *    sentinel variants, which flag a chunk as a compression candidate exactly
- *    once and push it onto the per-thread candidate list;
- *  - **the write engine**: write_with_optional_lock_impl(), the Dekker
- *    handshake against the compressor, its slow path, and the deferred-write
- *    enqueue path it falls back to;
- *  - **the arithmetic / bitwise compound assignments**, each in a sync flavour
- *    and an async one replayed later from a deferred op.
+ *  - **compression bookkeeping**: queue_as_candidate() and its variants, which push a
+ *    chunk onto the per-thread candidate list exactly once;
+ *  - **the write engine**: write_with_optional_lock_impl(), the Dekker handshake against
+ *    the compressor, its slow path and the deferred-write enqueue;
+ *  - **the arithmetic / bitwise compound assignments**, each with a sync body and an
+ *    async one replayed from a deferred op.
  *
- * The declarations, with their public contract, are in proxy_base.h; the blocks
- * below document what each definition actually does. Most of them exist in two
- * shapes selected by `chunk_config::use_fast_block_compression`: the OpenMP
- * engine with its handshake and deferrals, and a serial path that just runs the
- * write body.
- *
+ * The public contract is in proxy_base.h. Most definitions have two shapes selected by
+ * `chunk_config::use_fast_block_compression`: the threaded engine (OpenMP or std), and a
+ * serial path that just runs the write body.
  * @see proxy_base.h, compression_manager.h, write_compress_sync_policy.h
  */
 
@@ -75,10 +70,7 @@ namespace shrink_array
 /**
  * @brief Appends one chunk to a compression-candidate list, whatever its tuple shape.
  *
- * The candidate lists are tuples of either 3 or 4 fields depending on the
- * build: the 4-field form also carries the chunk geometry, needed once the
- * geometry is dynamic. This helper picks the right emplace_back() so no call
- * site has to know which shape is in use.
+ * The tuples have 3 or 4 fields: the 4-field form carries the chunk's ChunkElems.
  *
  * @param vec       Destination candidate list.
  * @param chunk     Chunk being queued (may be a null sentinel).
@@ -100,47 +92,11 @@ void push_candidate(Vec& vec, ChunkPtr chunk, int chunk_index, int array_id, Chu
     }
 }
 
-// ============================================================================
-// Helper function to call get_array_id with the correct signature
-// ============================================================================
-
-/**
- * @brief Resolves the table number of a chunk from an async (replay) context.
- *
- * Proxy families differ in how they find that number: Proxy looks it up from
- * the array pointer, so it takes both the context and the pointer; a proxy that
- * already carries the number needs the context alone.
- *
- * @param ctx   Deferred-operation context being replayed.
- * @param proxy Proxy rebuilt from that context.
- * @param ptr     Array pointer recorded at enqueue time.
- * @return The table number of the chunk.
- *
- * @note The detection probes the SYNCHRONOUS `get_array_id(p)`: having the
- *       pointer-keyed sync lookup identifies the family that also provides the
- *       two-argument async one. Only Proxy reaches this helper, so the
- *       one-argument branch is never instantiated (no `get_array_id_async(ctx)`
- *       overload exists for it).
- */
-template <typename ProxyT>
-constexpr int get_array_id_async_helper(auto* ctx, const ProxyT& proxy, auto ptr) noexcept
-{
-    if constexpr (requires { proxy.get_array_id(ptr); })
-    {
-        return proxy.get_array_id_async(ctx, ptr);
-    }
-    else
-    {
-        return proxy.get_array_id_async(ctx);
-    }
-}
-
 /**
  * @brief Arms the "already queued" flag pointer from a replay context.
  *
- * Async counterpart of bind_candidate_flag(): the
- * (array_id, chunk_index) pair comes from the recorded context instead of the live
- * array, since the replay may run long after the write was issued.
+ * Async counterpart of bind_candidate_flag(): (array_id, chunk_index) come from the
+ * recorded context, not from the live array.
  *
  * @param ctx Deferred-operation context carrying array_id and chunk_index.
  */
@@ -159,11 +115,8 @@ void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::bind_candidate_flag_a
 /**
  * @brief Flags this chunk as a compression candidate on a caller-supplied list.
  *
- * The per-chunk flag is claimed with a CAS, so exactly one writer pushes the
- * chunk: the list never holds a duplicate. Losing the CAS is normal while the
- * chunk waits in the list.
- *
- * Serial builds do nothing here — the whole body is OpenMP-only.
+ * The per-chunk flag is claimed with a CAS, so the list never holds a duplicate. Losing
+ * the CAS is normal while the chunk waits in the list. Threaded builds only.
  *
  * @param vec_tuple Candidate list to push onto.
  * @pre `candidate_flag_` is armed, i.e. set_info_on_chunk()
@@ -185,15 +138,14 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
                                        &chunk_, elem_offset_, chunk_index_, array_id_);
             }
         }
-        // The queue flag's protocol (queue_flag.h): free -> queued pushes; a
-        // flag being handed back by its pass is noted for that pass instead.
+        // queue_flag.h: free -> queued pushes; a flag being handed back by its pass is
+        // noted for that pass.
         if (queue_flag::try_queue(*candidate_flag_))
         {
             if constexpr (build_config::is_debug)
             {
-                // array_id is never reused (every array and re-chunk takes the next
-                // one): do not check it against a fixed ceiling. The bounds are the
-                // flag table's: its outer size, and this array's row.
+                // array_id is bounded by the arrays alive at once (array_ids.h), not by a
+                // constant: check against the flag table's sizes.
                 const auto& flags = FastCompPolicy::candidate_flags;
                 if (chunk_index_ < 0 || array_id_ < 0 || static_cast<std::size_t>(array_id_) >= flags.size() ||
                     static_cast<std::size_t>(chunk_index_) >= flags[static_cast<std::size_t>(array_id_)].size())
@@ -213,9 +165,8 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
         }
         else if constexpr (chunk_config::stats)
         {
-            // CHUNK_STATS: flag ALREADY 1, normal while the chunk waits in the list.
-            // mark_refused growing while mark_ok stays flat means the flag is not
-            // reset after the compression sweep.
+            // CHUNK_STATS: mark_refused growing while mark_ok stays flat means the flag
+            // is not reset after the compression sweep.
             inc_chunk_mark_refused<ChunkT>();
         }
     }
@@ -224,13 +175,9 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
 /**
  * @brief Flags this chunk as a compression candidate on this thread's own list.
  *
- * Same once-only CAS discipline as the vec_tuple overload, with two differences:
- * the destination list is looked up from the calling thread's rank, and a
- * relaxed load short-circuits the CAS when the chunk is already flagged (the
- * common case; the load is an order of magnitude cheaper than the CAS).
- *
- * Only compiled under `chunk_config::use_fast_block_compression`; the serial
- * fallback below it uses plain accesses instead of atomics.
+ * As the vec_tuple overload, but the list is that of the calling thread's rank. Without
+ * `use_fast_block_compression` (serial builds), plain accesses replace the CAS. Nothing
+ * without chunk_config::write_marking.
  *
  * @pre `candidate_flag_` is armed (checked under
  *      `build_config::any_check`).
@@ -238,6 +185,10 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
 template <typename Derived, typename T, typename ChunkT>
 void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
 {
+    if constexpr (!chunk_config::write_marking)
+    {
+        return; // the pass lists the chunks itself (CompressCandidates::list_materialised())
+    }
     if constexpr (chunk_config::use_fast_block_compression)
     {
         if constexpr (build_config::any_check)
@@ -310,14 +261,12 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
 /**
  * @brief Rebuilds a fully armed proxy from a recorded deferred-write context.
  *
- * A deferred op cannot keep the original proxy alive, so the replay recreates
- * one and restores everything the write body needs: chunk index, table number,
- * second-value info, and the compression flag pointer. Which of those steps
- * apply is decided per proxy type with `requires`, since zero::Proxy, zero_or_value::Proxy and
- * zero_any::Proxy do not all carry the same state.
+ * A deferred op cannot keep the original proxy alive, so the replay restores chunk index,
+ * table number, second-value info and candidate flag pointer; which apply is decided per
+ * proxy type with `requires`.
  *
- * The frozen geometry is restored too: chunk_size() must not read it back from
- * `ptr_on_array`, which may point at an array destroyed since the enqueue.
+ * The geometry frozen at enqueue is restored too: `ptr_on_array` may point at an array
+ * destroyed since.
  *
  * @tparam ProxyT    Proxy type to rebuild.
  * @tparam Ctx       Context type recorded at enqueue time.
@@ -343,14 +292,14 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
         proxy.BaseSpec::set_info_second_value_idx_from_key(ctx->ptr_on_array);
     }
 
-    // A probe fails open: for the zero_any family, whose replayed proxy NEEDS its table
-    // number (its second-value slot is found through it), a false probe is a build
-    // error, not a proxy left at array_id -1 (a null second-value slot at replay).
+    // A probe fails open: for the zero_any family, whose replayed proxy needs its table
+    // number (its second-value slot is found through it), a false probe is a build error,
+    // not a null slot at replay.
     static_assert(
         !is_zero_any_family_v<ChunkT> || requires(ProxyT probe) { probe.set_array_id(0); },
         "make_proxy_with_info: a zero_any proxy's set_array_id(int) must be reachable from here "
         "(it is private: the proxy befriends ::shrink_array::ProxyBaseFastCompPolicy)");
-    if constexpr (requires(ProxyT probe) { probe.set_array_id(0); })
+    if constexpr (requires(ProxyT candidate) { candidate.set_array_id(0); })
     {
         proxy.set_array_id(ctx->array_id);
     }
@@ -368,84 +317,28 @@ ProxyT ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::make_proxy_with_inf
 }
 
 /**
- * @brief Flags a chunk as a compression candidate from a replayed deferred op.
- *
- * Async counterpart of queue_as_candidate(): everything it needs — chunk,
- * offset, chunk index, array pointer — is read from the context rather than
- * from the proxy's own state, because the write is being applied long after it
- * was issued. Same once-only CAS discipline, same relaxed-load fast path.
- *
- * zero_or_value keeps its candidates in a context-dependent list, hence the
- * `IsZeroOrValue` branch on which per-thread list to push onto.
- *
- * @param ctx  Deferred-operation context being replayed.
- */
-template <typename Derived, typename T, typename ChunkT, bool Enabled>
-void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::queue_as_candidate_async(auto* ctx) const
-{
-    auto&     chunk       = ctx->chunk;
-    const int elem_offset = ctx->elem_offset;
-
-    using ProxyType = std::remove_cvref_t<decltype(derived())>;
-
-    std::atomic<T*>& atomic_values = chunk.values;
-    ProxyType        proxy(atomic_values, elem_offset, chunk);
-
-    const int array_id = get_array_id_async_helper(ctx, proxy, ctx->ptr_on_array);
-
-    auto& flag = Derived::candidate_flags[array_id][ctx->chunk_index];
-
-    // The queue flag's protocol (queue_flag.h): a relaxed probe, then the CAS.
-    if (queue_flag::try_queue(flag))
-    {
-        const int thr = get_thr_rank_fast();
-
-        auto& vec = [&]() -> auto&
-        {
-            if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
-            {
-                return derived().candidates_of_thread_async(ctx, thr);
-            }
-            else
-            {
-                return derived().candidates_of_thread(thr);
-            }
-        }();
-
-        internal::ArrayUsers<ChunkT>::note(array_id, thr); // a replay queues on the replaying rank
-        push_candidate(vec, &ctx->chunk, ctx->chunk_index, array_id, derived().chunk_size());
-        if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
-        {
-            Derived::note_candidate_pushed(vec); // the threshold test (zero_or_value::Proxy trigger)
-        }
-    }
-}
-
-/**
  * @brief Runs a write body against the compressor, or reports that it must be deferred.
  *
- * The engine every proxy write funnels through. It tries to take a fast path
- * where the write happens in place, and returns true when it could not: the
- * caller must then re-issue the write as a deferred operation (see
- * enqueue_deferred_write() / enqueue_async_arithmetic()).
+ * Every proxy write goes through it. Returns true when the write could not be done in
+ * place: the caller must re-issue it as a deferred op (enqueue_deferred_write() /
+ * enqueue_async_arithmetic()).
  *
  * Under `chunk_config::use_fast_block_compression` it goes, in order:
+ *  -# **no pass next to the writes** (`chunk_config::concurrent_passes` false) — apply
+ *     directly and return;
  *  -# **flush replay** — already inside a drain, apply directly and return;
- *  -# **cross-rank drain and own-replay exclusion** — materialise foreign
- *     pending ops on this offset, and hold our own rank lock so no concurrent
- *     replay of our queued ops can run behind our back;
- *  -# **Dekker handshake** with the compressor (announce, fence, re-check),
- *     then the write body itself, then end_write; after that, either the
- *     compression trigger, or -- if the trigger had flagged this rank's list
- *     as dangerous -- a compression pass, driven here, after the write;
- *  -# **slow path** whenever a compressor is in flight: return true so the
- *     caller defers the write; a dangerous rank drives its compression pass
- *     on the way out, the others just leave.
+ *  -# **cross-rank drain and own-replay exclusion** — materialise foreign pending ops on
+ *     this offset, and hold our own rank lock against replays of our queued ops;
+ *  -# **Dekker handshake** with the compressor (announce, fence, re-check), the write
+ *     body, end_write; then the compression trigger, or a compression pass if this
+ *     rank's list was flagged dangerous;
+ *  -# **slow path** when a compressor is in flight: return true so the caller defers the
+ *     write; a dangerous rank drives its compression pass on the way out.
  *
  * Without fast block compression the body simply runs, plus a zero_any-only
  * sequential compression trigger (see the inline note).
  *
- * Each step's correctness argument is kept inline next to the code.
+ * Each step's correctness argument is inline next to the code.
  *
  * @tparam WriteCallable Callable performing the actual store.
  * @tparam LbdInfo      Callable arming the per-chunk bookkeeping beforehand.
@@ -460,14 +353,22 @@ template <typename WriteCallable, typename LbdInfo>
 ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&          write_body,
                                                              [[maybe_unused]] LbdInfo lbd_info) noexcept
 {
-    if constexpr (chunk_config::use_fast_block_compression)
+    if constexpr (chunk_config::use_fast_block_compression && !chunk_config::concurrent_passes)
+    {
+        // No pass runs next to a write (config.h, embedded_compression): nothing to
+        // announce, wait for or defer. The body queues the chunk it may have made
+        // uniform; compress_all() drains the queues between the regions.
+        lbd_info();
+        std::forward<WriteCallable>(write_body)();
+        return false;
+    }
+    else if constexpr (chunk_config::use_fast_block_compression)
     {
         lbd_info(); // common initialization required for fast-path
 
         // ─── Flush replay: apply DIRECTLY, never re-defer ────────────────────
-        // Inside a flush drain (begin_flush held, hard compressors drained) no
-        // compressor can steal values. Do not consult the gate here: a replayed
-        // op would re-enqueue itself forever under sustained compression.
+        // Inside a flush drain no compressor can steal values. Do not consult the gate: a
+        // replayed op would re-enqueue itself forever under sustained compression.
         if (compression_mgr.in_flush_replay) [[unlikely]]
         {
             std::forward<WriteCallable>(write_body)();
@@ -475,23 +376,19 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         }
 
         // ─── Cross-rank direct-write guard ──────────────────────────────────
-        // A pending op enqueued by ANOTHER rank at this offset would replay
-        // AFTER our write and clobber it (regions remap thread->rank, so
-        // different ranks may write the same element in successive regions).
-        // Own-rank pending is safe (a same-offset own op is erased by the WAW
-        // guard below) and keeps the bulk-init fast path cheap. The drain runs
-        // HERE, before begin_write, so it is never re-entrant. It also covers
-        // the deferred-ENQUEUE path below: same-offset ops on different ranks
-        // replay in arbitrary order, so the foreign one is materialised first.
+        // A pending op of another rank at this offset would replay after our write and
+        // clobber it (regions remap thread->rank). Own-rank pending is safe: the WAW
+        // guard below retires it. The drain runs here, before announce_write, so it is not
+        // re-entrant. It also covers the deferred-enqueue path: same-offset ops on
+        // different ranks replay in arbitrary order.
         //
         // ─── Own-pending replay exclusion ───────────────────────────────────
-        // No replay may be IN FLIGHT on a chunk while a thread direct-writes it.
-        // OUR own pending ops (other offsets) can be replayed concurrently by
-        // another thread's gate/stage-2 walk, and a replay bypasses the Dekker
-        // (in_flush_replay): the two writers would be mutually invisible. Every
-        // replayer of rank r's ops holds xflush_lock_rank[r], so holding OUR
-        // rank lock for the write excludes them WITHOUT draining anything
-        // (owner-recursive, uncontended; the enqueue path takes it anyway).
+        // No replay may be in flight on a chunk while a thread direct-writes it. Our own
+        // pending ops (other offsets) can be replayed by another thread's walk, and a
+        // replay bypasses the Dekker (in_flush_replay): the two writers would not see
+        // each other. Every replayer of rank r's ops holds xflush_lock_rank[r], so
+        // holding our rank lock for the write excludes them without draining anything
+        // (owner-recursive, uncontended).
         [[maybe_unused]] int own_replay_excl_rank = -1;
         // Read once here, reused by the WAW guard below: see there.
         [[maybe_unused]] bool entry_pending = false;
@@ -512,8 +409,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 }
             }
         }
-        // Releases the rank's enqueue lock once: not copyable nor movable (a
-        // copy would release it twice).
+        // Releases the rank's enqueue lock once: neither copyable nor movable.
         struct OwnReplayExclGuard
         {
             explicit OwnReplayExclGuard(int r) noexcept : rank(r) {}
@@ -534,25 +430,20 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         const OwnReplayExclGuard own_replay_excl_guard{own_replay_excl_rank};
 
         // ─── Check #1: pure optimisation, not correctness ───────────────────
-        // A probe of the gate (must_defer_write) before touching begin_write's
-        // cache line: if a compression is clearly in flight, wait it out or
-        // take the slow path without contending the per_thread_writing[thr]
-        // line the compressor is busy-waiting on. Reloaded only after a wait.
+        // Probe the gate (must_defer_write) before touching the writer flag's cache line:
+        // if a pass has marked the chunk, wait it out or take the slow path without
+        // contending the per_thread_writing[thr] line the compressor busy-waits on.
         //
-        // A stale read here is safe: check #2, after announce_write, is the one
-        // the handshake's ordering covers -- and must be a fresh load, never
-        // this value reused.
+        // A stale read here is safe: check #2, after announce_write, is the one the
+        // handshake's ordering covers, and must be a fresh load.
         //
-        // The gate is a parked compressor or a pass having THIS chunk marked
-        // (ChunkBase::steal_mark_); without the marks, any hard compression in
-        // flight. Do NOT gate on "a slow-path driver is running" (every writer
-        // would defer for someone else's whole flush-and-try) nor on "MY list
-        // is dangerous" (the rank's own perform_compression() would replay the
-        // write under a flush announce that makes every other start() yield:
-        // a circular regime in which nothing compresses). A dangerous rank
-        // WRITES and drives its pass after end_write; only a compressor in
-        // flight defers a write, after a bounded wait (no flag is held here,
-        // so waiting shuts no window; see wait_out_compressor).
+        // The gate is this chunk's steal mark. Do not gate on "a slow-path driver is
+        // running" (every writer would defer for someone else's flush) nor on "my list is
+        // dangerous" (the rank's perform_compression() would replay the write under a flush
+        // announce that makes every other start() yield: nothing compresses). A dangerous
+        // rank writes and drives its pass after end_write; only a pass that has marked the
+        // chunk defers a write, after a bounded wait (wait_out_compressor; no flag is held
+        // here).
         bool gate_closed = compression_mgr.must_defer_write(chunk_);
         if (gate_closed) [[unlikely]]
         {
@@ -560,8 +451,8 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             gate_closed = compression_mgr.must_defer_write(chunk_);
         }
 
-        // TEST KNOB (test_hooks.h, force_defer_every): one write in N takes the
-        // deferred exit, alternately at check #1 and #2. 0 unless a harness set it.
+        // TEST KNOB (test_hooks.h, force_defer_every): one write in N takes the deferred
+        // exit, alternately at check #1 and #2. 0 unless a harness set it.
         const int  forced        = test_hooks::forced_deferral();
         const bool force_defer_1 = forced == 1;
         const bool force_defer_2 = forced == 2;
@@ -571,11 +462,10 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             const int thr = get_thr_rank_fast();
 
             // ─── Dekker handshake ───────────────────────────────────────────
-            // (1)+(2) announce_write = OUR flag, ordered before the loads
-            // below: plain store + compiler barrier under the asymmetric
-            // handshake (the compressor's membarrier() does the rest), seq_cst
-            // store + fence under the symmetric one. Both arguments live in
-            // write_compress_sync_policy.h.
+            // (1)+(2) announce_write = our flag, ordered before the loads below: plain
+            // store + compiler barrier under the asymmetric handshake (the compressor's
+            // membarrier() does the rest), seq_cst store + fence under the symmetric one.
+            // Arguments in write_compress_sync_policy.h.
             WriteCompressSyncPolicy<Derived>::announce_write(thr, &chunk_);
 
             // ─── Invariant: our flag must be observably set ─────────────────
@@ -588,12 +478,10 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 }
             }
 
-            // (3) check THEIR flag -- the chunk's steal mark (acquire), or
-            //     hard_inflight_ without the marks: a FRESH load, after the
-            //     announce. If it does not see the gate closed, the
-            //     compressor's scan of per_thread_writing[thr] sees our flag
-            //     and spins -- see announce_write() for why, in either
-            //     handshake shape.
+            // (3) check their flag -- the chunk's steal mark (acquire): a fresh load,
+            //     after the announce. If it does not see the gate closed, the compressor's
+            //     scan of per_thread_writing[thr] sees our flag and spins (see
+            //     announce_write()).
             if (!force_defer_2 && !compression_mgr.must_defer_write(chunk_)) [[likely]]
             {
                 // Dekker established: no compressor mutates chunk.values until
@@ -614,13 +502,10 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 }
 
                 // ─── WAW guard ───────────────────────────────────────────────
-                // Writes do not flush, so an OLDER deferred op for THIS offset
-                // may sit on our own rank: discard it before the direct store,
-                // else a later replay clobbers the fresh value. threaded keeps
-                // the branch un-instantiated in serial builds (OpenMP-only
-                // machinery). entry_pending is enough as a first test: only this
-                // rank's own thread enqueues on it, so no own op can have
-                // appeared since the entry read found the chunk clear.
+                // Writes do not flush, so an older deferred op for this offset may sit on
+                // our rank: apply it and take it off the queue before the store, else its
+                // replay clobbers the fresh value. entry_pending suffices as a first test:
+                // only this thread enqueues on this rank.
                 if constexpr (build_config::threaded)
                 {
                     if (entry_pending && chunk_.pending_any()) [[unlikely]]
@@ -646,12 +531,10 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 WriteCompressSyncPolicy<Derived>::end_write(thr);
 
                 // ─── Compression pass, AFTER the write ───────────────────────
-                // The trigger flags the rank's list once it crosses the
-                // threshold; the rank's next write -- this one -- drives
-                // perform_compression() after its store and end_write. The pass
-                // runs the rank's flush_deferred() (announces nothing when empty),
-                // then start(), whose parked hard_inflight_ steers the other
-                // writers away. One driver per threshold crossing.
+                // The trigger flags the rank's list at the threshold; this write, the
+                // next one, drives perform_compression() after its store and end_write.
+                // The pass runs the rank's flush_deferred(), marks its chunks, which steers
+                // the other writers away from them, then calls start().
                 if (compression_mgr.is_dangerous_list(thr)) [[unlikely]]
                 {
                     compression_mgr.run_slow_path([&] { derived().perform_compression(); });
@@ -659,11 +542,9 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
                 else
                 {
                     // ─── Backlog drain, fast-path side ──────────────────────
-                    // Ops deferred while a compressor was in flight are drained
-                    // once the backlog crosses the threshold -- from here, with
-                    // no compressor in the way, rather than from the deferred
-                    // path (see to_be_queued_for_deferred_processing). One TLS
-                    // load when the rank holds nothing.
+                    // Ops deferred while a compressor was in flight are drained past the
+                    // threshold from here: the deferred path does not drain next to a
+                    // stealing compressor (to_be_queued_for_deferred_processing).
                     if constexpr (build_config::threaded)
                     {
                         if (CompressionManagerType::thread_may_have_ops_own()) [[unlikely]]
@@ -681,8 +562,8 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
 
             const ScopedRingLog<EventCode::begin_slow_path, EventCode::end_slow_path> slow_log;
 
-            // Check #2 failed: a compressor slipped in between check #1 and
-            // begin_write. Release our flag, then defer the write.
+            // Check #2 failed: a compressor marked the chunk between check #1 and
+            // announce_write. Release our flag, then defer the write.
             WriteCompressSyncPolicy<Derived>::end_write(thr);
 
             // ─── Invariant after end_write on slow-path-via-check#2 ────────
@@ -700,8 +581,8 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
             return true;
         }
 
-        // Check #1 failed: a compressor is in flight. No end_write: begin_write
-        // was never called, and the store would dirty a contended line.
+        // Check #1 failed: no end_write, as announce_write was not called and the store
+        // would dirty a contended line.
         if constexpr (build_config::any_check)
         {
             using Policy  = WriteCompressSyncPolicy<Derived>;
@@ -718,20 +599,17 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
     }
     else
     {
-        // Non-OMP path: execute the write directly. Nothing else would fire
-        // block compression in sequential builds, so drive it here;
-        // perform_compression() self-checks the threshold (size > szm/2).
         std::forward<WriteCallable>(write_body)();
 
-        // The zero_any family only: its compression algorithm is identical in
-        // OMP and non-OMP. zero/zero_or_value have distinct non-OMP paths and
-        // must NOT be triggered here.
+        // zero_any's serial build queues its candidates as the threaded one does, and
+        // nothing else fires its compression pass: drive it here (perform_compression()
+        // checks the threshold itself, size > szm/2). zero and zero_or_value count their
+        // constants instead and must not be triggered here.
         if constexpr (build_config::not_threaded && is_zero_any_family_v<ChunkT>)
         {
-            // Skip during rechunk_refill / flush replay (in_flush_replay): the refill
-            // materialises a chunk here and RAW-fills it right after; compressing it in
-            // between frees the fresh block, and the raw-fill writes a freed block
-            // (slab free-list corruption). Mirrors the OMP path's early return.
+            // Skipped during rechunk_refill / flush replay (in_flush_replay): the refill
+            // materialises a chunk and raw-fills it; compressing in between frees the
+            // fresh block, and the fill writes a freed block (slab free-list corruption).
             if (!compression_mgr.in_flush_replay)
             {
                 derived().perform_compression();
@@ -744,10 +622,9 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
 /**
  * @brief Chunk geometry seen by this proxy, in elements.
  *
- * Reads the live geometry from the array on a direct write, but returns the
- * value frozen at enqueue time on a deferred replay, where `ptr_on_array` may
- * already be dangling. Geometry is immutable after construction, so the two
- * sources always agree.
+ * Reads the live geometry from the array, or the value frozen at enqueue on a deferred
+ * replay, where `ptr_on_array` may be dangling. rechunk_to() flushes the array's
+ * deferred writes first: a replay uses the geometry in force at its enqueue.
  *
  * @return The number of elements per chunk.
  */
@@ -765,8 +642,7 @@ unsigned int ProxyBase<Derived, T, ChunkT>::chunk_size() const noexcept
 
 /// @details The array's size cell, which the pass reads (ChunkElems::at()). The replay
 ///          path (chunk_size_frozen_ armed) does not read ptr_on_array_: its chunk is
-///          scanned whole, as before -- a partial last chunk then folds at its next
-///          queueing by a write.
+///          scanned whole, and a partial last chunk folds at its next queueing by a write.
 template <typename Derived, typename T, typename ChunkT>
 ChunkElems ProxyBase<Derived, T, ChunkT>::candidate_elems() const noexcept
 {
@@ -790,10 +666,10 @@ unsigned int ProxyBase<Derived, T, ChunkT>::alloc_key() const noexcept
 /**
  * @brief Queues a write for later replay on the calling thread's rank.
  *
- * Marks the chunk dirty on its array, allocates the operation from the pool,
- * pushes it onto the rank's queue and records the enqueue with the compression
- * manager (which is what makes `pending_any()` / `foreign_pending()` see it).
- * The queue is drained by the phase transitions of phases.h.
+ * Marks the chunk dirty, allocates the op from the pool, pushes it onto the rank's queue
+ * and records the enqueue with the compression manager (seen by `pending_any()` /
+ * `foreign_pending()`). A read of the element, the backlog threshold, a pass of this rank
+ * or the end of the phase drains it.
  *
  * @tparam CtxType    Context type holding the write location and operands.
  * @tparam LambdaBody Callable replaying the write from that context.
@@ -804,12 +680,11 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
 {
     // This const guards the proxy, not the array: enqueueing marks the array's
     // dirty bitset now, the write itself replays at the phase end.
-    auto* arr = const_cast<ArrayChunkForT<ChunkT>*>(ptr_on_array_); // NOSONAR(cpp:S859)
+    auto* const arr = const_cast<ArrayChunkForT<ChunkT>*>(ptr_on_array_); // NOSONAR(cpp:S859)
     arr->mark_chunk_dirty(ctx->chunk_index);
     inc_chunk_gate_deferred<ChunkT>();
 
-    // The moment the protocol matters: this write is about to be parked in a
-    // per-thread queue that only the phase end drains. See phase_guard.h.
+    // This write may stay in a per-thread queue until the phase end (phase_guard.h).
     phase_guard::check_write(&chunk_, static_cast<long>(ctx->elem_offset));
 
     const int thr_rank = get_thr_rank_fast();
@@ -817,8 +692,8 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
     // This rank now holds a write of that array: its teardown must drain it.
     internal::ArrayUsers<ChunkT>::note(ctx->array_id, thr_rank);
 
-    using OpType = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
-    auto* op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);
+    using OpType       = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
+    auto* const op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);
 
     chunk_.to_be_queued_for_deferred_processing(thr_rank, ctx->elem_offset, op_ptr);
     CompressionManagerType::record_enqueue_deferred(thr_rank, ctx->chunk);
@@ -827,18 +702,16 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
 /**
  * @brief Defers a compound arithmetic operation that the fast path refused.
  *
- * Captures the location, the operand and the operation into a pooled context —
- * a lighter one for simple proxies, the full chunk-aware one otherwise — wraps
- * @p async_body in a lambda that rebuilds a proxy with make_proxy_with_info() at
- * replay time, and hands the pair to enqueue_deferred_write().
+ * Captures location, operand and operation into a pooled context (a lighter one for
+ * simple proxies), wraps @p async_body in a lambda that rebuilds a proxy with
+ * make_proxy_with_info(), and calls enqueue_deferred_write().
  *
  * @tparam U         Operand type.
  * @tparam Op        Binary operation type.
  * @tparam AsyncBody Callable `(ctx, proxy)` applying the operation on replay.
- * @param operand          Operand, stored converted to T -- or, an integer
- *                         operand of an integer T, to their common type: the
- *                         direct path computes in it, and `b &= 6` on a bool
- *                         needs the 6, not bool(6).
+ * @param operand          Operand, stored converted to T -- or, for an integer operand
+ *                         of an integer T, to their common type, as the direct path
+ *                         computes in it: `b &= 6` on a bool needs 6, not bool(6).
  * @param operation  Operation to replay.
  * @param async_body Replay body.
  */
@@ -854,7 +727,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(const U& operand, O
         std::conditional_t<is_simple_proxy<ProxyType>::value, ArithmeticOperationProxyContext<T, Op, OperandT>,
                            ArithmeticOperationContext<T, Op, ChunkT, ProxyType, OperandT>>;
 
-    auto* ctx = pool_new_ctx<CtxType>(derived(), static_cast<OperandT>(operand), operation, ptr_on_array_);
+    auto* const ctx = pool_new_ctx<CtxType>(derived(), static_cast<OperandT>(operand), operation, ptr_on_array_);
 
     auto op_async = [ctx, body = std::forward<AsyncBody>(async_body)]() mutable
     {
@@ -868,9 +741,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_async_arithmetic(const U& operand, O
 /**
  * @brief Tests a proxy's second-constant state, false for proxies that have none.
  *
- * Lets the shared invariant checks below name is_second_value() unconditionally:
- * only zero_or_value / zero_any carry a second constant value, and zero
- * proxy simply answers false.
+ * Lets the invariant checks below name is_second_value() for every proxy type.
  *
  * @param proxy Proxy to test.
  * @return True if @p proxy exposes is_second_value() and it holds.
@@ -891,17 +762,13 @@ constexpr bool check_is_second_value([[maybe_unused]] const P& proxy)
 /**
  * @brief Applies a compound arithmetic operation, deferring it if the fast path refuses.
  *
- * Computes in `std::common_type_t<T, U>` — the STL promotion rule — then
- * truncates back to T, so `float += double` keeps the double-precision
- * intermediate. The same computation is written twice: once as the synchronous
- * body handed to write_with_optional_lock_info(), once as the replay body
- * handed to enqueue_async_arithmetic() when that returns "deferred".
+ * Computes in `std::common_type_t<T, U>` then truncates to T, so `float += double` keeps
+ * the double intermediate. Written twice: the sync body for
+ * write_with_optional_lock_info(), and the replay body for enqueue_async_arithmetic().
  *
- * Both bodies re-mark the chunk for compression from the before/after value
- * pair, and, under `build_config::any_check`, assert the invariants that a
- * broken handshake would violate: no const_val state visible while writing, and a
- * `chunk.values` pointer unchanged across the store (a change means a
- * compressor swapped the buffer and the store was lost).
+ * Both re-mark the chunk for compression from the before/after values and, under
+ * `build_config::any_check`, assert that no constant state is visible while writing and
+ * that `chunk.values` is unchanged across the store (else the store was lost).
  *
  * @tparam U  Operand type.
  * @tparam Op Binary operation, invocable as `T(T, U)`.
@@ -928,10 +795,11 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
             [this, &operand,
              operation](auto) // operation functor is used instead of the passed one to ensure consistency
             {
-                const InT<T>      current = load_value();
-                const ComputeType res = operation(static_cast<ComputeType>(current), static_cast<ComputeType>(operand));
+                const InT<T> current = load_value();
+                const auto   res     = static_cast<ComputeType>(
+                    operation(static_cast<ComputeType>(current), static_cast<ComputeType>(operand)));
 
-                // ─── Pre-store check: const_val should not be visible here under Dekker ───
+                // ─── Pre-store check: no constant state under Dekker ───
                 if constexpr (build_config::any_check)
                 {
                     if (derived().is_first_value())
@@ -953,7 +821,7 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
 
                 store_value(static_cast<T>(res));
 
-                // ─── Post-store check: values pointer should not have been CASed away ───
+                // ─── Post-store check: values pointer not CASed away ───
                 if constexpr (build_config::any_check)
                 {
                     const T* values_after = chunk_.values_load();
@@ -986,7 +854,7 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
                         ctx, ctx->operation, ctx->operand,
                         [ctx, &proxy](auto op_func)
                         {
-                            // ─── Pre-read invariant: not in a const_val state (the async
+                            // ─── Pre-read invariant: not in a constant state (the async
                             //     wrapper called create_value upstream). ───
                             if constexpr (build_config::any_check)
                             {
@@ -1008,8 +876,8 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
 
                             const InT<T> current = proxy.read_values_async(ctx);
 
-                            const ComputeType res =
-                                op_func(static_cast<ComputeType>(current), static_cast<ComputeType>(ctx->operand));
+                            const auto res = static_cast<ComputeType>(
+                                op_func(static_cast<ComputeType>(current), static_cast<ComputeType>(ctx->operand)));
 
                             const T* values_before = ctx->chunk.values_load();
 
@@ -1052,10 +920,38 @@ void ProxyBase<Derived, T, ChunkT>::apply_atomic_op(Op operation, const U& opera
     }
 }
 
-// arithmetic_assign (declared in proxy_base.h): sync body + deferred replay body,
-// as in apply_atomic_op. Returns nothing: the operators return the proxy, and on
-// the deferred path the result does not exist yet anyway. The reader_sync below
-// is what makes v_old -- the input of the read-modify-write -- trustworthy.
+// write_leaves_zero_alone (declared in proxy_base.h).
+template <typename Derived, typename T, typename ChunkT>
+template <typename ComputeType, typename U, typename Op>
+bool ProxyBase<Derived, T, ChunkT>::write_leaves_zero_alone([[maybe_unused]] const U& operand,
+                                                            [[maybe_unused]] Op       operation) const noexcept
+{
+    // An operation that leaves the element as it is (0 += 0, 0 ^= 0, V |= 0, ...) has
+    // nothing to write; writing would materialise a folded chunk that nothing queues
+    // again (old == new), which would keep its buffer for good. zero_or_value and
+    // zero_any in every build (their serial builds materialise too); zero with fast block
+    // compression only (its serial counter build settles the 0 -> 0 write itself). By
+    // chunk type, not the build's variant list: a build may hold several.
+    if constexpr (constexpr bool probe =
+                      std::is_same_v<ChunkT, zero_or_value::Chunk<T>> || is_zero_any_family_v<ChunkT> ||
+                      (std::is_same_v<ChunkT, zero::Chunk<T>> && chunk_config::use_fast_block_compression);
+                  probe)
+    {
+        // The callers have run reader_sync(): no op on this element is queued, unless one was
+        // published on the chunk since. The chunk's own count, not "this thread has ops": an op
+        // queued on another chunk would materialise every folded chunk written meanwhile.
+        if (!chunk_.pending_any())
+        {
+            const T v_old = read_values_outside_session();
+            return same_value(
+                static_cast<T>(operation(static_cast<ComputeType>(v_old), static_cast<ComputeType>(operand))), v_old);
+        }
+    }
+    return false;
+}
+
+// arithmetic_assign (declared in proxy_base.h): sync body + deferred replay body, as in
+// apply_atomic_op. Returns nothing: on the deferred path the result does not exist yet.
 template <typename Derived, typename T, typename ChunkT>
 template <typename U, typename Op>
 void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operation) noexcept
@@ -1067,13 +963,17 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
     }
 
     // ── Cross-rank RMW materialisation ──────────────────────────────────────
-    // A read-modify-write needs a fresh v_old: a deferred write to THIS offset
-    // queued on ANOTHER rank may be unmaterialised, and the RMW would clobber
-    // it. Materialise HERE, BEFORE begin_write, so the drain is not re-entrant.
-    // reader_sync is a no-op when nothing is pending.
+    // A read-modify-write needs a fresh v_old: a deferred write to this offset queued on
+    // another rank may be unmaterialised, and the RMW would clobber it. Materialise here,
+    // before begin_write, so the drain is not re-entrant.
     chunk_.reader_sync(elem_offset_);
 
     using ComputeType = std::common_type_t<T, BaseT<U>>;
+
+    if (write_leaves_zero_alone<ComputeType>(operand, operation))
+    {
+        return;
+    }
 
     const auto op_lambda = [this, &operand, operation] // operand: the call's parameter, alive for the call
     {
@@ -1105,9 +1005,8 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
                 {
                     proxy.execute_operation_async(
                         ctx,
-                        // By reference: execute_operation_async() calls it at once,
-                        // while the outer lambda's proxy is alive. Read only by the
-                        // checked builds' invariants, hence the explicit discard.
+                        // By reference: execute_operation_async() calls it at once. proxy
+                        // is read only by the checked builds' invariants.
                         [ctx, &proxy](T* values)
                         {
                             static_cast<void>(proxy);
@@ -1177,7 +1076,7 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
 
                             if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
                             {
-                                internal::store_element_relaxed(values + ctx->elem_offset, static_cast<T>(final_val));
+                                internal::store_parts_relaxed(values + ctx->elem_offset, static_cast<T>(final_val));
                             }
                             else
                             {
@@ -1193,11 +1092,9 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
         op_lambda();
     }
 }
-// bitwise_assign (declared in proxy_base.h): the single engine of the bitwise
-// compound operators. It operates on the raw values array
-// (execute_inplace_operation), so there is no load/store pair to guard -- only
-// the promotion to std::common_type_t and the truncation back to T. Returns
-// nothing, so the whole operation can be deferred without anyone waiting.
+// bitwise_assign (declared in proxy_base.h): the engine of the bitwise compound
+// operators, in place on the values array (execute_inplace_operation). Returns nothing,
+// so the whole operation can be deferred.
 template <typename Derived, typename T, typename ChunkT>
 template <typename U, typename Op>
 void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation) noexcept
@@ -1209,13 +1106,17 @@ void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation)
         inc_chunk_write<ChunkT>(operand);
     }
 
-    // Cross-rank RMW materialisation, as in arithmetic_assign: this engine
-    // reads val[elem_offset] in place, and a deferred write to THIS offset still queued
-    // (possibly the refused plain `= operand` before this op) would resolve in the
-    // wrong order.
+    // Cross-rank RMW materialisation, as in arithmetic_assign: a deferred write to this
+    // offset still queued (possibly the refused `= operand` before this op) would
+    // resolve in the wrong order.
     chunk_.reader_sync(elem_offset_);
 
     using ComputeType = std::common_type_t<T, U>;
+
+    if (write_leaves_zero_alone<ComputeType>(operand, operation))
+    {
+        return;
+    }
 
     const auto op_lambda = [this, &operand, operation] // operand: the call's parameter, alive for the call
     {
@@ -1232,8 +1133,7 @@ void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation)
     {
         if (const bool need_async = write_with_optional_lock_info(op_lambda); need_async)
         {
-            // The replay body outlives this call: capture nothing of this
-            // frame (a [&] capture of `operation` would dangle at replay). The
+            // The replay body outlives this call: capture nothing of this frame. The
             // operation is read from the context, which holds its own copy.
             enqueue_async_arithmetic(operand, operation,
                                      [](auto* ctx, auto& proxy)
@@ -1256,12 +1156,9 @@ void ProxyBase<Derived, T, ChunkT>::bitwise_assign(InT<U> operand, Op operation)
     }
 }
 
-// apply_inplace_operation (declared in proxy_base.h): ++/--/in-place engine. The
-// two bodies are supplied by the caller rather than built here, so this only
-// picks the sync one or, when the write is refused, allocates the context and
-// enqueues the async one. Context type follows the proxy family: the light
-// ArithmeticProxyContext for Proxy<T>, the chunk-aware ArithmeticContext for
-// zero_or_value::Proxy<T> / zero_any::Proxy<T>.
+// apply_inplace_operation (declared in proxy_base.h): ++/--/in-place engine. The caller
+// supplies both bodies. Context type: ArithmeticProxyContext for Proxy<T>,
+// ArithmeticContext for zero_or_value::Proxy<T> / zero_any::Proxy<T>.
 template <typename Derived, typename T, typename ChunkT>
 template <typename SyncOp, typename AsyncOp>
 void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(SyncOp sync_op, [[maybe_unused]] AsyncOp async_op) noexcept
@@ -1278,11 +1175,11 @@ void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(SyncOp sync_op, [[ma
         {
             using ProxyType = std::remove_reference_t<decltype(derived())>;
 
-            using CtxType = std::conditional_t<is_simple_proxy<ProxyType>::value,
-                                               ArithmeticProxyContext<T>,              // Proxy<T>
-                                               ArithmeticContext<T, ChunkT, ProxyType> // the second-value proxies
-                                               >;
-            auto* ctx     = pool_new_ctx<CtxType>(derived(), ptr_on_array_);
+            using CtxType   = std::conditional_t<is_simple_proxy<ProxyType>::value,
+                                                 ArithmeticProxyContext<T>,              // Proxy<T>
+                                                 ArithmeticContext<T, ChunkT, ProxyType> // the second-value proxies
+                                                 >;
+            auto* const ctx = pool_new_ctx<CtxType>(derived(), ptr_on_array_);
 
             // Rebuild a fresh proxy at replay time.
             auto write_body = [ctx, op = std::move(async_op)]() mutable // async_op: by value
@@ -1308,12 +1205,10 @@ void ProxyBase<Derived, T, ChunkT>::apply_inplace_operation(SyncOp sync_op, [[ma
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::resize_chunk_tables(int array_id, int chunk_count)
 {
-    // Check builds: the row is REALLOCATED, so every flag goes back to 0.
-    // A chunk still flagged here still sits in a candidate list: its entry
-    // outlives the caller's chunk_list_ realloc, and the cleared flag lets
-    // the chunk be queued twice. The callers' compression pass (resize,
-    // after its deferred-op drain) must empty the lists first; this checks
-    // it. Mirrors zero_any::Proxy::resize_chunk_tables(array_id, old, n).
+    // Check builds: the row is reallocated, so every flag goes back to 0. A chunk still
+    // flagged still sits in a candidate list, and the cleared flag would let it be queued
+    // twice: the callers' compression pass must empty the lists first. Mirrors
+    // zero_any::Proxy::resize_chunk_tables(array_id, old, n).
     if constexpr (build_config::any_check)
     {
         if (static_cast<std::size_t>(array_id) < candidate_flags.size())
@@ -1375,9 +1270,8 @@ void ProxyBase<Derived, T, ChunkT>::check_not_stale() const noexcept
 template <typename Derived, typename T, typename ChunkT>
 [[nodiscard]] T ProxyBase<Derived, T, ChunkT>::raw_elem() const noexcept
 {
-    // Only the serial counter mode reads through this: no pass runs
-    // concurrently there. A build with in-region passes must read through
-    // the write session, element_at, or read_values_outside_session.
+    // Serial counter mode only: a build with in-region passes must read through the write
+    // session, element_at or read_values_outside_session.
     static_assert(chunk_config::use_compression_with_counter || sizeof(T) == 0,
                   "raw_elem(): serial counter mode only -- no concurrent pass may release the buffer");
     // raw-read: serial counter mode (no fast block compression, no concurrent pass)
@@ -1413,14 +1307,12 @@ bool ProxyBase<Derived, T, ChunkT>::counter_says_full_partial(unsigned int n) co
 template <typename Derived, typename T, typename ChunkT>
 void ProxyBase<Derived, T, ChunkT>::store_value_at(T* const vals, InT<T> value) const noexcept
 {
-    // The chunk must not be COMMITTED to a compressor here: a writer on a
-    // marked chunk is sent to the slow path by must_defer_write(), and a
-    // compressor commits its claims only once its window is shut -- no
-    // writer flagged on a marked chunk. Do not test "merely marked" (1):
-    // the compressor may have marked it after this writer's check #2 and
-    // be waiting on the flag (false positive). If this fires, the
-    // compressor passed its window with this writer's flag up: suspect the
-    // ordering of the gate's read, not the propagation of the mark (this
+    // The chunk must not be committed to a compressor here: a writer on a marked chunk
+    // takes the slow path (must_defer_write()), and a compressor commits only once no
+    // writer is flagged on a marked chunk. Do not test "merely marked" (1): the mark may
+    // follow this writer's check #2, with the compressor waiting on the flag (false
+    // positive). If this fires, the compressor passed its window with this flag up:
+    // suspect the ordering of the gate's read, not the propagation of the mark (this
     // write then races scan_constants()/read_value_scan()).
     if constexpr (build_config::any_check && chunk_config::use_chunk_steal_mark)
     {
@@ -1433,7 +1325,7 @@ void ProxyBase<Derived, T, ChunkT>::store_value_at(T* const vals, InT<T> value) 
     // element -- relaxed atomic store, see relaxed_element.h.
     if constexpr (internal::relaxed_element_stores_v<ChunkT, T>)
     {
-        internal::store_element_relaxed(vals + elem_offset_, static_cast<T>(value));
+        internal::store_parts_relaxed(vals + elem_offset_, static_cast<T>(value));
     }
     else
     {
@@ -1446,15 +1338,11 @@ void ProxyBase<Derived, T, ChunkT>::store_value_at(T* const vals, InT<T> value) 
 template <typename Derived, typename T, typename ChunkT>
 [[nodiscard]] T ProxyBase<Derived, T, ChunkT>::read_values() const noexcept
 {
-    // WRITE-PATH helper ONLY (v_old capture + mark_for_compression new value
-    // in execute_simple_operation / arithmetic_assign). It must NOT sync:
-    // syncing re-flushes from inside a write (begin_write held) and, when
-    // pending_ops_>0, wait_for_availability's replay reallocates `values`
-    // under the in-flight writer. Same-offset visibility on the write path
-    // is handled by the WAW erase before the write body; pure reads use
-    // read_pure(). Not raw for a zero_any second constant (see
-    // internal::element_of()): the compression decision must see the
-    // constant, not 0.
+    // Write-path helper only (v_old capture, mark_for_compression new value). It must not
+    // sync: with pending_ops_ > 0 the replay reallocates `values` under the in-flight
+    // writer. Same-offset visibility is the WAW erase; pure reads use read_pure(). Not
+    // raw for a zero_any second constant (internal::element_of()): the compression
+    // decision must see the constant, not 0.
     return read_values_at(values_);
 }
 
@@ -1467,7 +1355,7 @@ template <typename Derived, typename T, typename ChunkT>
     if constexpr (has_motif_state_v<ChunkT>)
     {
         // A motif chunk: motif[elem_offset] + the offset its second-value slot holds, if
-        // the chunk still points at that motif; else the chunk as it is now (F5).
+        // the chunk still points at that motif; else the chunk as it is now.
         if (ChunkT::is_motif_ptr(vals)) [[unlikely]]
         {
             if (T off{}; chunk_.motif_offset(vals, derived().motif_offset_slot(), off)) [[likely]]
@@ -1519,12 +1407,10 @@ Derived ProxyBase<Derived, T, ChunkT>::operator++() noexcept
 
     apply_inplace_operation(inc_operation, inc_operation_async);
 
-    // Return the proxy, not a value. Never read `values[elem_offset]` here: `values`
-    // is the ctor-time snapshot, and the call above may have materialised
-    // the chunk (snapshot stale, possibly the constant sentinel) or DEFERRED the
-    // op (cell not yet updated, another rank's replay may be writing it).
-    // The returned proxy's operator T() is read_pure(): `y = ++a[i]` gets
-    // the right value, and the synchronised read is only paid when used.
+    // Return the proxy, not a value. Never read `values[elem_offset]` here: `values` is
+    // the ctor-time snapshot, and the call above may have materialised the chunk or
+    // deferred the op. The proxy's operator T() is read_pure(), so `y = ++a[i]` is right
+    // and the synchronised read is paid only when used.
     return derived();
 }
 
@@ -1647,6 +1533,39 @@ template <typename Derived, typename T, typename ChunkT>
             return value;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// shrink_array::ProxyBase<Derived, T, ChunkT>
+// ---------------------------------------------------------------------------
+
+template <typename Derived, typename T, typename ChunkT>
+template <typename U>
+[[nodiscard]] bool ProxyBase<Derived, T, ChunkT>::is_compound_identity(const U& operand) noexcept
+{
+    if constexpr (requires(const U& u) {
+                      { u == static_cast<BaseT<U>>(1) } -> std::convertible_to<bool>;
+                  })
+    {
+        return static_cast<bool>(operand == static_cast<BaseT<U>>(1));
+    }
+    else
+    {
+        return false;
+    }
+}
+
+// `inline`: not needed for the ODR (a template), but GCC's and Clang's inlining hint, for the
+// write fast path.
+template <typename Derived, typename T, typename ChunkT>
+[[nodiscard]] inline bool ProxyBase<Derived, T, ChunkT>::is_first_value_equal_to(InT<T> value) const noexcept
+{
+    if (!same_value(value, static_cast<T>(ChunkT::first_value)) || chunk_.pending_any())
+    {
+        return false;
+    }
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
+    return is_first_value();
 }
 
 } // namespace shrink_array

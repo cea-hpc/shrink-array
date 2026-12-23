@@ -49,11 +49,11 @@ namespace shrink_array
 // Representative sites templated on U that keep `const U&` or a plain `U`
 // (illustrative; grep `template <typename U>` in the Proxy hierarchy):
 //
-//     Proxy::operator=/+=/-=/*=//=/%=                 (zero_proxy.h)
+//     Proxy::operator=/+=/-=                          (zero_proxy.h)
 //     zero_or_value::Proxy::operator=                (zero_or_value_proxy.h)
-//     zero_any::Proxy::operator=                      (zero_any_proxy.h)
-//     SecondValueProxyBase::operator*=///=/%=         (second_value_proxy_base.h)
-//     ProxyBase::operator+=/-=/&=/|=/^=/<<=/>>=       (proxy_base.h)
+//     zero_any::ProxyImpl::operator=                  (zero_any_proxy.h)
+//     ProxyBase::operator+=/-=/*=//=/%=               (proxy_base.h)
+//     ProxyBase::operator&=/|=/^=/<<=/>>=             (proxy_base.h)
 //     ProxyBase::enqueue_async_arithmetic             (proxy_base.h)
 //     ProxyBase::apply_atomic_op (U parameter)        (proxy_base.h)
 //     ProxyOperators::friend +,-,*,/                  (proxy_operators.h)
@@ -98,7 +98,8 @@ namespace shrink_array
 //
 // The copy is INTENTIONAL. Do NOT turn these into `const T&`: that
 // reintroduces the aliasing hazard. `const T v_old`, `v_new`, `current`,
-// `second_v` in the Proxy inline files and chunk*_std_inline.h are all
+// `second_v` in the Proxy inline files and the chunk inline files
+// (zero_or_value_chunk_inline.h, zero_any_chunk_inline.h) are all
 // intentional snapshots.
 //
 // ─── ANTI-PATTERN: `const T x = expr; return x;` ─────────────────────────────

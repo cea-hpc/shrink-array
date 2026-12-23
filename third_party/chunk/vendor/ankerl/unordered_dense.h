@@ -1739,8 +1739,15 @@ private:
         m_ptr = std::exchange(other.m_ptr, empty_pointer());
         m_size = std::exchange(other.m_size, 0);
     }
-    // n groups, value initialized (an empty index), or a copy of `from` if it is given.
+    // n groups, value initialized (an empty index), or a copy of `from` if it is given. No array for
+    // n == 0: the sentinel, as an empty storage holds, since clear() gives back only an array of a
+    // non-zero size -- allocate(0) may return memory that would then never be freed (Coverity,
+    // resource leak in allocate_buckets_from_shift; calc_num_groups() is never 0, but nothing here
+    // says so).
     [[nodiscard]] auto make(std::size_t n, block const* from) -> pointer {
+        if (n == 0) {
+            return empty_pointer();
+        }
         auto p = traits::allocate(alloc(), n);
         auto* raw = std::addressof(*p);
         if (from != nullptr) {

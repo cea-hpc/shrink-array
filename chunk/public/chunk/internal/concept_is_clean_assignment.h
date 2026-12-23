@@ -47,11 +47,10 @@ using BaseT = get_base<T>::type;
 
 /// @brief The operand of `a[i] = operand` as the write takes it: the operand
 ///        itself, or -- a proxy of another array -- the value it reads NOW.
-/// @details `a[i] = b[j]` reads b[j], then writes a[i]. Handing the write the
-///          proxy itself read b[j] inside a[i]'s write session and, when the
-///          write was deferred, kept a copy of the proxy: the replay read
-///          b[j] at the end of the phase -- its value by then, or the freed
-///          storage of an array resized meanwhile.
+/// @details `a[i] = b[j]` reads b[j], then writes a[i]. Do not hand the write the
+///          proxy itself: b[j] would be read inside a[i]'s write session and,
+///          for a deferred write, at the replay -- its value by then, or the
+///          freed storage of an array resized meanwhile.
 template <typename U>
     requires(!IsProxy<U>)
 [[nodiscard]] constexpr const U& assigned_value(const U& operand) noexcept
@@ -144,11 +143,13 @@ template <typename T>
 concept ElementDivisible = ElementArithmetic<T> && requires(T lhs, T rhs) {
     { lhs / rhs } -> std::convertible_to<T>;
 };
-/// @brief T % T converts back to T.
+/// @brief T is an integer and T % T converts back to T: %= exists. A class type
+///        with an operator% has no %= (refused at compile time, not ignored at run time).
 template <typename T>
-concept ElementModulable = ElementArithmetic<T> && requires(T lhs, T rhs) {
-    { lhs % rhs } -> std::convertible_to<T>;
-};
+concept ElementModulable =
+    ElementArithmetic<T> && std::is_integral_v<std::remove_cvref_t<T>> && requires(T lhs, T rhs) {
+        { lhs % rhs } -> std::convertible_to<T>;
+    };
 /// @brief T is an integer other than bool: <<= and >>= exist.
 template <typename T>
 concept ElementShiftable = std::is_integral_v<std::remove_cvref_t<T>> && ElementArithmetic<T>;

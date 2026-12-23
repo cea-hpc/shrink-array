@@ -20,9 +20,10 @@
 // ============================================================================
 //
 //   1. the environment: CHUNK_LOG and CHUNK_LOG_FILE, set before the first
-//      message, are read at it -- the levels apply, the switches of before
-//      the log (gone in 0.4) raise nothing, the file receives the lines, and
-//      an item not understood is reported there;
+//      message, are read at it -- the levels apply, a variable that is no log
+//      setting (FAST_ALLOC_TRACE, CHUNK_LEDGER_REPORT) raises nothing, the file
+//      receives the lines, an item not understood is reported there, and a
+//      path too long is refused;
 //   2. parse_spec: bare levels, channel=level, left to right, spaces, empty
 //      items, the items not understood;
 //   3. filtering through configure(): what gets through per channel and
@@ -53,9 +54,9 @@
 // path, the report written, and continued, aborts; with
 // CHUNK_BREAK_ON_FAILURE=0 it only aborts; under strace (which traces the
 // process too, but is no debugger) it aborts, with no SIGTRAP. Exit status 77
-// (skipped) when gdb cannot be run.
+// (skipped) when gdb cannot be run, and elsewhere than on Linux.
 //
-// Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 
 #include <algorithm>    // std::min (check 9)
 #include <array>        // std::array
@@ -241,17 +242,17 @@ void check_environment()
     check(!logging::enabled(rechunk, trace), "env: rechunk stops at debug");
     check(logging::enabled(pool, warn), "env: the bare level warn applies to pool");
     check(!logging::enabled(pool, info), "env: pool stops at warn");
-    check(!logging::enabled(alloc, info), "env: alloc stays at warn (FAST_ALLOC_TRACE=1 is no longer read)");
-    check(!logging::enabled(ledger, info), "env: ledger stays at warn (CHUNK_LEDGER_REPORT=1 is no longer read)");
+    check(!logging::enabled(alloc, info), "env: alloc stays at warn (FAST_ALLOC_TRACE=1 is not read)");
+    check(!logging::enabled(ledger, info), "env: ledger stays at warn (CHUNK_LEDGER_REPORT=1 is not read)");
 
     CHUNK_LOG(warn, general, "first line through the default sink");
     const auto lines             = read_lines(g_log_path);
     bool       bad_item_reported = false;
     bool       first_line        = false;
-    bool       former_switch     = false;
+    bool       not_a_setting     = false;
     for (const auto& line : lines)
     {
-        former_switch |=
+        not_a_setting |=
             line.find("FAST_ALLOC_TRACE") != std::string::npos || line.find("CHUNK_LEDGER_REPORT") != std::string::npos;
         bad_item_reported |=
             line.starts_with("[shrink_array][env][W][") && line.find("\"verbose\"") != std::string::npos;
@@ -260,7 +261,7 @@ void check_environment()
     }
     check(bad_item_reported, "env: CHUNK_LOG item \"verbose\" reported in CHUNK_LOG_FILE");
     check(first_line, "env: a message reaches CHUNK_LOG_FILE with its prefix");
-    check(!former_switch, "env: the former switches are not mentioned in CHUNK_LOG_FILE");
+    check(!not_a_setting, "env: the variables that are no log setting are not mentioned in CHUNK_LOG_FILE");
 }
 
 // --- 2 ----------------------------------------------------------------------
@@ -618,7 +619,7 @@ struct FatalRun
 FatalRun
 run_child(const char* self, int which, const std::vector<std::string>& env = {}, std::vector<std::string> wrapper = {})
 {
-    const std::string        base = private_temp_dir() + "/fatal." + std::to_string(which);
+    const std::string        base = std::format("{}/fatal.{}", private_temp_dir(), which);
     std::vector<std::string> argv = std::move(wrapper);
     argv.insert(argv.end(), {self, "--fatal", std::to_string(which)});
     validation::ProcessOptions opt;
@@ -682,12 +683,12 @@ void check_fatal(const char* self)
               run.out.find("--- Execution Backtrace ---") != std::string::npos,
           "fatal: the record reaches the program's sink, after the block");
 
-    run = run_child(self, 3);
-    // The first record the sink sees is the report of CHUNK_LOG's item
-    // "verbose" (inherited from main), written while the configuration is
-    // read: the failure must not wait on that read.
-    check(run.status == abort_status && run.out.find("failure inside the sink, on \"") != std::string::npos,
-          "fatal: a failure inside the sink stops, even during the configuration (no deadlock: timeout 60 s)");
+    // The first record the sink sees is the report of the item "verbose", written while the
+    // configuration is read: the failure must not wait on that read.
+    run = run_child(self, 3, {"CHUNK_LOG=warn, verbose"});
+    check(run.status == abort_status && run.out.find("failure inside the sink, on \"") != std::string::npos &&
+              run.out.find("verbose") != std::string::npos && run.out.find("on \"trigger\"") == std::string::npos,
+          "fatal: a failure inside the sink stops, even during the configuration (no deadlock: timeout 120 s)");
 
     run = run_child(self, 5);
     check(run.status == abort_status && run.out.find("[CRITICAL_FAILURE] allocator failure 6") != std::string::npos &&
@@ -816,8 +817,7 @@ int check_debuggers(const char* self, std::string_view gdb, std::string_view str
 
     if (!strace.empty())
     {
-        // strace -f exits as its tracee did: 134 for the abort, 133 had it
-        // been a SIGTRAP.
+        // strace -f exits as its tracee did: 134 for the abort, 133 for a SIGTRAP.
         run = run_child(self, 0, {}, {std::string(strace), "-f", "-o", "/dev/null"});
         check(run.status == 128 + SIGABRT && run.out.find("stopping on SIGTRAP") == std::string::npos,
               "strace: traced but no debugger, the abort and no SIGTRAP");
@@ -828,6 +828,38 @@ int check_debuggers(const char* self, std::string_view gdb, std::string_view str
     }
     println("{}", g_fails == 0 ? "PASS" : "FAILED");
     return g_fails == 0 ? 0 : 1;
+}
+
+/// Check 1, a CHUNK_LOG_FILE too long for the path buffer: refused with a
+/// warning, not opened under a cut name. Last: it reads the environment again.
+void check_long_path()
+{
+    // Its first 4071 characters name a file that can be created: "/./././...".
+    std::string path = private_temp_dir();
+    while (path.size() < 4060)
+    {
+        path += "/.";
+    }
+    path += "/cut_";
+    path.append(200, 'x');
+    setenv("CHUNK_LOG_FILE", path.c_str(), 1);
+    g_captured.clear();
+    logging::set_sink(capture);
+    logging::detail::read_environment();
+    logging::set_sink(nullptr);
+    bool refused = false;
+    for (const auto& record : g_captured)
+    {
+        refused |= record.channel == Channel::env && record.message.find("CHUNK_LOG_FILE") != std::string::npos &&
+                   record.message.find("too long") != std::string::npos;
+    }
+    check(refused, "env: a CHUNK_LOG_FILE too long is reported");
+    bool cut = false;
+    for (const auto& entry : std::filesystem::directory_iterator(private_temp_dir()))
+    {
+        cut |= entry.path().filename().string().starts_with("cut_");
+    }
+    check(!cut, "env: no file is opened under the cut name");
 }
 
 } // namespace
@@ -844,11 +876,11 @@ int main(int argc, char** argv)
     }
 
     // Before the first message: the configuration is read at it.
-    g_log_path = private_temp_dir() + "/shrink_log_validation." + std::to_string(::getpid()) + ".log";
+    g_log_path = std::format("{}/shrink_log_validation.{}.log", private_temp_dir(), ::getpid());
     std::remove(g_log_path.c_str());
     setenv("CHUNK_LOG", "warn, rechunk=debug, verbose", 1);
-    setenv("FAST_ALLOC_TRACE", "1", 1);    // gone in 0.4 (CHUNK_LOG=alloc=trace): no longer read
-    setenv("CHUNK_LEDGER_REPORT", "1", 1); // gone in 0.4 (CHUNK_LOG=ledger=info): no longer read
+    setenv("FAST_ALLOC_TRACE", "1", 1);    // not a log setting: must raise nothing
+    setenv("CHUNK_LEDGER_REPORT", "1", 1); // the same
     setenv("CHUNK_LOG_FILE", (private_temp_dir() + "/shrink_log_validation.%p.log").c_str(), 1); // %p: g_log_path
 
     check_environment();
@@ -861,6 +893,7 @@ int main(int argc, char** argv)
     check_threads();
     check_fatal(argv[0]);
     check_debugger_detection();
+    check_long_path();
 
     std::remove(g_log_path.c_str());
     println("{}", g_fails == 0 ? "PASS" : "FAILED");

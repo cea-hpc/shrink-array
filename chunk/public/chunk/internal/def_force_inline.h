@@ -41,24 +41,10 @@
 #endif
 
 // ---------------------------------------------------------------------------
-// CHUNK_FLATTEN — inline the WHOLE call tree into the marked function. Powerful on
-// a hot leaf like operator[], but it blows up compile time, so it is:
-//   * opt-in, behind -DSHRINK_AGGRESSIVE_INLINE (off by default), and
-//   * never emitted for nvc++ (__NVCOMPILER), whose optimizer is already very
-//     slow to compile this heavily-templated code.
-// GNU/clang only; a no-op elsewhere.
-// ---------------------------------------------------------------------------
-#if defined(SHRINK_AGGRESSIVE_INLINE) && (defined(__GNUC__) || defined(__clang__)) && !defined(__NVCOMPILER)
-    #define CHUNK_FLATTEN __attribute__((flatten))
-#else
-    #define CHUNK_FLATTEN
-#endif
-
-// ---------------------------------------------------------------------------
-// CHUNK_ASSUME(expr) — C++23 [[assume(expr)]], STRICTLY under C++23 (__cplusplus >=
+// CHUNK_ASSUME(expr) — C++23 [[assume(expr)]], only from C++23 on (__cplusplus >=
 // 202302L) and only where the compiler advertises the attribute; a no-op
-// otherwise. Also excluded for nvc++ (__NVCOMPILER) as a safety measure. NOTE:
-// expr MUST be side-effect free; the compiler treats it as UB-if-false and may
+// otherwise. Also excluded for nvc++ (__NVCOMPILER) as a safety measure.
+// expr must be side-effect free; the compiler treats it as UB-if-false and may
 // choose not to evaluate it.
 // ---------------------------------------------------------------------------
 #if defined(__has_cpp_attribute) && !defined(__NVCOMPILER) && (__cplusplus >= 202302L)

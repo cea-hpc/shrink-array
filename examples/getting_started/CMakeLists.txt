@@ -18,7 +18,7 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # Brings shrink_array::zero, shrink_array::zero_or_value, shrink_array::zero_any (default size),
   # shrink_array::zero_any_<size>, shrink_array::zero_any_dyn, ... and their dependencies
   # (fast_allocators, OpenMP and Threads when the library was built with them).
-  find_package(shrink_array 0.4 REQUIRED)
+  find_package(shrink_array 0.5 REQUIRED)
   set(GETTING_STARTED_LIB shrink_array::zero_any CACHE STRING "The shrink-array library to link")
 else()
   set(GETTING_STARTED_LIB chunk_zero_any)
@@ -32,14 +32,21 @@ add_executable(getting_started getting_started.cpp)
 target_link_libraries(getting_started PRIVATE ${GETTING_STARTED_LIB})
 
 # getting_started_ompt.cpp: the same program with plain `omp parallel for`
-# loops, no parallel_phase(), checked against a std::vector. Only with the
-# OMPT tool (Clang, oneAPI): the runtime marks the phases. Its source refuses to
-# compile without it (static_assert), and its test stops on a runtime that did
-# not load the tool (CHUNK_REQUIRE_OMPT=1) instead of passing without phases.
+# loops, no parallel_phase(), checked against a std::vector. Only with a library
+# that sees the regions: the OMPT tool (Clang, oneAPI), or GCC's libgomp with
+# CHUNK_PHASES=auto. Its source refuses to compile elsewhere (static_assert),
+# and its test stops on a runtime that did not load the OMPT tool
+# (CHUNK_REQUIRE_OMPT=1) instead of passing without phases.
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(_gs_ompt "${shrink_array_OMPT}")
+  if (shrink_array_AUTOMATIC_PHASES)
+    set(_gs_ompt ON)
+  endif()
 else()
   set(_gs_ompt "${CHUNK_HAVE_OMPT}")
+  if (CHUNK_AUTOMATIC_PHASES_HOOK)
+    set(_gs_ompt ON)
+  endif()
 endif()
 if (_gs_ompt)
   add_executable(getting_started_ompt getting_started_ompt.cpp)
@@ -47,9 +54,11 @@ if (_gs_ompt)
   if (NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME getting_started_ompt COMMAND getting_started_ompt)
     set_property(TEST getting_started_ompt PROPERTY ENVIRONMENT "CHUNK_REQUIRE_OMPT=1;OMP_NUM_THREADS=8")
+    set_property(TEST getting_started_ompt PROPERTY LABELS examples)
+    set_property(GLOBAL APPEND PROPERTY SHRINK_CHECK_TARGETS getting_started_ompt) # check builds it
   endif()
 else()
-  message(STATUS "getting_started_ompt: not built (no OMPT tool: Clang or oneAPI, CHUNK_OPENMP=ON)")
+  message(STATUS "getting_started_ompt: not built (needs Clang or oneAPI with OMPT, or GCC with CHUNK_PHASES=auto)")
 endif()
 
 if (NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

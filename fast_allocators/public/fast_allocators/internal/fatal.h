@@ -72,7 +72,7 @@ inline void print_backtrace() noexcept
     constexpr int                 max_frames = 100;
     std::array<void*, max_frames> buffer{};
     const int                     nptrs   = ::backtrace(buffer.data(), max_frames);
-    char**                        symbols = ::backtrace_symbols(buffer.data(), nptrs);
+    char** const                  symbols = ::backtrace_symbols(buffer.data(), nptrs);
     if (symbols == nullptr)
     {
         return; // backtrace_symbols could not allocate
@@ -189,8 +189,8 @@ inline std::atomic_flag fatal_reporting{};
 }
 
 /// @brief Read up to @p cap bytes of file @p path into @p buf, with the
-///        system calls alone (no allocation, no stdio); the bytes read, 0 on
-///        any failure.
+///        system calls alone (no allocation, no stdio); the bytes read, 0
+///        when it cannot be opened.
 inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap) noexcept
 {
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
@@ -204,7 +204,7 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
         const auto got = ::read(fd, buf + used, cap - used);
         if (got <= 0)
         {
-            break; // end of file, or an error (EINTR included: the file is read again at the next failure)
+            break; // end of file, or an error (EINTR included): what was read is used
         }
         used += static_cast<std::size_t>(got);
     }
@@ -231,11 +231,11 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
     }
     // "/proc/<pid>/comm" without std::format: append_text.h says why.
     char              path[48]; // "/proc/" + 20 digits + "/comm" + NUL fits
-    const char* const end = path + sizeof(path) - 1;
-    char*             out = append_text(path, end, "/proc/");
-    out                   = append_int(out, end, tracer);
-    out                   = append_text(out, end, "/comm");
-    *out                  = '\0';
+    const char* const end    = path + sizeof(path) - 1;
+    char*             cursor = append_text(path, end, "/proc/");
+    cursor                   = append_int(cursor, end, tracer);
+    cursor                   = append_text(cursor, end, "/comm");
+    *cursor                  = '\0';
     char comm[64];
     return is_debugger_name(std::string_view{comm, read_small_file(path, comm, sizeof(comm))});
 #else

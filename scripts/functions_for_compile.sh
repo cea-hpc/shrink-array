@@ -25,8 +25,9 @@ maybe_wipe_cache() {  # <build-dir>
 # the four stats ones (omp-gnu-stats, gnu-stats, omp-llvm-stats, llvm-stats: a
 # stats run past INT_MAX elements, and bench_runner's scaling phase, need them):
 # shrink_bench_<backend>_<variant>_int64_<1024|dyn> and the vector_int64_perf
-# baseline (examples/shrink_bench/CMakeLists.txt). Perf instruments first, so
-# the debug, check, sanitizer and plain serial builds do without.
+# baseline (examples/shrink_bench/CMakeLists.txt). omp-gnu-region-end declares
+# them too, for --exec. Perf instruments first, so the debug, check, sanitizer
+# and plain serial builds do without.
 # Opt-out: INT64_OPT= ./compile_all.sh (or -DSHRINK_BENCH_INT64=OFF).
 INT64_OPT=${INT64_OPT--DSHRINK_BENCH_INT64=ON}
 
@@ -198,6 +199,13 @@ __ninja_opt() {
     return 0
 }
 
+# CHUNK_CCACHE=off (compile_all.sh --no-ccache, --tmp): " -DCHUNK_USE_CCACHE=OFF"
+# on every configure, else nothing (the build dir keeps its CHUNK_USE_CCACHE).
+__ccache_opt() {
+    [ "${CHUNK_CCACHE:-}" = off ] && printf ' -DCHUNK_USE_CCACHE=OFF'
+    return 0
+}
+
 run_cmd() {
     # --target applies HERE, not in launch_build at the end of the block: by
     # then the title and the whole cmake line have already been printed, which
@@ -247,7 +255,7 @@ run_cmd() {
     # nvhpc sections of compile_all.sh) gets the same flags as the gnu builds.
     local _cmd="$*"
     case "$_cmd" in
-        *cmake*" -B "*) _cmd="$(__with_hardening "$_cmd")$(__ninja_opt)" ;;
+        *cmake*" -B "*) _cmd="$(__with_hardening "$_cmd")$(__ninja_opt)$(__ccache_opt)" ;;
     esac
     if [ "$DRYRUN" = true ]; then
         echo "$_cmd"
@@ -722,10 +730,15 @@ __cgroup_quota() {
 # old 2 GB default under-budgeted every build. Sanitizer builds get their own
 # budget, CHUNK_MEM_PER_JOB_MB_SANITIZER (default twice the above): ASan+UBSan
 # peaks higher (~3.6 GB on the same TU) and gcc 15 / shrink_bench.cpp higher
-# still -- those were the builds OOM-killed at --jobs=1. Raise either if a build
-# still gets killed ("Killed signal terminated program cc1plus").
+# still -- those were the builds OOM-killed at --jobs=1; gcc 16.2, RelWithDebInfo:
+# 5.4 GB on shrink_bench_omp_zero_any_dyn's unity TU. ThreadSanitizer builds
+# (a *thread-sanitizer* name) get CHUNK_MEM_PER_JOB_MB_TSAN, default 1.5 times
+# CHUNK_MEM_PER_JOB_MB: 4.1 GB on that TU, 3.3 GB on the validation unity
+# TUs (same measure), so 6 GB left a third of their memory idle. Raise any of
+# them if a build still gets killed ("Killed signal terminated program cc1plus").
 CHUNK_MEM_PER_JOB_MB="${CHUNK_MEM_PER_JOB_MB:-3072}"
 CHUNK_MEM_PER_JOB_MB_SANITIZER="${CHUNK_MEM_PER_JOB_MB_SANITIZER:-$(( 2 * CHUNK_MEM_PER_JOB_MB ))}"
+CHUNK_MEM_PER_JOB_MB_TSAN="${CHUNK_MEM_PER_JOB_MB_TSAN:-$(( 3 * CHUNK_MEM_PER_JOB_MB / 2 ))}"
 
 # Memory left under the tightest cgroup limit of this process, in MB; empty when
 # no limit applies (or none can be read). /proc/meminfo describes the whole
@@ -863,6 +876,7 @@ if [ -z "${CMAKE_BUILD_PARALLEL_LEVEL:-}" ] || [ "${CHUNK_PAR_DERIVED:-}" = 1 ];
     __narrow_slots_to_budget "$CHUNK_MEM_PER_JOB_MB"
     CMAKE_BUILD_PARALLEL_LEVEL="$(__jobs_for_budget "$CHUNK_MEM_PER_JOB_MB")"
     CHUNK_SAN_PARALLEL_LEVEL="$(__jobs_for_budget "$CHUNK_MEM_PER_JOB_MB_SANITIZER")"
+    CHUNK_TSAN_PARALLEL_LEVEL="$(__jobs_for_budget "$CHUNK_MEM_PER_JOB_MB_TSAN")"
     if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB )) -lt "$__ncores" ]; then
         __derived="derived, limited by memory: ${__mem_mb} MB ($__mem_source) / ${CHUNK_MEM_PER_JOB_MB} MB per job"
     else
@@ -874,6 +888,7 @@ else
     __ncores="$(__usable_cores)"
     # An explicit level is respected as-is, sanitizer builds included.
     CHUNK_SAN_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL
+    CHUNK_TSAN_PARALLEL_LEVEL=$CMAKE_BUILD_PARALLEL_LEVEL
     __derived="from the environment"
 fi
 
@@ -893,6 +908,10 @@ fi
 if [ "$CHUNK_SAN_PARALLEL_LEVEL" != "$CMAKE_BUILD_PARALLEL_LEVEL" ]; then
     printf '[JOBS] sanitizer builds: %s compile job(s) each (%s MB per job, CHUNK_MEM_PER_JOB_MB_SANITIZER)\n' \
            "$CHUNK_SAN_PARALLEL_LEVEL" "$CHUNK_MEM_PER_JOB_MB_SANITIZER"
+fi
+if [ "$CHUNK_TSAN_PARALLEL_LEVEL" != "$CMAKE_BUILD_PARALLEL_LEVEL" ]; then
+    printf '[JOBS] ThreadSanitizer builds: %s compile job(s) each (%s MB per job, CHUNK_MEM_PER_JOB_MB_TSAN)\n' \
+           "$CHUNK_TSAN_PARALLEL_LEVEL" "$CHUNK_MEM_PER_JOB_MB_TSAN"
 fi
 __quota="$(__cgroup_quota)"
 if [ -n "$__quota" ]; then
@@ -997,28 +1016,121 @@ __js_reserve() {  # <n>
     __wait_tick_end
 }
 
+# The weight of a job of <mb> MB in tokens of <unit> MB: ceil(4 * mb / unit)
+# quarters, reduced -- "1", "2", "3/2", "5/4" (at least 1).
+__js_weight() {  # <mb> <unit>
+    local num=$(( (4 * $1 + $2 - 1) / $2 )) den=4
+    [ "$num" -le "$den" ] && { echo 1; return; }
+    while [ $(( num % 2 )) -eq 0 ] && [ "$den" -gt 1 ]; do
+        num=$(( num / 2 )) den=$(( den / 2 ))
+    done
+    if [ "$den" -eq 1 ]; then echo "$num"; else echo "$num/$den"; fi
+}
+
+# The tokens <k> jobs of weight <w> ("n" or "num/den") take: ceil(k * w).
+__js_cost() {  # <k> <w>
+    local num=${2%%/*} den=1
+    [[ $2 == */* ]] && den=${2#*/}
+    echo $(( ($1 * num + den - 1) / den ))
+}
+
+# ─── Memory gate: as many compilers as the free memory really holds ─────────
+# The budgets above are the worst case of each kind of build, and most files
+# need a third of it: an ASan and a TSan build ran 5 compilers on 24 cores with
+# 27 GB free of 40. When the memory is what limits the run, every job weighs
+# one token instead, and scripts/memory_gate.py decides which of the compilers
+# may run: those whose expected peak, measured when the same object was last
+# compiled (.compile_peaks.json in the build root, or CHUNK_COMPILE_PEAKS) or
+# else the budget, fits in the memory free at that moment. The others wait
+# stopped (SIGSTOP), at about 100 MB each. It adds tokens to the pool, up to
+# one per core, as long as none waits.
+#
+# CHUNK_MEM_GATE=off, no python3 (>= 3.6) or no /proc: the budgets only.
+# CHUNK_MEM_RESERVE_MB: what it leaves free (5 % of the memory, 1 to 8 GB).
+# It is no child of ours: cancel_all and wait_all wait for our children.
+__MEM_GATE="${CHUNK_SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}/memory_gate.py"
+__mem_gate_ok() {
+    [ "${CHUNK_MEM_GATE:-on}" != off ] && command -v python3 >/dev/null 2>&1 &&
+        python3 -I "$__MEM_GATE" --check >/dev/null 2>&1
+}
+__mem_gate_start() {  # <tokens in the pool> <tokens at most>
+    local log
+    log=$(mktemp "${TMPDIR:-/tmp}/chunk-memory-gate.XXXXXX") || return 1
+    CHUNK_MEM_GATE_ID="$__HOST.$$"
+    export CHUNK_MEM_GATE_ID
+    # Started again if it is killed: it finds the stopped compilers in /proc.
+    # The pid is the loop's, which hands the TERM on.
+    __MEM_GATE_PID=$(
+        CHUNK_MEM_PER_JOB_MB=$CHUNK_MEM_PER_JOB_MB CHUNK_MEM_PER_JOB_MB_SANITIZER=$CHUNK_MEM_PER_JOB_MB_SANITIZER \
+        CHUNK_MEM_PER_JOB_MB_TSAN=$CHUNK_MEM_PER_JOB_MB_TSAN \
+            bash -c 'trap "kill \$c 2>/dev/null; wait \$c; exit" TERM; trap "" INT HUP
+                     while :; do "$@" & c=$!; wait $c && break; sleep 1; done' memory-gate \
+            python3 -I "$__MEM_GATE" --id "$CHUNK_MEM_GATE_ID" --root "$$" --reserve "${CHUNK_MEM_RESERVE_MB:-0}" \
+            --pool "$__js_fifo" --size "$1" --most "$2" \
+            --history "${CHUNK_COMPILE_PEAKS:-${CHUNK_BUILD_ROOT:-.}/.compile_peaks.json}" </dev/null >"$log" 2>&1 &
+        echo $!
+    )
+    __MEM_GATE_LOG=$log
+    return 0
+}
+# End the gate, which continues every stopped compiler first; its summary line.
+__mem_gate_stop() {
+    [ -n "${__MEM_GATE_PID:-}" ] || return 0
+    local n=0
+    kill -TERM "$__MEM_GATE_PID" 2>/dev/null
+    while kill -0 "$__MEM_GATE_PID" 2>/dev/null && [ "$n" -lt 50 ]; do
+        sleep 0.1
+        n=$(( n + 1 ))
+    done
+    __MEM_GATE_PID=""
+    cat "$__MEM_GATE_LOG" 2>/dev/null
+    rm -f "$__MEM_GATE_LOG"
+}
+
 if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && [ "${DRYRUN:-false}" != true ] &&
    [ "${CHUNK_PAR_DERIVED:-}" = 1 ] && command -v mkfifo >/dev/null 2>&1; then
     __js_size=$__ncores
     if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB )) -lt "$__js_size" ]; then
         __js_size=$(( __mem_mb / CHUNK_MEM_PER_JOB_MB ))
     fi
+    # The memory limits the run (its sanitizer builds at least): the gate, and
+    # up to a token per core.
+    __js_most=$__js_size __js_gate=no
+    if [ -n "$__mem_mb" ] && [ "$__ncores" -ge 2 ] &&
+       [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB_SANITIZER )) -lt "$__ncores" ] && __mem_gate_ok; then
+        __js_gate=yes __js_most=$__ncores
+    fi
     __js_fifo="${TMPDIR:-/tmp}/chunk-jobserver.$__HOST.$$"
     rm -f "$__js_fifo"
-    if [ "$__js_size" -ge 2 ] && mkfifo -m 600 "$__js_fifo" 2>/dev/null && exec {__js_fd}<>"$__js_fifo"; then
+    if [ "$__js_most" -ge 2 ] && mkfifo -m 600 "$__js_fifo" 2>/dev/null && exec {__js_fd}<>"$__js_fifo"; then
         CHUNK_JOBSERVER_FIFO=$__js_fifo
         CHUNK_JOBSERVER_SIZE=$__js_size
         # Tokens per sanitizer job: 1 when the memory holds a sanitizer job per
-        # core, else the ratio of the two budgets (rounded up).
-        CHUNK_JOBSERVER_SAN_WEIGHT=1
+        # core, else the ratio of the two budgets, rounded up to a quarter of a
+        # token and written as a fraction (3/2 for 4608 / 3072 MB): a whole
+        # number of tokens made a 1.5 job weigh 2, a quarter of the memory idle.
+        # The ThreadSanitizer builds alike, on their own budget.
+        CHUNK_JOBSERVER_SAN_WEIGHT=1 CHUNK_JOBSERVER_TSAN_WEIGHT=1
         if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB_SANITIZER )) -lt "$__ncores" ]; then
-            CHUNK_JOBSERVER_SAN_WEIGHT=$(( (CHUNK_MEM_PER_JOB_MB_SANITIZER + CHUNK_MEM_PER_JOB_MB - 1) / CHUNK_MEM_PER_JOB_MB ))
+            CHUNK_JOBSERVER_SAN_WEIGHT=$(__js_weight "$CHUNK_MEM_PER_JOB_MB_SANITIZER" "$CHUNK_MEM_PER_JOB_MB")
         fi
-        export CHUNK_JOBSERVER_FIFO CHUNK_JOBSERVER_SIZE CHUNK_JOBSERVER_SAN_WEIGHT
+        if [ -n "$__mem_mb" ] && [ $(( __mem_mb / CHUNK_MEM_PER_JOB_MB_TSAN )) -lt "$__ncores" ]; then
+            CHUNK_JOBSERVER_TSAN_WEIGHT=$(__js_weight "$CHUNK_MEM_PER_JOB_MB_TSAN" "$CHUNK_MEM_PER_JOB_MB")
+        fi
+        if [ "$__js_gate" = yes ]; then
+            if __mem_gate_start "$__js_size" "$__js_most"; then
+                __add_exit_trap __mem_gate_stop
+                CHUNK_JOBSERVER_SIZE=$__js_most
+                CHUNK_JOBSERVER_SAN_WEIGHT=1 CHUNK_JOBSERVER_TSAN_WEIGHT=1
+                printf '[JOBS] memory gate: up to %s compile job(s) instead of %s, as many as the free memory holds (CHUNK_MEM_GATE=off: the budgets above)\n' \
+                       "$__js_most" "$__js_size"
+            fi
+        fi
+        export CHUNK_JOBSERVER_FIFO CHUNK_JOBSERVER_SIZE CHUNK_JOBSERVER_SAN_WEIGHT CHUNK_JOBSERVER_TSAN_WEIGHT
         __js_give "$__js_size"
         __js_cleanup() {
             [ -n "${__js_fd:-}" ] && exec {__js_fd}<&-
-            rm -f "$CHUNK_JOBSERVER_FIFO"
+            rm -f "$CHUNK_JOBSERVER_FIFO" "$CHUNK_JOBSERVER_FIFO.added"
         }
         __add_exit_trap __js_cleanup
         printf '[JOBS] jobserver: %s compile job(s) shared by the builds (ninja >= 1.13), a build that ends leaves its cores to the others\n' \
@@ -1026,7 +1138,7 @@ if [ -z "${CHUNK_JOBSERVER_FIFO:-}" ] && [ "${CHUNK_JOBSERVER:-on}" != off ] && 
     else
         rm -f "$__js_fifo"
     fi
-    unset __js_size __js_fifo
+    unset __js_size __js_fifo __js_most __js_gate
 fi
 unset __ncores __derived __quota __mem_mb __mem_source __narrowed_from __capped_from
 
@@ -1175,10 +1287,12 @@ launch_build() {  # <build-dir> [cmake --build extra args…]
     # (wait/kill -0 unchanged).
     #
     # Sanitizer builds run fewer compile jobs: each cc1plus needs more memory
-    # (CHUNK_MEM_PER_JOB_MB_SANITIZER). Passed through the environment of this
+    # (CHUNK_MEM_PER_JOB_MB_SANITIZER, CHUNK_MEM_PER_JOB_MB_TSAN for TSan). Passed through the environment of this
     # one cmake --build, so the other builds keep CMAKE_BUILD_PARALLEL_LEVEL.
     local _par=$CMAKE_BUILD_PARALLEL_LEVEL _weight=1
     case "$name" in
+        *thread-sanitizer*) _par=${CHUNK_TSAN_PARALLEL_LEVEL:-$CMAKE_BUILD_PARALLEL_LEVEL}
+                            _weight=${CHUNK_JOBSERVER_TSAN_WEIGHT:-1} ;;
         *sanitizer*) _par=${CHUNK_SAN_PARALLEL_LEVEL:-$CMAKE_BUILD_PARALLEL_LEVEL}
                      _weight=${CHUNK_JOBSERVER_SAN_WEIGHT:-1} ;;
     esac
@@ -1189,7 +1303,7 @@ launch_build() {  # <build-dir> [cmake --build extra args…]
     local _par_env=(CMAKE_BUILD_PARALLEL_LEVEL="$_par") _how="$_par compile jobs" _broker=()
     if [ -p "${CHUNK_JOBSERVER_FIFO:-}" ]; then
         local _want
-        if [ "$_weight" -eq 1 ] && __js_client "$dir"; then
+        if [ "$_weight" = 1 ] && __js_client "$dir"; then
             _want=1
             _par_env=(-u CMAKE_BUILD_PARALLEL_LEVEL
                       MAKEFLAGS="-j$CHUNK_JOBSERVER_SIZE --jobserver-auth=fifo:$CHUNK_JOBSERVER_FIFO")
@@ -1197,15 +1311,19 @@ launch_build() {  # <build-dir> [cmake --build extra args…]
         elif __js_client "$dir"; then
             # Jobs that weigh <weight> tokens: jobserver_broker.sh gives ninja
             # a pool of its own, one token of it per <weight> of the run's,
-            # and <weight> tokens held for the job ninja runs without one.
-            _want=$_weight
+            # and ceil(<weight>) tokens held for the job ninja runs without one.
+            _want=$(__js_cost 1 "$_weight")
             _broker=("$CHUNK_SCRIPT_DIR/jobserver_broker.sh" "$_weight")
             _par_env=(-u CMAKE_BUILD_PARALLEL_LEVEL -u MAKEFLAGS)
-            _how="jobserver, $_weight tokens per job, up to $(( CHUNK_JOBSERVER_SIZE / _weight )) compile jobs"
+            local _max_jobs=1
+            while [ "$(__js_cost $(( _max_jobs + 1 )) "$_weight")" -le "$CHUNK_JOBSERVER_SIZE" ]; do
+                _max_jobs=$(( _max_jobs + 1 ))
+            done
+            _how="jobserver, $_weight tokens per job, up to $_max_jobs compile jobs"
         else
-            _want=$(( _par * _weight ))
+            _want=$(__js_cost "$_par" "$_weight")
             [ "$_want" -gt "$CHUNK_JOBSERVER_SIZE" ] && _want=$CHUNK_JOBSERVER_SIZE
-            [ "$_weight" -eq 1 ] && _how="$_par compile jobs, its ninja is older than 1.13: no jobserver"
+            [ "$_weight" = 1 ] && _how="$_par compile jobs, its ninja is older than 1.13: no jobserver"
         fi
         __js_reserve "$_want"
         [ -n "$JOB_SLOT_PENDING" ] && [ "$__JS_TAKEN" -gt 0 ] &&
@@ -1249,6 +1367,7 @@ cancel_all() {
         kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
         __slot_release "${JOB_SLOT[$pid]:-}"
     done
+    __mem_gate_stop    # a stopped compiler ends on no signal but KILL
     wait 2>/dev/null   # reap before returning (no zombie orphans)
     echo "[INT] builds stopped (logs kept in $LOG_DIR)"
     exit 130
@@ -1726,6 +1845,12 @@ compile_with_cmake() {
     # Optional 4th argument; defaults to the caller-exported CXX (the old
     # code passed CXX="" to cmake when $4 was absent).
     local compiler=${4:-$CXX}
+    # Further arguments: the only targets to build here (default: all). --exec
+    # replaces them: the names it is given are looked up in every build.
+    local _only=() _t
+    if [ -z "${CHUNK_BUILD_EXEC:-}" ]; then
+        for _t in "${@:5}"; do _only+=(--target "$_t"); done
+    fi
 
     local __name=${build_dir#"$build_root"/}; __name=${__name%%/*}; __name=${__name#cmake-build-}
     if ! __target_wants "$__name"; then
@@ -1744,14 +1869,14 @@ compile_with_cmake() {
     local _hard
     _hard=$(hardening_opts_for "$cmake_args")
     [ -n "$_hard" ] && cmake_args="$cmake_args $_hard"
-    cmake_args="$cmake_args $(lto_opts_for "$cmake_args") $(pgo_opts_for "$cmake_args")$(__ninja_opt)"
+    cmake_args="$cmake_args $(lto_opts_for "$cmake_args") $(pgo_opts_for "$cmake_args")$(__ninja_opt)$(__ccache_opt)"
 
     if [ "$DRYRUN" = true ]; then
         if [ "$BUILD_ONLY" = false ]; then
             maybe_wipe_cache "$build_dir"
             echo "CXX=${compiler} cmake -S \"$CHUNK_SRC_DIR\" -B \"$build_dir\" $cmake_args -G Ninja"
         fi
-        launch_build "$build_dir"
+        launch_build "$build_dir" "${_only[@]}"
         return 0
     fi
 
@@ -1765,5 +1890,5 @@ compile_with_cmake() {
         fi
     fi
 
-    launch_build "$build_dir"
+    launch_build "$build_dir" "${_only[@]}"
 }

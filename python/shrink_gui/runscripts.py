@@ -12,7 +12,7 @@ from shrink_gui.config import NEWEST_PY
 
 def shq(v):
     """Quote for bash when needed, keeping $VAR expansion (a default such as
-    /ccc/work/.../$USER/... is meant to expand on the cluster)."""
+    $WORKDIR/$USER/... is meant to expand on the cluster)."""
     if re.fullmatch(r"[A-Za-z0-9_./:,+@%=-]+", str(v)):
         return str(v)
     return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`") + '"'
@@ -356,7 +356,13 @@ echo "[gui] waiting for the end of run {rid} ({'if it succeeds' if cond == 'ok' 
 POLL="${{SHRINK_GUI_POLL:-30}}"
 while [ ! -s "$W/exit_code" ]; do
     J=$(cat "$W/jobid" 2>/dev/null)
-    if [ -n "$J" ] && ! squeue -h -j "$J" -o %i 2>/dev/null | grep -q "^$J\\b"; then
+    if [ -z "$J" ]; then :
+    elif ! Q=$(squeue -h -u "$(id -un)" -o %i 2>/dev/null); then
+        # No answer says nothing of the job. (Not squeue -j: it fails too on a
+        # job that ended.)
+        [ -n "$NOQ" ] || echo "[gui] squeue does not answer: still waiting"
+        NOQ=1
+    elif NOQ=; ! grep -q "^$J\\b" <<< "$Q"; then
         sleep "$POLL"; [ -s "$W/exit_code" ] && break
         echo "[gui] run {rid} left the queue without an exit code: not started"
         rm -f "$D/waiting"; echo 95 > "$D/exit_code"; exit 0

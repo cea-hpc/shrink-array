@@ -15,7 +15,7 @@
 ## Build
 
 - Compiler and version:
-- Backend (openmp / pool / serial / TBB):
+- Backend (openmp / std / serial / TBB):
 - Library variant (zero / zero_or_value / zero_any) and geometry (size / dyn):
 - Element type:
 - Build type (Release / check / stats):

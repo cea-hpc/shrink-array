@@ -46,13 +46,20 @@ using namespace shrink_array;
 namespace
 {
 
-/// @brief Resident memory of the process, bytes; 0 if unknown.
+/// @brief Resident memory of the process; bytes 0 if unknown.
+struct Resident
+{
+    std::size_t bytes = 0;
+    bool        exact = false; ///< From smaps_rollup: a release must show in it.
+};
+
+/// @brief Read the resident memory of the process.
 /// @details smaps_rollup walks the page tables, so it is exact. statm (and
 ///          VmRSS) read the per-CPU RSS counters without summing them (Linux
 ///          6.2+): each CPU may hold back up to max(32, 2 * nr_cpus) pages, so
 ///          on 2 x 160 cores they read 0 for the whole process and miss most of
 ///          a vector filled from a team. statm is only the fallback.
-std::size_t resident_bytes()
+Resident resident()
 {
     if (std::FILE* rollup = std::fopen("/proc/self/smaps_rollup", "r"))
     {
@@ -66,19 +73,20 @@ std::size_t resident_bytes()
         std::fclose(rollup);
         if (found)
         {
-            return static_cast<std::size_t>(kib) << 10U;
+            return {.bytes = static_cast<std::size_t>(kib) << 10U, .exact = true};
         }
     }
     std::FILE* f = std::fopen("/proc/self/statm", "r");
     if (f == nullptr)
     {
-        return 0;
+        return {};
     }
-    unsigned long size     = 0;
-    unsigned long resident = 0;
-    const int     got      = std::fscanf(f, "%lu %lu", &size, &resident);
+    unsigned long size  = 0;
+    unsigned long pages = 0;
+    const int     got   = std::fscanf(f, "%lu %lu", &size, &pages);
     std::fclose(f);
-    return got == 2 ? static_cast<std::size_t>(resident) * static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)) : 0;
+    return {.bytes = got == 2 ? static_cast<std::size_t>(pages) * static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)) : 0,
+            .exact = false};
 }
 
 /// @brief Build a vector of @p bytes, check it, release it (in a region when
@@ -86,8 +94,8 @@ std::size_t resident_bytes()
 int one_case(std::size_t bytes, bool in_region)
 {
     using parallel_storage_init::NoInitVector;
-    const std::size_t count = bytes / sizeof(long);
-    const std::size_t rss0  = resident_bytes();
+    const std::size_t count   = bytes / sizeof(long);
+    const auto [rss0, exact0] = resident();
     auto* vec = new NoInitVector<long>(parallel_storage_init::make_filled<long>(count, 7L)); // NOLINT: owned below
     std::size_t wrong = 0;
     for (std::size_t i = 0; i < count; i += 509)
@@ -95,7 +103,7 @@ int one_case(std::size_t bytes, bool in_region)
         wrong += (*vec)[i] != 7L ? 1 : 0;
     }
     wrong += (*vec)[count - 1] != 7L ? 1 : 0;
-    const std::size_t rss1 = resident_bytes();
+    const auto [rss1, exact1] = resident();
     if (in_region)
     {
         pmp::team(pmp::Options{}, [&](pmp::Team& team) { team.masked([&] { delete vec; }); });
@@ -104,11 +112,12 @@ int one_case(std::size_t bytes, bool in_region)
     {
         delete vec; // NOLINT(cppcoreguidelines-owning-memory)
     }
-    const std::size_t rss2 = resident_bytes();
+    const auto [rss2, exact2] = resident();
     // Large: the pages are back -- at most a quarter of the vector still resident.
-    const bool large     = bytes >= (std::size_t{32} << 20U);
-    const bool rss_known = rss0 != 0 && rss1 > rss2;
-    const bool fell_back = !large || !rss_known || rss1 - rss2 >= bytes - bytes / 4;
+    const bool large = bytes >= (std::size_t{32} << 20U);
+    // statm may miss the fall (see resident()): only the exact figures are judged.
+    const bool rss_known = exact0 && exact1 && exact2;
+    const bool fell_back = !large || !rss_known || rss1 >= rss2 + (bytes - bytes / 4);
     const bool ok        = wrong == 0 && fell_back;
     println("[no-init-release] {:>9} KiB {:<14} wrong {}  rss {} -> {} -> {} KiB  {}", bytes >> 10U,
             in_region ? "in a region" : "outside", wrong, rss0 >> 10U, rss1 >> 10U, rss2 >> 10U, ok ? "ok" : "FAIL");

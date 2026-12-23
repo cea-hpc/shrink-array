@@ -21,6 +21,13 @@
 #include <optional>    // std::nullopt (the clears)
 #include <type_traits> // std::remove_cvref_t (the re-queued candidates)
 #include <atomic>      // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_release
+#include <cerrno>      // errno (map_second_value_block)
+#include <cstring>     // std::strerror (same)
+#include <memory>      // std::uninitialized_fill_n (same)
+#include <mutex>       // std::mutex (same)
+
+#include <sys/mman.h> // mmap, mprotect (same)
+#include <unistd.h>   // sysconf(_SC_PAGESIZE) (same)
 
 #include "chunk/config.h"                       // build_config::chunk_dynamic, chunk_config::OMPTcc
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::team
@@ -28,7 +35,7 @@
 #include "chunk/internal/in_t.h"                // InT<T>
 #include "chunk/internal/zero_or_value_chunk.h" // zero_or_value::Chunk, the class these bodies belong to
 #include "chunk/internal/zero_or_value_proxy.h" // zero_or_value::Proxy<T>
-#include "chunk/internal/block_pass_precheck.h" // block_pass_yields_to_flush
+#include "chunk/internal/block_pass_precheck.h" // claim_candidates
 #include "chunk/internal/dependent_false.h"     // dependent_false_v (wrong-type branches)
 #include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/queue_flag.h"          // queue_flag::hand_back / release: the pass's hand-back
@@ -38,68 +45,25 @@
  * @file zero_or_value_chunk_inline.h
  * @brief Out-of-line definitions of zero_or_value's policies: materialisation and compression.
  *
- * zero_or_value is the two-constant chunk whose second value is shared by the WHOLE
- * array — that is what separates it from zero_any, where each chunk carries its
- * own. The consequence runs through this entire file: the candidate lists are
- * keyed BY second value (`zero_or_value_candidates_map_thr[thr][value]`),
- * so a compression pass is always "drain the list of one (rank, second value)
- * pair", never "drain everything this rank queued".
+ * zero_or_value's second value is shared by the WHOLE array (zero_any: one per chunk),
+ * so the candidate lists are keyed BY second value
+ * (`zero_or_value_candidates_map_thr[thr][value]`) and a pass always drains the list of
+ * one (rank, second value) pair.
  *
- * A chunk is in one of three states — compressed to first_value, compressed to
- * the array's second value, or materialised on a private heap buffer — and the
- * two directions between them are:
- *  - **materialise**: create_value() / create_value_bool() allocate a buffer,
- *    pre-fill it, and (under OpenMP) publish it with a CAS that refuses a
- *    wrong-side transition after a first_value/second_value race;
- *  - **compress**: the clear / block_clear / compress_to_constant family releases the
- *    buffer and points `values` back at a shared constant.
+ * A chunk is compressed to first_value, compressed to the array's second value, or
+ * materialised on a private heap buffer.
  *
- * Three things to keep in mind when reading:
- *
- *  - **Nearly everything exists twice over `bool`.** bool has no room for a
- *    distinct second value, so its second constant is `true` with no index, and
- *    it gets its own `_bool` twin of almost every function rather than a
- *    parameter. The two are kept in step by hand.
- *  - **And twice again over OpenMP**, where the serial twin takes a genuinely
- *    different path: no CAS, no rank, and the element counters
- *    (`use_compression_with_counter`) to reset, which the parallel path does not
- *    maintain. The two live on the two specialisations of zero_or_value::ChunkThreadPolicy
- *    (build_config::threaded); the queue-driven compression is on
- *    zero_or_value::ChunkFastCompPolicy<..., true>.
- *  - **Geometry comes from the queued entry, never from the ambient size.**
- *    Every candidate tuple carries the chunk count of its owning array
- *    (field `<3>`), because the thread consuming the entry may have a different
- *    ambient size — after a rechunk, scanning at the ambient size overruns a
- *    buffer allocated at another geometry.
- *
- * @see zero_or_value_chunk.h for the declarations, chunk_base.h for the shared
- *      allocate/free machinery, zero_or_value_proxy_inline.h for the write paths that queue
- *      the candidates.
+ *  - **bool** has no index (its second constant is `true`): almost every function has a
+ *    `_bool` twin, kept in step by hand.
+ *  - **Serial builds** take another path (no CAS, no rank, element counters to reset):
+ *    the two specialisations of zero_or_value::ChunkThreadPolicy.
+ *  - **Geometry comes from the queued entry, never from the ambient size**: every
+ *    candidate tuple carries its array's chunk size (field `<3>`, a ChunkElems); after a
+ *    rechunk, scanning at the ambient size overruns the buffer.
  */
 
 namespace shrink_array
 {
-
-// ── Array-new (placement-new arrays; see chunk_array_new.h) ────────────────
-// Out of line on purpose, as operator delete[] below: see there.
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void* zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::operator new[](std::size_t sz)
-{
-    auto* chunks = static_cast<zero_or_value::Chunk<T>*>(::operator new(sz));
-    init_chunks_const_val(chunks, sz / sizeof(zero_or_value::Chunk<T>));
-    return static_cast<void*>(chunks);
-}
-
-// Out of line on purpose, as operator new[] above: inlined, either one shows
-// gcc's -Wmismatched-new-delete a ::operator new/delete paired with the class's
-// other operator, a false positive. Kept as calls, it sees the class's own
-// new[] / delete[] pair.
-template <typename T, typename Derived, bool Enabled>
-[[gnu::noinline]] void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::operator delete[](void* ptr)
-{
-    ::operator delete(ptr);
-}
-
 
 // ---------------------------------------------------------------------------
 // zero_or_value::ChunkFastCompPolicy<T, Derived, true>: the queue-driven compression.
@@ -127,7 +91,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
     int              array_id,
     ChunkElems       n_elems)
 {
-    // InT: a reference into the (const, caller-owned) tuple when T is large.
+    // InT: a reference into the caller-owned tuple when T is large.
     const InT<T> second_v = array_info.second_value;
     classify_candidate_impl(
         compressible_to_first, compressible_to_second, chunk_index, array_id,
@@ -137,13 +101,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
 /**
  * @brief Shared body of the two classify_candidate entry points.
  *
- * Reads the chunk once, tracking two hypotheses at the same time — "every
- * element is first_value" and "every element is the second value" — and stops
- * as soon as both are disproved. A constant run of first_value satisfies both;
- * it is filed as compact1 only.
- *
- * Chunks that are already compressed (to either constant) are skipped: there is
- * nothing left to release.
+ * Reads the chunk once, testing both "all first_value" and "all second value"; a chunk
+ * satisfying both is filed as compact1 only. Compressed chunks are skipped.
  *
  * @tparam SecondValueFunc Nullary callable returning the second value.
  * @param compressible_to_first        Output list of chunks compressible to first_value.
@@ -153,8 +112,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
  * @param get_second_value Supplies the second value; deferred so the bool twin
  *                         can pass a constant and skip the tuple lookup.
  * @param check_second_value   True when the chunk is NOT currently compressed to its
- *                         second value — i.e. when the scan is worth doing. The
- *                         name reads as the opposite of what it holds.
+ *                         second value, i.e. when the scan is worth doing.
  * @param n_elems          This chunk's own element count, captured at enqueue.
  */
 template <typename T, typename Derived, bool Enabled>
@@ -174,8 +132,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
         // CHUNK_STATS: one compression candidate scanned (see zero_any).
         inc_chunk_compress_attempt<Derived>();
 
-        // n_elems: see zero_or_value::Chunk<T>::compress() -- the chunk's own geometry,
-        // captured at enqueue, never the ambient alloc_chunk_count().
+        // n_elems: the chunk's own geometry, captured at enqueue.
         const auto scan = Base::scan_constants(first_value, get_second_value(), n_elems.at(chunk_index).scan_count());
 
         if (scan.first)
@@ -192,10 +149,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
 /**
  * @brief Scans one chunk and compresses it in place if it is constant.
  *
- * Single-chunk counterpart of the make_block_compression() sweep: the same
- * two-hypothesis scan, but the clear happens here rather than being collected
- * into a list. When the array's second value equals first_value the two
- * hypotheses coincide and a constant run is reported as the first only.
+ * Single-chunk counterpart of the make_block_compression() sweep. A run equal to
+ * both constants is reported as the first only.
  *
  * @tparam SecondValueFunc Nullary callable returning the array's second value.
  * @tparam ClearFunc       Callable `(int const_index)` applying the clear.
@@ -204,9 +159,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_candidate
  * @param get_second_value Supplies the second value (a constant for the bool twin).
  * @param clear_one        Clears to the first (0) or second (1) constant.
  *
- * @warning The clear only runs when @p apply is true. Called with false,
- *          this scans the whole chunk and discards the verdict -- it
- *          compresses nothing.
+ * @warning With @p apply false the chunk is scanned and the verdict discarded.
  */
 template <typename T, typename Derived, bool Enabled>
 template <typename SecondValueFunc, typename ClearFunc>
@@ -217,19 +170,14 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_impl(bool
 {
     if (Base::is_not_first_value())
     {
-        // CHUNK_STATS: a SECOND candidate scan, independent of
-        // classify_candidate, so it counts its own attempt. It reads values[]
-        // directly, so it never inflates `read` and needs no read_value_scan.
+        // CHUNK_STATS: one compression candidate scanned.
         inc_chunk_compress_attempt<Derived>();
 
-        // n_elems is THIS chunk's own geometry, captured at enqueue (tuple
-        // field <3>), never alloc_chunk_count() -- the consuming thread's
-        // ambient size overflows a buffer allocated at another geometry after
-        // a rechunk. Same rule as zero and zero_any.
+        // n_elems is THIS chunk's geometry, captured at enqueue, never the consuming
+        // thread's ambient size.
         //
-        // Always scan, even when the second value equals first_value: skipping
-        // would leave BOTH verdicts `true` and clear the chunk twice.
-        // scan_constants reports such a run as `first` only.
+        // When the second value equals first_value the scan reports the first only:
+        // one clear.
         const auto scan = Base::scan_constants(first_value, get_second_value(), n_elems.scan_count());
 
         if (apply)
@@ -252,12 +200,9 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress([[maybe_u
                                                                        bool                 apply,
                                                                        ChunkElems           n_elems)
 {
-    // Only a MATERIALISED chunk can be compressed. A queued entry can outlive
-    // the chunk's materialisation: make_block_compression (or a previous
-    // drain) compresses it, and the OMPT end-of-region drain then replays
-    // the stale entry. compress_impl only refuses first_value; a chunk already at
-    // second_value would pass, scan the SHARED second-value block, find it
-    // constant and clear it a second time -- freeing that shared block.
+    // Only a MATERIALISED chunk can be compressed: a queued entry can be stale (the
+    // OMPT drain replays it). A chunk already on second_value would pass compress_impl,
+    // scan the SHARED second-value block and free it.
     if (!derived().written(array_info.second_index))
     {
         return;
@@ -299,8 +244,9 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_bool([[ma
 /**
  * @brief Compresses the candidates of one second value, across every rank.
  *
- * Entry point used between parallel phases. The OMPT callbacks are disarmed for
- * the duration, so nothing re-enters the compression machinery underneath.
+ * Entry point used between parallel phases. The observation of the regions (OMPT,
+ * libgomp) is suspended for the duration, so nothing re-enters the compression
+ * machinery underneath.
  *
  * @note Like the zero_any equivalent: outside a parallel region it opens one and
  *       lets each rank sweep its own list (serial mop-up for ranks beyond the
@@ -309,11 +255,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_bool([[ma
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued(const ArrayInfo& array_info, bool apply)
 {
-    // Everything the per-rank body touches is rank-local --
-    // zero_or_value_candidates_map_thr[thr_rank], the freed buffer goes to
-    // thr_rank's pool (compress_to_constant), and the candidate flag reset is an atomic
-    // store -- so the ranks are independent (a serial loop leaves the team idle
-    // during a re-chunk).
+    // Every per-rank body is rank-local (list, pool, atomic flag reset): the ranks
+    // are independent.
     const auto sweep = [&array_info, apply](int thr) { compress_rank_queue(thr, array_info, apply); };
     Base::sweep_every_rank(sweep, sweep);
 }
@@ -335,27 +278,15 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_queued_bo
 /**
  * @brief Compresses one rank's candidates for one key, then releases them.
  *
- * Shared body of the two entry points below: they differ only in the key that
- * indexes the candidate map and in which compress overload each chunk gets, so
- * those are the two things the caller supplies. Null chunk pointers are batch
- * sentinels and are skipped; each live entry is compressed at the geometry it
- * carries. The list is emptied afterwards and re-reserved to a tenth of its size.
+ * Shared body of the two entry points below, which differ in the key and in the
+ * compress overload. Null chunk pointers are batch sentinels; the list is emptied
+ * afterwards (capacity kept).
  *
- * ORDER -- compress FIRST, clear the "already queued" flag SECOND.
- *
- * That flag is the CAS gate of ProxyBase::queue_as_candidate(): its 0 -> 1
- * flip admits a chunk to the writer's candidate list and is the only thing
- * keeping a chunk out of two lists at once. Cleared before compress(), it lets
- * a concurrent write re-queue the SAME chunk mid-compression, and a later drain
- * of that entry double-clears an already-constant chunk (the zero_any @warning;
- * check_not_constant_before_clear fires). Compressing first keeps the flag at 1
- * throughout, so every concurrent write loses the CAS until the chunk reaches
- * its final state.
- *
- * Today the drain has no concurrent writers (on_parallel_end() puts an
- * `omp barrier` in front of it; the zero_or_value::Array call sites are gated on
- * !CHUNK_PMP_IN_PARALLEL_REGION), so either order works; this one stays
- * correct if that precondition slips, as on zero_any.
+ * ORDER -- compress FIRST, clear the "already queued" flag SECOND. That flag is the
+ * CAS gate of ProxyBase::queue_as_candidate(): cleared before compress(), a
+ * concurrent write could re-queue the SAME chunk mid-compression and a later drain
+ * would double-clear it. The drain has no concurrent writer (end of parallel region,
+ * or !CHUNK_PMP_IN_PARALLEL_REGION), but this order does not depend on it.
  *
  * @tparam CompressFn callable `(ChunkType*, ChunkElems n_elems)`.
  * @param thr_rank     Rank whose list is drained.
@@ -368,10 +299,9 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
                                                                                        InT<T>       key,
                                                                                        CompressFn&& compress_one)
 {
-    // The store is a per-rank VECTOR of maps, sized by resize_all_reuse_lists();
-    // until that has run, [thr_rank] is out of bounds (UB). Probing rank 0 is
-    // enough: zero_or_value::Array::set_second_value registers a key for every rank in
-    // one loop, so an empty map at rank 0 means no key at any rank.
+    // A per-rank VECTOR of maps, sized by CompressCandidates::resize_lists(): until then,
+    // [thr_rank] is out of bounds. set_second_value registers a key for every rank in
+    // one loop, so rank 0 answers for all.
     if (no_candidates())
     {
         return;
@@ -385,18 +315,14 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
     }
     auto& vec_tuple = *vec_tuple_p;
 
-    // Geometry: this list mixes chunks of every array sharing `key` (e.g. an
-    // array and the tmp rechunk_to() builds from it). The clear reaches
-    // free_block_to_pool(), which routes by the ambient thread_chunk_size()
-    // (reuse list AND allocator), so pin each chunk to its own size -- else
-    // wide blocks are parked in a narrower list -- and restore afterwards so
-    // the OMPT drain leaves the thread as it found it. Same pin as
-    // make_block_compression_impl() and zero_any::Chunk<T>::make_block_compression().
+    // Geometry: the list mixes chunks of every array sharing `key`, and the clear
+    // routes by the ambient thread_chunk_size() (reuse list and allocator): pin each
+    // chunk to its own size, restore afterwards.
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
 
     for (auto& tup : vec_tuple)
     {
-        auto* chunk_t = std::get<0>(tup);
+        auto* const chunk_t = std::get<0>(tup);
         if (chunk_t)
         {
             const int chunk_index = std::get<1>(tup);
@@ -409,7 +335,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
 
             compress_one(chunk_t, std::get<3>(tup).at(chunk_index));
 
-            // AFTER the compression, never before -- see the ORDER note above.
+            // AFTER the compression, see the ORDER note above.
             Proxy<T>::clear_candidate_flag(array_id, chunk_index);
         }
     }
@@ -419,8 +345,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
         set_thread_chunk_size(saved_sz);
     }
 
-    // clear() keeps the capacity: the list is already reserved for the next
-    // pass, at the size this one reached.
+    // clear() keeps the capacity for the next pass.
     vec_tuple.clear();
 }
 
@@ -458,10 +383,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
 /**
  * @brief Scans one rank's candidates for one key into the two compression lists.
  *
- * Shared body of the two entry points below: they differ only in which key
- * indexes the candidate map and which per-chunk scan is run, so those are the
- * two things the caller supplies. Null chunk pointers are batch sentinels and
- * are skipped; each live entry is scanned at the geometry it carries.
+ * Shared body of the two entry points below, which differ in the key and in the
+ * per-chunk scan. Null chunk pointers are batch sentinels.
  *
  * @tparam ScanFn callable `(ChunkType*, int chunk_index, int array_id, ChunkElems)`.
  * @param thr_rank Rank whose candidate list is scanned.
@@ -492,8 +415,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
         {
             const int& chunk_index = std::get<1>(tup);
             const int  array_id    = std::get<2>(tup);
-            // Per-entry geometry (see zero_or_value_chunk.h): in dynamic builds each
-            // queued chunk carries the chunk size of its owning array.
+            // Per-entry geometry: each queued chunk carries its array's chunk size.
             scan_one(chunk_t, chunk_index, array_id, std::get<3>(tup));
         }
     }
@@ -521,8 +443,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
                                       const auto n2 = compressible_to_second.size();
                                       chunk_t->classify_candidate(compressible_to_first, compressible_to_second,
                                                                   array_info, chunk_index, array_id, n_elems);
-                                      // Scanned, still marked: hand its queue flag back before the mark can go down,
-                                      // here for the chunks the scan drops (queue_flag.h, F6).
+                                      // Still marked: hand its queue flag back before the mark can go down,
+                                      // also for the chunks the scan drops (queue_flag.h, F6).
                                       queue_flag::hand_back(Proxy<T>::candidate_flag_row(array_id)[chunk_index]);
                                       // Not selected by the scan: the writers may have it back now.
                                       if (compressible_to_first.size() == n1 && compressible_to_second.size() == n2)
@@ -561,35 +483,25 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::classify_rank_cand
                                   });
 }
 
-// --- The sweep. Precedent: ChunkFastCompPolicy<T,Derived,Enabled>::
-// make_block_compression for zero::Chunk<T>.
+// --- The sweep, as zero's make_block_compression.
 
-// make_block_compression_impl (declared in zero_or_value_chunk.h). Shape: pin geometry ->
-// take the compression handshake -> scan into the two buckets -> clear each ->
-// reset every queued flag -> empty the list -> re-queue the triggering chunk.
-// The two callables are the only bool/non-bool difference.
-// Geometry: as in compress_rank_queue_impl(), the list mixes
-// arrays of different chunk sizes, so each chunk is pinned to its own n_elems
-// right before its clear (as zero_any::Chunk<T>::make_block_compression() does). Do not
-// rely on the single pin on the triggering proxy's size (kept, for the
-// handshake): it would park the other array's buffers under the wrong size.
+// make_block_compression_impl. Shape: pin geometry -> take the compression handshake ->
+// scan into the two buckets -> clear each -> reset every queued flag -> empty the list ->
+// re-queue the triggering chunk. The two callables are the only bool/non-bool difference.
+// Geometry: the list mixes arrays of different chunk sizes, so each chunk is pinned to
+// its own n_elems before its clear; the single pin on the triggering proxy's size is for
+// the handshake only.
 template <typename T, typename Derived, bool Enabled>
 template <typename FillFunc, typename ClearFunc>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_impl(
-    int                      thr_rank,
-    T                        second_value,
-    zero_or_value::Proxy<T>* trigger_proxy,
-    FillFunc&&               fill_func,
-    ClearFunc&&              clear_func)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_impl(int         thr_rank,
+                                                                                          T           second_value,
+                                                                                          Proxy<T>*   trigger_proxy,
+                                                                                          FillFunc&&  fill_func,
+                                                                                          ClearFunc&& clear_func)
 {
-    // find, NOT operator[]: on a missing key operator[] inserts a NULL
-    // shared_ptr that the next dereference crashes on.
-    //
-    // A missing key is normal (no one declared this second value on this
-    // rank: nothing to compress, same exit as `sz == 0`); a zero_or_value::Array built
-    // without set_second_value reaches it via resize_common ->
-    // make_block_compression. no_candidates()
-    // is not enough: it only tests "no key anywhere".
+    // find, NOT operator[]: on a missing key operator[] inserts a NULL shared_ptr that
+    // the next dereference crashes on. Every array registers its key for every rank
+    // (register_no_second_value_key(), set_second_value()); a missing one has nothing queued.
     auto&      map_thr = Manager::zero_or_value_candidates_map_thr[thr_rank];
     const auto it      = map_thr.find(second_value);
 
@@ -607,11 +519,9 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         return;
     }
 
-    // Geometry: every free below is pinned to the freed chunk's OWN size (see
-    // the header comment); the ambient is saved here and restored on every exit
-    // so the sweep -- an OMPT callback on whichever thread -- leaves the
-    // caller's thread_chunk_size() untouched. The triggering proxy's size is
-    // applied first, for the handshake.
+    // Geometry: each free below is pinned to the chunk's OWN size; the ambient is saved
+    // and restored on every exit (this may run as an OMPT callback). The triggering
+    // proxy's size is applied first, for the handshake.
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
 
     if (trigger_proxy)
@@ -621,52 +531,16 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
             shrink_array::set_thread_chunk_size(trigger_proxy->chunk_size());
         }
 
-        // A flush in progress makes start() decline: ask first, before
-        // marking -- see block_pass_precheck.h.
-        if (block_pass_yields_to_flush<Proxy<T>, Chunk<T>>(CHUNK_PMP_MAX_THREADS))
+        // Per-chunk exclusion (ChunkBase::steal_mark_): a flush in progress first, then
+        // every candidate marked before start() (block_pass_precheck.h); released per
+        // chunk as the pass goes, and all again at the end.
+        if (!claim_candidates<Proxy<T>, Chunk<T>>(candidates, sz, trigger_proxy, CHUNK_PMP_RANK_BOUND))
         {
             if constexpr (build_config::chunk_dynamic)
             {
                 set_thread_chunk_size(saved_sz);
             }
             return;
-        }
-        // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate
-        // BEFORE start(), whose heavy barrier publishes the marks; released
-        // per chunk as the pass goes, and all again at the end.
-        for (int k = 0; k < sz; ++k)
-        {
-            if (auto* const chunk_t = std::get<0>(candidates[k]))
-            {
-                chunk_t->steal_mark();
-            }
-        }
-        if (const bool ret = trigger_proxy->compression_mgr.template start<Proxy<T>>(); !ret)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_unmark();
-                }
-            }
-            if constexpr (build_config::chunk_dynamic)
-            {
-                set_thread_chunk_size(saved_sz);
-            }
-            return;
-        }
-        // Check builds: the window is shut, commit the claims -- what the
-        // store_value() guard tests (ChunkBase::steal_commit).
-        if constexpr (build_config::any_check)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_commit();
-                }
-            }
         }
     }
 
@@ -676,12 +550,11 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
     compressible_to_first.reserve((sz / 50) + 1);
     compressible_to_second.reserve((sz / 50) + 1);
 
-    // The scan hands every candidate's queue flag back as it goes, before any mark goes
-    // down (classify_rank_candidates*: queue_flag.h, F6); the loop at the end
-    // releases them.
+    // The scan hands every candidate's queue flag back before any mark goes down
+    // (queue_flag.h, F6); the loop at the end releases them.
     fill_func(compressible_to_first, compressible_to_second);
 
-    // Per-chunk geometry pin -- see this function's header comment.
+    // Per-chunk geometry pin, see the comment above this function.
     for (const auto& tup : compressible_to_first)
     {
         if constexpr (build_config::chunk_dynamic)
@@ -729,14 +602,11 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
     }
 }
 
-// make_block_compression (declared in zero_or_value_chunk.h). Binds the non-bool scan and
-// clear callables and hands them to the shared sweep. Instantiating it for bool
-// is a compile error (static_assert).
+// make_block_compression: binds the non-bool scan and clear callables to the shared sweep.
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(
-    int                      thr_rank,
-    const ArrayInfo&         array_info,
-    zero_or_value::Proxy<T>* trigger_proxy)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int              thr_rank,
+                                                                                     const ArrayInfo& array_info,
+                                                                                     Proxy<T>*        trigger_proxy)
 {
     if constexpr (is_not_bool)
     {
@@ -758,13 +628,10 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
     }
 }
 
-// make_block_compression_bool (declared in zero_or_value_chunk.h). Same binding for bool:
-// second value is `true`, and the clear goes through compress_to_constant_bool, which
-// needs no index. Mirror image of the guard above -- non-bool fails to compile.
+// make_block_compression_bool: the same binding for bool (second value `true`, no index).
 template <typename T, typename Derived, bool Enabled>
-void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_bool(
-    int                      thr_rank,
-    zero_or_value::Proxy<T>* trigger_proxy)
+void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression_bool(int       thr_rank,
+                                                                                          Proxy<T>* trigger_proxy)
 {
     if constexpr (is_bool)
     {
@@ -784,10 +651,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
     }
 }
 
-// make_block_compression, thread-only overload (declared in zero_or_value_chunk.h). One
-// sweep per distinct second value this rank has queued (the candidate map is
-// keyed by value). Passes nullptr as the proxy: no handshake and no proxy-size
-// pin (each freed chunk is still pinned to its own size).
+// make_block_compression, thread-only overload: one sweep per second value this rank has
+// queued. Passes nullptr as the proxy: no handshake and no proxy-size pin.
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int thr_rank)
 {
@@ -807,10 +672,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 
             if (vec_tuple_p)
             {
-                // The map keeps a slot per second value ever declared; the
-                // arrays that declared this one may all be gone (clear_core
-                // drops their candidates by array_id, not the slot). No array,
-                // no info tuple, nothing to fold: skip it, do not dereference.
+                // The map keeps a slot per second value ever declared; its arrays may
+                // all be gone: no info tuple, skip.
                 const auto* array_info = Proxy<T>::array_registry->find_array_info(second_val);
                 if (array_info == nullptr)
                 {
@@ -849,10 +712,6 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 /**
  * @brief Shared body of create_value() and create_value_bool(): allocate, fill, publish.
  *
- * The two differ only in how the fresh block is filled and in which CAS
- * publishes it. The fill is a callable; the CAS is selected by @p IsBoolCas,
- * NOT passed in as a lambda -- see the note, this is load-bearing.
- *
  * @tparam IsBoolCas true to publish with compare_and_swap_bool, false with the
  *                   indexed compare_and_swap.
  * @tparam InitFn    callable `(T*)` pre-filling the freshly allocated block.
@@ -862,14 +721,10 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
  *                             @p IsBoolCas (bool has no index).
  * @param need_set_second_value Which constant the block was filled with.
  *
- * @warning The CAS exists ONLY on the fast-block-compression policy: in a
- *          SERIAL build FastCompPolicy is the \<false\> specialisation, which has
- *          no compare_and_swap at all. So the lambda naming it must stay INSIDE
- *          the `if constexpr (use_fast_block_compression)` branch below -- a
- *          discarded branch is not instantiated. Passing that lambda in from
- *          the call site does NOT work, generic or not: once zero_or_value::Chunk<T> is
- *          instantiated FastCompPolicy is a concrete type, so the qualified
- *          name is looked up eagerly and the serial build fails to compile.
+ * @warning The CAS exists only on the fast-block-compression policy, so the lambda
+ *          naming it must stay INSIDE the `if constexpr` branch below. Passed in from
+ *          the call site it does NOT compile in a serial build: FastCompPolicy is a
+ *          concrete type, so the name is looked up eagerly.
  */
 template <typename T, typename Derived, bool Enabled>
 template <bool IsBoolCas, typename InitFn>
@@ -879,7 +734,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_impl(
     [[maybe_unused]] int  second_index,
     [[maybe_unused]] bool need_set_second_value) noexcept
 {
-    T* values_loc = Base::allocate_chunk_internal(thr_rank, std::forward<InitFn>(init_func));
+    T* const values_loc = Base::allocate_chunk_internal(thr_rank, std::forward<InitFn>(init_func));
 
     if constexpr (chunk_config::use_fast_block_compression)
     {
@@ -893,8 +748,8 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_impl(
                                        }
                                        else
                                        {
-                                           // Propagate the observed state to the CAS so it refuses a
-                                           // wrong-side transition after a first_value <-> second_value race.
+                                           // The observed state: the CAS refuses a wrong-side
+                                           // transition after a first_value <-> second_value race.
                                            return derived().compare_and_swap(const_ptr, second_index,
                                                                              need_set_second_value);
                                        }
@@ -910,16 +765,9 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_impl(
 /**
  * @brief Materialises this chunk: allocate a buffer, fill it, publish it by CAS.
  *
- * The buffer is filled with first_value or the array's second value BEFORE it
- * is published, and publication is a single CAS. A reader therefore sees the
- * old constant or the finished buffer, never a half-built one. The CAS is told
- * which constant it is replacing, so it refuses a wrong-side transition after a
- * first_value/second_value race; losing it means another thread materialised first,
- * and apply_cas_or_reclaim() recycles our buffer.
- *
- * @note In a serial build there is no CAS to call — the policy has no such
- *       member — so the publication falls back to the non-CAS branch of
- *       apply_cas_or_reclaim().
+ * Filled BEFORE publication by a single CAS: a reader sees the old constant or the
+ * finished buffer. The CAS is told which constant it replaces; the loser recycles its
+ * buffer (apply_cas_or_reclaim()). A serial build has no CAS.
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value(bool             need_set_second_value,
@@ -982,11 +830,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bo
 /**
  * @brief Materialises this chunk (serial build): allocate, fill, assign.
  *
- * No CAS — with nothing else running, the buffer is simply assigned to
- * `values`. It does one thing the parallel twin does not: reset the counter of
- * the constant the chunk is leaving, since the serial build tracks per-chunk
- * element counts (`use_compression_with_counter`) that the parallel one does
- * not maintain.
+ * No CAS. It also resets the per-chunk element counter (`use_compression_with_counter`).
  *
  * @tparam Init2ndFn callable `(T*)` filling the block with the second value.
  * @param need_set_second_value True to pre-fill with the second value, false for first_value.
@@ -999,9 +843,8 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::create_value_serial_im
 {
     const auto init_func = [this, need_set_second_value, &init_2nd](T* ptr)
     {
-        // The counter reset is CROSSED on purpose: filling with one constant
-        // invalidates the count kept for the OTHER one, which is the one that
-        // has to go back to zero.
+        // The reset is CROSSED on purpose: filling with one constant invalidates the
+        // count of the OTHER one.
         if (!need_set_second_value)
         {
             Base::init_block(ptr);
@@ -1053,11 +896,9 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::create_value_bool(bool
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int second_index, int thr_rank)
 {
-    // CHUNK_STATS: a release, not a compression (block_clear counts those): the
-    // bytes still leave the live figure. block_clear_common's CAS cannot lose --
-    // the source of a refill is quiescent -- and the buffer goes through
-    // free_block_to_pool(), routed by the ambient geometry (the caller's: the
-    // old one) and by the slab's owner key, as a compression's would.
+    // CHUNK_STATS: a release, not a compression, but the bytes leave the live figure.
+    // The CAS cannot lose (the refill source is quiescent); the buffer is routed by the
+    // ambient geometry (the caller's: the old one) and the slab's owner key.
     if constexpr (chunk_config::stats)
     {
         add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
@@ -1068,18 +909,15 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(int s
 /**
  * @brief Releases this chunk's buffer and points it back at a constant.
  *
- * The single point every compression path funnels through, in both modes and
- * every chunk variant — which is why the "block compressed" and "bytes freed"
- * statistics are counted here and nowhere else.
+ * Every compression path funnels through here: the "block compressed" and
+ * "bytes freed" statistics are counted here only.
  */
 template <typename T, typename Derived, bool Enabled>
 void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::block_clear(int                  const_index,
                                                                         int                  second_index,
                                                                         [[maybe_unused]] int thr_rank)
 {
-    // CHUNK_STATS: one materialised block released by a successful compression,
-    // counted here: block_clear is the single point every variant and both
-    // threaded/serial modes funnel through.
+    // CHUNK_STATS: one block released by a successful compression.
     inc_chunk_compress<Derived>();
     add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
     Base::block_clear_common(const_index, second_index, thr_rank);
@@ -1121,18 +959,15 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant
 /**
  * @brief Compresses this chunk to the named constant (serial build).
  *
- * Serial counterpart of the OpenMP compress_to_constant(): it does NOT go through
- * block_clear() but frees and re-initialises directly, so it carries its own
- * copies of the statistics and, unlike the parallel path, resets the per-chunk
- * element counter of the constant being adopted.
+ * Does NOT go through block_clear(): own statistics, and it resets the element
+ * counter of the adopted constant.
  *
  * @pre The chunk is materialised (debug-only assertion).
  */
 template <typename T, typename Derived>
 void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(int const_index, int second_index)
 {
-    // Debug-only check. Bool chunks share a single second value with no index:
-    // no-arg written check and the bool-specific reinit; non-bool is indexed.
+    // Debug-only check: bool has no index.
     if constexpr (is_bool)
     {
         Base::debug_check_written();
@@ -1142,9 +977,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
         Base::debug_check_written(second_index);
     }
 
-    // CHUNK_STATS: counted here, since this path (compress_int's sweep via
-    // compress_to_constant(const_index, second_index)) bypasses block_clear. No if constexpr
-    // needed: both are no-op overloads when CHUNK_STATS is off (chunk_stats.h).
+    // CHUNK_STATS: counted here, this path bypasses block_clear.
     inc_chunk_compress<Derived>();
     add_chunk_bytes_freed<Derived>(chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
 
@@ -1169,12 +1002,11 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, false>::compress_to_constant(i
     }
 }
 
-// compress_to_constant(int const_index, int second_index) -- the entry point that supplies
-// the calling thread's rank (or has none to supply) -- is defined in-class on
-// each zero_or_value::ChunkThreadPolicy specialisation.
+// compress_to_constant(const_index, second_index), which supplies the thread rank, is
+// defined in-class on each zero_or_value::ChunkThreadPolicy specialisation.
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkSpec<T>
+// zero_or_value::ChunkSpec<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -1196,18 +1028,59 @@ template <typename T>
         }
     }
 
-    T* ret = nullptr;
-    if constexpr (use_mm_protect)
-    {
-        ret = (*second_value_buffers)[second_index];
-    }
-    else
-    {
-        ret = (*second_value_buffers)[second_index].data();
-    }
+    T* const ret = (*second_value_buffers)[second_index];
     CHUNK_CHECK_VALUES_PTR(ret, "second_value_ptr");
     return ret;
 }
+
+// Out of Doxygen, as is_any_second_value() below.
+/// @cond
+template <typename T>
+[[nodiscard]] T* zero_or_value::ChunkSpec<T>::map_second_value_block(InT<T> value)
+{
+    // Two arrays of T may be built at once. Function-local and trivially destructible:
+    // safe from a global array's teardown.
+    static std::mutex      map_mutex;
+    const std::scoped_lock lk(map_mutex);
+
+    static const auto  page              = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    static const auto  stride            = (const_buffer_size * sizeof(T) + page - 1) / page * page;
+    constexpr auto     reservation_bytes = std::size_t{2} << 20U;
+    static const auto  per_reservation   = stride < reservation_bytes ? reservation_bytes / stride : std::size_t{1};
+    static std::byte*  reservation       = nullptr;
+    static std::size_t carved            = 0;
+
+    if (reservation == nullptr || carved == per_reservation)
+    {
+        // PROT_NONE: only the blocks carved below are backed. The previous reservation
+        // is never unmapped (chunks hold its addresses).
+        void* const raw =
+            mmap(nullptr, per_reservation * stride, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (raw == MAP_FAILED) [[unlikely]]
+        {
+            CHUNK_INVARIANT_FAILED("[second_value] cannot reserve {} bytes for the second-value blocks: {}",
+                                   per_reservation * stride, std::strerror(errno));
+        }
+        reservation = static_cast<std::byte*>(raw);
+        carved      = 0;
+    }
+    std::byte* const block = reservation + (carved * stride);
+    if (mprotect(block, stride, PROT_READ | PROT_WRITE) != 0) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("[second_value] cannot open a second-value block for its fill: {}",
+                               std::strerror(errno));
+    }
+    // Constructed in raw mapped memory (T is trivially copyable).
+    auto* const values = reinterpret_cast<T*>(block);
+    std::uninitialized_fill_n(values, const_buffer_size, value);
+    if (mprotect(block, stride, PROT_READ) != 0) [[unlikely]]
+    {
+        CHUNK_INVARIANT_FAILED("[second_value] cannot make a second-value block read-only: {}", std::strerror(errno));
+    }
+    ++carved;
+    return values;
+}
+/// @endcond
 
 // Out of Doxygen: it ties this definition to the bool ChunkSpec<T> specialisation, which has
 // no such member; the documentation is on the declaration (zero_or_value_chunk.h).
@@ -1242,7 +1115,7 @@ void zero_or_value::ChunkSpec<T>::init_block_2nd_value(T* values_loc)
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkThreadPolicy<T, Derived, Enabled>
+// zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
@@ -1275,7 +1148,7 @@ void zero_or_value::ChunkThreadPolicy<T, Derived, Enabled>::create_value_bool(bo
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::ChunkFastCompPolicy<T, Derived, Enabled>
+// zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>
 // ---------------------------------------------------------------------------
 
 template <typename T, typename Derived, bool Enabled>
@@ -1306,10 +1179,9 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap(T*   v
 {
     if constexpr (is_not_bool)
     {
-        // One CAS against the precise expected pointer (see zero_any::Chunk::compare_and_swap): two
-        // CAS combined with && could succeed on the wrong side after a first_value <-> second_value
-        // race, installing a buffer whose init does not match the observed state.
-        T* expected = expected_second_value ? BaseSpec::second_value_ptr(second_index) : Base::first_value_ptr();
+        // One CAS against the precise expected pointer: two CAS combined with && could
+        // succeed on the wrong side after a first_value <-> second_value race.
+        T* const expected = expected_second_value ? BaseSpec::second_value_ptr(second_index) : Base::first_value_ptr();
         return Base::compare_and_swap_gen(values_loc, expected);
     }
     else
@@ -1326,7 +1198,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compare_and_swap_bool(T
 {
     if constexpr (is_bool)
     {
-        T* expected = expected_second_value ? BaseSpec::second_value_ptr() : Base::first_value_ptr();
+        T* const expected = expected_second_value ? BaseSpec::second_value_ptr() : Base::first_value_ptr();
         return Base::compare_and_swap_gen(values_loc, expected);
     }
     else
@@ -1350,7 +1222,7 @@ zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::candidates_of_thread(in
 }
 
 // ---------------------------------------------------------------------------
-// shrink_array::Chunk<T>
+// zero_or_value::Chunk<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>
@@ -1364,30 +1236,6 @@ zero_or_value::Chunk<T>::Chunk(const Chunk& other) : CounterPolicy(other)
     {
         values_ = other.values_;
     }
-}
-
-template <typename T>
-zero_or_value::Chunk<T>& zero_or_value::Chunk<T>::operator=(const Chunk<T>& other)
-{
-    if (this == &other)
-    {
-        return *this;
-    }
-
-    // See the copy ctor: the counters must follow `values`.
-    CounterPolicy::operator=(other);
-
-    if constexpr (build_config::threaded)
-    {
-        T* loaded_value = other.values.load();
-        values_.store(loaded_value);
-    }
-    else
-    {
-        values_ = other.values;
-    }
-
-    return *this;
 }
 
 template <typename T>
@@ -1430,7 +1278,7 @@ void zero_or_value::Chunk<T>::init_values_const_val_bool(int const_index)
 {
     if constexpr (is_bool)
     {
-        values_ = const_index == 0 ? Base::first_value_ptr() : BaseSpec::second_value_buffer_.data();
+        values_ = const_index == 0 ? Base::first_value_ptr() : BaseSpec::second_value_ptr();
     }
     else
     {
@@ -1570,8 +1418,7 @@ void zero_or_value::Chunk<T>::alloc_chunk(const ArrayInfo& array_info)
 {
     if (is_constant(array_info.second_index))
     {
-        // From the constant the chunk holds: filled with the first one, a
-        // chunk compressed to the second value read T{} from then on.
+        // Fill from the constant the chunk holds, first or second.
         const bool from_second = alloc_from_second_value(array_info);
         // bool has its own materialiser.
         if constexpr (is_not_bool)
@@ -1639,7 +1486,7 @@ void zero_or_value::Chunk<T>::values_store(T* ptr) noexcept
 template <typename T>
 [[nodiscard]] T* zero_or_value::Chunk<T>::try_mark_const_and_get_old(int const_index, int second_index)
 {
-    T* old = Base::values_load();
+    T* const old = Base::values_load();
     if constexpr (is_bool)
     {
         if (old == Base::first_value_ptr() || BaseSpec::is_second_value(old)) [[unlikely]]
@@ -1653,8 +1500,7 @@ template <typename T>
         {
             return nullptr;
         }
-        // No second value declared: no block to compress to. The scans never file such a
-        // chunk under the second constant, so this is a guard, not a path.
+        // Guard only: the scans never file such a chunk under the second constant.
         if (const_index != 0 && second_index < 0) [[unlikely]]
         {
             if constexpr (build_config::any_check)
