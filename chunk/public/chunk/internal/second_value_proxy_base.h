@@ -16,13 +16,12 @@
 
 #pragma once
 
-#include <functional>  // std::divides, std::multiplies
 #include <type_traits> // std::is_integral_v, std::is_same_v, std::is_convertible_v
 #include <utility>     // std::forward
 
 #include "chunk/bit.h"    // is_bool_like_v: bool and Bit share the bool path
 #include "chunk/config.h" // chunk_config::use_fast_block_compression, build_config::do_check
-#include "chunk/internal/concept_is_clean_assignment.h" // BaseT, IsCleanCompoundOp, ElementMultipliable, ElementModulable
+#include "chunk/internal/concept_is_clean_assignment.h" // BaseT, IsCleanCompoundOp
 #include "chunk/internal/def_force_inline.h"            // CHUNK_FORCE_INLINE
 #include "chunk/internal/in_t.h"                        // InT<T>
 #include "chunk/internal/proxy_base.h"                  // ProxyBase
@@ -89,126 +88,10 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
         return !is_constant();
     }
 
-    /**
-     * @brief Multiply this element by @p operand in place.
-     * @tparam U Type of the operand.
-     * @param operand Multiplier.
-     * @return This proxy. Converting it to T is a synchronised read
-     *         (operator T() -> read_pure()); discarding it, as `a[i] += x;`
-     *         does, keeps the operation deferrable.*/
-    template <typename U>
-        requires IsCleanCompoundOp<T, U> && ElementMultipliable<T>
-    Derived operator*=(const U& operand) noexcept
-    {
-        // Multiplying by 1 writes nothing, and reads nothing: the returned proxy
-        // is read through read_pure() and its gate. BaseT<U> is the arithmetic
-        // type even if U is a Proxy.
-        if (operand == static_cast<BaseT<U>>(1))
-        {
-            return derived();
-        }
-
-        derived().template apply_compound_operation<U>(std::multiplies<>{}, operand);
-        return derived();
-    }
-
-    /**
-     * @brief Multiply by an operand that is not clean (e.g. int *= double):
-     *        converted to T first, as operator+= does.
-     * @tparam U Type of the operand.
-     * @param operand Multiplier, converted to T.
-     * @return This proxy (see the clean overload).*/
-    template <typename U>
-        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementMultipliable<T>
-    [[deprecated("HPC WARNING: Type mismatch in *=: the operand is converted to the element type first.")]]
-    Derived operator*=(const U& operand) noexcept
-    {
-        return this->operator*=(static_cast<T>(operand));
-    }
-
-    /**
-     * @brief Divide this element by @p operand in place.
-     * @tparam U Type of the operand.
-     * @param operand Divisor. Integer element: check builds stop on operand == 0
-     *        (internal::check_integer_divisor); a floating one gives inf/NaN.
-     * @return This proxy (see operator*=).*/
-    template <typename U>
-        requires IsCleanCompoundOp<T, U> && ElementDivisible<T>
-    Derived operator/=(const U& operand) noexcept
-    {
-        internal::check_integer_divisor<T>(operand, "/=");
-        if constexpr (std::is_integral_v<T> && std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
-        {
-            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
-            {
-                derived() = static_cast<T>(static_cast<T>(derived()) / divisor);
-                return derived();
-            }
-        }
-
-        // Dividing by 1 changes nothing: no write, no read (see operator*=).
-        if (operand == static_cast<BaseT<U>>(1))
-        {
-            return derived();
-        }
-        derived().template apply_compound_operation<U>(std::divides<>{}, operand);
-        return derived();
-    }
-
-    /**
-     * @brief Divide by an operand that is not clean (e.g. int /= double):
-     *        converted to T first, as operator+= does. An integer element
-     *        divided by 0.5 is divided by 0 (check builds stop).
-     * @tparam U Type of the operand.
-     * @param operand Divisor, converted to T.
-     * @return This proxy (see the clean overload).*/
-    template <typename U>
-        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementDivisible<T>
-    [[deprecated("HPC WARNING: Type mismatch in /=: the operand is converted to the element type first.")]]
-    Derived operator/=(const U& operand) noexcept
-    {
-        return this->operator/=(static_cast<T>(operand));
-    }
-
-    /**
-     * @brief Compute this element modulo @p operand in place. Integral T only
-     *        (ElementModulable).
-     * @tparam U Type of the operand.
-     * @param operand Modulus. Check builds stop on operand == 0
-     *        (internal::check_integer_divisor).
-     * @return This proxy (see operator*=).*/
-    template <typename U>
-        requires IsCleanCompoundOp<T, U> && ElementModulable<T>
-    Derived operator%=(const U& operand) noexcept
-    {
-        internal::check_integer_divisor<T>(operand, "%=");
-        if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
-        {
-            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
-            {
-                derived() = static_cast<T>(static_cast<T>(derived()) % divisor);
-                return derived();
-            }
-        }
-        // A non-zero slot can land on zero (4 % 2): apply_compound_operation
-        // counts it, so the chunk can reach "full first value" and fold.
-        derived().template apply_compound_operation<U>(typename Base::modulo{}, operand);
-        return derived();
-    }
-
-    /**
-     * @brief Modulo by an operand that is not clean (e.g. int %= long):
-     *        converted to T first, as operator+= does.
-     * @tparam U Type of the operand.
-     * @param operand Modulus, converted to T.
-     * @return This proxy (see the clean overload).*/
-    template <typename U>
-        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementModulable<T>
-    [[deprecated("HPC WARNING: Type mismatch in %=: the operand is converted to the element type first.")]]
-    Derived operator%=(const U& operand) noexcept
-    {
-        return this->operator%=(static_cast<T>(operand));
-    }
+    /// @brief `a[i] *= 1` and `a[i] /= 1` write nothing and read nothing
+    ///        (ProxyBase's operator*= and operator/=): the returned proxy is read
+    ///        through read_pure() and its gate.
+    static constexpr bool compound_identity_shortcut = true;
 
   protected:
     /**

@@ -700,7 +700,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_inplace_operation_a
 
 template <typename T>
 template <typename U, typename BinaryOp>
-void zero::Proxy<T>::apply_compound_operation(InT<U> operand, BinaryOp op)
+void zero::Proxy<T>::apply_compound_operation(BinaryOp op, InT<U> operand)
 {
     this->check_not_stale();
     // Cross-rank RMW materialisation: pull any foreign deferred write first.

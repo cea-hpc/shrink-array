@@ -25,7 +25,7 @@
 #include <atomic>      // std::atomic
 #include <complex>     // std::complex
 #include <cstdlib>     // std::size_t
-#include <functional>  // std::plus, std::minus
+#include <functional>  // std::plus, std::minus, std::multiplies, std::divides
 #include <cstdint>     // std::intmax_t, std::uintmax_t (divisor_outside_element)
 #include <limits>      // std::numeric_limits (same)
 
@@ -1002,6 +1002,139 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     {
         arithmetic_assign<T>(static_cast<T>(operand), std::minus<T>{});
         return derived();
+    }
+
+    // *=, /= and %=: the variant's apply_compound_operation(op, operand) does the
+    // write; the operand checks and the mixed-type paths are the same for all.
+    /// @brief No `a[i] *= 1` / `a[i] /= 1` shortcut by default: zero writes them
+    ///        through apply_compound_operation(). SecondValueProxyBase sets it.
+    static constexpr bool compound_identity_shortcut = false;
+
+    /**
+     * @brief Multiply this element by @p operand in place.
+     * @tparam U Type of the operand.
+     * @param operand Multiplier.
+     * @return This proxy. Converting it to T is a synchronised read
+     *         (operator T() -> read_pure()); discarding it, as `a[i] += x;`
+     *         does, keeps the operation deferrable.*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementMultipliable<T>
+    Derived operator*=(const U& operand) noexcept
+    {
+        // Multiplying by 1 writes nothing, and reads nothing, where the variant
+        // says so (compound_identity_shortcut). BaseT<U> is the arithmetic type
+        // even if U is a Proxy.
+        if constexpr (Derived::compound_identity_shortcut)
+        {
+            if (operand == static_cast<BaseT<U>>(1))
+            {
+                return derived();
+            }
+        }
+
+        derived().template apply_compound_operation<U>(std::multiplies<>{}, operand);
+        return derived();
+    }
+
+    /**
+     * @brief Multiply by an operand that is not clean (e.g. int *= double):
+     *        converted to T first, as operator+= does.
+     * @tparam U Type of the operand.
+     * @param operand Multiplier, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementMultipliable<T>
+    [[deprecated("HPC WARNING: Type mismatch in *=: the operand is converted to the element type first.")]]
+    Derived operator*=(const U& operand) noexcept
+    {
+        return this->operator*=(static_cast<T>(operand));
+    }
+
+    /**
+     * @brief Divide this element by @p operand in place.
+     * @tparam U Type of the operand.
+     * @param operand Divisor. Integer element: check builds stop on operand == 0
+     *        (internal::check_integer_divisor); a floating one gives inf/NaN.
+     * @return This proxy (see operator*=).*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementDivisible<T>
+    Derived operator/=(const U& operand) noexcept
+    {
+        internal::check_integer_divisor<T>(operand, "/=");
+        if constexpr (std::is_integral_v<T> && std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                derived() = static_cast<T>(static_cast<T>(derived()) / divisor);
+                return derived();
+            }
+        }
+
+        // Dividing by 1 changes nothing: no write, no read (see operator*=).
+        if constexpr (Derived::compound_identity_shortcut)
+        {
+            if (operand == static_cast<BaseT<U>>(1))
+            {
+                return derived();
+            }
+        }
+        derived().template apply_compound_operation<U>(std::divides<>{}, operand);
+        return derived();
+    }
+
+    /**
+     * @brief Divide by an operand that is not clean (e.g. int /= double):
+     *        converted to T first, as operator+= does. An integer element
+     *        divided by 0.5 is divided by 0 (check builds stop).
+     * @tparam U Type of the operand.
+     * @param operand Divisor, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementDivisible<T>
+    [[deprecated("HPC WARNING: Type mismatch in /=: the operand is converted to the element type first.")]]
+    Derived operator/=(const U& operand) noexcept
+    {
+        return this->operator/=(static_cast<T>(operand));
+    }
+
+    /**
+     * @brief Compute this element modulo @p operand in place. Integral T only
+     *        (ElementModulable).
+     * @tparam U Type of the operand.
+     * @param operand Modulus. Check builds stop on operand == 0
+     *        (internal::check_integer_divisor).
+     * @return This proxy (see operator*=).*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementModulable<T>
+    Derived operator%=(const U& operand) noexcept
+    {
+        internal::check_integer_divisor<T>(operand, "%=");
+        if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                derived() = static_cast<T>(static_cast<T>(derived()) % divisor);
+                return derived();
+            }
+        }
+        // A non-zero slot can land on zero (4 % 2): apply_compound_operation
+        // counts it, so the chunk can reach "full first value" and fold.
+        derived().template apply_compound_operation<U>(modulo{}, operand);
+        return derived();
+    }
+
+    /**
+     * @brief Modulo by an operand that is not clean (e.g. int %= long):
+     *        converted to T first, as operator+= does.
+     * @tparam U Type of the operand.
+     * @param operand Modulus, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementModulable<T>
+    [[deprecated("HPC WARNING: Type mismatch in %=: the operand is converted to the element type first.")]]
+    Derived operator%=(const U& operand) noexcept
+    {
+        return this->operator%=(static_cast<T>(operand));
     }
 
     /**
