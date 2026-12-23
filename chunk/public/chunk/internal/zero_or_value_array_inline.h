@@ -460,49 +460,35 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
     int                n_t1 = 0; // ... to the second value
     const pmp::Options team_opt{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count_ > 500};
 
-    if constexpr (is_not_bool)
+    // bool (and Bit, BitArray): the second value is true, and an all-true chunk is type-2. Counted
+    // as type-1, the verdict would say "plain zero would suffice".
+    const T second_value = [this]
     {
-        const int    second_index = get_idx_second_value();
-        const InT<T> second_value = this->second_value();
-        const auto   counts       = pmp::parallel_sum<int, 2>(
-            0, chunk_count_, team_opt,
-            [&](int j, auto& acc)
-            {
-                const auto& ck = chunk_list_[j];
-                if (ck.written(second_index))
-                {
-                    const auto scan = ck.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
-                    acc[0] += scan.first ? 1 : 0;
-                    acc[1] += scan.second ? 1 : 0;
-                    return;
-                }
-                ++acc[ck.is_first_value() ? 0 : 1];
-            });
-        n_t0 = counts[0];
-        n_t1 = counts[1];
-    }
-    else
-    {
-        // bool (and Bit, BitArray): an all-true chunk is type-2. Counted as type-1,
-        // the verdict would say "plain zero would suffice".
-        const auto counts = pmp::parallel_sum<int, 2>(0, chunk_count_, team_opt,
-                                                      [&](int j, auto& acc)
+        if constexpr (is_not_bool)
+        {
+            return this->second_value();
+        }
+        else
+        {
+            return static_cast<T>(true);
+        }
+    }();
+    const auto counts      = pmp::parallel_sum<int, 2>(0, chunk_count_, team_opt,
+                                                       [&](int j, auto& acc)
+                                                       {
+                                                      const auto& ck = chunk_list_[j];
+                                                      if (chunk_materialised(j))
                                                       {
-                                                          const auto& ck = chunk_list_[j];
-                                                          if (ck.written())
-                                                          {
-                                                              const auto scan = ck.scan_constants(Chunk<T>::first_value,
-                                                                                                  static_cast<T>(true),
-                                                                                                  this->scan_elems(j));
-                                                              acc[0] += scan.first ? 1 : 0;
-                                                              acc[1] += scan.second ? 1 : 0;
-                                                              return;
-                                                          }
-                                                          ++acc[ck.is_first_value() ? 0 : 1];
-                                                      });
-        n_t0              = counts[0];
-        n_t1              = counts[1];
-    }
+                                                          const auto scan = ck.scan_constants(
+                                                              Chunk<T>::first_value, second_value, this->scan_elems(j));
+                                                          acc[0] += scan.first ? 1 : 0;
+                                                          acc[1] += scan.second ? 1 : 0;
+                                                          return;
+                                                      }
+                                                      ++acc[ck.is_first_value() ? 0 : 1];
+                                                       });
+    n_t0                   = counts[0];
+    n_t1                   = counts[1];
     const int n_compressed = n_t0 + n_t1;
 
     // "Would zero_any have helped?": zero_any has a second value per chunk, so it
