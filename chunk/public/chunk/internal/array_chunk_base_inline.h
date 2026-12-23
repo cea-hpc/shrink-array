@@ -654,8 +654,8 @@ void ArrayChunkBase<Derived>::for_each_span(IndexType first, IndexType last, F&&
                                     {
                                         // A compressed chunk stays so for the rest of the
                                         // call (no writer): the constant covers [j, hi).
-                                        T constant{};
-                                        if (read_chunk_block_or_constant(ch, chunk_index, j, len, buf.data(), constant))
+                                        if (T constant{};
+                                            read_chunk_block_or_constant(ch, chunk_index, j, len, buf.data(), constant))
                                         {
                                             check_no_write_during_bulk_read(ch, chunk_index, j);
                                             func(std::as_const(constant), static_cast<std::size_t>(hi - j));

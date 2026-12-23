@@ -175,7 +175,7 @@ takes `sa::tbb::phase_body(inner)`. The header comes with the library, which doe
 the program links it.
 
 ```cmake
-find_package(shrink_array 0.4 REQUIRED)
+find_package(shrink_array 0.5 REQUIRED)
 find_package(TBB REQUIRED)
 target_link_libraries(my_app PRIVATE shrink_array::zero_any TBB::tbb)
 ```
@@ -376,7 +376,7 @@ compute nodes for example, add `-DCHUNK_NATIVE_TUNING=OFF`, with your own `-marc
 Then, in your project:
 
 ```cmake
-find_package(shrink_array 0.4 REQUIRED)            # -DCMAKE_PREFIX_PATH=<install prefix>
+find_package(shrink_array 0.5 REQUIRED)            # -DCMAKE_PREFIX_PATH=<install prefix>
 target_link_libraries(my_app PRIVATE shrink_array::zero_any)
 ```
 

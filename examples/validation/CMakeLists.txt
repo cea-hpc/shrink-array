@@ -444,6 +444,12 @@ set(_validation_no_stress_hooks chunk_exchange_validation region_storage_validat
 set(_validation_no_forced_defer chunk_exchange_validation region_storage_validation bystander_validation
     zero_or_value_shared_state_validation read_reclaim_validation compress_unqueued_validation
     alloc_chunk_validation dyn_geometry_validation pool_accounting_validation advisor_edge_validation)
+# Their _stress_hooks_8thr test keeps the forced give-ups and drops the forced
+# deferrals, for the same reason, as does range_counters_validation (a deferred
+# write keeps the tail chunk of copy_range_mt materialised: FAIL premise, no wrong
+# element). Measured on GH200: these harnesses fail with the deferrals alone and
+# pass with the give-ups alone.
+set(_validation_hooks_no_defer ${_validation_no_forced_defer} range_counters_validation)
 option(CHUNK_VALIDATION_STRESS "Register the stress tests (label stress): many threads, forced deferrals and give-ups" OFF)
 set(CHUNK_VALIDATION_STRESS_THREADS "32;64" CACHE STRING "Thread counts of the stress tests (CHUNK_VALIDATION_STRESS)")
 
@@ -509,9 +515,13 @@ function(validation_add_test name exe harness nthreads)
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
       endforeach()
       if (NOT harness IN_LIST _validation_no_stress_hooks)
+        set(_hook_defer 5)
+        if (harness IN_LIST _validation_hooks_no_defer)
+          set(_hook_defer 0)
+        endif()
         add_test(NAME ${name}_stress_hooks_8thr COMMAND ${exe} ${harness} ${ARGN})
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY ENVIRONMENT
-                     OMP_NUM_THREADS=8 CHUNK_TEST_FORCE_DEFER_EVERY=5 CHUNK_TEST_START_GIVEUP_EVERY=3)
+                     OMP_NUM_THREADS=8 CHUNK_TEST_FORCE_DEFER_EVERY=${_hook_defer} CHUNK_TEST_START_GIVEUP_EVERY=3)
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY LABELS stress)
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY SKIP_RETURN_CODE 77)
       endif()

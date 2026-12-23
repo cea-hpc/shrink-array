@@ -38,6 +38,7 @@ class ShrinkArray(CMakePackage):
     version("develop", branch="develop")
     version("main", branch="main")
     version("cpp23", branch="cpp23")
+    version("0.5.0", tag="v0.5.0", commit="28139e83978481e4563cd0e36a83d85b0e36e61f")
     version("0.4.1", tag="v0.4.1", commit="39ada62ace0a2c7c1656a55af2693383fe2676a6")
     version("0.4.0", tag="v0.4.0", commit="799d890b1a09128b9e162de9c251c3f734df8191")
     version("0.3.0", tag="v0.3.0", commit="8a12749107c602549b2f11df6a1010d176381578")

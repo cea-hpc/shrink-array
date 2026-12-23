@@ -53,7 +53,8 @@
 //      large enough to own them (alloc_key() != 0) go with the storage: one set
 //      whatever the number of re-chunks, none after clear() or the destructor.
 //      The buffers such an array parks are counted like the others (blocks, blocks at
-//      a size, bytes).
+//      a size, bytes). Rounds of writes from rank 0 then park at most one round more:
+//      the pass leaves a buffer on the list of the rank whose share holds its chunk.
 //   7. The deferred-op pool of an object size does not depend on the type that
 //      first used it: a block recycled by an op of type A, then a reset of the
 //      registry (every phase end does one), is reused by the next op of type B,
@@ -76,7 +77,7 @@
 //
 // Compile OMP or non-OMP, static or dyn, check. Exit 0 = every count matches.
 
-#include <algorithm>   // std::max
+#include <algorithm>   // std::max, std::min
 #include <array>       // std::array (case 7)
 #include <cstddef>     // std::byte (case 7)
 #include <optional>    // std::optional (case 6: an array destroyed inside a region)
@@ -136,11 +137,27 @@ static void expect(bool ok, const char* what, long got, long want)
 /// Materialise every chunk of @p arr with a value that is neither constant,
 /// on a team of the build's backend (parallel_phase: OpenMP, or the std backend,
 /// where an `omp parallel for` would run on one thread and take the parked
-/// buffers of one rank only), static blocks as `omp for` gives.
+/// buffers of one rank only), static blocks of whole chunks. Blocks of elements
+/// would split a chunk between two ranks whenever the team size does not divide
+/// the chunk grid (288 threads): both ranks then take a buffer for it, the loser
+/// of the race parks its own, and the exact counts below see one buffer more.
 static void materialise_all(Array<double>& arr, long count)
 {
+    const auto csz    = static_cast<long>(arr.chunk_size());
+    const long chunks = (count + csz - 1) / csz;
     parallel_phase(
-        [&] { pmp::current_team().for_static(0L, count, [&](long i) { arr[i] = 1.0 + static_cast<double>(i); }); });
+        [&]
+        {
+            pmp::current_team().for_static(0L, chunks,
+                                           [&](long c)
+                                           {
+                                               const long end = std::min(count, (c + 1) * csz);
+                                               for (long i = c * csz; i < end; ++i)
+                                               {
+                                                   arr[i] = 1.0 + static_cast<double>(i);
+                                               }
+                                           });
+        });
 }
 
 /// Case 7. Two types of one size, as two deferred ops of different element types.
@@ -269,8 +286,17 @@ static void check_keyed_sets()
                 write();
                 zero_and_end();
             }
-            expect(blocks() - blocks0 == parked, "five more rounds park no more than the first", blocks() - blocks0,
-                   parked);
+            // The rounds write from rank 0, outside a region; the pass releases a buffer
+            // on the list of the rank whose share of the team holds the chunk, which counts
+            // it as misplaced and gives it back to rank 0 only past the reuse budget
+            // (rehome_parked()). Rank 0 meanwhile takes new buffers for one round: on a
+            // team of more than one rank the count settles at once at no more than one
+            // round more, and stays there (measured on GH200 over 20 rounds: 64 at 8
+            // threads, 114-116 at 64, 126-128 at 288).
+            const long extra = std::min(parked, static_cast<long>(Manager::get_max_parked_buffers(0U)));
+            const long after = blocks() - blocks0;
+            expect(after >= parked && after <= parked + extra,
+                   "five more rounds park no more than one round more than the first", after, parked + extra);
             print_all_reuse_pool_breakdown("[keyed]");
 
             arr.clear();
