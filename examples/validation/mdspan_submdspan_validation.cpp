@@ -45,7 +45,7 @@
 #include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
 #include "chunk/config.h"              // chunk_config::use_zero_or_value*
 #include "chunk/print.h"               // shrink_array::println
-#include "chunk/phases.h"              // parallel_phase
+#include "chunk/phases.h"              // parallel_phase, pmp::current_team
 #include "chunk/mdspan_tile_ops.h"     // md::submdspan, md::for_each_tile, md::update_tiles, md::fill_box
 #include "chunk/runtime.h"             // Runtime::init
 
@@ -263,8 +263,7 @@ void tiled()
     parallel_phase(
         [&]
         {
-#pragma omp for schedule(dynamic, 1)
-            for (long k = 0; k < n; ++k)
+            const auto body = [&](long k)
             {
                 md::update_tiles(s, k, k + 1,
                                  [](const auto&, auto b)
@@ -277,7 +276,8 @@ void tiled()
                                          }
                                      }
                                  });
-            }
+            };
+            pmp::current_team().for_static_chunks<long>(0, n, 1, body);
         });
     check_parent(a, [&](long i, long j) { return cell(i, j); }, "update_tiles parallel");
 

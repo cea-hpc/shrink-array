@@ -363,7 +363,13 @@ int run(SimuMd& s, const MultiMatAlgoT& mm_algo, const char* chunk_policy)
     }
 
     int rc = 0;
-    if (s.max_imbalance > 0 && imbalance > s.max_imbalance)
+    if (s.max_imbalance > 0 && !multi_mat::use_openmp && multi_mat::max_threads() > 1)
+    {
+        // The region above is an OpenMP one: on the std backend one thread runs it, the others none.
+        std::println("balance: not checked, no OpenMP region in this build");
+        rc = 77;
+    }
+    else if (s.max_imbalance > 0 && imbalance > s.max_imbalance)
     {
         std::println("balance: FAILED, most loaded / mean {:.2f} above {:.2f}", imbalance, s.max_imbalance);
         rc = 1;

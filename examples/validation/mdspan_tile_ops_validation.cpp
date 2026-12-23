@@ -97,6 +97,10 @@ double cell(long i, long j)
 constexpr long nx = 100; // not multiples of 16: padded tiles on both edges
 constexpr long ny = 90;
 
+// CHUNK_STATS and the NaN checks read every element through operator[]: a visit hands every tile
+// over as a block there, and never calls on_uniform.
+constexpr bool visits_uniform = !chunk_config::stats && !chunk_config::do_check;
+
 template <std::size_t TH, std::size_t TW>
 void read_tiles()
 {
@@ -166,7 +170,7 @@ void read_tiles()
         }
     }
     expect(sum == want && sum2 == want, "sum", static_cast<long>(sum), static_cast<long>(sum2));
-    expect(uniforms > 0 && uniforms < tiles, "some tiles uniform", uniforms, tiles);
+    expect(visits_uniform ? uniforms > 0 && uniforms < tiles : uniforms == 0, "some tiles uniform", uniforms, tiles);
 }
 
 // f = 2 f + (f != 0): zero stays zero, so the background is never written.
@@ -225,7 +229,8 @@ void update_tiles_serial()
         }
     }
     // The zero tiles were never written: still compressed.
-    expect(zero_before > 0 && count_zero() == zero_before, "zero tiles stay compressed", count_zero(), zero_before);
+    expect((zero_before > 0) == visits_uniform && count_zero() == zero_before, "zero tiles stay compressed",
+           count_zero(), zero_before);
     expect(blocks == md::tile_count(f) - uniform_before, "on_block only for mixed tiles", blocks);
 
     // on_uniform declining: the block arrives filled with the constant; a
@@ -281,7 +286,7 @@ void update_tiles_serial()
         md::for_each_tile(
             md::as_const(f), 0, 1, [](const auto&, auto) {},
             [&](const auto&, double v) { first_uniform += v == 5.0 ? 1 : 0; });
-        expect(first_uniform == 1, "tile made uniform, compressed", first_uniform);
+        expect(first_uniform == (visits_uniform ? 1 : 0), "tile made uniform, compressed", first_uniform);
     }
 }
 

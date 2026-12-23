@@ -57,7 +57,7 @@
 #include <vector>      // std::vector, the reference
 
 #include "chunk/runtime.h"    // release_chunk_pools, Runtime::shutdown
-#include "chunk/phases.h"     // parallel_phase
+#include "chunk/phases.h"     // parallel_phase, pmp::current_team
 #include "chunk/zero_array.h" // zero::Array (an annotated column)
 #include "chunk/soa_array.h"  // shrink_array::SoaArray, shrink_array::soa::plain, soa::column
 #include "chunk/print.h"      // shrink_array::println
@@ -122,8 +122,7 @@ static int particles(int n)
     sa::parallel_phase(
         [&]
         {
-#pragma omp for
-            for (int i = 0; i < n; ++i)
+            const auto body = [&](int i)
             {
                 const Particle p = expected_particle(i, n);
                 v[i]             = p;
@@ -138,17 +137,19 @@ static int particles(int n)
                 {
                     a.set(i, p);
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<int>(0, n, body);
         });
     sa::parallel_phase(
         [&]
         {
-#pragma omp for
-            for (int i = 0; i < n; i += 3)
+            const auto body = [&](int ki)
             {
+                const int i = 3 * ki;
                 a[i].x += 2.0;
                 v[i].x += 2.0;
-            }
+            };
+            sa::pmp::current_team().for_static<int>(0, (n + 2) / 3, body);
         });
     a.shrink_to_fit();
     const auto& ca = std::as_const(a);
@@ -238,8 +239,7 @@ static int ranges(int n)
     sa::parallel_phase(
         [&]
         {
-#pragma omp for schedule(static)
-            for (int b = 0; b < n / block; ++b)
+            const auto body = [&](int b)
             {
                 const auto lo = static_cast<std::size_t>(b) * block;
                 if (b % 3 == 0)
@@ -250,7 +250,8 @@ static int ranges(int n)
                 {
                     sa::copy_range_mt(a, lo, lo + block, src.begin() + static_cast<std::ptrdiff_t>(lo));
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<int>(0, n / block, body);
         });
     for (int b = 0; b < n / block; ++b)
     {
@@ -386,8 +387,7 @@ static int nested(int n)
     sa::parallel_phase(
         [&]
         {
-#pragma omp for
-            for (int i = 0; i < n; ++i)
+            const auto body = [&](int i)
             {
                 const Cell3 c                  = expected3(i, n);
                 v[static_cast<std::size_t>(i)] = c;
@@ -415,17 +415,19 @@ static int nested(int n)
                 {
                     a.set(k, c);
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<int>(0, n, body);
         });
     sa::parallel_phase(
         [&]
         {
-#pragma omp for
-            for (int i = 0; i < n; i += 5)
+            const auto body = [&](int ki)
             {
+                const int i = 5 * ki;
                 a[static_cast<std::size_t>(i)].w[1] += 1.0; // a compound op on an array part
                 v[static_cast<std::size_t>(i)].w[1] += 1.0;
-            }
+            };
+            sa::pmp::current_team().for_static<int>(0, (n + 4) / 5, body);
         });
     a.shrink_to_fit();
     std::vector<Cell3> out(static_cast<std::size_t>(n));
@@ -499,8 +501,7 @@ int main()
         sa::parallel_phase(
             [&]
             {
-#pragma omp for
-                for (int i = 0; i < n; ++i)
+                const auto body = [&](int i)
                 {
                     const Cell& c = expected(i, n);
                     v[i]          = c;
@@ -515,19 +516,20 @@ int main()
                     {
                         a.set(i, c);
                     }
-                }
+                };
+                sa::pmp::current_team().for_static<int>(0, n, body);
             });
 
         // A compound op on one member, in another region.
         sa::parallel_phase(
             [&]
             {
-#pragma omp for
-                for (int i = n / 2; i < n / 2 + n / 16; ++i)
+                const auto body = [&](int i)
                 {
                     a[i].temp += 100.0;
                     v[i].temp += 100.0;
-                }
+                };
+                sa::pmp::current_team().for_static<int>(n / 2, n / 2 + n / 16, body);
             });
 
         a.shrink_to_fit(); // sequential point, every column
