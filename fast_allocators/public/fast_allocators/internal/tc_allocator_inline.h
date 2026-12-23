@@ -509,19 +509,6 @@ std::size_t TCSlabPool<Derived, ElemT, Slab>::detach_empty_slabs(std::vector<voi
 }
 
 template <typename Derived, typename ElemT, typename Slab>
-std::size_t TCSlabPool<Derived, ElemT, Slab>::advise_recycled_slabs(std::size_t keep_bytes) const noexcept
-{
-    if constexpr (!alloc_config::use_slabs)
-    {
-        return 0;
-    }
-    else
-    {
-        return fast_alloc::arena_for(arena_kind_).advise_recycled(keep_bytes);
-    }
-}
-
-template <typename Derived, typename ElemT, typename Slab>
 void TCSlabPool<Derived, ElemT, Slab>::destroy()
 {
     destroy_int();

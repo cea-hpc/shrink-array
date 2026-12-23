@@ -323,39 +323,12 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
 
   private:
     /**
-     * @brief Number of elements per chunk, as fixed at build time.
-     * @return shrink_array::static_chunk_size (CHUNK_SIZE, default 64)
-     * @note In a CHUNK_DYNAMIC build an individual array may have been re-chunked
-     *       to another size; this still returns the compile-time value. Use
-     *       shrink_array::active_chunk_size() for the geometry currently in effect.
-     */
-    static constexpr unsigned int get_chunk_size() noexcept
-    {
-        return static_chunk_size;
-    }
-
-    /**
-     * @brief Mask extracting the offset of an element inside its chunk.
-     * @return static_chunk_size - 1; `offset = i & get_modulo_chunk()`
-     */
-    static constexpr unsigned int get_modulo_chunk() noexcept
-    {
-        return static_chunk_mask;
-    }
-
-    /**
      * @brief Set the allocation block size, in bytes.
      * @param bz block size; normally computed by init()
      */
     static void set_block_size(int bz) noexcept
     {
         block_size = bz;
-    }
-
-    /// @brief Allocation block size in bytes, as set by init().
-    static int get_block_size() noexcept
-    {
-        return block_size;
     }
 
     /// @brief Allocation block size in bytes, shared by all types and threads.

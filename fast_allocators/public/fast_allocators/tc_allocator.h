@@ -878,12 +878,6 @@ class TCSlabPool
     ///          zero_or_value). Nothing may allocate from this instance meanwhile.
     void recycle_spares() noexcept;
 
-    /// @brief Give back the pages of the recycled slabs nobody took, in this
-    ///        instance's arena (fast_alloc::SlabArena::advise_recycled).
-    /// @param keep_bytes Bytes of them to leave resident (SlabArena::advise_recycled).
-    /// @return Number of slabs advised.
-    [[nodiscard]] std::size_t advise_recycled_slabs(std::size_t keep_bytes = 0) const noexcept;
-
     /**
      * @brief Choose which arena this pool's slabs are drawn from.
      * @param kind Op, Ctx or Value.

@@ -439,19 +439,6 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     void create_value() const noexcept;
 
     /**
-     * @brief Materialise the owning chunk only if `need_alloc` is true (the
-     *        chunk is currently compressed).
-     * @param need_alloc Whether materialisation is actually needed.
-     */
-    void create_value(bool need_alloc) const noexcept
-    {
-        if (need_alloc)
-        {
-            create_value();
-        }
-    }
-
-    /**
      * @brief Run `write_fn` under the write-synchronisation protocol,
      *        registering this chunk's compression-tracking info first
      *        (fast-block-compression builds only).
