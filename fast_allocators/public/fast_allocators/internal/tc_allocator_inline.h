@@ -902,29 +902,10 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::add_allocated_size(size_t& sum_
 template <unsigned int ElementSize, unsigned int BlockSize>
 void TCTypeAllocatorEBC<ElementSize, BlockSize>::manage_full_empty(SlabType* slab) noexcept
 {
-    if (slab->was_full())
-    {
-        if (block_full_)
-        {
-            remove(block_full_, slab);
-            insert(block_, slab);
-        }
-        return;
-    }
-
-    if (slab->is_empty())
-    {
-        if (n_block_empty_ < n_max_block_empty)
-        {
-            block_empty_[n_block_empty_++] = slab;
-            remove(block_, slab);
-        }
-        else
-        {
-            remove(block_, slab);
-            delete slab;
-        }
-    }
+    sl_manage_full_empty(
+        block_, block_full_, block_empty_.data(), n_block_empty_, n_max_block_empty, slab,
+        [](SlabType* /*kept*/) noexcept {}, // n_max_block_empty is not negative: never called
+        [](SlabType* evicted) noexcept { delete evicted; });
 }
 
 // ---------------------------------------------------------------------------

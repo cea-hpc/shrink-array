@@ -605,7 +605,7 @@ void sl_insert(Node*& list, Node* node) noexcept
  * @details A slab that was full moves back to @p block; then a slab that
  *          is_empty() goes to the reserve, @p on_kept or @p on_evict.
  *
- * @note Shared by the pools of TCSlabPool; TCTypeAllocatorEBC has its own.
+ * @note Shared by the pools of TCSlabPool and by TCTypeAllocatorEBC.
  *
  * @warning A slab that empties is not thereby reclaimed. With
  *          @p n_max_block_empty negative (what the chunk layer passes,
@@ -1407,13 +1407,14 @@ class TCTypeAllocatorEBC
     /// @brief Reserve capacity. Fixed, unlike the other families' runtime value.
     static constexpr int n_max_block_empty = 5;
 
+    // alloc() files a fresh or revived slab in block_ without asking is_full():
+    // a slab of one element would stay there full, and the next alloc() overrun it.
+    static_assert(SlabType::max_elements >= 2, "TCTypeAllocatorEBC: a slab must hold at least two elements");
+
     /**
-     * @brief Re-file @p slab after a free, EBC's own way.
-     *
-     * @details Deliberately NOT fast_alloc::sl_manage_full_empty: a slab back from
-     *          full returns at once without the emptiness test; there is no
-     *          never-release branch, the reserve being a fixed inline array; a
-     *          slab past the reserve is always deleted.
+     * @brief Re-file @p slab after a free: fast_alloc::sl_manage_full_empty, as
+     *        the TCSlabPool pools. The reserve is never negative here, so a slab
+     *        that empties goes to it, or is deleted when it is full.
      */
     void manage_full_empty(SlabType* slab) noexcept;
 
