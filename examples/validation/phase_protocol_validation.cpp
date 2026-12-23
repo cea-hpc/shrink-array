@@ -318,8 +318,8 @@ int check_case(const char* self, int case_idx)
 
     const bool ran_ok   = child.ok();
     const bool must_run = test_case.must_print == nullptr;
-    const bool pass     = must_run ? (ran_ok && out.find("[PHASE PROTOCOL]") == std::string::npos)
-                                   : (!ran_ok && out.find(test_case.must_print) != std::string::npos);
+    const bool pass =
+        must_run ? (ran_ok && !out.contains("[PHASE PROTOCOL]")) : (!ran_ok && out.contains(test_case.must_print));
     println("[{}/phase-protocol] {:<36} {}{}", variant_name(), test_case.name,
             must_run ? (ran_ok ? "ran" : "STOPPED") : (ran_ok ? "RAN ON" : "stopped"), pass ? "" : "   <-- FAIL");
     if (!pass)

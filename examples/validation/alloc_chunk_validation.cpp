@@ -722,7 +722,7 @@ inline void keep_census_line(const logging::Record& record, void* user) noexcept
 {
     try
     {
-        if (record.message.find("chunks compressed") != std::string_view::npos)
+        if (record.message.contains("chunks compressed"))
         {
             *static_cast<std::string*>(user) = record.message;
         }
@@ -756,8 +756,7 @@ int case_census()
     }
     logging::set_sink(nullptr);
     static_cast<void>(logging::configure("compress=warn"));
-    const bool ok = line.find("     3/     5 chunks compressed") != std::string::npos &&
-                    line.find("[+2 blocks") != std::string::npos;
+    const bool ok = line.contains("     3/     5 chunks compressed") && line.contains("[+2 blocks");
     if (!ok)
     {
         println("census: {}", line);

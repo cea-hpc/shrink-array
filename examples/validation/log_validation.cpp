@@ -102,7 +102,7 @@ using logging::Level;
 // definition of operator new itself, hence the preprocessor.
 #if defined(__SANITIZE_THREAD__)
     #define LOG_VALIDATION_TSAN 1
-#elif defined(__has_feature)
+#elifdef __has_feature
     #if __has_feature(thread_sanitizer)
         #define LOG_VALIDATION_TSAN 1
     #endif
@@ -253,10 +253,8 @@ void check_environment()
     bool       not_a_setting     = false;
     for (const auto& line : lines)
     {
-        not_a_setting |=
-            line.find("FAST_ALLOC_TRACE") != std::string::npos || line.find("CHUNK_LEDGER_REPORT") != std::string::npos;
-        bad_item_reported |=
-            line.starts_with("[shrink_array][env][W][") && line.find("\"verbose\"") != std::string::npos;
+        not_a_setting |= line.contains("FAST_ALLOC_TRACE") || line.contains("CHUNK_LEDGER_REPORT");
+        bad_item_reported |= line.starts_with("[shrink_array][env][W][") && line.contains("\"verbose\"");
         first_line |=
             line.starts_with("[shrink_array][general][W][") && line.ends_with("] first line through the default sink");
     }
@@ -660,13 +658,11 @@ void check_fatal(const char* self)
 
     auto run = run_child(self, 0);
     check(run.status == abort_status, "fatal: CHUNK_INVARIANT_FAILED aborts");
-    check(count(run.out, "In file '") == 1 && run.out.find("Inside function: ") != std::string::npos,
-          "fatal: location block on stderr");
-    check(run.out.find("value 7 complex (1-2i) bytes 0x0100000002000000") != std::string::npos,
+    check(count(run.out, "In file '") == 1 && run.out.contains("Inside function: "), "fatal: location block on stderr");
+    check(run.out.contains("value 7 complex (1-2i) bytes 0x0100000002000000"),
           "fatal: int, std::complex and a type with no formatter spelled");
-    check(run.out.find("--- Execution Backtrace ---") != std::string::npos, "fatal: backtrace on stderr");
-    check(run.log.find("[shrink_array][general][F][") != std::string::npos &&
-              run.log.find("] value 7 complex") != std::string::npos,
+    check(run.out.contains("--- Execution Backtrace ---"), "fatal: backtrace on stderr");
+    check(run.log.contains("[shrink_array][general][F][") && run.log.contains("] value 7 complex"),
           "fatal: the record reaches CHUNK_LOG_FILE");
     if (g_fails != 0)
     {
@@ -679,45 +675,42 @@ void check_fatal(const char* self)
           "fatal: 8 threads failing at once give one report");
 
     run = run_child(self, 2);
-    check(run.status == abort_status && run.out.find("SINK fatal: to the sink 42") != std::string::npos &&
-              run.out.find("--- Execution Backtrace ---") != std::string::npos,
+    check(run.status == abort_status && run.out.contains("SINK fatal: to the sink 42") &&
+              run.out.contains("--- Execution Backtrace ---"),
           "fatal: the record reaches the program's sink, after the block");
 
     // The first record the sink sees is the report of the item "verbose", written while the
     // configuration is read: the failure must not wait on that read.
     run = run_child(self, 3, {"CHUNK_LOG=warn, verbose"});
-    check(run.status == abort_status && run.out.find("failure inside the sink, on \"") != std::string::npos &&
-              run.out.find("verbose") != std::string::npos && run.out.find("on \"trigger\"") == std::string::npos,
+    check(run.status == abort_status && run.out.contains("failure inside the sink, on \"") &&
+              run.out.contains("verbose") && !run.out.contains("on \"trigger\""),
           "fatal: a failure inside the sink stops, even during the configuration (no deadlock: timeout 120 s)");
 
     run = run_child(self, 5);
-    check(run.status == abort_status && run.out.find("[CRITICAL_FAILURE] allocator failure 6") != std::string::npos &&
-              run.out.find("--- Execution Backtrace ---") != std::string::npos &&
-              run.log.find("[shrink_array][general][F][") != std::string::npos,
+    check(run.status == abort_status && run.out.contains("[CRITICAL_FAILURE] allocator failure 6") &&
+              run.out.contains("--- Execution Backtrace ---") && run.log.contains("[shrink_array][general][F]["),
           "FAST_ALLOC_FATAL: the same fatal report (block, backtrace, CHUNK_LOG_FILE)");
 
     // Forced on, without a debugger: the report, the line that says why, then
     // SIGTRAP, which nothing handles, kills the child (128 + SIGTRAP).
     run = run_child(self, 0, {"CHUNK_BREAK_ON_FAILURE=1"});
-    check(run.status == 128 + SIGTRAP && run.out.find("--- Execution Backtrace ---") != std::string::npos &&
-              run.out.find("CHUNK_BREAK_ON_FAILURE=1: stopping on SIGTRAP") != std::string::npos &&
+    check(run.status == 128 + SIGTRAP && run.out.contains("--- Execution Backtrace ---") &&
+              run.out.contains("CHUNK_BREAK_ON_FAILURE=1: stopping on SIGTRAP") &&
               run.out.find("--- Execution Backtrace ---") < run.out.find("stopping on SIGTRAP"),
           "fatal: CHUNK_BREAK_ON_FAILURE=1 stops on SIGTRAP, after the report");
-    check(run_child(self, 5).out.find("stopping on SIGTRAP") == std::string::npos,
-          "fatal: no stop without a debugger (auto)");
+    check(!run_child(self, 5).out.contains("stopping on SIGTRAP"), "fatal: no stop without a debugger (auto)");
 
     run = run_child(self, 4);
     if constexpr (shrink_array::build_config::any_check)
     {
-        check(run.status == abort_status && run.out.find("[drain] check failed 5") != std::string::npos &&
-                  run.out.find("carried on") == std::string::npos,
+        check(run.status == abort_status && run.out.contains("[drain] check failed 5") &&
+                  !run.out.contains("carried on"),
               "CHUNK_CHECK_FAILED stops a check build");
     }
     else
     {
-        check(run.status == 0 && run.log.find("[shrink_array][drain][E][") != std::string::npos &&
-                  run.log.find("] check failed 5") != std::string::npos &&
-                  run.out.find("carried on") != std::string::npos,
+        check(run.status == 0 && run.log.contains("[shrink_array][drain][E][") &&
+                  run.log.contains("] check failed 5") && run.out.contains("carried on"),
               "CHUNK_CHECK_FAILED logs an error and carries on outside a check build");
     }
 }
@@ -750,7 +743,7 @@ void check_debugger_detection()
     // in it, and with no tracer (ctest's case), no debugger is seen.
     char              status[4096];
     const std::size_t len = fd::read_small_file("/proc/self/status", status, sizeof(status));
-    check(len > 0 && std::string_view(status, len).find("\nTracerPid:") != std::string_view::npos,
+    check(len > 0 && std::string_view(status, len).contains("\nTracerPid:"),
           "detection: /proc/self/status read, with its TracerPid line");
     check(fd::tracer_pid(std::string_view(status, len)) != 0 || !fd::debugger_attached(),
           "detection: untraced, no debugger");
@@ -810,16 +803,15 @@ int check_debuggers(const char* self, std::string_view gdb, std::string_view str
     }
 
     run = run_child(self, 0, {"CHUNK_BREAK_ON_FAILURE=0"}, wrapper);
-    check(run.out.find("SIGTRAP") == std::string::npos &&
-              run.out.find("received signal SIGABRT") != std::string::npos &&
-              run.out.find("--- Execution Backtrace ---") != std::string::npos,
+    check(!run.out.contains("SIGTRAP") && run.out.contains("received signal SIGABRT") &&
+              run.out.contains("--- Execution Backtrace ---"),
           "gdb, CHUNK_BREAK_ON_FAILURE=0: no stop, the abort");
 
     if (!strace.empty())
     {
         // strace -f exits as its tracee did: 134 for the abort, 133 for a SIGTRAP.
         run = run_child(self, 0, {}, {std::string(strace), "-f", "-o", "/dev/null"});
-        check(run.status == 128 + SIGABRT && run.out.find("stopping on SIGTRAP") == std::string::npos,
+        check(run.status == 128 + SIGABRT && !run.out.contains("stopping on SIGTRAP"),
               "strace: traced but no debugger, the abort and no SIGTRAP");
     }
     else
@@ -850,8 +842,8 @@ void check_long_path()
     bool refused = false;
     for (const auto& record : g_captured)
     {
-        refused |= record.channel == Channel::env && record.message.find("CHUNK_LOG_FILE") != std::string::npos &&
-                   record.message.find("too long") != std::string::npos;
+        refused |= record.channel == Channel::env && record.message.contains("CHUNK_LOG_FILE") &&
+                   record.message.contains("too long");
     }
     check(refused, "env: a CHUNK_LOG_FILE too long is reported");
     bool cut = false;

@@ -251,7 +251,7 @@ long mismatches_at(const Array<T>& arr, long size, long fill_chunk_size)
 ///        Used by the dyn geometry only.
 [[maybe_unused]] void count_census_lines(const logging::Record& record, void* user) noexcept
 {
-    if (record.message.find("chunks compressed") != std::string_view::npos)
+    if (record.message.contains("chunks compressed"))
     {
         ++*static_cast<int*>(user);
     }

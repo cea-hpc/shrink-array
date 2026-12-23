@@ -37,6 +37,8 @@
 //   onto-plus-zero    one -0.0 onto a materialised +0.0
 //   mixed-run         a chunk of alternating +0.0 / -0.0, compressed
 //   fill-range        fill_range and fill_range_mt of -0.0, then compressed
+//   copy-range        copy_range of -0.0 over chunks compressed to +0.0, whole
+//                     and in part, then compressed
 //   second-value      -0.0 declared as the second value (zero_or_value,
 //                     zero_any), runs of it and of +0.0 side by side, compressed
 //
@@ -57,18 +59,19 @@
 //
 // Every static chunk size, at 1 and 8 threads. Exit 0 = every check holds.
 
-#include <cmath>   // std::signbit, std::isnan
-#include <complex> // std::complex
-#include <cstdint> // std::uint64_t
-#include <cstdlib> // std::strtol
-#include <cstring> // std::memcmp
-#include <format>  // std::format (run_compound_on_zero)
-#include <limits>  // std::numeric_limits
-#include <utility> // std::as_const
-#include <vector>  // std::vector
+#include <algorithm> // std::ranges::copy
+#include <cmath>     // std::signbit, std::isnan
+#include <complex>   // std::complex
+#include <cstdint>   // std::uint64_t
+#include <cstdlib>   // std::strtol
+#include <cstring>   // std::memcmp
+#include <format>    // std::format (run_compound_on_zero)
+#include <limits>    // std::numeric_limits
+#include <utility>   // std::as_const
+#include <vector>    // std::vector
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
-#include "chunk/range_ops.h"             // fill_range, fill_range_mt
+#include "chunk/range_ops.h"             // fill_range, fill_range_mt, copy_range
 #include "chunk/runtime.h"               // Runtime::init
 #include "chunk/internal/zero_chunk.h"   // release_chunk_pools
 #include "chunk/value_identity.h"        // ValueIdentity, CHUNK_VALUE_IDENTITY (the public header)
@@ -375,6 +378,20 @@ static int run_type(const char* type_name)
         fails += verify(type_name, "fill-range", arr, ref);
         compress_all(arr);
         fails += verify(type_name, "fill-range+compress", arr, ref);
+        arr.clear();
+    }
+
+    // copy-range: a source of -0.0 over a chunk and a half, compressed to +0.0.
+    {
+        Array<T>             arr(n);
+        std::vector<T>       ref(static_cast<std::size_t>(n), V::pos());
+        const auto           count = static_cast<std::size_t>(csz + (csz / 2));
+        const std::vector<T> source(count, V::neg());
+        copy_range(arr, 0, count, source.begin());
+        std::ranges::copy(source, ref.begin());
+        fails += verify(type_name, "copy-range", arr, ref);
+        compress_all(arr);
+        fails += verify(type_name, "copy-range+compress", arr, ref);
         arr.clear();
     }
 

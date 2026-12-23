@@ -1197,8 +1197,8 @@ static void raw_store_stopped(const char* self)
         validation::ProcessOptions opt;
         opt.no_core                                = true;
         const validation::ProcessResult child      = validation::run_self(self, {"--raw-store", how}, opt);
-        const bool                      in_place   = child.output.find("motifs in place") != std::string::npos;
-        const bool                      to_the_end = child.output.find("RAN TO THE END") != std::string::npos;
+        const bool                      in_place   = child.output.contains("motifs in place");
+        const bool                      to_the_end = child.output.contains("RAN TO THE END");
         if (std::string(how) == "alloc")
         {
             expect_true("W  after alloc_chunk(): its chunk alone changes", child.ok() && to_the_end);

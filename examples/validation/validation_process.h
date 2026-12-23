@@ -188,7 +188,7 @@ inline ProcessResult run_process(std::vector<std::string> argv, const ProcessOpt
     std::vector<std::string> env      = process_detail::merged_environment(opt.env);
     std::vector<char*>       argv_c   = process_detail::c_array(argv);
     std::vector<char*>       envp_c   = process_detail::c_array(env);
-    const bool               use_path = argv[0].find('/') == std::string::npos;
+    const bool               use_path = !argv[0].contains('/');
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);

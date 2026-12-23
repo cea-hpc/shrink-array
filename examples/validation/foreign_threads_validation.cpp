@@ -122,7 +122,7 @@ static long check(const Array<int>& arr, int pass)
     const validation::ProcessResult child   = validation::run_self(self, {"--foreign"});
     const std::string&              out     = child.output;
     const bool                      stopped = child.stopped();
-    const bool                      message = out.find("two host threads use the arrays at once") != std::string::npos;
+    const bool                      message = out.contains("two host threads use the arrays at once");
     println("[foreign] four std::threads at once outside a region: {}, {}", stopped ? "stopped" : "RAN ON",
             message ? "invariant message printed" : "NO invariant message");
     if (!stopped || !message)

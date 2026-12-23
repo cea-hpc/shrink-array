@@ -125,10 +125,9 @@ int run(int argc, char** argv)
     in_turn();
     println("[choice_guard] calls in turn, before and after the registration: not stopped");
 
-    const ProcessResult child = run_self(argv[0], {"--concurrent"});
-    const bool          stop  = child.stopped();
-    const bool          message =
-        child.output.find("choose_next_phase_protocol() called by two threads at once") != std::string::npos;
+    const ProcessResult child   = run_self(argv[0], {"--concurrent"});
+    const bool          stop    = child.stopped();
+    const bool          message = child.output.contains("choose_next_phase_protocol() called by two threads at once");
     println("[choice_guard] two callers at once: {}, {}", stop ? "stopped" : "RAN ON",
             message ? "with the guard's message" : "WITHOUT the guard's message");
     if (!stop || !message)

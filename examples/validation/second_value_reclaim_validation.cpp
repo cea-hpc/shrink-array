@@ -239,7 +239,7 @@ static void check_rounds_under_limit(const char* self, long nch)
     opt.env                               = {std::format("CHUNK_SECOND_VALUE_ID_LIMIT={}", limit)};
     const validation::ProcessResult child = validation::run_self(self, {"--rounds", std::to_string(nch), "12"}, opt);
     const bool                      ok    = child.ok();
-    const bool                      said  = child.output.find("RAN TO THE END") != std::string::npos;
+    const bool                      said  = child.output.contains("RAN TO THE END");
     println("F  limit {} identifiers, {} distinct values        {}{}", limit, 12 * nch,
             (ok && said) ? "ran to the end" : "STOPPED", (ok && said) ? "" : "  <-- WRONG");
     if (!ok || !said)
@@ -520,7 +520,7 @@ int run(int argc, char** argv)
     println("I  global array read during the static destruction");
     const ProcessResult late = run_self(argv[0], {"--late-read"});
     expect_eq("child: compressed, and ended with 0", late.ok() ? 0 : 1, 0);
-    expect_eq("child: right values", late.output.find("late reads wrong: 0\n") != std::string::npos ? 0 : 1, 0);
+    expect_eq("child: right values", late.output.contains("late reads wrong: 0\n") ? 0 : 1, 0);
 
     // F: under a lowered identifier limit, reclaiming rounds run to the end.
     check_rounds_under_limit(argv[0], nch);

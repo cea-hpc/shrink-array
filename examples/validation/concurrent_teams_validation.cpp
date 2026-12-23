@@ -193,13 +193,13 @@ static long check(const Array<int>& arr, int rounds, int who)
     const validation::ProcessResult child = validation::run_self(self, {mode});
     const std::string&              out   = child.output;
 
-    if (out.find("NOT AT ONCE") != std::string::npos)
+    if (out.contains("NOT AT ONCE"))
     {
         println("[{}] the runtime does not run two teams at once: skipped", mode);
         return 0;
     }
     const bool stopped = child.stopped();
-    const bool message = out.find("top-level") != std::string::npos;
+    const bool message = out.contains("top-level");
     println("[{}] two top-level teams at once: {}, {}", mode, stopped ? "stopped" : "RAN ON",
             message ? "invariant message printed" : "NO invariant message");
     if (!stopped || !message)

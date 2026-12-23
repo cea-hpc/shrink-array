@@ -131,7 +131,7 @@ static long expect_stop(const char* self, const char* mode, const char* what)
     const validation::ProcessResult child = validation::run_self(self, {mode});
     // stopped() is any status but 0: a child that ran on returns 1 after its "RAN ON" line,
     // which must not pass for a stop.
-    const bool stop = child.stopped() && child.output.find("RAN ON") == std::string::npos;
+    const bool stop = child.stopped() && !child.output.contains("RAN ON");
     println("[{}] {}: {} (status {})", mode + 2, what, stop ? "stopped" : "RAN ON", child.shell_status());
     if (!stop)
     {

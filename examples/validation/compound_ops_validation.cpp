@@ -340,7 +340,7 @@ int check_stops(const char* self, int which)
     const validation::ProcessResult child   = validation::run_self(self, {"--child", std::to_string(which)});
     const std::string&              out     = child.output;
     const bool                      ran_ok  = child.ok();
-    const bool                      message = out.find("by zero") != std::string::npos;
+    const bool                      message = out.contains("by zero");
     const bool                      pass    = !ran_ok && message;
     if (!pass)
     {

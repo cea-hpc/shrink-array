@@ -722,7 +722,7 @@ int run_slots(const char* self)
     if constexpr (build_config::any_check)
     {
         const validation::ProcessResult child = validation::run_self(self, {"nested"});
-        stopped = child.stopped() && child.output.find("read section opened inside another") != std::string::npos;
+        stopped = child.stopped() && child.output.contains("read section opened inside another");
         println("nested sections: {}", stopped ? "stopped, OK" : "FAILED\n" + child.output);
     }
     return ok && stopped ? 0 : 1;

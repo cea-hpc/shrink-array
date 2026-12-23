@@ -209,7 +209,7 @@ static int check_case(const char* self, int case_idx)
     const std::string&              out   = child.output;
 
     const bool ran_ok  = child.ok();
-    const bool message = out.find("used after the array rebuilt its storage") != std::string::npos;
+    const bool message = out.contains("used after the array rebuilt its storage");
     const bool pass    = test_case.must_stop ? (!ran_ok && message) : (ran_ok && !message);
     println("[{}] {:<40} {}{}", variant_name(), test_case.name,
             test_case.must_stop ? (ran_ok ? "RAN ON" : "stopped") : (ran_ok ? "ran" : "STOPPED"),

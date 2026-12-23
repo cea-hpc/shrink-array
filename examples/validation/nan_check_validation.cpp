@@ -109,7 +109,7 @@ int check_case(const char* self, const std::string& name, long k)
 
     const bool        stopped  = child.stopped();
     const std::string expected = std::format("element {} of the array is NaN", k);
-    const bool        message  = out.find(expected) != std::string::npos;
+    const bool        message  = out.contains(expected);
     println("[{}] {:6}: {}, {}", variant_name(), name, stopped ? "stopped" : "RAN ON",
             message ? "reports the index in the array" : "NO report of '" + expected + "'");
     if (!stopped || !message)

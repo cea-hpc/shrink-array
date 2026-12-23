@@ -241,10 +241,9 @@ static void check_id_limit(const char* self)
     validation::ProcessOptions opt;
     opt.env                               = {"CHUNK_SECOND_VALUE_ID_LIMIT=16"};
     const validation::ProcessResult child = validation::run_self(self, {"--id-limit"}, opt);
-    const bool                      ok    = child.ok() && child.output.find("RAN TO THE END") != std::string::npos;
+    const bool                      ok    = child.ok() && child.output.contains("RAN TO THE END");
     // Said twice: when it first happens, and the count when the registry goes (clear_if_last()).
-    const bool said = child.output.find("identifiers exhausted") != std::string::npos &&
-                      child.output.find("identifiers ran out") != std::string::npos;
+    const bool said = child.output.contains("identifiers exhausted") && child.output.contains("identifiers ran out");
     println("D  identifier limit (16, 40 distinct values)       {}, {}{}", ok ? "ran on" : "FAILED",
             said ? "with both warnings" : "a warning missing", (ok && said) ? "" : "  <-- WRONG");
     if (!ok || !said)

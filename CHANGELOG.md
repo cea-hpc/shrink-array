@@ -357,6 +357,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `copy_range()` of `-0.0` over a chunk compressed to `+0.0` (`zero`, `zero_or_value`) left
+  `+0.0` there: the source was compared with the chunk's constant by `==`. It goes through
+  `same_value()`, as the other paths (`signed_zero_validation`, case `copy-range`).
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.

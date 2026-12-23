@@ -63,7 +63,7 @@ namespace meta = fast_alloc::slab_meta;
 // ThreadSanitizer maps its own memory as it goes: it does not survive the cap.
 #if defined(__SANITIZE_THREAD__)
     #define SLAB_META_VALIDATION_TSAN 1
-#elif defined(__has_feature)
+#elifdef __has_feature
     #if __has_feature(thread_sanitizer)
         #define SLAB_META_VALIDATION_TSAN 1
     #endif
@@ -370,7 +370,7 @@ void check_out_of_memory(const char* self)
     opt.no_core   = true;
 
     const auto allocating = validation::run_process({self, "--oom-allocate"}, opt);
-    const bool named      = allocating.output.find("slab metadata: mmap of") != std::string::npos;
+    const bool named      = allocating.output.contains("slab metadata: mmap of");
     expect(allocating.stopped() && allocating.signal == SIGABRT, "out of memory: allocate() aborts");
     expect(named, "out of memory: the fatal report names the slab metadata heap");
     if (!named)

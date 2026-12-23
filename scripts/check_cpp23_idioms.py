@@ -43,7 +43,7 @@ Rules, on chunk/, fast_allocators/ and examples/ (.h, .hpp, .cpp), comment and
    hand the lines to the log.
 8. No find-then-compare to test membership, `std::ranges::find(r, x) != r.end()`
    (or std::find): std::ranges::contains(r, x). A find whose iterator is used
-   stays.
+   stays. The same on a text, `s.find(x) != std::string::npos`: s.contains(x).
 
 Usage: scripts/check_cpp23_idioms.py [repo root]   (exit 1 on a violation)
 """
@@ -88,6 +88,7 @@ SSTREAM_FILES = IOSTREAM_FILES | {
 }
 # find(...) compared with an end(): a membership test (rule 8).
 FIND_NE_END = re.compile(r"\b(?:std::ranges::find|std::find)\s*\(.*\)\s*[!=]=\s*[\w.>-]*\bend\(\)")
+FIND_NE_NPOS = re.compile(r"\.find\s*\(.*\)\s*[!=]=\s*std::string(_view)?::npos")
 C_PRINTF_FILES = {"examples/validation/element_ref_validation.cpp"}
 
 LEFTOVER = re.compile(r"(\.sa|\.orig|\.rej|\.bak|~)$")
@@ -133,6 +134,8 @@ def check(root: pathlib.Path):
                 bad.append(f"{f}:{n}: {SSTREAM.search(code).group(0)}: use std::format")
             if FIND_NE_END.search(code):
                 bad.append(f"{f}:{n}: find(...) compared with end(): use std::ranges::contains")
+            if FIND_NE_NPOS.search(code):
+                bad.append(f"{f}:{n}: find(...) compared with npos: use contains()")
             if DERIVED_CALL.search(code):
                 bad.append(f"{f}:{n}: derived(): take `this Derived& self` instead")
             if DOWNCAST.search(code) and f not in DOWNCAST_FILES:
