@@ -64,6 +64,14 @@ the tag's checksum to the recipe.
 
 ## Unreleased
 
+## 0.5.0 -- 2026-12-23
+
+Breaking changes and a layout change of header types (see Changed and Removed): before 1.0, a
+MINOR; `find_package(shrink_array 0.5)` and the soname `lib*.so.0.5` follow. fast_allocators is
+4.0.0, a MAJOR for its own interface: `TCTypeAllocator` gains a member (`remote_head_`, the
+blocks other threads free back to their owner: 144 to 152 bytes) and the public
+`TCSlabPool::advise_recycled_slabs()` is removed; the chunk library pins 4.0.0.
+
 ### Added
 
 - `CHUNK_MEM_GATE_GROWTH=<10..100>` for `compile_all.sh`'s memory gate: the share of the compilers'
