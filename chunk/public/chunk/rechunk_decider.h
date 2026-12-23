@@ -245,6 +245,18 @@ class RechunkDecider
     ///        "after" measurement: nothing of it applies to the new array.
     void claim(const void* key, std::uint64_t serial);
 
+    /// @brief memory=info: once per tick, the process's RSS split into the values arena and the rest.
+    static void trace_memory(int tick, int iter);
+
+    /// @brief rechunk=debug: the churn line of @p arr, and the baseline for the next tick.
+    /// @param traced Whether RechunkPolicy::trace_array selects this array.
+    template <typename T, typename Arr>
+    void trace_churn(Arr& arr, const ChunkSizeReport& rep, const char* name, bool traced);
+
+    /// @brief Fill the "after" figure of the re-chunk event @p event_idx of the array under @p key from
+    ///        this tick's @p rep, and ban coarsening for the array if it freed too little of its forecast.
+    void settle_pending_after(const void* key, const ChunkSizeReport& rep, std::size_t event_idx);
+
     // `tick` increments once per advisor call (NOT the raw iteration index), so
     // cooldown_ticks compares directly against tick deltas.
     RechunkPolicy                                pol_;
