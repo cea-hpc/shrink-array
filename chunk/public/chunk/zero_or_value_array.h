@@ -320,6 +320,14 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
   private:
     static constexpr bool is_bool = is_bool_like_v<T>; // bool and Bit (bit.h)
 
+    // The steps of set_second_value().
+    /// @brief Give every chunk compressed to the OLD second value a buffer of its own, filled with it.
+    void give_old_second_value_chunks_a_buffer(const T& sec_value);
+    /// @brief Install @p sec_value (not T{}) as this array's second value: its index, block and candidate lists.
+    void install_second_value(const T& sec_value);
+    /// @brief bool and Bit: install `true` as the second value.
+    void install_bool_second_value(const T& sec_value);
+
     // The steps of compress_int(), in the order it runs them.
     /// @brief Drain the pending compression list first, outside a region, so a queued compression is not a miss.
     /// @return Whether the drain was done (qualifies the report).

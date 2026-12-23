@@ -176,6 +176,147 @@ void zero_or_value::Array<T, IntType>::size_chunk_tables(int chunk_count)
     }
 }
 
+// The chunks compressed to the OLD second value hold the address of its read-only block, no
+// longer recognised once the value changes: each gets its own buffer, filled with the old value.
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::give_old_second_value_chunks_a_buffer(const T& sec_value)
+{
+    // Chunks compressed to the OLD second value hold the address of its read-only block,
+    // no longer recognised once the value changes: they would read as buffers of their
+    // own, and the first write or release faults (SIGSEGV). Give each its own buffer,
+    // filled with the old value, now.
+    if (chunk_count_ > 0 && second_index_ != chunk_config::no_second_value_index &&
+        !same_value(sec_value, this->second_value()))
+    {
+        // First the chunks still QUEUED under the old value: that value's pass would fold
+        // them onto the old block after this call. Drain this array's candidates now; they
+        // fold here, and the loop below gives them a buffer.
+        if constexpr (chunk_config::use_fast_block_compression)
+        {
+            if (CHUNK_PMP_IN_PARALLEL_REGION)
+            {
+                this->drain_own_candidates();
+            }
+            else
+            {
+                this->drain_candidates();
+            }
+        }
+        const ArrayInfo old_info = get_info_second_value();
+        // The buffers below are sized and routed by the thread's ambient geometry:
+        // pin this array's (after the drain, which may set it).
+        this->pin_alloc_geometry();
+        for (int j = 0; j < chunk_count_; ++j)
+        {
+            if (chunk_list_[j].is_second_value(old_info.second_index))
+            {
+                chunk_list_[j].alloc_chunk(old_info);
+            }
+        }
+    }
+}
+
+// A value other than T{}: find or register its index and its read-only block, and give every
+// rank its candidate list.
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::install_second_value(const T& sec_value)
+{
+    auto& registry = *Proxy<T>::array_registry;
+
+    int second_index = registry.find_second_value_index(sec_value);
+
+    if (second_index == -1)
+    {
+        second_index = static_cast<int>(Chunk<T>::second_value_buffers->size());
+
+        // Read-only for good, filled to const_buffer_size (widest chunk of any geometry).
+        // Never grown: chunks hold the block's ADDRESS, and a replaced block would leave
+        // them unrecognised as compressed, written or released as buffers of their own.
+        Chunk<T>::second_value_buffers->push_back(Chunk<T>::map_second_value_block(sec_value));
+
+        registry.replace(this->registry_key(), sec_value, second_index);
+        registry.insert_second_value_idx(sec_value, second_index);
+
+        second_index_ = second_index;
+        if constexpr (chunk_config::use_fast_block_compression)
+        {
+            array_info_.second_value = sec_value;
+            array_info_.second_index = second_index;
+        }
+
+        if constexpr (build_config::threaded)
+        {
+            if (const auto sz = static_cast<int>(Manager::zero_or_value_candidates_thr[0].size()); sz <= second_index)
+            {
+                for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
+                {
+                    Manager::zero_or_value_candidates_thr[thr].resize(second_index + 1);
+                }
+            }
+
+            for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
+            {
+                const auto& vec_ref    = Manager::zero_or_value_candidates_thr[thr][second_index];
+                const auto  shared_vec = std::make_shared<CandidateList<Chunk, T>>(vec_ref);
+                Manager::zero_or_value_candidates_map_thr[thr][sec_value] = shared_vec;
+            }
+        }
+    }
+    else
+    {
+        // Index already registered, possibly by another array; the block covers every
+        // geometry.
+        second_index_ = second_index;
+
+        if constexpr (chunk_config::use_fast_block_compression)
+        {
+            array_info_.second_value = sec_value;
+            array_info_.second_index = second_index;
+        }
+    }
+    const bool exi = registry.exists(this->registry_key());
+
+    if (exi && !same_value(sec_value, this->second_value()))
+    {
+        registry.replace_all_other_elm(this->registry_key(), sec_value, second_index_);
+        registry.insert_second_value_idx(sec_value, second_index);
+    }
+}
+
+// bool and Bit: the second value is `true`, index 0; the candidate list of each rank is installed once.
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::install_bool_second_value(const T& sec_value)
+{
+    auto& registry = *Proxy<T>::array_registry;
+
+    if constexpr (chunk_config::use_fast_block_compression)
+    {
+        array_info_.second_value = true;
+        array_info_.second_index = 0;
+    }
+    if constexpr (build_config::threaded)
+    {
+        // Every bool array runs this, and a rank's `true` list is shared: install it
+        // once. A fresh copy would drop the chunks other bool arrays had queued (dedup
+        // flags still set), and free the list under a writer pushing into it.
+        for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
+        {
+            auto& slot = Manager::zero_or_value_candidates_map_thr[thr][sec_value];
+            if (slot)
+            {
+                continue;
+            }
+            if (Manager::zero_or_value_candidates_thr[thr].empty())
+            {
+                Manager::zero_or_value_candidates_thr[thr].resize(1);
+            }
+            slot = std::make_shared<CandidateList<Chunk, T>>(Manager::zero_or_value_candidates_thr[thr][0]);
+        }
+    }
+
+    registry.replace_all_other_elm(this->registry_key(), true, 0);
+}
+
 // NEW value: map its read-only second_value block (a stray write to a compressed
 // chunk faults instead of corrupting every chunk sharing it), then size the
 // per-value candidate lists. KNOWN value: reuse the index. bool: its second
@@ -212,39 +353,7 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
 
     if constexpr (is_not_bool)
     {
-        // Chunks compressed to the OLD second value hold the address of its read-only block,
-        // no longer recognised once the value changes: they would read as buffers of their
-        // own, and the first write or release faults (SIGSEGV). Give each its own buffer,
-        // filled with the old value, now.
-        if (chunk_count_ > 0 && second_index_ != chunk_config::no_second_value_index &&
-            !same_value(sec_value, this->second_value()))
-        {
-            // First the chunks still QUEUED under the old value: that value's pass would fold
-            // them onto the old block after this call. Drain this array's candidates now; they
-            // fold here, and the loop below gives them a buffer.
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                if (CHUNK_PMP_IN_PARALLEL_REGION)
-                {
-                    this->drain_own_candidates();
-                }
-                else
-                {
-                    this->drain_candidates();
-                }
-            }
-            const ArrayInfo old_info = get_info_second_value();
-            // The buffers below are sized and routed by the thread's ambient geometry:
-            // pin this array's (after the drain, which may set it).
-            this->pin_alloc_geometry();
-            for (int j = 0; j < chunk_count_; ++j)
-            {
-                if (chunk_list_[j].is_second_value(old_info.second_index))
-                {
-                    chunk_list_[j].alloc_chunk(old_info);
-                }
-            }
-        }
+        give_old_second_value_chunks_a_buffer(sec_value);
     }
 
     if constexpr (is_not_bool)
@@ -270,94 +379,11 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
 
     if constexpr (is_not_bool)
     {
-        int second_index = registry.find_second_value_index(sec_value);
-
-        if (second_index == -1)
-        {
-            second_index = static_cast<int>(Chunk<T>::second_value_buffers->size());
-
-            // Read-only for good, filled to const_buffer_size (widest chunk of any geometry).
-            // Never grown: chunks hold the block's ADDRESS, and a replaced block would leave
-            // them unrecognised as compressed, written or released as buffers of their own.
-            Chunk<T>::second_value_buffers->push_back(Chunk<T>::map_second_value_block(sec_value));
-
-            registry.replace(this->registry_key(), sec_value, second_index);
-            registry.insert_second_value_idx(sec_value, second_index);
-
-            second_index_ = second_index;
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                array_info_.second_value = sec_value;
-                array_info_.second_index = second_index;
-            }
-
-            if constexpr (build_config::threaded)
-            {
-                if (const auto sz = static_cast<int>(Manager::zero_or_value_candidates_thr[0].size());
-                    sz <= second_index)
-                {
-                    for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
-                    {
-                        Manager::zero_or_value_candidates_thr[thr].resize(second_index + 1);
-                    }
-                }
-
-                for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
-                {
-                    const auto& vec_ref    = Manager::zero_or_value_candidates_thr[thr][second_index];
-                    const auto  shared_vec = std::make_shared<CandidateList<Chunk, T>>(vec_ref);
-                    Manager::zero_or_value_candidates_map_thr[thr][sec_value] = shared_vec;
-                }
-            }
-        }
-        else
-        {
-            // Index already registered, possibly by another array; the block covers every
-            // geometry.
-            second_index_ = second_index;
-
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                array_info_.second_value = sec_value;
-                array_info_.second_index = second_index;
-            }
-        }
-        const bool exi = registry.exists(this->registry_key());
-
-        if (exi && !same_value(sec_value, this->second_value()))
-        {
-            registry.replace_all_other_elm(this->registry_key(), sec_value, second_index_);
-            registry.insert_second_value_idx(sec_value, second_index);
-        }
+        install_second_value(sec_value);
     }
     else
     {
-        if constexpr (chunk_config::use_fast_block_compression)
-        {
-            array_info_.second_value = true;
-            array_info_.second_index = 0;
-        }
-        if constexpr (build_config::threaded)
-        {
-            // Every bool array runs this, and a rank's `true` list is shared: install it
-            // once. A fresh copy would drop the chunks other bool arrays had queued (dedup
-            // flags still set), and free the list under a writer pushing into it.
-            for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
-            {
-                auto& slot = Manager::zero_or_value_candidates_map_thr[thr][sec_value];
-                if (slot)
-                {
-                    continue;
-                }
-                if (Manager::zero_or_value_candidates_thr[thr].empty())
-                {
-                    Manager::zero_or_value_candidates_thr[thr].resize(1);
-                }
-                slot = std::make_shared<CandidateList<Chunk, T>>(Manager::zero_or_value_candidates_thr[thr][0]);
-            }
-        }
-
-        registry.replace_all_other_elm(this->registry_key(), true, 0);
+        install_bool_second_value(sec_value);
     }
     if constexpr (chunk_config::use_fast_block_compression)
     {
