@@ -17,6 +17,7 @@
 #pragma once
 #include <exception> // std::terminate (a body that throws), std::exception (a worker that cannot start)
 #include <atomic> // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
+#include <chrono>  // std::chrono::microseconds (the pause of a TSan build)
 #include <cstddef> // std::size_t
 #include <cstdint> // std::uint32_t, std::uint64_t
 #include <mutex>   // std::try_to_lock, std::unique_lock
@@ -81,10 +82,19 @@ inline pmp::std_backend::DynSlot& pmp::std_backend::TeamCtx::enter_dynamic(int r
         }
         // Being reset by another thread, or still in use by a thread
         // dyn_ring constructs behind: it leaves without anyone's help.
-        cpu_relax();
-        if ((spins & 255U) == 0U)
+        if constexpr (tsan_build)
         {
-            std::this_thread::yield();
+            // TSan guards each atomic with a reader-writer lock: the loads of a
+            // whole team spinning here can keep the store of `ready` out for good.
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+        else
+        {
+            cpu_relax();
+            if ((spins & 255U) == 0U)
+            {
+                std::this_thread::yield();
+            }
         }
     }
 }

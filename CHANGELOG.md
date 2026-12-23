@@ -353,6 +353,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- std backend in a ThreadSanitizer build: a dynamic loop could hang when `CHUNK_PMP_SPIN_US=0`. The
+  threads waiting for the loop's slot now pause between two reads, so that TSan lets the thread that
+  prepares it write. The other builds are unchanged.
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.
