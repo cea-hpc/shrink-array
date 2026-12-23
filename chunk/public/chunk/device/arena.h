@@ -1383,7 +1383,8 @@ unsigned long long DeviceArena<T, S>::release_in_place(unsigned long long keep, 
 ///          (relocate_descs) and its buffer copied (copy_moves), the arena at its new length with
 ///          every buffer bumped and the free ones stacked again (restack_free,
 ///          set_shards_compacted); then the pieces past the cut unmapped. One count, one wait
-///          and one copy of a count when nothing can go, as release_in_place().
+///          and one copy of a count when nothing can go, as release_in_place(). Nothing is
+///          touched when the buffers in use and the descriptors disagree.
 template <typename T, unsigned int S>
 template <typename Desc>
 unsigned long long DeviceArena<T, S>::compact_in_place(Desc*               descs,
@@ -1438,39 +1439,38 @@ unsigned long long DeviceArena<T, S>::compact_in_place(Desc*               descs
     synchronize();
     unsigned long long n_free = 0;
     copy(&n_free, count.get(), 1);
-    const unsigned long long         below  = cut - n_free; // in use before the cut
-    const unsigned long long         movers = in_use > below ? in_use - below : 0;
-    unsigned long long               moved  = 0;
-    DeviceBuffer<unsigned long long> moves;
-    if (movers <= n_free)
+    const unsigned long long below  = cut - n_free; // in use before the cut
+    const unsigned long long movers = in_use > below ? in_use - below : 0;
+    // The descriptors that name a buffer at or past the cut, counted before any is repointed
+    // (relocate_descs with no entry to take). Counts that disagree -- a buffer in use that no
+    // descriptor names, a parked or lost one of a phase not finished, or the reverse -- or more
+    // to move than free buffers before the cut: no cut, and nothing touched. Repointing first
+    // and finding out after left every free buffer past the cut out of the stacks for good,
+    // counted in use (one unnamed buffer past the cut: 4095 buffers of 5120 lost).
+    kernels::relocate_descs<Desc, T, S><<<grid_of(static_cast<unsigned long long>(n_descs)), kernels::cut_block>>>(
+        descs, n_descs, ar, cut, list.get(), 0, count.get() + 1, nullptr);
+    synchronize();
+    unsigned long long named = 0;
+    copy(&named, count.get() + 1, 1);
+    if (movers > n_free || named != movers)
     {
-        // The buffers in use past the cut into free ones before it, their descriptors repointed.
-        // Room for n_free moves: a count that disagrees takes no more than the list holds.
-        moves = DeviceBuffer<unsigned long long>(2 * static_cast<std::size_t>(n_free > 0 ? n_free : 1));
-        kernels::relocate_descs<Desc, T, S><<<grid_of(static_cast<unsigned long long>(n_descs)), kernels::cut_block>>>(
-            descs, n_descs, ar, cut, list.get(), n_free, count.get() + 1, moves.get());
-        synchronize();
-        copy(&moved, count.get() + 1, 1);
+        return 0;
     }
-    if (movers > n_free || moved != movers)
-    {
-        // Counts that disagree (a buffer in use that no descriptor names, or the reverse): no
-        // cut. A descriptor repointed already keeps its copy; the arena at its length, the free
-        // buffers before the cut but those taken stacked, the rest held.
-        if (moved > 0 && moved <= n_free)
-        {
-            kernels::copy_moves<T, S><<<grid_of(moved), kernels::cut_block>>>(ar.base, moves.get(), moved);
-        }
-        moved = moved < n_free ? moved : n_free;
-    }
-    else if (moved > 0)
+    // The buffers in use past the cut into free ones before it, their descriptors repointed.
+    unsigned long long                     moved = 0;
+    const DeviceBuffer<unsigned long long> moves(2 * static_cast<std::size_t>(movers > 0 ? movers : 1));
+    zero(count.get() + 1, 1);
+    kernels::relocate_descs<Desc, T, S><<<grid_of(static_cast<unsigned long long>(n_descs)), kernels::cut_block>>>(
+        descs, n_descs, ar, cut, list.get(), movers, count.get() + 1, moves.get());
+    synchronize();
+    copy(&moved, count.get() + 1, 1);
+    if (moved > 0)
     {
         kernels::copy_moves<T, S>
             <<<static_cast<unsigned>(moved < 65535 ? moved : 65535), kernels::cut_block>>>(ar.base, moves.get(), moved);
     }
-    const bool      cutting = movers <= n_free && moved == movers;
-    ArenaDesc<T, S> shaped  = ar;
-    shaped.n                = cutting ? cut : n;
+    ArenaDesc<T, S> shaped = ar;
+    shaped.n               = cut;
     const DeviceBuffer<unsigned long long> tops(n_shards);
     zero(tops.get(), n_shards);
     if (n_free > moved)
@@ -1483,10 +1483,6 @@ unsigned long long DeviceArena<T, S>::compact_in_place(Desc*               descs
     total_      = shaped.n;
     copy(d_descs_.get(), descs_.data(), 1);
     synchronize(); // the copies and the new stacks done before the pieces go
-    if (!cutting)
-    {
-        return 0;
-    }
     (void)vm_.unmap_to(vm_.piece_begin(q));
     return n - cut;
 }

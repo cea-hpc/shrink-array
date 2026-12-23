@@ -1504,6 +1504,15 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   as their rewrite starts, so a new phase is refused until `finish(f)` has written them.
   `device_resize_validation`, "finish(f) again".
 
+- GPU, audit of the branch, `DeviceArena::compact_in_place()` (`shrink_to_fit()` of an array in a
+  virtual range): with a buffer in use past the cut that no descriptor names -- a parked or lost
+  buffer of a phase not finished --, the descriptors were repointed before the counts were
+  compared, then every shard was marked bumped whole with only the free buffers before the cut
+  stacked: the free buffers past the cut stayed out of the stacks for good, counted in use (4095
+  of 5120). The descriptors that name a buffer past the cut are counted first, and nothing is
+  touched when they disagree with the buffers in use. `device_arena_validation`,
+  "compact_in_place, one buffer in use unnamed".
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during

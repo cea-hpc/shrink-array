@@ -22,7 +22,10 @@
  *        to its home shard first, and the buffers handed out do not overlap. Then VmRange and
  *        the arena that grows in place in one (DeviceArena::in_place()), where the device has
  *        the API and CHUNK_VM_ARENA is not 0; a first growth larger than the range, which leaves
- *        an ordinary arena first, never grown in place.
+ *        an ordinary arena first, never grown in place. And compact_in_place() of a range
+ *        with a buffer in use past the cut that no descriptor names (a parked buffer of a
+ *        phase not finished): no cut, and no free buffer lost -- every free buffer past the
+ *        cut stayed out of the stacks, 4095 of 5120.
  *
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON, as device_core_validation. Every case
  *          launches more takers than buffers, so the shards run out under contention and
@@ -486,7 +489,8 @@ void in_place_outgrown()
     expect(arena.arenas() == 1 && !arena.in_place(), "grow() past the reservation: an ordinary arena first");
     arena.grow(200);
     const unsigned long long freed = arena.release_free();
-    expect(freed == 2 * vm_hint + 1 && arena.arenas() == 1 && arena.buffers() == 200, "the large arena freed, 200 left");
+    expect(freed == 2 * vm_hint + 1 && arena.arenas() == 1 && arena.buffers() == 200,
+           "the large arena freed, 200 left");
     arena.grow(100);
     std::snprintf(line, sizeof line, "grow(100): %d arenas, %llu buffers", arena.arenas(), arena.buffers());
     const bool sized = arena.arenas() == 2 && arena.buffers() == 300;
@@ -494,8 +498,72 @@ void in_place_outgrown()
     if (sized) // else the takers would write past the allocation
     {
         const std::vector<T*> all = take(arena, 1024);
-        expect(non_null(all).size() == 300 && distinct(non_null(all)) && filled_by_owner(all), "every buffer its taker's");
+        expect(non_null(all).size() == 300 && distinct(non_null(all)) && filled_by_owner(all),
+               "every buffer its taker's");
     }
+}
+
+/// @brief What compact_in_place() repoints: a chunk descriptor's buffer.
+struct NamedBuffer
+{
+    T* buf;
+};
+
+/// @brief compact_in_place() of a range of five pieces with 150 buffers in use, 50 of them in
+///        the last piece: cut to one piece. Then the same with one more buffer in use there
+///        that no descriptor names (@p unnamed): nothing cut, and once everything is given
+///        back every buffer is taken again.
+void compact_disagree(bool unnamed)
+{
+    Arena arena(1000, sd::Memory::device, false, vm_hint);
+    if (!arena.in_place())
+    {
+        std::printf("[compact_in_place] no virtual range: skipped\n");
+        return;
+    }
+    for (int g = 0; g < 4; ++g)
+    {
+        arena.grow(1000);
+    }
+    const unsigned long long total = arena.buffers();
+    std::vector<T*>          all   = non_null(take(arena, static_cast<int>(total + 8)));
+    std::sort(all.begin(), all.end());
+    std::vector<T*> named(all.begin(), all.begin() + 100);
+    named.insert(named.end(), all.end() - 50, all.end());
+    T* const lone = *(all.end() - 51);
+    give_back(arena, std::vector<T*>(all.begin() + 100, all.end() - (unnamed ? 51 : 50)));
+    std::vector<NamedBuffer> h(named.size());
+    for (std::size_t i = 0; i < named.size(); ++i)
+    {
+        h[i].buf = named[i];
+    }
+    NamedBuffer* const d = sd::allocate<NamedBuffer>(h.size());
+    sd::copy(d, h.data(), h.size());
+    const unsigned long long gone = arena.compact_in_place(d, static_cast<long long>(h.size()));
+    const unsigned long long used = arena.in_use();
+    sd::copy(h.data(), d, h.size());
+    sd::release(d);
+    std::vector<T*> rest;
+    for (const NamedBuffer& b : h)
+    {
+        rest.push_back(b.buf);
+    }
+    if (unnamed)
+    {
+        rest.push_back(lone);
+    }
+    give_back(arena, rest);
+    const unsigned long long left  = arena.in_use();
+    std::vector<T*>          again = non_null(take(arena, static_cast<int>(arena.buffers() + 8)));
+    std::sort(again.begin(), again.end());
+    const bool distinct = std::adjacent_find(again.begin(), again.end()) == again.end();
+    char       line[200];
+    std::snprintf(line, sizeof line,
+                  "compact_in_place%s: %llu of %llu buffers gone, %llu in use; all given back: %llu in use, %zu taken",
+                  unnamed ? ", one buffer in use unnamed" : "", gone, total, used, left, again.size());
+    expect((unnamed ? gone == 0 && used == 151 : gone > 0 && used == 150) && left == 0 && distinct &&
+               again.size() == arena.buffers() && arena.buffers() == total - gone,
+           line);
 }
 
 } // namespace
@@ -513,6 +581,8 @@ int main()
         in_place();
         in_place_zero_fill();
         in_place_outgrown();
+        compact_disagree(false);
+        compact_disagree(true);
     }
     catch (const std::exception& e)
     {
