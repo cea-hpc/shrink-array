@@ -116,6 +116,105 @@ inline void RechunkDecider::claim(const void* key, std::uint64_t serial)
     }
 }
 
+// The deadband a move has to clear: the absolute and relative gates on the total gain, and for a
+// coarsening the exact metadata gain's own floor and rate.
+inline RechunkDecider::Gate RechunkDecider::deadband_gate(const ChunkSizeEstimate& cur_e,
+                                                          bool                     coarsening,
+                                                          std::size_t              gain_bytes,
+                                                          double                   gain_meta,
+                                                          double                   est_cost_ms,
+                                                          double                   meta_rate) const
+{
+    // Gate for the total gain: the larger of the absolute deadband
+    // and a fraction of the current memory. On a large array a fixed deadband
+    // is cleared by noise; the relative gate stops chasing sub-percent "gains"
+    // (thrashing). Coarsening faces a higher bar (model optimism, above).
+    // min_gain_bytes = 0 disables the absolute deadband (the feature test of
+    // python/bench_runner/phases/rechunk.py does: its shrunk arrays fall under the default).
+    const std::size_t min_gain = pol_.min_gain_bytes;
+
+    const auto  rel_gate  = static_cast<std::size_t>(pol_.min_gain_frac * static_cast<double>(cur_e.mem_bytes));
+    std::size_t data_gate = std::max(min_gain, rel_gate);
+    if (coarsening && pol_.coarsen_gain_multiple > 1)
+    {
+        data_gate *= pol_.coarsen_gain_multiple;
+    }
+
+    // A coarsening clears the deadband when either holds:
+    //   - the total gain clears data_gate;
+    //   - the exact metadata term clears its own floor and rate, with the
+    //     forecast data term not eating it back (total gain >= the floor).
+    // Fining has the first rule only: there gain_meta <= 0 and the data
+    // forecast is exact, so the sum is the right thing to gate.
+    bool clears = gain_bytes >= data_gate;
+    if (coarsening)
+    {
+        // The metadata branch has its own gates, both required: a floor (is the
+        // gain measurable?) and a rate (is it worth a rebuild?). An exact gain
+        // too small to pay for its rebuild is still a bad move, and refusing it
+        // keeps the decision where the data forecast is sound. 0 disables
+        // either (the feature test does: it shrinks its arrays on purpose and
+        // still wants the move to fire).
+        const std::size_t meta_floor = pol_.coarsen_min_meta_gain_bytes;
+        const double      min_rate   = pol_.coarsen_min_meta_rate;
+        // A zero-cost estimate (empty array) passes.
+        const bool rate_ok = min_rate <= 0. || est_cost_ms <= 0. || meta_rate >= min_rate;
+        clears = clears || (gain_meta >= static_cast<double>(meta_floor) && rate_ok && gain_bytes >= meta_floor);
+    }
+    return Gate{.data_gate = data_gate, .clears = clears};
+}
+
+// Multi-step anti-reversal: would this move return to a size occupied within the anti_reversal
+// window? Scans the visited ring (the last size alone would miss multi-step cycles).
+inline bool RechunkDecider::would_revert(const Hist& hist, unsigned best_sz, int tick) const
+{
+    if (pol_.anti_reversal_ticks <= 0)
+    {
+        return false;
+    }
+    for (int i = 0; i < Hist::n_visited; ++i)
+    {
+        if (hist.visited_size[i] == best_sz && tick - hist.visited_tick[i] < pol_.anti_reversal_ticks)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Back-off: a settled "no move" doubles the gap to this array's next analysis (capped); anything
+// else -- a move, a cooldown, a best still stabilising, an anti-reversal hold -- looks again at the
+// next tick. consider() skips the analysis until next_look_tick.
+inline void RechunkDecider::update_backoff(Hist& hist, bool act, const char* reason, int tick) const
+{
+    const int  backoff_max = pol_.max_backoff_ticks;
+    const bool settled =
+        !act && (std::strcmp(reason, "already optimal") == 0 || std::strcmp(reason, "gain below deadband") == 0);
+    if (settled && backoff_max > 1)
+    {
+        hist.backoff        = std::min(hist.backoff * 2, backoff_max);
+        hist.next_look_tick = tick + hist.backoff;
+    }
+    else
+    {
+        hist.backoff        = 1;
+        hist.next_look_tick = tick + 1;
+    }
+}
+
+// A move was decided: the cooldown starts, the best has to re-stabilise, and the size just left
+// goes into the visited ring (multi-step anti-reversal).
+inline void RechunkDecider::record_move(Hist& hist, int tick, unsigned cur_size, unsigned best_sz) const
+{
+    hist.last_action_tick                = tick;
+    hist.stable_count                    = 0;        // must re-stabilise before next move
+    hist.last_from_size                  = cur_size; // remember what we left (single-step)
+    hist.visited_size[hist.visited_head] = cur_size;
+    hist.visited_tick[hist.visited_head] = tick;
+    hist.visited_head                    = (hist.visited_head + 1) % Hist::n_visited;
+    hist.last_best_size                  = best_sz;
+}
+
 // Feed one advisor observation for array `key` at logical time `tick`.
 // Logs the verdict; returns true iff the policy decides to re-chunk this tick
 // (consider() then applies it, unless dry-run).
@@ -168,59 +267,9 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
     // MB of metadata per second of estimated rebuild (0 when the estimate is).
     const double meta_rate = est_cost_ms > 0. ? (gain_meta / (1024. * 1024.)) / (est_cost_ms / 1000.) : 0.;
 
-    // Gate for the total gain: the larger of the absolute deadband
-    // and a fraction of the current memory. On a large array a fixed deadband
-    // is cleared by noise; the relative gate stops chasing sub-percent "gains"
-    // (thrashing). Coarsening faces a higher bar (model optimism, above).
-    // min_gain_bytes = 0 disables the absolute deadband (the feature test of
-    // python/bench_runner/phases/rechunk.py does: its shrunk arrays fall under the default).
-    const std::size_t min_gain = pol_.min_gain_bytes;
+    const Gate gate = deadband_gate(cur_e, coarsening, gain_bytes, gain_meta, est_cost_ms, meta_rate);
 
-    const auto  rel_gate  = static_cast<std::size_t>(pol_.min_gain_frac * static_cast<double>(cur_e.mem_bytes));
-    std::size_t data_gate = std::max(min_gain, rel_gate);
-    if (coarsening && pol_.coarsen_gain_multiple > 1)
-    {
-        data_gate *= pol_.coarsen_gain_multiple;
-    }
-
-    // A coarsening clears the deadband when either holds:
-    //   - the total gain clears data_gate;
-    //   - the exact metadata term clears its own floor and rate, with the
-    //     forecast data term not eating it back (total gain >= the floor).
-    // Fining has the first rule only: there gain_meta <= 0 and the data
-    // forecast is exact, so the sum is the right thing to gate.
-    bool clears_gate = gain_bytes >= data_gate;
-    if (coarsening)
-    {
-        // The metadata branch has its own gates, both required: a floor (is the
-        // gain measurable?) and a rate (is it worth a rebuild?). An exact gain
-        // too small to pay for its rebuild is still a bad move, and refusing it
-        // keeps the decision where the data forecast is sound. 0 disables
-        // either (the feature test does: it shrinks its arrays on purpose and
-        // still wants the move to fire).
-        const std::size_t meta_floor = pol_.coarsen_min_meta_gain_bytes;
-        const double      min_rate   = pol_.coarsen_min_meta_rate;
-        // A zero-cost estimate (empty array) passes.
-        const bool rate_ok = min_rate <= 0. || est_cost_ms <= 0. || meta_rate >= min_rate;
-        clears_gate =
-            clears_gate || (gain_meta >= static_cast<double>(meta_floor) && rate_ok && gain_bytes >= meta_floor);
-    }
-
-    // Multi-step anti-reversal: would this move return to a size occupied
-    // within the anti_reversal window? Scans the visited ring (the last
-    // size alone would miss multi-step cycles).
-    bool reverting = false;
-    if (pol_.anti_reversal_ticks > 0)
-    {
-        for (int i = 0; i < Hist::n_visited; ++i)
-        {
-            if (hist.visited_size[i] == best_sz && tick - hist.visited_tick[i] < pol_.anti_reversal_ticks)
-            {
-                reverting = true;
-                break;
-            }
-        }
-    }
+    const bool reverting = would_revert(hist, best_sz, tick);
 
     if (best_sz == cur_size)
     {
@@ -234,7 +283,7 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
     {
         reason = "anti-reversal"; // would return to a recently-occupied size -> oscillation
     }
-    else if (!clears_gate)
+    else if (!gate.clears)
     {
         reason = "gain below deadband";
     }
@@ -248,23 +297,7 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
         reason = "RE-CHUNK";
     }
 
-    // Back-off: a settled "no move" doubles the gap to this array's next
-    // analysis (capped); anything else -- a move, a cooldown, a best still
-    // stabilising, an anti-reversal hold -- looks again at the next tick.
-    // consider() skips the analysis until next_look_tick.
-    const int  backoff_max = pol_.max_backoff_ticks;
-    const bool settled =
-        !act && (std::strcmp(reason, "already optimal") == 0 || std::strcmp(reason, "gain below deadband") == 0);
-    if (settled && backoff_max > 1)
-    {
-        hist.backoff        = std::min(hist.backoff * 2, backoff_max);
-        hist.next_look_tick = tick + hist.backoff;
-    }
-    else
-    {
-        hist.backoff        = 1;
-        hist.next_look_tick = tick + 1;
-    }
+    update_backoff(hist, act, reason, tick);
 
     // rechunk=info: the moves (python/bench_runner reads the [APPLIED] ones);
     // rechunk=debug: the verdicts that wait as well.
@@ -278,14 +311,7 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
                   gain_meta / (1024. * 1024.), gain_data / (1024. * 1024.), hist.stable_count, est_cost_ms, meta_rate,
                   static_cast<long long>(cur_e.n_chunks), static_cast<long long>(cur_e.mat), dry ? "" : " [APPLIED]");
 
-        hist.last_action_tick = tick;
-        hist.stable_count     = 0;        // must re-stabilise before next move
-        hist.last_from_size   = cur_size; // remember what we left (single-step)
-        // Record the size just left in the visited ring (multi-step anti-reversal).
-        hist.visited_size[hist.visited_head] = cur_size;
-        hist.visited_tick[hist.visited_head] = tick;
-        hist.visited_head                    = (hist.visited_head + 1) % Hist::n_visited;
-        hist.last_best_size                  = best_sz;
+        record_move(hist, tick, cur_size, best_sz);
         // consider() re-chunks the array, unless dry-run.
     }
     else
@@ -301,7 +327,7 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
                 "gate {:.1f} MB, est. cost {:.0f} ms, {:.0f} MB/s){}",
                 name, reason, cur_size, best_sz, gain_b / (1024. * 1024.), gain_meta / (1024. * 1024.),
                 gain_data / (1024. * 1024.), cur_e.mem_bytes / (1024. * 1024.),
-                static_cast<double>(data_gate) / (1024. * 1024.), est_cost_ms, meta_rate,
+                static_cast<double>(gate.data_gate) / (1024. * 1024.), est_cost_ms, meta_rate,
                 std::string_view{hist.backoff > 1 ? next : ""});
         }
     }
