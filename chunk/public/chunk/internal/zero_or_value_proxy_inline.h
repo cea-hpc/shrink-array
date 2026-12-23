@@ -288,6 +288,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_co
                         continue;
                     }
                     Chunk<T>::make_block_compression(thr_rank, *inf_ptr, self());
+                    // Declined (a flush in progress, no writer-free window): the list is still full, and
+                    // its chunks, queued already, push nothing more. Without this no write asks again.
+                    note_candidate_pushed(*vec_tuple_p);
 
                     derived().set_info_on_chunk();
                 }
@@ -306,6 +309,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_co
                 static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
 
                 Chunk<T>::make_block_compression_bool(thr_rank, self());
+                // Declined (a flush in progress, no writer-free window): the list is still full, and
+                // its chunks, queued already, push nothing more. Without this no write asks again.
+                note_candidate_pushed(*vec_tuple_p);
 
                 derived().set_info_on_chunk();
             }

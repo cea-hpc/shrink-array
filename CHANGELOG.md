@@ -350,6 +350,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
+  being in progress, was never asked again once every constant chunk was in the candidate list: the
+  region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.
+  `read_reclaim_validation compound` failed on it (its premise) in about 20 % of the runs on a
+  loaded GH200.
 - `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
   of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
   message that names `BitArray` (`chunk/bit_array.h`), which is not affected.
