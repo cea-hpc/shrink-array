@@ -51,7 +51,12 @@
  *               round reclaims;
  *            G  (CHUNK_DYNAMIC) a re-chunk to 2S and back: the reclaims around
  *               it keep exactly what the chunks at the new geometry hold, and
- *               one during a re-chunk rebuild is refused and counted.
+ *               one during a re-chunk rebuild is refused and counted;
+ *            H  (CHUNK_TEST_HOOKS) each allocation of a reclaim failed in turn:
+ *               std::bad_alloc, nothing freed, and the values are right after the
+ *               next reclaim and as many new values;
+ *            I  (a child process) a global array filled in run() reads its values
+ *               during the static destruction.
  *
  *          Usage: second_value_reclaim_validation [chunks]
  */
@@ -59,7 +64,9 @@
 #include <cstdlib> // std::exit
 #include <cstdio>  // std::fprintf
 #include <format>  // std::format
+#include <new>     // std::bad_alloc
 #include <string>  // std::string, std::to_string, std::getline
+#include <utility> // std::as_const
 
 #include "chunk/internal/chunk_traits.h"      // forward decls (zero_any::Chunk) + default IntType = int
 #include "chunk/zero_any_array.h"             // zero_any::Array, zero_any::Chunk complete (its registry types)
@@ -69,6 +76,7 @@
 #include "chunk/phases.h"                     // finalize_parallel_phase
 #include "chunk/internal/env_parse.h"         // arg_number (checked, not atoi)
 #include "chunk/print.h"                      // shrink_array::println
+#include "chunk/internal/test_hooks.h"        // fail_alloc_in (H)
 #include "chunk/internal/chunk_size_policy.h" // active_chunk_size, set_active_chunk_size (G)
 
 #include "validation_harness.h" // run_self; run() is called by validation_driver.cpp
@@ -240,8 +248,94 @@ static void check_rounds_under_limit(const char* self, long nch)
     }
 }
 
+/// @brief H: each allocation of a reclaim fails in turn.
+static void check_reclaim_out_of_memory(long nch, long chunk_sz)
+{
+    println("H  out of memory");
+    const long nch_h = 8 * nch; // past one segment of the registry
+    for (unsigned nth = 1;; ++nth)
+    {
+        Arr        arr(static_cast<int>(nch_h * chunk_sz));
+        const auto where = [nth](const char* what) { return std::format("allocation {}: {}", nth, what); };
+        fill(arr, nch_h, chunk_sz, 14000.);
+        fill(arr, nch_h, chunk_sz, 15000., true); // the even chunks' first values are free
+        const long before         = entries();
+        bool       threw          = false;
+        test_hooks::fail_alloc_in = nth;
+        try
+        {
+            (void)reclaim();
+        }
+        catch (const std::bad_alloc&)
+        {
+            threw = true;
+        }
+        test_hooks::fail_alloc_in = 0;
+        if (!threw)
+        {
+            expect_le("allocations failed, at least", 5, static_cast<long>(nth) - 1);
+            break; // it has no nth allocation
+        }
+        expect_eq(where("entries").c_str(), entries(), before);
+        expect_eq(where("identifiers in use = entries").c_str(), in_use(), entries());
+        {
+            Arr other(static_cast<int>(nch_h * chunk_sz));
+            fill(other, nch_h, chunk_sz, 16000.);
+        }
+        (void)reclaim();
+        Arr fresh(static_cast<int>(2 * nch_h * chunk_sz));
+        fill(fresh, 2 * nch_h, chunk_sz, 17000.);
+        expect_values(where("new values").c_str(), fresh, 2 * nch_h, chunk_sz, 17000., 17000.);
+        expect_values(where("values").c_str(), arr, nch_h, chunk_sz, 15000., 14000.);
+    }
+}
+
+/// @brief I: the global array the child fills, and what reads it at exit.
+static Arr late_array; // NOLINT(cert-err58-cpp)
+
+/// @brief Built before main() and after late_array: destroyed before it.
+struct LateReader
+{
+    long elements = 0; ///< elements of late_array to read; 0: not the child
+
+    ~LateReader()
+    {
+        if (elements == 0)
+        {
+            return;
+        }
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(late_array)[static_cast<int>(i)] == 7.5 ? 0 : 1;
+        }
+        std::printf("late reads wrong: %ld\n", bad);
+        std::fflush(stdout);
+    }
+};
+static LateReader late_reader;
+
+/// @brief The child of I.
+static int run_late_read_child()
+{
+    const auto elements = 10 * static_cast<long>(late_array.chunk_size());
+    late_array.resize(static_cast<int>(elements));
+    for (long i = 0; i < elements; ++i)
+    {
+        late_array[static_cast<int>(i)] = 7.5;
+    }
+    late_array.compress();
+    late_reader.elements = elements;
+    return late_array.written_chunk_count() == 0 ? 0 : 1;
+}
+
 int run(int argc, char** argv)
 {
+    if (argc > 1 && std::string(argv[1]) == "--late-read")
+    {
+        Runtime::init(true);
+        return run_late_read_child();
+    }
     if (argc > 3 && std::string(argv[1]) == "--rounds")
     {
         Runtime::init(true);
@@ -408,7 +502,16 @@ int run(int argc, char** argv)
             set_thread_chunk_size(ambient);
         }
     }
+    if constexpr (test_hooks::fail_alloc_compiled)
+    {
+        check_reclaim_out_of_memory(nch, chunk_sz);
+    }
     expect_eq("all arrays destroyed: entries", entries(), 0);
+
+    println("I  global array read during the static destruction");
+    const ProcessResult late = run_self(argv[0], {"--late-read"});
+    expect_eq("child: compressed, and ended with 0", late.ok() ? 0 : 1, 0);
+    expect_eq("child: right values", late.output.find("late reads wrong: 0\n") != std::string::npos ? 0 : 1, 0);
 
     // F: under a lowered identifier limit, reclaiming rounds run to the end.
     check_rounds_under_limit(argv[0], nch);

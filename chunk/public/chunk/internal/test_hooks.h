@@ -217,8 +217,8 @@ inline bool forced_start_giveup() noexcept
 /// @brief The allocation-failure hook is compiled in.
 inline constexpr bool fail_alloc_compiled = compiled;
 
-/// @brief The N-th allocation of a per-chunk table (NoInitAllocator) or of a re-chunk's
-///        read buffer from now fails, and the count goes back to 0 (off).
+/// @brief The N-th allocation of a per-chunk table (NoInitAllocator), of a re-chunk's
+///        read buffer or of a second-value reclaim from now fails, and the count goes back to 0 (off).
 inline std::atomic<unsigned> fail_alloc_in{0};
 
 /// @brief Must this allocation fail? Always false when the hook is not compiled in.

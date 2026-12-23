@@ -395,6 +395,10 @@ the tag's checksum to the recipe.
 - `zero_or_value::Array::compress()` called by the team inside a region: a thread already back from the
   call and reading the array could get a value of another array. The buffers of the chunks it compressed
   were released without waiting for the readers, as the other passes do.
+- `zero_any::Array::reclaim_second_values()` out of memory: `std::bad_alloc` leaves the registry as it
+  was. Identifiers were freed twice at the next call, and chunks then read the value of others.
+- A global `zero_any::Array` (or `pattern::Array`) filled after its construction reads its values during
+  the static destruction: its chunks compressed to a second value read 0.
 - `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
   of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
   message that names `BitArray` (`chunk/bit_array.h`), which is not affected.
