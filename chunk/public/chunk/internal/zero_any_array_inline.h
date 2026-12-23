@@ -181,8 +181,7 @@ void zero_any::ArrayImpl<Derived>::clear()
             {
                 const auto                      csz = static_cast<unsigned int>(this->size_policy_.size());
                 std::vector<std::pair<bool, T>> summary(static_cast<std::size_t>(chunk_count_));
-                pmp::parallel_for(0, chunk_count_,
-                                  pmp::Options{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count_ > 500},
+                pmp::parallel_for(0, chunk_count_, internal::teardown_team_options(chunk_count_), // a teardown's census
                                   [&](int j)
                                   {
                                       const auto& ck = chunk_list_[j];
