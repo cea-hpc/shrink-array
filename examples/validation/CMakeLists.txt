@@ -416,6 +416,34 @@ set(_validation_no_stress_hooks chunk_exchange_validation region_storage_validat
 option(CHUNK_VALIDATION_STRESS "Register the stress tests (label stress): many threads, forced deferrals and give-ups" OFF)
 set(CHUNK_VALIDATION_STRESS_THREADS "32;64" CACHE STRING "Thread counts of the stress tests (CHUNK_VALIDATION_STRESS)")
 
+# The case names of rechunk_validation.cpp, read from its table (`const
+# std::vector<Case> cases = {`, one `{"name", ...` per case at eight spaces):
+# the list --list prints, without building the harness first. Configure fails
+# when the table cannot be read, rather than registering no test; editing the
+# .cpp re-runs configure.
+function(validation_rechunk_cases out)
+  set(_src ${CMAKE_CURRENT_SOURCE_DIR}/rechunk_validation.cpp)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_src})
+  file(READ ${_src} _text)
+  string(FIND "${_text}" "const std::vector<Case> cases = {" _begin)
+  if (_begin EQUAL -1)
+    message(FATAL_ERROR "rechunk_validation.cpp: the case table `const std::vector<Case> cases = {` not found")
+  endif()
+  string(SUBSTRING "${_text}" ${_begin} -1 _text)
+  string(FIND "${_text}" "\n    };" _end)
+  string(SUBSTRING "${_text}" 0 ${_end} _text)
+  string(REGEX MATCHALL "\n        {\"[a-z0-9-]+\"" _entries "${_text}")
+  set(_names "")
+  foreach(_e IN LISTS _entries)
+    string(REGEX REPLACE "^\n        {\"([a-z0-9-]+)\"$" "\\1" _n "${_e}")
+    list(APPEND _names ${_n})
+  endforeach()
+  if (NOT _names)
+    message(FATAL_ERROR "rechunk_validation.cpp: no case read from its table")
+  endif()
+  set(${out} ${_names} PARENT_SCOPE)
+endfunction()
+
 # test name, executable, harness, thread counts ("" = one test, OMP_NUM_THREADS=8), args...
 # A serial build takes the first count only: it has one thread whatever
 # OMP_NUM_THREADS says, the others would run the same test again.
@@ -616,15 +644,12 @@ foreach(_geom IN LISTS _rt_geometries)
         set(_exe ${_base})
       endif()
       if (_h STREQUAL "rechunk_validation")
-        # One test per case (rechunk_validation --list), each in its serial and
-        # parallel passes: `ctest -j` spreads them over the cores. The names
-        # must match the case table of rechunk_validation.cpp -- an unknown
-        # --case fails the test, so a drift shows up at once.
-        foreach(_case coexistence range-ops scale-64-to-tgt mostly-constant sin-quantized
-                      shrink-to-smaller all-same all-different
-                      invalid-size-refused empty-ambient active-size-refused max-size multiple-of-64-chain index-split
-                      bool-grow bool-shrink bool-uneven bool-sliced sliced-grow sliced-shrink
-                      sliced-second-value-grow sliced-second-value-uneven)
+        # One test per case, each in its serial and parallel passes: `ctest -j`
+        # spreads them over the cores. The names come from the case table of
+        # rechunk_validation.cpp itself (validation_rechunk_cases), so a case
+        # added there is a test here.
+        validation_rechunk_cases(_cases)
+        foreach(_case IN LISTS _cases)
           validation_add_test(${_base}_${_case} ${_exe} ${_h} "" --case ${_case})
         endforeach()
       elseif (_h STREQUAL "dyn_geometry_validation")
