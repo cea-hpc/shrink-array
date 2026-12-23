@@ -153,7 +153,8 @@ Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un t
 `std::out_of_range`, une taille négative `std::length_error` ; le tableau est inchangé. **Manquer
 de mémoire est fatal** : une écriture dans un chunk compressé peut demander un buffer, et quand le
 système le refuse le programme s'arrête avec un message, quel que soit le thread, sans exception à
-attraper. Une compression qui manque de mémoire l'arrête aussi, sauf là où `compress()` lève
+attraper. Cela vaut aussi à la fin d'une phase, où les écritures différées sont rejouées et peuvent
+aussi avoir besoin de buffers. Une compression qui manque de mémoire l'arrête aussi, sauf là où `compress()` lève
 `std::bad_alloc` : les éléments sont alors inchangés. `reclaim_second_values()` la lève, sans avoir
 rien libéré. `resize()`, `reserve()`, `push_back()` et les constructeurs lèvent `std::bad_alloc` quand
 les tables par chunk du tableau ne peuvent pas être allouées ; il garde alors ses éléments, sa taille
