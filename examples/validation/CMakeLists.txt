@@ -876,10 +876,6 @@ if (TARGET chunk_zero_and_zero_or_value_${CHUNK_DEFAULT_SIZE})
   endforeach()
 endif()
 
-# --- bit_words_validation: the bit-packed storage kernel of BitArray
-# alone (header only, no variant, no library): get/set against
-# std::vector<bool>, the word scans, and concurrent writes to neighbouring
-# bits of one word through the atomic read-modify-write.
 find_package(Threads REQUIRED)
 # CHUNK_SANITIZER=token: -fsanitize=alloc-token rewrites every allocation into
 # __alloc_token_<name>(..., token), whose definitions (alloc_token_rt.cpp) are
@@ -897,75 +893,71 @@ function(chunk_add_alloc_token_rt target)
   endif()
 endfunction()
 
-add_executable(bit_words_validation bit_words_validation.cpp)
-chunk_add_alloc_token_rt(bit_words_validation)
-target_include_directories(bit_words_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public)
-target_link_libraries(bit_words_validation PRIVATE Threads::Threads)
-chunk_require_cxx20(bit_words_validation PRIVATE)
-add_test(NAME bit_words_validation COMMAND bit_words_validation)
-set_property(TEST bit_words_validation PROPERTY LABELS validation)
+# A header-only harness of its own, no library and no variant: NAME.cpp built
+# and run as the test NAME (label validation). INCLUDES: its include directories.
+# THREADS: links Threads::Threads. OPENMP: links OpenMP when the build has it.
+# PMP_STD: FAST_ALLOC_PMP_STD=1 under the std backend, the macro the chunk::
+# targets carry PUBLIC (none is linked here). SKIP77: exit 77 means skipped.
+function(validation_standalone name)
+  cmake_parse_arguments(_v "THREADS;OPENMP;PMP_STD;SKIP77" "" "INCLUDES" ${ARGN})
+  add_executable(${name} ${name}.cpp)
+  chunk_add_alloc_token_rt(${name})
+  target_include_directories(${name} PRIVATE ${_v_INCLUDES})
+  if (_v_THREADS)
+    target_link_libraries(${name} PRIVATE Threads::Threads)
+  endif()
+  if (_v_OPENMP AND CHUNK_OPENMP)
+    target_link_libraries(${name} PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+  if (_v_PMP_STD AND CHUNK_THREADS_BACKEND STREQUAL "std")
+    target_compile_definitions(${name} PRIVATE FAST_ALLOC_PMP_STD=1)
+  endif()
+  chunk_require_cxx20(${name} PRIVATE)
+  add_test(NAME ${name} COMMAND ${name})
+  set_property(TEST ${name} PROPERTY LABELS validation)
+  if (_v_SKIP77)
+    set_property(TEST ${name} PROPERTY SKIP_RETURN_CODE 77)
+  endif()
+endfunction()
+
+# --- bit_words_validation: the bit-packed storage kernel of BitArray
+# alone (header only, no variant, no library): get/set against
+# std::vector<bool>, the word scans, and concurrent writes to neighbouring
+# bits of one word through the atomic read-modify-write.
+validation_standalone(bit_words_validation THREADS INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public)
 
 # --- chunk_index_sample_validation: the chunk sample of the compression-residual
 # messages (chunk_index_sample.h) alone, header only: the text, the "(+N more)",
 # the cut at the stack buffer's size, a 64-bit element index.
-add_executable(chunk_index_sample_validation chunk_index_sample_validation.cpp)
-chunk_add_alloc_token_rt(chunk_index_sample_validation)
 # fast_allocators/public: append_text.h, the noexcept integer writer it uses.
-target_include_directories(chunk_index_sample_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public
-                                                                 ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-chunk_require_cxx20(chunk_index_sample_validation PRIVATE)
-add_test(NAME chunk_index_sample_validation COMMAND chunk_index_sample_validation)
-set_property(TEST chunk_index_sample_validation PROPERTY LABELS validation)
+validation_standalone(chunk_index_sample_validation
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- env_parse_validation: the checked number parsing of the environment and
 # the command line (env_parse.h) alone, header only: every refusal (empty,
 # trailing characters, out of range, '-' for unsigned), the fallback with its
 # warning (counted through logging::set_sink), env_flag. The log's headers as
 # log_validation takes them.
-add_executable(env_parse_validation env_parse_validation.cpp)
-chunk_add_alloc_token_rt(env_parse_validation)
-target_include_directories(env_parse_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public
-                                                        ${PROJECT_BINARY_DIR}/chunk/generated # chunk/build_options.h
-                                                        ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(env_parse_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(env_parse_validation PRIVATE OpenMP::OpenMP_CXX) # build_options.h asks for the library's OpenMP
-endif()
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(env_parse_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx20(env_parse_validation PRIVATE)
-add_test(NAME env_parse_validation COMMAND env_parse_validation)
-set_property(TEST env_parse_validation PROPERTY LABELS validation)
+# build_options.h asks for the library's OpenMP and backend.
+validation_standalone(env_parse_validation THREADS OPENMP PMP_STD
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- rank_registry_validation: the rank registry of the threading backend
 # (fast_allocators/internal/pmp_runtime.h) alone, header only, driven from
 # std::threads: dense, unique, bounded ranks, given back at thread exit and
 # reused; the serial backend's queries are those of one thread. Every build,
 # with OpenMP when on (the backend the build selects).
-add_executable(rank_registry_validation rank_registry_validation.cpp)
-chunk_add_alloc_token_rt(rank_registry_validation)
-target_include_directories(rank_registry_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(rank_registry_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(rank_registry_validation PRIVATE OpenMP::OpenMP_CXX)
-endif ()
-chunk_require_cxx20(rank_registry_validation PRIVATE)
-add_test(NAME rank_registry_validation COMMAND rank_registry_validation)
-set_property(TEST rank_registry_validation PROPERTY LABELS validation)
+validation_standalone(rank_registry_validation THREADS OPENMP INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- slab_meta_validation: the slab metadata heap (fast_allocators/internal/
 # slab_meta_heap.h) alone, header only, under thread churn: a thread that
 # exits leaves its chunk and its lists to the next one, so threads started one
 # after the other, or in waves, map no more chunks than are alive at once.
-add_executable(slab_meta_validation slab_meta_validation.cpp)
-chunk_add_alloc_token_rt(slab_meta_validation)
-target_include_directories(slab_meta_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(slab_meta_validation PRIVATE Threads::Threads)
-chunk_require_cxx20(slab_meta_validation PRIVATE)
-add_test(NAME slab_meta_validation COMMAND slab_meta_validation)
-set_property(TEST slab_meta_validation PROPERTY LABELS validation)
-set_property(TEST slab_meta_validation PROPERTY SKIP_RETURN_CODE 77) # AddressSanitizer: nothing to check
+# 77: under AddressSanitizer, where it checks nothing.
+validation_standalone(slab_meta_validation THREADS SKIP77 INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- log_validation: the library's log (fast_allocators/internal/log_core.h)
 # alone -- CHUNK_LOG / CHUNK_LOG_FILE, the filter, a sink, the rate-limited
@@ -973,23 +965,11 @@ set_property(TEST slab_meta_validation PROPERTY SKIP_RETURN_CODE 77) # AddressSa
 # whole lines from 8 threads -- and its fatal level, CHUNK_INVARIANT_FAILED
 # and CHUNK_CHECK_FAILED, each case in a child (the executable re-runs
 # itself with --fatal K). Header-only: no library, no variant.
-add_executable(log_validation log_validation.cpp)
-chunk_add_alloc_token_rt(log_validation)
-target_include_directories(log_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public
-                                                  ${PROJECT_BINARY_DIR}/chunk/generated # chunk/build_options.h
-                                                  ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(log_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(log_validation PRIVATE OpenMP::OpenMP_CXX) # build_options.h asks for the library's OpenMP
-endif()
-# ... and for the library's backend: the std backend's macro, which the chunk:: targets
-# carry PUBLIC, but this target links none of them.
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(log_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx20(log_validation PRIVATE)
-add_test(NAME log_validation COMMAND log_validation)
-set_property(TEST log_validation PROPERTY LABELS validation)
+# build_options.h asks for the library's OpenMP and backend.
+validation_standalone(log_validation THREADS OPENMP PMP_STD
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 # ... and log_break_on_failure: its fatal child under gdb stops on SIGTRAP in
 # the fatal path, after the report, and aborts when continued; with
 # CHUNK_BREAK_ON_FAILURE=0, or under strace (a tracer, not a debugger), it
@@ -1014,49 +994,20 @@ set_property(TEST log_break_on_failure PROPERTY SKIP_RETURN_CODE 77)
 # pmp_loops.h) alone, on the build's backend: every iteration once, on the
 # rank OpenMP gives it, the same share in two nowait loops in a row -- what
 # the bench's barrier-free regions rely on. Header-only: no library, no variant.
-add_executable(team_loops_validation team_loops_validation.cpp)
-chunk_add_alloc_token_rt(team_loops_validation)
-target_include_directories(team_loops_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(team_loops_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(team_loops_validation PRIVATE OpenMP::OpenMP_CXX)
-endif()
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(team_loops_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx20(team_loops_validation PRIVATE)
-add_test(NAME team_loops_validation COMMAND team_loops_validation)
-set_property(TEST team_loops_validation PROPERTY LABELS validation)
+validation_standalone(team_loops_validation THREADS OPENMP PMP_STD INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- team_sync_validation: pmp::Team's synchronisation (barrier, single in
 # its wait and nowait forms, singles mixed with dynamic loops, teams in a row)
 # on the build's backend; under the std backend, with its spinning waits and
 # again with CHUNK_PMP_SPIN_US=0 (sleep at once). `--bench [threads]` prints
 # the cost of a barrier, a single and a team. Header-only, as team_loops.
-add_executable(team_sync_validation team_sync_validation.cpp)
-chunk_add_alloc_token_rt(team_sync_validation)
-target_include_directories(team_sync_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(team_sync_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(team_sync_validation PRIVATE OpenMP::OpenMP_CXX)
-endif()
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(team_sync_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx20(team_sync_validation PRIVATE)
-add_test(NAME team_sync_validation COMMAND team_sync_validation)
-set_property(TEST team_sync_validation PROPERTY LABELS validation)
+validation_standalone(team_sync_validation THREADS OPENMP PMP_STD INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- flat_address_set_validation: the flat set of SlabArena's live slabs
 # (fast_allocators/internal/flat_address_set.h) against std::unordered_map:
 # random inserts / erases / lookups, growth, erase-all-then-refill.
 # `--bench [n]` times both. Header-only.
-add_executable(flat_address_set_validation flat_address_set_validation.cpp)
-chunk_add_alloc_token_rt(flat_address_set_validation)
-target_include_directories(flat_address_set_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-chunk_require_cxx20(flat_address_set_validation PRIVATE)
-add_test(NAME flat_address_set_validation COMMAND flat_address_set_validation)
-set_property(TEST flat_address_set_validation PROPERTY LABELS validation)
+validation_standalone(flat_address_set_validation INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   add_test(NAME team_sync_validation_nospin COMMAND team_sync_validation)
   set_tests_properties(team_sync_validation_nospin PROPERTIES LABELS validation TIMEOUT 300 ENVIRONMENT "CHUNK_PMP_SPIN_US=0")
