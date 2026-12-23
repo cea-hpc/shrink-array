@@ -42,237 +42,41 @@ template <typename Derived, typename T>
 class ProxyOperators
 {
   public:
-    // ========================================================================
-    // Multiplication operators
-    // ========================================================================
-
-    /**
-     * @brief Multiplies a composite type by a Proxy (commutative: composite * proxy)
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (composite value)
-     * @param rhs Right operand (proxy)
-     * @return Result of multiplication in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator*(U lhs, const Derived& rhs) noexcept(noexcept(lhs * static_cast<T>(rhs)))
-    {
-        return lhs * static_cast<T>(rhs);
+    // The four overloads of `OP`: composite OP proxy, proxy OP composite, scalar OP proxy,
+    // proxy OP scalar. The proxy is read as a T, the operands keep their order.
+    // NOLINTBEGIN(bugprone-macro-parentheses): OP is an operator token, not an expression
+#define CHUNK_PROXY_BINARY(OP)                                                                                      \
+    template <typename U>                                                                                           \
+        requires CompositeArithmetic<U, T>                                                                          \
+    [[nodiscard]] friend constexpr U operator OP(U              lhs,                                                \
+                                                 const Derived& rhs) noexcept(noexcept(lhs OP static_cast<T>(rhs))) \
+    {                                                                                                               \
+        return lhs OP static_cast<T>(rhs);                                                                          \
+    }                                                                                                               \
+    template <typename U>                                                                                           \
+        requires CompositeArithmetic<U, T>                                                                          \
+    [[nodiscard]] friend constexpr U operator OP(const Derived& lhs,                                                \
+                                                 U              rhs) noexcept(noexcept(static_cast<T>(lhs) OP rhs)) \
+    {                                                                                                               \
+        return static_cast<T>(lhs) OP rhs;                                                                          \
+    }                                                                                                               \
+    template <ScalarArithmetic U>                                                                                   \
+    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator OP(U lhs, const Derived& rhs) noexcept         \
+    {                                                                                                               \
+        return lhs OP static_cast<T>(rhs);                                                                          \
+    }                                                                                                               \
+    template <ScalarArithmetic U>                                                                                   \
+    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator OP(const Derived& lhs, U rhs) noexcept         \
+    {                                                                                                               \
+        return static_cast<T>(lhs) OP rhs;                                                                          \
     }
 
-    /**
-     * @brief Multiplies a Proxy by a composite type (commutative: proxy * composite)
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (proxy)
-     * @param rhs Right operand (composite value)
-     * @return Result of multiplication in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator*(const Derived& lhs, U rhs) noexcept(noexcept(static_cast<T>(lhs) * rhs))
-    {
-        return static_cast<T>(lhs) * rhs;
-    }
-
-    /**
-     * @brief Multiplies a scalar by a Proxy (commutative: scalar * proxy)
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (scalar)
-     * @param rhs Right operand (proxy)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator*(U lhs, const Derived& rhs) noexcept
-    {
-        return lhs * static_cast<T>(rhs);
-    }
-
-    /**
-     * @brief Multiplies a Proxy by a scalar (commutative: proxy * scalar)
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (proxy)
-     * @param rhs Right operand (scalar)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator*(const Derived& lhs, U rhs) noexcept
-    {
-        return static_cast<T>(lhs) * rhs;
-    }
-
-    // ========================================================================
-    // Division operators
-    // ========================================================================
-
-    /**
-     * @brief Divides a composite type by a Proxy
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (composite value)
-     * @param rhs Right operand (proxy, divisor)
-     * @return Result of division in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator/(U lhs, const Derived& rhs) noexcept(noexcept(lhs / static_cast<T>(rhs)))
-    {
-        return lhs / static_cast<T>(rhs);
-    }
-
-    /**
-     * @brief Divides a Proxy by a composite type
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (proxy, dividend)
-     * @param rhs Right operand (composite value, divisor)
-     * @return Result of division in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator/(const Derived& lhs, U rhs) noexcept(noexcept(static_cast<T>(lhs) / rhs))
-    {
-        return static_cast<T>(lhs) / rhs;
-    }
-
-    /**
-     * @brief Divides a scalar by a Proxy
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (scalar, dividend)
-     * @param rhs Right operand (proxy, divisor)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator/(U lhs, const Derived& rhs) noexcept
-    {
-        return lhs / static_cast<T>(rhs);
-    }
-
-    /**
-     * @brief Divides a Proxy by a scalar
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (proxy, dividend)
-     * @param rhs Right operand (scalar, divisor)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator/(const Derived& lhs, U rhs) noexcept
-    {
-        return static_cast<T>(lhs) / rhs;
-    }
-
-    // ========================================================================
-    // Addition operators
-    // ========================================================================
-
-    /**
-     * @brief Adds a composite type and a Proxy (commutative: composite + proxy)
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (composite value)
-     * @param rhs Right operand (proxy)
-     * @return Result of addition in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator+(U lhs, const Derived& rhs) noexcept(noexcept(lhs + static_cast<T>(rhs)))
-    {
-        return lhs + static_cast<T>(rhs);
-    }
-
-    /**
-     * @brief Adds a Proxy and a composite type (commutative: proxy + composite)
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (proxy)
-     * @param rhs Right operand (composite value)
-     * @return Result of addition in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator+(const Derived& lhs, U rhs) noexcept(noexcept(static_cast<T>(lhs) + rhs))
-    {
-        return static_cast<T>(lhs) + rhs;
-    }
-
-    /**
-     * @brief Adds a scalar and a Proxy (commutative: scalar + proxy)
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (scalar)
-     * @param rhs Right operand (proxy)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator+(U lhs, const Derived& rhs) noexcept
-    {
-        return lhs + static_cast<T>(rhs);
-    }
-
-    /**
-     * @brief Adds a Proxy and a scalar (commutative: proxy + scalar)
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (proxy)
-     * @param rhs Right operand (scalar)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator+(const Derived& lhs, U rhs) noexcept
-    {
-        return static_cast<T>(lhs) + rhs;
-    }
-
-    // ========================================================================
-    // Subtraction operators
-    // ========================================================================
-
-    /**
-     * @brief Subtracts a Proxy from a composite type
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (composite value, minuend)
-     * @param rhs Right operand (proxy, subtrahend)
-     * @return Result of subtraction in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator-(U lhs, const Derived& rhs) noexcept(noexcept(lhs - static_cast<T>(rhs)))
-    {
-        return lhs - static_cast<T>(rhs);
-    }
-
-    /**
-     * @brief Subtracts a composite type from a Proxy
-     * @tparam U Composite arithmetic type (complex, matrix, vector, ...)
-     * @param lhs Left operand (proxy, minuend)
-     * @param rhs Right operand (composite value, subtrahend)
-     * @return Result of subtraction in type U
-     */
-    template <typename U>
-        requires CompositeArithmetic<U, T>
-    [[nodiscard]] friend constexpr U operator-(const Derived& lhs, U rhs) noexcept(noexcept(static_cast<T>(lhs) - rhs))
-    {
-        return static_cast<T>(lhs) - rhs;
-    }
-
-    /**
-     * @brief Subtracts a Proxy from a scalar
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (scalar, minuend)
-     * @param rhs Right operand (proxy, subtrahend)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator-(U lhs, const Derived& rhs) noexcept
-    {
-        return lhs - static_cast<T>(rhs);
-    }
-
-    /**
-     * @brief Subtracts a scalar from a Proxy
-     * @tparam U Scalar arithmetic type
-     * @param lhs Left operand (proxy, minuend)
-     * @param rhs Right operand (scalar, subtrahend)
-     * @return Result in common type to preserve precision
-     */
-    template <ScalarArithmetic U>
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator-(const Derived& lhs, U rhs) noexcept
-    {
-        return static_cast<T>(lhs) - rhs;
-    }
+    CHUNK_PROXY_BINARY(*)
+    CHUNK_PROXY_BINARY(/)
+    CHUNK_PROXY_BINARY(+)
+    CHUNK_PROXY_BINARY(-)
+#undef CHUNK_PROXY_BINARY
+    // NOLINTEND(bugprone-macro-parentheses)
 
   protected:
     // Base class only.
