@@ -64,7 +64,7 @@
 
 #include "chunk/zero_any_array.h" // zero_any::Array
 #include "chunk/print.h"          // shrink_array::println
-#include "chunk/phases.h"         // parallel_phase
+#include "chunk/phases.h"         // parallel_phase, pmp::current_team
 #include "chunk/mdspan.h"         // shrink_array::md, SHRINK_ARRAY_HAS_MDSPAN
 #include "chunk/threads.h"        // shrink_array::team_size, shrink_array::thread_rank
 #include "chunk/mdspan_tile_ops.h" // md::for_each_tile(_mt), md::update_tiles, md::fill_box(_mt), md::copy_box_*(_mt), md::stencil_tiles_mt
@@ -133,14 +133,14 @@ Count run(const char* name, sa::zero_any::Array<double>& a, View f, long n, int&
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long i = 0; i < n; ++i)
+            const auto body = [&](long i)
             {
                 for (long j = 0; j < n; ++j)
                 {
                     f[i, j] = cell(i, j, n);
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<long>(0, n, body);
         });
     sa::zero_any::Array<double>::make_block_compression();
 
@@ -178,14 +178,14 @@ void fill_tiled(sa::zero_any::Array<double>& t, long n)
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long i = 0; i < n; ++i)
+            const auto body = [&](long i)
             {
                 for (long j = 0; j < n; ++j)
                 {
                     f[i, j] = cell(i, j, n);
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<long>(0, n, body);
         });
     sa::zero_any::Array<double>::make_block_compression();
 }
@@ -261,14 +261,14 @@ void kernels(long n, int& bad)
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long i = 0; i < n; ++i)
+            const auto body = [&](long i)
             {
                 for (long j = 0; j < n; ++j)
                 {
                     fe[i, j] = 0.5 * ce[i, j] + 1.0;
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<long>(0, n, body);
         });
     const double u_elem = seconds_since(t0);
     const long   m_elem = count(e).materialised;
@@ -276,8 +276,7 @@ void kernels(long n, int& bad)
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long k = 0; k < ntiles; ++k)
+            const auto body = [&](long k)
             {
                 sa::md::update_tiles(
                     ft, k, k + 1,
@@ -296,7 +295,8 @@ void kernels(long n, int& bad)
                         v = 0.5 * v + 1.0;
                         return true;
                     });
-            }
+            };
+            sa::pmp::current_team().for_static<long>(0, ntiles, body);
         });
     const double u_tile = seconds_since(t0);
     const long   m_tile = count(t).materialised;
@@ -362,8 +362,7 @@ void paint(long n, int& bad)
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long i = 0; i < n; ++i)
+            const auto body = [&](long i)
             {
                 for (const Rect& r : rects)
                 {
@@ -375,7 +374,8 @@ void paint(long n, int& bad)
                         }
                     }
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<long>(0, n, body);
         });
     const double p_elem = seconds_since(t0);
 
@@ -408,7 +408,7 @@ void paint(long n, int& bad)
             for (const Rect& r : rects)
             {
                 sa::md::fill_box_mt(fm, r.lo, r.hi, r.v);
-    #pragma omp barrier
+                sa::pmp::current_team().barrier();
             }
         });
     const double p_mt = seconds_since(t0);
@@ -496,25 +496,23 @@ void box_copy(long n, int& bad)
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long i = lo[0]; i < hi[0]; ++i)
+            const auto body = [&](long i)
             {
                 for (long j = lo[1]; j < hi[1]; ++j)
                 {
                     fe[i, j] = src[static_cast<std::size_t>((i - lo[0]) * w + (j - lo[1]))];
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<long>(lo[0], hi[0], body);
         });
     const double i_elem = seconds_since(t0);
     t0                  = std::chrono::steady_clock::now();
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long k = 0; k < nt; ++k)
-            {
-                sa::md::copy_box_in(ft, lo, hi, src.data(), static_cast<int>(k), static_cast<int>(k + 1));
-            }
+            const auto body = [&](long k)
+            { sa::md::copy_box_in(ft, lo, hi, src.data(), static_cast<int>(k), static_cast<int>(k + 1)); };
+            sa::pmp::current_team().for_static<long>(0, nt, body);
         });
     const double i_tile = seconds_since(t0);
     const auto   ce     = sa::md::as_const(fe);
@@ -542,14 +540,14 @@ void box_copy(long n, int& bad)
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long i = 0; i < n; ++i)
+            const auto body = [&](long i)
             {
                 for (long j = 0; j < n; ++j)
                 {
                     fr[i, j] = cell(i, j, n);
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<long>(0, n, body);
         });
     sa::zero_any::Array<double>::make_block_compression();
     const auto cr = sa::md::view(std::as_const(r), n, n);
@@ -665,11 +663,9 @@ void box_copy_team(long n, int& bad)
             sa::parallel_phase(
                 [&]
                 {
-    #pragma omp for schedule(static)
-                    for (long k = 0; k < nt; ++k)
-                    {
-                        sa::md::copy_box_in(ft, lo, hi, src.data(), static_cast<int>(k), static_cast<int>(k + 1));
-                    }
+                    const auto body = [&](long k)
+                    { sa::md::copy_box_in(ft, lo, hi, src.data(), static_cast<int>(k), static_cast<int>(k + 1)); };
+                    sa::pmp::current_team().for_static<long>(0, nt, body);
                 });
         });
     const double i_team = best([&] { sa::parallel_phase([&] { sa::md::copy_box_in_mt(ft, lo, hi, src.data()); }); });
@@ -694,11 +690,9 @@ void box_copy_team(long n, int& bad)
             sa::parallel_phase(
                 [&]
                 {
-    #pragma omp for schedule(static)
-                    for (long k = 0; k < nt; ++k)
-                    {
-                        sa::md::fill_box(ft, lo, hi, v, static_cast<int>(k), static_cast<int>(k + 1));
-                    }
+                    const auto body = [&](long k)
+                    { sa::md::fill_box(ft, lo, hi, v, static_cast<int>(k), static_cast<int>(k + 1)); };
+                    sa::pmp::current_team().for_static<long>(0, nt, body);
                 });
         });
     const double f_team = best(
@@ -795,8 +789,7 @@ void stencil(long n, int& bad)
             sa::parallel_phase(
                 [&]
                 {
-    #pragma omp for schedule(static)
-                    for (long i = 0; i < n; ++i)
+                    const auto body = [&](long i)
                     {
                         const long im = i > 0 ? i - 1 : 0;
                         const long ip = i + 1 < n ? i + 1 : n - 1;
@@ -807,7 +800,8 @@ void stencil(long n, int& bad)
                             const double c  = cs[i, j];
                             fe[i, j]        = c + nu * (cs[im, j] + cs[ip, j] + cs[i, jm] + cs[i, jp] - 4.0 * c);
                         }
-                    }
+                    };
+                    sa::pmp::current_team().for_static<long>(0, n, body);
                 });
         });
 
@@ -880,14 +874,14 @@ void index_cost(long n, int& bad)
     sa::parallel_phase(
         [&]
         {
-    #pragma omp for schedule(static)
-            for (long i = 0; i < n; ++i)
+            const auto body = [&](long i)
             {
                 for (long j = 0; j < n; ++j)
                 {
                     a[i * n + j] = cell(i, j, n);
                 }
-            }
+            };
+            sa::pmp::current_team().for_static<long>(0, n, body);
         });
     sa::zero_any::Array<double>::make_block_compression();
     const auto& ca = a;

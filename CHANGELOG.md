@@ -357,6 +357,11 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Tests, std backend: `mdspan_tiles` and `mdspan_submdspan_validation` shared their loops with
+  `omp for`, which does nothing without OpenMP: every thread ran the whole loop. They use
+  `pmp::current_team().for_static()`. `multi_mat_md_balance` is skipped there: the example has
+  OpenMP regions only, so one thread. `CHUNK_STATS` and `CHUNK_DO_CHECK` builds:
+  `mdspan_tile_ops_validation` expects no uniform tile, these builds visit element by element.
 - `copy_range()` of `-0.0` over a chunk compressed to `+0.0` (`zero`, `zero_or_value`) left
   `+0.0` there: the source was compared with the chunk's constant by `==`. It goes through
   `same_value()`, as the other paths (`signed_zero_validation`, case `copy-range`).
