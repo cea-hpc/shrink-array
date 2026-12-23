@@ -277,6 +277,13 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
             return;
         }
     }
+    else if (trigger_proxy != nullptr)
+    {
+        // One rank and no application phase: no other thread can write, nor flush.
+        // This pass bypasses start() and its flush early-out: check builds trip if
+        // a flush is in progress all the same (zero_proxy_inline.h, the replay bodies).
+        check_no_flush_outside_start<Proxy<T>>("zero::make_block_compression, unguarded");
+    }
 
     CandidateTuples compressible_chunks;
 

@@ -248,7 +248,9 @@ void zero::Proxy<T>::execute_arithmetic_compound_operation(Op op, [[maybe_unused
 // load the values pointer once and store through it, with no retry:
 //
 //   - the block passes (make_block_compression) go through
-//     CompressionManager::start(), which refuses while a flush is announced;
+//     CompressionManager::start(), which refuses while a flush is announced --
+//     except zero's unguarded pass (one rank, no application phase: no thread
+//     to flush), which check_no_flush_outside_start() checks instead;
 //   - Chunk::compress_sweep_rank (phase-end sweep) and
 //     RechunkHooks::rechunk_drop_candidates (after the re-chunk's own flush,
 //     serial) call compress() directly, bypassing start(): safe only because
