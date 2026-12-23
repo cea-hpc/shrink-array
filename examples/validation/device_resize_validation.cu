@@ -73,7 +73,9 @@
 #include "chunk/device/backend.h"             // VmRange
 #include "chunk/device/pattern_array.h"       // pattern::DeviceArray
 #include "chunk/device/range_ops.h"           // fill_range, copy_range
+#include "chunk/device/dyn_array.h"           // zero_any::DeviceDynArray
 #include "chunk/device/rechunk.h"             // rechunked
+#include "chunk/device/rechunk_decider.h"     // RechunkDecider, RechunkPolicy
 #include "chunk/device/zero_any_array.h"      // zero_any::DeviceArray
 #include "chunk/device/zero_array.h"          // zero::DeviceArray
 #include "chunk/device/zero_or_value_array.h" // zero_or_value::DeviceArray
@@ -507,6 +509,56 @@ void run_assign_failures(const char* name)
     expect(done && kept > 0 && bad == 0 && wrong(a, new_m) == 0, line);
 }
 
+/// @brief RechunkDecider::consider() with each allocation of its analysis and of its re-chunk
+///        made to fail in turn: the array at its size with its values, and the decider as if
+///        the tick had not been -- the next tick decides the move again and makes it. Before, a
+///        move that failed was recorded: the cooldown held the array at its size for
+///        cooldown_ticks, and the size it never left was in the anti-reversal ring.
+void run_decider_failures()
+{
+    using A = sa::zero_any::DeviceDynArray<int>;
+    std::printf("[RechunkDecider::consider() under allocation failures]\n");
+    const std::int64_t n = std::int64_t{1} << 18;
+    std::vector<int>   m(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        m[static_cast<std::size_t>(i)] =
+            i < n / 2 ? static_cast<int>((i / 256) % 7) : static_cast<int>(i * 7919 % 1000);
+    }
+    sd::RechunkPolicy pol;
+    pol.stability_ticks = 1;
+    pol.cooldown_ticks  = 10;
+    pol.min_gain_bytes  = 0;
+    pol.min_gain_frac   = 0;
+    long points         = 0;
+    long kept           = 0;
+    long again          = 0;
+    bool done           = false;
+    for (long long k = 0; k < 200 && !done; ++k)
+    {
+        A    a(n, 1024);
+        int* d = sd::allocate<int>(static_cast<std::size_t>(n));
+        sd::copy(d, m.data(), static_cast<std::size_t>(n));
+        sd::copy_range(a, 0, n, d);
+        (void)a.compress();
+        sd::release(d);
+        sd::RechunkDecider dec(pol);
+        if (!fails_at(k, [&] { (void)dec.consider(a, 0, "a"); }))
+        {
+            done = true;
+            continue;
+        }
+        ++points;
+        kept += a.chunk_size() == 1024 && a.to_host() == m && dec.events().empty() ? 1 : 0;
+        again += dec.consider(a, 1, "a") && a.chunk_size() != 1024 && a.to_host() == m ? 1 : 0;
+    }
+    char line[200];
+    std::snprintf(line, sizeof line,
+                  "%ld failure points: the array kept after %ld, the move made at the next tick after %ld", points,
+                  kept, again);
+    expect(done && points > 0 && kept == points && again == points, line);
+}
+
 /// @brief Each allocation of a construction, then of a growth, made to fail in turn.
 template <typename Arr>
 void run_alloc_failures(const char* name)
@@ -696,6 +748,7 @@ int main()
         run_alloc_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
         run_alloc_failures<sa::pattern::DeviceArray<int, 256>>("pattern");
         run_late_size();
+        run_decider_failures();
         run_assign_failures<sa::zero_any::DeviceArray<double, 256>>("zero_any");
         run_assign_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
         run_assign_failures<sa::pattern::DeviceArray<int, 256>>("pattern");

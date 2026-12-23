@@ -302,7 +302,8 @@ bool RechunkDecider::consider(A& a, int tick, const char* name)
     const auto            t1  = std::chrono::steady_clock::now();
     analysis_s_ += std::chrono::duration<double>(t1 - t0).count();
     ++analyses_;
-    const Verdict v = observe(key, tick, rep);
+    const Hist    before = hist_[key]; // claim() made the entry
+    const Verdict v      = observe(key, tick, rep);
     if (!v.act)
     {
         return false;
@@ -315,7 +316,18 @@ bool RechunkDecider::consider(A& a, int tick, const char* name)
     }
     if (!pol_.dry_run)
     {
-        a.rechunk_to(v.target, rechunk_buffers(rep, v.target));
+        try
+        {
+            a.rechunk_to(v.target, rechunk_buffers(rep, v.target));
+        }
+        catch (...)
+        {
+            // The array kept its size (rechunk_to() builds the new one first): the move
+            // observe() recorded did not happen. Left there, it held the array at its size
+            // for cooldown_ticks and put that size, never left, in the anti-reversal ring.
+            hist_[key] = before;
+            throw;
+        }
         e.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
         rechunk_s_ += e.seconds;
     }

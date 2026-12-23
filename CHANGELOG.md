@@ -1534,6 +1534,12 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   memory now comes first, the array untouched until then (5 failure points of 5, three
   variants). `device_resize_validation`, "assign(state) under allocation failures".
 
+- GPU, audit of the branch: `RechunkDecider::consider()` recorded a move before `rechunk_to()`
+  had made it; a re-chunk that threw for want of memory left the array at its size with the
+  cooldown running (no move for `cooldown_ticks`: 17 failure points of 20) and that size, never
+  left, in the anti-reversal ring. The array's history is put back as it was before the tick.
+  `device_resize_validation`, "RechunkDecider::consider() under allocation failures".
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during
