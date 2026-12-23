@@ -461,6 +461,52 @@ bool fails_at(long long k, F&& f)
     return false;
 }
 
+/// @brief assign(state) with each of its allocations made to fail in turn: the array as it was
+///        (it released its buffers first, then failed to grow the arena or to take its staging
+///        buffers: descriptors without a buffer, neither the old contents nor the new), then,
+///        with none failing, the state's contents.
+template <typename Arr>
+void run_assign_failures(const char* name)
+{
+    using T          = typename Arr::value_type;
+    constexpr auto s = static_cast<std::int64_t>(Arr::chunk_size());
+    std::printf("[%s assign(state) under allocation failures, S=%u]\n", name, Arr::chunk_size());
+    const std::int64_t n = 40 * s + 11;
+    std::vector<T>     old_m(static_cast<std::size_t>(n), T{});
+    std::vector<T>     new_m(static_cast<std::size_t>(n), T{});
+    for (std::int64_t i = 0; i < n; ++i)
+    {
+        old_m[static_cast<std::size_t>(i)] = i < 3 * s ? static_cast<T>(1 + i % 7) : T{};
+        new_m[static_cast<std::size_t>(i)] = i >= 5 * s ? static_cast<T>(2 + i % 11) : T{};
+    }
+    Arr src(n);
+    put(src, new_m, 0, n);
+    const auto img = src.image();
+    Arr        a(n, 4); // an arena of 4 buffers: the state's 36 chunks grow it
+    put(a, old_m, 0, n);
+    (void)a.compress();
+    long      kept = 0;
+    long      bad  = 0;
+    long long k    = 0;
+    bool      done = false;
+    for (; k < 64 && !done; ++k)
+    {
+        if (fails_at(k, [&] { a.assign(img.state); }))
+        {
+            ++kept;
+            bad += wrong(a, old_m) == 0 ? 0 : 1;
+        }
+        else
+        {
+            done = true;
+        }
+    }
+    char line[200];
+    std::snprintf(line, sizeof line, "%ld failure points: the array as it was after %ld of them; then the state", kept,
+                  kept - bad);
+    expect(done && kept > 0 && bad == 0 && wrong(a, new_m) == 0, line);
+}
+
 /// @brief Each allocation of a construction, then of a growth, made to fail in turn.
 template <typename Arr>
 void run_alloc_failures(const char* name)
@@ -650,6 +696,9 @@ int main()
         run_alloc_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
         run_alloc_failures<sa::pattern::DeviceArray<int, 256>>("pattern");
         run_late_size();
+        run_assign_failures<sa::zero_any::DeviceArray<double, 256>>("zero_any");
+        run_assign_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
+        run_assign_failures<sa::pattern::DeviceArray<int, 256>>("pattern");
         run_finish_failures(true);
         run_finish_failures(false);
     }

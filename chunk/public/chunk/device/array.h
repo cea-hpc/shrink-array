@@ -2160,32 +2160,22 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
     }
     synchronize();
     settle();
-    arena_.normalise();
-    if (n_chunks_ > 0)
-    {
-        kernels::release_all<T, S, V><<<256, 256>>>(desc_.get(), n_chunks_, arena_.ref());
-    }
-    synchronize();
+    // What may fail for want of memory first -- the state read, the arena grown to its
+    // materialised chunks, the staging buffers --, the array untouched until then: before, it
+    // had released its buffers already, and a failure left descriptors without a buffer,
+    // neither the old contents nor the state's.
+    T second = second_;
     if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>)
     {
         if (state.has_second_value)
         {
-            second_ = state.second_value;
+            second = state.second_value;
         }
     }
     std::vector<ChunkDesc<T, V>> h(nc);
     std::vector<std::int64_t>    mats;
     std::vector<T>               motif_table;   // pattern: the state's motifs, normalised
     std::vector<const T*>        motif_sources; // pattern: the state's pointer of each entry
-    if constexpr (V == Variant::pattern)
-    {
-        n_motifs_ = 0; // every chunk is replaced: the table with them
-        motif_hash_host_.clear();
-        // The repeats the last pass recorded name chunks of the array replaced: with the table
-        // full they had stayed, and a compress() that runs no pass (an empty array) admitted
-        // them into the emptied table -- make_motif on a chunk without a buffer, a device fault.
-        zero(rep_count_.get(), 1);
-    }
     for (std::size_t c = 0; c < nc; ++c)
     {
         const ChunkState<T>& cs = state.chunks[c];
@@ -2193,7 +2183,7 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         // value they do not fold to is materialised, filled with it.
         const bool constant =
             (cs.kind == ChunkKind::first_value || cs.kind == ChunkKind::second_value) &&
-            folds_to<V>(cs.value, second_, FoldOnly<T>{only_host_.get(), static_cast<unsigned>(only_n_)});
+            folds_to<V>(cs.value, second, FoldOnly<T>{only_host_.get(), static_cast<unsigned>(only_n_)});
         h[c].buf = nullptr;
         if constexpr (V != Variant::zero)
         {
@@ -2222,6 +2212,36 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
             mats.push_back(static_cast<std::int64_t>(c));
         }
     }
+    if (arena_.buffers() < mats.size())
+    {
+        arena_.grow(mats.size() - arena_.buffers()); // every buffer is free once the array's are released
+        fit_lost_list();
+    }
+    // No more than the chunks to transfer: an array with few or none of them (Array(state) of a
+    // compressed array) took the whole 64 MiB on the device and on the host.
+    const std::size_t                      batch   = std::clamp<std::size_t>(mats.size(), 1, batch_chunks());
+    const auto                             staging = std::make_unique_for_overwrite<P[]>(batch * units);
+    const DeviceBuffer<P>                  d_stage(batch * units);
+    const DeviceBuffer<std::int64_t>       d_idx(batch);
+    const DeviceBuffer<unsigned long long> d_fail(1);
+    zero(d_fail.get(), 1);
+    // From here the array is replaced.
+    arena_.normalise();
+    if (n_chunks_ > 0)
+    {
+        kernels::release_all<T, S, V><<<256, 256>>>(desc_.get(), n_chunks_, arena_.ref());
+    }
+    synchronize();
+    second_ = second;
+    if constexpr (V == Variant::pattern)
+    {
+        n_motifs_ = 0; // every chunk is replaced: the table with them
+        motif_hash_host_.clear();
+        // The repeats the last pass recorded name chunks of the array replaced: with the table
+        // full they had stayed, and a compress() that runs no pass (an empty array) admitted
+        // them into the emptied table -- make_motif on a chunk without a buffer, a device fault.
+        zero(rep_count_.get(), 1);
+    }
     copy(desc_.get(), h.data(), nc);
     if constexpr (V == Variant::pattern)
     {
@@ -2235,19 +2255,6 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
             copy(motif_hash_host_.data(), motif_hash_.get(), motif_hash_host_.size());
         }
     }
-    if (arena_.buffers() < mats.size())
-    {
-        arena_.grow(mats.size() - arena_.buffers()); // every buffer is free now
-        fit_lost_list();
-    }
-    // No more than the chunks to transfer: an array with few or none of them (Array(state) of a
-    // compressed array) took the whole 64 MiB on the device and on the host.
-    const std::size_t                      batch   = std::clamp<std::size_t>(mats.size(), 1, batch_chunks());
-    const auto                             staging = std::make_unique_for_overwrite<P[]>(batch * units);
-    const DeviceBuffer<P>                  d_stage(batch * units);
-    const DeviceBuffer<std::int64_t>       d_idx(batch);
-    const DeviceBuffer<unsigned long long> d_fail(1);
-    zero(d_fail.get(), 1);
     for (std::size_t first = 0; first < mats.size(); first += batch)
     {
         const std::size_t count = mats.size() - first < batch ? mats.size() - first : batch;

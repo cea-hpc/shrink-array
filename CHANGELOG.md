@@ -1528,6 +1528,12 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   for the new size (`DeviceArena::move_in_place()`), under the constructor's rule.
   `device_resize_validation`, "an array sized after its construction".
 
+- GPU, audit of the branch: `assign(state)` released the array's buffers, then grew the arena and
+  took its staging buffers: one of these allocations failing left descriptors without a buffer,
+  neither the old contents nor the state's, behind the exception. What may fail for want of
+  memory now comes first, the array untouched until then (5 failure points of 5, three
+  variants). `device_resize_validation`, "assign(state) under allocation failures".
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during
