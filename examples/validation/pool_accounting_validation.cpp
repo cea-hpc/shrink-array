@@ -235,7 +235,7 @@ static void check_keyed_sets()
             }
             else
             {
-                parallel_phase([] {});
+                parallel_phase([] { /* the phase alone */ });
             }
             pass_of_aggressive_mode();
             const long parked = written - arr.written_chunk_count();
@@ -260,7 +260,7 @@ static void check_keyed_sets()
                 }
                 else
                 {
-                    parallel_phase([] {});
+                    parallel_phase([] { /* the phase alone */ });
                 }
                 pass_of_aggressive_mode();
             };
@@ -393,8 +393,9 @@ static void check_bounded_loops()
         const auto csz   = static_cast<int>(Array<double>(1).chunk_size());
         const int  small = (400 * csz) + (csz / 2); // under the size a teardown takes a team for
         const int  large = (3000 * csz) + (csz / 2);
-        check_bounded_loop("loop: small arrays, destroyed by the calling thread", 8, small, [](Live&) {});
-        check_bounded_loop("loop: an array destroyed by a team", 1, large, [](Live&) {});
+        check_bounded_loop("loop: small arrays, destroyed by the calling thread", 8, small,
+                           [](Live&) { /* destroyed as is */ });
+        check_bounded_loop("loop: an array destroyed by a team", 1, large, [](Live&) { /* destroyed as is */ });
         check_bounded_loop("loop: arrays shrunk by the calling thread", 8, small,
                            [](Live& live)
                            {

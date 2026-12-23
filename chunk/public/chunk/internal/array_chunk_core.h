@@ -157,7 +157,7 @@ inline std::atomic<std::uint64_t> g_next_instance_serial{1};
  *          takes a new number, an assignment (copy, move, swap, rechunk_to())
  *          leaves both numbers where they are.
  */
-class InstanceSerial
+class InstanceSerial // NOSONAR(cpp:S3624): a number, no resource
 {
   public:
     InstanceSerial() noexcept : value_(g_next_instance_serial.fetch_add(1, std::memory_order_relaxed)) {}

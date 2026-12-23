@@ -134,7 +134,7 @@ inline RechunkDecider::Gate RechunkDecider::deadband_gate(const ChunkSizeEstimat
     // python/bench_runner/phases/rechunk.py does: its shrunk arrays fall under the default).
     const std::size_t min_gain = pol_.min_gain_bytes;
 
-    const auto  rel_gate  = static_cast<std::size_t>(pol_.min_gain_frac * static_cast<double>(cur_e.mem_bytes));
+    const auto  rel_gate  = static_cast<std::size_t>(pol_.min_gain_frac * cur_e.mem_bytes);
     std::size_t data_gate = std::max(min_gain, rel_gate);
     if (coarsening && pol_.coarsen_gain_multiple > 1)
     {
@@ -409,7 +409,7 @@ inline void RechunkDecider::trace_memory(int tick, int iter)
         // values_arena_bytes.h: no fast_alloc name here, so this
         // branch compiles in a std-alloc build too.
         const internal::ArenaBytes va     = internal::values_arena_bytes().value_or(internal::ArenaBytes{});
-        const long                 res_mb = static_cast<long>(static_cast<double>(va.resident) / 1048576.);
+        const auto                 res_mb = static_cast<long>(static_cast<double>(va.resident) / 1048576.);
         CHUNK_LOG(info, memory,
                   "tick {} iter {}: rss {} MB = values arena {} MB + other {} MB   (arena mapped {} MB, "
                   "slabs handed out {} MB)",
@@ -432,7 +432,7 @@ void RechunkDecider::trace_churn(Arr& arr, const ChunkSizeReport& rep, const cha
     const unsigned key      = arr.alloc_key();
     const long     creates  = churn::Materialisations<T>::total(key);
     const long     phases   = churn::phase_ends();
-    const long     mat_now  = static_cast<long>(rep.table[static_cast<std::size_t>(rep.cur)].mat);
+    const auto     mat_now  = static_cast<long>(rep.table[static_cast<std::size_t>(rep.cur)].mat);
     const unsigned cur_size = rep.current_size;
     if (key != 0 && hist.churn_creates >= 0 && key == hist.churn_key)
     {
@@ -531,12 +531,12 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
         if (pol_.force_size != 0u && !pol_.dry_run && iter >= pol_.force_at)
         {
             const unsigned cur_sz = arr.chunk_size();
-            const unsigned tgt    = pol_.force_toggle && cur_sz == pol_.force_size ? pol_.force_alt : pol_.force_size;
-            if (cur_sz != tgt)
+            if (const unsigned tgt = pol_.force_toggle && cur_sz == pol_.force_size ? pol_.force_alt : pol_.force_size;
+                cur_sz != tgt)
             {
                 CHUNK_LOG(info, rechunk, "force {}: {} -> {}", name, cur_sz, tgt);
                 const std::optional<double> done = timed_rechunk(arr, tgt, name);
-                if (!done) [[unlikely]]
+                if (!done.has_value()) [[unlikely]]
                 {
                     // rechunk_to() refused (it said why): no event to log.
                     CHUNK_LOG(info, rechunk, "force {}: {} -> {} not done, geometry kept", name, cur_sz, tgt);
@@ -605,7 +605,7 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
             const unsigned new_sz        = best_e.size;
 
             const std::optional<double> done = timed_rechunk(arr, new_sz, name);
-            if (!done) [[unlikely]]
+            if (!done.has_value()) [[unlikely]]
             {
                 // rechunk_to() refused (it said why): no event, no "after"
                 // measurement -- one would read no gain and ban coarsening.

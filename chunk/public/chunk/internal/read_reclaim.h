@@ -178,6 +178,7 @@ inline ReaderSlot* claim_slot() noexcept
         for (int n = g_nslots.load(std::memory_order_acquire);
              n <= i && !g_nslots.compare_exchange_weak(n, i + 1, std::memory_order_acq_rel, std::memory_order_acquire);)
         {
+            // a failed exchange reloaded n: test it again
         }
         [[maybe_unused]] thread_local const SlotReturn at_thread_exit;
         t_slot = &slot;

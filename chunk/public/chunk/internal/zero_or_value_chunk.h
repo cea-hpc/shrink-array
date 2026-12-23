@@ -149,7 +149,7 @@ class ChunkSpec<T>
     {
         // const_cast: chunks hold T*, never written through on this buffer (written() is false
         // on a chunk pointing here); a stray write faults (.rodata).
-        return const_cast<T*>(reinterpret_cast<const T*>(second_value_buffer_.data()));
+        return const_cast<T*>(reinterpret_cast<const T*>(second_value_buffer_.data())); // NOSONAR(cpp:S859)
     }
 
     /*!

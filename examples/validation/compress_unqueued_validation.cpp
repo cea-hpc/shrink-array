@@ -78,7 +78,7 @@ int run_unqueued(const char* type)
 {
     println(" {}:", type);
     const T    uniform = uniform_value<T>();
-    const int  sz      = static_cast<int>(Array<T>(1).chunk_size());
+    const auto sz      = static_cast<int>(Array<T>(1).chunk_size());
     const int  count   = (n_chunks * sz) - (sz / 2); // the last chunk partial
     const auto varied  = [](int i) { return static_cast<T>((i % 5) + 1); };
     const auto stays   = [](int c) { return c % 4 == 3; }; // these chunks stay varied
@@ -144,11 +144,11 @@ template <typename T>
 int run_shrunk(const char* type)
 {
     println(" {}, shrunk into the middle of a chunk:", type);
-    const T   uniform = uniform_value<T>();
-    const int sz      = static_cast<int>(Array<T>(1).chunk_size());
-    const int count   = 3 * sz;
-    const int shrunk  = sz + (sz / 2);
-    Array<T>  arr(count);
+    const T    uniform = uniform_value<T>();
+    const auto sz      = static_cast<int>(Array<T>(1).chunk_size());
+    const int  count   = 3 * sz;
+    const int  shrunk  = sz + (sz / 2);
+    Array<T>   arr(count);
     maybe_set_second_value(arr, uniform);
     for (int i = 0; i < count; ++i)
     {
@@ -186,7 +186,7 @@ int run_in_region()
         arr.resize(count);
         maybe_set_second_value(arr, uniform);
     }
-    std::vector<int> left(static_cast<std::size_t>(n_arrays), 0);
+    std::vector left(static_cast<std::size_t>(n_arrays), 0);
     begin_parallel_phase();
     pmp::team(pmp::Options{},
               [&](pmp::Team& team)

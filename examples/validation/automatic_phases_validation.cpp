@@ -472,8 +472,8 @@ const std::vector<Case>& cases()
 /// Chunks still holding a buffer although every element is at one constant.
 long uniform_left(const Array<int>& arr, int round)
 {
-    long      left     = 0;
-    const int chunk_sz = static_cast<int>(arr.chunk_size());
+    long       left     = 0;
+    const auto chunk_sz = static_cast<int>(arr.chunk_size());
     for (int c = 0; c < n_items / chunk_sz; ++c)
     {
         const int first   = value(round, c * chunk_sz);

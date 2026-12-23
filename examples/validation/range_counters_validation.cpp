@@ -466,13 +466,14 @@ enum class Tail
 
 const char* tail_name(Tail kind)
 {
+    using enum Tail;
     switch (kind)
     {
-        case Tail::fill:
+        case fill:
             return "fill_range";
-        case Tail::copy:
+        case copy:
             return "copy_range";
-        case Tail::fill_mt:
+        case fill_mt:
             return "fill_range_mt";
         default:
             return "copy_range_mt";
@@ -486,6 +487,7 @@ const char* tail_name(Tail kind)
 /// past it keeps the old constant.
 int run_partial_tail_case(Tail kind)
 {
+    using enum Tail;
     Array<double> arr;
     const auto    chunk_sz = static_cast<std::size_t>(arr.chunk_size());
     const auto    count    = chunk_sz + (chunk_sz / 2) + 1;
@@ -497,13 +499,13 @@ int run_partial_tail_case(Tail kind)
     const std::vector src(count, constant);
     switch (kind)
     {
-        case Tail::fill:
+        case fill:
             shrink_array::fill_range(arr, 0, count, constant);
             break;
-        case Tail::copy:
+        case copy:
             shrink_array::copy_range(arr, 0, count, src.begin());
             break;
-        case Tail::fill_mt:
+        case fill_mt:
             shrink_array::fill_range_mt(arr, 0, count, constant);
             break;
         default:

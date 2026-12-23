@@ -276,6 +276,7 @@ void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
     }
     catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): see above
     {
+        // a line of the memory report lost, the array unchanged
     }
 }
 

@@ -353,7 +353,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         //           its `elsewhere` clause for the types with a may_become_uniform() filter
         //           (scalars; std::complex, std::array and identity aggregates part by
         //           part). A count here means a type without that filter, or a marking miss.
-        if constexpr (build_config::any_check)
+        if constexpr (build_config::any_check) // NOSONAR(cpp:S1066): compiled out, then a run-time switch
         {
             if (!chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
             {

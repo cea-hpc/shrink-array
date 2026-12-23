@@ -615,8 +615,7 @@ void GlobalVecHolder<T>::region_reset() noexcept
 {
     free_ids.clear(); // the identifiers it lists go with the pages
     free_ids_count.store(0, std::memory_order_relaxed);
-    const std::byte* const base = region_begin.load(std::memory_order_relaxed);
-    if (base == nullptr)
+    if (region_begin.load(std::memory_order_relaxed) == nullptr)
     {
         return;
     }

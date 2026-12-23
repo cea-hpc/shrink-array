@@ -196,6 +196,7 @@ long regions(Bracket how)
                 // queues more, whose blocks must not be those writes'.
 #pragma omp parallel num_threads(2)
                 {
+                    // the team starts and ends, nothing more
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the threads exit on their own time
 #pragma omp          parallel for schedule(static) num_threads(2)

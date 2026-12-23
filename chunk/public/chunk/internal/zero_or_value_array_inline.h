@@ -444,9 +444,8 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
     int n_would_be_2a = -1;
     if constexpr (is_not_bool) // bool has no room for a distinct second value
     {
-        const int    second_index = get_idx_second_value();
-        const InT<T> second_value = this->second_value();
-        n_would_be_2a             = pmp::parallel_sum<int, 1>(
+        const int second_index = get_idx_second_value();
+        n_would_be_2a          = pmp::parallel_sum<int, 1>(
             0, chunk_count_, team_opt,
             [&](int j, auto& acc)
             {

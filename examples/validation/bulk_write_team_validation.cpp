@@ -249,7 +249,7 @@ int run_long_list_growth(const char* type)
     using ChunkType   = typename Array<T>::ChunkType;
     const int  chunks = static_cast<int>(parallel_storage_init::first_touch_min_bytes / sizeof(ChunkType)) + 1000;
     Array<T>   arr(chunks * 64);
-    const int  stride  = static_cast<int>(arr.chunk_size());
+    const auto stride  = static_cast<int>(arr.chunk_size());
     const int  count   = chunks * stride;
     const auto written = [stride](int i) { return (i / stride) % 101 == 0; };
     const auto value   = [stride](int i) { return static_cast<T>(((i / stride) % 89) + 1); };
