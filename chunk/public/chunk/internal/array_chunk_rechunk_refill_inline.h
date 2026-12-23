@@ -139,8 +139,45 @@ int RechunkSupport<Derived, true>::Refill::slice_count() const noexcept
     }
 }
 
+namespace internal
+{
+/// @brief The rebuild's process state, put back on every exit, an exception included: no
+///        OMPT finalize at a region's end (g_in_rechunk_rebuild), and the caller's schedule.
+class RebuildState
+{
+  public:
+    RebuildState() noexcept
+    {
+        g_in_rechunk_rebuild.store(true, std::memory_order_release);
+    }
+    ~RebuildState()
+    {
+        g_in_rechunk_rebuild.store(false, std::memory_order_release);
+        chunk_pmp_set_schedule(caller_schedule_);
+    }
+    // A scope: neither copied nor moved.
+    RebuildState(const RebuildState&)            = delete;
+    RebuildState& operator=(const RebuildState&) = delete;
+    RebuildState(RebuildState&&)                 = delete;
+    RebuildState& operator=(RebuildState&&)      = delete;
+
+  private:
+    ChunkPmpSchedule caller_schedule_ = chunk_pmp_get_schedule();
+};
+} // namespace internal
+
 template <typename Derived>
 void RechunkSupport<Derived, true>::Refill::run()
+{
+    run_slices();
+    if (trace_mem_on_) // a serial count inside the refill phase
+    {
+        log_census();
+    }
+}
+
+template <typename Derived>
+void RechunkSupport<Derived, true>::Refill::run_slices()
 {
     // Geometry is per-array, so operator[] maps correctly without the global; only
     // alloc_chunk_count() (TLS) needs the size, set per thread in rebuild_one().
@@ -154,16 +191,14 @@ void RechunkSupport<Derived, true>::Refill::run()
     // end must NOT flush/compress the half-written array (it corrupts grow regions that
     // span several old chunks). rechunk_to flushes after the refill. Held across the
     // WHOLE sliced loop: a slice boundary is precisely "half rebuilt".
-    g_in_rechunk_rebuild.store(true, std::memory_order_release);
+    const internal::RebuildState rebuild_state;
     if (!allocate_read_buffers()) [[unlikely]]
     {
-        g_in_rechunk_rebuild.store(false, std::memory_order_release);
         throw std::bad_alloc{};
     }
 
     // schedule(runtime): set the chosen schedule on this task (the slice regions inherit
-    // it) and restore the caller's after the slices. No-ops in a serial build.
-    const ChunkPmpSchedule caller_schedule = chunk_pmp_get_schedule();
+    // it); rebuild_state restores the caller's. No-ops in a serial build.
     if constexpr (build_config::threaded)
     {
         const auto& rs = internal::rebuild_schedule();
@@ -198,12 +233,6 @@ void RechunkSupport<Derived, true>::Refill::run()
     // resident: SlabArena::allocate() takes them first, so their pages are reused.
     // Measured on Milan (zero_dyn, 64 threads): 11% faster than advising them away,
     // for +0.1% of memory at the end of the run.
-    g_in_rechunk_rebuild.store(false, std::memory_order_release);
-    chunk_pmp_set_schedule(caller_schedule); // the caller's, untouched
-    if (trace_mem_on_)                       // a serial count inside the refill phase
-    {
-        log_census();
-    }
 }
 
 template <typename Derived>
