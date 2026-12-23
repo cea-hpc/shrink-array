@@ -729,6 +729,7 @@ inline void keep_census_line(const logging::Record& record, void* user) noexcept
     }
     catch (...) // NOSONAR(cpp:S2738): the line stays empty, and the case fails
     {
+        // nothing to undo
     }
 }
 

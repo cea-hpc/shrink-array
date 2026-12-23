@@ -154,7 +154,7 @@ int tail_case(int n_full)
                                            [&](int index)
                                            {
                                                arr[index] = value + 1.0; // materialised first, as in one_case()
-                                               arr[index] = value;
+                                               arr[index] = value;       // NOSONAR(cpp:S4143): then folded back
                                            });
         });
     arr.shrink_to_fit();

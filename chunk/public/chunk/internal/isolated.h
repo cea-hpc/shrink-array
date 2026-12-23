@@ -67,7 +67,7 @@ struct alignas(128) IsolatedValue
     T value{}; ///< The object.
 
     // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions): used as a T
-    constexpr operator T() const noexcept
+    constexpr operator T() const noexcept // NOSONAR(cpp:S1709): used as a T
     {
         return value;
     }

@@ -29,6 +29,7 @@
 #include <algorithm>   // std::sort, std::unique, std::lower_bound
 #include <concepts>    // std::totally_ordered
 #include <cstddef>     // std::size_t
+#include <iterator>    // std::input_iterator (the constructor's range)
 #include <type_traits> // std::has_unique_object_representations_v
 #include <vector>      // std::vector
 
@@ -57,7 +58,7 @@ class CompressOnlyFilter
     static constexpr std::size_t scan_max = 8;
 
     /// @brief The values of [@p first, @p last), duplicates (by same_value()) dropped.
-    template <typename It>
+    template <std::input_iterator It>
     CompressOnlyFilter(It first, It last)
     {
         if constexpr (has_value_less_v<T>)

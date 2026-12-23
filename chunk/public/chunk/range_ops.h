@@ -1456,7 +1456,8 @@ void transform_ranges_by_blocks(Arr&        arr,
     using T                     = Arr::value_type;
     const unsigned int chunk_sz = arr.chunk_size();
     // Held for the whole call: op may itself call transform_ranges_mt() on other arrays.
-    const std::tuple<ThreadBuffer<typename Srcs::value_type, Slot>...> buffers((ChunkedArray<Srcs> ? chunk_sz : 0U)...);
+    const std::tuple<ThreadBuffer<typename Srcs::value_type, Slot>...> buffers(
+        (ChunkedArray<Srcs> ? chunk_sz : 0U)...); // NOSONAR(cpp:S1110): the pack expands the whole ?:
     for (std::size_t lo = first; lo < last;)
     {
         const std::size_t hi = std::min(last, (lo / chunk_sz + 1) * chunk_sz);

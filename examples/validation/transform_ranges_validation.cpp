@@ -335,17 +335,17 @@ int check_nested(long count, long chunk)
     }
     Array<double> dst(static_cast<int>(count));
     maybe_set_second_value(dst, second);
-    std::vector<int> wrong(static_cast<std::size_t>(CHUNK_PMP_MAX_THREADS), 0);
+    std::vector wrong(static_cast<std::size_t>(CHUNK_PMP_MAX_THREADS), 0);
     for_each_slice(count,
                    [&](std::size_t first, std::size_t last)
                    {
                        // The inner arrays, larger than a chunk, are the thread's own.
-                       const auto                size = static_cast<std::size_t>(2 * chunk);
-                       const std::vector<double> minus(size, -1.0);
-                       Array<double>             from(static_cast<int>(size));
-                       Array<double>             to(static_cast<int>(size));
-                       long                      calls = 0;
-                       const auto                op    = [&](double x, double y)
+                       const auto        size = static_cast<std::size_t>(2 * chunk);
+                       const std::vector minus(size, -1.0);
+                       Array<double>     from(static_cast<int>(size));
+                       Array<double>     to(static_cast<int>(size));
+                       long              calls = 0;
+                       const auto        op    = [&](double x, double y)
                        {
                            if (++calls % 101 == 50)
                            {

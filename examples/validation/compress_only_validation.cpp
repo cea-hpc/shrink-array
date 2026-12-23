@@ -179,7 +179,7 @@ int run(int argc, char** argv)
         expect_state("short list", shortl, nch, chunk_sz, true);
 
         // Long: 1, -1 and 30 values none of the fill writes (sorted, searched by halves).
-        std::vector<double> many{1.0, -1.0};
+        std::vector many{1.0, -1.0};
         for (int k = 0; k < 30; ++k)
         {
             many.push_back(100. + k);
@@ -300,7 +300,7 @@ int run(int argc, char** argv)
         range_case("copy_range", 2, false,
                    [&](Arr& a, long j, double v)
                    {
-                       const std::vector<double> src(static_cast<std::size_t>(chunk_sz), v);
+                       const std::vector src(static_cast<std::size_t>(chunk_sz), v);
                        copy_range(a, lo_of(j), hi_of(j), src.begin());
                    });
         range_case("fill_range_mt", 1, true,
@@ -308,7 +308,7 @@ int run(int argc, char** argv)
         range_case("copy_range_mt", 2, true,
                    [&](Arr& a, long j, double v)
                    {
-                       const std::vector<double> src(static_cast<std::size_t>(chunk_sz), v);
+                       const std::vector src(static_cast<std::size_t>(chunk_sz), v);
                        copy_range_mt(a, lo_of(j), hi_of(j), src.begin());
                    });
     }

@@ -361,6 +361,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- std backend in a ThreadSanitizer build: a dynamic loop could hang when `CHUNK_PMP_SPIN_US=0`. The
+  threads waiting for the loop's slot now pause between two reads, so that TSan lets the thread that
+  prepares it write. The other builds are unchanged.
 - GPU: `finish_all(a, b, ...)` (and `facade::finish_all`, the Kokkos and Arcane `end_write(a, b, ...)`)
   stopped at the first array whose `finish()` threw: the arrays after it kept their phase open,
   their appends not replayed and their fresh buffers not settled. Every array is now finished, then

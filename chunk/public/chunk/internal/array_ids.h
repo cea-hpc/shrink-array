@@ -60,8 +60,7 @@ class ArrayIds
             return id;
         }
         // Room for every id, here: give_back() runs in a destructor and must not allocate.
-        const auto needed = static_cast<std::size_t>(count_) + 1;
-        if (free_ids.capacity() < needed)
+        if (const auto needed = static_cast<std::size_t>(count_) + 1; free_ids.capacity() < needed)
         {
             free_ids.reserve(std::max<std::size_t>(16, 2 * needed));
         }

@@ -298,6 +298,9 @@ struct LateReader
 {
     long elements = 0; ///< elements of late_array to read; 0: not the child
 
+    LateReader()                             = default;
+    LateReader(const LateReader&)            = delete;
+    LateReader& operator=(const LateReader&) = delete;
     ~LateReader()
     {
         if (elements == 0)

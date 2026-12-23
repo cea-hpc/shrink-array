@@ -226,8 +226,7 @@ void pattern::MotifRegion<T>::release_segment(std::size_t s)
     }
     // Only whole pages of the segment, and the result is not tested: pages kept cost
     // memory, not a wrong value (an entry is written whole before it is published).
-    const long page = ::sysconf(_SC_PAGESIZE);
-    if (page > 0 && segment_bytes % static_cast<std::size_t>(page) == 0)
+    if (const long page = ::sysconf(_SC_PAGESIZE); page > 0 && segment_bytes % static_cast<std::size_t>(page) == 0)
     {
         (void)::madvise(begin_.load(std::memory_order_relaxed) + s * segment_bytes, seg.carved * seg.bytes,
                         MADV_DONTNEED);
