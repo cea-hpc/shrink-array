@@ -462,17 +462,15 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
 
     // bool (and Bit, BitArray): the second value is true, and an all-true chunk is type-2. Counted
     // as type-1, the verdict would say "plain zero would suffice".
-    const T second_value = [this]
+    T second_value{};
+    if constexpr (is_not_bool)
     {
-        if constexpr (is_not_bool)
-        {
-            return this->second_value();
-        }
-        else
-        {
-            return static_cast<T>(true);
-        }
-    }();
+        second_value = this->second_value();
+    }
+    else
+    {
+        second_value = static_cast<T>(true);
+    }
     const auto counts      = pmp::parallel_sum<int, 2>(0, chunk_count_, team_opt,
                                                        [&](int j, auto& acc)
                                                        {
