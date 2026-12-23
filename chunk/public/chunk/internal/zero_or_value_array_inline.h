@@ -698,19 +698,8 @@ void zero_or_value::Array<T, IntType>::clear_core()
 }
 
 template <ArrayChunkElement T, typename IntType>
-void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
+bool zero_or_value::Array<T, IntType>::drain_before_audit()
 {
-    // Diagnostic pass: finds constant-but-materialised chunks the incremental
-    // compression missed, reports and self-heals them.
-    // Do NOT gate it on build_config::any_check: that is DEBUG/CHECK_OPTIM, not
-    // the _check target's CHECK macro.
-
-    // Pin the ambient size to THIS array's geometry (see clear_core()).
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(static_cast<unsigned int>(this->size_policy_.size()));
-    }
-
     // Drain the pending list FIRST, so a chunk whose compression is only QUEUED is not
     // counted as a miss. The drain opens its OWN parallel region: skipped inside one.
     // Pass `true`: with false the pass drops the verdicts and resets the flags, and the
@@ -740,69 +729,72 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
             drained = true;
         }
     }
+    return drained;
+}
 
-    std::vector<int> chunks_at_first;
-    std::vector<int> chunks_at_second;
-
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::scan_constant_chunks(pmp::Team&        team,
+                                                            std::vector<int>& chunks_at_first,
+                                                            std::vector<int>& chunks_at_second)
+{
     const int n_res = (chunk_count_ / (50 * CHUNK_PMP_MAX_THREADS)) + 1;
     chunks_at_first.reserve(n_res);
     chunks_at_second.reserve(n_res);
-    T   second_value{};
-    int second_index = 0;
-
+    // bool / Bit: the one second value is true, there is no index.
+    T                    second_value{};
+    [[maybe_unused]] int second_index = 0;
     if constexpr (is_not_bool)
     {
         second_value = this->second_value();
         second_index = get_idx_second_value();
-
-        team.for_static<int>(
-            0, chunk_count_,
-            [&](int j)
-            {
-                const auto& chunk = chunk_list_[j];
-
-                if (chunk.written(second_index))
-                {
-                    // When the second value IS first_value, a run of it comes back as
-                    // `first` only: filed in both lists, it would be compressed twice.
-                    const auto scan = chunk.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
-                    if (scan.first)
-                    {
-                        chunks_at_first.push_back(j);
-                    }
-                    if (scan.second)
-                    {
-                        chunks_at_second.push_back(j);
-                    }
-                }
-            },
-            pmp::nowait);
     }
     else
     {
-        team.for_static<int>(
-            0, chunk_count_,
-            [&](int j)
-            {
-                const auto& chunk = chunk_list_[j];
-
-                if (chunk.written())
-                {
-                    const auto scan =
-                        chunk.scan_constants(Chunk<T>::first_value, static_cast<T>(true), this->scan_elems(j));
-                    if (scan.first)
-                    {
-                        chunks_at_first.push_back(j);
-                    }
-                    if (scan.second)
-                    {
-                        chunks_at_second.push_back(j);
-                    }
-                }
-            },
-            pmp::nowait);
+        second_value = static_cast<T>(true);
     }
 
+    team.for_static<int>(
+        0, chunk_count_,
+        [&](int j)
+        {
+            const auto& chunk = chunk_list_[j];
+            if (!chunk_materialised(j))
+            {
+                return;
+            }
+            // When the second value IS first_value, a run of it comes back as
+            // `first` only: filed in both lists, it would be compressed twice.
+            const auto scan = chunk.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
+            if (scan.first)
+            {
+                chunks_at_first.push_back(j);
+            }
+            if (scan.second)
+            {
+                chunks_at_second.push_back(j);
+            }
+        },
+        pmp::nowait);
+}
+
+template <ArrayChunkElement T, typename IntType>
+bool zero_or_value::Array<T, IntType>::chunk_materialised(int chunk_index) const
+{
+    if constexpr (is_not_bool)
+    {
+        return chunk_list_[chunk_index].written(get_idx_second_value());
+    }
+    else
+    {
+        return chunk_list_[chunk_index].written();
+    }
+}
+
+template <ArrayChunkElement T, typename IntType>
+std::vector<int> zero_or_value::Array<T, IntType>::heal_missed_chunks(const std::vector<int>& chunks_at_first,
+                                                                      const std::vector<int>& chunks_at_second)
+{
+    [[maybe_unused]] const int second_index = is_not_bool ? get_idx_second_value() : 0;
     // Reclaim the misses: materialised chunks fully first_value / second_value that
     // were never marked (e.g. all-V before V became second_value). The scan proved
     // them constant, so compress them directly.
@@ -813,17 +805,6 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
     // So take each chunk's dedup flag first, as a queueing write does: already up,
     // the chunk is left to its pass (and out of the reports); held, re-check that
     // it is still materialised, clear, and hand the flag back.
-    const auto materialised = [&](int jj) -> bool
-    {
-        if constexpr (is_not_bool)
-        {
-            return chunk_list_[jj].written(second_index);
-        }
-        else
-        {
-            return chunk_list_[jj].written();
-        }
-    };
     std::vector<int> left_to_pass;
     {
         [[maybe_unused]] ChunkFlagRowT* flags = nullptr;
@@ -842,7 +823,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
                     left_to_pass.push_back(jj);
                     return;
                 }
-                if (materialised(jj))
+                if (chunk_materialised(jj))
                 {
                     clear();
                 }
@@ -882,7 +863,15 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
             }
         }
     }
+    return left_to_pass;
+}
 
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::report_missed_chunks(std::vector<int>&       chunks_at_first,
+                                                            std::vector<int>&       chunks_at_second,
+                                                            const std::vector<int>& left_to_pass,
+                                                            bool                    drained)
+{
     // Keep only the chunks still `written`: the genuine failures. What the reclaim
     // DID compress is reported too: after a drain, each is a marking miss the
     // self-heal would hide. In a region the drain is skipped and a queued
@@ -894,7 +883,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
         std::erase_if(chunks_at_second, to_pass);
         const auto       scanned1      = chunks_at_first.size();
         const auto       scanned2      = chunks_at_second.size();
-        const auto       still_written = materialised;
+        const auto       still_written = [this](int jj) { return chunk_materialised(jj); };
         std::vector<int> keep1;
         std::vector<int> keep2;
         keep1.reserve(chunks_at_first.size());
@@ -1001,7 +990,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
     {
         if constexpr (is_not_bool)
         {
-            const std::string at = "the second value " + value_repr(second_value);
+            const std::string at = "the second value " + value_repr(this->second_value());
             report(chunks_at_second, at, true);
         }
         else
@@ -1009,6 +998,29 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
             report(chunks_at_second, "the second value true", true);
         }
     }
+}
+
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
+{
+    // Diagnostic pass: finds constant-but-materialised chunks the incremental
+    // compression missed, reports and self-heals them.
+    // Do NOT gate it on build_config::any_check: that is DEBUG/CHECK_OPTIM, not
+    // the _check target's CHECK macro.
+
+    // Pin the ambient size to THIS array's geometry (see clear_core()).
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(static_cast<unsigned int>(this->size_policy_.size()));
+    }
+
+    const bool drained = drain_before_audit();
+
+    std::vector<int> chunks_at_first;
+    std::vector<int> chunks_at_second;
+    scan_constant_chunks(team, chunks_at_first, chunks_at_second);
+    const std::vector<int> left_to_pass = heal_missed_chunks(chunks_at_first, chunks_at_second);
+    report_missed_chunks(chunks_at_first, chunks_at_second, left_to_pass, drained);
 }
 
 template <ArrayChunkElement T, typename IntType>

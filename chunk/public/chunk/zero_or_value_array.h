@@ -320,6 +320,24 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
   private:
     static constexpr bool is_bool = is_bool_like_v<T>; // bool and Bit (bit.h)
 
+    // The steps of compress_int(), in the order it runs them.
+    /// @brief Drain the pending compression list first, outside a region, so a queued compression is not a miss.
+    /// @return Whether the drain was done (qualifies the report).
+    bool drain_before_audit();
+    /// @brief Whether chunk @p chunk_index holds a buffer (is not at first or second value).
+    [[nodiscard]] bool chunk_materialised(int chunk_index) const;
+    /// @brief File the materialised chunks that are one constant at first_value / second_value.
+    void scan_constant_chunks(pmp::Team& team, std::vector<int>& chunks_at_first, std::vector<int>& chunks_at_second);
+    /// @brief Compress the scanned chunks that were never marked, taking each one's dedup flag first.
+    /// @return The chunks left to their own pass (flag already up): neither healed nor a miss.
+    std::vector<int> heal_missed_chunks(const std::vector<int>& chunks_at_first,
+                                        const std::vector<int>& chunks_at_second);
+    /// @brief Report what the heal compressed (self-heal) and the chunks that stay materialised (residual).
+    void report_missed_chunks(std::vector<int>&       chunks_at_first,
+                              std::vector<int>&       chunks_at_second,
+                              const std::vector<int>& left_to_pass,
+                              bool                    drained);
+
     /**
      * @brief Register the array and allocate its storage.
      * @param sz element count
