@@ -73,6 +73,7 @@ connexion, la vérification complète est refaite d'elle-même.
 | Soumission | `ccc_msub` (batch, le défaut) ou `ccc_mprun` détaché depuis le nœud de login |
 | Durée max (-T) | accepte `2 j`, `1 h 30`, `90 min`, `1-00:00:00` |
 | QoS (-Q) | « auto » choisit la QoS d'après la durée, selon les limites lues par `ccc_mqinfo` |
+| Mémoire par cœur | `-M`, en Mo : toute celle du nœud par défaut (le `MpC` de `ccc_mpinfo`, sinon le `mem_per_core` du fichier de site), car le gestionnaire seul peut en donner bien moins (1 600 Mo sur 3 027 sur `gh200-bxi`) ; propre à la partition, mémorisée une fois changée ; 0 pour celle du gestionnaire. Un `-M` écrit dans les directives l'emporte |
 | Nœuds | en batch : le nombre de nœuds qui se partagent le travail, en un job de N nœuds ou N jobs d'un nœud (ci-dessous) |
 | Démarrage | après un run `compile_all.sh` pas encore fini (dépendance Slurm `afterok`/`afterany`), et/ou pas avant une heure donnée |
 | Builds à jour | avant la commande, `ninja -n` sur les builds utilisés : refuser (code 96), avertir, ou ne pas vérifier. « Nettoyer les builds… » à côté : §5 |
@@ -354,9 +355,9 @@ Pour en écrire un, copier un exemple dans `~/.config/shrink_gui/site.toml` et l
 |---|---|
 | `[site]` | le nom affiché dans l'interface, l'hôte ssh, le dépôt, le dossier des runs, la racine des builds, la partition au démarrage |
 | `[batch]` | l'ordonnanceur : libellé du mode, commandes de soumission, d'annulation et des QoS, motif du numéro de job, préfixe des directives et gabarits de leurs lignes (nom, durée, sortie, erreur, QoS, conditions de démarrage Slurm) |
-| `[detached]` | la commande du mode détaché et ses options de durée et de QoS ; absente si le site n'en a pas |
+| `[detached]` | la commande du mode détaché et ses options de durée, de QoS et de mémoire ; absente si le site n'en a pas |
 | `[qos]` | les limites des QoS en attendant que la vérification de la connexion les lise |
-| `[partitions.<nom>]` | libellé, architecture, directives, lanceur, options du mode détaché |
+| `[partitions.<nom>]` | libellé, architecture, directives, lanceur, options du mode détaché, mémoire par cœur (`mem_per_core`, en Mo) |
 | `[discovered]` | les gabarits des partitions que liste `[batch] partition_info` (`ccc_mpinfo`, ``sinfo -o '%P %c %D %a'``) et que `[partitions]` ne décrit pas : directives, lanceur et options du mode détaché avec `{name}` et `{cores}` (les cœurs d'un nœud), un motif sur le nom pour les partitions ARM (`arm`, les autres sont x86) et un pour celles à ne pas proposer (`skip`) |
 | `[defaults."<programme>".<arch>]` | les valeurs par défaut des options par programme et architecture (`{build_root}` est celle du site) |
 

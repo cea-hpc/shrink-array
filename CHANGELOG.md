@@ -74,6 +74,9 @@ blocks other threads free back to their owner: 144 to 152 bytes) and the public
 
 ### Added
 
+- `shrink_gui`: a "Memory per core" field (`-M`), by default all of the node's memory as
+  `ccc_mpinfo` gives it, where the scheduler's own default can be half of it (`gh200-bxi`). In the
+  site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.
 - `CHUNK_MEM_GATE_GROWTH=<10..100>` for `compile_all.sh`'s memory gate: the share of the compilers'
   expected memory growth that is held for them (100 % by default, unchanged).
 - `CHUNK_PHASES` (CMake: `manual` by default, `auto`, `between`), for an OpenMP program compiled with
@@ -367,6 +370,8 @@ blocks other threads free back to their owner: 144 to 152 bytes) and the public
 
 ### Fixed
 
+- `scripts/memory_gate.py` read too little memory on kernels with 64 KB pages (GH200: 234 GB for
+  compilers that held 395): it now counts the pages, and keeps the peaks of those machines apart.
 - std backend in a ThreadSanitizer build: a dynamic loop could hang when `CHUNK_PMP_SPIN_US=0`. The
   threads waiting for the loop's slot now pause between two reads, so that TSan lets the thread that
   prepares it write. The other builds are unchanged.
