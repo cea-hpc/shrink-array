@@ -28,12 +28,14 @@
 #include <atomic>  // std::atomic (the settings)
 #include <chrono>  // std::chrono::steady_clock (the spin budget)
 #include <cstdint> // std::uint64_t (TeamLauncher's argument)
-#include <cstdlib> // std::getenv, std::strtol (CHUNK_NUM_THREADS, OMP_NUM_THREADS, CHUNK_PMP_SPIN_US, CHUNK_PMP_JOIN_US)
+#include <cstdlib> // std::getenv, std::strtol (CHUNK_NUM_THREADS, OMP_NUM_THREADS: their leading number)
 #include <thread>  // std::thread::hardware_concurrency, std::this_thread::yield
 #include <utility> // std::forward (spin_until)
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
     #include <intrin.h> // _mm_pause (cpu_relax)
 #endif
+
+#include "fast_allocators/internal/env_parse.h" // env_number (CHUNK_PMP_SPIN_US, CHUNK_PMP_JOIN_US)
 
 namespace fast_alloc::pmp::std_backend
 {
@@ -207,6 +209,15 @@ struct Settings
     return nthreads > 0 ? nthreads : default_threads();
 }
 
+/// @brief A wait budget in microseconds from environment variable @p name, in
+///        [0, 10 s]; @p fallback when unset, malformed (warned, env_number) or
+///        out of that range.
+[[nodiscard]] inline long long budget_us(const char* name, long long fallback) noexcept
+{
+    const auto us = fast_alloc::env_number<long long>(name, fallback);
+    return (us >= 0 && us <= 10'000'000) ? us : fallback;
+}
+
 /// @brief How long a waiting thread of the backend spins before it sleeps, in
 ///        ns: CHUNK_PMP_SPIN_US (microseconds, default 1000; 0: sleep at once).
 /// @details OpenMP's blocktime, for the barriers and team hand-offs (start,
@@ -222,17 +233,7 @@ struct Settings
 {
     static const long long budget = []
     {
-        long long us = 1000;
-        if (const char* value = std::getenv("CHUNK_PMP_SPIN_US");
-            value != nullptr) // NOLINT(concurrency-mt-unsafe): read once
-        {
-            char*      end    = nullptr;
-            const long parsed = std::strtol(value, &end, 10);
-            if (end != value && parsed >= 0 && parsed <= 10'000'000)
-            {
-                us = parsed;
-            }
-        }
+        const auto us = budget_us("CHUNK_PMP_SPIN_US", 1000);
         return us * 1000;
     }();
     return budget;
@@ -252,17 +253,7 @@ struct Settings
 {
     static const long long budget = []
     {
-        long long us = 5000;
-        if (const char* value = std::getenv("CHUNK_PMP_JOIN_US");
-            value != nullptr) // NOLINT(concurrency-mt-unsafe): read once
-        {
-            char*      end    = nullptr;
-            const long parsed = std::strtol(value, &end, 10);
-            if (end != value && parsed >= 0 && parsed <= 10'000'000)
-            {
-                us = parsed;
-            }
-        }
+        const auto us = budget_us("CHUNK_PMP_JOIN_US", 5000);
         return us * 1000;
     }();
     return budget;

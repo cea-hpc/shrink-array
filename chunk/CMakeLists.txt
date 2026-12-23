@@ -638,7 +638,7 @@ function(chunk_add_variant target_name variant_define size is_dyn)
 
   if (CHUNK_STD_ALLOC)
     # No fast_allocators library here, but some of its headers -- svalloc.h,
-    # singleton.h, log_core.h, fatal.h, raw_memory.h and the threading backend (pmp_loops.h,
+    # singleton.h, log_core.h, env_parse.h, fatal.h, raw_memory.h and the threading backend (pmp_loops.h,
     # pmp_runtime.h, pmp_std.h, pmp_std_state.h), standard library (and
     # <omp.h>) only -- are chunk's too (one copy, see them): their directory
     # stays on the include path. Installed below.
@@ -870,7 +870,7 @@ install(FILES ${CHUNK_GENERATED_INCLUDE_DIR}/chunk/build_options.h
         COMPONENT chunk-devel)
 
 # A std-alloc build installs no fast_allocators, yet chunk's headers include
-# its svalloc.h, singleton.h, log_core.h, fatal.h, raw_memory.h, the backend's
+# its svalloc.h, singleton.h, log_core.h, env_parse.h, fatal.h, raw_memory.h, the backend's
 # pmp_*.h, and what those include in turn (append_text.h, the *_inline.h
 # bodies): install those with chunk then. The list is the closure of the
 # includes chunk's headers reach outside their CHUNK_OPT_FAST_ALLOC blocks;
@@ -878,6 +878,7 @@ install(FILES ${CHUNK_GENERATED_INCLUDE_DIR}/chunk/build_options.h
 if (CHUNK_STD_ALLOC)
   install(FILES ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/abi_settings.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/append_text.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/env_parse.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/fatal.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/log_core.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_loops.h

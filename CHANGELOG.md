@@ -148,6 +148,11 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `CHUNK_PMP_SPIN_US` and `CHUNK_PMP_JOIN_US` (std backend) are read as the other variables are: a
+  value that is not a whole number (`12x`) is refused with a warning on channel `env` and the default
+  kept, where `12x` was taken as 12. The parser (`env_parse.h`) moved to fast_allocators, which uses it
+  for these and for `CHUNK_RECLAIM_THREADS`; chunk's `shrink_array::env_number` and the others are
+  unchanged.
 - `compile_all.sh --exec="*int64*"` builds the 64-bit-index benches in `omp-gnu-region-end`
   (`CHUNK_PHASES=between`) too; without `--exec` that configuration builds its three benches, as before.
 - `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
