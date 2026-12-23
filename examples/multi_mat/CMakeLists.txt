@@ -122,6 +122,7 @@ add_test(NAME multi_mat_md_balance
          COMMAND multi_mat_md --nx 480 --ny 480 --mat 20 --iter 12 --option 1 --pc-chunk 4 --seed 5
                  --max-imbalance 1.25)
 set_property(TEST multi_mat_md_balance PROPERTY ENVIRONMENT OMP_NUM_THREADS=16)
+set_property(TEST multi_mat_md_balance PROPERTY SKIP_RETURN_CODE 77) # std backend: one thread, nothing to check
 
 if (CHUNK_HAVE_OMPT)
     add_executable(multi_mat_md-embedded ${_mm_md_sources} manage_ompt.cpp)
