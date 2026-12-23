@@ -46,7 +46,7 @@
 
 #include <cstddef>      // std::size_t, std::ptrdiff_t
 #include <cstdint>      // std::int64_t
-#include <algorithm>    // std::copy, std::equal, std::fill_n, std::find, std::stable_sort
+#include <algorithm>    // std::clamp, std::copy, std::equal, std::fill_n, std::find, std::stable_sort
 #include <bit>          // std::bit_ceil (spare_slots_for), std::bit_width (index_bits)
 #include <cstring>      // std::memcpy (Bit chunks of a state)
 #include <cstdio>       // std::fprintf, std::snprintf (internal::device_warning)
@@ -569,6 +569,7 @@ class Array
 
     /// @brief a(i) = f(i) for i in [@p lo, @p hi) by the chunk-aligned loop, then finish(f).
     ///        f: `T operator()(std::int64_t) const`, a function of i.
+    /// @throws std::out_of_range if the range is not empty and not within [0, size()).
     template <int BLOCK = default_block, typename F>
     void parallel_for_chunks(std::int64_t lo, std::int64_t hi, const F& f, unsigned int grid = 4096);
 
@@ -1196,6 +1197,13 @@ void Array<T, S, V>::parallel_for_chunks(std::int64_t lo, std::int64_t hi, const
 {
     if (hi > lo)
     {
+        if (lo < 0 || hi > n_)
+        {
+            // The kernel indexes the descriptors by chunk: past the table, a device fault at best.
+            throw std::out_of_range("shrink_array::device::Array::parallel_for_chunks: [" + std::to_string(lo) + ", " +
+                                    std::to_string(hi) + ") outside an array of " + std::to_string(n_));
+        }
+        grid                      = grid > 0 ? grid : 1; // a grid of 0 is no launch: an error of the device
         const std::int64_t chunks = (hi + S - 1) / S - lo / S;
         const auto         blocks = static_cast<unsigned int>(chunks < grid ? chunks : grid);
         // As writer(), without restore_full_arena(): the spans a short arena refuses are written
@@ -2232,7 +2240,9 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
         arena_.grow(mats.size() - arena_.buffers()); // every buffer is free now
         fit_lost_list();
     }
-    const std::size_t                      batch   = batch_chunks();
+    // No more than the chunks to transfer: an array with few or none of them (Array(state) of a
+    // compressed array) took the whole 64 MiB on the device and on the host.
+    const std::size_t                      batch   = std::clamp<std::size_t>(mats.size(), 1, batch_chunks());
     const auto                             staging = std::make_unique_for_overwrite<P[]>(batch * units);
     const DeviceBuffer<P>                  d_stage(batch * units);
     const DeviceBuffer<std::int64_t>       d_idx(batch);
@@ -2333,7 +2343,7 @@ template <typename T, unsigned int S, Variant V>
     constexpr std::size_t chunk_elems      = buffer_bytes / sizeof(T); // S, or S / 8 Bit-sized bytes
     const std::size_t     table            = motif_chunks.empty() ? 0 : static_cast<std::size_t>(n_motifs_) * S;
     img.elements                           = std::make_unique_for_overwrite<T[]>(mats.size() * chunk_elems + table);
-    const std::size_t                batch = batch_chunks();
+    const std::size_t                batch = std::clamp<std::size_t>(mats.size(), 1, batch_chunks()); // as assign()
     const DeviceBuffer<P>            d_stage(batch * units);
     const DeviceBuffer<std::int64_t> d_idx(batch);
     for (std::size_t first = 0; first < mats.size(); first += batch)

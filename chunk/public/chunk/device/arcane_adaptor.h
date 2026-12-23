@@ -311,6 +311,7 @@ class Array : public facade::ArrayCore<T, S, V>
     {
         internal::barrier(static_cast<Q&&>(queue), "reserve");
         this->a_->reserve(n);
+        device::synchronize(); // the tables' copies: as resize() and shrink_to_fit(), and as api.md says
     }
 
     /// @brief resize(queue, 0): every buffer back to the arena, capacity() kept.

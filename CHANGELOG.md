@@ -1513,6 +1513,13 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   touched when they disagree with the buffers in use. `device_arena_validation`,
   "compact_in_place, one buffer in use unnamed".
 
+- GPU, audit of the branch, three small ones. `Array::parallel_for_chunks(lo, hi, f)` checked
+  nothing: a range outside the array indexed the descriptors past their table; it now throws
+  `std::out_of_range`, and a grid of 0 is one block (`device_write_validation`). `assign(state)`
+  and `image()` always took 64 MiB of staging on the device (and on the host for `assign()`), for
+  an array with no chunk to transfer too: sized by the chunks to transfer. The Arcane
+  `reserve(queue, n)` did not wait for the tables' copies, which `docs/api.md` says it does.
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during

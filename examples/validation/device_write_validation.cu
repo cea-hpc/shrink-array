@@ -58,7 +58,7 @@
 #include <cstdio>    // std::printf, std::snprintf
 #include <cstring>   // std::memcmp
 #include <exception> // std::exception
-#include <stdexcept> // std::invalid_argument, std::runtime_error
+#include <stdexcept> // std::invalid_argument, std::out_of_range, std::runtime_error
 #include <random>    // std::mt19937_64
 #include <string>    // std::string
 #include <vector>    // std::vector
@@ -557,6 +557,31 @@ int main()
             refused = true;
         }
         expect(refused, "zero variant: a constant other than T{} refused");
+        {
+            // parallel_for_chunks() outside the array: refused before the kernel indexes the
+            // descriptors past their table; an empty range is nothing, wherever it lies.
+            sd::Array<double, 256, sd::Variant::zero_any> b(1000);
+            const sd::FillWith<double>                    two{2.0};
+            const auto                                    outside = [&](std::int64_t lo, std::int64_t hi)
+            {
+                try
+                {
+                    b.parallel_for_chunks(lo, hi, two);
+                }
+                catch (const std::out_of_range&)
+                {
+                    return true;
+                }
+                return false;
+            };
+            const bool past  = outside(900, 1001);
+            const bool below = outside(-1, 10);
+            const bool empty = !outside(2000, 2000);
+            b.parallel_for_chunks(900, 1000, two, 0); // a grid of 0: one block
+            const std::vector<double> got = b.to_host();
+            expect(past && below && empty && got[899] == 0.0 && got[900] == 2.0 && got[999] == 2.0,
+                   "parallel_for_chunks: a range outside the array refused, a grid of 0 taken as 1");
+        }
         // zero_or_value: folds to +0.0 and the second value only.
         constexpr auto zov = sd::Variant::zero_or_value;
         run<256, zov>(31, 1L << 20, 1L << 12, 0.0, "exact arena", true);
