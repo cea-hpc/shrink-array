@@ -377,6 +377,11 @@ the tag's checksum to the recipe.
   destroyed before the static objects. Both, and the two scratch buffers of the chunk-size analysis
   of a `pattern` array, now go through `internal::reusable_thread_local()`. `pattern_validation`,
   case Y, fails on the previous code for the first two; the third was not reproduced.
+- `zero_any`, `pattern`: `compress()` outside a region now replays the writes still deferred before
+  its pass (`replay_deferred_writes()`, the flush of `finalize_parallel_phase()` alone). The pass
+  scanned the buffers without them: a chunk of a known motif was taken off the candidate list and
+  stayed materialised until its next rewrite. Seen only with the forced deferrals of the test hooks,
+  from serial code; the values were right. `pattern_validation`, case Z, fails on the previous code.
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.

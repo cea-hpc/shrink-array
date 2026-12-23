@@ -604,6 +604,9 @@ void zero_any::ArrayImpl<Derived>::compress()
     }
     else
     {
+        // The writes still deferred first: a pass over a chunk whose last writes are not in
+        // its buffer yet takes it off the list, and for a motif nothing queues it again.
+        replay_deferred_writes();
         drain_candidates();
     }
     pmp::team(pmp::Options{}, [&](pmp::Team& team) { compress_unqueued(team); });

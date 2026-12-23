@@ -128,6 +128,10 @@
  *             (copy_range_mt: the thread's span buffer) and compress() inside a region
  *             (the batch of buffers waiting for the readers): two more per-thread
  *             objects the old code used after their destruction
+ *          Z  (where the forced deferrals are compiled in) compress() outside a region
+ *             while writes are still deferred: it replays them first, and every chunk
+ *             of a known motif is compressed (the old code scanned the buffers without
+ *             them, and left most of the chunks materialised for good)
  *          W  (check builds) a raw store into a motif, which every chunk pointing at
  *             it would read, ends the process, in a child of this harness: a(i) = v
  *             without alloc_chunk() at operator()'s check, a store through the motif's
@@ -1374,6 +1378,44 @@ static int late_pass_child()
     return 0;
 }
 
+/// @brief Z (see the file comment).
+static void pass_replays_deferred_writes()
+{
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        println("--- pattern::Array<int>  compress() with writes still deferred");
+        pattern::Array<int, long> arr;
+        const auto                csz      = static_cast<long>(arr.chunk_size());
+        const long                elements = 40 * csz;
+        arr.resize(elements);
+        const auto saved = test_hooks::force_defer_every;
+        // The motif registered first, every write on the normal path.
+        test_hooks::force_defer_every = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            arr[i] = late_value(i, csz, 0);
+        }
+        arr.compress();
+        // Then one write in three deferred, from serial code: nothing replays them before the pass.
+        const auto before             = test_hooks::forced_deferrals.load();
+        test_hooks::force_defer_every = 3;
+        for (long i = 0; i < elements; ++i)
+        {
+            arr[i] = late_value(i, csz, 1);
+        }
+        test_hooks::force_defer_every = saved;
+        expect_true("Z  writes were deferred", test_hooks::forced_deferrals.load() != before);
+        arr.compress();
+        expect_eq("Z  chunks left materialised", static_cast<long>(arr.written_chunk_count()), 0);
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(arr)[i] == late_value(i, csz, 1) ? 0 : 1;
+        }
+        expect_eq("Z  wrong values", bad, 0);
+    }
+}
+
 /// @brief Y (see the file comment).
 static void late_pass_survives(const char* self)
 {
@@ -1580,6 +1622,7 @@ int run(int argc, char** argv)
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
     motif_region_full<unsigned short>("unsigned short");
     pattern_contracts<int>("int");
+    pass_replays_deferred_writes();
     late_pass_survives(argv[0]);
     if constexpr (build_config::any_check)
     {

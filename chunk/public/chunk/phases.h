@@ -127,6 +127,16 @@ extern void finalize_parallel_phase();
 extern void compress_all();
 
 /**
+ * @brief Replay the writes still deferred on every thread's queue, from **outside** any
+ *        parallel region, while no thread writes. Does nothing inside a region.
+ *
+ * The flush of finalize_parallel_phase() alone: no phase ended, no pool freed, no
+ * compression pass. Array::compress() of the zero_any family calls it before its pass,
+ * which would otherwise scan chunks whose last writes are not in their buffers yet.
+ */
+extern void replay_deferred_writes();
+
+/**
  * @brief First half of the split phase-end, called from **inside** the parallel region.
  *
  * Meets the team on its barrier (pmp::current_team().barrier(): `omp for` loops
