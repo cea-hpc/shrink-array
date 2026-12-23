@@ -374,6 +374,9 @@ the tag's checksum to the recipe.
   library. The switch defers writes of the sequential code too, which no compression pass does, and
   these tests check what that postpones (a count of buffers, a raw export, a fold by `compress()`).
   They run with the hook off there; `CHUNK_TEST_FORCE_DEFER_EVERY=0` turns it off in such a build.
+- `transform_ranges_mt()` called from the operation of another `transform_ranges_mt()`, on other
+  arrays: the outer call wrote wrong values, or read freed memory. Both used the thread's one
+  buffer of the sources; a nested call now has its own.
 - Check builds: iterating over a chunk that holds a deferred write, from several threads at once,
   could stop the program ("a write was deferred onto chunk ... during the iteration") although the
   write had been applied: the thread that applied it lowered the chunk's count after releasing the

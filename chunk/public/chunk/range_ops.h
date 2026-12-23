@@ -919,6 +919,72 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, ass
 namespace internal
 {
 
+/// @brief A buffer of the calling thread, for the life of the object: one per thread,
+///        element type and @p Slot, reused across calls, not zeroed. Asked for again while
+///        lent (the caller's operation makes a range call of its own), a buffer of its own.
+template <typename V, std::size_t Slot>
+class ThreadBuffer
+{
+  public:
+    /// @param size elements; 0: no buffer, data() is null
+    explicit ThreadBuffer(unsigned int size);
+    ~ThreadBuffer()
+    {
+        if (cache_ != nullptr)
+        {
+            cache_->lent = false;
+        }
+    }
+    ThreadBuffer(const ThreadBuffer&)            = delete;
+    ThreadBuffer& operator=(const ThreadBuffer&) = delete;
+    ThreadBuffer(ThreadBuffer&&)                 = delete;
+    ThreadBuffer& operator=(ThreadBuffer&&)      = delete;
+
+    [[nodiscard]] V* data() const noexcept
+    {
+        return data_;
+    }
+
+  private:
+    struct Cache
+    {
+        std::unique_ptr<V[]> values;
+        unsigned int         capacity = 0;
+        bool                 lent     = false;
+    };
+    Cache*               cache_ = nullptr; ///< the thread's, when this object holds it
+    std::unique_ptr<V[]> own_;             ///< otherwise
+    V*                   data_ = nullptr;
+};
+
+template <typename V, std::size_t Slot>
+ThreadBuffer<V, Slot>::ThreadBuffer(unsigned int size)
+{
+    if (size == 0)
+    {
+        return;
+    }
+    thread_local Cache cache;
+    if (cache.lent) [[unlikely]]
+    {
+        own_  = std::make_unique_for_overwrite<V[]>(size);
+        data_ = own_.get();
+        return;
+    }
+    if (cache.capacity < size)
+    {
+        cache.values   = std::make_unique_for_overwrite<V[]>(size);
+        cache.capacity = size;
+    }
+    cache.lent = true;
+    cache_     = &cache;
+    data_      = cache.values.get();
+}
+
+/// @brief ThreadBuffer's Slot of store_range_mt(); 0, 1, ... are the sources of
+///        transform_ranges_mt().
+inline constexpr std::size_t store_slot = static_cast<std::size_t>(-1);
+
 /**
  * @brief fill_span_relaxed_edges() for values that differ: offset o gets
  *        @p at(o). Same five shared offsets stored as relaxed atomics, the
@@ -1035,17 +1101,8 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
         // One buffer per thread and element type, reused across calls: an allocation
         // per call costs more than the copy. Not a std::vector (std::vector<bool> has
         // no data()). Not zeroed: a span writes each slot before reading it.
-        BufValueT* buf = nullptr;
-        if constexpr (!Constant)
-        {
-            thread_local std::unique_ptr<BufValueT[]> tl_buf;
-            if (thread_local unsigned int tl_cap = 0; tl_cap < chunk_sz)
-            {
-                tl_buf = std::make_unique_for_overwrite<BufValueT[]>(chunk_sz);
-                tl_cap = chunk_sz;
-            }
-            buf = tl_buf.get();
-        }
+        const ThreadBuffer<BufValueT, store_slot> lent(Constant ? 0U : chunk_sz);
+        BufValueT* const                          buf = lent.data();
 
         const std::size_t first_chunk = first / chunk_sz;
         const std::size_t last_chunk  = (last - 1) / chunk_sz;
@@ -1342,35 +1399,18 @@ struct SourceSpan
     bool     is_constant = false;
 };
 
-/// @brief The calling thread's buffer of source @p Slot of
-///        transform_ranges_mt(), at least @p chunk_sz elements. One per
-///        thread, element type and position in the call, reused across calls
-///        (store_range_mt's reasons); not zeroed.
-template <typename V, std::size_t Slot>
-[[nodiscard]] V* source_span_buffer(unsigned int chunk_sz)
-{
-    thread_local std::unique_ptr<V[]> tl_buf;
-    if (thread_local unsigned int tl_cap = 0; tl_cap < chunk_sz)
-    {
-        tl_buf = std::make_unique_for_overwrite<V[]>(chunk_sz);
-        tl_cap = chunk_sz;
-    }
-    return tl_buf.get();
-}
-
-/// @brief Source @p Slot on [lo, hi): a chunked array is read into the
-///        thread's buffer, or reported constant when the span lies in one of
+/// @brief A source on [lo, hi): a chunked array is read into @p buf,
+///        or reported constant when the span lies in one of
 ///        its compressed chunks; a contiguous container is used in place.
-template <std::size_t Slot, typename Src>
+template <typename Src>
 [[nodiscard]] SourceSpan<typename Src::value_type>
-load_source_span(const Src& src, std::size_t lo, std::size_t hi, unsigned int chunk_sz)
+load_source_span(const Src& src, std::size_t lo, std::size_t hi, [[maybe_unused]] typename Src::value_type* buf)
 {
     using V = Src::value_type;
     SourceSpan<V> span;
     if constexpr (ChunkedArray<Src>)
     {
         using IndexType = decltype(src.size());
-        V* const buf    = source_span_buffer<V, Slot>(chunk_sz);
         span.is_constant =
             src.read_range_or_constant(static_cast<IndexType>(lo), static_cast<IndexType>(hi), buf, span.constant);
         span.data = buf;
@@ -1385,12 +1425,11 @@ load_source_span(const Src& src, std::size_t lo, std::size_t hi, unsigned int ch
 /// @brief Makes @p span readable element by element: a constant chunked
 ///        source is written out into its buffer (the span is then computed
 ///        with a source that is not constant).
-template <std::size_t Slot, typename V>
-void expand_source_span(SourceSpan<V>& span, std::size_t count, unsigned int chunk_sz)
+template <typename V>
+void expand_source_span(SourceSpan<V>& span, std::size_t count, V* buf)
 {
     if (span.is_constant)
     {
-        V* const buf = source_span_buffer<V, Slot>(chunk_sz);
         for (std::size_t k = 0; k < count; ++k)
         {
             buf[k] = span.constant;
@@ -1411,12 +1450,14 @@ void transform_ranges_by_blocks(Arr&        arr,
 {
     using T                     = Arr::value_type;
     const unsigned int chunk_sz = arr.chunk_size();
+    // Held for the whole call: op may itself call transform_ranges_mt() on other arrays.
+    const std::tuple<ThreadBuffer<typename Srcs::value_type, Slot>...> buffers((ChunkedArray<Srcs> ? chunk_sz : 0U)...);
     for (std::size_t lo = first; lo < last;)
     {
         const std::size_t hi = std::min(last, (lo / chunk_sz + 1) * chunk_sz);
         // The sources are read here, before any write session of the span
         // (store_range_mt's rule for the caller's code).
-        if (std::tuple spans{load_source_span<Slot>(srcs, lo, hi, chunk_sz)...};
+        if (std::tuple spans{load_source_span(srcs, lo, hi, std::get<Slot>(buffers).data())...};
             (std::get<Slot>(spans).is_constant && ...))
         {
             // Every source compressed on this span: op once, one value
@@ -1426,7 +1467,7 @@ void transform_ranges_by_blocks(Arr&        arr,
         }
         else
         {
-            (expand_source_span<Slot>(std::get<Slot>(spans), hi - lo, chunk_sz), ...);
+            (expand_source_span(std::get<Slot>(spans), hi - lo, std::get<Slot>(buffers).data()), ...);
             store_range_mt<false>(arr, lo, hi, [&op, &spans, lo](std::size_t i)
                                   { return op(std::get<Slot>(spans).data[i - lo]...); });
         }
