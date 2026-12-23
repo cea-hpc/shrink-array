@@ -370,6 +370,10 @@ blocks other threads free back to their owner: 144 to 152 bytes) and the public
 
 ### Fixed
 
+- `compile_all.sh --tmp` copies GCC's `cc1plus` to the node too. On GH200 the kernel, short of
+  memory next to the cores, dropped the compiler's pages and read them again from Lustre without end:
+  the OpenMP GCC builds take 641 s, and had not finished after 38 minutes with the compiler on Lustre
+  and as many compilers at once. `CHUNK_TMP_COMPILER=off` leaves it out.
 - `scripts/memory_gate.py` read too little memory on kernels with 64 KB pages (GH200: 234 GB for
   compilers that held 395): it now counts the pages, and keeps the peaks of those machines apart.
 - std backend in a ThreadSanitizer build: a dynamic loop could hang when `CHUNK_PMP_SPIN_US=0`. The

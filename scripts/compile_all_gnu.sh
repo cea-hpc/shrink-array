@@ -225,6 +225,8 @@ else
 fi
 [ -z "$gxx" ] && gxx="g++"  # dry-run fallback: bare name, resolved at configure time
 export CXX="$gxx"
+chunk_tmp_compiler "$gxx"
+ARCH_FLAGS="$ARCH_FLAGS${chunk_tmp_compiler_opt:+ $chunk_tmp_compiler_opt}"
 
 arch="$(source /etc/os-release && echo ${ID^^}_${VERSION_ID}__$(uname -m))"
 
