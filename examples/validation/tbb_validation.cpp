@@ -537,6 +537,7 @@ int folded_by_the_call(const char* label, const Scenario<T>& sc)
                                             arr[i] = T(0);
                                         }
                                     });
+    pass_of_aggressive_mode(); // the calls leave the queue to the writers in that mode
     const int left = arr.written_chunk_count();
     println("[{}/folded {}] {}: {} chunk(s) left materialised after the call", variant_name(), label,
             left == 0 ? "OK" : "FAIL", left);

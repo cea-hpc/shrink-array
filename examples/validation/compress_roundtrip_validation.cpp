@@ -284,7 +284,7 @@ static int third_value(const char* type_label, const T& v, const T& w, const T& 
         };
         const auto check = [&](const char* step, const T& expect_value, long expect_kept)
         {
-            finalize_parallel_phase(); // drains the candidate lists, no full scan
+            compress_all(); // drains the candidate lists, no full scan
             long bad = 0;
             for (long i = 0; i < count; ++i)
             {
@@ -312,7 +312,7 @@ static int third_value(const char* type_label, const T& v, const T& w, const T& 
         {
             arr[i] = mixed(i);
         }
-        finalize_parallel_phase();
+        compress_all();
         for (long i = 0; i < count; ++i)
         {
             arr[i] = w;
@@ -322,7 +322,7 @@ static int third_value(const char* type_label, const T& v, const T& w, const T& 
         {
             arr[i] = mixed(i);
         }
-        finalize_parallel_phase();
+        compress_all();
         for (long i = count - 1; i >= 0; --i)
         {
             arr[i] = w2;

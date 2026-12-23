@@ -171,6 +171,7 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
+    validation::pass_of_aggressive_mode();
     if constexpr (!build_config::use_openmp)
     {
         Arr::make_block_compression();

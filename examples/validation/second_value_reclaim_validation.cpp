@@ -91,6 +91,7 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
+    validation::pass_of_aggressive_mode();
     // Without OpenMP, the pass of the type as well: a serial
     // finalize_parallel_phase() leaves the queue alone in aggressive mode.
     if constexpr (!build_config::use_openmp)

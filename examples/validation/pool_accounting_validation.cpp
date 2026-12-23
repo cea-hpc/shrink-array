@@ -234,6 +234,7 @@ static void check_keyed_sets()
             {
                 parallel_phase([] {});
             }
+            pass_of_aggressive_mode();
             const long parked = written - arr.written_chunk_count();
             expect(parked > 0, "the zeroed chunks of the large array compressed", parked, written);
             expect(blocks() - blocks0 == parked, "reuse_pool_blocks() counts what it parked", blocks() - blocks0,
@@ -258,6 +259,7 @@ static void check_keyed_sets()
                 {
                     parallel_phase([] {});
                 }
+                pass_of_aggressive_mode();
             };
             for (int round = 0; round < 5; ++round)
             {

@@ -82,6 +82,18 @@ inline void begin_phase()
     }
 }
 
+/// @brief The pass that CHUNK_AGGRESSIVE_COMPRESSION=1 leaves out between two phases, for a
+///        harness about to count the chunks still materialised; nothing in the other mode.
+/// @details From outside any region. The writes and the passes inside the regions are the
+///          mode's own.
+inline void pass_of_aggressive_mode()
+{
+    if (shrink_array::chunk_config::aggressive_compression())
+    {
+        shrink_array::compress_all();
+    }
+}
+
 /// @brief Closes the phase begin_phase() opened (the between-region pass; in a
 ///        serial build, the drain of zero_any's candidates); nothing under OMPT
 ///        or CHUNK_PHASES=auto.
@@ -91,6 +103,7 @@ inline void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
+    pass_of_aggressive_mode();
 }
 
 /// @brief A phase in which no thread writes the arrays: the pass at its end folds what the

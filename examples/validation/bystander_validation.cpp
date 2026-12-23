@@ -347,6 +347,7 @@ long queued_run(Queue q, bool with_temporary)
         }
         end_phase();
     }
+    pass_of_aggressive_mode();
     const long bad = mismatches(std::as_const(e), count, [](long) { return v1; });
     return bad != 0 ? -bad : compressed(std::as_const(e), chunk_sz);
 }

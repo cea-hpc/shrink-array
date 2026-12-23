@@ -101,6 +101,7 @@ void drain_compression_backlog()
     {
         shrink_array::finalize_parallel_phase();
     }
+    pass_of_aggressive_mode();
 }
 
 // ── Serial or parallel passes ────────────────────────────────────────────────
@@ -717,6 +718,7 @@ int check_max_size(const char* label)
         {
             shrink_array::finalize_parallel_phase(); // serial zero_any: its queue
         }
+        pass_of_aggressive_mode();
     };
     const auto check = [&](const char* what, long want, auto&& value)
     {

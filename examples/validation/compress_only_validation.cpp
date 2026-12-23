@@ -94,6 +94,7 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
+    validation::pass_of_aggressive_mode();
     // Where the library observes the regions (build_config::observes_regions), their ends fold the
     // queued chunks: the range writes of section E made outside any region need the explicit pass,
     // as they do without OpenMP.
