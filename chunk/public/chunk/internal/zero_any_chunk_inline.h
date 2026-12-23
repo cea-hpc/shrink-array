@@ -199,7 +199,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             // writers whose flag points to a marked chunk). Released as the pass is done with each.
             // A flush in progress makes start() decline: ask first, before marking
             // (block_pass_precheck.h).
-            if (block_pass_yields_to_flush<ProxyType, Derived>(CHUNK_PMP_MAX_THREADS))
+            if (block_pass_yields_to_flush<ProxyType, Derived>(CHUNK_PMP_RANK_BOUND))
             {
                 return;
             }

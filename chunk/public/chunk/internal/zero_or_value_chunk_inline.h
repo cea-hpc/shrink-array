@@ -533,7 +533,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
 
         // A flush in progress makes start() decline: ask first, before
         // marking -- see block_pass_precheck.h.
-        if (block_pass_yields_to_flush<Proxy<T>, Chunk<T>>(CHUNK_PMP_MAX_THREADS))
+        if (block_pass_yields_to_flush<Proxy<T>, Chunk<T>>(CHUNK_PMP_RANK_BOUND))
         {
             if constexpr (build_config::chunk_dynamic)
             {
