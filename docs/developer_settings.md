@@ -257,7 +257,7 @@ the common options. `--help` gives the full list.
 | `--target=<glob>` | only the configurations whose name matches (`omp-llvm`, a quoted shell glob, or a comma-separated list of them); a pattern that matches nothing is an error |
 | `--exec=<glob>` | only the matching Ninja targets in each build (`shrink_bench_omp_zero_256`, or a quoted shell glob: ``'shrink_bench_*_zero_256'`` matches it regardless of the backend), or a comma-separated list of them |
 | `--jobs=<n>` | number of configurations compiled at the same time (4 by default); the core budget is shared between them (a jobserver with ninja 1.13 or later, see below) |
-| `--tmp[=<dir>]` | copy the sources (tracked and untracked files, not the ignored ones) to `<dir>/src` and build in `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` by default), without ccache; the logs are copied back to `$CHUNK_BUILD_ROOT/logs`. Refused when `<dir>` is a link, belongs to another user or is writable by others, and with less than `CHUNK_TMP_MIN_GB` (200 by default, 0: no check) GB free; a full run takes about 170 GB on x86. A tmpfs takes memory: remove `<dir>` when done |
+| `--tmp[=<dir>]` | copy the sources (tracked and untracked files, not the ignored ones) to `<dir>/src` and build in `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` by default), without ccache; GCC's `cc1plus` and `cc1` are copied to `<dir>/compiler`, whose pages the kernel cannot drop when the memory is full (`CHUNK_TMP_COMPILER=off`: not copied); the logs are copied back to `$CHUNK_BUILD_ROOT/logs`. Refused when `<dir>` is a link, belongs to another user or is writable by others, and with less than `CHUNK_TMP_MIN_GB` (200 by default, 0: no check) GB free; a full run takes about 170 GB on x86. A tmpfs takes memory: remove `<dir>` when done |
 | `--no-ccache` | configure every build with `CHUNK_USE_CCACHE=OFF` (`CHUNK_CCACHE=off` does the same): a full run mostly misses the cache |
 | `--lto` | link-time optimisation (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`) on the optimised builds, not on the Debug, sanitizer or nvhpc ones; forwarded to `compile_all_gnu.sh`. The setting stays in each build dir's cache: give an LTO run its own `CHUNK_BUILD_ROOT` to keep the non-LTO builds for comparison |
 | `--pgo=<pass>` | profile-guided optimisation in two passes on the same build dirs (the optimised builds, as `--lto`): `generate` instruments them; run their executables (a shrink_bench run with `--iter_max 200` is enough, an instrumented run is several times slower in parallel), which write the profiles into `<build dir>/pgo-profile`; `use` recompiles with them (`CHUNK_PGO`). Give these runs their own `CHUNK_BUILD_ROOT` too |
@@ -321,6 +321,11 @@ number of compilers rises as the files get compiled, and is higher from the star
 runs. The run ends with a `[MEM]` line: the most compilers at once, and the lowest free memory.
 `CHUNK_MEM_RESERVE_MB` is what it leaves free (5 % of the memory, between 1 and 8 GB);
 `CHUNK_MEM_GATE=off` goes back to the budgets alone, as without `python3`.
+With pages of 64 KB (AArch64) the kernel's count of a process's memory falls short by up to 2 x cores
+pages for each core, so the gate counts the pages themselves (`smaps_rollup`, once per second for
+each compiler) and keeps those peaks under names of their own (`aarch64:<build>`).
+Under Slurm the job's own memory limit counts too, and it can be far below the node's: ask for all of it
+(`-M 3027`, MB per core, on `gh200-bxi`, whose default is 1,600).
 The gate holds for each running compiler all it is still expected to grow, as if all of them reached
 their peak at once. `CHUNK_MEM_GATE_GROWTH=50` (percent, 10 to 100, default 100) holds half of it:
 more compilers at once, at the risk of compilers killed for lack of memory. Under 100 the default

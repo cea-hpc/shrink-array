@@ -73,6 +73,7 @@ runs again by itself.
 | Submission | `ccc_msub` (batch, the default) or `ccc_mprun` detached from the login node |
 | Max time (-T) | accepts `2 d`, `1 h 30`, `90 min`, `1-00:00:00` |
 | QoS (-Q) | "auto" picks the QoS from the duration, according to the limits `ccc_mqinfo` reports |
+| Memory per core | `-M`, in MB: all the node's by default (the `MpC` of `ccc_mpinfo`, else the site file's `mem_per_core`), as the scheduler alone may give much less (1,600 of 3,027 MB on `gh200-bxi`); per partition, remembered once changed; 0 for the scheduler's. A `-M` written in the directives wins |
 | Nodes | in batch mode: the number of nodes that share the work, as one job of N nodes or N one-node jobs (below) |
 | Start | after a `compile_all.sh` run that has not finished yet (Slurm dependency `afterok`/`afterany`), and/or not before a given time |
 | Builds up to date | before the command, `ninja -n` on the builds used: refuse (code 96), warn, or skip. "Nettoyer les builds…" beside it: §5 |
@@ -338,9 +339,9 @@ To create one, copy an example to `~/.config/shrink_gui/site.toml` and edit it:
 |---|---|
 | `[site]` | the name shown in the interface, the ssh host, repository, runs directory, build root, partition at start |
 | `[batch]` | the scheduler: mode label, submit, cancel and QoS commands, the job-id pattern, the directive prefix and the templates of its lines (name, time, output, error, QoS, Slurm start conditions) |
-| `[detached]` | the detached mode's command and its time and QoS options; left out when the site has none |
+| `[detached]` | the detached mode's command and its time, QoS and memory options; left out when the site has none |
 | `[qos]` | the QoS limits used until the connection check reads them |
-| `[partitions.<name>]` | label, architecture, directives, launcher, detached options |
+| `[partitions.<name>]` | label, architecture, directives, launcher, detached options, memory per core (`mem_per_core`, MB) |
 | `[discovered]` | the templates of the partitions `[batch] partition_info` lists (`ccc_mpinfo`, ``sinfo -o '%P %c %D %a'``) that `[partitions]` does not describe: directives, launcher and detached options with `{name}` and `{cores}` (the cores of one node), a pattern on the name for the ARM ones (`arm`, the others are x86) and one for those not to offer (`skip`) |
 | `[defaults."<program>".<arch>]` | the option defaults per program and architecture (`{build_root}` is the site's) |
 

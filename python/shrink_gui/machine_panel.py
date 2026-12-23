@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 from shrink_gui import config, i18n, qos
 from shrink_gui.config import BATCH, DETACHED, LOCAL, LOCAL_DEFAULTS, PRESETS, SITE
 from shrink_gui.i18n import T
+from shrink_gui.runscripts import directive_cores, directive_memory
 
 
 class MachinePanel:
@@ -97,6 +98,8 @@ class MachinePanel:
         self.preset.setCurrentIndex(max(0, i))
         self.preset.blockSignals(False)
         self.set_tooltips()
+        if i >= 0 and self.mem.value() == self._mem_default:
+            self.show_memory()       # the machine's figure, just read
         if i < 0:
             self.preset_changed()
 
@@ -118,6 +121,7 @@ class MachinePanel:
         self.host.setEnabled(not local)
         for w in (self.qos_row, self.directives):    # the scheduler's QoS and directive lines
             self.where.setRowVisible(w, not local and (w is not self.qos_row or bool(BATCH["qos"])))
+        self.where.setRowVisible(self.mem_row, not local and bool(self.memory_template()))
 
     def machine_changed(self, *_):
         """Cluster <-> this machine: each keeps its repository, runs directory,
@@ -157,11 +161,13 @@ class MachinePanel:
         if self._preset_key:   # keep what was typed for the previous one
             self.settings.setValue(self._preset_key, self.directives.toPlainText())
             self.settings.setValue(self._launcher_key, self.launcher.text())
+            self.keep_memory()
         p = PRESETS[self.preset.currentData()]
         builtin = p["msub"] if self.mode.currentData() == "msub" else p["mprun"]
         self._preset_key = self._directives_key()
         self.directives.setPlainText(self.settings.value(self._preset_key, builtin))
         self._launcher_key = f"launcher/{self.preset.currentData()}"
+        self.show_memory()
         default = config.local_launcher_default() if p.get("local") else p.get("launcher", "")
         self.launcher.setText(self.settings.value(self._launcher_key, default))
         # the launcher: of run.sh in the batch job, or on this machine
@@ -176,6 +182,50 @@ class MachinePanel:
         self.update_nodes_row()
         if hasattr(self, "qos_note"):
             self.update_qos()
+
+    # -------------------------------------------------------------- memory
+    def memory_template(self):
+        """How the mode asks for memory ("-M {mb}"), "" when the site does not say."""
+        if self.mode.currentData() == "mprun":
+            return (DETACHED or {}).get("memory", "")
+        return BATCH.get("memory", "") if self.mode.currentData() == "msub" else ""
+
+    def show_memory(self):
+        """The memory per core of the partition: the one typed for it, else
+        the whole node's (mem_per_core)."""
+        key = self.preset.currentData()
+        self._mem_key, self._mem_default = f"mem/{key}", int(PRESETS[key].get("mem_per_core") or 0)
+        self.mem.setValue(int(self.settings.value(self._mem_key, self._mem_default)))
+        self.where.setRowVisible(self.mem_row, bool(self.memory_template()))
+        self.update_memory()
+
+    def keep_memory(self):
+        """Remember a value of one's own; the default is not stored, so that
+        it follows the machine's table."""
+        if self.mem.value() == self._mem_default:
+            self.settings.remove(self._mem_key)
+        else:
+            self.settings.setValue(self._mem_key, self.mem.value())
+
+    def memory_wanted(self):
+        """MB per core to ask for: 0 for the scheduler's default, or when the
+        directives ask themselves."""
+        tpl = self.memory_template()
+        if not tpl or directive_memory(self.directives.toPlainText(), tpl):
+            return 0
+        return self.mem.value()
+
+    def update_memory(self, *_):
+        """The note beside the field: the job's total, or that the directives win."""
+        fixed = directive_memory(self.directives.toPlainText(), self.memory_template())
+        self.mem.setEnabled(not fixed)
+        cores = directive_cores(self.directives.toPlainText())
+        if fixed:
+            self.mem_note.setText(T("fixée dans les directives"))
+        elif self.mem.value() and cores:
+            self.mem_note.setText(T(f"soit {self.mem.value() * cores / 1024:.0f} Go par nœud"))
+        else:
+            self.mem_note.setText("")
 
     # ------------------------------------------------------------------ QoS
     def fill_qos(self, keep):

@@ -36,6 +36,14 @@ which of those that ninja started may run:
   - if the free memory falls under half the reserve all the same, the youngest
     compilers are stopped one after the other, so that the oldest can end.
 
+The memory of a compiler is the kernel's rss count (/proc/<pid>/stat), except
+with pages larger than 4 KB (AArch64, 64 KB): that count leaves out what each
+core has not reported yet, up to 2 x cores pages per core, and gave 234 GB for
+212 compilers that held 395 on a GH200 node. There smaps_rollup, which counts
+the pages, corrects it (RSS_EXACT, once per RSS_REFRESH_S), and the peaks are
+kept under names of their own ("aarch64:<build>"): those measured before, or on
+another architecture, are not for them.
+
 A compiler belongs to the run if CHUNK_MEM_GATE_ID is ID in its environment
 (inherited through cmake, ninja and ccache, and kept when a build is handed
 over to another process). The compilers of other runs count for what they
@@ -65,6 +73,10 @@ TICKS = os.sysconf("SC_CLK_TCK")
 GCC = ("cc1plus", "cc1", "lto1")
 CLANG = re.compile(r"^(clang|icpx|icx|dpcpp|armclang)")
 NVHPC = ("cpp1", "cpp2")
+
+RSS_EXACT = PAGE_MB > 4096 / 1048576.0   # the rss count is off by up to 2 x cores pages per core
+RSS_REFRESH_S = 1.0      # reading smaps_rollup walks the page tables of the compiler
+PEAKS_OF = os.uname().machine + ":" if RSS_EXACT else ""   # before the build, in the peaks' names
 
 PREPROCESS_MB = 300      # a -E of ccache
 FLOOR_MB = 400
@@ -96,6 +108,12 @@ def parse_stat(raw):
     return f[0].decode(), int(f[19]), int(f[21]) * PAGE_MB
 
 
+def exact_rss_mb(pid):
+    """The memory of a process by its pages (smaps_rollup), None if unreadable."""
+    m = re.search(rb"^Rss:\s+(\d+) kB", read("/proc/" + pid + "/smaps_rollup"), re.M)
+    return int(m.group(1)) / 1024.0 if m else None
+
+
 def object_of(args):
     """The object file of a compiler's command line, relative as given; "" if
     the command says none, None for a preprocessing."""
@@ -116,20 +134,23 @@ def object_of(args):
 
 
 def build_of(cwd):
-    """The configuration a build directory belongs to ("omp-gnu-debug")."""
+    """The configuration a build directory belongs to ("omp-gnu-debug"), after
+    PEAKS_OF."""
     for part in cwd.split("/"):
         if part.startswith("cmake-build-"):
-            return part[len("cmake-build-"):]
-    return cwd
+            return PEAKS_OF + part[len("cmake-build-"):]
+    return PEAKS_OF + cwd
 
 
 def class_of(build):
-    """What the peak of an object depends on most: compiler, type, sanitizer."""
-    words = build.split("-")
+    """What the peak of an object depends on most: compiler, type, sanitizer
+    (and what PEAKS_OF tells apart)."""
+    machine, colon, name = build.rpartition(":")
+    words = name.split("-")
     family = next((w for w in words if w in ("gnu", "llvm", "oneapi", "nvhpc", "aocc", "acfl")), "?")
     kind = "debug" if "debug" in words else "relwithdebinfo" if "relwithdebinfo" in words else "release"
     sanitizer = words[words.index("sanitizer") - 1] if "sanitizer" in words[1:] else ""
-    return family, kind, sanitizer
+    return machine + colon + family, kind, sanitizer
 
 
 def mem_available_mb():
@@ -383,14 +404,25 @@ class Gate:
                 if job is None:
                     continue
                 self.jobs[key] = job
-            job["rss"] = rss
-            job["peak"] = max(job["peak"], rss)
+            job["rss"] = self.corrected(pid, job, rss) if RSS_EXACT else rss
+            job["peak"] = max(job["peak"], job["rss"])
             job["stopped"] = state in "Tt"
             alive.add(key)
         present = set(pids)
         self.seen = {p: v for p, v in self.seen.items() if p in present}
         for key in [k for k in self.jobs if k not in alive]:
             self.end(self.jobs.pop(key))
+
+    @staticmethod
+    def corrected(pid, job, rss):
+        """The rss count plus what it left out when the pages were last counted."""
+        now = time.monotonic()
+        if now >= job.get("recount", 0.0):
+            exact = exact_rss_mb(pid)
+            if exact is not None:
+                job["missing"] = max(exact - rss, 0.0)
+            job["recount"] = now + RSS_REFRESH_S
+        return rss + job.get("missing", 0.0)
 
     def new_job(self, pid, start, args, owner):
         try:

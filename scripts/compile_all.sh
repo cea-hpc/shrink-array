@@ -80,6 +80,7 @@ if [ -n "$_tmp_dir" ] && [ -z "${CHUNK_TMP_COPY:-}" ]; then
     echo "[INFO] --tmp: sources at $(git -C "$CHUNK_SRC_DIR" describe --always --dirty --abbrev=10 2>/dev/null || echo '?')"
     CHUNK_TMP_COPY=1 CHUNK_SRC_DIR="$_tmp_dir/src" CHUNK_BUILD_ROOT="$_tmp_dir/build" CHUNK_CCACHE=off \
     CHUNK_COMPILE_PEAKS="${CHUNK_COMPILE_PEAKS:-$_persist_root/.compile_peaks.json}" \
+    CHUNK_TMP_COMPILER="${CHUNK_TMP_COMPILER:-$_tmp_dir/compiler}" \
         bash "$_tmp_dir/src/scripts/compile_all.sh" "${_tmp_args[@]}"
     _rc=$?
     if [ -d "$_tmp_dir/build/logs" ]; then
@@ -219,7 +220,9 @@ Usage: $0 [--dryrun] [--build] [--debug-only]
                 node-local disk (default \${TMPDIR:-/tmp}/shrink-array-\$USER),
                 without ccache; the logs come back to \$CHUNK_BUILD_ROOT/logs.
                 For nodes whose sources and build trees are on NFS or Lustre
-                (GH200: compilers waiting on pages, CPU 60 % idle). Needs
+                (GH200: compilers waiting on pages, CPU 60 % idle). GCC's
+                cc1plus is copied to DIR/compiler too, where the kernel cannot
+                drop its pages (CHUNK_TMP_COMPILER=off: not copied). Needs
                 CHUNK_TMP_MIN_GB (default 200) GB free in DIR.
   --no-ccache   Configure every build with CHUNK_USE_CCACHE=OFF (also
                 CHUNK_CCACHE=off): for runs where ccache only misses (a full

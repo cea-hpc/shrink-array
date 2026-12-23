@@ -26,7 +26,7 @@ i18n.set_site_words(SITE.words())
 # "mprun": the options of the detached mode. All three are editable in the
 # window and remembered per partition.
 PRESETS = {key: {"label": p["label"], "arch": p["arch"], "msub": p["directives"], "launcher": p["launcher"],
-                 "mprun": p["detached"]}
+                 "mprun": p["detached"], "mem_per_core": p["mem_per_core"]}
            for key, p in SITE.partitions.items()}
 # This machine's default launcher: a memory cap on the run, when systemd's
 # user manager can give one (systemd-run --user works here). A run past it is
@@ -83,7 +83,7 @@ SITE_PARTITIONS = frozenset(SITE.partitions)
 def set_discovered(text):
     """Read the partition table @p text (partitions.parse) into PRESETS:
     the entries of an earlier reading go, those of this one come, after the
-    site file's. Returns the keys added; nothing changes when @p text has no
+    site file's, which take their memory per core from it. Returns the keys added; nothing changes when @p text has no
     table (the caller keeps what it had)."""
     if not SITE.discovered:
         return []
@@ -95,6 +95,9 @@ def set_discovered(text):
     found = partitions.presets(rows, SITE.discovered, SITE_PARTITIONS)
     local = PRESETS.pop(LOCAL)
     PRESETS.update(found)
+    for r in rows:              # the machine's figure rather than the site file's
+        if r["name"] in SITE_PARTITIONS and r["mem_per_core"]:
+            PRESETS[r["name"]]["mem_per_core"] = r["mem_per_core"]
     PRESETS[LOCAL] = local      # this machine stays last
     return list(found)
 

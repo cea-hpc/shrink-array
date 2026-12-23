@@ -288,6 +288,18 @@ _NODE_OPTS_RE = re.compile(r"(?<!\S)(?:-[Nn]\s*\d+|--(?:nodes|ntasks)(?:=|\s+)\d
 _CORES_RE = re.compile(r"(?<!\S)(?:-c\s*|--cpus-per-task(?:=|\s+))(\d+)(?!\S)")
 
 
+def directive_memory(directives, template):
+    """The memory the directives (or the detached options) ask themselves, in
+    the option of the site's @p template ("-M {mb}", "--mem-per-cpu={mb}"):
+    the text of its value, else None."""
+    opt = (template or "").split("{mb}")[0].strip().rstrip("=")
+    if not opt:
+        return None
+    text = re.sub(r"^#[A-Z]+", " ", directives or "", flags=re.M)
+    m = re.findall(r"(?<!\S)" + re.escape(opt) + r"(?:=|\s*)(\d+\w*)(?!\S)", text)
+    return m[-1] if m else None
+
+
 def directive_cores(directives):
     """The cores per task of the directives (-c / --cpus-per-task), or None."""
     m = _CORES_RE.findall(re.sub(r"^#[A-Z]+", " ", directives or "", flags=re.M))

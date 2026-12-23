@@ -577,17 +577,18 @@ def hms(seconds):
     days, r = divmod(int(seconds), 86400)
     return ("%d-" % days if days else "") + "%02d:%02d:%02d" % (r // 3600, r % 3600 // 60, r % 60)
 
-def job_header(batch, name, seconds, log, qos, slurm):
+def job_header(batch, name, seconds, log, qos, slurm, mem=0):
     """The directive lines of the batch script from the site's templates
-    (sitecfg: [batch] name, time, output, error, qos, slurm); an empty
-    template, or no value, leaves its line out."""
+    (sitecfg: [batch] name, time, output, error, qos, memory, slurm); an
+    empty template, or no value, leaves its line out. @p mem: MB per core."""
     def line(key, **fields):
         tpl = batch.get(key) or ""
         return "%s %s\n" % (batch["directive"], tpl.format(**fields)) if tpl else ""
     out = (line("name", name=name)
            + line("time", seconds=int(seconds), minutes=(int(seconds) + 59) // 60, hms=hms(seconds))
            + line("output", log=log) + line("error", log=log)
-           + (line("qos", qos=qos) if qos else ""))
+           + (line("qos", qos=qos) if qos else "")
+           + (line("memory", mb=int(mem)) if mem else ""))
     if slurm:
         tpl = batch.get("slurm") or ""
         if "{option}" in tpl:
@@ -617,7 +618,7 @@ def act_launch(a):
         batch = spec["batch"]
         log = os.path.join(d, "out.log")
         job = ("#!/bin/bash\n" + spec["msub"].rstrip("\n") + "\n"
-               + job_header(batch, spec["name"], spec["time_s"], log, spec.get("qos"), extra)
+               + job_header(batch, spec["name"], spec["time_s"], log, spec.get("qos"), extra, spec.get("mem"))
                + 'D=%s\n' % shlex.quote(d)
                + ('echo "[gui] launcher: %s"\n' % spec["launcher"] if spec.get("launcher") else "")
                + '%sbash "$D/run.sh"\ncode=$?\necho "$code" > "$D/exit_code"\n'

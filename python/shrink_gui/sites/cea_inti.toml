@@ -32,7 +32,7 @@ qos_info = "ccc_mqinfo"          # prints the QoS limits table; "" when there is
 partition_info = "ccc_mpinfo"    # prints the partitions (see [discovered]); "" when there is none
 # The job script header: one "<directive> <option>" line each. Fields:
 # {name}; {seconds}, {minutes} (rounded up) or {hms} ([D-]HH:MM:SS); {log}
-# (out.log, output and error both); {qos}; Slurm start conditions as
+# (out.log, output and error both); {qos}; {mb}, the memory per core in MB; Slurm start conditions as
 # {options} (all on one line) or {option} (one line each). "" leaves it out.
 directive = "#MSUB"
 name = "-r {name}"
@@ -40,6 +40,7 @@ time = "-T {seconds}"
 output = "-o {log}"
 error = "-e {log}"
 qos = "-Q {qos}"
+memory = "-M {mb}"
 slurm = '-E "{options}"'
 # A job of several nodes ("Nœuds", "un job de N nœuds"): the command that
 # starts one task per node inside the job when the partition has no launcher
@@ -55,6 +56,7 @@ label = "ccc_mprun détaché"
 command = "ccc_mprun"
 time = "-T{seconds}"
 qos = "-Q {qos}"
+memory = "-M {mb}"
 
 # The QoS limits until the connection check has read qos_info: same shape as
 # its output (test: priority, short, 2 jobs; normal: 1 day; long: 3 days, not
@@ -78,7 +80,10 @@ xlong   milan-bxi         20              100  7-00:00:00
 # in the job's shell -- gh200 goes through `ccc_mprun -C ccc-rhel9` as the
 # interactive commands do: a Slurm --constraint=ccc-rhel9 is rejected,
 # "Invalid feature specification"); detached: the options of the detached
-# command (no -s, no -T). The last three are editable in the window and
+# command (no -s, no -T); mem_per_core: the node's memory over its cores, in
+# MB, asked by default (the scheduler's own default can be far less: 1600 on
+# gh200-bxi), until partition_info's table gives it (MpC). Directives,
+# launcher and detached are editable in the window and
 # remembered per partition.
 [partitions.gh200-bxi]
 label = "gh200-bxi — ARM, 288 cœurs"
@@ -91,6 +96,7 @@ directives = """
 """
 launcher = "ccc_mprun -C ccc-rhel9 -n 1 -c 288"
 detached = "-N1 -c 288 -p gh200-bxi -C ccc-rhel9 -Xfirst"
+mem_per_core = 3027
 
 [partitions.milan-bxi]
 label = "milan-bxi — x86, 64 cœurs"
@@ -103,6 +109,7 @@ directives = """
 """
 launcher = ""
 detached = "-N1 -c 64 -p milan-bxi -Xfirst"
+mem_per_core = 1875
 
 # The partitions the connection check reads from partition_info, beside the
 # ones above (which win for a name in both): each gets an entry built from

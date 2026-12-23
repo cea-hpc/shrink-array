@@ -235,6 +235,18 @@ EN = {
         "This compile_all.sh takes one pattern at a time: apply compile_lists.py to tick several.",
     "--target : configurations": "--target: configurations", "--exec : exécutables": "--exec: executables",
     "dossier sans build.ninja": "directory without build.ninja",
+    "Mémoire par cœur": "Memory per core", "fixée dans les directives": "set in the directives",
+    "celle du gestionnaire": "the scheduler's default", " Mo": " MB",
+    "La mémoire demandée par cœur (-M), en Mo. Par défaut toute celle du nœud, lue par "
+    "ccc_mpinfo : sans cette option le gestionnaire en donne moins (la moitié sur gh200-bxi), "
+    "et le job est limité à cette part même si le nœud a de la mémoire libre.\n\n"
+    "Propre à la partition, mémorisée si vous la changez. 0 : celle du gestionnaire. Une "
+    "mémoire écrite dans les directives l'emporte.":
+        "The memory asked for each core (-M), in MB. By default all of the node's, read by "
+        "ccc_mpinfo: without this option the scheduler gives less (half of it on gh200-bxi), and "
+        "the job is limited to that share even if the node has free memory.\n\n"
+        "Per partition, remembered if you change it. 0: the scheduler's default. A memory written "
+        "in the directives wins.",
     "auto (selon la durée)": "auto (from the duration)", "QoS (-Q)": "QoS (-Q)",
     "prioritaire": "higher priority", " (fixée dans les directives)": " (set in the directives)",
     "Lignes #MSUB du script batch (ou options ccc_mprun en mode détaché). Propres à "
@@ -563,6 +575,7 @@ EN_RE = [(re.compile(a), b) for a, b in (
     (r"^(\d+) cœurs dépassent le maximum de la QoS (\S+) sur (\S+) \((\d+)\)$",
      r"\1 cores exceed the maximum of QoS \2 on \3 (\4)"),
     (r"^aucune QoS n'accepte (.+?) sur (\S+)", r"no QoS accepts \1 on \2"), (r" pour (\d+) cores\b", r" for \1 cores"), (r" \(au plus (.+)\)$", r" (\1 at most)"),
+    (r"^soit (\d+) Go par nœud$", r"\1 GB per node"),
     (r"^(\d+) job\(s\) soumis au plus$", r"at most \1 submitted job(s)"),
     (r"(\d+) j (\d\d) h", r"\1 d \2 h"),
     (r"^configurée, (\d+) exécutable\(s\), ", r"configured, \1 executable(s), "),
