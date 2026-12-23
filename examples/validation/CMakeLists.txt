@@ -844,6 +844,22 @@ if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE})
   endif()
 endif()
 
+# --- bit_element_misuse_<variant>: Array<Bit> of zero and zero_any must not compile (BitArray is
+# zero_or_value's). As element_ref_misuse_<n>: the test builds the object target.
+foreach(_vname IN ITEMS zero zero_any)
+  if (TARGET chunk_${_vname}_${CHUNK_DEFAULT_SIZE})
+    string(TOUPPER CHUNK_VARIANT_${_vname} _vmacro)
+    set(_tgt bit_element_misuse_${_vname})
+    add_library(${_tgt} OBJECT EXCLUDE_FROM_ALL bit_element_misuse.cpp)
+    target_link_libraries(${_tgt} PRIVATE chunk_${_vname}_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(${_tgt})
+    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${_tgt})
+    set_tests_properties(${_tgt} PROPERTIES PASS_REGULAR_EXPRESSION "Array<Bit> is not supported"
+                                            RESOURCE_LOCK element_ref_misuse_build LABELS validation)
+  endif()
+endforeach()
+
 # --- fill_range_mt_zero_and_zero_or_value_validation: the two-variant library (CHUNK_VARIANT_ZERO=1;CHUNK_VARIANT_ZERO_OR_VALUE=1,
 # default static size, no OMPT tool -- the harness defines the switch and makes
 # the phase calls, as multi_mat does), zero::Array and zero_or_value::Array in one

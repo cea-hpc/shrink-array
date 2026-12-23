@@ -330,6 +330,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
+  of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
+  message that names `BitArray` (`chunk/bit_array.h`), which is not affected.
 - An array built after `release_chunk_pools()` (static geometry, `zero_or_value` and `zero_any`,
   threaded builds) parks its buffers again: the call destroyed the per-thread lists themselves, and a
   later array's buffers were pushed onto destroyed vectors. The lists now give their storage back and
