@@ -820,6 +820,18 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @brief The owning array's slab-affinity key (0 = shared pool); frozen
     ///        twin on the replay path like chunk_size().
     [[nodiscard]] unsigned int alloc_key() const noexcept;
+    /// @brief Dynamic builds: point the calling thread's allocations and frees at
+    ///        this array's geometry, chunk_size() and alloc_key(), before it
+    ///        materialises or releases a buffer of this chunk (the per-thread
+    ///        values may be another array's). A no-op with a static chunk size.
+    void pin_alloc_geometry() const noexcept
+    {
+        if constexpr (build_config::chunk_dynamic)
+        {
+            shrink_array::set_thread_chunk_size(chunk_size());
+            shrink_array::set_thread_alloc_key(alloc_key());
+        }
+    }
 
     /// @brief Offset of this element within its chunk.
     [[nodiscard]] int get_elem_offset() const noexcept

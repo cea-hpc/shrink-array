@@ -627,11 +627,7 @@ void zero_or_value::Proxy<T>::ensure_writable_storage()
     // Route the materialisation to this array's chunk-size pool. Required:
     // chunk.create_value() allocates at thread_chunk_size, which an unrelated array may
     // have left stale: heap overflow once elem_offset exceeds a smaller allocation.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
 
     // The materialisation sequence of execute_inplace_operation(): keep the two in step.
     if constexpr (chunk_config::use_compression_with_counter && requires { this->set_info_second_value_idx(); })
@@ -795,11 +791,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_ar
 {
     // As ensure_writable_storage(): pin the ambient size to this array's geometry before
     // chunk.create_value().
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
 
     using ComputeType = std::common_type_t<T, U>;
 
@@ -873,11 +865,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::execute_arit
     Lambda   operation)
 {
     // Same rule as ensure_writable_storage(): see that function's comment.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
 
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
@@ -926,11 +914,7 @@ template <typename Lambda>
 void zero_or_value::Proxy<T>::execute_inplace_operation(Lambda operation)
 {
     // Same rule as ensure_writable_storage(): see that function's comment.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
 
     if constexpr (chunk_config::use_compression_with_counter && requires { this->set_info_second_value_idx(); })
     {
@@ -1201,13 +1185,10 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
         restate_counters(first, pending);
         return;
     }
-    // Pin the chunk size before the free chain: get_chunk_allocator() routes by the
+    // Pin the geometry before the free chain: get_chunk_allocator() routes by the
     // ambient thread_chunk_size(), not by the buffer, and a stale one selects the wrong
     // pool, which then removes a node it does not own. Fast-alloc only.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-    }
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.compress_to_constant(0, this->second_index_);
@@ -1229,10 +1210,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
         return;
     }
     // Same rule as manage_full_first_value(): see that function's comment.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-    }
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.compress_to_constant(1, this->second_index_);
@@ -1250,12 +1228,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
 template <typename T>
 void zero_or_value::Proxy<T>::create_value(bool is_second) const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        // Route this (possibly worker-thread) allocation to the pool of THIS array's chunk
-        // size: set the per-thread active size right before materialising.
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-    }
+    // Route this (possibly worker-thread) allocation to the pool of THIS array's chunk
+    // size: set the per-thread active size right before materialising.
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.create_value(is_second, array_info_);

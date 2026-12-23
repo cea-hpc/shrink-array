@@ -851,13 +851,9 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::set_array_id() noexcept
 template <typename T>
 void zero::Proxy<T>::create_value() const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        // Route this (possibly worker-thread) allocation to the allocator
-        // for THIS array's chunk size before materializing.
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    // Route this (possibly worker-thread) allocation to the allocator
+    // for THIS array's chunk size before materializing.
+    this->pin_alloc_geometry();
     chunk_.create_value();
 }
 
@@ -883,11 +879,7 @@ template <typename T>
     {
         if (chunk_.is_not_first_value() && chunk_.is_full_zero(this->chunk_size()))
         {
-            if constexpr (build_config::chunk_dynamic)
-            {
-                shrink_array::set_thread_chunk_size(this->chunk_size());
-                shrink_array::set_thread_alloc_key(this->alloc_key());
-            }
+            this->pin_alloc_geometry();
             this->manage_full_zero();
             return true;
         }
