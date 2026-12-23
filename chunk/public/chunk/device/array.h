@@ -986,22 +986,34 @@ class Array
     PinnedBuffer<unsigned char> pinned_;
     unsigned long long          spare_slots_ = 0; ///< spare_slots_for(the chunks at construction)
     unsigned long long          append_capacity_;
-    unsigned long long          cas_lost_seen_ = 0;        ///< cas_lost when finish() last gave the parked buffers back
-    T                           second_{};                 ///< zero_or_value's second value, T{} while none
-    std::unique_ptr<T[]>        only_host_;                ///< zero_any's CompressOnly list (no std::vector: bool)
-    std::size_t                 only_n_ = 0;               ///< its length (0: none)
-    DeviceBuffer<T>             only_dev_;                 ///< its copy the kernels read (fold_only())
-    DeviceBuffer<unsigned>      appended_;                 ///< Writer::appended, two bits per chunk
-    unsigned long long          appended_total_ = 0;       ///< appended()
-    unsigned long long          appends_lost_   = 0;       ///< writes past the append-buffer, reported by finish_from()
-    unsigned long long          spans_pending_  = 0;       ///< spans_pending()
-    DeviceBuffer<std::int64_t>  late_index_;               ///< keep_late()
-    DeviceBuffer<T>             late_value_;               ///< keep_late()
-    unsigned long long          n_late_ = 0;               ///< entries of late_index_, late_value_
-    DeviceBuffer<unsigned>      born_;                     ///< Writer::born, a bit per chunk (not pattern)
-    unsigned long long          transient_total_  = 0;     ///< transient_chunks()
-    bool                        warned_transient_ = false; ///< this array's warning written
-    unsigned long long          peak_demand_      = 0;     ///< most buffers one phase needed (keep_headroom)
+    unsigned long long          cas_lost_seen_ = 0;  ///< cas_lost when finish() last gave the parked buffers back
+    T                           second_{};           ///< zero_or_value's second value, T{} while none
+    std::unique_ptr<T[]>        only_host_;          ///< zero_any's CompressOnly list (no std::vector: bool)
+    std::size_t                 only_n_ = 0;         ///< its length (0: none)
+    DeviceBuffer<T>             only_dev_;           ///< its copy the kernels read (fold_only())
+    DeviceBuffer<unsigned>      appended_;           ///< Writer::appended, two bits per chunk
+    unsigned long long          appended_total_ = 0; ///< appended()
+    unsigned long long          appends_lost_   = 0; ///< writes past the append-buffer, reported by finish_from()
+    unsigned long long          spans_pending_  = 0; ///< spans_pending()
+    DeviceBuffer<std::int64_t>  late_index_;         ///< keep_late()
+    /// How far a round of replay_appends() went, for a finish() called again after an allocation
+    /// or a growth failed in it: each step changes the append-buffer or reads bits a later step
+    /// clears, and none can run twice. Cleared with the round's entries.
+    struct ReplayProgress
+    {
+        bool                   unpacked = false; ///< unpack_appends ran: the entries are indices
+        DeviceBuffer<unsigned> before;           ///< its output: per entry, the spans failed before it
+        bool                   deduped = false;  ///< the dropped entries are -1
+        unsigned long long     kept    = 0;      ///< the entries the deduplication kept
+    };
+    ReplayProgress         replay_progress_;
+    bool                   late_kept_ = false;        ///< keep_late() listed this phase's late writes: not again
+    DeviceBuffer<T>        late_value_;               ///< keep_late()
+    unsigned long long     n_late_ = 0;               ///< entries of late_index_, late_value_
+    DeviceBuffer<unsigned> born_;                     ///< Writer::born, a bit per chunk (not pattern)
+    unsigned long long     transient_total_  = 0;     ///< transient_chunks()
+    bool                   warned_transient_ = false; ///< this array's warning written
+    unsigned long long     peak_demand_      = 0;     ///< most buffers one phase needed (keep_headroom)
     /// The constructor's arena_buffers: what finish() counts of failed spans at most.
     unsigned long long               first_arena_  = 0;
     unsigned long long               cycle_demand_ = 0;     ///< buffers the phases since the last pass needed
@@ -1281,7 +1293,7 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
         c.n_failed = listed;
         copy(counters_, &c, 1);
     }
-    if (spans != 0 && first.n_append == 0)
+    if (spans != 0 && first.n_append == 0 && !late_kept_)
     {
         keep_late(spans, 0, nullptr);
     }
@@ -1308,13 +1320,18 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
             break;
         }
         const unsigned long long n_spans = c.n_failed;
+        // Pending from here, with f too: the growth or the allocation below may throw, after
+        // the settle above cleared the bits keep_late() read. A finish(f) called again then
+        // listed no late write and dropped the list: the spans went over the assign() calls
+        // that came after them, the older value read back and nothing reported. Pending, the
+        // list is kept, and a new phase is refused until the spans are written.
+        spans_pending_ = n_spans;
         if constexpr (std::is_same_v<F, NoFunction>)
         {
             // Kept in the list for finish(f); the rest of the phase is finished below, and
             // the exception comes at the end. Thrown from here, the lost and parked buffers
             // stayed out of the arena, and nothing stopped a new phase whose finish(f2)
             // would write these spans with f2.
-            spans_pending_ = n_spans;
             break;
         }
         spans_seen += n_spans;
@@ -1338,6 +1355,7 @@ void Array<T, S, V>::finish_from(const WriteCounters& first, const F* f)
     {
         demand += replay_late();
     }
+    late_kept_ = late_kept_ && spans_pending_ != 0; // the next phase lists its own
     if (parked || first.n_failed != 0 || first.n_append != 0)
     {
         reclaim_lost(); // the lost list and the spare slots back to the arena
@@ -1623,14 +1641,15 @@ unsigned long long Array<T, S, V>::replay_appends(unsigned long long spans)
         }
         const auto m = static_cast<std::size_t>(c.n_append);
         appended_total_ += c.n_append;
-        DeviceBuffer<unsigned> before; // per entry, the spans failed before it
-        if (c.n_failed != 0)           // else the entries are their indices
+        DeviceBuffer<unsigned>& before = replay_progress_.before; // per entry, the spans failed before it
+        if (c.n_failed != 0 && !replay_progress_.unpacked)        // else the entries are their indices
         {
             if (spans != 0)
             {
                 before = DeviceBuffer<unsigned>(m);
             }
             kernels::unpack_appends<<<256, 256>>>(append_index_, m, index_bits(), before.get());
+            replay_progress_.unpacked = true; // unpacked twice, an entry lost the spans before it
         }
         if constexpr (S <= kernels::dedup_max_chunk)
         {
@@ -1646,15 +1665,17 @@ unsigned long long Array<T, S, V>::replay_appends(unsigned long long spans)
         copy(val.get(), append_value_, m);
         std::vector<std::size_t> order(m);
         std::iota(order.begin(), order.end(), std::size_t{0});
+        // The entries an earlier attempt of this round dropped (-1) are not entries.
+        std::erase_if(order, [&](std::size_t j) { return idx[j] < 0; });
         std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return idx[a] < idx[b]; });
         std::vector<std::int64_t> last_idx;
         std::vector<std::int64_t> chunks;
         std::vector<std::size_t>  dropped;
         const auto                last_val = std::make_unique_for_overwrite<T[]>(m);
-        for (std::size_t k = 0; k < m; ++k)
+        for (std::size_t k = 0; k < order.size(); ++k)
         {
             const std::size_t j = order[k];
-            if (k + 1 < m && idx[order[k + 1]] == idx[j])
+            if (k + 1 < order.size() && idx[order[k + 1]] == idx[j])
             {
                 dropped.push_back(j);
                 continue; // a later append of the same element
@@ -1673,7 +1694,10 @@ unsigned long long Array<T, S, V>::replay_appends(unsigned long long spans)
                 idx[j] = -1;
             }
             copy(append_index_, idx.data(), m);
-            keep_late(spans, c.n_append, before.get());
+            if (!late_kept_)
+            {
+                keep_late(spans, c.n_append, before.get());
+            }
         }
         kernels::reset_append<<<256, 256>>>(append_index_, m); // before the replay appends again
         reclaim_lost();
@@ -1686,15 +1710,16 @@ unsigned long long Array<T, S, V>::replay_appends(unsigned long long spans)
         {
             grow_arena(needed - free + needed / 8 + 1);
         }
+        const std::size_t                u = last_idx.size();
+        const DeviceBuffer<std::int64_t> d_index(u); // before the count is reset: may throw
+        const DeviceBuffer<T>            d_value(u);
         copy(&c, counters_, 1);
         c.n_append = 0;
         copy(counters_, &c, 1);
+        replay_progress_ = ReplayProgress{};
         // The chunks' bits with the count: the replay's writes of a constant do not append,
         // unless the replay appends again (then the next round).
         zero(appended_.get(), Writer<T, S, V>::note_words(static_cast<std::size_t>(n_chunks_)));
-        const std::size_t                u = last_idx.size();
-        const DeviceBuffer<std::int64_t> d_index(u);
-        const DeviceBuffer<T>            d_value(u);
         copy(d_index.get(), last_idx.data(), u);
         copy(d_value.get(), last_val.get(), u);
         kernels::replay_appends<T, S, V><<<256, 256>>>(make_writer(), d_index.get(), d_value.get(), u);
@@ -1714,6 +1739,7 @@ unsigned long long
 Array<T, S, V>::replay_round_on_device(unsigned long long m, unsigned long long spans, const unsigned* before)
 {
     const auto nc = static_cast<std::size_t>(n_chunks_);
+    if (!replay_progress_.deduped) // twice, the dropped entries (-1) were bucketed as indices
     {
         const DeviceBuffer<unsigned> count(nc);
         const DeviceBuffer<unsigned> start(nc + 1);
@@ -1727,10 +1753,11 @@ Array<T, S, V>::replay_round_on_device(unsigned long long m, unsigned long long 
         const auto blocks = static_cast<unsigned>(n_chunks_ < 4096 ? n_chunks_ : 4096);
         kernels::dedup_appends<S><<<blocks, 256>>>(append_index_, start.get(), bucket.get(), n_chunks_, scratch_);
         synchronize();
+        copy(&replay_progress_.kept, scratch_, 1);
+        replay_progress_.deduped = true;
     }
-    unsigned long long kept = 0;
-    copy(&kept, scratch_, 1);
-    if (spans != 0)
+    const unsigned long long kept = replay_progress_.kept;
+    if (spans != 0 && !late_kept_)
     {
         keep_late(spans, m, before);
     }
@@ -1758,6 +1785,7 @@ Array<T, S, V>::replay_round_on_device(unsigned long long m, unsigned long long 
     copy(&c, counters_, 1);
     c.n_append = 0;
     copy(counters_, &c, 1);
+    replay_progress_ = ReplayProgress{};
     // The chunks' bits with the count: the replay's writes of a constant do not append,
     // unless the replay appends again (then the next round).
     zero(appended_.get(), Writer<T, S, V>::note_words(static_cast<std::size_t>(n_chunks_)));
@@ -1803,7 +1831,8 @@ void Array<T, S, V>::keep_late(unsigned long long spans, unsigned long long appe
         late_value_ = DeviceBuffer<T>(static_cast<std::size_t>(n));
         list(late_index_.get(), late_value_.get());
     }
-    n_late_ = n;
+    n_late_    = n;
+    late_kept_ = true;
 }
 
 /// @details After the spans, every buffer settled: assign() again, the chunks the spans left

@@ -1493,6 +1493,17 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   `operator=(T)`). `Ref` has a copy assignment that reads the element. `kokkos_validation`,
   "wa(i) = wb(i)".
 
+- GPU, audit of the branch: `finish(f)` called again after an allocation or a growth of the arena
+  had failed inside it lost the phase's late writes, the `Writer::assign` calls that came after a
+  failed `Writer::write` span over the same elements. The first call had already unpacked the
+  append-buffer's entries (which say what spans failed before them) or settled the bits the list
+  of late writes is read from; the second listed none, and the spans went over them: 1200
+  elements read the older value, nothing reported, for a failure at 22 of the 23 allocations of
+  the call. A round of the replay now records how far it went (`ReplayProgress`: unpacked,
+  deduplicated, late writes listed) and a second call resumes there; the spans are pending as soon
+  as their rewrite starts, so a new phase is refused until `finish(f)` has written them.
+  `device_resize_validation`, "finish(f) again".
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during

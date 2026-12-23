@@ -51,6 +51,13 @@
  *            this target only): the exception reaches the caller, no block is left
  *            allocated nor given back twice, and an array whose growth failed keeps its
  *            size and elements, and grows on the next call.
+ *          - every allocation of a finish(f) made to fail in turn, then finish(f) again: a
+ *            phase of Writer::write spans on an arena of 4 buffers (60 spans fail), then
+ *            Writer::assign to elements of those spans (late writes: they must read back, not
+ *            the spans' values). The second call writes the spans and keeps the late writes --
+ *            it dropped their list (the first call had settled the bits it is read from, or
+ *            unpacked the append-buffer's entries), and 1200 elements read the spans' values
+ *            with nothing reported.
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -316,8 +323,8 @@ void run_compaction(const char* name)
     const unsigned long long after  = a.arena().buffers();
     // A piece of the range: a 32nd of its reservation (twice the chunks' buffers), rounded up
     // to the granule (DeviceArena::grow_in_place).
-    const std::size_t        reserved = (2 * static_cast<std::size_t>(chunks) * Arr::slot_bytes + gran - 1) / gran * gran;
-    const unsigned long long piece    = (reserved / 32 + gran - 1) / gran * gran / Arr::slot_bytes + 1;
+    const std::size_t reserved     = (2 * static_cast<std::size_t>(chunks) * Arr::slot_bytes + gran - 1) / gran * gran;
+    const unsigned long long piece = (reserved / 32 + gran - 1) / gran * gran / Arr::slot_bytes + 1;
     std::snprintf(line, sizeof line, "shrink_to_fit(): arena %llu -> %llu buffers, %llu in use (range: %s)", before,
                   after, in_use, range ? "yes" : "no");
     expect(wrong(a, mirror) == 0 && in_use == a.materialised() && (!range || after <= in_use + in_use / 8 + piece),
@@ -482,6 +489,107 @@ void run_sizes()
     run<sa::pattern::DeviceArray<int, S>>("pattern");
 }
 
+/// @brief f(i) = 1 + i: a function of i, the same in a span's second pass.
+struct Ramp
+{
+    __device__ double operator()(std::int64_t i) const noexcept
+    {
+        return static_cast<double>(1 + i);
+    }
+};
+
+/// @brief Writer::write of the first half of every chunk, a block a chunk.
+template <unsigned int S>
+__global__ void __launch_bounds__(256) write_halves(sd::Writer<double, S, sd::Variant::zero_any> w, std::int64_t chunks)
+{
+    for (std::int64_t c = blockIdx.x; c < chunks; c += gridDim.x)
+    {
+        w.template write<256>(c, c * S, c * S + S / 2, Ramp{});
+    }
+}
+
+/// @brief Writer::assign of 5 + i to @p per elements of each chunk, three apart.
+template <unsigned int S>
+__global__ void assign_some(sd::Writer<double, S, sd::Variant::zero_any> w, std::int64_t chunks, int per)
+{
+    const std::int64_t stride = static_cast<std::int64_t>(gridDim.x) * blockDim.x;
+    for (std::int64_t k = blockIdx.x * static_cast<std::int64_t>(blockDim.x) + threadIdx.x; k < chunks * per;
+         k += stride)
+    {
+        const std::int64_t i = (k / per) * S + (k % per) * 3;
+        w.assign(i, 5.0 + static_cast<double>(i));
+    }
+}
+
+/// @brief Every allocation of a finish(f) made to fail in turn, then finish(f) again (the
+///        file's details). @p spans_first: the spans' kernel before the assign() calls (late
+///        writes), or after them.
+void run_finish_failures(bool spans_first)
+{
+    constexpr unsigned int S      = 256;
+    constexpr std::int64_t chunks = 64;
+    constexpr std::int64_t n      = chunks * S;
+    constexpr int          per    = 20;
+    using Arr                     = sd::Array<double, S, sd::Variant::zero_any>;
+    std::vector<double> want(static_cast<std::size_t>(n), 0.0);
+    for (std::int64_t c = 0; c < chunks; ++c)
+    {
+        for (std::int64_t i = c * S; i < c * S + S / 2; ++i)
+        {
+            want[static_cast<std::size_t>(i)] = static_cast<double>(1 + i);
+        }
+        for (int k = 0; k < per; ++k)
+        {
+            const std::int64_t i = c * S + k * 3;
+            if (spans_first || i >= c * S + S / 2)
+            {
+                want[static_cast<std::size_t>(i)] = 5.0 + static_cast<double>(i);
+            }
+        }
+    }
+    long long   k   = 0;
+    long        bad = 0;
+    std::string error;
+    for (;; ++k)
+    {
+        Arr a(n, 4, 0.0, 1ULL << 15);
+        if (!spans_first)
+        {
+            assign_some<S><<<8, 256>>>(a.writer(), chunks, per);
+            sd::synchronize();
+        }
+        write_halves<S><<<16, 256>>>(a.writer(), chunks);
+        sd::synchronize();
+        if (spans_first)
+        {
+            assign_some<S><<<8, 256>>>(a.writer(), chunks, per);
+            sd::synchronize();
+        }
+        const bool failed = fails_at(k, [&] { a.template finish<256>(Ramp{}); });
+        if (failed)
+        {
+            try
+            {
+                a.template finish<256>(Ramp{});
+            }
+            catch (const std::exception& e)
+            {
+                error = e.what();
+            }
+        }
+        bad += a.to_host() == want ? 0 : 1;
+        if (!failed || k > 200)
+        {
+            break;
+        }
+    }
+    char line[200];
+    std::snprintf(line, sizeof line, "finish(f), %s: %lld failures, finish(f) again: %ld wrong arrays%s%s",
+                  spans_first ? "spans then assign()" : "assign() then spans", k, bad,
+                  error.empty() ? "" : ", error: ", error.c_str());
+    expect(k > 0 && k <= 200 && bad == 0 && error.empty(), line);
+}
+
 } // namespace
 
 int main()
@@ -500,6 +608,8 @@ int main()
         run_alloc_failures<sa::zero_any::DeviceArray<double, 256>>("zero_any");
         run_alloc_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
         run_alloc_failures<sa::pattern::DeviceArray<int, 256>>("pattern");
+        run_finish_failures(true);
+        run_finish_failures(false);
     }
     catch (const std::exception& e)
     {
