@@ -595,6 +595,7 @@ class LaunchForm:
                                            directive_cores(self.directives.toPlainText()))}
             node_sh = make_node_sh(repo, cwd, cmd, env)
             launcher = nodes["launch"]
+        mem = self.memory_wanted()
         return {
             "mode": mode,
             "run.sh": make_run_sh(repo, cwd, cmd, check, nodes, env),
@@ -602,12 +603,13 @@ class LaunchForm:
             "msub": self.job_directives() if mode == "msub" else "",
             "launcher": "" if nodes else launcher if mode == "msub" else "",
             "launch.sh": make_launch_sh(SITE.detached_options(self.directives.toPlainText(),
-                                                              self.time_s.value(), qname),
+                                                              self.time_s.value(), qname, mem),
                                         after, delay_s, command=DETACHED["command"])
                          if mode == "mprun" else
                          make_local_launch_sh(self.launcher.text().strip(), self.time_s.value(), after, delay_s)
                          if mode == "local" else "",
             "qos": qname or "",
+            "mem": mem,
             "batch": BATCH,
             "after": after, "delay_s": delay_s,
             "name": re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:40],
@@ -620,6 +622,7 @@ class LaunchForm:
                      "repo": self.repo.text().strip(), "time_s": self.time_s.value(),
                      "qos": "" if mode == "local" else qname or qos.explicit_qos(self.job_directives()) or "",
                      "qos_wanted": self.qos.currentData(),
+                     **({"mem_per_core": mem} if mem else {}),
                      "after": after, "delay_s": delay_s,
                      "check_builds": check["mode"] if check else "off",
                      "created": time.strftime("%F %T"),

@@ -156,6 +156,17 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         self.directives.setToolTip("Lignes #MSUB du script batch (ccc_msub) ou options ccc_mprun "
                                    "(mode détaché), propres à la partition et mémorisées.\n"
                                    "-T, -r, -o et -e sont ajoutés d'après le formulaire.")
+        # Memory per core: the whole node's by default (the partition's
+        # mem_per_core); the scheduler gives about half of it on some
+        self.mem = QSpinBox()
+        self.mem.setRange(0, 9999999)
+        self.mem.setSingleStep(100)
+        self.mem.setSuffix(T(" Mo"))
+        self.mem.setSpecialValueText(T("celle du gestionnaire"))
+        self.mem_note = TLabel("")
+        self.mem_row = QHBoxLayout()
+        self.mem_row.addWidget(self.mem)
+        self.mem_row.addWidget(self.mem_note, 1)
         self.repo = QLineEdit(self._mget("repo"))
         self.runs_dir = QLineEdit(self._mget("runs_dir"))
         self.local_dir = QLineEdit(self._get("local_dir"))
@@ -166,6 +177,7 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         where.addRow("Durée max (-T)", self.time_s)
         self.qos_row = qrow
         where.addRow("QoS (-Q)", qrow)
+        where.addRow("Mémoire par cœur", self.mem_row)
         where.addRow("Nœuds", self.nodes_row)
         where.addRow("Démarrage", arow)
         # "Nettoyer les builds…" (builds_panel.py): what the next build re-creates
@@ -428,6 +440,8 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         self.nodes_layout.currentIndexChanged.connect(lambda *_: (self.update_qos(), self.update_preview()))
         self.qos.currentIndexChanged.connect(self.update_qos)
         self.directives.textChanged.connect(self.update_qos)
+        self.directives.textChanged.connect(self.update_memory)
+        self.mem.valueChanged.connect(self.update_memory)
         self.update_qos()
 
         # --- polling: run list every 15 s, the shown log every 2 s
@@ -510,6 +524,7 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         if self._preset_key:
             self.settings.setValue(self._preset_key, self.directives.toPlainText())
             self.settings.setValue(self._launcher_key, self.launcher.text())
+            self.keep_memory()
 
     def closeEvent(self, ev):
         self.save()

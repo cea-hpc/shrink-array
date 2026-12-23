@@ -260,7 +260,7 @@ transmettant les options communes. `--help` donne la liste complète.
 | `--target=<glob>` | seulement les configurations dont le nom correspond (`omp-llvm`, un motif du shell entre apostrophes, ou une liste séparée par des virgules) ; un motif qui ne correspond à rien est une erreur |
 | `--exec=<glob>` | seulement les cibles Ninja correspondantes dans chaque build (`shrink_bench_omp_zero_256`, ou un motif du shell entre apostrophes : ``'shrink_bench_*_zero_256'`` la prend quel que soit le backend), ou une liste séparée par des virgules |
 | `--jobs=<n>` | nombre de configurations compilées en même temps (4 par défaut) ; le budget de cœurs est partagé entre elles (par un jobserver avec ninja 1.13 ou plus, voir plus bas) |
-| `--tmp[=<dir>]` | copier les sources (fichiers suivis et non suivis, pas les ignorés) dans `<dir>/src` et compiler dans `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` par défaut), sans ccache ; les logs sont recopiés dans `$CHUNK_BUILD_ROOT/logs`. Refusé si `<dir>` est un lien, appartient à un autre utilisateur ou est modifiable par d'autres, et avec moins de `CHUNK_TMP_MIN_GB` Go libres (200 par défaut, 0 : pas de contrôle) ; un run complet prend environ 170 Go sur x86. Un tmpfs prend de la mémoire : supprimer `<dir>` à la fin |
+| `--tmp[=<dir>]` | copier les sources (fichiers suivis et non suivis, pas les ignorés) dans `<dir>/src` et compiler dans `<dir>/build` (`${TMPDIR:-/tmp}/shrink-array-$USER` par défaut), sans ccache ; `cc1plus` et `cc1` de GCC sont copiés dans `<dir>/compiler`, dont le noyau ne peut pas jeter les pages quand la mémoire est pleine (`CHUNK_TMP_COMPILER=off` : pas de copie) ; les logs sont recopiés dans `$CHUNK_BUILD_ROOT/logs`. Refusé si `<dir>` est un lien, appartient à un autre utilisateur ou est modifiable par d'autres, et avec moins de `CHUNK_TMP_MIN_GB` Go libres (200 par défaut, 0 : pas de contrôle) ; un run complet prend environ 170 Go sur x86. Un tmpfs prend de la mémoire : supprimer `<dir>` à la fin |
 | `--no-ccache` | configurer chaque build avec `CHUNK_USE_CCACHE=OFF` (`CHUNK_CCACHE=off` fait de même) : un run complet rate presque toujours le cache |
 | `--lto` | optimisation à l'édition de liens (`CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON`) sur les builds optimisés, pas sur les Debug, sanitizer ni nvhpc ; transmis à `compile_all_gnu.sh`. Le réglage reste dans le cache de chaque répertoire de build : donner à un run LTO son propre `CHUNK_BUILD_ROOT` pour garder les builds sans LTO à comparer |
 | `--pgo=<passe>` | optimisation guidée par profil en deux passes sur les mêmes répertoires de build (les builds optimisés, comme `--lto`) : `generate` les instrumente ; lancer leurs exécutables (un run de shrink_bench avec `--iter_max 200` suffit, un run instrumenté est plusieurs fois plus lent en parallèle), qui écrivent les profils dans `<répertoire de build>/pgo-profile` ; `use` recompile avec eux (`CHUNK_PGO`). Donner aussi à ces runs leur propre `CHUNK_BUILD_ROOT` |
@@ -328,6 +328,11 @@ il est plus haut dès le départ aux runs suivants. Le run se termine par une li
 plus grand nombre de compilateurs à la fois et la mémoire libre au plus bas.
 `CHUNK_MEM_RESERVE_MB` est ce qu'il laisse libre (5 % de la mémoire, entre 1 et 8 Go) ;
 `CHUNK_MEM_GATE=off` revient aux seuls budgets, comme sans `python3`.
+Avec des pages de 64 Ko (AArch64), le compteur de mémoire du noyau oublie jusqu'à 2 x cœurs pages par
+cœur pour chaque processus : le contrôle compte alors les pages elles-mêmes (`smaps_rollup`, une fois
+par seconde et par compilateur) et garde ces pics sous des noms à part (`aarch64:<build>`).
+Sous Slurm, la limite de mémoire du job compte aussi, et elle peut être bien plus basse que celle du
+nœud : demander toute la mémoire (`-M 3027`, en Mo par cœur, sur `gh200-bxi`, où le défaut est 1 600).
 Le contrôle réserve à chaque compilateur qui tourne tout ce qu'il doit encore prendre, comme si tous
 atteignaient leur pic en même temps. `CHUNK_MEM_GATE_GROWTH=50` (en pourcentage, de 10 à 100, 100
 par défaut) en réserve la moitié : plus de compilateurs à la fois, au risque de compilateurs tués

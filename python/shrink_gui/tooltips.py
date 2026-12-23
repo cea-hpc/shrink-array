@@ -80,6 +80,11 @@ class Tooltips:
                   "en-têtes précompilés, bibliothèques statiques) ; garde les exécutables. Le "
                   "prochain compile_all.sh recompile tout. « Builds à jour » reconnaît un build "
                   "nettoyé : il le juge sur ses sources jusqu'à sa prochaine compilation.",
+        "mem": "La mémoire demandée par cœur (-M), en Mo. Par défaut toute celle du nœud, lue par "
+               "ccc_mpinfo : sans cette option le gestionnaire en donne moins (la moitié sur gh200-bxi), "
+               "et le job est limité à cette part même si le nœud a de la mémoire libre.\n\n"
+               "Propre à la partition, mémorisée si vous la changez. 0 : celle du gestionnaire. Une "
+               "mémoire écrite dans les directives l'emporte.",
         "directives": "Lignes #MSUB du script batch (ou options ccc_mprun en mode détaché). Propres à "
                       "la partition, mémorisées.\n\n-T, -r, -o et -e sont ajoutés d'après le formulaire.",
         "repo": "Le dépôt shrink-array SUR INTI. Les options sont lues dans ces scripts-là, et c'est "

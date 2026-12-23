@@ -119,7 +119,8 @@ def presets(rows, discovered, known):
         out[name] = {"label": f"{name} — " + ", ".join(bits), "arch": "arm" if is_arm else "x86",
                      "msub": discovered["directives"].format(**fields),
                      "launcher": discovered["launcher"].format(**fields),
-                     "mprun": discovered["detached"].format(**fields), "discovered": True}
+                     "mprun": discovered["detached"].format(**fields),
+                     "mem_per_core": r["mem_per_core"] or 0, "discovered": True}
     return out
 
 
