@@ -754,8 +754,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     }
 
     /**
-     * @brief Compute this element modulo @p operand in place. Integral T only; a
-     *        no-op passthrough (the element unchanged) for non-integral T.
+     * @brief Compute this element modulo @p operand in place. Integral T only
+     *        (ElementModulable).
      * @tparam U Type of the operand.
      * @param operand Modulus. Check builds stop on operand == 0
      *        (internal::check_integer_divisor).
@@ -766,24 +766,17 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
         requires IsCleanCompoundOp<T, U> && ElementModulable<T>
     Proxy operator%=(const U& operand) noexcept
     {
-        if constexpr (std::is_integral_v<T>)
+        internal::check_integer_divisor<T>(operand, "%=");
+        if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
         {
-            internal::check_integer_divisor<T>(operand, "%=");
-            if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
             {
-                if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
-                {
-                    *this = static_cast<T>(static_cast<T>(*this) % divisor);
-                    return *this;
-                }
+                *this = static_cast<T>(static_cast<T>(*this) % divisor);
+                return *this;
             }
-            apply_compound_operation<U>(operand, typename Base::modulo{});
-            return *this;
         }
-        else
-        {
-            return *this;
-        }
+        apply_compound_operation<U>(operand, typename Base::modulo{});
+        return *this;
     }
 
     /**

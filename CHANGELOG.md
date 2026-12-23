@@ -148,6 +148,9 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `a[i] %= m` on an element of a class type that has an `operator%` (a fixed-point or big-integer type)
+  does not compile any more. It compiled and left the element unchanged, with an error on the log for
+  `zero_or_value` and `zero_any`, silently for `zero`. `%=` is for integer elements, as `<<=` and `>>=`.
 - `CHUNK_PMP_SPIN_US` and `CHUNK_PMP_JOIN_US` (std backend) are read as the other variables are: a
   value that is not a whole number (`12x`) is refused with a warning on channel `env` and the default
   kept, where `12x` was taken as 12. The parser (`env_parse.h`) moved to fast_allocators, which uses it

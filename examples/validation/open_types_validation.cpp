@@ -135,6 +135,27 @@ struct Pair16
     std::int16_t b;
 };
 
+/// A residue class with an operator%, as a fixed-point or big-integer type of
+/// an application would have: %= on its array does not compile (ElementModulable
+/// is integral T only), where it used to compile and leave the element unchanged.
+struct Residue
+{
+    bool operator==(const Residue&) const = default;
+
+    Residue operator%(const Residue& m) const
+    {
+        return Residue{m.v != 0 ? v % m.v : v};
+    }
+
+    int v;
+};
+/// `arr[0] %= v` compiles (a concept: a plain requires-expression on these
+/// non-dependent types would be a hard error instead of false).
+template <typename A, typename V>
+concept HasModAssign = requires(A& arr, V operand) { arr[0] %= operand; };
+static_assert(!HasModAssign<Array<Residue>, Residue>, "%= on a class element: refused at compile time");
+static_assert(HasModAssign<Array<int>, int>, "%= on an integer element");
+
 // A multiple of every geometry the harness is built at: a run is a whole
 // number of chunks.
 constexpr long run_len = 4096;
