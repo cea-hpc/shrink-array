@@ -129,11 +129,20 @@ static long check(const Array<int>& arr, int rounds, int who)
     return fails;
 }
 
+// A host `teams` construct (C and D): nvc++ 26.3 accepts `teams` only inside a
+// `target` (NVC++-S-0155). There C runs without a league, and D's child reports
+// NOT AT ONCE, so the parent skips it, as on a runtime that runs teams in turn.
+#if defined(_OPENMP) && !defined(__NVCOMPILER)
+    #define CONCURRENT_TEAMS_HOST_TEAMS 1
+#else
+    #define CONCURRENT_TEAMS_HOST_TEAMS 0
+#endif
+
 /// D, the child: a league of two teams, each writing its own array, held open together.
 [[maybe_unused]] static int run_league(Array<int>& arr, Array<int>& other, int rounds)
 {
     bool together = false;
-#ifdef _OPENMP
+#if CONCURRENT_TEAMS_HOST_TEAMS
     // The first team there waits for the other, 5 s at most, then closes the
     // count (-1): teams run in turn would wait for ever on the latch.
     std::atomic<int>  arrived{0};
@@ -248,7 +257,7 @@ static int run_body(int argc, char** argv)
     // C: a league of one team.
     {
         Array<int> in_league(count);
-#ifdef _OPENMP
+#if CONCURRENT_TEAMS_HOST_TEAMS
     #pragma omp teams num_teams(1) shared(in_league)
 #endif
         phases(in_league, 2, rounds, nullptr);
