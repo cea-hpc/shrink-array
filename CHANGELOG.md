@@ -144,7 +144,11 @@ the tag's checksum to the recipe.
   compression `start()` in 3 given up -- a new test hook, `start_giveup_every`, set with the
   forced deferrals from `CHUNK_TEST_START_GIVEUP_EVERY` / `CHUNK_TEST_FORCE_DEFER_EVERY`. The
   harnesses ran at 8 threads at most, where those give-ups hardly ever happen. A release now
-  runs them on a Grace and a Turin node (docs/contributing.md, section 2).
+  runs them on a Grace and a Turin node (docs/contributing.md, section 2). The harnesses that
+  cannot run with forced deferrals (those a `CHUNK_FORCE_DEFER_EVERY` build runs with the hook
+  off, and `range_counters_validation`) keep the give-ups only. `pool_accounting_validation`
+  and `second_value_reclaim_validation` write whole chunks per thread: at 288 or 640 threads
+  a chunk split between ranks took a buffer twice, or was missed by the pass.
 
 ### Changed
 

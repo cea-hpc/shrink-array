@@ -76,7 +76,7 @@
 //
 // Compile OMP or non-OMP, static or dyn, check. Exit 0 = every count matches.
 
-#include <algorithm>   // std::max
+#include <algorithm>   // std::max, std::min
 #include <array>       // std::array (case 7)
 #include <cstddef>     // std::byte (case 7)
 #include <optional>    // std::optional (case 6: an array destroyed inside a region)
@@ -136,11 +136,27 @@ static void expect(bool ok, const char* what, long got, long want)
 /// Materialise every chunk of @p arr with a value that is neither constant,
 /// on a team of the build's backend (parallel_phase: OpenMP, or the std backend,
 /// where an `omp parallel for` would run on one thread and take the parked
-/// buffers of one rank only), static blocks as `omp for` gives.
+/// buffers of one rank only), static blocks of whole chunks. Blocks of elements
+/// would split a chunk between two ranks whenever the team size does not divide
+/// the chunk grid (288 threads): both ranks then take a buffer for it, the loser
+/// of the race parks its own, and the exact counts below see one buffer more.
 static void materialise_all(Array<double>& arr, long count)
 {
+    const auto csz    = static_cast<long>(arr.chunk_size());
+    const long chunks = (count + csz - 1) / csz;
     parallel_phase(
-        [&] { pmp::current_team().for_static(0L, count, [&](long i) { arr[i] = 1.0 + static_cast<double>(i); }); });
+        [&]
+        {
+            pmp::current_team().for_static(0L, chunks,
+                                           [&](long c)
+                                           {
+                                               const long end = std::min(count, (c + 1) * csz);
+                                               for (long i = c * csz; i < end; ++i)
+                                               {
+                                                   arr[i] = 1.0 + static_cast<double>(i);
+                                               }
+                                           });
+        });
 }
 
 /// Case 7. Two types of one size, as two deferred ops of different element types.
