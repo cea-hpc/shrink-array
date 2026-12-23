@@ -27,15 +27,14 @@
 #include <vector>        // std::vector
 #include <iomanip>       // std::setw, std::hex
 
-#include <string>   // std::string
-#include <stdio.h>  // fileno (POSIX)
-#include <unistd.h> // isatty
+#include <string> // std::string
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 #include "chunk/config.h"                        // build_config::threaded (get_tid)
 #include "chunk/internal/pmp_chunk.h"            // chunk_pmp_team_rank (get_tid)
 #include "chunk/internal/ring_log_debug.h"       // the declarations defined here
 #include "chunk/log.h"                           // CHUNK_LOG
+#include "chunk/internal/term_color.h"           // tc: the colours, empty when stdout is not a terminal
 
 #ifdef CHUNK_RING_LOG_ANY
 
@@ -162,31 +161,31 @@ const char* event_color(EventCode ev)
     switch (ev)
     {
         case EventCode::begin_slow_path:
-            return "\033[36m"; // cyan
+            return tc.cyan;
         case EventCode::end_slow_path:
-            return "\033[32m"; // green
+            return tc.green;
         case EventCode::begin_fast_path:
-            return "\033[33m"; // yellow
+            return tc.yellow;
         case EventCode::end_fast_path:
-            return "\033[90m"; // grey
+            return tc.grey;
         case EventCode::compress_attempt:
-            return "\033[35m"; // magenta
+            return tc.magenta;
         case EventCode::compress_started:
-            return "\033[34m"; // blue
+            return tc.blue;
         case EventCode::compress_aborted:
-            return "\033[31m"; // red
+            return tc.red;
         case EventCode::compress_finished:
-            return "\033[92m"; // light green
+            return tc.light_green;
         case EventCode::policy_begin_write:
-            return "\033[96m"; // light cyan
+            return tc.light_cyan;
         case EventCode::policy_end_write:
-            return "\033[94m"; // light blue
+            return tc.light_blue;
         case EventCode::mark_thread_has_ops:
-            return "\033[93m"; // light yellow
+            return tc.light_yellow;
         case EventCode::clear_thread_has_ops:
-            return "\033[95m"; // light magenta
+            return tc.light_magenta;
         default:
-            return "\033[0m"; // reset
+            return tc.reset;
     }
 }
 
@@ -240,18 +239,17 @@ void dump_ring()
     const uint64_t head  = ring_head.load(std::memory_order_relaxed);
     const uint64_t start = (head > ring_size) ? (head - ring_size) : 0;
 
-    std::cout << "\033[1m---- ring dump (last " << (head - start) << " entries) ----\033[0m\n";
+    std::cout << tc.bold << "---- ring dump (last " << (head - start) << " entries) ----" << tc.reset << "\n";
     for (uint64_t i = start; i < head; ++i)
     {
         const RingEntry& entry = ring_buf()[i & (ring_size - 1)];
         const char*      color = event_color(entry.ev);
         const char*      name  = event_name(entry.ev);
 
-        std::cout << "[" << i << "] tid=" << entry.tid << " ev=" << color << name << "\033[0m"
-                  << " info=" << entry.info << " addr=0x" << std::hex << entry.addr << std::dec << " ts=" << entry.ts
-                  << "\n";
+        std::cout << "[" << i << "] tid=" << entry.tid << " ev=" << color << name << tc.reset << " info=" << entry.info
+                  << " addr=0x" << std::hex << entry.addr << std::dec << " ts=" << entry.ts << "\n";
     }
-    std::cout << "\033[1m---- end ring ----\033[0m\n";
+    std::cout << tc.bold << "---- end ring ----" << tc.reset << "\n";
 }
 
 // Dump the events of one op address. Two passes:
@@ -266,7 +264,8 @@ void dump_ring_for_addr(const void* target)
     const uint64_t head        = ring_head.load(std::memory_order_relaxed);
     const uint64_t start       = (head > ring_size) ? (head - ring_size) : 0;
 
-    std::cout << "\033[1m---- ring dump: EXACT op addr 0x" << std::hex << target_addr << std::dec << " ----\033[0m\n";
+    std::cout << tc.bold << "---- ring dump: EXACT op addr 0x" << std::hex << target_addr << std::dec << " ----"
+              << tc.reset << "\n";
     for (uint64_t i = start; i < head; ++i)
     {
         const RingEntry& entry = ring_buf()[i & (ring_size - 1)];
@@ -278,8 +277,8 @@ void dump_ring_for_addr(const void* target)
                   << " elem_offset=" << entry.info << " addr=0x" << std::hex << entry.addr << std::dec
                   << " ts=" << entry.ts << "\n";
     }
-    std::cout << "\033[1m---- ring dump: block context 0x" << std::hex << (target_addr & bmask) << std::dec
-              << " (other offsets in same slab) ----\033[0m\n";
+    std::cout << tc.bold << "---- ring dump: block context 0x" << std::hex << (target_addr & bmask) << std::dec
+              << " (other offsets in same slab) ----" << tc.reset << "\n";
     for (uint64_t i = start; i < head; ++i)
     {
         const RingEntry& entry = ring_buf()[i & (ring_size - 1)];
@@ -299,7 +298,7 @@ void dump_ring_for_addr(const void* target)
                   << " elem_offset=" << entry.info << " addr=0x" << std::hex << entry.addr << std::dec
                   << " ts=" << entry.ts << "\n";
     }
-    std::cout << "\033[1m---- end ring for addr ----\033[0m\n";
+    std::cout << tc.bold << "---- end ring for addr ----" << tc.reset << "\n";
     std::cout.flush(); // abort() does NOT flush cout -- force it now
     std::fflush(stdout);
 }
@@ -346,9 +345,7 @@ struct Endpoint
 
 bool is_stdout_tty()
 {
-    // Asked once: a function-local static is initialised thread-safely.
-    static const bool cached = isatty(fileno(stdout)) != 0;
-    return cached;
+    return tc.interactive; // term_color.h, asked once at start-up
 }
 
 // Change this to control how often to log in non-TTY mode (percent steps)
