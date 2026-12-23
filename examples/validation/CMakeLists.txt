@@ -416,11 +416,12 @@ set(_validation_no_stress_hooks chunk_exchange_validation region_storage_validat
 # A whole-tree CHUNK_FORCE_DEFER_EVERY=N build also defers writes of the sequential code,
 # which no pass ever does: outside a region nothing marks a chunk, and the end of a region
 # drains the queues. The harnesses below check what such a write postpones (a count of
-# buffers, a raw export, a fold by compress(), a block read with no write queued): they run
+# buffers, a raw export, a fold by compress(), a block read with no write queued, a window
+# analysed after compress()): they run
 # there with the hook off, but where they set it themselves.
 set(_validation_no_forced_defer chunk_exchange_validation region_storage_validation bystander_validation
     zero_or_value_shared_state_validation read_reclaim_validation compress_unqueued_validation
-    alloc_chunk_validation dyn_geometry_validation)
+    alloc_chunk_validation dyn_geometry_validation pool_accounting_validation advisor_edge_validation)
 option(CHUNK_VALIDATION_STRESS "Register the stress tests (label stress): many threads, forced deferrals and give-ups" OFF)
 set(CHUNK_VALIDATION_STRESS_THREADS "32;64" CACHE STRING "Thread counts of the stress tests (CHUNK_VALIDATION_STRESS)")
 
