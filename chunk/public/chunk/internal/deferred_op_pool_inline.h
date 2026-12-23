@@ -209,7 +209,8 @@ template <typename T, fast_alloc::ArenaKind Arena>
 FastAllocatorConcrete<T, Arena>::ByteAlloc& FastAllocatorConcrete<T, Arena>::allocator()
 {
     // T-tagged storage against -fipa-icf folding: see DeferredByteAllocSlot.
-    thread_local DeferredByteAllocSlot<T> slot;
+    // Still usable from a static destructor: see internal::reusable_thread_local().
+    auto& slot = internal::reusable_thread_local<DeferredByteAllocSlot<T>, FastAllocatorConcrete>();
 
     if (!slot.initialized)
     {

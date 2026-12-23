@@ -47,6 +47,7 @@
 #include "chunk/internal/element_access.h" // internal::as_words: Bit chunks are words of bits
 #include "chunk/internal/bit_words.h" // bits::count_ones, bits::scan_words, bits::fill_bit_range(_atomic), bits::store_bit_range_atomic
 #include "chunk/internal/in_t.h"                // InT<T>: the element snapshots
+#include "chunk/internal/immortal.h"            // internal::reusable_thread_local (ThreadBuffer's cache)
 #include "chunk/internal/pmp_chunk.h"           // get_thr_rank_fast
 #include "chunk/internal/chunk_size_policy.h"   // set_thread_chunk_size
 #include "chunk/internal/conditional_counter.h" // CounterValueT
@@ -968,7 +969,8 @@ ThreadBuffer<V, Slot>::ThreadBuffer(unsigned int size)
     {
         return;
     }
-    thread_local Cache cache;
+    // Still usable from a static destructor: see internal::reusable_thread_local().
+    Cache& cache = internal::reusable_thread_local<Cache, ThreadBuffer>();
     if (cache.lent) [[unlikely]]
     {
         own_  = std::make_unique_for_overwrite<V[]>(size);

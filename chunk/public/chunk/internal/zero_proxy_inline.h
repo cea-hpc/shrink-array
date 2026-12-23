@@ -79,74 +79,12 @@ void zero::ProxyFastCompPolicy<Derived, T, false>::manage_full_zero(bool pending
 template <typename T>
 T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
 {
-    if constexpr (chunk_config::use_compression_with_counter)
-    {
-        if (same_value(value, static_cast<T>(Chunk<T>::first_value)))
-        {
-            if (is_not_constant())
-            {
-                // raw-read: serial counter mode (no fast block compression, no concurrent pass)
-                if (!same_value(values_[elem_offset_], Chunk<T>::first_value))
-                {
-                    chunk_.inc_n_val_eq_zero();
-                }
-
-                if (chunk_.is_full_zero(this->chunk_size()))
-                {
-                    this->manage_full_zero(/*pending=*/true);
-                    return vals;
-                }
-            }
-        }
-        // raw-read: serial counter mode (no fast block compression, no concurrent pass)
-        else if (is_not_constant() && same_value(values_[elem_offset_], Chunk<T>::first_value))
-        {
-            chunk_.dec_n_val_eq_zero();
-        }
-    }
-
-    if constexpr (chunk_config::stats)
-    {
-        inc_chunk_write<ChunkType>(value);
-    }
-
+    // Called with fast block compression only (assign_impl()): the serial counter build
+    // keeps its zero count in assign_impl() itself and stores without coming here. The
+    // write is counted by assign_impl() (CHUNK_STATS), which the deferred path shares.
     if (const bool need_alloc = this->is_first_value(vals); need_alloc)
     {
-        // Counter-mode state across the allocation; empty work otherwise.
-        class
-        {
-          public:
-            void capture(const Proxy* proxy) noexcept
-            {
-                if constexpr (chunk_config::use_compression_with_counter)
-                {
-                    was_const = proxy->is_constant();
-                }
-            }
-
-            void apply(const Proxy* proxy, T val)
-            {
-                if constexpr (chunk_config::use_compression_with_counter)
-                {
-                    if (was_const)
-                    {
-                        proxy->chunk_.set_n_val_eq_zero(proxy->chunk_size() - 1);
-                    }
-                    else if (same_value(val, Chunk<T>::first_value))
-                    {
-                        proxy->chunk_.inc_n_val_eq_zero();
-                    }
-                }
-            }
-
-            [[maybe_unused]] bool was_const = false;
-        } state;
-
-        state.capture(this);
-
         create_value();
-
-        state.apply(this, value);
 
         // The one reload: a concurrent writer may have won create_value()'s CAS.
         // Materialised now, so stable until the session ends.

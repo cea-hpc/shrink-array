@@ -38,6 +38,7 @@
 #include <utility>     // std::pair (find_motif)
 #include <vector>      // std::vector (the motif candidates, the scan buffer)
 
+#include "chunk/internal/immortal.h"              // reusable_thread_local (the pass's scratch containers)
 #include "chunk/internal/motif_region.h"          // pattern::MotifRegion
 #include "chunk/internal/relaxed_element.h"       // load_element_acquire (the offset)
 #include "chunk/internal/second_value_registry.h" // SecondValueTraits (the slot type), SecondValueRef
@@ -199,19 +200,17 @@ class Chunk : public zero_any::ChunkImpl<T, Chunk<T>>
     ///        and MotifRegion::find_or_admit() of classify_motif() and compress_to_motif().
     [[nodiscard]] std::pair<const T*, T> find_motif(ChunkElems size);
 
-    // Function-local, not static inline members: with those, GCC 16 may define their
-    // __tls_guard twice in a unit ("redefinition of 'bool __tls_guard'").
+    // reusable_thread_local(): a global array's pass can run from a static destructor, after
+    // the main thread's thread_local destructors (immortal.h).
     /// @brief This thread's pass's motif hits.
     static std::vector<MotifCandidate>& motif_candidates() noexcept
     {
-        thread_local std::vector<MotifCandidate> hits;
-        return hits;
+        return internal::reusable_thread_local<std::vector<MotifCandidate>, Chunk>();
     }
     /// @brief The scan's normalised motif.
     static std::vector<T>& motif_scratch() noexcept
     {
-        thread_local std::vector<T> scratch;
-        return scratch;
+        return internal::reusable_thread_local<std::vector<T>, Chunk>();
     }
 };
 
