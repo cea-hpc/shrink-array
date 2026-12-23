@@ -932,9 +932,10 @@ bool ProxyBase<Derived, T, ChunkT>::write_leaves_zero_alone([[maybe_unused]] con
     // zero_any in every build (their serial builds materialise too); zero with fast block
     // compression only (its serial counter build settles the 0 -> 0 write itself). By
     // chunk type, not the build's variant list: a build may hold several.
-    constexpr bool probe = std::is_same_v<ChunkT, zero_or_value::Chunk<T>> || is_zero_any_family_v<ChunkT> ||
-                           (std::is_same_v<ChunkT, zero::Chunk<T>> && chunk_config::use_fast_block_compression);
-    if constexpr (probe)
+    if constexpr (constexpr bool probe =
+                      std::is_same_v<ChunkT, zero_or_value::Chunk<T>> || is_zero_any_family_v<ChunkT> ||
+                      (std::is_same_v<ChunkT, zero::Chunk<T>> && chunk_config::use_fast_block_compression);
+                  probe)
     {
         // The callers have run reader_sync(): no op on this element is queued, unless one was
         // published on the chunk since. The chunk's own count, not "this thread has ops": an op

@@ -114,6 +114,7 @@ void RechunkSupport<Derived, true>::rechunk_empty(unsigned int old_size, unsigne
             }
             catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): no element lost
             {
+                // the old size without its capacity: the first bad_alloc is rethrown below
             }
             throw;
         }

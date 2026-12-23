@@ -678,8 +678,7 @@ void ReusePools<ChunkT, T>::drain_reuse_list_for_size([[maybe_unused]] unsigned 
                     const std::unique_lock<std::mutex> own(kept.mtx, std::try_to_lock);
                     DrainBuckets                       one_off;
                     DrainBuckets&                      bucket = own.owns_lock() ? kept.bucket : one_off;
-                    const auto                         need   = static_cast<std::size_t>(n_thr);
-                    if (bucket.size() < need)
+                    if (const auto need = static_cast<std::size_t>(n_thr); bucket.size() < need)
                     {
                         bucket.assign(need, std::vector<std::vector<T*>>(need));
                     }
