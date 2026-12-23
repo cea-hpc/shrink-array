@@ -266,9 +266,9 @@ void check_all()
 /// @brief Check 5: the schedule changes after rank 0 has shared its part.
 void check_runtime_schedule()
 {
-    constexpr int    count = 64;
-    const auto       saved = pmp::get_runtime_schedule();
-    std::vector<int> hits(count, 0);
+    constexpr int count = 64;
+    const auto    saved = pmp::get_runtime_schedule();
+    std::vector   hits(count, 0);
     pmp::set_runtime_schedule({.kind = 1, .chunk = 0}); // static
     pmp::team(pmp::Options{.num_threads = 2},
               [&](pmp::Team& team)

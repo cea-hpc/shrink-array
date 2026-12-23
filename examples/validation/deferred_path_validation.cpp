@@ -976,7 +976,7 @@ int run_late_writes([[maybe_unused]] const char* tname, [[maybe_unused]] long co
                 clean = clean && !Manager::any_pending_ops();
                 for (long i = 0; i < count; ++i)
                 {
-                    const T want = static_cast<T>(1 + phase + (late ? i % 7 : 0));
+                    const auto want = static_cast<T>(1 + phase + (late ? i % 7 : 0));
                     bad += view[static_cast<int>(i)] != want ? 1 : 0;
                 }
             }
@@ -1170,7 +1170,7 @@ int run_no_op_writes(const char* tname, bool drained_by_others, Op no_op)
         const unsigned int every      = test_hooks::force_defer_every;
         test_hooks::force_defer_every = 1U;
         Array<T>         arr(1 << 18);
-        const int        size  = static_cast<int>(arr.chunk_size());
+        const auto       size  = static_cast<int>(arr.chunk_size());
         const int        count = (1 << 18) / size; // chunks
         int              team  = 1;
         long             bad   = 0;

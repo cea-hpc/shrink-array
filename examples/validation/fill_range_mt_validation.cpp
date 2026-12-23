@@ -295,8 +295,8 @@ static int run_partial_span_queueing(const char* type)
                 ++bad;
             }
         }
-        const bool compressed_after = !arr.written(last_of_1);
-        if (!materialised_before || !compressed_after || bad != 0)
+        if (const bool compressed_after = !arr.written(last_of_1);
+            !materialised_before || !compressed_after || bad != 0)
         {
             println(
                 "[{}] FAIL partial span of {}: chunk 1 materialised before the fill {}, compressed after {}, {} wrong "
