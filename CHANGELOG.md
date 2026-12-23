@@ -374,6 +374,10 @@ the tag's checksum to the recipe.
   library. The switch defers writes of the sequential code too, which no compression pass does, and
   these tests check what that postpones (a count of buffers, a raw export, a fold by `compress()`).
   They run with the hook off there; `CHUNK_TEST_FORCE_DEFER_EVERY=0` turns it off in such a build.
+- `a[i] + u`, `-`, `*`, `/` and `u + a[i]`, ..., on a non-const array whose element and operand are
+  both small (`char`, `short`, `bool`): the result was cut to the small type (`unsigned char`
+  5 + 254 gave 3, `bool` true + true gave true). It is an `int`, as with plain variables, a const
+  array or two elements. A `T{a[i] + u}` with such a T is now a narrowing, as on a `std::vector`.
 - `transform_ranges_mt()` called from the operation of another `transform_ranges_mt()`, on other
   arrays: the outer call wrote wrong values, or read freed memory. Both used the thread's one
   buffer of the sources; a nested call now has its own.

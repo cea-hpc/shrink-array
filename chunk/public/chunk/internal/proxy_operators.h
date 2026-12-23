@@ -17,11 +17,31 @@
 #pragma once
 
 #include <type_traits> // std::common_type_t
+#include <utility>     // std::declval
 
 #include "chunk/internal/concept_composite_arithmetic.h" // CompositeArithmetic, ScalarArithmetic
 
 namespace shrink_array
 {
+
+namespace internal
+{
+/// @brief The type of `t op u` for op in + - * /: for two arithmetic types the built-in one,
+///        int for two unsigned chars, shorts or bools -- std::common_type_t would keep the small
+///        type and wrap the result.
+template <typename T, typename U>
+struct ScalarOpResult
+{
+    using type = std::common_type_t<T, U>;
+};
+template <ScalarArithmetic T, ScalarArithmetic U>
+struct ScalarOpResult<T, U>
+{
+    using type = decltype(std::declval<T>() + std::declval<U>());
+};
+template <typename T, typename U>
+using ScalarOpResultT = ScalarOpResult<T, U>::type;
+} // namespace internal
 
 // ============================================================================
 // ProxyOperators: Base CRTP class providing all arithmetic operators
@@ -33,7 +53,7 @@ namespace shrink_array
  * @tparam T The underlying value type
  *
  * Binary +, -, *, / between a proxy and a composite (result in U) or a scalar
- * (result in std::common_type_t, to keep precision). Composite and scalar have
+ * (result as built-in `T op U`: internal::ScalarOpResultT). Composite and scalar have
  * separate overloads to avoid ambiguity.
  *
  * @note All operators are constexpr and noexcept where possible
@@ -61,12 +81,12 @@ class ProxyOperators
         return static_cast<T>(lhs) OP rhs;                                                                          \
     }                                                                                                               \
     template <ScalarArithmetic U>                                                                                   \
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator OP(U lhs, const Derived& rhs) noexcept         \
+    [[nodiscard]] friend constexpr internal::ScalarOpResultT<T, U> operator OP(U lhs, const Derived& rhs) noexcept  \
     {                                                                                                               \
         return lhs OP static_cast<T>(rhs);                                                                          \
     }                                                                                                               \
     template <ScalarArithmetic U>                                                                                   \
-    [[nodiscard]] friend constexpr std::common_type_t<T, U> operator OP(const Derived& lhs, U rhs) noexcept         \
+    [[nodiscard]] friend constexpr internal::ScalarOpResultT<T, U> operator OP(const Derived& lhs, U rhs) noexcept  \
     {                                                                                                               \
         return static_cast<T>(lhs) OP rhs;                                                                          \
     }
