@@ -256,6 +256,8 @@ template <typename Derived, typename T, typename ChunkT, bool Enabled>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_compression() noexcept
 {
     // Next to pure readers: the released buffers wait a grace period (read_reclaim.h).
+    // sz_threshold, half the trigger's: one list per second value, and the pass one of them
+    // set off takes the others past half full with it (zero's single list keeps szm).
     const read_reclaim::PassScope pass_scope;
     const int                     szm          = Manager::get_size_max_number_of_chunk_to_check_compress();
     const int                     thr_rank     = get_thr_rank_fast();

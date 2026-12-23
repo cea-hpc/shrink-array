@@ -795,6 +795,9 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const
 
     const auto& vec_tuple = Manager::zero_candidates_thr[thr_rank];
 
+    // The trigger's own threshold (> szm), not zero_any's and zero_or_value's szm / 2: one
+    // list per rank, which only this rank's writes grow, so it is still past szm here.
+    // zero's serial build compresses from its counters and never comes here.
     if (const auto sz_before = static_cast<int>(vec_tuple.size()); Base::should_trigger_compression(sz_before, szm))
     {
         // Drain this rank's deferred ops first: they must be applied before their
@@ -803,6 +806,9 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const
         // run_slow_path(), which skips the backlog drain.
         static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
 
+        // Not what the handshake rests on: start(), in the pass, has its heavy barrier
+        // (dekker::heavy_barrier()) before the writer window, and zero_any and
+        // zero_or_value have no such fence. One per pass.
         std::atomic_thread_fence(std::memory_order_seq_cst);
 
         Chunk<T>::make_block_compression(thr_rank, this->self());

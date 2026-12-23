@@ -284,6 +284,10 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_compression() noexcept
 
     const auto sz_before = static_cast<int>(candidates.size());
 
+    // Half the trigger's threshold (> szm, trigger_compression_if_needed()): a serial build
+    // calls this after every write (proxy_base_inline.h), so this is its threshold, a pass
+    // every szm / 2 candidates (docs/algo_zero_any.md, section 6). Threaded, the list that
+    // marked the rank is past szm already: the same pass as zero's.
     if (const int sz_threshold = szm / 2; sz_before > sz_threshold)
     {
         // Serial builds defer nothing.
