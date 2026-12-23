@@ -471,7 +471,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
     auto&      out        = to_free[bucket_idx];
     // std-alloc (svalloc/malloc) owns each block: queued for the drain. The fast allocator's arena
     // reclaims in bulk: the block leaves the ledger here, or the exit report would list it as parked.
-    const auto screen = [&out](auto& list)
+    const auto screen = [&](auto& list) // not [&out]: unused with the fast allocator (clang warns)
     {
         if constexpr (!build_config::use_fast_alloc)
         {
