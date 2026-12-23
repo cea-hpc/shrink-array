@@ -1534,4 +1534,24 @@ template <typename Derived, typename T, typename ChunkT>
     }
 }
 
+// ---------------------------------------------------------------------------
+// shrink_array::ProxyBase<Derived, T, ChunkT>
+// ---------------------------------------------------------------------------
+
+template <typename Derived, typename T, typename ChunkT>
+template <typename U>
+[[nodiscard]] bool ProxyBase<Derived, T, ChunkT>::is_compound_identity(const U& operand) noexcept
+{
+    if constexpr (requires(const U& u) {
+                      { u == static_cast<BaseT<U>>(1) } -> std::convertible_to<bool>;
+                  })
+    {
+        return static_cast<bool>(operand == static_cast<BaseT<U>>(1));
+    }
+    else
+    {
+        return false;
+    }
+}
+
 } // namespace shrink_array

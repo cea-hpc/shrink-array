@@ -23,6 +23,7 @@
 
 #include <type_traits> // std::is_integral_v, std::is_same_v, std::conditional_t, std::remove_reference_t
 #include <atomic>      // std::atomic
+#include <concepts>    // std::convertible_to (is_compound_identity)
 #include <complex>     // std::complex
 #include <cstdlib>     // std::size_t
 #include <functional>  // std::plus, std::minus, std::multiplies, std::divides
@@ -1006,9 +1007,17 @@ class ProxyBase : public ProxyOperators<Derived, T>,
 
     // *=, /= and %=: the variant's apply_compound_operation(op, operand) does the
     // write; the operand checks and the mixed-type paths are the same for all.
-    /// @brief No `a[i] *= 1` / `a[i] /= 1` shortcut by default: zero writes them
-    ///        through apply_compound_operation(). SecondValueProxyBase sets it.
-    static constexpr bool compound_identity_shortcut = false;
+    /**
+     * @brief Is @p operand 1, so that `*=` and `/=` by it change nothing?
+     * @details False for an operand type that cannot be compared with a 1 of its
+     *          own type (a class with an operator* and no conversion from int):
+     *          the operation then always runs.
+     * @tparam U Type of the operand (a Proxy is compared as its BaseT).
+     * @param operand Multiplier or divisor.
+     * @return true if the operand equals 1.
+     */
+    template <typename U>
+    [[nodiscard]] static bool is_compound_identity(const U& operand) noexcept;
 
     /**
      * @brief Multiply this element by @p operand in place.
@@ -1021,15 +1030,12 @@ class ProxyBase : public ProxyOperators<Derived, T>,
         requires IsCleanCompoundOp<T, U> && ElementMultipliable<T>
     Derived operator*=(const U& operand) noexcept
     {
-        // Multiplying by 1 writes nothing, and reads nothing, where the variant
-        // says so (compound_identity_shortcut). BaseT<U> is the arithmetic type
-        // even if U is a Proxy.
-        if constexpr (Derived::compound_identity_shortcut)
+        // Multiplying by 1 writes nothing, and reads nothing: the returned proxy
+        // is read through read_pure() and its gate. BaseT<U> is the arithmetic
+        // type even if U is a Proxy.
+        if (is_compound_identity(operand))
         {
-            if (operand == static_cast<BaseT<U>>(1))
-            {
-                return derived();
-            }
+            return derived();
         }
 
         derived().template apply_compound_operation<U>(std::multiplies<>{}, operand);
@@ -1071,12 +1077,9 @@ class ProxyBase : public ProxyOperators<Derived, T>,
         }
 
         // Dividing by 1 changes nothing: no write, no read (see operator*=).
-        if constexpr (Derived::compound_identity_shortcut)
+        if (is_compound_identity(operand))
         {
-            if (operand == static_cast<BaseT<U>>(1))
-            {
-                return derived();
-            }
+            return derived();
         }
         derived().template apply_compound_operation<U>(std::divides<>{}, operand);
         return derived();

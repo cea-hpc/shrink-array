@@ -88,11 +88,6 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
         return !is_constant();
     }
 
-    /// @brief `a[i] *= 1` and `a[i] /= 1` write nothing and read nothing
-    ///        (ProxyBase's operator*= and operator/=): the returned proxy is read
-    ///        through read_pure() and its gate.
-    static constexpr bool compound_identity_shortcut = true;
-
   protected:
     /**
      * @brief Construct a proxy for element `elem_offset_` of `chunk_`.

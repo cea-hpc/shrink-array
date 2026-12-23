@@ -156,6 +156,29 @@ concept HasModAssign = requires(A& arr, V operand) { arr[0] %= operand; };
 static_assert(!HasModAssign<Array<Residue>, Residue>, "%= on a class element: refused at compile time");
 static_assert(HasModAssign<Array<int>, int>, "%= on an integer element");
 
+/// A gain with * and / but no conversion from an integer: `a[i] *= g` cannot ask
+/// "is g 1?" (ProxyBase::is_compound_identity()), and still compiles and runs.
+struct Gain
+{
+    constexpr Gain() = default;
+
+    constexpr Gain(double gain, int /*tag: no conversion from a lone number*/) : g(gain) {}
+
+    auto operator<=>(const Gain&) const = default;
+
+    Gain operator*(const Gain& o) const
+    {
+        return Gain{g * o.g, 0};
+    }
+
+    Gain operator/(const Gain& o) const
+    {
+        return Gain{g / o.g, 0};
+    }
+
+    double g = 0.;
+};
+
 // A multiple of every geometry the harness is built at: a run is a whole
 // number of chunks.
 constexpr long run_len = 4096;
@@ -389,9 +412,19 @@ int run(int argc, char** argv)
         std::vector   src(500, Pair16{7, 1});
         Array<Pair16> rng(src.begin(), src.end());
         check(rng.size() == 500 && std::as_const(rng)[499] == Pair16{7, 1}, "(first, last) constructor");
+        // *= and /= on a class element that has no 1 to compare with: the operation runs.
+        Array<Gain> gains(3 * static_cast<long>(grown.chunk_size()));
+        gains[5] = Gain{3., 0};
+        gains[5] *= Gain{4., 0};
+        gains[6] = Gain{3., 0};
+        gains[6] /= Gain{2., 0};
+        gains[7] *= Gain{5., 0}; // on a zero
+        check(std::as_const(gains)[5] == Gain{12., 0} && std::as_const(gains)[6] == Gain{1.5, 0} &&
+                  std::as_const(gains)[7] == Gain{},
+              "*= and /= on a class element with no conversion from 1");
         if (!bad)
         {
-            println("[{}/vector-like on structs] OK: reserve, emplace_back, copy, {{...}}, (first, last)",
+            println("[{}/vector-like on structs] OK: reserve, emplace_back, copy, {{...}}, (first, last), *= /=",
                     variant_name());
         }
         fails += bad ? 1 : 0;
@@ -399,6 +432,7 @@ int run(int argc, char** argv)
         cp.clear();
         cells.clear();
         rng.clear();
+        gains.clear();
     }
 
     // push_back(a(i)) and resize(n, a(i)) past the capacity. a(i) is a reference

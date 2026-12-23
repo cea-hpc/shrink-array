@@ -148,6 +148,9 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `zero`: `a[i] *= 1` and `a[i] /= 1` write nothing, as in `zero_any` and `zero_or_value`: no atomic
+  operation and no deferred op for a value they leave unchanged (`*=` / `/=` / `%=` are written once,
+  in `ProxyBase`).
 - `a[i] %= m` on an element of a class type that has an `operator%` (a fixed-point or big-integer type)
   does not compile any more. It compiled and left the element unchanged, with an error on the log for
   `zero_or_value` and `zero_any`, silently for `zero`. `%=` is for integer elements, as `<<=` and `>>=`.
@@ -355,6 +358,10 @@ the tag's checksum to the recipe.
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.
   `read_reclaim_validation compound` failed on it (its premise) in about 20 % of the runs on a
   loaded GH200.
+- `zero_any`, `zero_or_value`: `a[i] *= g` and `a[i] /= g` did not compile on an element of a class type
+  that has `operator*` / `operator/` but no conversion from an integer: the test "is g 1?" built a `T`
+  from `1`. That test is now made only where it compiles (`ProxyBase::is_compound_identity()`);
+  `open_types_validation` checks it with such a type.
 - `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
   of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
   message that names `BitArray` (`chunk/bit_array.h`), which is not affected.
