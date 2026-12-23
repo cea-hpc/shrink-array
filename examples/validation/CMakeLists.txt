@@ -413,6 +413,14 @@ endif()
 # (they say FAIL premise, or a buffer still held, with no wrong element).
 set(_validation_no_stress_hooks chunk_exchange_validation region_storage_validation bystander_validation
     zero_or_value_shared_state_validation shrink_to_fit_validation read_reclaim_validation)
+# A whole-tree CHUNK_FORCE_DEFER_EVERY=N build also defers writes of the sequential code,
+# which no pass ever does: outside a region nothing marks a chunk, and the end of a region
+# drains the queues. The harnesses below check what such a write postpones (a count of
+# buffers, a raw export, a fold by compress(), a block read with no write queued): they run
+# there with the hook off, but where they set it themselves.
+set(_validation_no_forced_defer chunk_exchange_validation region_storage_validation bystander_validation
+    zero_or_value_shared_state_validation read_reclaim_validation compress_unqueued_validation
+    alloc_chunk_validation dyn_geometry_validation)
 option(CHUNK_VALIDATION_STRESS "Register the stress tests (label stress): many threads, forced deferrals and give-ups" OFF)
 set(CHUNK_VALIDATION_STRESS_THREADS "32;64" CACHE STRING "Thread counts of the stress tests (CHUNK_VALIDATION_STRESS)")
 
@@ -448,9 +456,13 @@ endfunction()
 # A serial build takes the first count only: it has one thread whatever
 # OMP_NUM_THREADS says, the others would run the same test again.
 function(validation_add_test name exe harness nthreads)
+  set(_no_defer "")
+  if (NOT "${CHUNK_FORCE_DEFER_EVERY}" STREQUAL "0" AND harness IN_LIST _validation_no_forced_defer)
+    set(_no_defer CHUNK_TEST_FORCE_DEFER_EVERY=0)
+  endif()
   if (nthreads STREQUAL "")
     add_test(NAME ${name} COMMAND ${exe} ${harness} ${ARGN})
-    set_property(TEST ${name} PROPERTY ENVIRONMENT OMP_NUM_THREADS=8)
+    set_property(TEST ${name} PROPERTY ENVIRONMENT OMP_NUM_THREADS=8 ${_no_defer})
     set_property(TEST ${name} PROPERTY LABELS validation)
   else()
     if (NOT CHUNK_THREADED)
@@ -458,7 +470,7 @@ function(validation_add_test name exe harness nthreads)
     endif()
     foreach(_nthr IN LISTS nthreads)
       add_test(NAME ${name}_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
-      set(_env OMP_NUM_THREADS=${_nthr})
+      set(_env OMP_NUM_THREADS=${_nthr} ${_no_defer})
       set_property(TEST ${name}_${_nthr}thr PROPERTY ENVIRONMENT ${_env})
       set_property(TEST ${name}_${_nthr}thr PROPERTY LABELS validation)
     endforeach()
@@ -469,7 +481,7 @@ function(validation_add_test name exe harness nthreads)
       endif()
       foreach(_nthr IN LISTS _stress_threads)
         add_test(NAME ${name}_stress_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
-        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr})
+        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr} ${_no_defer})
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY LABELS stress)
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
       endforeach()

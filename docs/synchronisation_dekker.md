@@ -356,9 +356,10 @@ triangular deadlock. Both possible merges fail, hence the rule written in
 not counted (only the CHUNK_STATS gate-driver statistic sees them), and such a
 count **must never be waited on**.
 
-`hard_inflight_` is **signed** on purpose: some aborts decrement it twice, and a
-transient value of −1 leaves the `> 0` test false, whereas an unsigned one would jump to 4·10⁹ and
-close the gate forever.
+`hard_inflight_` is **signed** as a precaution: each `start()` that gives up decrements it once,
+and `finish()` runs only after one that succeeded, so it stays ≥ 0. Were it ever miscounted to −1,
+a `> 0` test would stay false, whereas an unsigned one would jump to 4·10⁹ and keep it true
+forever.
 
 **Why the mark is read with *acquire*.** The heavy barrier publishes the **writers'**
 announces to the compressor; it does not push the compressor's mark to a writer

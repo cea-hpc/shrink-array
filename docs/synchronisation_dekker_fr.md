@@ -358,9 +358,10 @@ interblocage en triangle. Les deux fusions possibles échouent, d'où la règle 
 ne sont pas comptés (seule la statistique CHUNK_STATS « gate driver » les voit), et un tel
 compte **ne doit jamais être attendu**.
 
-`hard_inflight_` est **signé** à dessein : certains abandons le décrémentent deux fois, et une
-valeur transitoire de −1 laisse le test `> 0` faux, alors qu'un non signé passerait à 4·10⁹ et
-fermerait la porte pour toujours.
+`hard_inflight_` est **signé** par précaution : chaque `start()` qui abandonne le décrémente une
+seule fois, et `finish()` ne suit qu'un `start()` réussi, donc il reste ≥ 0. Si une erreur de
+compte le menait à −1, un test `> 0` resterait faux, alors qu'un non signé passerait à 4·10⁹ et le
+garderait vrai pour toujours.
 
 **Pourquoi la marque est lue en *acquire*.** La barrière lourde publie les annonces des
 **écrivains** au compresseur ; elle ne pousse pas la marque du compresseur vers un écrivain

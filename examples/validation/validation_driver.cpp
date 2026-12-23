@@ -79,21 +79,25 @@ const char* g_running = nullptr; // the harness name given on the command line, 
 void stress_hooks_from_env()
 {
     namespace hooks = shrink_array::test_hooks;
-    if constexpr (hooks::compiled)
+    if constexpr (hooks::compiled || hooks::force_defer_compiled)
     {
-        const auto rate = [](const char* name)
+        // Unset: the build's own rate stays (CHUNK_FORCE_DEFER_EVERY). 0: off, in such a build too.
+        const auto set_rate = [](unsigned& hook, const char* name)
         {
             const char* value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): main(), before any thread
-            return value == nullptr ? 0U : static_cast<unsigned>(std::strtoul(value, nullptr, 10));
+            if (value == nullptr)
+            {
+                return false;
+            }
+            hook = static_cast<unsigned>(std::strtoul(value, nullptr, 10));
+            return hook != 0;
         };
-        const unsigned defer  = rate("CHUNK_TEST_FORCE_DEFER_EVERY");
-        const unsigned giveup = rate("CHUNK_TEST_START_GIVEUP_EVERY");
-        if (defer == 0 && giveup == 0)
+        const bool defer  = set_rate(hooks::force_defer_every, "CHUNK_TEST_FORCE_DEFER_EVERY");
+        const bool giveup = set_rate(hooks::start_giveup_every, "CHUNK_TEST_START_GIVEUP_EVERY");
+        if (!defer && !giveup)
         {
             return;
         }
-        hooks::force_defer_every  = defer;
-        hooks::start_giveup_every = giveup;
         std::atexit(
             []
             {

@@ -367,6 +367,10 @@ the tag's checksum to the recipe.
   all went to the reuse list of the thread that destroyed it, where the other threads never look:
   they allocated anew at every round. They now go to the thread that will ask for them, at once
   outside a region (OpenMP builds), at the next phase end otherwise. The same for `resize()`.
+- `ctest` in a `CHUNK_FORCE_DEFER_EVERY=N` build: 40 tests failed with no wrong behaviour of the
+  library. The switch defers writes of the sequential code too, which no compression pass does, and
+  these tests check what that postpones (a count of buffers, a raw export, a fold by `compress()`).
+  They run with the hook off there; `CHUNK_TEST_FORCE_DEFER_EVERY=0` turns it off in such a build.
 - `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
   of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
   message that names `BitArray` (`chunk/bit_array.h`), which is not affected.
