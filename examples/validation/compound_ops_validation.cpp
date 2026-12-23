@@ -16,25 +16,29 @@
 
 /**
  * @file compound_ops_validation.cpp
- * @brief `/=` and `%=` on the elements, against a std::vector, and their
- *        divisor check.
+ * @brief The compound operators on the elements, against a std::vector, and
+ *        the divisor check of `/=` and `%=`.
  *
  * @details
  *   - `*=`, `/=`, `%=` read back what a std::vector holds, results landing on
  *     zero included (`4 % 2`, `x * 0`): the chunks that become all zero fold
  *     as on any write. Then `shrink_to_fit()`, read again.
+ *   - `/=`, `%=` on short, unsigned char and char by an int divisor that does
+ *     not fit the element: computed in int, then converted back.
  *   - `+=`, `-=`, `++`, `--`, `|=` on a zero element, then plain writes in
- *     the same chunk that bring every OTHER element back to zero: the chunk
- *     keeps its buffer and the element its value (a serial zero_or_value
- *     without a declared second value counted the element as still zero,
- *     and folded the chunk). And back: the element returns to zero through
- *     the operator, the chunk folds at shrink_to_fit().
+ *     the same chunk that bring every other element back to zero: the chunk
+ *     keeps its buffer and the element its value. And back: the element
+ *     returns to zero through the operator, the chunk folds at
+ *     shrink_to_fit().
  *   - A floating `x /= 0.0` is IEEE (inf), never refused.
  *   - zero_or_value: `set_second_value(T{})` on a fresh array declares nothing (T{}
  *     is already its first constant) and the array reads right.
  *   - Check builds only (build_config::any_check): an integer `/= 0` or
  *     `%= 0` -- undefined behaviour in C++ -- stops the program with an
  *     invariant failure. Each in a child, which re-runs this executable.
+ *
+ *   Every variant and static size, at 1 and 8 threads. Exit status: 0 when
+ *   every check holds, 1 otherwise.
  */
 
 #include <cstdlib>     // std::atoi
@@ -127,12 +131,12 @@ int integer_ops()
     return report("int *= /= %= vs std::vector", bad);
 }
 
-/// `/=` and `%=` on short / unsigned char by an int divisor that does not fit
-/// the element (70000, 65536, -1 on unsigned char ...): the clean int operand
-/// was once converted to the element type first, so `s /= 70000` divided by
-/// 4464 and `s /= 65536` by zero. Built-in semantics expected: computed in
-/// int, then converted back. Serially, then from a team (the write paths of a
-/// region, deferred ones included).
+/// `/=` and `%=` on short / unsigned char / char by an int divisor that does
+/// not fit the element (70000, 65536, -1 on unsigned char ...): built-in
+/// semantics expected, computed in int, then converted back. Converting the
+/// divisor to the element type first would make `s /= 70000` divide by 4464
+/// and `s /= 65536` by zero. Serially, then from a team (@p in_team: the
+/// write paths of a region).
 template <typename T>
 long narrow_divisor_case(const std::vector<int>& divisors, bool in_team)
 {

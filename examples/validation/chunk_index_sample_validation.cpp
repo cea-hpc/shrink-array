@@ -29,8 +29,7 @@
 //
 // Its callers are the residual reports of the compression passes (zero,
 // zero_or_value, zero_any; compress=info, or zero's verbose compress()), which
-// the tests rarely enable: the nightly's coverage report had it at 0 %. Exit
-// status 0 when every check passes.
+// the tests rarely enable. Exit status 0 when every check passes, 1 otherwise.
 
 #include <array>       // std::array
 #include <cstddef>     // std::size_t

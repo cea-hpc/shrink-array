@@ -22,17 +22,17 @@
  * @details The registry of a type is shared by every zero_any::Array<T> and
  *          counted: each array takes a reference, and the last one out frees
  *          the second-value arrays, the segments and the region's pages
- *          (clear_if_last). It then reinstalls an empty segment -- through
- *          init(), which also took a reference. With no array alive the count
- *          went 0 -> 1, the next generation's last one out found 1 left, and
- *          nothing was ever freed again before exit.
+ *          (clear_if_last), then reinstalls an empty segment without taking a
+ *          reference: one taken there, with no array alive, would keep the count
+ *          above 0, and no later generation would be freed before exit.
  *
- *          Three scenarios, on zero_any::Array<double>, each value written over
- *          whole chunks so that it compresses to a registered second value:
+ *          The scenarios, on zero_any::Array<double> but for E to I, each value
+ *          written over whole chunks so that it compresses to a registered
+ *          second value:
  *
  *            A  three generations one after the other, a different value
  *               each: while alive, 1 user and >= 1 entry; once destroyed,
- *               0 users and 0 entries -- every time (the second failed);
+ *               0 users and 0 entries -- every time;
  *            B  overlap: an outer array alive across an inner one's life.
  *               The inner one's teardown must free NOTHING (2 -> 1 user, the
  *               outer value still registered and still read back); the
@@ -41,28 +41,29 @@
  *               works (values compress, read back, and are freed again);
  *            D  under a lowered identifier limit (a child process), more
  *               distinct values than identifiers: the chunks past the limit
- *               stay materialised, the values right, the run goes on;
+ *               stay materialised, the values right, the run goes on, and the
+ *               library warns twice (when it happens, and at the registry's end);
  *            E  on zero_any::Array<std::complex<double>>, 200 constants that
  *               share their first 8 bytes (the real part): the index tells
  *               them apart (not degraded), and every value reads back. A hash
- *               of the first 8 bytes only piles them on one probe sequence,
- *               degrades the index and doubles its table at every further
- *               publication, to bad_alloc;
+ *               of the first 8 bytes only would pile them on one probe sequence
+ *               and degrade the index (lookups by a scan of the registry,
+ *               reclaims refused);
  *            F  the same on an aggregate declared with CHUNK_VALUE_IDENTITY
  *               (two doubles, the first the same): hashed member by member;
  *            G  the same on long double, constants one epsilon apart: the same
  *               double, so a hash through double piles them up;
  *            H  the same on an aggregate of two integers that declares no
- *               identity: no padding, hashed byte by byte.
- *            I  equal aggregates whose padding differs hash alike.
+ *               identity: no padding, hashed byte by byte;
+ *            I  equal aggregates whose padding differs hash alike (where the
+ *               compiler has __builtin_clear_padding).
  *
- *          Every value is also read back after each phase.
+ *          The phase brackets as mark_path_validation: begin/finalize where the
+ *          program makes the phase calls, and without OpenMP a
+ *          make_block_compression() after them.
  *
- *          The phase brackets as mark_path_validation: begin/finalize when
- *          there is no OMPT tool, and in a serial build the writers' pass
- *          (make_block_compression) the harness runs itself.
- *
- *          Usage: second_value_registry_validation [chunks]
+ *          Usage: second_value_registry_validation [chunks] (16 by default).
+ *          Exit 0 when every check holds, 1 otherwise.
  */
 
 #include <complex> // std::complex
@@ -130,7 +131,9 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Serial zero_any has no between-region pass: run the writers' pass.
+    validation::pass_of_aggressive_mode();
+    // Without OpenMP: what is still queued, folded in every mode (finalize_parallel_phase()
+    // compresses nothing under CHUNK_AGGRESSIVE_COMPRESSION).
     if constexpr (!build_config::use_openmp)
     {
         A::make_block_compression();

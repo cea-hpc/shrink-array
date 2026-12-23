@@ -41,6 +41,8 @@
 #include <thread>       // std::jthread, std::this_thread::sleep_for
 #include <unistd.h>     // sysconf(_SC_PAGESIZE)
 
+#include "chunk/internal/atomic_fetch_max.h" // atomic_fetch_max_relaxed (the peak)
+
 namespace shrink_array
 {
 
@@ -126,11 +128,7 @@ class RssPeakSampler
     /// @brief Fold in a sample taken elsewhere.
     void note(long kib) noexcept
     {
-        long cur = peak_.load(std::memory_order_relaxed);
-        while (kib > cur && !peak_.compare_exchange_weak(cur, kib, std::memory_order_relaxed))
-        {
-            // a failed compare_exchange_weak reloaded cur: retry
-        }
+        atomic_fetch_max_relaxed(peak_, kib);
     }
     /// @brief Largest sample so far, in KiB (0 before the first one).
     [[nodiscard]] long peak_kib() const noexcept

@@ -152,6 +152,17 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- `zero`: `a[i] *= 1` and `a[i] /= 1` write nothing, as in `zero_any` and `zero_or_value`: no atomic
+  operation and no deferred op for a value they leave unchanged (`*=` / `/=` / `%=` are written once,
+  in `ProxyBase`).
+- `a[i] %= m` on an element of a class type that has an `operator%` (a fixed-point or big-integer type)
+  does not compile any more. It compiled and left the element unchanged, with an error on the log for
+  `zero_or_value` and `zero_any`, silently for `zero`. `%=` is for integer elements, as `<<=` and `>>=`.
+- `CHUNK_PMP_SPIN_US` and `CHUNK_PMP_JOIN_US` (std backend) are read as the other variables are: a
+  value that is not a whole number (`12x`) is refused with a warning on channel `env` and the default
+  kept, where `12x` was taken as 12. The parser (`env_parse.h`) moved to fast_allocators, which uses it
+  for these and for `CHUNK_RECLAIM_THREADS`; chunk's `shrink_array::env_number` and the others are
+  unchanged.
 - `compile_all.sh --exec="*int64*"` builds the 64-bit-index benches in `omp-gnu-region-end`
   (`CHUNK_PHASES=between`) too; without `--exec` that configuration builds its three benches, as before.
 - `zero`, `zero_or_value`: the registry of the live arrays is a hash map, no longer walked whole
@@ -331,9 +342,100 @@ the tag's checksum to the recipe.
   compile-time constant: private since the interface freeze, no call site in the tree could reach
   them. An array's own `set_chunk_size()` (an empty array's geometry) is another method, untouched.
   Not an interface change: the names were not public.
+- Dead code, no caller in the tree: `Runtime::get_chunk_size()`, `get_modulo_chunk()` and
+  `get_block_size()` (private), `ArrayChunkBase::chunk_modulo()`,
+  `zero::Proxy::create_value(bool)`, `TCSlabPool::advise_recycled_slabs()` (chunk calls the
+  arena's `advise_recycled()` itself), and the ring-log events `lambda_async_assign` and
+  `store_value`, never logged.
+- Four one-use internal headers: `map_helper.h` (`zero_or_value_pointer_map.h` names
+  `std::map<T, int, ValueLess<T>>` itself), `next_power_of_2.h` (`std::bit_ceil`), `int_alloc.h`
+  (`svalloc` / `svfree` and their aligned forms) and `pmp_alloc.h`, whose
+  `FAST_ALLOC_PMP_MAX_THREADS`, `FAST_ALLOC_PMP_THREAD_RANK` and
+  `FAST_ALLOC_PMP_IN_PARALLEL_REGION` forwarded to `pmp::max_threads()`, `pmp::thread_rank()` and
+  `pmp::in_parallel()`, which return the same 1 / 0 / false in a serial build. Installed but
+  internal: not an interface change.
 
 ### Fixed
 
+- `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
+  being in progress, was never asked again once every constant chunk was in the candidate list: the
+  region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.
+  `read_reclaim_validation compound` failed on it (its premise) in about 20 % of the runs on a
+  loaded GH200.
+- `zero_any`, `zero_or_value`: `a[i] *= g` and `a[i] /= g` did not compile on an element of a class type
+  that has `operator*` / `operator/` but no conversion from an integer: the test "is g 1?" built a `T`
+  from `1`. That test is now made only where it compiles (`ProxyBase::is_compound_identity()`);
+  `open_types_validation` checks it with such a type.
+- A loop that builds and destroys arrays no longer grows without bound (threaded builds). The
+  buffers of an array of at most 500 chunks, or of any array destroyed by one thread of a region,
+  all went to the reuse list of the thread that destroyed it, where the other threads never look:
+  they allocated anew at every round. They now go to the thread that will ask for them, at once
+  outside a region (OpenMP builds), at the next phase end otherwise. The same for `resize()`.
+- `CHUNK_AGGRESSIVE_COMPRESSION=1`: `compress_all()`, and `zero_or_value::Array::compress()` outside
+  a region, compress the queued chunks as documented. They left them, as the end of a phase does in
+  this mode; the two other variants' `compress()` did not.
+- `ctest` in a `CHUNK_FORCE_DEFER_EVERY=N` build: 40 tests failed with no wrong behaviour of the
+  library. The switch defers writes of the sequential code too, which no compression pass does, and
+  these tests check what that postpones (a count of buffers, a raw export, a fold by `compress()`).
+  They run with the hook off there; `CHUNK_TEST_FORCE_DEFER_EVERY=0` turns it off in such a build.
+- `a[i] + u`, `-`, `*`, `/` and `u + a[i]`, ..., on a non-const array whose element and operand are
+  both small (`char`, `short`, `bool`): the result was cut to the small type (`unsigned char`
+  5 + 254 gave 3, `bool` true + true gave true). It is an `int`, as with plain variables, a const
+  array or two elements. A `T{a[i] + u}` with such a T is now a narrowing, as on a `std::vector`.
+- `transform_ranges_mt()` called from the operation of another `transform_ranges_mt()`, on other
+  arrays: the outer call wrote wrong values, or read freed memory. Both used the thread's one
+  buffer of the sources; a nested call now has its own.
+- Check builds: iterating over a chunk that holds a deferred write, from several threads at once,
+  could stop the program ("a write was deferred onto chunk ... during the iteration") although the
+  write had been applied: the thread that applied it lowered the chunk's count after releasing the
+  queue. Release builds only walked the queues once more.
+- A write could be lost: a thread's deferred write to an element, then the chunk's constant
+  written over it by the same thread (`a[i] = 0`, `fill_range_mt()`), while another thread read
+  another element of the chunk. The constant was skipped as already there when that read applied the
+  deferred write between the two looks of the test. A window of a few nanoseconds; found by reading,
+  shown with a delay in the window. Every variant, threaded builds that compress during the regions.
+- A program that includes only `chunk/zero_or_value_array.h` compiles again in a check build with the
+  dynamic geometry: `range_ops.h` called a function declared after it.
+- `zero_or_value::Array::compress()` called by the team inside a region: a thread already back from the
+  call and reading the array could get a value of another array. The buffers of the chunks it compressed
+  were released without waiting for the readers, as the other passes do.
+- `zero::Array::resize()` to a smaller size ending inside a chunk: the elements past the new size go
+  back to zero in that chunk's buffer. They kept the chunk materialised when all its elements were zero
+  again (one buffer per array shrunk; the values read were right).
+- `zero_any::Array::reclaim_second_values()` out of memory: `std::bad_alloc` leaves the registry as it
+  was. Identifiers were freed twice at the next call, and chunks then read the value of others.
+- A global `zero_any::Array` (or `pattern::Array`) filled after its construction reads its values during
+  the static destruction: its chunks compressed to a second value read 0.
+- `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
+  of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
+  message that names `BitArray` (`chunk/bit_array.h`), which is not affected.
+- `zero_or_value::Array::set_second_value()` that runs out of memory: the array keeps its old second
+  value, and the call can be made again. The new value could stay half registered: `second_value()`
+  gave it although the call had failed, and no array declaring it compressed its chunks any more,
+  for the rest of the program. A `zero_or_value` array whose construction ran out of memory could
+  also make a later one crash.
+- An array built after `release_chunk_pools()` (static geometry, `zero_or_value` and `zero_any`,
+  threaded builds) parks its buffers again: the call destroyed the per-thread lists themselves, and a
+  later array's buffers were pushed onto destroyed vectors. The lists now give their storage back and
+  stay usable.
+- Registering more than 64 (variant, element type) pairs: the larger table of managers is owned
+  before it is published. An allocation failure at that point left the readers a freed table.
+- A large array destroyed inside a parallel region (dynamic geometry, its own allocators) no longer
+  leaves its set of allocators and reuse lists registered for the life of the process: the set is
+  destroyed at the next array destruction or re-chunk outside a region.
+- A `zero::Array` that owns its allocators (a large array in a dynamic-geometry build) takes back the
+  buffers its compressions release. They were parked on the shared list of the size, where the array
+  never looks: each chunk written again after a compression took a new block and left the old one
+  parked (six times the buffers after six rounds in `pool_accounting_validation`).
+- Dynamic geometry: building a `BitArray` no longer changes the process-wide chunk size for the time
+  of its construction. An array another thread of the region built at that moment was born with
+  chunks 8 times larger, or with a size and an index split that did not match. A birth size no array
+  has used yet is no longer registered from inside a region either (the tables it writes are read
+  by the other threads): the `BitArray` is born at the process-wide size there, and
+  `set_chunk_size()` refuses such a size there with a warning.
+- Threaded builds: `need_load_balance_reuse_list()` no longer answers true when fewer buffers are
+  parked than there are ranks, where `load_balance_reuse_list()` does nothing, nor right after a balance that left the remainder of
+  the division on one rank.
 - Destroying a `zero_any::Array` no longer empties the candidate lists of the `zero_or_value` arrays
   of the program: their queued chunks were scanned, left as they were, and never compressed by
   `compress_all()` or a phase end afterwards. Threaded builds without OMPT.
@@ -358,10 +460,27 @@ the tag's checksum to the recipe.
 - `ChunkSizeAdvisor`: a candidate chunk that would hold -0.0 beside +0.0 is no longer forecast as
   compressed, and one full of the same NaN is. The advisor compared with `==`, a compression
   compares the bits.
+- `examples/multi_mat/manage_ompt.cpp`, the OMPT tool given as a model: a nested region of several
+  threads that never touches the arrays (a solver's inner team) no longer stops the program. The
+  tool also clears the cached rank at the end of a region, as the library's.
+- Serial builds: an element type so large that a chunk's buffer does not fit in the allocation block
+  (2 MiB after `Runtime::init(false)`, 15 MiB otherwise) no longer stops the program at the first
+  write. The slabs grow to hold it, as in threaded builds. `alloc_chunk_validation` covers it.
+- `fast_alloc::SlabArena::resident_bytes()`, which is `noexcept`, no longer allocates memory: out of
+  memory, it ended the program without a message.
+- shrink_bench: the reference files of the `double` arrays are removed after the tests with the
+  others; `--read_trace` reads back the trace of a `bool` array; the compression audit of the `zero`
+  and `zero_any` builds, run inside a parallel region, did not look for the uniform chunks that no
+  write had queued.
 - `Runtime::init()` no longer warns that "chunk sizes can't be larger than one page": it compared a
   number of elements to bytes, and a type's slabs always hold its largest buffer.
 - `Runtime::force_compression()`: a thread reading while it ran could get a value the element
+  never held. The buffers it releases now wait for the readers; with `CHUNK_PHASES=between` it
+  does nothing inside a region, as `compress_all()`.
   never held (audit C4). The buffers it releases now wait for the readers.
+- Threaded builds: a thread that ends gives its reader slot back (`CHUNK_READ_RECLAIM_SLOTS`, 1,024).
+  A program that had created more reading threads than that over its run, the std backend's or its
+  own, sent every later one through a shared counter, on which a compression pass could wait long.
 - Threaded builds: a compound write that changes nothing (`a[i] += 0` on a zero) no longer gives a
   compressed chunk a buffer because the thread has, or had, a deferred write on another chunk.
   `compress_all()` did not free these buffers, only `a.compress()` did.
@@ -2087,7 +2206,7 @@ fast_allocators is 2.5.0.
   no-op): 2.56 M doubles, 1 thread, a source equal to the chunk's constant
   3.5-7.4 -> 0.7 ns per element (v1 at first_value, Chunk2 at either
   constant). `internal::held_constant()` gives the constant of a compressed
-  v1 / Chunk2 chunk (`holds_constant()` is built on it).
+  v1 / Chunk2 chunk.
   `copy_range_constant_validation`: cases `same-first`, `same-part`,
   `same-second` and `prefix`, the materialised chunks checked on every
   variant.

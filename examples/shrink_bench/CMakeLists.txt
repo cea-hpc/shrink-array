@@ -188,7 +188,7 @@ endfunction()
 # way, both live side by side.
 #
 # NOT registered with ctest: these are perf instruments first. --mode check
-# works on them, against the data_array* files of vector_check (32-bit) or
+# works on them, against the data_arr* files of vector_check (32-bit) or
 # vector_int64_check (past 2^31 - 1 elements) of the
 # same configuration (element values, independent of Int);
 # python/bench_and_test.py runs a few such checks.
@@ -383,7 +383,7 @@ endif ()
 # --- Tests: register the check declinations of each variant ---
 # The static sizes, whether or not the _dyn libraries are built.
 #
-# The check runs compare against the reference files (data_array*) that
+# The check runs compare against the reference files (data_arr*) that
 # shrink_bench_<backend>_vector_check writes -- relative paths, in the working directory
 # every test here shares (this build dir). So:
 #  - vector_check is the SETUP of fixture shrink_bench_oracle and every check

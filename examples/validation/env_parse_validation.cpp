@@ -31,8 +31,7 @@
 //      the general channel;
 //   5. env_flag: unset, empty and a leading '0' are false, anything else true.
 //
-// The nightly's coverage report had every refusal of this header at 0 %: the
-// programs only ever met valid values. Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 
 #include <stdlib.h>    // setenv, unsetenv (POSIX: <cstdlib> need not declare them)
 #include <string>      // std::string

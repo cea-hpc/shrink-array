@@ -287,6 +287,10 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_compression() noexcept
 
     const auto sz_before = static_cast<int>(candidates.size());
 
+    // Half the trigger's threshold (> szm, trigger_compression_if_needed()): a serial build
+    // calls this after every write (proxy_base_inline.h), so this is its threshold, a pass
+    // every szm / 2 candidates (docs/algo_zero_any.md, section 6). Threaded, the list that
+    // marked the rank is past szm already: the same pass as zero's.
     if (const int sz_threshold = szm / 2; sz_before > sz_threshold)
     {
         // Serial builds defer nothing.
@@ -297,11 +301,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::perform_compression() noexcept
 
         // free_values picks its allocator from thread_chunk_size: pin it to THIS chunk, or
         // the block is freed into the wrong-size slab (fast-alloc).
-        if constexpr (build_config::chunk_dynamic)
-        {
-            shrink_array::set_thread_chunk_size(this->chunk_size());
-            shrink_array::set_thread_alloc_key(this->alloc_key());
-        }
+        this->pin_alloc_geometry();
         ChunkT::make_block_compression(thr_rank, static_cast<Derived*>(this));
     }
     // Cleared whether or not there was work: inside the `if`, a list drained meanwhile
@@ -329,8 +329,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
                 CHUNK_LOG(debug, rechunk, "ensure_writable_storage: used={} live={} frozen={}", used, live, frozen);
             }
         }
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
+        this->pin_alloc_geometry();
     }
     const bool is_second = is_second_value();
 
@@ -349,11 +348,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::ensure_writable_storage()
 
     // Allocate from THIS array's chunk-size pool: the per-thread size may be stale, and
     // a smaller buffer overflows. ProxyImpl::create_value() does the same.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
 
     if constexpr (is_not_bool)
     {
@@ -395,11 +390,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::ensure_writable
     const bool is_second = proxy.is_second_value();
 
     // THIS array's chunk-size pool: see ensure_writable_storage() above.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(proxy.chunk_size());
-        shrink_array::set_thread_alloc_key(proxy.alloc_key());
-    }
+    proxy.pin_alloc_geometry();
 
     if constexpr (is_not_bool)
     {
@@ -888,11 +879,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_arithmetic_compound_operat
 {
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(self.chunk_size());
-        shrink_array::set_thread_alloc_key(self.alloc_key());
-    }
+    self.pin_alloc_geometry();
 
     // A motif chunk (pattern) counts as compressed to its OFFSET: without materialising
     // first, a result equal to the offset would drop the write. No pass can compress it
@@ -984,11 +971,7 @@ void zero_any::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_arithme
 
         // create_value below must allocate at THIS op's frozen geometry, or the store
         // overflows the buffer.
-        if constexpr (build_config::chunk_dynamic)
-        {
-            shrink_array::set_thread_chunk_size(proxy.chunk_size());
-            shrink_array::set_thread_alloc_key(proxy.alloc_key());
-        }
+        proxy.pin_alloc_geometry();
 
         // A motif chunk (pattern): materialise first, else the branches below would take
         // its offset for a constant.
@@ -1565,12 +1548,8 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::clear_chunk_tables(int array_id)
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> second_value_slot) const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        // Pin the active size to THIS array so that any worker allocates from the right pool.
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    // Pin the active size to THIS array so that any worker allocates from the right pool.
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.create_value(is_second_value(), second_value_slot);
@@ -1584,11 +1563,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value(SecondValueRef<T> sec
 template <typename T, typename Derived, typename ChunkT>
 void zero_any::ProxyImpl<T, Derived, ChunkT>::create_value_bool() const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
     if constexpr (is_bool)
     {
         chunk_.create_value_bool(is_second_value());

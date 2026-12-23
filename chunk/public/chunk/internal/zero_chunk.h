@@ -76,7 +76,7 @@ struct ChunkPoolParallelInterface<true, Registry>
     static void load_balance_reuse_list();
     /// @brief Empty every type's per-rank free-block lists.
     static void clear_all_reuse_lists();
-    /// @brief Release the per-rank list containers themselves.
+    /// @brief Give back the storage of the per-rank lists; they stay usable.
     static void delete_list_block_chunk_free_itself();
     /// @brief No-op: a threaded build releases through the per-rank pair above.
     static void delete_chunk_allocator() {}

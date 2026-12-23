@@ -38,7 +38,12 @@
 // allocator that handed it out. Pointers are only compared, never followed, so
 // a wrong geometry fails the check instead of crashing on it.
 //
-// Exit 0 = every check holds.
+// Then, alone: a 4 GiB slab of 1-byte elements has a positive capacity;
+// TCTypeAllocator counts its footprint in bytes; the arena logs outside its
+// lock, so that a program's sink may call it.
+//
+// OpenMP builds with the fast allocators only (CMakeLists.txt). Exit 0 = every
+// check holds, 1 otherwise.
 
 #include <unistd.h> // alarm (a deadlock ends the test)
 #include <array>    // std::array
@@ -57,7 +62,7 @@ using shrink_array::println;
 namespace
 {
 
-/// What printf's %p printed (glibc): "(nil)" for a null pointer, 0x... otherwise.
+/// "(nil)" for a null pointer, 0x... otherwise.
 std::string ptr_text(const void* ptr)
 {
     return ptr ? std::format("{}", ptr) : std::string("(nil)");
@@ -181,11 +186,12 @@ int main()
 {
     println("=== slab_geometry_validation ===");
     int fails = 0;
-    // 1.875 MiB per rank (15 MiB / 8, one thread) -> 2 MiB slabs: 64 and 128
-    // bools as bits (8 and 16 bytes), and as bytes (64 and 128).
+    // 1.875 MiB (Runtime::init(true) at one thread: 15 MiB, an eighth of it for a
+    // 1-byte type) -> 2 MiB slabs: 64 and 128 bools as bits (8 and 16 bytes), and
+    // as bytes (64 and 128).
     fails += check_pair(8, 16, std::uintptr_t{15} * 1024 * 1024 / 8);
     fails += check_pair(64, 128, std::uintptr_t{15} * 1024 * 1024 / 8);
-    // The 240 KiB floor of a large team.
+    // Runtime::init()'s floor, reached with a large team.
     fails += check_pair(8, 16, std::uintptr_t{240} * 1024);
     fails += check_huge_slab();
     fails += check_footprint_bytes();

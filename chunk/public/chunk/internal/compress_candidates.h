@@ -62,10 +62,10 @@ class CompressCandidates
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
     static constexpr bool is_not_bool = !is_bool;
 
-    /// @brief Compress every compressible chunk of this type now, ignoring the
-    ///        candidate lists (TypeState::force_compress_all).
+    /// @brief Compress the calling rank's queued candidates of this type now
+    ///        (TypeState::force_compress_all).
     static void force_compress();
-    /// @brief Size the per-rank candidate lists to the team
+    /// @brief Size the per-rank candidate lists to the thread capacity
     ///        (TypeState::resize_candidate_lists).
     static void resize_lists();
     /// @brief Does any of the @p n_thr per-rank candidate lists hold a chunk?
@@ -219,11 +219,6 @@ class CompressCandidates
         const auto it       = by_value.find(key);
         return it != by_value.end() ? it->second.get() : nullptr;
     }
-    /// @brief zero_or_value: per rank, one list per second-value index, copied by
-    ///        zero_or_value::Array into zero_or_value_candidates_map_thr when it
-    ///        registers a second value.
-    static inline constinit internal::Immortal<ZeroOrValueCompThr<ChunkT, T>> zero_or_value_candidates_thr_storage_{};
-    static ZeroOrValueCompThr<ChunkT, T>& zero_or_value_candidates_thr; // defined below the class (nvc++)
     /// @brief zero_any's per-rank candidate lists.
     static inline constinit internal::Immortal<ZeroAnyCompThr<ChunkT, T>> zero_any_candidates_thr_storage_{};
     static ZeroAnyCompThr<ChunkT, T>& zero_any_candidates_thr; // defined below the class (nvc++)
@@ -242,9 +237,6 @@ ZeroComp<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_candidates =
 template <template <typename> class ChunkT, typename T>
 ZeroOrValueCompMap<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_or_value_candidates_map_thr =
     CompressCandidates<ChunkT, T>::zero_or_value_candidates_map_thr_storage_.value;
-template <template <typename> class ChunkT, typename T>
-ZeroOrValueCompThr<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_or_value_candidates_thr =
-    CompressCandidates<ChunkT, T>::zero_or_value_candidates_thr_storage_.value;
 template <template <typename> class ChunkT, typename T>
 ZeroAnyCompThr<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_any_candidates_thr =
     CompressCandidates<ChunkT, T>::zero_any_candidates_thr_storage_.value;

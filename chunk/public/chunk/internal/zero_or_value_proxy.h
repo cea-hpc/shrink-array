@@ -324,9 +324,10 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     void trigger_compression_if_needed(this Derived& self, int thr_rank) noexcept;
 
     /**
-     * @brief A candidate was just queued on the calling thread's list @p vec: note it when the
-     *        list is now past the threshold, for trigger_compression_if_needed().
-     * @param vec The candidate list just pushed to.
+     * @brief A candidate was just queued on the calling thread's list @p vec, or a pass over it
+     *        has just returned: note it when the list is past the threshold, for
+     *        trigger_compression_if_needed().
+     * @param vec The candidate list.
      */
     static void note_candidate_pushed(const auto& vec) noexcept
     {
@@ -353,9 +354,9 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     void execute_inplace_operation_async(auto* ctx, Lambda operation) const;
 
   private:
-    /// @brief The calling thread pushed a candidate that took its list past the threshold, not
-    ///        yet turned into the rank's dangerous flag. A thread's lists only grow by its own
-    ///        pushes.
+    /// @brief A list of the calling thread is past the threshold, not yet turned into the rank's
+    ///        dangerous flag. Set by the push that took it there (a thread's lists only grow by
+    ///        its own pushes) and by a pass that was declined and left the list full.
     static inline thread_local bool list_over_threshold_ = false;
 
   public:

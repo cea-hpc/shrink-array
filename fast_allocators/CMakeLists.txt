@@ -34,12 +34,10 @@ set(ALLOCATORS_INTERNAL_HEADERS
   public/fast_allocators/internal/abi_settings.h
   public/fast_allocators/internal/alloc_config.h
   public/fast_allocators/internal/append_text.h
+  public/fast_allocators/internal/env_parse.h
   public/fast_allocators/internal/fatal.h
-  public/fast_allocators/internal/int_alloc.h
   public/fast_allocators/internal/lifetime.h
   public/fast_allocators/internal/log_core.h
-  public/fast_allocators/internal/next_power_of_2.h
-  public/fast_allocators/internal/pmp_alloc.h
   public/fast_allocators/internal/pmp_loops.h
   public/fast_allocators/internal/pmp_std.h
   public/fast_allocators/internal/pmp_std_state.h

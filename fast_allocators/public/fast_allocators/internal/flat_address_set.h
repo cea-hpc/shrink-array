@@ -21,8 +21,8 @@
  * @brief A set of non-null addresses in one flat array (SlabArena's live slabs).
  *
  * @details SlabArena keeps the address of every slab it has handed out, to
- *          refuse handing one out twice (its corruption check). The set was a
- *          std::unordered_set: one heap node per slab, so every insert was a
+ *          refuse handing one out twice (its corruption check). Not a
+ *          std::unordered_set: with one heap node per slab, every insert is a
  *          malloc, every erase a free and a cache miss -- 430 ns a slab when a
  *          re-chunk boundary recycles hundreds of thousands of them under the
  *          arena's lock.
@@ -99,7 +99,7 @@ class FlatAddressSet
     /// @brief The home slot of @p key: the top bits of murmur3's fmix64 of it.
     /// @details A full mix, not a single multiplication: slab addresses form
     ///          arithmetic runs (a region carved back to back), and Fibonacci
-    ///          hashing or half of fmix64 clustered them -- 12 to 55 probes on
+    ///          hashing or half of fmix64 cluster them -- 12 to 55 probes on
     ///          average at some table sizes, against 0.3-0.5 here at any size.
     [[nodiscard]] std::size_t home(std::uintptr_t key) const noexcept
     {

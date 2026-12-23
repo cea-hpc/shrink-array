@@ -17,14 +17,12 @@
 #pragma once
 
 #include <string>   // std::string, std::to_string
-#include <cstdio>   // stdout, fileno (colour detection)
 #include <format>   // std::format / std::format_to
 #include <iterator> // std::back_inserter
 #include <ostream>  // std::ostream
-#include <stdio.h>  // fileno: POSIX, not declared by <cstdio>
-#include <unistd.h> // isatty
 
-#include "chunk/log.h" // logging::enabled, CHUNK_LOG_ALWAYS (the end-of-life census)
+#include "chunk/log.h"                 // logging::enabled, CHUNK_LOG_ALWAYS (the end-of-life census)
+#include "chunk/internal/term_color.h" // tc
 
 namespace shrink_array
 {
@@ -141,16 +139,15 @@ inline void print_formatted_chunk_stats(std::ostream&      os,
     const double pct_t1    = 100.0 * n_t1 / chunk_count;
     const double pct_cross = (n_cross >= 0) ? 100.0 * n_cross / chunk_count : 0.0;
 
-    // Automatic colour-support detection (disabled when output is redirected to a file).
-    const bool use_color = isatty(fileno(stdout)) != 0;
-
-    const std::string reset  = use_color ? "\033[0m" : "";
-    const std::string bold   = use_color ? "\033[1m" : "";
-    const std::string grey   = use_color ? "\033[90m" : "";
-    const std::string red    = use_color ? "\033[31m" : "";
-    const std::string yellow = use_color ? "\033[33m" : "";
-    const std::string green  = use_color ? "\033[32m" : "";
-    const std::string cyan   = use_color ? "\033[36m" : "";
+    // The shared colours (term_color.h): empty when stdout is not a terminal. As
+    // std::string, for the verdict's `colour + text` concatenations.
+    const std::string reset  = tc.reset;
+    const std::string bold   = tc.bold;
+    const std::string grey   = tc.grey;
+    const std::string red    = tc.red;
+    const std::string yellow = tc.yellow;
+    const std::string green  = tc.green;
+    const std::string cyan   = tc.cyan;
 
     // ── Verdict 1: is this variant worth it vs a plain std::vector? ───────────
     // A std::vector stores every element; the chunk store only pays off when a

@@ -24,9 +24,9 @@
 // stopping at a difference).
 //
 // The arrays have far more chunks than parallel_init_min_chunks, so outside a
-// region every one of these runs on a team -- through parallel_phase(): in a
-// check build without OMPT, a write deferred by a thread that did not begin
-// the phase fails the phase protocol. Each result is compared element by
+// region every one of these runs on a team -- through parallel_phase(): where
+// the phases run by call (no OMPT), a write deferred by a thread that did not
+// begin the phase fails the phase protocol. Each result is compared element by
 // element with a std::vector, before and after a compression pass. The same
 // operations on a small array inside a region run on the calling thread, one
 // thread at a time (the copy and assign() are sequential points).

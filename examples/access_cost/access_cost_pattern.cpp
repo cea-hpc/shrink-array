@@ -85,7 +85,7 @@ using PArr = pattern::Array<T>;
 
 namespace
 {
-// ── Phase brackets: no-ops under OMPT (the callbacks do it) ─────────────────
+// ── Phase brackets: no-ops where the library makes the calls (OMPT, CHUNK_PHASES=auto) ──
 void begin_phase()
 {
     if constexpr (build_config::needs_explicit_phases)
@@ -101,7 +101,8 @@ void end_phase(Arr& arr)
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Serial builds have no between-region pass: run it (as access_cost).
+    // Without OpenMP, an explicit pass: finalize_parallel_phase() has already drained the
+    // lists, but in aggressive mode.
     if constexpr (!build_config::use_openmp)
     {
         arr.make_block_compression();

@@ -28,11 +28,10 @@
 //   1. total_chunk_create tracks the chunks ALIVE: it grows by an array's chunk
 //      count at creation and comes back down by the same amount at clear().
 //      That count feeds the compression threshold
-//      (total_chunk_create / (factor_div * threads), floored), so a count that
-//      only ever grows -- zero's did, its clear_core() never decremented -- makes
-//      the threshold climb with the program's history (390 -> ~42 000 on a zero
-//      dyn run) until compression all but stops. After every array is gone
-//      the recomputed threshold must be back at the floor.
+//      (total_chunk_create / (factor_div * threads), floored): one that only
+//      grew would raise the threshold with the program's history until
+//      compression all but stops. After every array is gone the recomputed
+//      threshold must be back at the floor.
 //   2. The buffers a cleared array held are parked for reuse, in exact number
 //      (every written chunk, none twice), and the next array takes them back.
 //      The pools are per rank and an array is filled and cleared under two
@@ -53,18 +52,22 @@
 //   6. Dynamic threaded builds: the allocator set and the reuse lists of an array
 //      large enough to own them (alloc_key() != 0) go with the storage: one set
 //      whatever the number of re-chunks, none after clear() or the destructor.
-//      They used to stay, one per re-chunk, for the life of the process.
 //      The buffers such an array parks are counted like the others (blocks, blocks at
-//      a size, bytes): the keyed lists were left out of the three.
+//      a size, bytes).
 //   7. The deferred-op pool of an object size does not depend on the type that
 //      first used it: a block recycled by an op of type A, then a reset of the
 //      registry (every phase end does one), is reused by the next op of type B,
-//      of the same size. The pool was keyed on the first type: B then bound a
-//      new pool and cut a new slab, while A's free list kept its blocks.
+//      of the same size.
 //   8. CHUNK_STATS builds: the bytes counted as freed. Every chunk of an array compressed
 //      to a constant counts its buffer once, and once the array is gone, its other
 //      buffers released by the teardown, the bytes freed equal those allocated or reused.
-//      The serial zero_any counted neither.
+//   9. A loop of constructions and destructions holds a bounded number of buffers, whoever
+//      destroys: the calling thread (small arrays), one thread of a region (`single`), a team
+//      whose shares are not those of the writes, or a resize() that shrinks. A rank pops its
+//      own list only: buffers left on another one are allocated anew at every round.
+//  10. The same loop, the array destroyed by each rank of a region in turn: the lists' own
+//      room stays bounded too. A pile once moved gives it back, or every rank that has
+//      destroyed an array keeps a pointer per buffer of it.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -76,7 +79,9 @@
 #include <algorithm>   // std::max
 #include <array>       // std::array (case 7)
 #include <cstddef>     // std::byte (case 7)
+#include <optional>    // std::optional (case 6: an array destroyed inside a region)
 #include <type_traits> // std::conditional_t
+#include <vector>      // std::vector (case 9)
 
 #include "chunk/internal/chunk_traits.h"            // forward decls + default IntType = int
 #include "chunk/runtime.h"                          // Runtime::init
@@ -107,8 +112,6 @@ using VariantDef =
     std::conditional_t<chunk_config::use_zero_any,
                        zero_any::ChunkDef,
                        std::conditional_t<chunk_config::use_zero_or_value, zero_or_value::ChunkDef, zero::ChunkDef>>;
-
-// The phase brackets: parallel_phase() (phases.h) places them.
 
 // Serial builds free a cleared array's buffers outright; threaded ones
 // (OpenMP, std) park them.
@@ -211,8 +214,8 @@ static void check_keyed_sets()
             expect(most == 1, "one keyed set, whatever the number of re-chunks", most, 1);
             expect(wrong == 0, "values kept across the re-chunks", wrong, 0);
 
-            // Written back to zero, its chunks compress and their buffers are parked: on the array's own
-            // lists for zero_any, on the shared ones of the size for zero and zero_or_value.
+            // Written back to zero, its chunks compress and their buffers are parked on the
+            // array's own lists: a block goes by its slab's owner_key (free_block_to_pool()).
             const unsigned size    = arr.chunk_size();
             const auto     at_size = [size] { return static_cast<long>(Manager::reuse_pool_blocks_at(size)); };
             const auto     bytes   = []
@@ -234,6 +237,7 @@ static void check_keyed_sets()
             {
                 parallel_phase([] {});
             }
+            pass_of_aggressive_mode();
             const long parked = written - arr.written_chunk_count();
             expect(parked > 0, "the zeroed chunks of the large array compressed", parked, written);
             expect(blocks() - blocks0 == parked, "reuse_pool_blocks() counts what it parked", blocks() - blocks0,
@@ -243,6 +247,30 @@ static void check_keyed_sets()
             const long want_bytes = parked * static_cast<long>(size * sizeof(double));
             expect(bytes() - bytes0 == want_bytes, "reuse_pool_bytes() counts what it parked", bytes() - bytes0,
                    want_bytes);
+            // Written and zeroed again: each round takes back the buffers the last one parked.
+            const auto zero_and_end = [&]
+            {
+                for (int i = 0; i < count; i += stride)
+                {
+                    arr[i] = 0.0;
+                }
+                if constexpr (build_config::needs_explicit_phases)
+                {
+                    shrink_array::finalize_parallel_phase();
+                }
+                else
+                {
+                    parallel_phase([] {});
+                }
+                pass_of_aggressive_mode();
+            };
+            for (int round = 0; round < 5; ++round)
+            {
+                write();
+                zero_and_end();
+            }
+            expect(blocks() - blocks0 == parked, "five more rounds park no more than the first", blocks() - blocks0,
+                   parked);
             print_all_reuse_pool_breakdown("[keyed]");
 
             arr.clear();
@@ -252,6 +280,27 @@ static void check_keyed_sets()
             write();
         }
         expect(sets() == before, "the keyed set retired by the destructor", sets() - before, 0);
+
+        // Destroyed inside a region (the team waits), the set cannot be retired there: the next
+        // retire at a sequential point takes it.
+        const auto build_keyed = [](Arr& arr)
+        {
+            arr.set_chunk_size(16U);
+            arr.resize(count);
+            maybe_set_second_value(arr, 3.5);
+            arr[0] = 1.0;
+            arr.rechunk_to(32U);
+        };
+        {
+            std::optional<Arr> in_region(std::in_place);
+            build_keyed(*in_region);
+            expect(sets() == before + 1, "a second keyed array, one set", sets() - before, 1);
+            parallel_phase([&] { pmp::current_team().single([&] { in_region.reset(); }); });
+            Arr outside;
+            build_keyed(outside);
+        }
+        expect(sets() == before, "the set of an array destroyed in a region retired at the next sequential retire",
+               sets() - before, 0);
     }
 }
 
@@ -298,6 +347,103 @@ static void check_freed_bytes()
     expect(freed == taken, "CHUNK_STATS: array gone, as many bytes freed as taken", freed, taken);
 }
 #endif
+
+/// Case 9. @p arrays arrays of @p count elements, written by the team and given to @p release,
+/// round after round: the buffers parked stay within two rounds' worth and the reuse budget.
+template <typename Release>
+static void check_bounded_loop(const char* what, int arrays, int count, Release&& release)
+{
+    constexpr int rounds  = 24;
+    long          written = 0;
+    long          most    = 0;
+    clear_all_reuse_lists();
+    for (int round = 0; round < rounds; ++round)
+    {
+        std::vector<std::optional<Array<double>>> live(static_cast<std::size_t>(arrays));
+        for (auto& arr : live)
+        {
+            arr.emplace(count);
+        }
+        parallel_phase(
+            [&]
+            {
+                for (auto& arr : live)
+                {
+                    pmp::current_team().for_static(0, count, [&](int i) { (*arr)[i] = 1.0 + i; });
+                }
+            });
+        written = 0;
+        for (const auto& arr : live)
+        {
+            written += arr->written_chunk_count();
+        }
+        release(live);
+        live.clear();
+        most = std::max(most, static_cast<long>(Manager::reuse_pool_blocks()));
+    }
+    const long bound = (3 * written) + (2L * Manager::get_max_parked_buffers(0U));
+    expect(most <= bound, what, most, bound);
+}
+
+static void check_bounded_loops()
+{
+    if constexpr (parks_on_clear)
+    {
+        using Live       = std::vector<std::optional<Array<double>>>;
+        const auto csz   = static_cast<int>(Array<double>(1).chunk_size());
+        const int  small = (400 * csz) + (csz / 2); // under the size a teardown takes a team for
+        const int  large = (3000 * csz) + (csz / 2);
+        check_bounded_loop("loop: small arrays, destroyed by the calling thread", 8, small, [](Live&) {});
+        check_bounded_loop("loop: an array destroyed by a team", 1, large, [](Live&) {});
+        check_bounded_loop("loop: arrays shrunk by the calling thread", 8, small,
+                           [](Live& live)
+                           {
+                               for (auto& arr : live)
+                               {
+                                   arr->resize(1);
+                               }
+                           });
+        check_bounded_loop(
+            "loop: an array destroyed by one thread of a region", 1, large, [](Live& live)
+            { pmp::team(pmp::Options{}, [&](pmp::Team& team) { team.single([&] { live.clear(); }); }); });
+    }
+}
+
+/// Case 10. The room of the calling type's reuse lists, in buffers, after each rank had its pile.
+static void check_list_room()
+{
+    if constexpr (parks_on_clear)
+    {
+        const int  threads = CHUNK_PMP_MAX_THREADS;
+        const auto csz     = static_cast<int>(Array<double>(1).chunk_size());
+        const int  count   = 20000 * csz;
+        long       written = 0;
+        clear_all_reuse_lists();
+        for (int round = 0; round < std::min(threads, 12) + 1; ++round)
+        {
+            std::optional<Array<double>> arr(count);
+            parallel_phase([&] { pmp::current_team().for_static(0, count, [&](int i) { (*arr)[i] = 1.0 + i; }); });
+            written = arr->written_chunk_count();
+            pmp::team(pmp::Options{},
+                      [&](pmp::Team& /*team*/)
+                      {
+                          if (CHUNK_PMP_THREAD_RANK == round % CHUNK_PMP_NUM_THREADS)
+                          {
+                              arr.reset();
+                          }
+                      });
+        }
+        long room = 0;
+        for (int rank = 0; rank < threads; ++rank)
+        {
+            room +=
+                static_cast<long>(Manager::get_reuse_list_for_size(rank, static_cast<unsigned int>(csz)).capacity());
+        }
+        const long bound = (4 * written) + (1024L * threads);
+        expect(room <= bound, "loop: room of the lists, a destroying rank after the other", room, bound);
+        clear_all_reuse_lists();
+    }
+}
 
 int run(int argc, char** argv)
 {
@@ -404,6 +550,10 @@ int run(int argc, char** argv)
     check_freed_bytes();
 #endif
 
+    // --- 9. construction and destruction in a loop ----------------------------
+    check_bounded_loops();
+    check_list_room();
+
     // --- 7. one deferred-op pool per size, whatever type comes first ----------
     check_pool_type_order<OpRegistry>("op pool: a type of the same size reuses the block after reset");
     check_pool_type_order<CtxRegistry>("ctx pool: a type of the same size reuses the block after reset");
@@ -416,18 +566,17 @@ int run(int argc, char** argv)
 
     // The library's own teardown (see compress_roundtrip_validation.cpp).
     // No #ifdef: release_chunk_pools() does whichever half this build needs --
-    // the per-rank lists under OpenMP, the single allocator otherwise. See
+    // the per-rank lists in a threaded build, the single allocator otherwise. See
     // ChunkPoolParallelInterface in zero_chunk.h.
     // need_load_balance_reuse_list(): whether the per-rank free-block
     // lists are uneven enough for load_balance_reuse_list(). With blocks
     // parked the answer depends on how the team spread them, so it is only
     // shown; once the pools are released the lists are empty, and empty lists
-    // are never uneven. The coverage report had this public call at 0 %.
+    // are never uneven.
     println("[{}]      need_load_balance_reuse_list() with the pools held: {}", variant_name(),
             need_load_balance_reuse_list());
 
     // --- 5. the pools' other entry points, blocks parked ---------------------
-    // The coverage report had them at 0 %: no harness called them.
     const auto& registry  = Singleton<TypeStateRegistry>::get_ref();
     const auto  held      = static_cast<long>(Manager::reuse_pool_blocks());
     const auto  held_size = registry.reuse_pool_bytes();
@@ -444,15 +593,48 @@ int run(int argc, char** argv)
            static_cast<long>(Manager::reuse_pool_blocks()), 0);
     expect(registry.reuse_pool_bytes() == 0, "no parked bytes after clear_all_reuse_lists()",
            static_cast<long>(registry.reuse_pool_bytes()), 0);
+    // Fewer blocks than ranks: the balance moves nothing, and the question says so. One stand-in
+    // entry, on the emptied lists; only its count is read.
+    if (Manager::reuse_list_ranks() > 1 && CHUNK_PMP_RANK_BOUND > 1)
+    {
+        auto& list = Manager::get_reuse_list(0);
+        list.push_back(nullptr);
+        expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false, one block for several ranks",
+               static_cast<long>(need_load_balance_reuse_list()), 0);
+        list.pop_back();
+        // Once balanced, nothing is left to do, remainder of the division included.
+        list.assign(static_cast<std::size_t>(Manager::reuse_list_ranks()) + 1, nullptr);
+        load_balance_reuse_list();
+        expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false after the balance",
+               static_cast<long>(need_load_balance_reuse_list()), 0);
+        for (int rank = 0; rank < Manager::reuse_list_ranks(); ++rank)
+        {
+            Manager::get_reuse_list(rank).clear();
+        }
+    }
 
     release_chunk_pools();
     expect(!need_load_balance_reuse_list(), "need_load_balance_reuse_list() false, pools released",
            need_load_balance_reuse_list() ? 1 : 0, 0);
+
+    // An array built after release_chunk_pools(): its teardown still finds the lists to park on.
+    if constexpr (build_config::threaded)
+    {
+        {
+            Array<double> late(count);
+            materialise_all(late, count);
+        }
+        expect(Manager::reuse_pool_blocks() > 0, "an array destroyed after release_chunk_pools() parks its buffers",
+               static_cast<long>(Manager::reuse_pool_blocks()), 1);
+        release_chunk_pools();
+        expect(Manager::reuse_pool_blocks() == 0, "... and the next release_chunk_pools() frees them",
+               static_cast<long>(Manager::reuse_pool_blocks()), 0);
+    }
     Runtime::shutdown();
 
     println("\n[{}] {}", variant_name(),
             g_fails == 0 ? "=== POOL ACCOUNTING OK, TEARDOWN OK ===" : "=== POOL ACCOUNTING FAILURES ===");
-    return g_fails;
+    return g_fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::pool_accounting_validation

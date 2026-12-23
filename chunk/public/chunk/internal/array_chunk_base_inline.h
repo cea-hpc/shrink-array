@@ -217,10 +217,19 @@ ArrayChunkBase<Derived>::try_set_chunk_size([[maybe_unused]] unsigned int new_ch
         {
             return std::unexpected(ChunkSizeError::has_chunks);
         }
+        // The size's allocators and lists must exist. Registering them writes tables
+        // the other threads of a region read without a lock: a size never used
+        // before is refused there.
+        if (!runtime_chunk_size_registered(new_chunk_size))
+        {
+            if (CHUNK_PMP_IN_PARALLEL_REGION) [[unlikely]]
+            {
+                return std::unexpected(ChunkSizeError::in_parallel_region);
+            }
+            register_runtime_chunk_size(new_chunk_size);
+        }
         size_policy_.set_size(new_chunk_size);
-        // Ensure the allocators for this size exist (sequential, idempotent) and
-        // make it this thread's active size, so its allocations route there.
-        register_runtime_chunk_size(new_chunk_size);
+        // This thread's active size, so that its allocations route there.
         set_thread_chunk_size(new_chunk_size);
         return {};
     }

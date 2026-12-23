@@ -248,6 +248,12 @@ ALLOWED = {
     "CMAKE_BUILD_TYPE", "CMAKE_INSTALL_PREFIX", "CMAKE_PREFIX_PATH", "CMAKE_BUILD_PARALLEL_LEVEL",
     "CMakeCache.txt", "find_package", "target_link_libraries", "add_definitions", "add_test",
     "cmake", "ninja", "ctest", "spack", "doxygen", "Doxygen",
+    # one-use headers removed in December 2026, and the macros of pmp_alloc.h, which CHANGELOG.md cites
+    "map_helper.h", "next_power_of_2.h", "int_alloc.h", "pmp_alloc.h",
+    # dead members removed in December 2026, which CHANGELOG.md cites
+    "get_chunk_size", "get_modulo_chunk", "get_block_size", "chunk_modulo", "advise_recycled_slabs",
+    "lambda_async_assign",
+    "FAST_ALLOC_PMP_THREAD_RANK", "FAST_ALLOC_PMP_MAX_THREADS", "FAST_ALLOC_PMP_IN_PARALLEL_REGION",
     # Words of the documents that look like names, and pseudo-code
     "dirty", "written", "tick", "first_value", "second_value", "values", "flag_A", "flag_B", "_fr.md",
 }

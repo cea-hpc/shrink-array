@@ -21,7 +21,8 @@
  *        the deferred path forced. The cases: operators_validation_cases.h.
  */
 
-#include <string> // std::string
+#include <string>      // std::string
+#include <type_traits> // std::is_same_v, std::is_integral_v
 
 #include "chunk/config.h"              // build_config::use_openmp
 #include "chunk/runtime.h"             // Runtime::init
@@ -48,6 +49,63 @@ long run_types(long count, long chunk_sz, const char* mode, long& cases)
     return fails;
 }
 
+/// @brief `a[i] op u` and `u op a[i]`, @p elem and @p operand arithmetic: value and type of the
+///        same expression on two plain variables (promoted to int for the small types).
+template <typename T, typename U>
+long check_result(T elem, U operand, long& cases)
+{
+    if constexpr (pattern_build && (std::is_same_v<T, bool> || !std::is_integral_v<T>))
+    {
+        return 0; // pattern::Array holds integers only
+    }
+    else
+    {
+        Arr<T> arr(4);
+        arr[1]    = elem;
+        long bad  = 0;
+        auto same = [&](const char* expr, auto got, auto want)
+        {
+            ++cases;
+            if (!std::is_same_v<decltype(got), decltype(want)> || got != want)
+            {
+                println("[{}] FAIL {} with T={}, U={}: {}, a plain variable gives {}{}", variant_name(), expr,
+                        type_name<T>(), type_name<U>(), +got, +want,
+                        std::is_same_v<decltype(got), decltype(want)> ? "" : " (another type)");
+                ++bad;
+            }
+        };
+        same("a[i] + u", arr[1] + operand, elem + operand);
+        same("a[i] - u", arr[1] - operand, elem - operand);
+        same("a[i] * u", arr[1] * operand, elem * operand);
+        same("a[i] / u", arr[1] / operand, elem / operand);
+        same("u + a[i]", operand + arr[1], operand + elem);
+        same("u - a[i]", operand - arr[1], operand - elem);
+        same("u * a[i]", operand * arr[1], operand * elem);
+        same("u / a[i]", operand / arr[1], operand / elem);
+        return bad;
+    }
+}
+
+/// @brief check_result() for the small types, whose results do not fit them, and mixed ones.
+long run_results(long& cases)
+{
+    long fails = 0;
+    fails += check_result<unsigned char, unsigned char>(5, 254, cases);
+    fails += check_result<signed char, signed char>(100, 100, cases);
+    fails += check_result<char, char>(100, 100, cases);
+    fails += check_result<short, short>(30000, 30000, cases);
+    fails += check_result<unsigned short, unsigned short>(1, 40000, cases);
+    fails += check_result<unsigned char, short>(200, 30000, cases);
+    fails += check_result<bool, bool>(true, true, cases);
+    fails += check_result<bool, int>(true, 7, cases);
+    fails += check_result<short, int>(30000, 30000, cases);
+    fails += check_result<int, unsigned int>(-1, 2U, cases);
+    fails += check_result<int, double>(5, 0.5, cases);
+    fails += check_result<float, double>(1.5F, 0.1, cases);
+    fails += check_result<double, int>(1.5, 3, cases);
+    return fails;
+}
+
 } // namespace
 
 int run(int argc, char** argv)
@@ -64,6 +122,7 @@ int run(int argc, char** argv)
 
     long cases = 0;
     long fails = run_types(count, chunk_sz, "direct", cases);
+    fails += run_results(cases);
 
     // One write in three down the deferred path: the replays must leave the
     // same values and return the same results.

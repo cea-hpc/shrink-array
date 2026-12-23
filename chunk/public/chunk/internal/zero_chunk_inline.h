@@ -34,7 +34,7 @@
 #include "chunk/internal/zero_proxy.h"          // Proxy<T>: the compression pass's proxy
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::team, pmp::in_application_phase
 #include "chunk/internal/pool_ledger.h"         // CHUNK_LEDGER_*
-#include "chunk/internal/block_pass_precheck.h" // block_pass_yields_to_flush
+#include "chunk/internal/block_pass_precheck.h" // claim_candidates
 #include "chunk/internal/queue_flag.h"          // queue_flag::hand_back / release: the pass's hand-back
 
 namespace shrink_array
@@ -273,44 +273,20 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
 
     if (guarded)
     {
-        // A flush in progress makes start() decline: ask first, before marking, or the pass
-        // spins in mark/unmark rounds (block_pass_precheck.h).
-        if (block_pass_yields_to_flush<Proxy<T>, Chunk<T>>(max_thr))
+        // Per-chunk exclusion (ChunkBase::steal_mark_): a flush in progress first, then
+        // every candidate marked before start() (block_pass_precheck.h); released per
+        // chunk as the pass goes, and all again at the end.
+        if (!claim_candidates<Proxy<T>, Chunk<T>>(candidates, sz, trigger_proxy, max_thr))
         {
             return;
         }
-        // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate
-        // BEFORE start(), whose heavy barrier publishes the marks; released
-        // per chunk as the pass goes, and all again at the end.
-        for (int k = 0; k < sz; ++k)
-        {
-            if (auto* const chunk_t = std::get<0>(candidates[k]))
-            {
-                chunk_t->steal_mark();
-            }
-        }
-        if (const bool ret = trigger_proxy->compression_mgr.template start<Proxy<T>>(); !ret)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_unmark();
-                }
-            }
-            return;
-        }
-        // Check builds: window shut, commit the claims (tested by store_value()'s guard).
-        if constexpr (build_config::any_check)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_commit();
-                }
-            }
-        }
+    }
+    else if (trigger_proxy != nullptr)
+    {
+        // One rank and no application phase: no other thread can write, nor flush.
+        // This pass bypasses start() and its flush early-out: check builds trip if
+        // a flush is in progress all the same (zero_proxy_inline.h, the replay bodies).
+        check_no_flush_outside_start<Proxy<T>>("zero::make_block_compression, unguarded");
     }
 
     CandidateTuples compressible_chunks;
@@ -450,7 +426,15 @@ void zero::ChunkThreadPolicy<T, Derived, Enabled>::release_buffer(this Derived& 
     // get_reuse_list(thr) routes by thread_chunk_size(), i.e. by whichever array
     // wrote last. With two geometries alive, a 64-element buffer would land in the 256 list
     // and be popped for a 256-element chunk (overflow). The memset and the push must agree.
-    auto& ll_block_free_thr = Manager::get_reuse_list_for_size(thr_rank, n_elems);
+    // And of the buffer's own allocator set (its slab's owner_key), as free_block_to_pool():
+    // an array that owns a set takes its buffers back from that set's list only.
+    unsigned int key = 0;
+    if constexpr (build_config::use_fast_alloc && build_config::chunk_dynamic)
+    {
+        const auto* const slab = self.get_chunk_allocator(thr_rank).slab_of(self.values_.load());
+        key                    = slab != nullptr ? slab->owner_key : 0u;
+    }
+    auto& ll_block_free_thr = Manager::get_reuse_list_for_size(thr_rank, n_elems, key);
 
     Base::init_block(self.values_.load(), n_elems);
     CHUNK_LEDGER_PARK(self.values_.load(), "compress_and_release.park"); // LIVE -> parked before it re-enters the pool

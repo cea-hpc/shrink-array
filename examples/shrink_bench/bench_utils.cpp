@@ -59,7 +59,7 @@ const std::vector<std::string> valid_args = {
 // -----------------------------------------------------------------------------
 /// @brief The exact-peak sampler of the bench: started with the program
 ///        (static initialisation) when SHRINK_BENCH_RSS_SAMPLE_MS=<ms> asks
-///        for it; OFF by default (each sample walks the page tables).
+///        for it; off by default (each sample walks the page tables).
 static shrink_array::RssPeakSampler& bench_rss_sampler()
 {
     static shrink_array::RssPeakSampler sampler(
@@ -82,12 +82,12 @@ void memory_consumption(const std::string& msg)
         // as a floor; the reported peak is the max with the exact samples.
         const long rss_hwm = usage.ru_maxrss;
 
-        // Also report the CURRENT resident size. ru_maxrss is a high-water mark
+        // Also report the current resident size. ru_maxrss is a high-water mark
         // that never comes back down, so on its own it cannot distinguish
         // "this configuration uses more memory" from "this configuration had a
-        // transient peak". re-chunking has exactly such a peak -- rechunk_to
-        // builds the new array while the old one is still alive -- so every
-        // comparison made on ru_maxrss alone overstates its steady-state cost.
+        // transient peak", such as a re-chunk's: rechunk_to() builds the new
+        // storage next to what is left of the old one.
+        //
         // Return what glibc is holding in its arenas before reading RSS.
         // free() hands blocks back to malloc's free lists, not to the kernel, so
         // a correctly drained reuse pool still shows up as resident. Without
@@ -107,7 +107,7 @@ void memory_consumption(const std::string& msg)
             // The library's own pools first, the same trim for both allocators:
             // the parked buffers go back (std: to malloc; fast: to their slabs,
             // and the emptied slabs to the system). SHRINK_BENCH_KEEP_POOLS=1
-            // leaves them, as before.
+            // leaves them.
             if constexpr (chunk_config::is_shrink_enabled)
             {
                 static const bool keep_pools = shrink_array::env_flag("SHRINK_BENCH_KEEP_POOLS");
@@ -135,7 +135,7 @@ void memory_consumption(const std::string& msg)
         // Exact current size (smaps_rollup) at the checkpoints that matter --
         // "after init" and "end" -- or on every line with
         // SHRINK_BENCH_EXACT_RSS=1. Not on the periodic lines by default: in
-        // --mode perf they run every 10 iterations INSIDE the timed loop, and
+        // --mode perf they run every 10 iterations inside the timed loop, and
         // smaps_rollup walks the page tables of the whole process at each read
         // (~200 reads cost ~3 s on the 64-thread zero_any_dyn bench). statm
         // above lags at many threads (exact_rss.h) but costs nothing.
@@ -176,10 +176,9 @@ void memory_consumption(const std::string& msg)
             const std::size_t parked =
                 shrink_array::Singleton<shrink_array::TypeStateRegistry>::get_ref().reuse_pool_bytes();
             std::print(", parked {:.3f} Mo", example_utils::bytes_to_mib(static_cast<double>(parked)));
-            // Preprocessor guard, not `if constexpr`: ChunkStatsThr and
-            // reduce_chunk_stats() only exist in a CHUNK_STATS build, and a
-            // discarded branch of a non-template function still looks its
-            // names up.
+            // Preprocessor guard, not `if constexpr`: reduce_chunk_stats() only
+            // exists in a CHUNK_STATS build, and a discarded branch of a
+            // non-template function still looks its names up.
 #if CHUNK_OPT_STATS
             {
                 long live_bytes  = 0;
@@ -196,11 +195,12 @@ void memory_consumption(const std::string& msg)
 #endif
         }
         std::println(" ");
-        // The slab arenas' own view (stderr): mapped / live / free-listed slab
-        // bytes. Against "materialised + parked" above, `live` says how much of
-        // the slabs handed out is neither: blocks freed back to their slab, and
-        // slab tails never carved. Fast-alloc builds only.
-        // #ifdef, not `if constexpr (build_config::use_fast_alloc)`: the
+        // The slab arenas' own view (stderr, with CHUNK_LOG=arena=info only):
+        // mapped / live / free-listed slab bytes. Against "materialised + parked"
+        // above, `live` says how much of the slabs handed out is neither: blocks
+        // freed back to their slab, and slab tails never carved. Fast-alloc
+        // builds only.
+        // #if, not `if constexpr (build_config::use_fast_alloc)`: the
         // fast_alloc namespace only exists when slab_arena.h was included,
         // which is itself under this macro (top of the file), and a discarded
         // branch of a non-template function still looks its names up.

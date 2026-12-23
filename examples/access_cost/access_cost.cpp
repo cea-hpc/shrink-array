@@ -32,7 +32,7 @@
  *            read-constant   sum of every element of an array all at 0 (every
  *                            chunk compressed; the vector: all zeros)
  *            read-random     sum of n_elems elements at random indices (a fixed
- *                            permutation-like sequence) of the varied array
+ *                            pseudo-random sequence) of the varied array
  *            write-varied    every element overwritten with another varied
  *                            value (chunks stay materialised)
  *            write-fresh     varied values written into an array all at 0:
@@ -63,7 +63,7 @@
  *          same for both (so that rmw's sums still match), and the sample is the
  *          mean of the passes. At a high thread count a pass lasts a few
  *          milliseconds, the order of a parallel region's fork and barrier: one
- *          pass alone gave spreads of several hundred percent. write-fresh gets
+ *          pass alone has spreads of several hundred percent. write-fresh gets
  *          a new array all at 0 and a re-zeroed vector before each pass, outside
  *          the timing.
  *
@@ -82,12 +82,13 @@
  *          writes when --verify is given.
  *
  *          Memory: the vector, write-fresh's vector and the constant vectors of
- *          read-constant and read-second (8 n_elems bytes each), the array (about
- *          the same at its largest), the random indices (4 n_elems bytes): about
- *          44 bytes per element. The default n_elems is max(2^27, threads x 2^20),
- *          at least 2^20 elements per thread so that a case lasts long enough
- *          to time at a high thread count: 2^27 (about 5.5 GB) up to 128
- *          threads, about 3.0e8 (13 GB) at 288.
+ *          read-constant and read-second (8 n_elems bytes each), the varied array
+ *          and write-fresh's array next to it (about the same each, materialised),
+ *          the random indices (4 n_elems bytes): about 52 bytes per element at the
+ *          peak. The default n_elems is max(2^27, threads x 2^20), at least 2^20
+ *          elements per thread so that a case lasts long enough to time at a high
+ *          thread count: 2^27 (about 6.5 GiB) up to 128 threads, about 3.0e8
+ *          (15 GiB) at 288.
  *
  *          Usage: access_cost [--n n_elems] [--reps R] [--min_time S] [--csv] [--verify]
  */
@@ -168,7 +169,7 @@ constexpr const char* variant_name()
 
 namespace
 {
-// ── Phase brackets: no-ops under OMPT (the callbacks do it) ─────────────────
+// ── Phase brackets: no-ops where the library makes the calls (OMPT, CHUNK_PHASES=auto) ──
 // No-ops too where the library compresses at the regions' ends (CHUNK_PHASES=between):
 // an explicit pass inside the timings would add a scan of the listed chunks to every case.
 constexpr bool needs_phase_calls =
@@ -188,7 +189,8 @@ void end_phase(Array<double>& arr)
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Serial zero_any has no between-region pass: run it (as variant_compare).
+    // Without OpenMP, an explicit pass: finalize_parallel_phase() has already drained the
+    // lists, but in aggressive mode.
     if constexpr (chunk_config::use_zero_any && !build_config::use_openmp)
     {
         arr.make_block_compression();
@@ -497,9 +499,9 @@ try
 {
     Runtime::init(true);
 
-    // At least 2^20 elements per thread: with a fixed 2^27, 288 threads had
-    // 466k elements each, a case lasted a few milliseconds, and the region
-    // and phase overheads made the medians too noisy to compare.
+    // At least 2^20 elements per thread: a fixed 2^27 gives each of 288 threads
+    // 466k elements, a case lasts a few milliseconds, and the region and phase
+    // overheads make the medians too noisy to compare.
     constexpr long min_elems_per_thread = 1L << 20;
     long           n_elems = std::max(1L << 27, static_cast<long>(shrink_array::max_threads()) * min_elems_per_thread);
     n_elems                = std::min(n_elems, 0x7fffffffL);
@@ -725,8 +727,8 @@ try
             const auto [sv, sa] = pair(7, [&] { return vec_read(vec); }, [&] { return arr_read_bulk(arr, count); });
             check_sum(7, sv.sum, sa.sum);
         }
-        // read-second: an array all at 1.5 (its end of phase compresses it),
-        // a vector of 1.5. The sum is exact: n x 1.5 < 2^53.
+        // read-second: an array all at 1.5 (its end of phase compresses it where
+        // the variant can), a vector of 1.5. The sum is exact: n x 1.5 < 2^53.
         {
             Array<double> second_arr(count);
             arr_write(second_arr, count, [](long) { return 1.5; });

@@ -152,7 +152,7 @@ constexpr const char* variant_name()
 constexpr double second_value[] = {9., 11., 13., 17., 19., 23., 29., 31.};
 constexpr int    max_constants  = static_cast<int>(std::size(second_value));
 
-// ── Phase brackets: no-ops under OMPT (the callbacks do it) ─────────────────
+// ── Phase brackets: no-ops where the library makes the calls (OMPT, CHUNK_PHASES=auto) ──
 static void begin_phase()
 {
     if constexpr (build_config::needs_explicit_phases)
@@ -166,7 +166,8 @@ static void end_phase(Array<double>& arr)
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Serial zero_any has no between-region pass: run it (mark_path_validation).
+    // Without OpenMP, an explicit pass: finalize_parallel_phase() has already drained the
+    // lists, but in aggressive mode.
     if constexpr (chunk_config::use_zero_any && !build_config::use_openmp)
     {
         arr.make_block_compression();

@@ -245,6 +245,38 @@ class RechunkDecider
     ///        "after" measurement: nothing of it applies to the new array.
     void claim(const void* key, std::uint64_t serial);
 
+    /// @brief memory=info: once per tick, the process's RSS split into the values arena and the rest.
+    static void trace_memory(int tick, int iter);
+
+    /// @brief rechunk=debug: the churn line of @p arr, and the baseline for the next tick.
+    /// @param traced Whether RechunkPolicy::trace_array selects this array.
+    template <typename T, typename Arr>
+    void trace_churn(Arr& arr, const ChunkSizeReport& rep, const char* name, bool traced);
+
+    /// @brief Fill the "after" figure of the re-chunk event @p event_idx of the array under @p key from
+    ///        this tick's @p rep, and ban coarsening for the array if it freed too little of its forecast.
+    void settle_pending_after(const void* key, const ChunkSizeReport& rep, std::size_t event_idx);
+
+    /// What deadband_gate() decided: the gate on the data term, and whether the move clears it.
+    struct Gate
+    {
+        std::size_t data_gate; ///< bytes the total gain has to reach (the absolute or relative gate)
+        bool        clears;    ///< the total gain clears it, or a coarsening's exact metadata gain does
+    };
+
+    [[nodiscard]] Gate deadband_gate(const ChunkSizeEstimate& cur_e,
+                                     bool                     coarsening,
+                                     std::size_t              gain_bytes,
+                                     double                   gain_meta,
+                                     double                   est_cost_ms,
+                                     double                   meta_rate) const;
+    /// @brief Would a move to @p best_sz return to a size this array occupied within anti_reversal_ticks?
+    [[nodiscard]] bool would_revert(const Hist& hist, unsigned best_sz, int tick) const;
+    /// @brief Set the gap to this array's next analysis from the verdict of this tick.
+    void update_backoff(Hist& hist, bool act, const char* reason, int tick) const;
+    /// @brief Start the cooldown and record the size just left, after a decided move.
+    void record_move(Hist& hist, int tick, unsigned cur_size, unsigned best_sz) const;
+
     // `tick` increments once per advisor call (NOT the raw iteration index), so
     // cooldown_ticks compares directly against tick deltas.
     RechunkPolicy                                pol_;

@@ -20,17 +20,18 @@
 #include <array>       // std::array (the residual's sample)
 #include <atomic>      // std::memory_order
 #include <cstddef>     // std::size_t
+#include <memory>      // std::make_shared
 #include <ostream>     // print_compression_stats(std::ostream&)
 #include <string>      // the healed-chunk report
 #include <string_view> // std::string_view (the residual's kind)
 #include <vector>      // std::vector
 
-#include <type_traits> // std::remove_reference_t
 
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
 #include "chunk/internal/in_t.h"                        // InT<T>: the element snapshots
 #include "chunk/zero_or_value_array.h"                  // zero_or_value::Array, the class these bodies belong to
 #include "chunk/internal/type_name.h"                   // type_name<T>
+#include "chunk/internal/read_reclaim.h"                // read_reclaim::PassScope (heal_missed_chunks)
 #include "chunk/internal/singleton.h"                   // Singleton<TypeStateRegistry>::get_ref
 #include "chunk/internal/zero_or_value_proxy.h"         // zero_or_value::Proxy<T>
 #include "chunk/internal/chunk_stats.h"                 // inc_chunk_teardown_clear, add_chunk_released
@@ -45,6 +46,7 @@
 // Explicit includes for symbols used by clear_core().
 #include "chunk/internal/type_state.h"          // TypeState: per-size free lists, candidate filter
 #include "chunk/internal/pool_ledger.h"         // CHUNK_LEDGER_PARK
+#include "chunk/internal/test_hooks.h"          // maybe_fail_alloc
 #include "chunk/internal/teardown_probe.h"      // teardown_probe (rechunk=debug: the tmp teardown split)
 #include "chunk/internal/teardown_park.h"       // park_live_chunks (the park step)
 #include "chunk/internal/chunk_size_policy.h"   // set_thread_chunk_size, const_buffer_size
@@ -110,8 +112,8 @@ void zero_or_value::Array<T, IntType>::build(IntType sz)
     }
 
     // Packed bits are born with larger chunks (packed_bit_birth_factor), except
-    // rechunk_to()'s temporary. set_chunk_size() registers the size's allocators
-    // but also makes it the process-wide and thread's active size: put both back.
+    // rechunk_to()'s temporary. This array's geometry only: the process-wide and the
+    // thread's active sizes are other arrays' and stay.
     if constexpr (build_config::chunk_dynamic && is_packed_bit_v<T>)
     {
         // Capped at the largest multiple of the size that the shared constant buffers
@@ -119,13 +121,20 @@ void zero_or_value::Array<T, IntType>::build(IntType sz)
         const unsigned int size = this->size_policy_.size();
         const unsigned int birth =
             std::min(size * packed_bit_birth_factor, shrink_array::const_buffer_size / size * size);
-        if (!t_birth_at_active_size && birth != this->size_policy_.size())
+        if (!t_birth_at_active_size && birth != size)
         {
-            const unsigned int global = g_active_chunk_size;
-            const unsigned int thread = t_active_chunk_size;
-            this->set_chunk_size(birth);
-            g_active_chunk_size = global;
-            set_thread_chunk_size(thread);
+            // A size no array has used yet is registered at a sequential point only (the
+            // tables it writes are read by the region's other threads): inside a region
+            // this array is born at the active size.
+            const bool known = runtime_chunk_size_registered(birth);
+            if (!known && !CHUNK_PMP_IN_PARALLEL_REGION)
+            {
+                register_runtime_chunk_size(birth);
+            }
+            if (known || !CHUNK_PMP_IN_PARALLEL_REGION)
+            {
+                this->size_policy_.set_own_size(birth);
+            }
         }
     }
 
@@ -169,10 +178,103 @@ void zero_or_value::Array<T, IntType>::size_chunk_tables(int chunk_count)
     }
 }
 
-// NEW value: map its read-only second_value block (a stray write to a compressed
-// chunk faults instead of corrupting every chunk sharing it), then size the
-// per-value candidate lists. KNOWN value: reuse the index. bool: its second
-// value is `true`, index 0.
+// The chunks compressed to the OLD second value hold the address of its read-only block, no
+// longer recognised once the value changes: each gets its own buffer, filled with the old value.
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::give_old_second_value_chunks_a_buffer(const T& sec_value)
+{
+    // Chunks compressed to the OLD second value hold the address of its read-only block,
+    // no longer recognised once the value changes: they would read as buffers of their
+    // own, and the first write or release faults (SIGSEGV). Give each its own buffer,
+    // filled with the old value, now.
+    if (chunk_count_ > 0 && second_index_ != chunk_config::no_second_value_index &&
+        !same_value(sec_value, this->second_value()))
+    {
+        // First the chunks still QUEUED under the old value: that value's pass would fold
+        // them onto the old block after this call. Drain this array's candidates now; they
+        // fold here, and the loop below gives them a buffer.
+        if constexpr (chunk_config::use_fast_block_compression)
+        {
+            if (CHUNK_PMP_IN_PARALLEL_REGION)
+            {
+                this->drain_own_candidates();
+            }
+            else
+            {
+                this->drain_candidates();
+            }
+        }
+        const ArrayInfo old_info = get_info_second_value();
+        // The buffers below are sized and routed by the thread's ambient geometry:
+        // pin this array's (after the drain, which may set it).
+        this->pin_alloc_geometry();
+        for (int j = 0; j < chunk_count_; ++j)
+        {
+            if (chunk_list_[j].is_second_value(old_info.second_index))
+            {
+                chunk_list_[j].alloc_chunk(old_info);
+            }
+        }
+    }
+}
+
+// Before the value is published anywhere: a value whose lists are missing on some rank has no chunk
+// ever queued. make_shared before the map entry: no null list is left behind by a failure.
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::create_missing_candidate_lists(const T& value)
+{
+    if constexpr (build_config::threaded)
+    {
+        for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
+        {
+            // A list already there is kept: it is shared, and may hold queued chunks of other arrays.
+            auto& by_value = Manager::zero_or_value_candidates_map_thr[thr];
+            if (const auto it = by_value.find(value); it != by_value.end() && it->second)
+            {
+                continue;
+            }
+            test_hooks::maybe_fail_alloc();
+            by_value.insert_or_assign(value, std::make_shared<CandidateList<Chunk, T>>());
+        }
+    }
+}
+
+// Every step that allocates, the index LAST: a value it finds is complete (block, record, lists).
+// After a std::bad_alloc the value is still unknown, and the next declaration registers it anew
+// (a block already mapped is not used again).
+template <ArrayChunkElement T, typename IntType>
+int zero_or_value::Array<T, IntType>::find_or_register_second_value(const T& sec_value)
+{
+    auto& registry = *Proxy<T>::array_registry;
+    if (const int known = registry.find_second_value_index(sec_value); known != -1)
+    {
+        return known; // possibly registered by another array; the block covers every geometry
+    }
+
+    create_missing_candidate_lists(sec_value);
+
+    // Read-only for good, filled to const_buffer_size (widest chunk of any geometry).
+    // Never grown: chunks hold the block's ADDRESS, and a replaced block would leave
+    // them unrecognised as compressed, written or released as buffers of their own.
+    const auto second_index = static_cast<int>(Chunk<T>::second_value_buffers->size());
+    test_hooks::maybe_fail_alloc();
+    Chunk<T>::second_value_buffers->push_back(Chunk<T>::map_second_value_block(sec_value));
+
+    if constexpr (chunk_config::use_fast_block_compression)
+    {
+        ArrayInfo info    = array_info_;
+        info.second_value = sec_value;
+        info.second_index = second_index;
+        test_hooks::maybe_fail_alloc();
+        registry.insert(sec_value, &info);
+    }
+    test_hooks::maybe_fail_alloc();
+    registry.insert_second_value_idx(sec_value, second_index);
+    return second_index;
+}
+
+// What can throw comes first (the registration, the drain of the old value's chunks): the array
+// keeps its old second value then. bool: its second value is `true`, index 0.
 template <ArrayChunkElement T, typename IntType>
 void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool message)
 {
@@ -205,156 +307,35 @@ void zero_or_value::Array<T, IntType>::set_second_value(T sec_value, bool messag
 
     if constexpr (is_not_bool)
     {
-        // Chunks compressed to the OLD second value hold the address of its read-only block,
-        // no longer recognised once the value changes: they would read as buffers of their
-        // own, and the first write or release faults (SIGSEGV). Give each its own buffer,
-        // filled with the old value, now.
-        if (chunk_count_ > 0 && second_index_ != chunk_config::no_second_value_index &&
-            !same_value(sec_value, this->second_value()))
-        {
-            // First the chunks still QUEUED under the old value: that value's pass would fold
-            // them onto the old block after this call. Drain this array's candidates now; they
-            // fold here, and the loop below gives them a buffer.
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                if (CHUNK_PMP_IN_PARALLEL_REGION)
-                {
-                    this->drain_own_candidates();
-                }
-                else
-                {
-                    this->drain_candidates();
-                }
-            }
-            const ArrayInfo old_info = get_info_second_value();
-            // The buffers below are sized and routed by the thread's ambient geometry:
-            // pin this array's (after the drain, which may set it).
-            this->pin_alloc_geometry();
-            for (int j = 0; j < chunk_count_; ++j)
-            {
-                if (chunk_list_[j].is_second_value(old_info.second_index))
-                {
-                    chunk_list_[j].alloc_chunk(old_info);
-                }
-            }
-        }
-    }
-
-    if constexpr (is_not_bool)
-    {
-        // T{} after another second value: back to having none. Not a block of its own:
-        // T{}'s index is the sentinel, which find_second_value_index() also returns for an
-        // unknown value, so the new-value path would replace the T{} key under which every
-        // array without a second value is drained, dropping the chunks queued there (dedup
-        // flags still set: never compressed).
+        int second_index = chunk_config::no_second_value_index;
         if (same_value(sec_value, T{}))
         {
-            registry.replace(this->registry_key(), T{}, chunk_config::no_second_value_index);
-            second_index_ = chunk_config::no_second_value_index;
             register_no_second_value_key();
-            sync_registry_mirror();
-            if (recount)
-            {
-                recount_constants();
-            }
-            return;
-        }
-    }
-
-    if constexpr (is_not_bool)
-    {
-        int second_index = registry.find_second_value_index(sec_value);
-
-        if (second_index == -1)
-        {
-            second_index = static_cast<int>(Chunk<T>::second_value_buffers->size());
-
-            // Read-only for good, filled to const_buffer_size (widest chunk of any geometry).
-            // Never grown: chunks hold the block's ADDRESS, and a replaced block would leave
-            // them unrecognised as compressed, written or released as buffers of their own.
-            Chunk<T>::second_value_buffers->push_back(Chunk<T>::map_second_value_block(sec_value));
-
-            registry.replace(this->registry_key(), sec_value, second_index);
-            registry.insert_second_value_idx(sec_value, second_index);
-
-            second_index_ = second_index;
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                array_info_.second_value = sec_value;
-                array_info_.second_index = second_index;
-            }
-
-            if constexpr (build_config::threaded)
-            {
-                if (const auto sz = static_cast<int>(Manager::zero_or_value_candidates_thr[0].size());
-                    sz <= second_index)
-                {
-                    for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
-                    {
-                        Manager::zero_or_value_candidates_thr[thr].resize(second_index + 1);
-                    }
-                }
-
-                for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
-                {
-                    const auto& vec_ref    = Manager::zero_or_value_candidates_thr[thr][second_index];
-                    const auto  shared_vec = std::make_shared<CandidateList<Chunk, T>>(vec_ref);
-                    Manager::zero_or_value_candidates_map_thr[thr][sec_value] = shared_vec;
-                }
-            }
         }
         else
         {
-            // Index already registered, possibly by another array; the block covers every
-            // geometry.
-            second_index_ = second_index;
-
-            if constexpr (chunk_config::use_fast_block_compression)
-            {
-                array_info_.second_value = sec_value;
-                array_info_.second_index = second_index;
-            }
+            second_index = find_or_register_second_value(sec_value);
         }
-        const bool exi = registry.exists(this->registry_key());
+        give_old_second_value_chunks_a_buffer(sec_value);
 
-        if (exi && !same_value(sec_value, this->second_value()))
-        {
-            registry.replace_all_other_elm(this->registry_key(), sec_value, second_index_);
-            registry.insert_second_value_idx(sec_value, second_index);
-        }
+        // Nothing below throws. T{} after another second value: back to having none, at the
+        // sentinel index. Not a block of its own: find_second_value_index() also returns the
+        // sentinel for an unknown value, so registering T{} would replace the key under which
+        // every array without a second value is drained, dropping the chunks queued there
+        // (dedup flags still set: never compressed).
+        registry.replace(this->registry_key(), sec_value, second_index);
+        second_index_ = second_index;
     }
     else
     {
+        create_missing_candidate_lists(sec_value);
+        registry.replace(this->registry_key(), true, 0);
         if constexpr (chunk_config::use_fast_block_compression)
         {
             array_info_.second_value = true;
             array_info_.second_index = 0;
+            registry.insert(sec_value, &array_info_);
         }
-        if constexpr (build_config::threaded)
-        {
-            // Every bool array runs this, and a rank's `true` list is shared: install it
-            // once. A fresh copy would drop the chunks other bool arrays had queued (dedup
-            // flags still set), and free the list under a writer pushing into it.
-            for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
-            {
-                auto& slot = Manager::zero_or_value_candidates_map_thr[thr][sec_value];
-                if (slot)
-                {
-                    continue;
-                }
-                if (Manager::zero_or_value_candidates_thr[thr].empty())
-                {
-                    Manager::zero_or_value_candidates_thr[thr].resize(1);
-                }
-                slot = std::make_shared<CandidateList<Chunk, T>>(Manager::zero_or_value_candidates_thr[thr][0]);
-            }
-        }
-
-        registry.replace_all_other_elm(this->registry_key(), true, 0);
-    }
-    if constexpr (chunk_config::use_fast_block_compression)
-    {
-        registry.insert(sec_value, &array_info_);
     }
 
     // The branches above may have rewritten the registry entry: refresh the mirror.
@@ -427,49 +408,33 @@ void zero_or_value::Array<T, IntType>::print_compression_stats(std::ostream& os)
     int                n_t1 = 0; // ... to the second value
     const pmp::Options team_opt{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count_ > 500};
 
+    // bool (and Bit, BitArray): the second value is true, and an all-true chunk is type-2. Counted
+    // as type-1, the verdict would say "plain zero would suffice".
+    T second_value{};
     if constexpr (is_not_bool)
     {
-        const int    second_index = get_idx_second_value();
-        const InT<T> second_value = this->second_value();
-        const auto   counts       = pmp::parallel_sum<int, 2>(
-            0, chunk_count_, team_opt,
-            [&](int j, auto& acc)
-            {
-                const auto& ck = chunk_list_[j];
-                if (ck.written(second_index))
-                {
-                    const auto scan = ck.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
-                    acc[0] += scan.first ? 1 : 0;
-                    acc[1] += scan.second ? 1 : 0;
-                    return;
-                }
-                ++acc[ck.is_first_value() ? 0 : 1];
-            });
-        n_t0 = counts[0];
-        n_t1 = counts[1];
+        second_value = this->second_value();
     }
     else
     {
-        // bool (and Bit, BitArray): an all-true chunk is type-2. Counted as type-1,
-        // the verdict would say "plain zero would suffice".
-        const auto counts = pmp::parallel_sum<int, 2>(0, chunk_count_, team_opt,
-                                                      [&](int j, auto& acc)
-                                                      {
-                                                          const auto& ck = chunk_list_[j];
-                                                          if (ck.written())
-                                                          {
-                                                              const auto scan = ck.scan_constants(Chunk<T>::first_value,
-                                                                                                  static_cast<T>(true),
-                                                                                                  this->scan_elems(j));
-                                                              acc[0] += scan.first ? 1 : 0;
-                                                              acc[1] += scan.second ? 1 : 0;
-                                                              return;
-                                                          }
-                                                          ++acc[ck.is_first_value() ? 0 : 1];
-                                                      });
-        n_t0              = counts[0];
-        n_t1              = counts[1];
+        second_value = static_cast<T>(true);
     }
+    const auto counts      = pmp::parallel_sum<int, 2>(0, chunk_count_, team_opt,
+                                                       [&](int j, auto& acc)
+                                                       {
+                                                      const auto& ck = chunk_list_[j];
+                                                      if (chunk_materialised(j))
+                                                      {
+                                                          const auto scan = ck.scan_constants(
+                                                              Chunk<T>::first_value, second_value, this->scan_elems(j));
+                                                          acc[0] += scan.first ? 1 : 0;
+                                                          acc[1] += scan.second ? 1 : 0;
+                                                          return;
+                                                      }
+                                                      ++acc[ck.is_first_value() ? 0 : 1];
+                                                       });
+    n_t0                   = counts[0];
+    n_t1                   = counts[1];
     const int n_compressed = n_t0 + n_t1;
 
     // "Would zero_any have helped?": zero_any has a second value per chunk, so it
@@ -691,19 +656,8 @@ void zero_or_value::Array<T, IntType>::clear_core()
 }
 
 template <ArrayChunkElement T, typename IntType>
-void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
+bool zero_or_value::Array<T, IntType>::drain_before_audit()
 {
-    // Diagnostic pass: finds constant-but-materialised chunks the incremental
-    // compression missed, reports and self-heals them.
-    // Do NOT gate it on build_config::any_check: that is DEBUG/CHECK_OPTIM, not
-    // the _check target's CHECK macro.
-
-    // Pin the ambient size to THIS array's geometry (see clear_core()).
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(static_cast<unsigned int>(this->size_policy_.size()));
-    }
-
     // Drain the pending list FIRST, so a chunk whose compression is only QUEUED is not
     // counted as a miss. The drain opens its OWN parallel region: skipped inside one.
     // Pass `true`: with false the pass drops the verdicts and resets the flags, and the
@@ -711,8 +665,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
     bool drained = false;
     if constexpr (chunk_config::not_use_compression_with_ompt)
     {
-        if (!chunk_config::aggressive_compression() && !CHUNK_PMP_IN_PARALLEL_REGION)
-        // run-time switch: chunk/config.h
+        if (!CHUNK_PMP_IN_PARALLEL_REGION) // an explicit call: in aggressive mode too
         {
             if (const auto& type_registry = shrink_array::Singleton<shrink_array::TypeStateRegistry>::get_ref();
                 type_registry.has_candidates())
@@ -727,75 +680,81 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
         // OMPT builds: queued candidates fold at the end of the next region, and serial
         // code has none to come. Drain this array's own candidates; drain_candidates()
         // opens no region (LLVM OpenMP runtime bug, noted at compress()).
-        if (!chunk_config::aggressive_compression() && !CHUNK_PMP_IN_PARALLEL_REGION)
+        if (!CHUNK_PMP_IN_PARALLEL_REGION)
         {
             this->drain_candidates();
             drained = true;
         }
     }
+    return drained;
+}
 
-    std::vector<int> chunks_at_first;
-    std::vector<int> chunks_at_second;
-
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::scan_constant_chunks(pmp::Team&        team,
+                                                            std::vector<int>& chunks_at_first,
+                                                            std::vector<int>& chunks_at_second)
+{
     const int n_res = (chunk_count_ / (50 * CHUNK_PMP_MAX_THREADS)) + 1;
     chunks_at_first.reserve(n_res);
     chunks_at_second.reserve(n_res);
-    T   second_value{};
-    int second_index = 0;
-
+    // bool / Bit: the one second value is true, there is no index.
+    T                    second_value{};
+    [[maybe_unused]] int second_index = 0;
     if constexpr (is_not_bool)
     {
         second_value = this->second_value();
         second_index = get_idx_second_value();
-
-        team.for_static<int>(
-            0, chunk_count_,
-            [&](int j)
-            {
-                const auto& chunk = chunk_list_[j];
-
-                if (chunk.written(second_index))
-                {
-                    // When the second value IS first_value, a run of it comes back as
-                    // `first` only: filed in both lists, it would be compressed twice.
-                    const auto scan = chunk.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
-                    if (scan.first)
-                    {
-                        chunks_at_first.push_back(j);
-                    }
-                    if (scan.second)
-                    {
-                        chunks_at_second.push_back(j);
-                    }
-                }
-            },
-            pmp::nowait);
     }
     else
     {
-        team.for_static<int>(
-            0, chunk_count_,
-            [&](int j)
-            {
-                const auto& chunk = chunk_list_[j];
-
-                if (chunk.written())
-                {
-                    const auto scan =
-                        chunk.scan_constants(Chunk<T>::first_value, static_cast<T>(true), this->scan_elems(j));
-                    if (scan.first)
-                    {
-                        chunks_at_first.push_back(j);
-                    }
-                    if (scan.second)
-                    {
-                        chunks_at_second.push_back(j);
-                    }
-                }
-            },
-            pmp::nowait);
+        second_value = static_cast<T>(true);
     }
 
+    team.for_static<int>(
+        0, chunk_count_,
+        [&](int j)
+        {
+            const auto& chunk = chunk_list_[j];
+            if (!chunk_materialised(j))
+            {
+                return;
+            }
+            // When the second value IS first_value, a run of it comes back as
+            // `first` only: filed in both lists, it would be compressed twice.
+            const auto scan = chunk.scan_constants(Chunk<T>::first_value, second_value, this->scan_elems(j));
+            if (scan.first)
+            {
+                chunks_at_first.push_back(j);
+            }
+            if (scan.second)
+            {
+                chunks_at_second.push_back(j);
+            }
+        },
+        pmp::nowait);
+}
+
+template <ArrayChunkElement T, typename IntType>
+bool zero_or_value::Array<T, IntType>::chunk_materialised(int chunk_index) const
+{
+    if constexpr (is_not_bool)
+    {
+        return chunk_list_[chunk_index].written(get_idx_second_value());
+    }
+    else
+    {
+        return chunk_list_[chunk_index].written();
+    }
+}
+
+template <ArrayChunkElement T, typename IntType>
+std::vector<int> zero_or_value::Array<T, IntType>::heal_missed_chunks(const std::vector<int>& chunks_at_first,
+                                                                      const std::vector<int>& chunks_at_second)
+{
+    [[maybe_unused]] const int second_index = is_not_bool ? get_idx_second_value() : 0;
+    // In a region the other threads may read these chunks (compress() excludes writers
+    // only): the buffers are released after one grace period, as in every other pass.
+    const read_reclaim::PassScope pass_scope;
     // Reclaim the misses: materialised chunks fully first_value / second_value that
     // were never marked (e.g. all-V before V became second_value). The scan proved
     // them constant, so compress them directly.
@@ -806,17 +765,6 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
     // So take each chunk's dedup flag first, as a queueing write does: already up,
     // the chunk is left to its pass (and out of the reports); held, re-check that
     // it is still materialised, clear, and hand the flag back.
-    const auto materialised = [&](int jj) -> bool
-    {
-        if constexpr (is_not_bool)
-        {
-            return chunk_list_[jj].written(second_index);
-        }
-        else
-        {
-            return chunk_list_[jj].written();
-        }
-    };
     std::vector<int> left_to_pass;
     {
         [[maybe_unused]] ChunkFlagRowT* flags = nullptr;
@@ -835,7 +783,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
                     left_to_pass.push_back(jj);
                     return;
                 }
-                if (materialised(jj))
+                if (chunk_materialised(jj))
                 {
                     clear();
                 }
@@ -875,7 +823,15 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
             }
         }
     }
+    return left_to_pass;
+}
 
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::report_missed_chunks(std::vector<int>&       chunks_at_first,
+                                                            std::vector<int>&       chunks_at_second,
+                                                            const std::vector<int>& left_to_pass,
+                                                            bool                    drained)
+{
     // Keep only the chunks still `written`: the genuine failures. What the reclaim
     // DID compress is reported too: after a drain, each is a marking miss the
     // self-heal would hide. In a region the drain is skipped and a queued
@@ -887,7 +843,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
         std::erase_if(chunks_at_second, to_pass);
         const auto       scanned1      = chunks_at_first.size();
         const auto       scanned2      = chunks_at_second.size();
-        const auto       still_written = materialised;
+        const auto       still_written = [this](int jj) { return chunk_materialised(jj); };
         std::vector<int> keep1;
         std::vector<int> keep2;
         keep1.reserve(chunks_at_first.size());
@@ -994,7 +950,7 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
     {
         if constexpr (is_not_bool)
         {
-            const std::string at = "the second value " + value_repr(second_value);
+            const std::string at = "the second value " + value_repr(this->second_value());
             report(chunks_at_second, at, true);
         }
         else
@@ -1002,6 +958,29 @@ void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
             report(chunks_at_second, "the second value true", true);
         }
     }
+}
+
+template <ArrayChunkElement T, typename IntType>
+void zero_or_value::Array<T, IntType>::compress_int(pmp::Team& team)
+{
+    // Diagnostic pass: finds constant-but-materialised chunks the incremental
+    // compression missed, reports and self-heals them.
+    // Do NOT gate it on build_config::any_check: that is DEBUG/CHECK_OPTIM, not
+    // the _check target's CHECK macro.
+
+    // Pin the ambient size to THIS array's geometry (see clear_core()).
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(static_cast<unsigned int>(this->size_policy_.size()));
+    }
+
+    const bool drained = drain_before_audit();
+
+    std::vector<int> chunks_at_first;
+    std::vector<int> chunks_at_second;
+    scan_constant_chunks(team, chunks_at_first, chunks_at_second);
+    const std::vector<int> left_to_pass = heal_missed_chunks(chunks_at_first, chunks_at_second);
+    report_missed_chunks(chunks_at_first, chunks_at_second, left_to_pass, drained);
 }
 
 template <ArrayChunkElement T, typename IntType>
@@ -1043,9 +1022,10 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
         // A large shrink takes a team of its own: each thread parks into ITS rank's
         // reuse list of this geometry. Otherwise the calling thread.
         const unsigned int my_sz = this->size_policy_.size();
+        const bool         alone = !parallel_storage_init::use_own_team(static_cast<long>(last) - first);
         parallel_storage_init::for_each_chunk_in(
-            first, last, [my_sz]() -> auto& { return Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
-            [this](int j, auto& lbf)
+            first, last, [my_sz, alone]() { return internal::BufferParker<Chunk<T>, T>(alone, my_sz); },
+            [this, first, last](int j, auto& parker)
             {
                 if (chunk_list_[j].owns_live_buffer())
                 {
@@ -1057,7 +1037,7 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
                     }
                     T* const values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");
-                    lbf.push_back(values_loc);
+                    parker.park(values_loc, j - first, last - first);
                     // Neutralise, as clear_core(): the buffer belongs to the
                     // reuse list now.
                     if constexpr (is_not_bool)
@@ -1207,23 +1187,14 @@ void zero_or_value::Array<T, IntType>::register_no_second_value_key()
 {
     if constexpr (is_not_bool && chunk_config::use_fast_block_compression)
     {
+        create_missing_candidate_lists(T{});
+        // The record last: it tells the key complete.
         if (auto& registry = *Proxy<T>::array_registry; registry.find_array_info(T{}) == nullptr)
         {
-            registry.insert(T{}, &array_info_none);
             // The between-phase pass drains only the values of THIS map: T{} must be
             // in it, at the sentinel index.
             registry.insert_second_value_idx(T{}, chunk_config::no_second_value_index);
-        }
-        if constexpr (build_config::threaded)
-        {
-            for (int thr = 0; thr < CHUNK_PMP_THREAD_CAPACITY; ++thr)
-            {
-                auto& slot = Manager::zero_or_value_candidates_map_thr[thr][T{}];
-                if (!slot)
-                {
-                    slot = std::make_shared<typename std::remove_reference_t<decltype(slot)>::element_type>();
-                }
-            }
+            registry.insert(T{}, &array_info_none);
         }
     }
 }

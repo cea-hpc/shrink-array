@@ -107,13 +107,24 @@ void ArrayChunkCore<ChunkT>::release_chunk_list()
 template <typename ChunkT>
 void ArrayChunkCore<ChunkT>::drain_own_reuse_list(bool retire) noexcept
 {
-    if (alloc_key_ != 0 && !CHUNK_PMP_IN_PARALLEL_REGION)
+    if (alloc_key_ == 0)
     {
-        ManagerType::drain_reuse_list_for_size(size_policy_.size());
+        return;
+    }
+    if (CHUNK_PMP_IN_PARALLEL_REGION)
+    {
+        // Neither the drain (its own region) nor the retire here: the set is left for
+        // the next retire at a sequential point.
         if (retire)
         {
-            ManagerType::retire_alloc_key(alloc_key_, size_policy_.size());
+            ManagerType::retire_alloc_key_later(alloc_key_, size_policy_.size());
         }
+        return;
+    }
+    ManagerType::drain_reuse_list_for_size(size_policy_.size());
+    if (retire)
+    {
+        ManagerType::retire_alloc_key(alloc_key_, size_policy_.size());
     }
 }
 

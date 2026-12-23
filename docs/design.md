@@ -214,6 +214,16 @@ flowchart LR
   per-rank allocator, is filled with the constant the chunk is leaving, and is published by a
   CAS on `values`. A reader sees the old constant or the complete buffer; the loser of a CAS race
   recycles its buffer.
+- **Reuse budget** (fast allocator): the buffer a compression releases is parked on its list only
+  while the list holds less than its budget, a share per thread of the chunks alive, with a floor;
+  beyond that it goes back to its slab. Destroying or shrinking an array, and `zero`'s compression,
+  park every buffer whatever the budget. Tried on the first two (audit T3, branch `exp-t3-budget`):
+  fewer buffers parked, but the same resident memory and the same times.
+- **Whose list**: a rank pops its own list only, so a buffer is parked on the list of the rank that
+  owns its slab. A thread that destroys or shrinks an array alone, outside a region (OpenMP builds),
+  puts it there at once. Elsewhere a rank touches its own list only: the buffers parked away from
+  their owner are counted, and the first phase end past the budget moves them
+  (`ReusePools::rehome_parked()`).
 - **Candidates**: a write that turns an element into a compressible constant queues the chunk
   once (an atomic flag per chunk) in the rank's candidate list. A list that grows past its
   threshold makes its rank run a pass on its slow path; the phase end runs the rest.

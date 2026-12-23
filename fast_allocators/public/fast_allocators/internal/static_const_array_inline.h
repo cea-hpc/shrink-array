@@ -16,8 +16,8 @@
 
 #pragma once
 
-// Bodies of SizeClassLadder, declared in static_const_array.h, which includes
-// this file at its end.
+// Bodies of the classes declared in static_const_array.h, which includes this
+// file at its end.
 
 #include <cstddef>     // std::size_t
 #include <mutex>       // std::scoped_lock (ladder_mutex)
@@ -26,9 +26,9 @@
 #include <utility>     // std::index_sequence
 
 #include "fast_allocators/internal/static_const_array.h" // the declarations these bodies belong to
-#include "fast_allocators/internal/int_alloc.h"          // int_alloc, int_free
+#include "fast_allocators/internal/svalloc.h"            // svalloc, svfree, svalloc_align, svfree_align
 #include "fast_allocators/internal/alloc_config.h"       // alloc_config::use_std_alloc / threaded
-#include "fast_allocators/internal/pmp_alloc.h" // FAST_ALLOC_PMP_IN_PARALLEL_REGION / FAST_ALLOC_PMP_THREAD_RANK
+#include "fast_allocators/internal/pmp_runtime.h"        // pmp::in_parallel, pmp::thread_rank
 
 namespace fast_alloc
 {
@@ -62,7 +62,7 @@ inline void* SizeClassLadder::get_block_alloc_int(unsigned int sz)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
-        return int_alloc(sz);
+        return svalloc<std::byte>(sz);
     }
 
     return with_bucket(bucket_index(sz), [](auto& bucket) { return bucket.alloc(); });
@@ -72,13 +72,13 @@ inline void* SizeClassLadder::get_block_alloc(unsigned int sz)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
-        return int_alloc(sz);
+        return svalloc<std::byte>(sz);
     }
 
     if (sz <= max_const_block_size)
     {
         void* vv = nullptr;
-        if (FAST_ALLOC_PMP_IN_PARALLEL_REGION)
+        if (pmp::in_parallel())
         {
             const std::scoped_lock lock(ladder_mutex());
             vv = get_block_alloc_int(sz);
@@ -104,7 +104,7 @@ inline void SizeClassLadder::free_block_with_int(int sz, void* ptr)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
-        int_free(ptr);
+        svfree(ptr);
         return;
     }
 
@@ -121,19 +121,19 @@ inline bool SizeClassLadder::try_free_block(int sz, void* ptr)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
-        int_free(ptr);
+        svfree(ptr);
         return true;
     }
 
 
     if (sz <= max_const_block_size)
     {
-        // Batch per thread inside a region. Serially FAST_ALLOC_PMP_IN_PARALLEL_REGION is a
+        // Batch per thread inside a region. Serially pmp::in_parallel() is a
         // constant false and the batch was never allocated: the branch is dead but still
         // type-checks, so it can be plain code rather than a directive.
-        if (alloc_config::threaded && FAST_ALLOC_PMP_IN_PARALLEL_REGION)
+        if (alloc_config::threaded && pmp::in_parallel())
         {
-            const int thr_rank = FAST_ALLOC_PMP_THREAD_RANK;
+            const int thr_rank = pmp::thread_rank();
 
             // A rank the batches were not sized for (the team grew after
             // they were built, at the first use; std backend: a registered rank
@@ -200,7 +200,7 @@ inline void* BlkAllocator::alloc_block(size_t size)
 {
     if constexpr (alloc_config::use_std_alloc)
     {
-        return int_alloc(size);
+        return svalloc<std::byte>(size);
     }
     else
     {
@@ -210,7 +210,7 @@ inline void* BlkAllocator::alloc_block(size_t size)
 
         if (ptr == nullptr)
         {
-            ptr = int_alloc(size);
+            ptr = svalloc<std::byte>(size);
         }
 
         return ptr;
@@ -226,18 +226,18 @@ inline void BlkAllocator::free_block(void* ptr, size_t size)
 
     if constexpr (alloc_config::use_std_alloc)
     {
-        int_free(ptr);
+        svfree(ptr);
     }
     else
     {
-        // false: not a ladder size, so it came from int_alloc(). Test in
+        // false: not a ladder size, so it came from svalloc(). Test in
         // size_t first: static_cast<int> alone turns [2 GiB, 4 GiB) negative.
         if (size <= max_const_block_size && try_free_block(static_cast<int>(size), ptr))
         {
             return;
         }
 
-        int_free(ptr);
+        svfree(ptr);
     }
 }
 
@@ -260,7 +260,7 @@ inline void* BlkAllocator::alloc_array(size_t size)
 
     if (ptr == nullptr)
     {
-        ptr = static_cast<std::byte*>(int_alloc_align(total));
+        ptr = static_cast<std::byte*>(svalloc_align<std::byte>(total));
     }
 
     fast_alloc::store_to_bytes(ptr, size); // the header: the requested size
@@ -282,7 +282,7 @@ inline void BlkAllocator::free_array(void* user_ptr)
     // Same routing as alloc_array(), decided in size_t.
     if (alloc_config::use_std_alloc || total > max_const_block_size || !try_free_block(static_cast<int>(total), m_ptr))
     {
-        int_free_align(m_ptr);
+        svfree_align(m_ptr);
     }
 }
 
@@ -295,7 +295,7 @@ void* FixedSizeAllocator<ElemT>::alloc_block()
 {
     if constexpr (alloc_config::use_std_alloc)
     {
-        return int_alloc(sizeof(ElemT));
+        return svalloc<std::byte>(sizeof(ElemT));
     }
     else
     {
@@ -303,7 +303,7 @@ void* FixedSizeAllocator<ElemT>::alloc_block()
 
         if (ptr == nullptr)
         {
-            return int_alloc(sizeof(ElemT));
+            return svalloc<std::byte>(sizeof(ElemT));
         }
 
         return ptr;
@@ -320,18 +320,18 @@ void FixedSizeAllocator<ElemT>::free_block(void* ptr)
 
     if constexpr (alloc_config::use_std_alloc)
     {
-        int_free(ptr);
+        svfree(ptr);
     }
     else
     {
         // try_free_block() returns false for a size the ladder does not serve:
-        // the block came from int_alloc().
+        // the block came from svalloc().
         if (try_free_block(static_cast<int>(sizeof(ElemT)), ptr))
         {
             return;
         }
 
-        int_free(ptr);
+        svfree(ptr);
     }
 }
 

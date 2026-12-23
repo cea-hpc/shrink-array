@@ -27,7 +27,8 @@
 //
 //   values    after each region, every element reads back what a std::vector does;
 //   no pass   the regions compress nothing: no chunk's buffer is given back
-//             before the program asks;
+//             before the program asks (not checked under OMPT, which compresses
+//             at each region's end);
 //   compress  compress_all(), then an array's own compress(), give back the
 //             buffer of every uniform chunk, and of those only;
 //   region    compress() called in a region does nothing: no write of another
@@ -39,7 +40,8 @@
 // (gomp_region_end.cpp with libgomp, OMPT) and compresses there; the uniform
 // chunks must be folded after each one. Skipped (77) where it cannot.
 //
-// Skipped (77) in the default builds. `--anyway` runs it there: it must fail.
+// Skipped (77) in the builds with embedded compression. `--anyway` runs it there:
+// it must fail where the program has to make the phase calls.
 // ============================================================================
 
 #include <atomic>  // std::atomic
@@ -94,7 +96,7 @@ int value(int round, int index)
 void write_round(Array<int>& arr, std::vector<int>& ref, int round)
 {
     [[maybe_unused]] const int team  = 2 + (round * 5) % 7;  // 2 to 8 threads
-    [[maybe_unused]] const int sched = 1 << (4 + round % 5); // below a chunk: several threads share one
+    [[maybe_unused]] const int sched = 1 << (4 + round % 5); // 16 to 256: several threads share most chunks
 
 #pragma omp parallel for num_threads(team) schedule(static, sched)
     for (int i = 0; i < n_items; ++i)
@@ -220,21 +222,23 @@ int check_uniform_later(const char* what, Step step)
 /// A pass that ran would swap a buffer away under a writer, whose value is lost.
 int check_compress_in_region()
 {
+    long bad = 0;
+#ifdef _OPENMP
     constexpr int n        = 1 << 16;
     constexpr int n_arrays = 200;
-    long          bad      = 0;
-#ifdef _OPENMP
     for (int k = 0; k < n_arrays; ++k)
     {
         Array<int> arr(n);
         maybe_set_second_value(arr, second);
         std::atomic<int> done{0};
+        int              team = 1;
     #pragma omp parallel num_threads(8)
         {
             const int rank    = omp_get_thread_num();
             const int writers = omp_get_num_threads() - 1;
             if (rank == 0)
             {
+                team = omp_get_num_threads();
                 while (done.load(std::memory_order_acquire) < writers)
                 {
                     arr.compress();
@@ -253,6 +257,10 @@ int check_compress_in_region()
                 }
                 done.fetch_add(1, std::memory_order_release);
             }
+        }
+        if (team < 2)
+        {
+            continue; // a team of one thread: no writer, nothing written
         }
         for (int i = 0; i < n; ++i)
         {

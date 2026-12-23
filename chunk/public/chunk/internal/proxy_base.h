@@ -23,9 +23,10 @@
 
 #include <type_traits> // std::is_integral_v, std::is_same_v, std::conditional_t, std::remove_reference_t
 #include <atomic>      // std::atomic
+#include <concepts>    // std::convertible_to (is_compound_identity)
 #include <complex>     // std::complex
 #include <cstdlib>     // std::size_t
-#include <functional>  // std::plus, std::minus
+#include <functional>  // std::plus, std::minus, std::multiplies, std::divides
 #include <cstdint>     // std::intmax_t, std::uintmax_t (divisor_outside_element)
 #include <limits>      // std::numeric_limits (same)
 
@@ -471,17 +472,10 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///          write in program order and would replay after it, so the write
     ///          must reach the engine, whose WAW guard retires the op before the
     ///          store; otherwise the write is silently lost.
-    [[nodiscard]] bool is_first_value_equal_to(InT<T> value) const noexcept
-    {
-        return same_value(value, static_cast<T>(ChunkT::first_value)) && is_first_value() && !chunk_.pending_any();
-    }
-
-    /// @brief is_first_value_equal_to() from a loaded value pointer.
-    [[nodiscard]] bool is_first_value_equal_to(const T* values_loc, InT<T> value) const noexcept
-    {
-        return same_value(value, static_cast<T>(ChunkT::first_value)) && is_first_value(values_loc) &&
-               !chunk_.pending_any();
-    }
+    ///          pending_any() is read BEFORE the state: a thread reading another element of
+    ///          the chunk may replay the op between the two reads. In the other order the
+    ///          state is the one before the replay, the count the one after it.
+    [[nodiscard]] bool is_first_value_equal_to(InT<T> value) const noexcept;
 
     /// @brief Point this proxy at an already-known candidate flag.
     void bind_candidate_flag(std::atomic<char>* pt) noexcept
@@ -825,6 +819,18 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     /// @brief The owning array's slab-affinity key (0 = shared pool); frozen
     ///        twin on the replay path like chunk_size().
     [[nodiscard]] unsigned int alloc_key() const noexcept;
+    /// @brief Dynamic builds: point the calling thread's allocations and frees at
+    ///        this array's geometry, chunk_size() and alloc_key(), before it
+    ///        materialises or releases a buffer of this chunk (the per-thread
+    ///        values may be another array's). A no-op with a static chunk size.
+    void pin_alloc_geometry() const noexcept
+    {
+        if constexpr (build_config::chunk_dynamic)
+        {
+            shrink_array::set_thread_chunk_size(chunk_size());
+            shrink_array::set_thread_alloc_key(alloc_key());
+        }
+    }
 
     /// @brief Offset of this element within its chunk.
     [[nodiscard]] int get_elem_offset() const noexcept
@@ -995,6 +1001,141 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     {
         self.template arithmetic_assign<T>(static_cast<T>(operand), std::minus<T>{});
         return self;
+    }
+
+    // *=, /= and %=: the variant's apply_compound_operation(op, operand) does the
+    // write; the operand checks and the mixed-type paths are the same for all.
+    /**
+     * @brief Is @p operand 1, so that `*=` and `/=` by it change nothing?
+     * @details False for an operand type that cannot be compared with a 1 of its
+     *          own type (a class with an operator* and no conversion from int):
+     *          the operation then always runs.
+     * @tparam U Type of the operand (a Proxy is compared as its BaseT).
+     * @param operand Multiplier or divisor.
+     * @return true if the operand equals 1.
+     */
+    template <typename U>
+    [[nodiscard]] static bool is_compound_identity(const U& operand) noexcept;
+
+    /**
+     * @brief Multiply this element by @p operand in place.
+     * @tparam U Type of the operand.
+     * @param operand Multiplier.
+     * @return This proxy. Converting it to T is a synchronised read
+     *         (operator T() -> read_pure()); discarding it, as `a[i] += x;`
+     *         does, keeps the operation deferrable.*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementMultipliable<T>
+    Derived operator*=(this auto&& self, const U& operand) noexcept
+    {
+        // Multiplying by 1 writes nothing, and reads nothing: the returned proxy
+        // is read through read_pure() and its gate. BaseT<U> is the arithmetic
+        // type even if U is a Proxy.
+        if (is_compound_identity(operand))
+        {
+            return self;
+        }
+
+        self.template apply_compound_operation<U>(std::multiplies<>{}, operand);
+        return self;
+    }
+
+    /**
+     * @brief Multiply by an operand that is not clean (e.g. int *= double):
+     *        converted to T first, as operator+= does.
+     * @tparam U Type of the operand.
+     * @param operand Multiplier, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementMultipliable<T>
+    [[deprecated("HPC WARNING: Type mismatch in *=: the operand is converted to the element type first.")]]
+    Derived operator*=(this auto&& self, const U& operand) noexcept
+    {
+        return self.operator*=(static_cast<T>(operand));
+    }
+
+    /**
+     * @brief Divide this element by @p operand in place.
+     * @tparam U Type of the operand.
+     * @param operand Divisor. Integer element: check builds stop on operand == 0
+     *        (internal::check_integer_divisor); a floating one gives inf/NaN.
+     * @return This proxy (see operator*=).*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementDivisible<T>
+    Derived operator/=(this auto&& self, const U& operand) noexcept
+    {
+        internal::check_integer_divisor<T>(operand, "/=");
+        if constexpr (std::is_integral_v<T> && std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                self = static_cast<T>(static_cast<T>(self) / divisor);
+                return self;
+            }
+        }
+
+        // Dividing by 1 changes nothing: no write, no read (see operator*=).
+        if (is_compound_identity(operand))
+        {
+            return self;
+        }
+        self.template apply_compound_operation<U>(std::divides<>{}, operand);
+        return self;
+    }
+
+    /**
+     * @brief Divide by an operand that is not clean (e.g. int /= double):
+     *        converted to T first, as operator+= does. An integer element
+     *        divided by 0.5 is divided by 0 (check builds stop).
+     * @tparam U Type of the operand.
+     * @param operand Divisor, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementDivisible<T>
+    [[deprecated("HPC WARNING: Type mismatch in /=: the operand is converted to the element type first.")]]
+    Derived operator/=(this auto&& self, const U& operand) noexcept
+    {
+        return self.operator/=(static_cast<T>(operand));
+    }
+
+    /**
+     * @brief Compute this element modulo @p operand in place. Integral T only
+     *        (ElementModulable).
+     * @tparam U Type of the operand.
+     * @param operand Modulus. Check builds stop on operand == 0
+     *        (internal::check_integer_divisor).
+     * @return This proxy (see operator*=).*/
+    template <typename U>
+        requires IsCleanCompoundOp<T, U> && ElementModulable<T>
+    Derived operator%=(this auto&& self, const U& operand) noexcept
+    {
+        internal::check_integer_divisor<T>(operand, "%=");
+        if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
+        {
+            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
+            {
+                self = static_cast<T>(static_cast<T>(self) % divisor);
+                return self;
+            }
+        }
+        // A non-zero slot can land on zero (4 % 2): apply_compound_operation
+        // counts it, so the chunk can reach "full first value" and fold.
+        self.template apply_compound_operation<U>(modulo{}, operand);
+        return self;
+    }
+
+    /**
+     * @brief Modulo by an operand that is not clean (e.g. int %= long):
+     *        converted to T first, as operator+= does.
+     * @tparam U Type of the operand.
+     * @param operand Modulus, converted to T.
+     * @return This proxy (see the clean overload).*/
+    template <typename U>
+        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementModulable<T>
+    [[deprecated("HPC WARNING: Type mismatch in %=: the operand is converted to the element type first.")]]
+    Derived operator%=(this auto&& self, const U& operand) noexcept
+    {
+        return self.operator%=(static_cast<T>(operand));
     }
 
     /**

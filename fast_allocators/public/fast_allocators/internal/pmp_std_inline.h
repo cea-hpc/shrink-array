@@ -29,7 +29,7 @@ namespace fast_alloc
 {
 
 // ---------------------------------------------------------------------------
-// fast_alloc::SpinBarrier
+// fast_alloc::pmp::std_backend::SpinBarrier
 // ---------------------------------------------------------------------------
 
 inline void pmp::std_backend::SpinBarrier::arrive_and_wait() noexcept
@@ -53,7 +53,7 @@ inline void pmp::std_backend::SpinBarrier::arrive_and_wait() noexcept
 }
 
 // ---------------------------------------------------------------------------
-// fast_alloc::TeamCtx
+// fast_alloc::pmp::std_backend::TeamCtx
 // ---------------------------------------------------------------------------
 
 inline pmp::std_backend::DynSlot& pmp::std_backend::TeamCtx::enter_dynamic(int rank, std::uint64_t& seq) noexcept
@@ -90,7 +90,7 @@ inline pmp::std_backend::DynSlot& pmp::std_backend::TeamCtx::enter_dynamic(int r
 }
 
 // ---------------------------------------------------------------------------
-// fast_alloc::Pool
+// fast_alloc::pmp::std_backend::Pool
 // ---------------------------------------------------------------------------
 
 /// @brief Say once that a team of @p n threads could not start its workers
@@ -259,7 +259,7 @@ inline void pmp::std_backend::Pool::worker_loop(int rank, std::uint64_t seen) no
 }
 
 // ---------------------------------------------------------------------------
-// fast_alloc::Team
+// fast_alloc::pmp::Team
 // ---------------------------------------------------------------------------
 
 template <typename Index, typename Body>

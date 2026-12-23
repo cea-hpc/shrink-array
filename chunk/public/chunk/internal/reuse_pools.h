@@ -35,10 +35,11 @@
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
-#include "chunk/internal/zero_chunk_def.h"     // ChunkDef::min_parked_buffers
-#include "chunk/internal/zero_any_chunk_def.h" // zero_any::ChunkDef: the reuse budget constants
-#include "chunk/internal/pmp_chunk.h"          // pmp::Team (drain_reuse_list_for_size_team)
-#include "chunk/internal/immortal.h"           // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/zero_chunk_def.h"        // ChunkDef::min_parked_buffers
+#include "chunk/internal/zero_any_chunk_def.h"    // zero_any::ChunkDef: the reuse budget constants
+#include "chunk/internal/pmp_chunk.h"             // pmp::Team (drain_reuse_list_for_size_team)
+#include "chunk/internal/parallel_storage_init.h" // MappedAllocator
+#include "chunk/internal/immortal.h"              // Immortal / LazyImmortal: statics safe for global arrays
 
 namespace shrink_array
 {
@@ -71,10 +72,15 @@ struct TeardownRepeat
 template <template <typename> class ChunkT, typename T>
 class ReusePools
 {
+  public:
+    /// @brief One rank's parked buffers of one geometry. Large ones are mapped: a list that has
+    ///        held a whole array's buffers gives its room back (rehome_parked()).
+    using ReuseList = std::vector<T*, MappedAllocator<T*>>;
+
   protected:
     struct alignas(128) PerThreadFreeList
     {
-        std::vector<T*> list;
+        ReuseList list;
     };
 
     /// @brief Per-key reuse budget (sequential: at array creation / rechunk),
@@ -203,11 +209,32 @@ class ReusePools
      */
     static std::size_t sweep_empty_slabs() noexcept;
 
+  public:
+    /**
+     * @brief Put the parked buffers back where their next allocation looks for them.
+     * @details A rank pops its own list only: buffers piled up on one rank's list (an array
+     *          destroyed under `omp single`) are never reused by the others, which allocate anew.
+     *          Fast allocator: a buffer goes to the list of the rank that owns its slab; one of an
+     *          array with its own allocator set, found on the shared list, goes back to its slab,
+     *          as no array would pop it there. std-alloc: nobody owns a buffer, what a list
+     *          holds over the mean goes to those under it.
+     * @pre Sequential point: no thread allocates, writes or destroys.
+     */
+    static void rehome_parked() noexcept;
+
+    /// @brief Count @p blocks more buffers parked away from their owner's list, and ask for a
+    ///        rehome_parked() at the next phase end once there are more than the reuse budget.
+    static void note_misplaced(long blocks) noexcept;
+
+  protected:
     /// @brief Map key of reuse_lists_keyed_: (@p key << 32) | @p size.
     static constexpr std::uint64_t keyed_index(unsigned int key, unsigned int size) noexcept
     {
         return (static_cast<std::uint64_t>(key) << 32U) | size;
     }
+
+    /// Buffers parked away from their owner's list since the last rehome_parked().
+    static inline constinit std::atomic<long> misplaced_{0};
 
     // Atomic: set on the cold path (under its lock), read when a buffer is parked.
     static inline constinit std::atomic<int> max_parked_buffers{0};
@@ -234,8 +261,8 @@ class ReusePools
      * @details STATIC on purpose: the teardown phases run on different threads of one
      *          region. Live during teardown only.
      */
-    static inline constinit internal::Immortal<std::vector<std::vector<T*>>> teardown_to_free_storage_{};
-    static std::vector<std::vector<T*>>& teardown_to_free_; // defined below the class (nvc++)
+    static inline constinit internal::Immortal<std::vector<ReuseList>> teardown_to_free_storage_{};
+    static std::vector<ReuseList>& teardown_to_free_; // defined below the class (nvc++)
 
     /**
      * @brief Cross-bucket repeats found by clear_reuse_list_dedup(), one
@@ -283,12 +310,12 @@ class ReusePools
      * @note The pointer is valid until the next registration, resize or
      *       teardown of the reuse stores -- use it immediately, never cache it.
      */
-    [[nodiscard]] static std::vector<T*>* find_reuse_list(int thr_rank, unsigned int key) noexcept;
+    [[nodiscard]] static ReuseList* find_reuse_list(int thr_rank, unsigned int key) noexcept;
 
     /// @brief Reuse list of (thr_rank, key) at the ambient geometry. Key 0 is
     ///        get_reuse_list(thr_rank); an unregistered key falls back
     ///        to the shared pool rather than indexing blindly.
-    static std::vector<T*>& get_reuse_list(int thr_rank, unsigned int key) noexcept;
+    static ReuseList& get_reuse_list(int thr_rank, unsigned int key) noexcept;
     /// @brief The whole legacy (unsized) per-thread reuse list container.
     static std::vector<PerThreadFreeList>& get_reuse_list() noexcept
     {
@@ -302,7 +329,7 @@ class ReusePools
      * @warning Correct only when the ambient size is the buffer's own geometry.
      *          At teardown or recycle, use get_reuse_list_for_size().
      */
-    static std::vector<T*>& get_reuse_list(int thr_rank) noexcept;
+    static ReuseList& get_reuse_list(int thr_rank) noexcept;
 
     /// @brief How many ranks get_reuse_list(int) can address at the ambient
     ///        geometry: its per-size lists when that size has them, the legacy
@@ -323,7 +350,11 @@ class ReusePools
      * @note Callers that know the buffer's real geometry -- teardown, recycle --
      *       must use this rather than get_reuse_list().
      */
-    static std::vector<T*>& get_reuse_list_for_size([[maybe_unused]] int thr_rank, [[maybe_unused]] unsigned int sz);
+    static ReuseList& get_reuse_list_for_size([[maybe_unused]] int thr_rank, [[maybe_unused]] unsigned int sz);
+    /// @brief The list of allocator set @p key at geometry @p sz: where find_reuse_list()
+    ///        looks for an array that owns that set. Key 0, or a set not registered:
+    ///        get_reuse_list_for_size(thr_rank, sz).
+    static ReuseList& get_reuse_list_for_size(int thr_rank, unsigned int sz, unsigned int key);
 
     /**
      * @brief Empty the per-size and the keyed reuse lists of @p size, across all
@@ -442,7 +473,7 @@ template <template <typename> class ChunkT, typename T>
 std::vector<typename ReusePools<ChunkT, T>::PerThreadFreeList>& ReusePools<ChunkT, T>::reuse_list =
     ReusePools<ChunkT, T>::reuse_lists_storage_.value;
 template <template <typename> class ChunkT, typename T>
-std::vector<std::vector<T*>>& ReusePools<ChunkT, T>::teardown_to_free_ =
+std::vector<typename ReusePools<ChunkT, T>::ReuseList>& ReusePools<ChunkT, T>::teardown_to_free_ =
     ReusePools<ChunkT, T>::teardown_to_free_storage_.value;
 template <template <typename> class ChunkT, typename T>
 std::vector<std::vector<internal::TeardownRepeat<T>>>& ReusePools<ChunkT, T>::teardown_repeats_ =

@@ -16,20 +16,22 @@
 
 #pragma once
 
-#include <map> // std::map
-
-#include "chunk/internal/value_less.h" // ValueLess
-
-// The map from a second value to its index, ordered by ValueLess (see
-// value_less.h for what that means per element type).
+#include <atomic> // std::atomic, std::memory_order_relaxed
 
 namespace shrink_array
 {
-/// @brief Names std::map<T, int, ValueLess<T>>, the map from a second value to its index.
+
+/// @brief Raise @p slot to @p value if @p value is larger (relaxed): a running maximum shared by several threads.
+/// @details A compare-and-swap loop: a failed attempt reloads the current value, and the loop ends as soon as
+///          it is no smaller than @p value.
 template <typename T>
-struct ValueToIntMapHelper
+void atomic_fetch_max_relaxed(std::atomic<T>& slot, T value) noexcept
 {
-    using type = std::map<T, int, ValueLess<T>>;
-};
+    T cur = slot.load(std::memory_order_relaxed);
+    while (value > cur && !slot.compare_exchange_weak(cur, value, std::memory_order_relaxed))
+    {
+        // a failed compare_exchange_weak reloaded cur: retry
+    }
+}
 
 } // namespace shrink_array

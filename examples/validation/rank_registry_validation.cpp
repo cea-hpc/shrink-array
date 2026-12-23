@@ -20,8 +20,8 @@
 // variant, no library: the header alone, driven from std::threads.
 // ============================================================================
 //
-// What the per-rank structures of the library will need from it (the std
-// backend, docs/threading_backends.md step 7):
+// What the per-rank structures of the library need from it (the std backend,
+// docs/threading_backends.md):
 //   - dense: the lowest free rank first, so ranks stay below the number of
 //     threads alive at once;
 //   - unique: two live threads never share a rank, however they race;

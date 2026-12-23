@@ -197,11 +197,9 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                          const auto& arr2_idx = get_mat_vec(arrays[2]);
                          const auto& frac_idx = get_mat_vec(frac);
 
-                         // This second lambda allows you to vectorize (1)(2) the loop on
-                         // the arrays in direct addressing and no to do it when the arrays
-                         // are of compressed types (1) when the compiler gets there .. this was the
-                         // case with the classic Intel compiler (2) With IntelOneAPI / aocc / clang++
-                         // this doesn't seem to vectorize
+                         // The second lambda, the loop body, lets the policy ask for the
+                         // vectorisation of the loop on the arrays in direct addressing and
+                         // not on the compressed ones.
 
                          for (int p = 0; p < 5; ++p) // so that the calculation loop lasts longer -->
                          // We read arrays more often than we write them
@@ -224,12 +222,11 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                          }
                      });
 
-        // Manual executable only: the field arrays are compressed by an
-        // explicit pass. In the embedded one the write path queued the chunks
-        // that became constant and the library compresses them itself -- in
-        // the loop when a thread's list fills, and at the end of the region
-        // through its OMPT tool -- so there is nothing to call
-        // (config.h).
+        // Manual executable only: an explicit pass on the field arrays. In the
+        // embedded one there is nothing to call: the write path queued the
+        // chunks that became constant, and the library compresses them itself
+        // -- in the loop when a thread's list fills, and at the end of the
+        // region through the OMPT tool of manage_ompt.cpp (config.h).
         const bool manual_pass = !multi_mat::embedded_compression && option_chunk != 2 && it % freq_compress == 0;
         if (manual_pass)
         {
@@ -257,8 +254,8 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                                      auto& arr1_idx = get_mat_vec(arrays[1]);
                                      auto& arr2_idx = get_mat_vec(arrays[2]);
 
-                                     //  If we find "chunk_size" zero contiguous in the arrays then we compress it into
-                                     //  a single value
+                                     // Inside a region: the chunks of the array that the calling
+                                     // thread queued and that are all zero.
                                      arr0_idx.compress(verbose);
                                      arr1_idx.compress(verbose);
                                      arr2_idx.compress(verbose);

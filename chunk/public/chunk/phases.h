@@ -22,7 +22,7 @@
  *        contract (docs/api.md section 6; history and rationale in
  *        docs/threading_backends.md, section 2).
  *
- * The library defers two kinds of work to points of the OpenMP lifecycle:
+ * The library defers two kinds of work to the boundaries of the parallel phases:
  *  - **deferred write ops**: writes on a compressed chunk are queued per thread
  *    and applied later, at a point where no other thread writes;
  *  - **deferred compression**: chunks that became compressible are collected as
@@ -53,7 +53,8 @@
  *  - otherwise the application calls them around its parallel regions (see the
  *    `*_g()` wrappers of examples/shrink_bench, guarded by
  *    `build_config::needs_explicit_phases` so exactly one of the two paths is active),
- *    or lets parallel_phase() do it.
+ *    or lets parallel_phase() do it. Allowed, not needed, with CHUNK_PHASES=between: that
+ *    build compresses outside the regions only (compress_all()).
  *
  * All of them can be called unconditionally from serial or vector-mode builds.
  * They are no-ops unless `build_config::threaded &&
@@ -67,7 +68,7 @@
  * the rank IN the team: two teams started concurrently by different host
  * threads would share ranks, hence queues, and one team's phase end would
  * replay the other's writes in the middle of its region. Refused once an array
- * exists, in every build (phase_guard::teams).
+ * exists, in every OpenMP build (phase_guard::teams).
  *
  * @see type_state_registry.cpp for the definitions.
  */
@@ -84,13 +85,14 @@ namespace shrink_array
 /**
  * @brief Entry point of a parallel phase, called by **every** thread of the team.
  *
- * Caches the calling thread's OpenMP rank in the thread-local `g_fast_omp_rank`,
- * to index the per-thread deferred queues without an `omp_get_thread_num()` call
- * on each write, in a check build; an OpenMP build without OMPT and without
- * checks re-reads the rank on every use (get_thr_rank_fast(): nothing would
- * clear a stale cache there).
+ * Caches the calling thread's rank (chunk_rank_cache()), which indexes the per-thread deferred
+ * queues, so that a write does not query the runtime for it; an OpenMP build without OMPT and
+ * without checks re-reads the rank on every use (get_thr_rank_fast(): nothing would clear a
+ * stale cache there). With explicit phases it also arms the thread for the phase: a second call
+ * in an OpenMP region, with no phase end in between, stops the program (phase_guard.h).
  *
- * @note Must run inside the parallel region, before any chunk write.
+ * @note Before any chunk write: inside the parallel region, or, with the std backend, in each
+ *       of the application's threads.
  */
 extern void begin_parallel_phase();
 
@@ -115,7 +117,8 @@ extern void finalize_parallel_phase();
  * @brief Compress every queued chunk of every array, from **outside** any parallel region,
  *        while no thread writes. Does nothing inside a region.
  *
- * The same as finalize_parallel_phase(), in every build. Without compression inside the
+ * The same as finalize_parallel_phase(), in every build, and its pass in aggressive mode
+ * too (`chunk_config::aggressive_compression()`). Without compression inside the
  * regions (`chunk_config::embedded_compression` false) nor at their end
  * (`chunk_config::compress_at_region_end` false), the only call a program may need,
  * regularly (once per time step for instance); otherwise it only compresses at once what
@@ -139,9 +142,9 @@ extern void finalize_parallel_phase_only_flush();
 /**
  * @brief Second half of the split phase-end, called from **outside** the parallel region.
  *
- * The cleanup that cannot happen inside the region: destroys the buffers released
- * by the flush, frees the deferred-op pools of the threads that exited and drains the
- * deferred-compression backlog (again, unless `chunk_config::aggressive_compression()`).
+ * The cleanup that cannot happen inside the region: destroys the deferred-op storage, frees
+ * the deferred-op pools of the threads that exited and drains the deferred-compression backlog
+ * (skipped in aggressive mode, as in finalize_parallel_phase()).
  *
  * @note Inside a parallel region it does nothing, as finalize_parallel_phase().
  * @pre finalize_parallel_phase_only_flush() has run inside the region that
@@ -157,7 +160,8 @@ extern void finalize_parallel_phase_after_flush();
  * compression drain.
  *
  * @note The barrier itself is the caller's responsibility (OMPT: the runtime's
- *       sync-region callback; manual path: an `omp barrier` in the wrapper).
+ *       sync-region callback; CHUNK_PHASES=auto: libgomp's barrier, interposed; manual
+ *       path: an `omp barrier` in the wrapper).
  * @return True when at least one deferred op was applied (for the OMPT
  *         sync-region statistics; callers may ignore it).
  */
@@ -180,9 +184,11 @@ extern bool finalize_barrier_phase();
  */
 __attribute__((weak)) extern void check_ompt_tool_loaded();
 
-/// @brief Once per process: warn if the end of the program's regions is not seen (another
-///        object's GOMP_parallel comes first), so that only compress_all() compresses.
-///        Defined and called where chunk_config::compress_at_region_end holds.
+/// @brief Called by the TypeStateRegistry constructor: is the end of the program's regions seen,
+///        or does another object's GOMP_parallel come first?
+/// @details Not seen, a CHUNK_PHASES=between build warns (only compress_all() compresses then) and
+///          a CHUNK_PHASES=auto build stops. Defined and called where
+///          chunk_config::compress_at_region_end or build_config::automatic_phases holds.
 extern void check_region_end_hook();
 
 /**
@@ -198,7 +204,8 @@ extern void check_region_end_hook();
  *          }
  *          finalize_parallel_phase();
  *          @endcode
- *          with both calls left out under OMPT, where the runtime makes them.
+ *          with both calls left out under OMPT and CHUNK_PHASES=auto, where the library
+ *          makes them (build_config::needs_explicit_phases).
  *          The worksharing goes inside @p body: pmp::current_team().for_static()
  *          and its kin, which every backend splits. An orphaned `#pragma omp for`
  *          splits only under OpenMP: the std backend runs @p body on each rank
@@ -218,7 +225,8 @@ void parallel_phase(int num_threads, Body&& body)
         }
         else
         {
-            // Under OMPT the phase ends in the region's parallel_end callback.
+            // The phase ends where the library sees the region's end, under OMPT in the
+            // parallel_end callback.
             // LLVM's OpenMPOpt at -O2 and up (deleteParallelRegions) DELETES a
             // region with no side effect, as parallel_phase([] {}), which closes
             // a phase opened by serial writes: no callback, no phase end, and the

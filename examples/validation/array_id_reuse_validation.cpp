@@ -15,7 +15,8 @@
  */
 
 // ============================================================================
-// array_id reuse harness. Every variant, default static size and dyn.
+// array_id reuse harness. Every variant, default static size and dyn, at 1 and
+// 8 threads.
 // ============================================================================
 //
 // The per-array tables are indexed by an array_id, which the destructor gives
@@ -29,10 +30,9 @@
 //             (ArrayUsers). And two live arrays never share an id: each keeps
 //             its contents while the others are written.
 //
-// The region case is the one the ids were kept unique for: each thread builds,
-// writes, compresses and destroys work arrays, taking each other's ids, while
-// all of them write a shared array of the same type, whose chunks are queued,
-// compressed and materialised again meanwhile.
+// In the region case each thread builds, writes and destroys work arrays,
+// taking the others' ids, while all of them write a shared array of the same
+// type, whose chunks are queued, compressed and materialised again meanwhile.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 

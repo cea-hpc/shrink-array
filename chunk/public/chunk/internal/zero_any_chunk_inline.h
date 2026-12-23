@@ -35,7 +35,7 @@
 #include "chunk/internal/zero_any_chunk.h" // the declarations these bodies belong to (self-contained, like the other *_inline.h)
 #include "chunk/internal/zero_any_proxy.h"      // zero_any::Proxy<T>
 #include "chunk/internal/type_state.h"          // Manager:: (dependent calls the include tools cannot attribute)
-#include "chunk/internal/block_pass_precheck.h" // block_pass_yields_to_flush
+#include "chunk/internal/block_pass_precheck.h" // claim_candidates
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy::is_thread_writing_on (wait_before_materialise)
 #include "chunk/internal/chunk_traits.h"               // ChunkTraits<ChunkT>::ProxyType (wait_before_materialise)
 #include "chunk/internal/second_value_registry.h" // SecondValueRef
@@ -116,7 +116,7 @@ void zero_any::ChunkImpl<T, Derived>::classify_candidate(this Derived&         s
             // skips the claim loop by design.
             if (claimed && !self.steal_marked()) [[unlikely]]
             {
-                CHUNK_INVARIANT_FAILED("classify_candidate on an unclaimed chunk (chunk_index=%d array_id=%d)",
+                CHUNK_INVARIANT_FAILED("classify_candidate on an unclaimed chunk (chunk_index={} array_id={})",
                                        chunk_index, array_id);
             }
         }
@@ -177,7 +177,8 @@ template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* trigger_proxy)
 {
     // Geometry is pinned PER CHUNK, never once here (see @file): free_values() routes by the
-    // ambient thread_chunk_size().
+    // ambient thread_chunk_size(). The caller's ambient size is restored once the chunks are
+    // done, as zero and zero_or_value do: the last chunk's size may be another array's.
     auto& candidates = Manager::get_zero_any_candidates(thr);
 
     const auto sz = static_cast<int>(candidates.size());
@@ -192,46 +193,17 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     {
         if (trigger_proxy)
         {
-            // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate BEFORE start(),
-            // whose heavy barrier publishes the marks to the writers (its window then waits only for
-            // writers whose flag points to a marked chunk). Released as the pass is done with each.
-            // A flush in progress makes start() decline: ask first, before marking
-            // (block_pass_precheck.h).
-            if (block_pass_yields_to_flush<ProxyType, Derived>(CHUNK_PMP_MAX_THREADS))
+            // Per-chunk exclusion (ChunkBase::steal_mark_): every candidate claimed before start(),
+            // whose window then waits only for writers whose flag points to a marked chunk
+            // (block_pass_precheck.h). Released as the pass is done with each.
+            if (!claim_candidates<ProxyType, Derived>(candidates, sz, trigger_proxy, CHUNK_PMP_RANK_BOUND))
             {
                 return;
-            }
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_mark();
-                }
-            }
-            if (const bool ret = trigger_proxy->compression_mgr.template start<ProxyType>(); !ret)
-            {
-                for (int k = 0; k < sz; ++k)
-                {
-                    if (auto* const chunk_t = std::get<0>(candidates[k]))
-                    {
-                        chunk_t->steal_unmark();
-                    }
-                }
-                return;
-            }
-            // Check builds: window shut, commit the claims (tested by store_value()'s guard).
-            if constexpr (build_config::any_check)
-            {
-                for (int k = 0; k < sz; ++k)
-                {
-                    if (auto* const chunk_t = std::get<0>(candidates[k]))
-                    {
-                        chunk_t->steal_commit();
-                    }
-                }
             }
         }
     }
+
+    [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
 
     CandidateTuples      compressible_to_first;
     CandidateValueTuples compressible_to_second;
@@ -324,6 +296,12 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     {
         // The chunks found equal to a registered motif plus an offset.
         Derived::compress_motif_candidates(thr);
+    }
+
+    // Back to the caller's geometry, before the trigger's own chunk is handled below.
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(saved_sz);
     }
 
     queue_flag::release_candidates(
@@ -777,20 +755,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
 template <typename T, typename ChunkT>
 void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank) noexcept
 {
-    // 1000 pauses, then a yield (cpu_pause.h): a pause alone spins out a whole time slice
+    // 1000 pauses, then a yield (spin_wait_while, cpu_pause.h): a pause alone spins out a whole time slice
     // when the pass holding the mark waits for a core (more threads than cores).
-    auto relax = [spins = 0]() mutable
-    {
-        if (++spins > 1000)
-        {
-            std::this_thread::yield();
-            spins = 0;
-        }
-        else
-        {
-            CHUNK_CPU_PAUSE();
-        }
-    };
     if constexpr (chunk_config::use_chunk_steal_mark)
     {
         using Policy = WriteCompressSyncPolicy<typename ChunkTraits<ChunkT>::ProxyType>;
@@ -798,17 +764,11 @@ void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank)
         {
             return; // our own write session: the pass holding the mark is parked on our flag
         }
-        while (chunk.steal_marked())
-        {
-            relax();
-        }
+        spin_wait_while([&chunk] { return chunk.steal_marked(); });
     }
     else
     {
-        while (CompressionManager<T, ChunkT>::is_hard_compression_inflight())
-        {
-            relax();
-        }
+        spin_wait_while([] { return CompressionManager<T, ChunkT>::is_hard_compression_inflight(); });
     }
 }
 

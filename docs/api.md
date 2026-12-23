@@ -17,7 +17,7 @@ All names are in namespace `shrink_array`, `build_config` and `chunk_config` inc
 | `Runtime::init(true)` | `chunk/runtime.h` | optional, once, before the first array, to choose the blocks (`true`: large allocation blocks); without it the first array runs `init(true)` |
 | `release_chunk_pools()` | `chunk/runtime.h` | optional, once, at the end; while an array is alive (a global or `static` one) it only empties the free lists |
 | `Runtime::shutdown()` | `chunk/runtime.h` | optional, right after `release_chunk_pools()`; does nothing while an array is alive |
-| `Runtime::force_compression()` | `chunk/runtime.h` | to compress the calling thread's pending candidates now, for a measurement or a checkpoint; **(S)**: no other thread writes meanwhile (each thread of a quiet team calls it for its own list) |
+| `Runtime::force_compression()` | `chunk/runtime.h` | to compress the calling thread's pending candidates now, for a measurement or a checkpoint; **(S)**: no other thread writes meanwhile (each thread of a quiet team calls it for its own list); with `CHUNK_PHASES=between`, does nothing inside a region |
 | `Runtime::chunk_stats()` | `chunk/runtime.h` | prints the `CHUNK_STATS` counters (no-op in other builds) |
 
 ## 2. The containers
@@ -66,8 +66,8 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | iterate | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | const random-access iterators, by value |
 | compress **(S)** | `compress()` | a full compression pass now: the queued chunks, then a scan of the whole array for the constant chunks no write had queued. Inside a parallel region, `zero::Array` and `zero_any::Array` (each thread on its own array): no scan, the chunks that thread queued. `zero_or_value::Array`: the whole team calls it on the same array, shares the scan, and leaves the queued chunks to the next pass; no other thread may write the array until the whole team has returned. With `CHUNK_PHASES=between` it does nothing inside a region. `make_block_compression()` takes the queued chunks without the scan, and is refused inside a region. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) takes the queued chunks of every array, without the scan |
 | free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` or `pattern::Array<T>` uses any more, so that their identifiers are reused; returns how many, 0 when refused (`zero_any::Array`; `pattern::Array`, whose unused motifs are freed too); a sequential point over **every** array of the type, see below. `try_reclaim_second_values()` returns a `std::expected<std::size_t, ReclaimRefusal>`: how many, or why it was refused (`parallel_region`, `rechunk_in_progress`, `degraded_index`) |
-| statistics | `stats()`, `written_chunk_count()` | percentage and number of chunks holding a buffer (with `CHUNK_LOG=compress=info`, each array also logs one line when it is destroyed) |
-| geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones); outside any region only: refused inside one, with a warning. `try_rechunk_to(n)`, `try_set_chunk_size(n)` and the free `try_set_active_chunk_size(n)` return a `std::expected<void, ChunkSizeError>` instead: nothing, or why (`not_pow2_or_x64`, `exceeds_buffer`, `fixed_geometry` in a static build, `in_parallel_region` for `try_rechunk_to()` inside a parallel region), with no message |
+| statistics | `stats()`, `written_chunk_count()`, `written(i)`; `second_value_stats()` (static, `zero_any`) | percentage and number of chunks holding a buffer (with `CHUNK_LOG=compress=info`, each array also logs one line when it is destroyed); `written(i)`: whether the chunk holding element `i` holds one; `second_value_stats()`: the second-value identifiers of the element type, see the example below |
+| geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones); outside any region only: refused inside one, with a warning. `try_rechunk_to(n)`, `try_set_chunk_size(n)` and the free `try_set_active_chunk_size(n)` return a `std::expected<void, ChunkSizeError>` instead: nothing, or why (`not_pow2_or_x64`, `exceeds_buffer`, `fixed_geometry` in a static build, `in_parallel_region` inside a parallel region, for `try_rechunk_to()` and for `try_set_chunk_size()` with a size no array has used yet), with no message |
 
 `zero_or_value` only: `set_second_value(v)` **(S)**, best before the writes, and `second_value()`.
 On a written array, the chunks compressed to the former second value get their buffers back;
@@ -84,6 +84,40 @@ through. An empty list is plain `zero_any`. Values compare with `same_value()` (
 and a re-chunk take it; `resize()`, `assign()` and `clear()` keep it; `import_array()` and
 `import_chunk()` apply the target's (an unlisted constant is imported as elements).
 `compress_only_values()` returns it (empty: no restriction).
+
+**Example: a temperature field (`array_temp` in shrink_bench).** The benchmark's `array_temp`
+([bench_array.h](../examples/shrink_bench/bench_array.h)) is the case `CompressOnly` is made for.
+The field is mostly at the ambient temperature, with bands at 0 (no material), preheated bands and
+a melt zone. Each iteration, a front sweeps part of it at a uniform value that changes from one
+iteration to the next. Plain `zero_any` would register each front value as a new second value,
+held by the chunks the front left uniform, and materialise those chunks again at the next sweep:
+one identifier per iteration, until the type's capacity is reached. With the three known
+constants listed, those chunks stay materialised and register nothing:
+
+```cpp
+using shrink_array::CompressOnly;
+using shrink_array::zero_any::Array;
+
+Array<double> temp(n, CompressOnly{293.15, 773.15, 1673.15}); // ambient, preheat, melt
+
+const auto before = Array<double>::second_value_stats().handed_out;
+// ... the time loop writes temp[i] ...
+long materialised = 0;
+for (long i = 0; i < static_cast<long>(temp.size()); i += temp.chunk_size())
+{
+    materialised += temp.written(i); // false: compressed, to 0 or to a listed value
+}
+const auto registered = Array<double>::second_value_stats().handed_out - before;
+```
+
+`written(i)` tells whether the chunk holding element `i` holds a buffer. `second_value_stats()`
+counts per element type, over every `zero_any::Array<double>` and `pattern::Array<double>` of the
+program: `handed_out` is the number of identifiers handed out so far, `in_use()` those some chunk
+may still hold, `capacity` the limit, and `exhausted` the new values refused for lack of an
+identifier (their chunks stayed materialised). The benchmark prints both at the end of the run
+(`print_temp_report()` in [shrink_bench.cpp](../examples/shrink_bench/shrink_bench.cpp));
+`CHUNK_BENCH_COMPRESS_ONLY=0` builds `array_temp` without the list, on the same data, to compare
+([developer settings](developer_settings.md)).
 
 **`reclaim_second_values()`: a precondition over the whole type.** The other **(S)** operations
 concern one array; this one is static and frees second values for every `zero_any::Array<T>` and
@@ -117,7 +151,9 @@ Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an 
 **Errors.** `at()` past the end, `front()` and `back()` on an empty array throw
 `std::out_of_range`, a negative size `std::length_error`; the array is unchanged. **Running out of
 memory is fatal**: a write to a compressed chunk may need a buffer, and when the system refuses
-one the program stops with a message, whatever the thread, with no exception to catch.
+one the program stops with a message, whatever the thread, with no exception to catch. A
+compression that runs out of memory stops it too, except where `compress()` throws `std::bad_alloc`:
+the elements are then unchanged. `reclaim_second_values()` throws it, with nothing freed.
 `resize()`, `reserve()`, `push_back()` and the constructors throw `std::bad_alloc` when the array's
 own per-chunk tables cannot be allocated; the array then keeps its elements, its size and its
 capacity. Shrinking does not throw. `rechunk_to()` throws it too, the array keeping its elements,
@@ -260,7 +296,7 @@ threads with these rather than with `omp_get_*`, so that the program builds with
 | `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)**, outside any region; `RechunkPolicy::dry_run` is `true` by default: only the verdict is logged until the program sets it to `false` |
 | `decider.print_rechunk_log()` | | the table of the re-chunks performed |
 | `a.rechunk_to(n)` **(S)** | | re-chunk one array to `n` elements per chunk, outside any region (`a.try_rechunk_to(n)`: says why a size is refused) |
-| `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a no-op in a static build (`a.try_set_chunk_size(n)`: says why a size is refused) |
+| `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a size no array has used yet is refused (warning) inside a parallel region; a no-op in a static build (`a.try_set_chunk_size(n)`: says why a size is refused) |
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the process-wide chunk size, before `Runtime::init()`: the first geometry |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the size the calling thread's next chunk allocations are routed to; the library sets it before each allocation. Not a new array's geometry: arrays are born at `set_active_chunk_size()`, `a.set_chunk_size(n)` sets an empty one's |
 | `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | the metadata of one chunk, for the advisor's options |

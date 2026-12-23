@@ -83,21 +83,6 @@ void zero_or_value::PointerMap<T>::report_key_not_found(Key key, const char* sit
 }
 
 template <typename T>
-void zero_or_value::PointerMap<T>::replace_all_other_elm(Key key, InT<T> val, int second_index) noexcept
-{
-    const internal::RegistryWriteLock registry_lock(internal::registry_mutex());
-    if (ArrayInfo* const info = this->find_payload(key))
-    {
-        info->second_value = val;
-        info->second_index = second_index;
-        return;
-    }
-    report_key_not_found(key, "replace_all_other_elm");
-    CHUNK_INVARIANT_FAILED("[share_info replace_all_other_elm] key NOT FOUND: this={} size={} key={}", this,
-                           entries_.size(), key);
-}
-
-template <typename T>
 [[nodiscard]] int zero_or_value::PointerMap<T>::find_second_value_index(InT<T> key) const
 {
     if constexpr (is_not_bool)

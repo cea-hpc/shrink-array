@@ -21,7 +21,7 @@
 
 #include <sys/mman.h> // madvise, MADV_DONTNEED (advise_free_pages)
 #include <algorithm>  // std::min, std::max (slab_bytes_for)
-#include <bit>        // std::bit_width, the element-size shift
+#include <bit>        // std::bit_width (the element-size shift), std::bit_ceil (slab_bytes_for)
 #include <cstddef>    // std::ptrdiff_t, the element offsets; std::byte (the blocks)
 #include <cstdint>    // std::uintptr_t
 #include <utility>    // std::cmp_less (the element-size check), std::cmp_greater_equal
@@ -365,7 +365,7 @@ void TCSlabPool<Derived, ElemT, Slab>::init(size_t element_size, uintptr_t reque
 
         if constexpr (Derived::eager_first_slab)
         {
-            // Must be stamped with its owner, as alloc_slow() does: a free of
+            // new_slab() stamps it with its owner, which it must have: a free of
             // an unstamped slab's block falls back to the CALLER's allocator
             // (in a dynamic build, whatever chunk size the thread last served),
             // which unlinks the slab from lists it was never on
@@ -487,7 +487,7 @@ std::size_t TCSlabPool<Derived, ElemT, Slab>::detach_empty_slabs(std::vector<voi
                     }
                     FAST_ALLOC_DBG_ASSERT(p->owner == self());
                     remove(*head, p);
-                    p->data = nullptr; // the block goes back in the batch below, not through ~Slab
+                    p->data = nullptr; // the block goes back in the batch, not through ~Slab
                     delete p;
                 }
                 p = next;
@@ -506,19 +506,6 @@ std::size_t TCSlabPool<Derived, ElemT, Slab>::detach_empty_slabs(std::vector<voi
             }
         }
         return scratch.size();
-    }
-}
-
-template <typename Derived, typename ElemT, typename Slab>
-std::size_t TCSlabPool<Derived, ElemT, Slab>::advise_recycled_slabs(std::size_t keep_bytes) const noexcept
-{
-    if constexpr (!alloc_config::use_slabs)
-    {
-        return 0;
-    }
-    else
-    {
-        return fast_alloc::arena_for(arena_kind_).advise_recycled(keep_bytes);
     }
 }
 
@@ -620,17 +607,14 @@ void TCSlabPool<Derived, ElemT, Slab>::manage_full_empty(Slab* slab) noexcept
         block, block_full, block_empty_.data(), n_block_empty_, n_max_block_empty_, slab,
         [](Slab* kept) noexcept
         {
-            // NO madvise here: only a sweep gives slabs back. On this hot
-            // path n_live == 0 is the ONLY evidence the slab holds nothing
-            // live, and a mis-accounted block (a buffer parked or released
-            // twice, two threads on one counter) falsifies it: MADV_DONTNEED
-            // would turn that into a live page reading back as zeros. Left
-            // mapped, the same error is harmless.
-            //
-            // Pages are given back only through
-            // TCTypeCAllocator::collect_empty_slabs() and its sweep, on a set
-            // the caller KNOWS abandoned (the (key, size) set a re-chunked
-            // array just left). Here the slab stays in `block`, allocatable.
+            // No madvise here: only a sweep, at a quiescent serial point, gives
+            // pages back (TCTypeCAllocator::collect_empty_slabs(),
+            // tidy_slabs_in_use()). On this hot path n_live == 0 is the only
+            // evidence the slab holds nothing live, and a mis-accounted block (a
+            // buffer parked or released twice, two threads on one counter)
+            // falsifies it: MADV_DONTNEED would turn that into a live page
+            // reading back as zeros. Left mapped, the same error is harmless.
+            // The slab stays in `block`, allocatable.
             (void)kept;
         },
         [this](Slab* evicted) noexcept { evict_slab(evicted); });
@@ -660,9 +644,7 @@ void TCTypeAllocator<ElemT>::add_allocated_size(size_t& sum_used_size,
     size_t s_used_size  = 0;
     size_t s_live_bytes = 0;
 
-    // Both lists: a full slab's elements are carved and out too. Walking only
-    // #block left them out of the used and live totals, so the figures fell
-    // the fuller the pools got.
+    // Both lists: a full slab's elements are carved and out too.
     for (const InPayloadSlab* head : {this->block, this->block_full})
     {
         for (const InPayloadSlab* node = head; node != nullptr; node = node->next)
@@ -921,29 +903,10 @@ void TCTypeAllocatorEBC<ElementSize, BlockSize>::add_allocated_size(size_t& sum_
 template <unsigned int ElementSize, unsigned int BlockSize>
 void TCTypeAllocatorEBC<ElementSize, BlockSize>::manage_full_empty(SlabType* slab) noexcept
 {
-    if (slab->was_full())
-    {
-        if (block_full_)
-        {
-            remove(block_full_, slab);
-            insert(block_, slab);
-        }
-        return;
-    }
-
-    if (slab->is_empty())
-    {
-        if (n_block_empty_ < n_max_block_empty)
-        {
-            block_empty_[n_block_empty_++] = slab;
-            remove(block_, slab);
-        }
-        else
-        {
-            remove(block_, slab);
-            delete slab;
-        }
-    }
+    sl_manage_full_empty(
+        block_, block_full_, block_empty_.data(), n_block_empty_, n_max_block_empty, slab,
+        [](SlabType* /*kept*/) noexcept {}, // n_max_block_empty is not negative: never called
+        [](SlabType* evicted) noexcept { delete evicted; });
 }
 
 // ---------------------------------------------------------------------------
@@ -973,7 +936,7 @@ template <FreeLinks Links>
     {
         FAST_ALLOC_FATAL("slab of {} bytes: no power of two holds it", block_bytes);
     }
-    return std::max<uintptr_t>(next_power_of_2(block_bytes), SlabArena::min_slab_bytes);
+    return std::max<uintptr_t>(std::bit_ceil(block_bytes), SlabArena::min_slab_bytes);
 }
 
 // ---------------------------------------------------------------------------

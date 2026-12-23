@@ -39,10 +39,9 @@
  * other's stores: must PASS.
  *
  * MUTATIONS, each must FAIL:
- *   -DMUT_ONE_LOOK          one look, no fence -- the source before (F7, docs/formal_models.md):
- *                           store buffering, each thread's stores sit in its buffer while it
- *                           loads the other's edge, and both read 9 (allowed by C11 relaxed,
- *                           x86-TSO and AArch64; reproduced natively on x86).
+ *   -DMUT_ONE_LOOK          one look, no fence (F7, docs/formal_models.md): store buffering,
+ *                           each thread's stores sit in its buffer while it loads the other's
+ *                           edge, and both read 9 (allowed by C11 relaxed, x86-TSO and AArch64).
  *   -DMUT_FENCE_ONE_SIDE    the fence in thread A only: both sides need it.
  *   -DMUT_RECHECK_NO_FENCE  the second look without the fence.
  *

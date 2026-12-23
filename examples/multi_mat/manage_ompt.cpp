@@ -26,7 +26,8 @@
  * the application source has none:
  *
  *   ompt_callback_implicit_task  (begin)  -> begin_parallel_phase()
- *        every thread of the team, before its first write: the rank cache
+ *        every thread of the team, before its first write: the rank cache,
+ *        cleared at the task's end
  *   ompt_callback_sync_region    (end)    -> finalize_barrier_phase()
  *        every thread, leaving a barrier: its deferred writes, replayed
  *        before the reads that follow the barrier
@@ -54,10 +55,11 @@
 #include <cstdio>  // std::puts, std::fputs
 
 #include <omp-tools.h> // ompt_* (the OMPT tool interface)
-#include <omp.h>       // omp_in_parallel, omp_get_level (on_sync_region)
+#include <omp.h>       // omp_in_parallel, omp_get_level, omp_get_active_level
 
-#include "chunk/config.h" // OmptSuspendCounter
-#include "chunk/phases.h" // shrink_array::begin_parallel_phase, finalize_parallel_phase
+#include "chunk/config.h"             // OmptSuspendCounter
+#include "chunk/phases.h"             // shrink_array::begin_parallel_phase, finalize_parallel_phase
+#include "chunk/internal/pmp_chunk.h" // shrink_array::chunk_rank_cache
 
 /// @brief The suspension counter the library reads and updates
 ///        (chunk_config::OMPTcc, declared in chunk/config.h): the callbacks
@@ -100,14 +102,18 @@ void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*
     {
         return;
     }
-    if (shrink_array::g_ompt_suspended.load(std::memory_order_relaxed) != 0)
+    // No phase to begin in a second active level (a solver's inner team): its threads have no
+    // rank for the arrays, and begin_parallel_phase() would stop the program, though they may
+    // run code that never touches them. Nor in the library's own regions (suspended). There
+    // and at the end of a region the cached rank, which may be another team's, is cleared:
+    // it is computed again at its next use.
+    if (endpoint != ompt_scope_begin || shrink_array::g_ompt_suspended.load(std::memory_order_relaxed) != 0 ||
+        omp_get_active_level() > 1)
     {
+        shrink_array::chunk_rank_cache() = -1;
         return;
     }
-    if (endpoint == ompt_scope_begin)
-    {
-        shrink_array::begin_parallel_phase();
-    }
+    shrink_array::begin_parallel_phase();
 }
 
 void on_sync_region(ompt_sync_region_t    kind,

@@ -204,9 +204,8 @@ void ompt_finalize(ompt_data_t*)
  * Runs on EVERY thread of the team. The `ompt_scope_begin` endpoint seeds the
  * thread-local rank cache via shrink_array::begin_parallel_phase(). The
  * `ompt_scope_end` endpoint, and a begin while the callbacks are suspended,
- * clear it (-1): the next get_thr_rank_fast() recomputes it. Otherwise a thread
- * coming back from a nested (serialised) region would keep the inner rank 0, and
- * a region run while suspended the previous region's rank, sharing another
+ * clear it (-1): the next get_thr_rank_fast() recomputes it. Otherwise a region
+ * run while suspended could keep the previous region's rank, sharing another
  * rank's candidate list and deferred-op queue.
  *
  * @param endpoint Which side of the implicit task is being reported.

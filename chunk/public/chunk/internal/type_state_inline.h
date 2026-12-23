@@ -215,6 +215,23 @@ void TypeState<ChunkT, T>::retire_alloc_key([[maybe_unused]] unsigned int key, [
     }
 }
 
+template <template <typename> typename ChunkT, typename T>
+void TypeState<ChunkT, T>::retire_alloc_key_later([[maybe_unused]] unsigned int key, [[maybe_unused]] unsigned int size)
+{
+    if constexpr (build_config::chunk_dynamic && build_config::use_fast_alloc && build_config::threaded)
+    {
+        if (key == 0)
+        {
+            return;
+        }
+        const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
+        if (const auto index = Pools::keyed_index(key, size); !std::ranges::contains(*keys_to_retire_, index))
+        {
+            keys_to_retire_->push_back(index);
+        }
+    }
+}
+
 // compute_max_parked_buffers (documented in type_state.h): derives ReusePools' reuse
 // budget from the number of chunks alive, so a program with more of them keeps
 // proportionally more buffers parked for reuse.
@@ -234,8 +251,6 @@ void TypeState<ChunkT, T>::compute_max_parked_buffers()
 template <template <typename> typename ChunkT, typename T>
 void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
 {
-    auto& global_stats = Singleton<GlobalStatsChunkList>::get_ref();
-
     // Take the tuning constants from THIS manager's own variant: they differ a great deal
     // (see ChunkDef / zero_or_value::ChunkDef / zero_any::ChunkDef). The value is divided by the thread count, so at
     // high thread counts the floor IS the threshold. Another variant's higher floor means a
@@ -253,10 +268,11 @@ void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
     const size_t element_size = sizeof(std::tuple<ChunkT<T>*, int, int>);
 
     // A line of the memory report: given up without memory, resize() and the
-    // destructors call this once the array has changed.
+    // destructors call this once the array has changed. get_ref() too: the first call allocates.
     try
     {
-        global_stats.record(type_name<ChunkT<T>>(), total_chunk_create, threshold, element_size);
+        Singleton<GlobalStatsChunkList>::get_ref().record(type_name<ChunkT<T>>(), total_chunk_create, threshold,
+                                                          element_size);
     }
     catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): see above
     {

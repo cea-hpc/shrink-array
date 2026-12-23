@@ -16,18 +16,19 @@
 
 // ============================================================================
 // Concurrent-teams harness. Variant-agnostic: zero / zero_or_value / zero_any by the
-// compile-time macro (CHUNK_VARIANT_ZERO*), like the other harnesses.
+// compile-time macro (CHUNK_VARIANT_ZERO*), like the other harnesses. Every
+// static size, at 1 and 8 threads (its teams are of 2, whatever the count).
 // ============================================================================
 //
-// Guards ONE property: two top-level OpenMP teams writing arrays at once stop
+// Guards one property: two top-level OpenMP teams writing arrays at once stop
 // the program with a message, instead of corrupting each other.
 //
 // The per-thread structures are indexed by the rank in the team, and the end
 // of a phase drains every rank's queue. Two teams opened by two host threads
 // share ranks 0..n-1: one team's phase end replays the other's writes in the
-// middle of its region, and their writers clear each other's flags. Release
-// builds gave wrong values, silently (docs/getting_started.md, section 5).
-// phase_guard::teams refuses the second team: under OMPT from the
+// middle of its region, and their writers clear each other's flags: wrong
+// values, silently (docs/getting_started.md, section 5). phase_guard::teams
+// refuses the second team, in every OpenMP build: under OMPT from the
 // parallel_begin callback, without OMPT from begin_parallel_phase().
 //
 // What it does:
@@ -37,12 +38,13 @@
 //      held open together (a latch inside the regions), each writing its own
 //      array; must stop with the "top-level" invariant failure.
 //   C. a host `teams` region of one team, with parallel regions inside: allowed.
-//      Under libomp the league and those regions all begin at level 0 (they
-//      were counted as several top-level teams, and stopped the program).
+//      Under libomp the league and those regions all begin at level 0: they
+//      must not be counted as several top-level teams.
 //   D. re-runs itself with `--league`: a league of two teams writing at once,
 //      which must stop as B does. Skipped where the runtime makes one team only
 //      or runs them in turn, as libgomp does on the host: allowed, as A.
-// In a serial build there are no teams: A and C run single-threaded, B and D are skipped.
+// Without OpenMP there are no such teams: A and C run single-threaded, B and D
+// are skipped. Exit status: 0 when every check holds, 1 otherwise.
 // ============================================================================
 
 #include <atomic> // std::atomic (D: the teams that arrived)
@@ -79,8 +81,8 @@ static int expected(long index, int round, int who)
 }
 
 /// One host thread's work: `rounds` phases of a team of 2 on its own array.
-/// @p hold, when set, is counted down by rank 0 of every region and waited on:
-/// with two host threads the two teams are then open together.
+/// @p hold, when set, is counted down by rank 0 of the first region and waited
+/// on: with two host threads the two teams are then open together.
 static void phases(Array<int>& arr, int who, int rounds, std::latch* hold)
 {
     const long count = arr.size();
@@ -127,11 +129,20 @@ static long check(const Array<int>& arr, int rounds, int who)
     return fails;
 }
 
+// A host `teams` construct (C and D): nvc++ 26.3 accepts `teams` only inside a
+// `target` (NVC++-S-0155). There C runs without a league, and D's child reports
+// NOT AT ONCE, so the parent skips it, as on a runtime that runs teams in turn.
+#if defined(_OPENMP) && !defined(__NVCOMPILER)
+    #define CONCURRENT_TEAMS_HOST_TEAMS 1
+#else
+    #define CONCURRENT_TEAMS_HOST_TEAMS 0
+#endif
+
 /// D, the child: a league of two teams, each writing its own array, held open together.
 [[maybe_unused]] static int run_league(Array<int>& arr, Array<int>& other, int rounds)
 {
     bool together = false;
-#ifdef _OPENMP
+#if CONCURRENT_TEAMS_HOST_TEAMS
     // The first team there waits for the other, 5 s at most, then closes the
     // count (-1): teams run in turn would wait for ever on the latch.
     std::atomic<int>  arrived{0};
@@ -246,7 +257,7 @@ static int run_body(int argc, char** argv)
     // C: a league of one team.
     {
         Array<int> in_league(count);
-#ifdef _OPENMP
+#if CONCURRENT_TEAMS_HOST_TEAMS
     #pragma omp teams num_teams(1) shared(in_league)
 #endif
         phases(in_league, 2, rounds, nullptr);

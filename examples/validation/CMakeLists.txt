@@ -39,7 +39,8 @@
 #   signed_zero_validation  -0.0 (double, float, std::complex, an aggregate
 #                           with a ValueIdentity) and a NaN payload read back
 #                           bit for bit through element writes, fill_range(_mt),
-#                           a -0.0 second value and compression passes: the
+#                           compound operations on a zero, a -0.0 or NaN
+#                           second value and compression passes: the
 #                           library decides with same_value(), not ==.
 #   deferred_path_validation a write parked in a rank queue (the deferred
 #                           path: enqueue, replay, backlog drain, read gate, WAW
@@ -109,8 +110,8 @@
 #                           value), shrunk and regrown by ONE thread inside a
 #                           parallel region (`omp single`, `omp masked`)
 #                           reads back what std::vector would, and counts its
-#                           written chunks right. The storage paths once fell
-#                           back on an orphaned `omp for` there, and hung.
+#                           written chunks right (an orphaned `omp for` in the
+#                           storage paths would hang there).
 #                           And the whole team at once: each thread builds,
 #                           fills and destroys work arrays of its own while
 #                           the team writes a shared one (the cold-path lock).
@@ -150,8 +151,8 @@
 #                           the constant around them (serial counters); at
 #                           dyn, its buffer has the array's chunk size.
 #   shrink_to_fit_validation a few uniform chunks, then shrink_to_fit(): none
-#                           keeps a buffer, in every build (a serial zero_any
-#                           left its last partial batch of candidates); and a
+#                           keeps a buffer, in every build (a serial zero_any's
+#                           last partial batch of candidates included); and a
 #                           partial last chunk made uniform folds (its scan
 #                           stops at size()), then a resize() up reads T{}.
 #   chunk_exchange_validation  export_chunk() / import_chunk() and
@@ -205,8 +206,7 @@
 #                           The one harness that is not variant-agnostic.
 #   second_value_registry_validation  zero_any's second-value registry is freed by the
 #                           last array of every generation, not only the
-#                           first (its reinstall took a phantom reference),
-#                           and overlapping arrays free nothing early.
+#                           first, and overlapping arrays free nothing early.
 #                           zero_any only, default static size.
 #   second_value_reclaim_validation  zero_any::Array::reclaim_second_values() frees
 #                           exactly the second values nothing refers to,
@@ -435,16 +435,57 @@ endif()
 # (they say FAIL premise, or a buffer still held, with no wrong element).
 set(_validation_no_stress_hooks chunk_exchange_validation region_storage_validation bystander_validation
     zero_or_value_shared_state_validation shrink_to_fit_validation read_reclaim_validation)
+# A whole-tree CHUNK_FORCE_DEFER_EVERY=N build also defers writes of the sequential code,
+# which no pass ever does: outside a region nothing marks a chunk, and the end of a region
+# drains the queues. The harnesses below check what such a write postpones (a count of
+# buffers, a raw export, a fold by compress(), a block read with no write queued, a window
+# analysed after compress()): they run
+# there with the hook off, but where they set it themselves.
+set(_validation_no_forced_defer chunk_exchange_validation region_storage_validation bystander_validation
+    zero_or_value_shared_state_validation read_reclaim_validation compress_unqueued_validation
+    alloc_chunk_validation dyn_geometry_validation pool_accounting_validation advisor_edge_validation)
 option(CHUNK_VALIDATION_STRESS "Register the stress tests (label stress): many threads, forced deferrals and give-ups" OFF)
 set(CHUNK_VALIDATION_STRESS_THREADS "32;64" CACHE STRING "Thread counts of the stress tests (CHUNK_VALIDATION_STRESS)")
+
+# The case names of rechunk_validation.cpp, read from its table (`const
+# std::vector<Case> cases = {`, one `{"name", ...` per case at eight spaces):
+# the list --list prints, without building the harness first. Configure fails
+# when the table cannot be read, rather than registering no test; editing the
+# .cpp re-runs configure.
+function(validation_rechunk_cases out)
+  set(_src ${CMAKE_CURRENT_SOURCE_DIR}/rechunk_validation.cpp)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_src})
+  file(READ ${_src} _text)
+  string(FIND "${_text}" "const std::vector<Case> cases = {" _begin)
+  if (_begin EQUAL -1)
+    message(FATAL_ERROR "rechunk_validation.cpp: the case table `const std::vector<Case> cases = {` not found")
+  endif()
+  string(SUBSTRING "${_text}" ${_begin} -1 _text)
+  string(FIND "${_text}" "\n    };" _end)
+  string(SUBSTRING "${_text}" 0 ${_end} _text)
+  string(REGEX MATCHALL "\n        {\"[a-z0-9-]+\"" _entries "${_text}")
+  set(_names "")
+  foreach(_e IN LISTS _entries)
+    string(REGEX REPLACE "^\n        {\"([a-z0-9-]+)\"$" "\\1" _n "${_e}")
+    list(APPEND _names ${_n})
+  endforeach()
+  if (NOT _names)
+    message(FATAL_ERROR "rechunk_validation.cpp: no case read from its table")
+  endif()
+  set(${out} ${_names} PARENT_SCOPE)
+endfunction()
 
 # test name, executable, harness, thread counts ("" = one test, OMP_NUM_THREADS=8), args...
 # A serial build takes the first count only: it has one thread whatever
 # OMP_NUM_THREADS says, the others would run the same test again.
 function(validation_add_test name exe harness nthreads)
+  set(_no_defer "")
+  if (NOT "${CHUNK_FORCE_DEFER_EVERY}" STREQUAL "0" AND harness IN_LIST _validation_no_forced_defer)
+    set(_no_defer CHUNK_TEST_FORCE_DEFER_EVERY=0)
+  endif()
   if (nthreads STREQUAL "")
     add_test(NAME ${name} COMMAND ${exe} ${harness} ${ARGN})
-    set_property(TEST ${name} PROPERTY ENVIRONMENT OMP_NUM_THREADS=8)
+    set_property(TEST ${name} PROPERTY ENVIRONMENT OMP_NUM_THREADS=8 ${_no_defer})
     set_property(TEST ${name} PROPERTY LABELS validation)
   else()
     if (NOT CHUNK_THREADED)
@@ -452,37 +493,25 @@ function(validation_add_test name exe harness nthreads)
     endif()
     foreach(_nthr IN LISTS nthreads)
       add_test(NAME ${name}_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
-      set(_env OMP_NUM_THREADS=${_nthr})
-      # nested_region_validation opens its outer team with num_threads(4),
-      # whatever OMP_NUM_THREADS says. At 1 thread the per-thread capacity is
-      # max(omp_get_max_threads(), omp_get_num_procs()): 1 on a node that grants
-      # the job one core, and rank 3 is then (rightly) refused. The harness
-      # declares the team it uses.
-      if (harness STREQUAL "nested_region_validation")
-        list(APPEND _env CHUNK_THREAD_CAPACITY=4)
-      endif()
+      set(_env OMP_NUM_THREADS=${_nthr} ${_no_defer})
       set_property(TEST ${name}_${_nthr}thr PROPERTY ENVIRONMENT ${_env})
       set_property(TEST ${name}_${_nthr}thr PROPERTY LABELS validation)
     endforeach()
     if (CHUNK_VALIDATION_STRESS)
-      set(_cap)
-      if (harness STREQUAL "nested_region_validation")
-        set(_cap CHUNK_THREAD_CAPACITY=4)
-      endif()
       set(_stress_threads ${CHUNK_VALIDATION_STRESS_THREADS})
       if (NOT CHUNK_THREADED)
         set(_stress_threads "")
       endif()
       foreach(_nthr IN LISTS _stress_threads)
         add_test(NAME ${name}_stress_${_nthr}thr COMMAND ${exe} ${harness} ${ARGN})
-        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr} ${_cap})
+        set_property(TEST ${name}_stress_${_nthr}thr PROPERTY ENVIRONMENT OMP_NUM_THREADS=${_nthr} ${_no_defer})
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY LABELS stress)
         set_property(TEST ${name}_stress_${_nthr}thr PROPERTY SKIP_RETURN_CODE 77)
       endforeach()
       if (NOT harness IN_LIST _validation_no_stress_hooks)
         add_test(NAME ${name}_stress_hooks_8thr COMMAND ${exe} ${harness} ${ARGN})
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY ENVIRONMENT
-                     OMP_NUM_THREADS=8 CHUNK_TEST_FORCE_DEFER_EVERY=5 CHUNK_TEST_START_GIVEUP_EVERY=3 ${_cap})
+                     OMP_NUM_THREADS=8 CHUNK_TEST_FORCE_DEFER_EVERY=5 CHUNK_TEST_START_GIVEUP_EVERY=3)
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY LABELS stress)
         set_property(TEST ${name}_stress_hooks_8thr PROPERTY SKIP_RETURN_CODE 77)
       endif()
@@ -616,7 +645,8 @@ foreach(_geom IN LISTS _rt_geometries)
     # phase_protocol_validation: the guard of the phase protocol (phase_guard.h)
     # stops a forgotten finalize / begin and lets the correct uses run, each
     # case in a child. OpenMP builds only, default static size, at 8 threads;
-    # 77 = skipped (OMPT: the protocol is not manual there).
+    # 77 = skipped (OMPT, CHUNK_PHASES=auto: the protocol is not manual there;
+    # CHUNK_PHASES=between: no pass inside the regions).
     if (CHUNK_OPENMP AND NOT _geom STREQUAL "dyn")
       list(APPEND _group phase_protocol_validation)
     endif()
@@ -649,15 +679,12 @@ foreach(_geom IN LISTS _rt_geometries)
         set(_exe ${_base})
       endif()
       if (_h STREQUAL "rechunk_validation")
-        # One test per case (rechunk_validation --list), each in its serial and
-        # parallel passes: `ctest -j` spreads them over the cores. The names
-        # must match the case table of rechunk_validation.cpp -- an unknown
-        # --case fails the test, so a drift shows up at once.
-        foreach(_case coexistence range-ops scale-64-to-tgt mostly-constant sin-quantized
-                      shrink-to-smaller all-same all-different
-                      invalid-size-refused empty-ambient active-size-refused max-size multiple-of-64-chain index-split
-                      bool-grow bool-shrink bool-uneven bool-sliced sliced-grow sliced-shrink
-                      sliced-second-value-grow sliced-second-value-uneven)
+        # One test per case, each in its serial and parallel passes: `ctest -j`
+        # spreads them over the cores. The names come from the case table of
+        # rechunk_validation.cpp itself (validation_rechunk_cases), so a case
+        # added there is a test here.
+        validation_rechunk_cases(_cases)
+        foreach(_case IN LISTS _cases)
           validation_add_test(${_base}_${_case} ${_exe} ${_h} "" --case ${_case})
         endforeach()
       elseif (_h STREQUAL "dyn_geometry_validation")
@@ -699,7 +726,7 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "shrink_to_fit_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
         # With the end-of-phase pass off, shrink_to_fit() alone must fold every
-        # rank's candidates (it folded the calling rank's only).
+        # rank's candidates.
         validation_add_test(${_base}_aggressive ${_exe} ${_h} "8")
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
       elseif (_h STREQUAL "deferred_path_validation")
@@ -742,6 +769,16 @@ foreach(_geom IN LISTS _rt_geometries)
         validation_add_test(${_base}_force ${_exe} ${_h} "8" force)
         validation_add_test(${_base}_remark ${_exe} ${_h} "8" remark)
         set(_reclaim_tests ${_base}_8thr ${_base}_bulk_8thr ${_base}_force_8thr ${_base}_remark_8thr)
+        # slots: threads that end give their reader slot back; variant-agnostic.
+        if (_vname STREQUAL "zero")
+          validation_add_test(${_base}_slots ${_exe} ${_h} "8" slots)
+          list(APPEND _reclaim_tests ${_base}_slots_8thr)
+        endif()
+        # audit: compress() called by the whole team in a region, zero_or_value's only.
+        if (_vname STREQUAL "zero_or_value")
+          validation_add_test(${_base}_audit ${_exe} ${_h} "8" audit)
+          list(APPEND _reclaim_tests ${_base}_audit_8thr)
+        endif()
         # compound: op= on a chunk compressed to a second value, which zero has not.
         if (NOT _vname STREQUAL "zero")
           validation_add_test(${_base}_compound ${_exe} ${_h} "8" compound)
@@ -872,6 +909,22 @@ if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE})
   endif()
 endif()
 
+# --- bit_element_misuse_<variant>: Array<Bit> of zero and zero_any must not compile (BitArray is
+# zero_or_value's). As element_ref_misuse_<n>: the test builds the object target.
+foreach(_vname IN ITEMS zero zero_any)
+  if (TARGET chunk_${_vname}_${CHUNK_DEFAULT_SIZE})
+    string(TOUPPER CHUNK_VARIANT_${_vname} _vmacro)
+    set(_tgt bit_element_misuse_${_vname})
+    add_library(${_tgt} OBJECT EXCLUDE_FROM_ALL bit_element_misuse.cpp)
+    target_link_libraries(${_tgt} PRIVATE chunk_${_vname}_${CHUNK_DEFAULT_SIZE})
+    validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
+    validation_setup_target(${_tgt})
+    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${_tgt})
+    set_tests_properties(${_tgt} PROPERTIES PASS_REGULAR_EXPRESSION "Array<Bit> is not supported"
+                                            RESOURCE_LOCK element_ref_misuse_build LABELS validation)
+  endif()
+endforeach()
+
 # --- fill_range_mt_zero_and_zero_or_value_validation: the two-variant library (CHUNK_VARIANT_ZERO=1;CHUNK_VARIANT_ZERO_OR_VALUE=1,
 # default static size, no OMPT tool -- the harness defines the switch and makes
 # the phase calls, as multi_mat does), zero::Array and zero_or_value::Array in one
@@ -888,10 +941,6 @@ if (TARGET chunk_zero_and_zero_or_value_${CHUNK_DEFAULT_SIZE})
   endforeach()
 endif()
 
-# --- bit_words_validation: the bit-packed storage kernel of BitArray
-# alone (header only, no variant, no library): get/set against
-# std::vector<bool>, the word scans, and concurrent writes to neighbouring
-# bits of one word through the atomic read-modify-write.
 find_package(Threads REQUIRED)
 # CHUNK_SANITIZER=token: -fsanitize=alloc-token rewrites every allocation into
 # __alloc_token_<name>(..., token), whose definitions (alloc_token_rt.cpp) are
@@ -909,74 +958,71 @@ function(chunk_add_alloc_token_rt target)
   endif()
 endfunction()
 
-add_executable(bit_words_validation bit_words_validation.cpp)
-chunk_add_alloc_token_rt(bit_words_validation)
-target_include_directories(bit_words_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public)
-target_link_libraries(bit_words_validation PRIVATE Threads::Threads)
-chunk_require_cxx_std(bit_words_validation PRIVATE)
-add_test(NAME bit_words_validation COMMAND bit_words_validation)
-set_property(TEST bit_words_validation PROPERTY LABELS validation)
+# A header-only harness of its own, no library and no variant: NAME.cpp built
+# and run as the test NAME (label validation). INCLUDES: its include directories.
+# THREADS: links Threads::Threads. OPENMP: links OpenMP when the build has it.
+# PMP_STD: FAST_ALLOC_PMP_STD=1 under the std backend, the macro the chunk::
+# targets carry PUBLIC (none is linked here). SKIP77: exit 77 means skipped.
+function(validation_standalone name)
+  cmake_parse_arguments(_v "THREADS;OPENMP;PMP_STD;SKIP77" "" "INCLUDES" ${ARGN})
+  add_executable(${name} ${name}.cpp)
+  chunk_add_alloc_token_rt(${name})
+  target_include_directories(${name} PRIVATE ${_v_INCLUDES})
+  if (_v_THREADS)
+    target_link_libraries(${name} PRIVATE Threads::Threads)
+  endif()
+  if (_v_OPENMP AND CHUNK_OPENMP)
+    target_link_libraries(${name} PRIVATE OpenMP::OpenMP_CXX)
+  endif()
+  if (_v_PMP_STD AND CHUNK_THREADS_BACKEND STREQUAL "std")
+    target_compile_definitions(${name} PRIVATE FAST_ALLOC_PMP_STD=1)
+  endif()
+  chunk_require_cxx_std(${name} PRIVATE)
+  add_test(NAME ${name} COMMAND ${name})
+  set_property(TEST ${name} PROPERTY LABELS validation)
+  if (_v_SKIP77)
+    set_property(TEST ${name} PROPERTY SKIP_RETURN_CODE 77)
+  endif()
+endfunction()
+
+# --- bit_words_validation: the bit-packed storage kernel of BitArray
+# alone (header only, no variant, no library): get/set against
+# std::vector<bool>, the word scans, and concurrent writes to neighbouring
+# bits of one word through the atomic read-modify-write.
+validation_standalone(bit_words_validation THREADS INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public)
 
 # --- chunk_index_sample_validation: the chunk sample of the compression-residual
 # messages (chunk_index_sample.h) alone, header only: the text, the "(+N more)",
 # the cut at the stack buffer's size, a 64-bit element index.
-add_executable(chunk_index_sample_validation chunk_index_sample_validation.cpp)
-chunk_add_alloc_token_rt(chunk_index_sample_validation)
 # fast_allocators/public: append_text.h, the noexcept integer writer it uses.
-target_include_directories(chunk_index_sample_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public
-                                                                 ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-chunk_require_cxx_std(chunk_index_sample_validation PRIVATE)
-add_test(NAME chunk_index_sample_validation COMMAND chunk_index_sample_validation)
-set_property(TEST chunk_index_sample_validation PROPERTY LABELS validation)
+validation_standalone(chunk_index_sample_validation
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- env_parse_validation: the checked number parsing of the environment and
 # the command line (env_parse.h) alone, header only: every refusal (empty,
 # trailing characters, out of range, '-' for unsigned), the fallback with its
 # warning (counted through logging::set_sink), env_flag. The log's headers as
 # log_validation takes them.
-add_executable(env_parse_validation env_parse_validation.cpp)
-chunk_add_alloc_token_rt(env_parse_validation)
-target_include_directories(env_parse_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public
-                                                        ${PROJECT_BINARY_DIR}/chunk/generated # chunk/build_options.h
-                                                        ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(env_parse_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(env_parse_validation PRIVATE OpenMP::OpenMP_CXX) # build_options.h asks for the library's OpenMP
-endif()
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(env_parse_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx_std(env_parse_validation PRIVATE)
-add_test(NAME env_parse_validation COMMAND env_parse_validation)
-set_property(TEST env_parse_validation PROPERTY LABELS validation)
+# build_options.h asks for the library's OpenMP and backend.
+validation_standalone(env_parse_validation THREADS OPENMP PMP_STD
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- rank_registry_validation: the rank registry of the threading backend
 # (fast_allocators/internal/pmp_runtime.h) alone, header only, driven from
 # std::threads: dense, unique, bounded ranks, given back at thread exit and
 # reused; the serial backend's queries are those of one thread. Every build,
 # with OpenMP when on (the backend the build selects).
-add_executable(rank_registry_validation rank_registry_validation.cpp)
-chunk_add_alloc_token_rt(rank_registry_validation)
-target_include_directories(rank_registry_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(rank_registry_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(rank_registry_validation PRIVATE OpenMP::OpenMP_CXX)
-endif ()
-chunk_require_cxx_std(rank_registry_validation PRIVATE)
-add_test(NAME rank_registry_validation COMMAND rank_registry_validation)
-set_property(TEST rank_registry_validation PROPERTY LABELS validation)
+validation_standalone(rank_registry_validation THREADS OPENMP INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- slab_meta_validation: the slab metadata heap (fast_allocators/internal/
 # slab_meta_heap.h) alone, header only, under thread churn: a thread that
 # exits leaves its chunk and its lists to the next one, so threads started one
 # after the other, or in waves, map no more chunks than are alive at once.
-add_executable(slab_meta_validation slab_meta_validation.cpp)
-chunk_add_alloc_token_rt(slab_meta_validation)
-target_include_directories(slab_meta_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(slab_meta_validation PRIVATE Threads::Threads)
-chunk_require_cxx_std(slab_meta_validation PRIVATE)
-add_test(NAME slab_meta_validation COMMAND slab_meta_validation)
-set_property(TEST slab_meta_validation PROPERTY LABELS validation)
+# 77: under AddressSanitizer, where it checks nothing.
+validation_standalone(slab_meta_validation THREADS SKIP77 INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- log_validation: the library's log (fast_allocators/internal/log_core.h)
 # alone -- CHUNK_LOG / CHUNK_LOG_FILE, the filter, a sink, the rate-limited
@@ -984,23 +1030,11 @@ set_property(TEST slab_meta_validation PROPERTY LABELS validation)
 # whole lines from 8 threads -- and its fatal level, CHUNK_INVARIANT_FAILED
 # and CHUNK_CHECK_FAILED, each case in a child (the executable re-runs
 # itself with --fatal K). Header-only: no library, no variant.
-add_executable(log_validation log_validation.cpp)
-chunk_add_alloc_token_rt(log_validation)
-target_include_directories(log_validation PRIVATE ${PROJECT_SOURCE_DIR}/chunk/public
-                                                  ${PROJECT_BINARY_DIR}/chunk/generated # chunk/build_options.h
-                                                  ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(log_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(log_validation PRIVATE OpenMP::OpenMP_CXX) # build_options.h asks for the library's OpenMP
-endif()
-# ... and for the library's backend: the std backend's macro, which the chunk:: targets
-# carry PUBLIC, but this target links none of them.
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(log_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx_std(log_validation PRIVATE)
-add_test(NAME log_validation COMMAND log_validation)
-set_property(TEST log_validation PROPERTY LABELS validation)
+# build_options.h asks for the library's OpenMP and backend.
+validation_standalone(log_validation THREADS OPENMP PMP_STD
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 # ... and log_break_on_failure: its fatal child under gdb stops on SIGTRAP in
 # the fatal path, after the report, and aborts when continued; with
 # CHUNK_BREAK_ON_FAILURE=0, or under strace (a tracer, not a debugger), it
@@ -1025,49 +1059,20 @@ set_property(TEST log_break_on_failure PROPERTY SKIP_RETURN_CODE 77)
 # pmp_loops.h) alone, on the build's backend: every iteration once, on the
 # rank OpenMP gives it, the same share in two nowait loops in a row -- what
 # the bench's barrier-free regions rely on. Header-only: no library, no variant.
-add_executable(team_loops_validation team_loops_validation.cpp)
-chunk_add_alloc_token_rt(team_loops_validation)
-target_include_directories(team_loops_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(team_loops_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(team_loops_validation PRIVATE OpenMP::OpenMP_CXX)
-endif()
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(team_loops_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx_std(team_loops_validation PRIVATE)
-add_test(NAME team_loops_validation COMMAND team_loops_validation)
-set_property(TEST team_loops_validation PROPERTY LABELS validation)
+validation_standalone(team_loops_validation THREADS OPENMP PMP_STD INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- team_sync_validation: pmp::Team's synchronisation (barrier, single in
 # its wait and nowait forms, singles mixed with dynamic loops, teams in a row)
 # on the build's backend; under the std backend, with its spinning waits and
 # again with CHUNK_PMP_SPIN_US=0 (sleep at once). `--bench [threads]` prints
 # the cost of a barrier, a single and a team. Header-only, as team_loops.
-add_executable(team_sync_validation team_sync_validation.cpp)
-chunk_add_alloc_token_rt(team_sync_validation)
-target_include_directories(team_sync_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-target_link_libraries(team_sync_validation PRIVATE Threads::Threads)
-if (CHUNK_OPENMP)
-  target_link_libraries(team_sync_validation PRIVATE OpenMP::OpenMP_CXX)
-endif()
-if (CHUNK_THREADS_BACKEND STREQUAL "std")
-  target_compile_definitions(team_sync_validation PRIVATE FAST_ALLOC_PMP_STD=1)
-endif()
-chunk_require_cxx_std(team_sync_validation PRIVATE)
-add_test(NAME team_sync_validation COMMAND team_sync_validation)
-set_property(TEST team_sync_validation PROPERTY LABELS validation)
+validation_standalone(team_sync_validation THREADS OPENMP PMP_STD INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- flat_address_set_validation: the flat set of SlabArena's live slabs
-# (fast_allocators/internal/flat_address_set.h) against std::unordered_set:
+# (fast_allocators/internal/flat_address_set.h) against std::unordered_map:
 # random inserts / erases / lookups, growth, erase-all-then-refill.
 # `--bench [n]` times both. Header-only.
-add_executable(flat_address_set_validation flat_address_set_validation.cpp)
-chunk_add_alloc_token_rt(flat_address_set_validation)
-target_include_directories(flat_address_set_validation PRIVATE ${PROJECT_SOURCE_DIR}/fast_allocators/public)
-chunk_require_cxx_std(flat_address_set_validation PRIVATE)
-add_test(NAME flat_address_set_validation COMMAND flat_address_set_validation)
-set_property(TEST flat_address_set_validation PROPERTY LABELS validation)
+validation_standalone(flat_address_set_validation INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 if (CHUNK_THREADS_BACKEND STREQUAL "std")
   add_test(NAME team_sync_validation_nospin COMMAND team_sync_validation)
   set_tests_properties(team_sync_validation_nospin PROPERTIES LABELS validation TIMEOUT 300 ENVIRONMENT "CHUNK_PMP_SPIN_US=0")

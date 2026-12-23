@@ -24,18 +24,18 @@
 // program with a message, instead of corrupting the heap.
 //
 // Outside a region omp_get_thread_num() is 0 on every thread, so they all
-// index rank 0's structures, which nothing locks there: four std::threads
-// writing one array gave "double free or corruption" 5 runs in 8 and a hang
-// in 1, with no message. Level 0 is held by one host thread at a time until a
-// phase boundary (chunk_level0_claim, pmp_chunk.h).
+// index rank 0's structures, which nothing locks there. Level 0 is held by one
+// host thread at a time, until a phase boundary or that thread's exit
+// (chunk_level0_claim, pmp_chunk.h).
 //
-// What it does (OpenMP builds; elsewhere it says so and passes):
+// What it does (OpenMP builds; exit 77, skipped, elsewhere):
 //   A. a hand-over: the main thread writes, ends the phase
 //      (finalize_parallel_phase()), then ONE std::thread writes the array
 //      while the main thread waits; checked against the expected values.
 //   B. re-runs itself with `--foreign`: four std::threads, held together by a
 //      latch, write the array the main thread created; must stop with the
 //      level-0 invariant failure.
+// Exit status: 0 when both hold, 1 otherwise.
 // ============================================================================
 
 #include <cstdio> // std::fflush, stdout

@@ -160,7 +160,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
     }
 
     // array_quant has one second value per level it lands on (up to
-    // bench_double_bands), not one: its census is zeros and the rest.
+    // 2 * bench_double_bands + 1), not one: its census is zeros and the rest.
     auto lbd_fill_quant = [](const std::string& name, const auto& arr)
     {
         const Int ssz = arr.size();
@@ -190,12 +190,8 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
                      100.0 * double(n) / double(ssz), value_width);
     };
 
-    // One lambda instead of two. The body of a generic lambda is a TEMPLATE, so
-    // here `if constexpr` really discards: arr.stats(), which std::vector has
-    // no member for, is never instantiated in the baseline build. That is the
-    // difference with a plain function, where the dead branch would still be
-    // type-checked -- and is why most of the other SHRINK_ARRAY guards in this
-    // directory have to stay directives.
+    // The body of a generic lambda is a template: arr.stats(), which std::vector
+    // has no member for, is not instantiated in the baseline build.
     auto lbd_fill_chunk = []([[maybe_unused]] const std::string& name, [[maybe_unused]] const auto& arr)
     {
         if constexpr (chunk_config::is_shrink_enabled)
@@ -246,38 +242,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
             {
                 std::println("");
 
-                lbd_fill_chunk("arr1", arr1);
-                lbd_fill_chunk("arr2", arr2);
-                lbd_fill_chunk("arr3", arr3);
-                lbd_fill_chunk("arr4", arr4);
-                lbd_fill_chunk("arr5", arr5);
-
-                lbd_fill_chunk("array_int", array_int);
-                lbd_fill_chunk("array_bool", array_bool);
-                lbd_fill_chunk("array_bool_bits", array_bool_bits);
-
-                lbd_fill_chunk("array_complex", array_complex);
-
-                lbd_fill_chunk("array_float", array_float);
-                lbd_fill_chunk("array_short", array_short);
-                lbd_fill_chunk("array_char", array_char);
-                lbd_fill_chunk("array_long", array_long);
-                lbd_fill_chunk("array_ulong", array_ulong);
-                lbd_fill_chunk("array_quant", array_quant);
-                lbd_fill_chunk("array_temp", array_temp);
-                if (bench_arr.with_mask)
-                {
-                    lbd_fill_chunk("array_mask", array_mask);
-                }
-                if (bench_arr.with_conn)
-                {
-                    lbd_fill_chunk("array_conn", array_conn);
-                }
-                if (bench_arr.with_struct)
-                {
-                    lbd_fill_chunk("array_point", array_point);
-                    lbd_fill_chunk("array_cell", array_cell);
-                }
+                bench_arr.for_each_present(lbd_fill_chunk);
             }
         }
     };
@@ -331,8 +296,8 @@ void bench_print_checksums(BenchArrays& bench_arr, bool check_sum)
                                               "array_complex", "array_float", "array_short", "array_char",
                                               "array_long",    "array_ulong", "array_quant", "array_temp",
                                               "array_point",   "array_cell"};
-            // array_bool_bits' checksum equals array_bool's: a Bit is one byte
-            // holding 0 or 1, as a bool.
+            // array_bool_bits' checksum equals array_bool's: checksum_word() takes a
+            // Bit, a bool and the baseline's short by value (0 or 1).
             print_checksums(names.data(), arr1, arr2, arr3, arr4, arr5, array_int, array_bool, array_bool_bits,
                             array_complex, array_float, array_short, array_char, array_long, array_ulong, array_quant,
                             array_temp);

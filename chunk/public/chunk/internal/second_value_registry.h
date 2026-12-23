@@ -438,6 +438,7 @@ class GlobalVecHolder
      * @param referenced `referenced[id] != 0` for every identifier something still refers
      *        to. An identifier past its end counts as live.
      * @return How many identifiers were freed.
+     * @throws std::bad_alloc the registry is then as before the call.
      *
      * @details The surviving slots keep their addresses and identifiers: no
      *          chunk is touched. The chain is rebuilt packed, the index rebuilt
@@ -604,7 +605,8 @@ class GlobalVecHolder
     static void clear_if_last(int& n_second_values);
 
     /**
-     * @brief Free everything unconditionally, ignoring #ref_count.
+     * @brief Free everything, unless an array still uses the registry (a global array, read or
+     *        destroyed after the Sentinel).
      * @warning Teardown only -- the Sentinel calls it at static destruction. It
      *          does not reinstall an empty segment, so #head is left null and
      *          the registry is unusable afterwards.

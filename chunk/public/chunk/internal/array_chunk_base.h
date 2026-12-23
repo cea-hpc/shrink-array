@@ -404,12 +404,6 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      */
     std::expected<void, ChunkSizeError> try_set_chunk_size([[maybe_unused]] unsigned int new_chunk_size) noexcept;
 
-    /** @brief chunk_size() - 1, the last offset in a chunk (a mask only for a power of two: use i % chunk_size()). */
-    [[nodiscard]] unsigned int chunk_modulo() const noexcept
-    {
-        return size_policy_.modulo();
-    }
-
     /** @brief Number of elements currently held. */
     [[nodiscard]] IndexType size() const noexcept
     {

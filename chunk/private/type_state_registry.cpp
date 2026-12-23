@@ -37,11 +37,11 @@
 #include "chunk/internal/phase_guard.h"                // check-build guard of the phase protocol
 #include "chunk/internal/read_reclaim.h"               // read_reclaim::PassScope (force_compress_all)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::choose_next_phase_protocol
-#include "chunk/phases.h"                              // the declarations of the five phase functions below
+#include "chunk/phases.h"                              // the declarations of the phase functions below
 #include "chunk/runtime.h"                             // Runtime::init (ensure_ready)
 
 // Must stay a directive: a std-alloc build does not put fast_allocators/public on the
-// include path, so the header is unreachable there. Same for the two report_all_arenas() calls.
+// include path, so the header is unreachable there. Same for the calls into it below.
 #if !CHUNK_OPT_STD_ALLOC
     #include "fast_allocators/slab_arena.h" // step-1 arena RSS instrumentation, value_arena (the trim)
 #endif
@@ -90,16 +90,16 @@ void TypeStateRegistry::publish_manager(std::unique_ptr<TypeStateInterface> mana
     const auto count = static_cast<std::size_t>(n_managers_.load(std::memory_order_relaxed));
     if (count == table_capacity_)
     {
-        // Full (or none yet): a table twice as large, published before the
-        // count that will cover the new slot.
+        // Full (or none yet): a table twice as large, owned (push_back may throw) and
+        // then published, before the count that will cover the new slot.
         const std::size_t capacity = table_capacity_ == 0 ? first_table_size : 2 * table_capacity_;
         auto              table    = std::make_unique<TypeStateInterface*[]>(capacity);
         if (table_capacity_ != 0)
         {
             std::copy_n(tables_.back().get(), count, table.get());
         }
-        table_.store(table.get(), std::memory_order_release);
         tables_.push_back(std::move(table));
+        table_.store(tables_.back().get(), std::memory_order_release);
         table_capacity_ = capacity;
     }
     owned_.push_back(std::move(manager));
@@ -217,6 +217,7 @@ void finalize_parallel_phase_after_flush()
         {
             type_registry.run_compress_pass(true);
         }
+        type_registry.rehome_parked_buffers();
 #if !CHUNK_OPT_STD_ALLOC
         fast_alloc::report_all_arenas("after_flush");
 #endif
@@ -254,12 +255,10 @@ void finalize_parallel_phase()
     if constexpr (build_config::threaded && chunk_config::is_shrink_enabled)
     {
         auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
-        // Callbacks suspended, as around the compression passes: the drain regions of
-        // flush_all_deferred() are top-level, and the OMPT parallel_end of each would
-        // run a phase end of its own, with a compression pass while other queued ops
-        // and reset_all() still wait. Under OMPT those regions open only for ops that
-        // outlived the region's implicit barrier: rare, not reproduced, closed by
-        // construction.
+        // Observation suspended, as around the compression passes: the drain regions of
+        // flush_all_deferred() are top-level, and the end of each, seen by OMPT or the libgomp
+        // interposition, would run a phase end of its own, with a compression pass while other
+        // queued ops and reset_all() still wait.
         chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
         type_registry.flush_all_deferred(false);
         chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
@@ -276,6 +275,7 @@ void finalize_parallel_phase()
             // (no start() barrier).
             type_registry.run_compress_pass(true);
         }
+        type_registry.rehome_parked_buffers();
 #if !CHUNK_OPT_STD_ALLOC
         fast_alloc::report_all_arenas("finalize_phase");
 #endif
@@ -299,6 +299,25 @@ void finalize_parallel_phase()
 void compress_all()
 {
     finalize_parallel_phase();
+    // The pass a phase end leaves out in aggressive mode: asked for here.
+    if constexpr (chunk_config::is_shrink_enabled)
+    {
+        if (chunk_config::aggressive_compression() && pmp::active_level() == 0)
+        {
+            const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
+            if constexpr (build_config::threaded)
+            {
+                if (type_registry.has_candidates())
+                {
+                    type_registry.run_compress_pass(true);
+                }
+            }
+            else
+            {
+                type_registry.force_compress_all();
+            }
+        }
+    }
 }
 
 bool finalize_barrier_phase()
@@ -314,10 +333,6 @@ bool finalize_barrier_phase()
     }
     return false;
 }
-
-// register_manager<ManagerT>() and fill_type_state<ChunkT, Types>() are
-// defined in chunk/internal/type_state_registry_inline.h (template definitions belong in a
-// header); registration is driven by the consumer's type tuple.
 
 void TypeStateRegistry::force_compress_all() const
 {
@@ -359,10 +374,10 @@ void TypeStateRegistry::run_compress_pass(bool apply) const
         return;
     }
 
-    // ONE region for every type (as clear_reuse_list), not one per type and per
+    // One region for every type (as clear_reuse_list), not one per type and per
     // second value: each thread runs every type's body for its own rank, on
     // rank-local lists, so no barrier between types. Then the serial mop-up of the
-    // ranks past the team, for the variants that need one.
+    // ranks past the team, for the types that ask for it (sweep_mops_up()).
     for (auto* elm : work)
     {
         elm->sweep_prepare();
@@ -435,8 +450,8 @@ bool TypeStateRegistryParallelInterface<Derived, true>::flush_all_deferred(this 
     // TypeStateParallelImpl::flush_all_deferred).
     const bool toggle_flag = !in_parallel;
 
-    // Two concurrent SERIAL flushes would race: each drains every rank and reclaims
-    // buffers. The loser returns, the owner flushes everything. acquire pairs with
+    // Two concurrent serial flushes would race: each drains every rank and destroys the
+    // op storage. The loser returns, the owner flushes everything. acquire pairs with
     // the owner's release on exit. The in-region flush is collaborative, not gated.
     if (!in_parallel && g_serial_flush_owner.test_and_set(std::memory_order_acquire))
     {
@@ -481,6 +496,20 @@ void TypeStateRegistryParallelInterface<Derived, true>::load_balance_reuse_list(
 }
 
 template <typename Derived>
+void TypeStateRegistryParallelInterface<Derived, true>::rehome_parked_buffers(this const Derived& self) noexcept
+{
+    if (!internal::g_rehome_pending.load(std::memory_order_relaxed)) // the region's join orders it
+    {
+        return;
+    }
+    internal::g_rehome_pending.store(false, std::memory_order_relaxed);
+    for (const auto& elm : self.get_list_type_chunk())
+    {
+        elm->rehome_parked_buffers();
+    }
+}
+
+template <typename Derived>
 void TypeStateRegistryParallelInterface<Derived, true>::init_manager(TypeStateInterface& manager, int block_size) const
 {
     // Per-manager setup at registration, all in rank-indexed slots. Reached through
@@ -516,10 +545,10 @@ std::size_t TypeStateRegistry::trim_reuse_pools(std::size_t keep_per_thread) con
     // resident in the value arena. A trim wants that memory back: advise those nobody
     // took, one madvise per run of adjacent slabs; they stay listed, without pages.
     // Counted in slabs, so not added to the return value.
-    // OMPT callbacks suspended: the advice may run on a team of CHUNK_RECLAIM_THREADS
-    // opened under the arena's lock (which keeps allocate() off those slabs). Its
-    // parallel_end would run the phase end, whose report_all_arenas takes the same
-    // lock: self-deadlock (OMPT builds, CHUNK_LOG at info).
+    // Observation of the regions suspended: the advice may run on a team of
+    // CHUNK_RECLAIM_THREADS opened under the arena's lock (which keeps allocate() off those
+    // slabs). The end of its region would run the phase end, whose report_all_arenas takes
+    // the same lock: self-deadlock (CHUNK_LOG at info).
     chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
     (void)fast_alloc::value_arena().advise_recycled(0);
     chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
@@ -553,7 +582,7 @@ void print_all_reuse_pool_breakdown(const char* label)
 template <typename Derived>
 void TypeStateRegistryParallelInterface<Derived, true>::clear_reuse_list(this Derived& self)
 {
-    // ONE region for every registered element type, four phases separated by
+    // One region for every registered element type, four phases separated by
     // barriers (see TypeStateParallelImpl::clear_reuse_list_*):
     //
     //   screen  rank r's reuse lists -> bucket r          (per bucket)
@@ -582,7 +611,7 @@ void TypeStateRegistryParallelInterface<Derived, true>::clear_reuse_list(this De
               [&](pmp::Team& team)
               {
                   const int thr_rank = CHUNK_PMP_THREAD_RANK;
-                  const int nthr     = CHUNK_PMP_NUM_THREADS; // 1 without OpenMP
+                  const int nthr     = CHUNK_PMP_NUM_THREADS;
 
                   const auto for_each_bucket = [&](auto&& phase)
                   {
@@ -666,9 +695,15 @@ void TypeStateRegistryDynInterface<Derived, true>::register_chunk_size(this Deri
 }
 
 
+bool TypeStateRegistry::chunk_size_registered(unsigned int size)
+{
+    const std::scoped_lock lock(registry_mutex_);
+    return std::ranges::contains(registered_sizes_, size);
+}
+
 void TypeStateRegistry::destroy_block_chunk() const
 {
-    // std-alloc: each manager's destroy_block_chunk() is a no-op (NullValueAllocator).
+    // Each manager's destroy_block_chunk() is a no-op in a threaded build and under std-alloc.
     for (const auto& elm : get_list_type_chunk())
     {
         elm->destroy_block_chunk();

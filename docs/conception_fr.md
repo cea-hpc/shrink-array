@@ -218,6 +218,17 @@ flowchart LR
   l'allocateur du rang, est rempli avec la constante que le chunk quitte, puis publié par un CAS
   sur `values`. Un lecteur voit l'ancienne constante ou le buffer complet ; le perdant d'une course
   au CAS recycle son buffer.
+- **Budget de réemploi** (fast allocator) : le buffer qu'une compression libère n'est gardé sur sa
+  liste que tant qu'elle en tient moins que son budget, une part par thread des chunks vivants, avec
+  un plancher ; au-delà il retourne à son slab. La destruction ou le rétrécissement d'un tableau, et
+  la compression de `zero`, gardent tous les buffers quel que soit le budget. Essayé sur les deux
+  premiers (audit T3, branche `exp-t3-budget`) : moins de buffers gardés, mais même mémoire
+  résidente et mêmes temps.
+- **La liste de qui** : un rang ne puise que dans sa liste, un buffer se range donc sur celle du rang
+  propriétaire de son slab. Un thread qui détruit ou rétrécit seul un tableau, hors région (builds
+  OpenMP), l'y met tout de suite. Ailleurs un rang ne touche qu'à sa liste : les buffers rangés loin
+  de leur propriétaire sont comptés, et la première fin de phase au-delà du budget les déplace
+  (`ReusePools::rehome_parked()`).
 - **Candidats** : une écriture qui fait d'un élément une constante comprimable met le chunk en
   file une seule fois (un drapeau atomique par chunk) dans la liste de candidats du rang. Une liste
   qui dépasse son seuil fait lancer une passe à son rang, sur son chemin lent ; la fin de phase

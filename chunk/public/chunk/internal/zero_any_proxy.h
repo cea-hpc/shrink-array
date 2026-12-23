@@ -821,12 +821,14 @@ class Proxy : public ProxyImpl<T, Proxy<T>, Chunk<T>>
     using Impl::Impl;
     using Impl::operator=; // the value assignments (clean and trap paths)
 
-    /// @brief Write the element's value, read through proxy.read_values(), to @p os.
+    /// @brief Write the element's value, read through proxy.read_pure(), to @p os.
     /// @return @p os.
     friend std::ostream& operator<<(std::ostream& os, const Proxy& proxy)
     {
-        // Not values[] directly: wrong for a chunk compressed to a second constant.
-        os << proxy.read_values();
+        // Through the read entry, like operator T() and the other proxies: read_values()
+        // is the write path's raw read (no sync), stale while a deferred op pends on this
+        // offset. read_pure() also handles a chunk compressed to a second constant.
+        os << proxy.read_pure();
         return os;
     }
 

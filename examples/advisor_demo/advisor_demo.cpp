@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Step-0 validation harness for ChunkSizeAdvisor: build the SAME data at
+// Validation harness for ChunkSizeAdvisor: build the SAME data at
 // several REAL chunk sizes -- powers of two and multiples of 64 (192, 384,
 // ...) -- then compare the advisor's per-size predictions (each set made from
 // ONE reference size: 256, then 1024) against ground truth at each size.
@@ -35,7 +35,8 @@ static constexpr int n_elems = 1 << 22; // 4M elements
 // Mixed, size-sensitive pattern:
 //  [0,50%)   : zeros                          -> first value at every size
 //  [50,75%)  : constant 3.5                   -> second value at every size
-//  [75,87.5%): 256-long alternating constants -> constant at S<=256, MAT above
+//  [75,87.5%): 256-long alternating constants -> constant where S divides 256, MAT above 256,
+//              some of each at S=192
 //  [87.5,100%): pseudo-random                 -> MAT at every size
 //  plus: one exceptional value every 4096 elements inside the zero region
 //        -> pollutes 1 chunk in 64 at S=64, 1 in 4 at S=1024...
@@ -125,8 +126,6 @@ int main()
     //  - 1024: finer 512/256, coarser 2048, and the grid 384, 640, 1280, ... There the 256-long runs at
     //    -1.5 / 7.25 are materialised, so the finer rows must recognise them
     //    as compressible -- zero_any compresses a uniform chunk at ANY value.
-    //    Gated on first_value/second value, the S=256 row read 4608
-    //    materialised chunks against 2560 real (+80%).
     //  - 256 again, reading the data of 300 materialised chunks only (of
     //    ~2560): the sampled rows are extrapolated, within the 10% tolerance.
     struct Ref

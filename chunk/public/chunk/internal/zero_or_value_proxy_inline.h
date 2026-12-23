@@ -244,6 +244,8 @@ template <typename Derived, typename T, typename ChunkT, bool Enabled>
 void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_compression(this Derived& self) noexcept
 {
     // Next to pure readers: the released buffers wait a grace period (read_reclaim.h).
+    // sz_threshold, half the trigger's: one list per second value, and the pass one of them
+    // set off takes the others past half full with it (zero's single list keeps szm).
     const read_reclaim::PassScope pass_scope;
     const int                     szm          = Manager::get_size_max_number_of_chunk_to_check_compress();
     const int                     thr_rank     = get_thr_rank_fast();
@@ -274,6 +276,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_co
                         continue;
                     }
                     Chunk<T>::make_block_compression(thr_rank, *inf_ptr, std::addressof(self));
+                    // Declined (a flush in progress, no writer-free window): the list is still full, and
+                    // its chunks, queued already, push nothing more. Without this no write asks again.
+                    self.note_candidate_pushed(*vec_tuple_p);
 
                     self.set_info_on_chunk();
                 }
@@ -292,6 +297,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::perform_co
                 static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
 
                 Chunk<T>::make_block_compression_bool(thr_rank, std::addressof(self));
+                // Declined (a flush in progress, no writer-free window): the list is still full, and
+                // its chunks, queued already, push nothing more. Without this no write asks again.
+                self.note_candidate_pushed(*vec_tuple_p);
 
                 self.set_info_on_chunk();
             }
@@ -429,11 +437,16 @@ template <typename U>
 T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
 {
     this->check_not_stale();
+    // Before values_loc: a replay by another thread between the two reads would otherwise
+    // show the state before it with nothing pending (ProxyBase::is_first_value_equal_to()).
+    const bool nothing_pending = !chunk_.pending_any();
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
     // Only one read of values_loc
     const T* const values_loc = chunk_.values_load();
 
     // Fast exit: already first_value and assigning first_value
-    if (Base::is_first_value_equal_to(values_loc, value))
+    if (nothing_pending && same_value(static_cast<T>(value), static_cast<T>(Chunk<T>::first_value)) &&
+        Base::is_first_value(values_loc))
     {
         return value;
     }
@@ -449,7 +462,7 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
     // it, and a second-constant materialisation refill it with second_value, skipping a
     // real write. So it reloads the pointer inside a ReadSection (read_reclaim.h), which
     // that pass waits for; an ordinary assignment pays nothing.
-    if (!chunk_.pending_any()) [[likely]]
+    if (nothing_pending) [[likely]]
     {
         if constexpr (is_not_bool)
         {
@@ -615,11 +628,7 @@ void zero_or_value::Proxy<T>::ensure_writable_storage()
     // Route the materialisation to this array's chunk-size pool. Required:
     // chunk.create_value() allocates at thread_chunk_size, which an unrelated array may
     // have left stale: heap overflow once elem_offset exceeds a smaller allocation.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
 
     // The materialisation sequence of execute_inplace_operation(): keep the two in step.
     if constexpr (chunk_config::use_compression_with_counter && requires { this->set_info_second_value_idx(); })
@@ -784,11 +793,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, Enabled>::execute_ar
 {
     // As ensure_writable_storage(): pin the ambient size to this array's geometry before
     // chunk.create_value().
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(self.chunk_size());
-        shrink_array::set_thread_alloc_key(self.alloc_key());
-    }
+    self.pin_alloc_geometry();
 
     using ComputeType = std::common_type_t<T, U>;
 
@@ -863,11 +868,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::execute_arit
     Lambda        operation)
 {
     // Same rule as ensure_writable_storage(): see that function's comment.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(self.chunk_size());
-        shrink_array::set_thread_alloc_key(self.alloc_key());
-    }
+    self.pin_alloc_geometry();
 
     using ComputeType = std::common_type_t<T, BaseT<U>>;
 
@@ -916,11 +917,7 @@ template <typename Lambda>
 void zero_or_value::Proxy<T>::execute_inplace_operation(Lambda operation)
 {
     // Same rule as ensure_writable_storage(): see that function's comment.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    this->pin_alloc_geometry();
 
     if constexpr (chunk_config::use_compression_with_counter && requires { this->set_info_second_value_idx(); })
     {
@@ -1191,13 +1188,10 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
         restate_counters(first, pending);
         return;
     }
-    // Pin the chunk size before the free chain: get_chunk_allocator() routes by the
+    // Pin the geometry before the free chain: get_chunk_allocator() routes by the
     // ambient thread_chunk_size(), not by the buffer, and a stale one selects the wrong
     // pool, which then removes a node it does not own. Fast-alloc only.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-    }
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.compress_to_constant(0, this->second_index_);
@@ -1219,10 +1213,7 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
         return;
     }
     // Same rule as manage_full_first_value(): see that function's comment.
-    if constexpr (build_config::chunk_dynamic)
-    {
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-    }
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.compress_to_constant(1, this->second_index_);
@@ -1240,12 +1231,9 @@ void zero_or_value::ProxyFastCompPolicy<Derived, T, ChunkT, false>::manage_full_
 template <typename T>
 void zero_or_value::Proxy<T>::create_value(bool is_second) const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        // Route this (possibly worker-thread) allocation to the pool of THIS array's chunk
-        // size: set the per-thread active size right before materialising.
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-    }
+    // Route this (possibly worker-thread) allocation to the pool of THIS array's chunk
+    // size: set the per-thread active size right before materialising.
+    this->pin_alloc_geometry();
     if constexpr (is_not_bool)
     {
         chunk_.create_value(is_second, array_info_);

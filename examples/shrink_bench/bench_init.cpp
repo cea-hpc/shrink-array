@@ -23,9 +23,7 @@
 
 #include "bench_phases.h" // bench_init_library (defined here)
 
-// As in shrink_bench.cpp, where this body comes from: it names Runtime,
-// ChunkDef and static_chunk_size unqualified. In a .cpp the directive stays
-// contained -- it would have no place in a header.
+// Runtime, zero::ChunkDef and static_chunk_size are named unqualified below.
 using namespace shrink_array;
 
 void bench_init_library()
@@ -55,12 +53,10 @@ void bench_init_library()
             std::abort();
         }
 
-        // The checks above only validate static_chunk_size — the COMPILE-TIME default.
-        // In dynamic builds the effective geometry is chunk_dyn_size (seeded just
-        // below), now overridable via -DDYN_CHUNK_SIZE: validate it with the same
-        // rules. chunk_dyn_size is constexpr, so this is free and fires at compile
-        // time (also checked in static builds, where the seed is defined but
-        // unused — keeping it valid costs nothing).
+        // The checks above only validate static_chunk_size, the compile-time default.
+        // In dynamic builds the starting geometry is chunk_dyn_size (seeded just
+        // below; CMake's SHRINK_BENCH_DYN_SIZE): the same rules, at compile time
+        // (static builds too, where the seed is defined but unused).
         static_assert(shrink_array::is_valid_chunk_size(shrink_array::chunk_dyn_size),
                       "chunk_dyn_size (DYN_CHUNK_SIZE) must be a power of two or a multiple of 64");
         static_assert(shrink_array::chunk_dyn_size >= Runtime::size_min &&

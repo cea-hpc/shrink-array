@@ -25,7 +25,7 @@
  * a multi-node machine -- a cost the chunked arrays, which allocate nothing at
  * creation, do not pay. BaselineVector allocates without writing
  * (DefaultInitAllocator), then zeroes the elements in a parallel loop with
- * the static schedule of the bench's loops: each page is first touched by the
+ * the static schedule of the timed loops: each page is first touched by the
  * thread that works on it. std::complex is zeroed the same way: its default
  * constructor writes (0, 0) -- one thread over the whole array, 48 GB for the
  * 3e9 elements of a --multiply 3 run -- so the allocator leaves it unwritten

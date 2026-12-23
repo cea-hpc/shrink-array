@@ -37,7 +37,7 @@
 #include "fast_allocators/internal/svalloc.h"    // svfree
 #include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_*, pmp::
 #include "chunk/internal/chunk_size_policy.h"    // alloc_chunk_count, const_buffer_size
-#include "chunk/internal/value_slab.h"           // value_slab_request
+#include "chunk/internal/value_slab.h"           // value_slab_request, value_slab_request_serial
 #include "chunk/internal/compression_manager.h"  // CompressionManager
 #include "chunk/internal/deferred_op_pool.h"     // fast_alloc::ArenaKind
 #include "chunk/internal/deferred_ops_storage.h" // DeferredOpsStorage
@@ -48,7 +48,7 @@
 #include "chunk/zero_array.h"                    // ArrayChunkCore complete: ArrayType::clear_all_dirty_bitsets
 #include "chunk/internal/array_chunk_for.h"      // ArrayChunkForT
 #include "chunk/internal/concept_chunk.h"        // IsChunk, IsZeroOrValue, IsZeroAnyFamily
-#include "chunk/internal/chunk_func.h"           // load_balance_reuse_list (the policies' header declares it)
+#include "chunk/internal/chunk_func.h"           // load_balance_reuse_lists (the policies' header declares it)
 
 namespace shrink_array
 {
@@ -60,7 +60,7 @@ extern std::atomic<bool> g_need_flush_deferred;
 // only instantiated in threaded builds, <..., false> only in serial ones.
 
 /**
- * @brief Sizes the per-rank free-lists of released buffers to the current team.
+ * @brief Sizes the per-rank free-lists of released buffers to the thread capacity.
  */
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
@@ -69,6 +69,12 @@ void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
     const auto& self = static_cast<const Mgr&>(*this);
 
     Mgr::resize_reuse_list(self.max_thr_);
+}
+
+template <template <typename> typename ChunkT, typename T>
+void TypeStateParallelImpl<ChunkT, T, true>::rehome_parked_buffers() noexcept
+{
+    TypeState<ChunkT, T>::rehome_parked();
 }
 
 /**
@@ -121,12 +127,10 @@ void TypeStateParallelImpl<ChunkT, T, true>::destroy_after_flush()
 /**
  * @brief Apply this type's pending deferred write ops.
  *
- * Clears `g_need_flush_deferred` for the duration and restores it on exit, so a
- * writer running meanwhile does not queue work this pass will miss.
- *
  * In-region, each thread drains its own rank and returns. Out of region it opens
- * its own parallel region and drains REPEATEDLY until a pass changes nothing:
- * replaying an op can enqueue another.
+ * its own parallel region and drains repeatedly until a pass changes nothing:
+ * replaying an op can enqueue another. It clears `g_need_flush_deferred`
+ * meanwhile, which keeps the phase-end hooks out of those regions.
  *
  * @param in_parallel  True when called from inside a parallel region.
  * @param have_flushed Set (never cleared) when at least one op was applied, so
@@ -221,7 +225,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::flush_all_deferred(bool in_parallel
 
         // ── Post-flush audit ──────────────────────────────────────────────────
         // Outside aggressive mode the candidate set should be empty after the final drain; if
-        // not, the compression pass (OMPT hook or GNU equivalent) skipped blocks. Check builds
+        // not, the phase end's compression pass skipped blocks. Check builds
         // only (under aggressive compression the set churns legitimately). Non-fatal.
         if constexpr (build_config::any_check)
         {
@@ -254,8 +258,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::flush_all_deferred(bool in_parallel
 
 /**
  * @brief Create this type's array of per-thread chunk allocators.
- * @note Fast-alloc threaded builds only; a no-op everywhere else, since the other
- *       modes have no per-thread allocator to build.
+ * @note A no-op with the standard allocator, which has no per-thread allocator to build.
  */
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, true>::alloc_chunk_allocator_thr()
@@ -276,7 +279,8 @@ void TypeStateParallelImpl<ChunkT, T, true>::alloc_chunk_allocator_thr()
  *
  * @param block_size Slab size in bytes (Runtime::block_size), divided by
  *        8 / sizeof(T) for element types narrower than 8 bytes, so that a slab
- *        holds about as many elements whatever the type.
+ *        holds about as many elements whatever the type, and floored at one page
+ *        and at the type's largest buffer (value_slab_request).
  * @note Fast-alloc builds only. Sequential, from whichever thread registers the
  *       manager (a type is registered by its first array, from any context): an
  *       allocator is a slot indexed by rank, and init() only records the
@@ -325,8 +329,11 @@ void TypeStateParallelImpl<ChunkT, T, false>::init_allocator(int block_size) con
     // value pool never shares slabs with the deferred-op pool (see register_chunk_size_serial
     // in chunk_base.h; this is the static / unregistered-size fallback allocator).
     ChunkT<T>::allocator_data->set_arena(fast_alloc::ArenaKind::value);
-    ChunkT<T>::allocator_data->init(ChunkT<T>::storage_units(shrink_array::alloc_chunk_count()), block_size,
-                                    chunk_config::value_slab_reserve);
+    ChunkT<T>::allocator_data->init(
+        ChunkT<T>::storage_units(shrink_array::alloc_chunk_count()),
+        static_cast<uintptr_t>(value_slab_request_serial(
+            block_size, ChunkT<T>::storage_units(shrink_array::const_buffer_size) * sizeof(T))),
+        chunk_config::value_slab_reserve);
 }
 
 /**
@@ -366,7 +373,7 @@ void TypeStateDynImpl<ChunkT, T, true>::register_chunk_size(unsigned int size, [
         }
     }
     // BOTH modes, BOTH alloc backends: the per-size reuse free-list needs a slot for `size`.
-    // Without it the by-size lookup falls back to the legacy list (unsized outside OpenMP):
+    // Without it the by-size lookup falls back to the legacy list (unsized in a serial build):
     // drain_reuse_list_for_size reads a garbage vector and buffers of different geometries get
     // mixed (overflow in init_block). this_thr is the thread capacity,
     // CHUNK_PMP_THREAD_CAPACITY (1 in a serial build).
@@ -431,7 +438,7 @@ std::size_t TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_prepare()
     {
         n = std::max(n, key_kv.second.size());
     }
-    Mgr::teardown_to_free_.assign(n, std::vector<T*>{});
+    Mgr::teardown_to_free_.assign(n, typename Mgr::ReuseList{});
     // One repeat list per address slice; the slices are the team, whose size is
     // only known inside the region: max_thr bounds it.
     Mgr::teardown_repeats_.assign(std::max(n, static_cast<std::size_t>(CHUNK_PMP_MAX_THREADS)),
@@ -468,18 +475,30 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
     }
     const auto bucket_idx = static_cast<std::size_t>(bucket);
     auto&      out        = to_free[bucket_idx];
+    // std-alloc (svalloc/malloc) owns each block: queued for the drain. The fast allocator's arena
+    // reclaims in bulk: the block leaves the ledger here, or the exit report would list it as parked.
+    const auto screen = [&](auto& list) // not [&out]: unused with the fast allocator (clang warns)
+    {
+        if constexpr (!build_config::use_fast_alloc)
+        {
+            out.insert(out.end(), list.begin(), list.end());
+        }
+        else
+        {
+            for ([[maybe_unused]] const T* block : list)
+            {
+                CHUNK_LEDGER_DISCARD(block, "clear_reuse_list.screen");
+            }
+        }
+        list.clear();
+    };
 
     // RAW default list container, NOT the size-aware overload. It may be smaller than max_thr
     // (see allocate_chunk_internal).
     if (auto& legacy = Mgr::get_reuse_list(); bucket_idx < legacy.size())
     {
         auto& lbf = legacy[bucket_idx].list;
-        // std-alloc (svalloc/malloc) owns each block; the fast allocator's arena reclaims in bulk.
-        if constexpr (!build_config::use_fast_alloc)
-        {
-            out.insert(out.end(), lbf.begin(), lbf.end());
-        }
-        lbf.clear();
+        screen(lbf);
     }
 
     // Also the SIZED reuse free-lists (clear_core parks buffers here, keyed by
@@ -494,11 +513,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
                 continue;
             }
             auto& lst = size_kv.second[bucket_idx].list;
-            if constexpr (!build_config::use_fast_alloc)
-            {
-                out.insert(out.end(), lst.begin(), lst.end());
-            }
-            lst.clear();
+            screen(lst);
         }
     }
     // The keyed lists (per-array affinity) are screened the same way.
@@ -509,11 +524,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_screen(int bucket)
             continue;
         }
         auto& lst = key_kv.second[bucket_idx].list;
-        if constexpr (!build_config::use_fast_alloc)
-        {
-            out.insert(out.end(), lst.begin(), lst.end());
-        }
-        lst.clear();
+        screen(lst);
     }
 }
 
@@ -756,15 +767,11 @@ void TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list(int bucket)
 template <template <typename> typename ChunkT, typename T>
 void TypeStateParallelImpl<ChunkT, T, true>::delete_list_block_chunk_free_itself()
 {
-    using Mgr = TypeState<ChunkT, T>;
-
-    if constexpr (IsSecondValueFamily<ChunkT, T>)
+    // Each rank's list gives its storage back; the container stays, so that an array
+    // built afterwards still parks on it.
+    for (auto& per_rank : TypeState<ChunkT, T>::reuse_list)
     {
-        Mgr::reuse_list.clear();
-    }
-    else
-    {
-        ChunkT<T>::Manager::get_reuse_list(0).clear();
+        decltype(per_rank.list)().swap(per_rank.list);
     }
 }
 

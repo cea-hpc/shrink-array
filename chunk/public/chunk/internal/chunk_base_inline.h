@@ -27,18 +27,18 @@
 #include <cstring> // std::memset, std::strerror, std::memcpy (load_element)
 #include <vector>  // std::vector
 
-#include "chunk/internal/chunk_base.h"                 // the declarations these bodies belong to
-#include "chunk/config.h"                              // build_config::use_fast_alloc, chunk_config::
-#include "chunk/internal/chunk_stats.h"                // inc_chunk_read_sync / _cross (CHUNK_STATS)
-#include "chunk/internal/pool_ledger.h"                // CHUNK_LEDGER_PARK / CHUNK_LEDGER_RELEASE
-#include "chunk/internal/pmp_chunk.h"                  // CHUNK_PMP_IN_PARALLEL_REGION
-#include "chunk/internal/deferred_op_pool.h"           // DeferredOperationBase, DeferredOpDeleter, DeferredOpPtr
-#include "chunk/internal/deferred_ops_storage.h"       // DeferredOpsStorage
-#include "chunk/internal/freepath_counters.h"          // CHUNK_FREEPATH_INC
-#include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/read_reclaim.h"               // read_reclaim::defer_release
-#include "chunk/internal/value_slab.h"                 // value_slab_request (the value slabs' size)
-#include "fast_allocators/internal/svalloc.h"          // svfree
+#include "chunk/internal/chunk_base.h"           // the declarations these bodies belong to
+#include "chunk/config.h"                        // build_config::use_fast_alloc, chunk_config::
+#include "chunk/internal/chunk_stats.h"          // inc_chunk_read_sync / _cross (CHUNK_STATS)
+#include "chunk/internal/pool_ledger.h"          // CHUNK_LEDGER_PARK / CHUNK_LEDGER_RELEASE
+#include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_IN_PARALLEL_REGION
+#include "chunk/internal/deferred_op_pool.h"     // DeferredOperationBase, DeferredOpDeleter, DeferredOpPtr
+#include "chunk/internal/deferred_ops_storage.h" // DeferredOpsStorage
+#include "chunk/internal/freepath_counters.h"    // CHUNK_FREEPATH_INC
+#include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/read_reclaim.h"         // read_reclaim::defer_release
+#include "chunk/internal/value_slab.h"        // value_slab_request, value_slab_request_serial (the value slabs' size)
+#include "fast_allocators/internal/svalloc.h" // svfree
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy
 #include "chunk/internal/same_value.h"                 // same_value
 
@@ -567,7 +567,9 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size_serial(unsig
     // value pool sharing it with the deferred-op pool lets a freed slab of
     // one be reobtained by the other, corrupting both pools' slab lists.
     allocator->set_arena(fast_alloc::ArenaKind::value);
-    allocator->init(static_cast<size_t>(Derived::storage_units(size)), static_cast<uintptr_t>(block_size),
+    allocator->init(static_cast<size_t>(Derived::storage_units(size)),
+                    static_cast<uintptr_t>(
+                        value_slab_request_serial(block_size, Derived::storage_units(const_buffer_size) * sizeof(T))),
                     chunk_config::value_slab_reserve);
     allocator_pool_serial_->emplace(size, std::move(allocator));
 }

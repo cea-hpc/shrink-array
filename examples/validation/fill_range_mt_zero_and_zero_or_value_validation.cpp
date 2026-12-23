@@ -17,17 +17,13 @@
 /**
  * @file fill_range_mt_zero_and_zero_or_value_validation.cpp
  * @brief fill_range_mt() in a build that holds TWO variants (chunk_zero_and_zero_or_value:
- *        CHUNK_VARIANT_ZERO=1;CHUNK_VARIANT_ZERO_OR_VALUE=1), on a zero::Array and a zero_or_value::Array side by
- * side.
+ *        CHUNK_VARIANT_ZERO=1;CHUNK_VARIANT_ZERO_OR_VALUE=1), on a zero::Array and a
+ *        zero_or_value::Array side by side.
  *
- * @details The range ops once chose their per-variant behaviour from the build
- *          flags (chunk_config::use_zero / use_zero_or_value) instead of the array's
- *          type. In a build with both flags set, that sent a zero_or_value::Array down
- *          zero's paths -- a fill_range_mt() of its SECOND value was never queued
- *          for compression, its chunks stayed materialised -- and a zero::Array
- *          down zero_or_value's, which did not even compile. This harness is that
- *          build: compiling it is the first half of the test, the second is
- *          what each fill leaves behind.
+ * @details The range ops must choose their per-variant behaviour from the array's type, not
+ *          from the build flags (chunk_config::use_zero / use_zero_or_value), which are both
+ *          set here. Compiling this program is the first half of the test, the second is what
+ *          each fill leaves behind.
  *
  *          Every chunk is first materialised with non-uniform content, then
  *          refilled from every thread at once by fill_range_mt(), in two
@@ -39,18 +35,19 @@
  *            zero::Array    first value (0)         none
  *            zero::Array    anything else           all  (zero has one constant)
  *            zero_or_value::Array   first value (0)         none
- *            zero_or_value::Array   its second value (9)    none  <- the regression
+ *            zero_or_value::Array   its second value (9)    none
  *            zero_or_value::Array   an undeclared value     all
  *
  *          and every element reads back the value written. The counts are
- *          asserted in OpenMP builds only: a serial build has no fill session
- *          (fill_range_mt is the element loop there), so only the values are.
+ *          asserted in OpenMP builds only (a serial build has no fill session:
+ *          fill_range_mt is the element loop there); elsewhere only the values are.
  *
  *          The library variant is built without the OMPT tool (NO_OMPT_TOOL),
  *          as multi_mat uses it: this program defines the switch the library
  *          reads, and makes the phase calls itself.
  *
  *          Usage: fill_range_mt_zero_and_zero_or_value_validation [chunks]
+ *          Exit status: 0 when every case holds, 1 otherwise.
  */
 
 
@@ -68,8 +65,9 @@
 #include "chunk/print.h"               // shrink_array::println
 
 
-/// The suspension counter read by chunk_config::OMPTcc: non-zero, no OMPT
-/// callback exists in this binary (chunk_zero_and_zero_or_value is built without the tool).
+/// The suspension counter of the regions' observation (chunk_config::OMPTcc), left to the
+/// program by chunk_zero_and_zero_or_value (built without the OMPT tool). Non-zero: the library
+/// observes no region, this program makes the phase calls.
 shrink_array::OmptSuspendCounter shrink_array::g_ompt_suspended{1};
 
 using namespace shrink_array;
@@ -116,6 +114,10 @@ static void phase(long count, Fn&& body)
         shrink_array::finalize_parallel_phase_only_flush();
     }
     shrink_array::finalize_parallel_phase_after_flush();
+    if (chunk_config::aggressive_compression()) // no pass between the phases in that mode
+    {
+        shrink_array::compress_all();
+    }
 }
 
 /// @brief Materialise every chunk of @p arr, refill it with @p value by half-chunk
@@ -175,7 +177,7 @@ try
 
     constexpr bool omp = build_config::use_openmp;
     println("=== fill_range_mt_zero_and_zero_or_value_validation  chunks={}  threads={}  ({}) ===", nchunks,
-            CHUNK_PMP_MAX_THREADS, omp ? "OpenMP: counts asserted" : "serial: values only");
+            CHUNK_PMP_MAX_THREADS, omp ? "OpenMP: counts asserted" : "no OpenMP: values only");
 
     // One array per case: every case starts from fresh chunks.
     int fails = 0;

@@ -79,21 +79,25 @@ const char* g_running = nullptr; // the harness name given on the command line, 
 void stress_hooks_from_env()
 {
     namespace hooks = shrink_array::test_hooks;
-    if constexpr (hooks::compiled)
+    if constexpr (hooks::compiled || hooks::force_defer_compiled)
     {
-        const auto rate = [](const char* name)
+        // Unset: the build's own rate stays (CHUNK_FORCE_DEFER_EVERY). 0: off, in such a build too.
+        const auto set_rate = [](unsigned& hook, const char* name)
         {
             const char* value = std::getenv(name); // NOLINT(concurrency-mt-unsafe): main(), before any thread
-            return value == nullptr ? 0U : static_cast<unsigned>(std::strtoul(value, nullptr, 10));
+            if (value == nullptr)
+            {
+                return false;
+            }
+            hook = static_cast<unsigned>(std::strtoul(value, nullptr, 10));
+            return hook != 0;
         };
-        const unsigned defer  = rate("CHUNK_TEST_FORCE_DEFER_EVERY");
-        const unsigned giveup = rate("CHUNK_TEST_START_GIVEUP_EVERY");
-        if (defer == 0 && giveup == 0)
+        const bool defer  = set_rate(hooks::force_defer_every, "CHUNK_TEST_FORCE_DEFER_EVERY");
+        const bool giveup = set_rate(hooks::start_giveup_every, "CHUNK_TEST_START_GIVEUP_EVERY");
+        if (!defer && !giveup)
         {
             return;
         }
-        hooks::force_defer_every  = defer;
-        hooks::start_giveup_every = giveup;
         std::atexit(
             []
             {
@@ -114,9 +118,7 @@ validation::run_self(const char* argv0, const std::vector<std::string>& args, Pr
         argv.emplace_back(g_running);
     }
     argv.insert(argv.end(), args.begin(), args.end());
-    // CHUNK_VALIDATION_CHILD=1: the child is one this harness runs to watch it
-    // fail -- most of them abort on purpose -- and main() makes it
-    // non-dumpable (see there).
+    // CHUNK_VALIDATION_CHILD=1: main() makes the child non-dumpable (see there).
     opt.env.emplace_back("CHUNK_VALIDATION_CHILD=1");
     if (opt.output.empty())
     {
@@ -155,12 +157,10 @@ std::string validation::temp_path(const std::string& name)
 int main(int argc, char** argv)
 {
 #ifdef __linux__
-    // A child run through run_self() aborts on purpose. Dumpable, every
-    // such abort is a core dump: under WSL each one is captured and written to
-    // Windows' %TEMP%\wsl-crashes, some 300 MB apiece for an executable whose
-    // arenas reserve that much address space. stale_proxy_validation's 1- and
-    // 8-thread runs fire dozens back to back -- 261 captures, 7.7 GB, and WSL
-    // went down mid-capture. A non-dumpable process writes no core at all.
+    // Most children run through run_self() abort on purpose, dozens in a row for
+    // stale_proxy_validation. Dumpable, each abort is a core dump: under WSL, some
+    // 300 MB apiece in Windows' %TEMP%\wsl-crashes, for an executable whose arenas
+    // reserve that much address space. A non-dumpable process writes no core.
     if (std::getenv("CHUNK_VALIDATION_CHILD") != nullptr)
     {
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);

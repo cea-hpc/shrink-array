@@ -27,9 +27,9 @@
 //
 // One run (a seed) holds two arrays, a and b, and their references. A step
 // draws one operation among:
-//   element writes   a[i] = v, runs of one value over whole chunks, the
-//                    compound operations (+= -= *= ++ -- and a[i]++),
-//                    a[i] = a[j], a[i] = b[j], front() / back() / at();
+//   element writes   a[i] = v, runs of one value, the compound operations
+//                    (+= -= *= ++ -- and a[i]++), a[i] = a[j], a[i] = b[j],
+//                    front() / back() / at();
 //   size             resize, reserve, push_back, emplace_back, pop_back,
 //                    clear, assign(n, v), assign(first, last);
 //   whole array      swap, copy- and move-construction and assignment;

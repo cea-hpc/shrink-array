@@ -34,9 +34,8 @@
  * PROPERTY: never both a writer on the direct path and a pass that stole the chunk.
  *
  * MUTATIONS (the checker must refuse them):
- *   -DMUT_BOUND_BEFORE_BARRIER   the bound is read before the heavy barrier, as the
- *                                library did: X's rank can be past it, and its flag
- *                                is never scanned.
+ *   -DMUT_BOUND_BEFORE_BARRIER   the bound is read before the heavy barrier: X's rank
+ *                                can be past it, and its flag is never scanned.
  *   -DMUT_NO_FENCE_COMPRESSOR    the compressor announces without its barrier.
  */
 #include <assert.h>

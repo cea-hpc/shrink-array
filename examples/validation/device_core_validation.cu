@@ -23,7 +23,9 @@
  * @details Built with -DCHUNK_DEVICE_CORE_CHECK=ON (needs a CUDA compiler: nvcc or clang).
  *          The CPU builds never see CUDA; this program checks that the functions marked
  *          CHUNK_HD compile for the device and give the host's answers, signed zeros and
- *          NaN payloads included, for float, double, std::complex and std::array.
+ *          NaN payloads included, for float, double, int, long, std::complex and std::array.
+ *
+ *          Exit status: 0 when every answer agrees, 1 otherwise, 2 when a CUDA call fails.
  */
 
 #include <array>
