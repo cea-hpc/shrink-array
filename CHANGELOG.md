@@ -1520,6 +1520,14 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   an array with no chunk to transfer too: sized by the chunks to transfer. The Arcane
   `reserve(queue, n)` did not wait for the tables' copies, which `docs/api.md` says it does.
 
+- GPU, audit of the branch: an array that learns its size after its construction never had its
+  arena in a virtual range -- `Array(0)` then `resize(n)`, and the destination of every re-chunk
+  (`rechunk_to()`, `adapt()`: `Array(0, buffers)` then a resize) --, so a `DynArray` lost the
+  range at its first change of chunk size: each growth another arena, memory given back by whole
+  arenas only. `resize()` of an empty array now moves its arena, every buffer free, into a range
+  for the new size (`DeviceArena::move_in_place()`), under the constructor's rule.
+  `device_resize_validation`, "an array sized after its construction".
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during

@@ -2701,6 +2701,13 @@ void Array<T, S, V>::resize(std::int64_t n, T value)
         const std::int64_t grown = cap_chunks_ + cap_chunks_ / 2;
         set_table_capacity(nc > grown ? nc : grown);
     }
+    if (old_nc == 0 && nc > 0 && arena_.move_in_place(static_cast<unsigned long long>(nc)))
+    {
+        // An array built empty (Array(0) then resize(n), a re-chunk's destination) learns its
+        // size here: its arena in a virtual range, as Array(n)'s. Before, it never was.
+        fit_lost_list();
+        free_known_ = false;
+    }
     if (full_arena_ && arena_.buffers() < static_cast<unsigned long long>(nc))
     {
         // Doubled at least: a size grown a chunk at a time takes log2 arenas, not one each

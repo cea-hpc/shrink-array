@@ -73,6 +73,7 @@
 #include "chunk/device/backend.h"             // VmRange
 #include "chunk/device/pattern_array.h"       // pattern::DeviceArray
 #include "chunk/device/range_ops.h"           // fill_range, copy_range
+#include "chunk/device/rechunk.h"             // rechunked
 #include "chunk/device/zero_any_array.h"      // zero_any::DeviceArray
 #include "chunk/device/zero_array.h"          // zero::DeviceArray
 #include "chunk/device/zero_or_value_array.h" // zero_or_value::DeviceArray
@@ -338,6 +339,46 @@ void run_compaction(const char* name)
 
 /// @brief Array(n)'s promise, no phase loses a write, after a compress() that folded one chunk
 ///        and after a shrink_to_fit(): a whole assign() phase each time.
+/// @brief An array that learns its size after its construction has its arena in a virtual
+///        range as Array(n) has (DeviceArena::move_in_place, from resize()): Array(0) then
+///        resize(n), and the destination of a re-chunk (rechunked(): Array(0, buffers), then
+///        resize). Before, neither ever was: every growth another arena, no memory back but
+///        by whole arenas. The values through it.
+void run_late_size()
+{
+    using A = sa::zero_any::DeviceArray<double, 1024>;
+    std::printf("[an array sized after its construction: the arena in a virtual range]\n");
+    const std::size_t gran = sd::VmRange::granularity();
+    if (gran == 0)
+    {
+        std::printf("  no virtual memory API on this device: skipped\n");
+        return;
+    }
+    const auto n = static_cast<std::int64_t>(sd::vm_min_granules * gran / sizeof(double));
+    const A    whole(n);
+    A          late(0);
+    late.resize(n);
+    sd::fill_range(late, 0, 3000, 2.0);
+    sd::fill_range(late, n - 1500, n, 5.0);
+    std::vector<double> mirror(static_cast<std::size_t>(n), 0.0);
+    std::fill(mirror.begin(), mirror.begin() + 3000, 2.0);
+    std::fill(mirror.end() - 1500, mirror.end(), 5.0);
+    const auto re = sd::rechunked<256>(late, static_cast<unsigned long long>(late.materialised()) * 4 + 1);
+    char       line[200];
+    std::snprintf(line, sizeof line, "in_place(): Array(n) %d, Array(0) resize(n) %d, its re-chunk to 256 %d",
+                  whole.arena().in_place() ? 1 : 0, late.arena().in_place() ? 1 : 0, re->arena().in_place() ? 1 : 0);
+    expect(late.arena().in_place() == whole.arena().in_place() && re->arena().in_place() == whole.arena().in_place() &&
+               wrong(late, mirror) == 0 && wrong(*re, mirror) == 0 &&
+               re->arena().in_use() == static_cast<unsigned long long>(re->materialised()),
+           line);
+    // Emptied then sized again: the arena it has, kept.
+    late.resize(0);
+    late.resize(5000);
+    sd::fill_range(late, 0, 5000, 7.0);
+    expect(wrong(late, std::vector<double>(5000, 7.0)) == 0 && late.arena().in_place() == whole.arena().in_place(),
+           "resize(0), resize(5000), a fill: the values, the range kept");
+}
+
 template <typename Arr>
 void run_full_arena(const char* name)
 {
@@ -608,6 +649,7 @@ int main()
         run_alloc_failures<sa::zero_any::DeviceArray<double, 256>>("zero_any");
         run_alloc_failures<sa::zero_or_value::DeviceArray<int, 1024>>("zero_or_value");
         run_alloc_failures<sa::pattern::DeviceArray<int, 256>>("pattern");
+        run_late_size();
         run_finish_failures(true);
         run_finish_failures(false);
     }

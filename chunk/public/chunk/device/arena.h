@@ -293,6 +293,15 @@ class DeviceArena
         return ref_;
     }
 
+    /// @brief The arenas replaced by one virtual range for @p max_buffers buffers at most, as the
+    ///        constructor makes it, holding as many buffers as before at least: for an array
+    ///        built empty, which learns its size at its first resize(). Nothing is done, and
+    ///        the arenas stay, unless every buffer is free, the range is worth it (the
+    ///        constructor's rule) and the device grants the addresses. Between phases. Waits.
+    /// @return in_place().
+    /// @throws what grow() throws; the arena is then empty (no buffer), and still grows.
+    bool move_in_place(unsigned long long max_buffers);
+
     /// @brief A new arena of @p more buffers, tried first by take(); in a virtual range, @p more
     ///        buffers at least mapped at its end (rounded up to the granule). Between phases, or in
     ///        a host phase with @p host_phase true: the device idle, no take_host() meanwhile,
@@ -399,6 +408,9 @@ class DeviceArena
     /// @brief The free stack able to hold @p entries (the old ones kept at their offsets), copied
     ///        by the host if @p by_host.
     void fit_stack(unsigned long long entries, bool by_host = false);
+
+    /// @brief The virtual range of an arena of @p n_buffers, @p max_buffers at most; empty: none.
+    [[nodiscard]] VmRange range_for(unsigned long long n_buffers, unsigned long long max_buffers) const;
 
     VmRange vm_; ///< the first arena's addresses, if in_place()
 #if defined(CHUNK_EXP_ARENA_STATS)
@@ -909,9 +921,19 @@ DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers,
                                unsigned long long max_buffers)
     : where_(where), zero_fill_(zero_fill)
 {
-    d_descs_      = DeviceBuffer<ArenaDesc<T, S>>(max_arenas, where_);
-    d_used_       = DeviceBuffer<unsigned long long>(max_arenas);
-    ref_.arenas   = d_descs_.get();
+    d_descs_    = DeviceBuffer<ArenaDesc<T, S>>(max_arenas, where_);
+    d_used_     = DeviceBuffer<unsigned long long>(max_arenas);
+    ref_.arenas = d_descs_.get();
+    vm_         = range_for(n_buffers, max_buffers);
+    grow(n_buffers);
+}
+
+/// @details A range of twice the most buffers, in device memory, where the device has the API,
+///          CHUNK_VM_ARENA is not 0 and the buffers make vm_min_granules granules at least (or
+///          CHUNK_VM_ARENA is 1); an empty one otherwise, or when the device refuses the addresses.
+template <typename T, unsigned int S>
+VmRange DeviceArena<T, S>::range_for(unsigned long long n_buffers, unsigned long long max_buffers) const
+{
     const int env = detail::vm_arena_env();
     if (where_ == Memory::device && max_buffers > 0 && env != 0)
     {
@@ -922,7 +944,7 @@ DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers,
         {
             try
             {
-                vm_ = VmRange(2 * static_cast<std::size_t>(most) * slot);
+                return VmRange(2 * static_cast<std::size_t>(most) * slot);
             }
             catch (const std::runtime_error&)
             {
@@ -930,7 +952,35 @@ DeviceArena<T, S>::DeviceArena(unsigned long long n_buffers,
             }
         }
     }
-    grow(n_buffers);
+    return VmRange{};
+}
+
+/// @details The range first: without it nothing changes. Then the arenas go (no buffer of
+///          theirs is in use; the free stack keeps its room, its entries are dead with total_
+///          at 0) and the range grows to their count, as a new arena's first growth.
+template <typename T, unsigned int S>
+bool DeviceArena<T, S>::move_in_place(unsigned long long max_buffers)
+{
+    if (in_place() || in_use() != 0)
+    {
+        return in_place();
+    }
+    VmRange range = range_for(total_, max_buffers);
+    if (range.reserved() == 0)
+    {
+        return false;
+    }
+    synchronize();
+    const unsigned long long held = total_;
+    descs_.clear();
+    bases_.clear();
+    shards_.clear();
+    masks_.clear();
+    total_        = 0;
+    ref_.n_arenas = 0;
+    vm_           = std::move(range);
+    grow(held);
+    return in_place();
 }
 
 /// @details The owners give their blocks back, then vm_ (declared before them) waits for the
