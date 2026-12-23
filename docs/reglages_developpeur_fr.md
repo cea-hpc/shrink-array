@@ -328,6 +328,11 @@ il est plus haut dès le départ aux runs suivants. Le run se termine par une li
 plus grand nombre de compilateurs à la fois et la mémoire libre au plus bas.
 `CHUNK_MEM_RESERVE_MB` est ce qu'il laisse libre (5 % de la mémoire, entre 1 et 8 Go) ;
 `CHUNK_MEM_GATE=off` revient aux seuls budgets, comme sans `python3`.
+Avec des pages de 64 Ko (AArch64), le compteur de mémoire du noyau oublie jusqu'à 2 x cœurs pages par
+cœur pour chaque processus : le contrôle compte alors les pages elles-mêmes (`smaps_rollup`, une fois
+par seconde et par compilateur) et garde ces pics sous des noms à part (`aarch64:<build>`).
+Sous Slurm, la limite de mémoire du job compte aussi, et elle peut être bien plus basse que celle du
+nœud : demander toute la mémoire (`-M 3027`, en Mo par cœur, sur `gh200-bxi`, où le défaut est 1 600).
 Le contrôle réserve à chaque compilateur qui tourne tout ce qu'il doit encore prendre, comme si tous
 atteignaient leur pic en même temps. `CHUNK_MEM_GATE_GROWTH=50` (en pourcentage, de 10 à 100, 100
 par défaut) en réserve la moitié : plus de compilateurs à la fois, au risque de compilateurs tués

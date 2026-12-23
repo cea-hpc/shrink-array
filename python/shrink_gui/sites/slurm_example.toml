@@ -30,6 +30,7 @@ time = "--time={minutes}"
 output = "--output={log}"
 error = ""                       # stderr goes to the output file
 qos = "--qos={qos}"
+memory = "--mem-per-cpu={mb}"    # asked when a partition has mem_per_core, or by hand
 slurm = "{option}"               # --dependency=..., --begin=..., one line each
 step = "srun"                    # one task per node in a job of several nodes
 

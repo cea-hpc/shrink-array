@@ -22,6 +22,10 @@ pytestmark = pytest.mark.skipif(not os.path.exists("/proc/self/environ"), reason
 spec = importlib.util.spec_from_file_location("memory_gate", str(SCRIPT))
 mg = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mg)
+# The names of the peaks and the counts of 4 KB pages, on every machine; the
+# tests of the 64 KB correction set these themselves.
+mg.RSS_EXACT, mg.PEAKS_OF = False, ""
+PEAKS_OF = os.uname().machine + ":" if os.sysconf("SC_PAGE_SIZE") > 4096 else ""   # the script's
 
 
 def job(pid, rss=50, expected=1000, admitted=False):
@@ -79,6 +83,36 @@ def test_classes_and_budgets():
     assert mg.class_of("std-gnu-relwithdebinfo-thread-sanitizer") == mg.class_of(
         "omp-gnu-relwithdebinfo-check-thread-sanitizer")
     assert mg.class_of("omp-llvm") == ("llvm", "release", "")
+
+
+def test_peaks_of_an_architecture_are_its_own(monkeypatch, tmp_path):
+    monkeypatch.setattr(mg, "PEAKS_OF", "aarch64:")
+    build = mg.build_of("/d/cmake-build-omp-gnu-debug-thread-sanitizer/RHEL_9.6__aarch64")
+    assert build == "aarch64:omp-gnu-debug-thread-sanitizer"
+    assert mg.class_of(build) == ("aarch64:gnu", "debug", "thread")
+    h = mg.History(str(tmp_path / "none.json"))
+    h.learn("omp-gnu", "a.o", 1000)
+    assert h.expected("aarch64:omp-gnu", "a.o", 3072) == 3072 == h.expected("aarch64:std-gnu", "a.o", 3072)
+
+
+def test_the_rss_count_is_corrected_by_the_pages(monkeypatch):
+    pages = [1000.0]
+    monkeypatch.setattr(mg, "exact_rss_mb", lambda pid: pages[0])
+    one = {}
+    assert mg.Gate.corrected("1", one, 600.0) == 1000
+    pages[0] = 5000.0
+    assert mg.Gate.corrected("1", one, 700.0) == 1100      # not counted again so soon
+    one["recount"] = 0
+    assert mg.Gate.corrected("1", one, 700.0) == 5000
+    pages[0], one["recount"] = None, 0                     # unreadable: the last correction stays
+    assert mg.Gate.corrected("1", one, 800.0) == 5100
+    pages[0], one["recount"] = 300.0, 0
+    assert mg.Gate.corrected("1", one, 800.0) == 800       # never below the count
+
+
+def test_the_pages_of_this_process():
+    mb = mg.exact_rss_mb("self")
+    assert mb is None or 1 < mb < 10000
 
 
 def test_expected_own_then_related_then_budget(tmp_path):

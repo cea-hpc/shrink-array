@@ -321,6 +321,11 @@ number of compilers rises as the files get compiled, and is higher from the star
 runs. The run ends with a `[MEM]` line: the most compilers at once, and the lowest free memory.
 `CHUNK_MEM_RESERVE_MB` is what it leaves free (5 % of the memory, between 1 and 8 GB);
 `CHUNK_MEM_GATE=off` goes back to the budgets alone, as without `python3`.
+With pages of 64 KB (AArch64) the kernel's count of a process's memory falls short by up to 2 x cores
+pages for each core, so the gate counts the pages themselves (`smaps_rollup`, once per second for
+each compiler) and keeps those peaks under names of their own (`aarch64:<build>`).
+Under Slurm the job's own memory limit counts too, and it can be far below the node's: ask for all of it
+(`-M 3027`, MB per core, on `gh200-bxi`, whose default is 1,600).
 The gate holds for each running compiler all it is still expected to grow, as if all of them reached
 their peak at once. `CHUNK_MEM_GATE_GROWTH=50` (percent, 10 to 100, default 100) holds half of it:
 more compilers at once, at the risk of compilers killed for lack of memory. Under 100 the default

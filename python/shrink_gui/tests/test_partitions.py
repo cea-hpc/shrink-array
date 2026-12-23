@@ -47,6 +47,59 @@ def test_presets_from_the_templates():
     assert gpu["gpu-x"]["label"] == "gpu-x — x86, 288 cœurs, 4 GPU"
 
 
+def test_memory_per_core_of_the_table_and_the_site_file(site):
+    from shrink_gui import config
+    rows = partitions.parse((TESTS / "data" / "ccc_mpinfo_sample.txt").read_text())
+    assert partitions.presets(rows, INTI.discovered, set())["cpu-demo"]["mem_per_core"] == 2500
+    assert INTI.partitions["gh200-bxi"]["mem_per_core"] == 3027
+    before = {k: dict(p) for k, p in config.PRESETS.items()}
+    try:
+        config.set_discovered((TESTS / "data" / "ccc_mpinfo_sample.txt").read_text())
+        assert config.PRESETS["gh200-bxi"]["mem_per_core"] == 1500      # the machine's table wins
+    finally:
+        config.PRESETS.clear()
+        config.PRESETS.update(before)
+
+
+def test_memory_in_the_job_script_and_the_detached_command():
+    from shrink_gui.remote_helper import job_header
+    from shrink_gui.runscripts import directive_memory
+    assert "#MSUB -M 3027\n" in job_header(INTI.batch, "n", 60, "l", None, [], 3027)
+    assert " -M" not in job_header(INTI.batch, "n", 60, "l", None, [])
+    assert INTI.detached_options("-N1 -c 288", 60, None, 3027).endswith("-M 3027")
+    assert "-M" not in INTI.detached_options("-N1 -c 288", 60, None)
+    slurm = sitecfg.load(SITES / "slurm_example.toml")
+    assert "#SBATCH --mem-per-cpu=2000\n" in job_header(slurm.batch, "n", 60, "l", None, [], 2000)
+    assert directive_memory("#MSUB -c 288\n#MSUB -M 2000\n", "-M {mb}") == "2000"
+    assert directive_memory("-N1 -M2000 -c 4", "-M {mb}") == "2000"
+    assert directive_memory("#SBATCH --mem-per-cpu=2G\n", "--mem-per-cpu={mb}") == "2G"
+    assert directive_memory("#MSUB -c 288\n", "-M {mb}") is None
+    assert directive_memory("#MSUB -M 2000\n", "") is None
+
+
+def test_window_memory_field(gui, site):
+    """The partition's default, a value of one's own kept per partition, the
+    directives' own first, 0 for the scheduler's."""
+    w, pump = gui
+    assert pump(lambda: w.preset.findData("cpu-demo") >= 0)
+    w.preset.setCurrentIndex(w.preset.findData("cpu-demo"))
+    assert w.mem.value() == 2500 and w.memory_wanted() == 2500
+    w.mem.setValue(1200)
+    w.preset.setCurrentIndex(w.preset.findData("gh200-bxi"))
+    assert w.mem.value() == 1500 and w.settings.value("mem/gh200-bxi") is None    # read by the check
+    w.preset.setCurrentIndex(w.preset.findData("cpu-demo"))
+    assert w.mem.value() == 1200
+    lines = w.directives.toPlainText()
+    w.directives.setPlainText(lines + "#MSUB -M 700\n")
+    assert w.memory_wanted() == 0 and not w.mem.isEnabled()
+    w.directives.setPlainText(lines)
+    w.mem.setValue(0)
+    assert w.memory_wanted() == 0 and w.mem.isEnabled()
+    w.mem.setValue(2500)
+    w.keep_memory()
+    assert w.settings.value("mem/cpu-demo") is None
+
+
 def _site_text(change):
     text = (SITES / "slurm_example.toml").read_text()
     old, new = change
@@ -58,6 +111,7 @@ def _site_text(change):
     (("[discovered]\n", "[unused]\n"), "discovered"),                    # partition_info without templates
     (('arm = "grace|gh200|a64fx|arm"', 'arm = "("'), "discovered.arm"),  # not a pattern
     (("--cpus-per-task={cores}", "--cpus-per-task={cpus}"), "discovered.directives"),  # unknown field
+    (('arch = "x86"\n', 'arch = "x86"\nmem_per_core = "2G"\n'), "partitions.cpu.mem_per_core"),  # not a number
 ])
 def test_invalid_discovered(tmp_path, change, key):
     p = tmp_path / "site.toml"
