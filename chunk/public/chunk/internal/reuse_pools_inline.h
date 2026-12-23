@@ -179,7 +179,7 @@ void ReusePools<ChunkT, T>::rehome_parked() noexcept
     misplaced_.store(0, std::memory_order_relaxed);
 
     // Moves the buffer to @p to. False, nothing moved, when the list cannot grow.
-    const auto move_to = [](std::vector<T*>& to, T* block) noexcept
+    const auto move_to = [](ReuseList& to, T* block) noexcept
     {
         try
         {
@@ -189,6 +189,15 @@ void ReusePools<ChunkT, T>::rehome_parked() noexcept
         catch (const std::bad_alloc&)
         {
             return false;
+        }
+    };
+
+    // The pile is gone: so is its room, a pointer per buffer on every rank that had one.
+    const auto give_room_back = [](ReuseList& lst) noexcept
+    {
+        if (lst.capacity() > (4 * lst.size()) + 1024)
+        {
+            lst.shrink_to_fit();
         }
     };
 
@@ -223,6 +232,7 @@ void ReusePools<ChunkT, T>::rehome_parked() noexcept
                     }
                 }
                 lst.resize(kept);
+                give_room_back(lst);
             }
         };
         if constexpr (chunk_config::chunk_dynamic)
@@ -245,7 +255,7 @@ void ReusePools<ChunkT, T>::rehome_parked() noexcept
     else
     {
         for_each_sized_reuse_set(
-            [&move_to](unsigned int /*size*/, std::vector<PerThreadFreeList>& per_thr)
+            [&move_to, &give_room_back](unsigned int /*size*/, std::vector<PerThreadFreeList>& per_thr)
             {
                 const std::size_t ranks =
                     std::min(per_thr.size(), static_cast<std::size_t>(std::max(CHUNK_PMP_MAX_THREADS, 1)));
@@ -266,6 +276,7 @@ void ReusePools<ChunkT, T>::rehome_parked() noexcept
                         }
                         lst.pop_back();
                     }
+                    give_room_back(lst);
                 }
             });
     }
@@ -502,7 +513,8 @@ template <template <typename> class ChunkT, typename T>
 }
 
 template <template <typename> class ChunkT, typename T>
-[[nodiscard]] std::vector<T*>* ReusePools<ChunkT, T>::find_reuse_list(int thr_rank, unsigned int key) noexcept
+[[nodiscard]] ReusePools<ChunkT, T>::ReuseList* ReusePools<ChunkT, T>::find_reuse_list(int          thr_rank,
+                                                                                       unsigned int key) noexcept
 {
     const auto         rank = static_cast<size_t>(thr_rank);
     const unsigned int sz   = thread_chunk_size();
@@ -530,7 +542,7 @@ template <template <typename> class ChunkT, typename T>
 }
 
 template <template <typename> class ChunkT, typename T>
-std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank, unsigned int key) noexcept
+ReusePools<ChunkT, T>::ReuseList& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank, unsigned int key) noexcept
 {
     if (key != 0)
     {
@@ -544,7 +556,7 @@ std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank, unsigned in
 }
 
 template <template <typename> class ChunkT, typename T>
-std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank) noexcept
+ReusePools<ChunkT, T>::ReuseList& ReusePools<ChunkT, T>::get_reuse_list(int thr_rank) noexcept
 {
     if constexpr (chunk_config::chunk_dynamic)
     {
@@ -574,7 +586,8 @@ int ReusePools<ChunkT, T>::reuse_list_ranks() noexcept
 }
 
 template <template <typename> class ChunkT, typename T>
-std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list_for_size(int thr_rank, unsigned int sz, unsigned int key)
+ReusePools<ChunkT, T>::ReuseList&
+ReusePools<ChunkT, T>::get_reuse_list_for_size(int thr_rank, unsigned int sz, unsigned int key)
 {
     if (key != 0)
     {
@@ -588,8 +601,8 @@ std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list_for_size(int thr_rank, un
 }
 
 template <template <typename> class ChunkT, typename T>
-std::vector<T*>& ReusePools<ChunkT, T>::get_reuse_list_for_size([[maybe_unused]] int          thr_rank,
-                                                                [[maybe_unused]] unsigned int sz)
+ReusePools<ChunkT, T>::ReuseList& ReusePools<ChunkT, T>::get_reuse_list_for_size([[maybe_unused]] int          thr_rank,
+                                                                                 [[maybe_unused]] unsigned int sz)
 {
     if constexpr (chunk_config::chunk_dynamic)
     {

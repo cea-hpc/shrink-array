@@ -438,7 +438,7 @@ std::size_t TypeStateParallelImpl<ChunkT, T, true>::clear_reuse_list_prepare()
     {
         n = std::max(n, key_kv.second.size());
     }
-    Mgr::teardown_to_free_.assign(n, std::vector<T*>{});
+    Mgr::teardown_to_free_.assign(n, typename Mgr::ReuseList{});
     // One repeat list per address slice; the slices are the team, whose size is
     // only known inside the region: max_thr bounds it.
     Mgr::teardown_repeats_.assign(std::max(n, static_cast<std::size_t>(CHUNK_PMP_MAX_THREADS)),
@@ -771,7 +771,7 @@ void TypeStateParallelImpl<ChunkT, T, true>::delete_list_block_chunk_free_itself
     // built afterwards still parks on it.
     for (auto& per_rank : TypeState<ChunkT, T>::reuse_list)
     {
-        std::vector<T*>().swap(per_rank.list);
+        decltype(per_rank.list)().swap(per_rank.list);
     }
 }
 

@@ -28,11 +28,12 @@
 #include <type_traits> // std::remove_reference_t
 #include <vector>      // std::vector
 
-#include "chunk/internal/pmp_chunk.h"         // pmp::Team/Options/nowait, get_size_max_array_omp, CHUNK_PMP_*
-#include "chunk/internal/chunk_stats.h"       // inc_chunk_teardown_clear, add_chunk_released
-#include "chunk/internal/pool_ledger.h"       // CHUNK_LEDGER_PARK
-#include "chunk/internal/chunk_size_policy.h" // thread_chunk_size, set_thread_chunk_size
-#include "chunk/config.h"                     // chunk_config::stats
+#include "chunk/internal/pmp_chunk.h"             // pmp::Team/Options/nowait, get_size_max_array_omp, CHUNK_PMP_*
+#include "chunk/internal/chunk_stats.h"           // inc_chunk_teardown_clear, add_chunk_released
+#include "chunk/internal/pool_ledger.h"           // CHUNK_LEDGER_PARK
+#include "chunk/internal/chunk_size_policy.h"     // thread_chunk_size, set_thread_chunk_size
+#include "chunk/internal/parallel_storage_init.h" // MappedAllocator
+#include "chunk/config.h"                         // chunk_config::stats
 
 namespace shrink_array::internal
 {
@@ -80,12 +81,17 @@ class BufferParker
   public:
     /// @param alone      this thread releases the whole range.
     /// @param chunk_size the array's chunk size, and the ambient one on this thread.
-    BufferParker(bool alone, unsigned int chunk_size)
+    /// @param expected   the buffers about to be parked, if known: a list too short grows once.
+    BufferParker(bool alone, unsigned int chunk_size, std::size_t expected = 0)
         : own_(&Chunk::Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, chunk_size))
         , any_list_(alone && build_config::use_openmp && !CHUNK_PMP_IN_PARALLEL_REGION)
         , rank_(CHUNK_PMP_THREAD_RANK)
         , chunk_size_(chunk_size)
     {
+        if (const std::size_t needed = own_->size() + expected; needed > own_->capacity())
+        {
+            own_->reserve(std::max(needed, 2 * own_->capacity()));
+        }
     }
     BufferParker(const BufferParker&)            = delete;
     BufferParker& operator=(const BufferParker&) = delete;
@@ -134,11 +140,11 @@ class BufferParker
     }
 
   private:
-    std::vector<T*>* own_;           ///< this rank's list at the array's geometry
-    bool             any_list_;      ///< no other thread runs: any rank's list may be touched
-    int              rank_;          ///< this thread's rank
-    unsigned int     chunk_size_;    ///< the array's chunk size
-    long             misplaced_ = 0; ///< buffers parked here that another rank owns
+    Chunk::Manager::ReuseList* own_;           ///< this rank's list at the array's geometry
+    bool                       any_list_;      ///< no other thread runs: any rank's list may be touched
+    int                        rank_;          ///< this thread's rank
+    unsigned int               chunk_size_;    ///< the array's chunk size
+    long                       misplaced_ = 0; ///< buffers parked here that another rank owns
 };
 
 /**
@@ -173,8 +179,11 @@ void park_live_chunks(pmp::Team&   team,
 {
     using Chunk = std::remove_reference_t<decltype(chunk_list[0])>;
 
-    std::vector<Chunk*> live;
-    live.reserve(get_size_max_array_omp(chunk_count));
+    // One thread takes the whole range: reserved at once, and mapped when it is large. Grown by
+    // doubling, the heap would keep the smaller blocks resident, on every rank that ran a `single`.
+    const bool                                   alone = CHUNK_PMP_NUM_THREADS == 1;
+    std::vector<Chunk*, MappedAllocator<Chunk*>> live;
+    live.reserve(static_cast<std::size_t>(alone ? chunk_count : get_size_max_array_omp(chunk_count)));
 
     team.for_static<int>(
         0, chunk_count,
@@ -204,7 +213,7 @@ void park_live_chunks(pmp::Team&   team,
         set_thread_chunk_size(chunk_size);
     }
     {
-        BufferParker<Chunk, T> parker(/*alone=*/CHUNK_PMP_NUM_THREADS == 1, chunk_size);
+        BufferParker<Chunk, T> parker(alone, chunk_size, live.size());
         for (Chunk* chunk : live)
         {
             T* const values = chunk->values_;

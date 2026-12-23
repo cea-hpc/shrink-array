@@ -65,6 +65,9 @@
 //      destroys: the calling thread (small arrays), one thread of a region (`single`), a team
 //      whose shares are not those of the writes, or a resize() that shrinks. A rank pops its
 //      own list only: buffers left on another one are allocated anew at every round.
+//  10. The same loop, the array destroyed by each rank of a region in turn: the lists' own
+//      room stays bounded too. A pile once moved gives it back, or every rank that has
+//      destroyed an array keeps a pointer per buffer of it.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -406,6 +409,42 @@ static void check_bounded_loops()
     }
 }
 
+/// Case 10. The room of the calling type's reuse lists, in buffers, after each rank had its pile.
+static void check_list_room()
+{
+    if constexpr (parks_on_clear)
+    {
+        const int  threads = CHUNK_PMP_MAX_THREADS;
+        const auto csz     = static_cast<int>(Array<double>(1).chunk_size());
+        const int  count   = 20000 * csz;
+        long       written = 0;
+        clear_all_reuse_lists();
+        for (int round = 0; round < std::min(threads, 12) + 1; ++round)
+        {
+            std::optional<Array<double>> arr(count);
+            parallel_phase([&] { pmp::current_team().for_static(0, count, [&](int i) { (*arr)[i] = 1.0 + i; }); });
+            written = arr->written_chunk_count();
+            pmp::team(pmp::Options{},
+                      [&](pmp::Team& /*team*/)
+                      {
+                          if (CHUNK_PMP_THREAD_RANK == round % CHUNK_PMP_NUM_THREADS)
+                          {
+                              arr.reset();
+                          }
+                      });
+        }
+        long room = 0;
+        for (int rank = 0; rank < threads; ++rank)
+        {
+            room +=
+                static_cast<long>(Manager::get_reuse_list_for_size(rank, static_cast<unsigned int>(csz)).capacity());
+        }
+        const long bound = (4 * written) + (1024L * threads);
+        expect(room <= bound, "loop: room of the lists, a destroying rank after the other", room, bound);
+        clear_all_reuse_lists();
+    }
+}
+
 int run(int argc, char** argv)
 {
     const long count = argc > 1 ? shrink_array::arg_number<long>(argv[1], 1L << 20, "N") : (1L << 20);
@@ -513,6 +552,7 @@ int run(int argc, char** argv)
 
     // --- 9. construction and destruction in a loop ----------------------------
     check_bounded_loops();
+    check_list_room();
 
     // --- 7. one deferred-op pool per size, whatever type comes first ----------
     check_pool_type_order<OpRegistry>("op pool: a type of the same size reuses the block after reset");
