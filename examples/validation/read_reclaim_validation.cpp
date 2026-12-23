@@ -114,6 +114,13 @@
 //   victims are folded by the call, and left as they are with
 //   CHUNK_PHASES=between, where it does nothing inside a region.
 //
+// MODE `audit` (argument): zero_or_value::Array::compress() called by the whole
+//   team in a region is a pass too. The chunks it folds were never queued: filled
+//   with V before V became the second value. They are all in thread 0's share of the
+//   scan; thread 0 then materialises another array, which takes their buffers back,
+//   while the others, back from compress(), read them: V, always. Premise: folded.
+//   The other variants' compress() does not take a team: 77.
+//
 // MODE `remark` (argument): a pass must not erase another pass's claim
 //
 //   A compression pass marks its candidates (ChunkBase::steal_mark) so that
@@ -573,6 +580,90 @@ int run_force(int team, double seconds)
     return bad_total ? 1 : 0;
 }
 
+/// @brief The `audit` mode (see the file header). @return the exit status.
+int run_audit(int team, double seconds)
+{
+    if constexpr (!chunk_config::use_zero_or_value || !chunk_config::embedded_compression)
+    {
+        println("[{}/read-reclaim audit] SKIP: no compress() of a whole team in a region here", variant_name());
+        return 77;
+    }
+    // One window per round: every read waits, long enough for the refill to reach its buffer.
+    test_hooks::read_delay_every = 1;
+    test_hooks::read_delay_us    = 300;
+
+    constexpr long    share = 400; // chunks per thread
+    std::atomic<long> bad{0};
+    long              rounds     = 0;
+    long              not_folded = 0;
+    const auto        t0         = std::chrono::steady_clock::now();
+    while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < seconds)
+    {
+        Arr        arr;
+        Arr        refill;
+        const auto chunk_sz = static_cast<long>(arr.chunk_size());
+        const long victims  = share * chunk_sz;
+        arr.resize(static_cast<Index>(team * victims));
+        refill.resize(static_cast<Index>(victims));
+        const Arr& ca = arr;
+        for (long i = 0; i < victims; ++i) // the other shares stay at 0: nothing to scan
+        {
+            arr[static_cast<Index>(i)] = second_value;
+        }
+        maybe_set_second_value(arr, second_value);
+
+        std::atomic<bool> done{false};
+        std::atomic<int>  back{0};
+#pragma omp parallel num_threads(team)
+        {
+            begin_phase();
+            const int me = omp_get_thread_num();
+            if (me == 0)
+            {
+                // Last in: the others are back from compress() and hold a victim.
+                while (back.load(std::memory_order_acquire) < omp_get_num_threads() - 1)
+                {
+                }
+                test_hooks::spin_for_us(20);
+                arr.compress();
+                for (long i = 0; i < victims; ++i)
+                {
+                    refill[static_cast<Index>(i)] = pollute_value + static_cast<double>(i % 2);
+                }
+                done.store(true, std::memory_order_release);
+            }
+            else
+            {
+                arr.compress();
+                back.fetch_add(1, std::memory_order_release);
+                test_hooks::read_delay_enabled = true;
+                // The last victims: their buffers are the first ones taken back.
+                for (long c = share - me; c > 0 && !done.load(std::memory_order_acquire); --c)
+                {
+                    const long   offset = 1 + c % (chunk_sz - 1);
+                    const double value  = ca[static_cast<Index>(c * chunk_sz + offset)];
+                    if (value != second_value && bad.fetch_add(1, std::memory_order_relaxed) < 8)
+                    {
+                        println("[{}/read-reclaim audit] FAIL stale read: chunk {}, offset {} = {:g}, expected {:g}",
+                                variant_name(), c, offset, value, second_value);
+                    }
+                }
+                test_hooks::read_delay_enabled = false;
+            }
+        }
+        end_phase();
+        for (long c = 0; c < share; ++c)
+        {
+            not_folded += ca.written(static_cast<Index>(c * chunk_sz)) ? 1 : 0;
+        }
+        ++rounds;
+    }
+    const bool ok = rounds > 0 && not_folded == 0 && bad.load() == 0;
+    println("[{}/read-reclaim audit] {}: {} round(s), {} stale read(s), {} victim(s) not folded", variant_name(),
+            ok ? "PASS" : "FAIL", rounds, bad.load(), not_folded);
+    return ok ? 0 : 1;
+}
+
 /// @brief A read after the thread gave its slot back: built before the thread's
 ///        first section, so destroyed after the slot's return.
 struct LateRead
@@ -668,6 +759,10 @@ int run(int argc, char** argv)
     if (force)
     {
         return run_force(team, seconds);
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "audit")
+    {
+        return run_audit(team, seconds);
     }
     if (argc > 1 && std::string_view(argv[1]) == "remark")
     {

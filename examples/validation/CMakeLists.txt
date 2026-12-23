@@ -752,6 +752,11 @@ foreach(_geom IN LISTS _rt_geometries)
           validation_add_test(${_base}_slots ${_exe} ${_h} "8" slots)
           list(APPEND _reclaim_tests ${_base}_slots_8thr)
         endif()
+        # audit: compress() called by the whole team in a region, zero_or_value's only.
+        if (_vname STREQUAL "zero_or_value")
+          validation_add_test(${_base}_audit ${_exe} ${_h} "8" audit)
+          list(APPEND _reclaim_tests ${_base}_audit_8thr)
+        endif()
         # compound: op= on a chunk compressed to a second value, which zero has not.
         if (NOT _vname STREQUAL "zero")
           validation_add_test(${_base}_compound ${_exe} ${_h} "8" compound)

@@ -308,7 +308,9 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     /**
      * @brief Public entry point for the audit pass.
      * @details With CHUNK_PHASES=between, does nothing inside a parallel region: nothing
-     *          protects the other threads' accesses from the pass.
+     *          protects the other threads' accesses from the pass. Otherwise the whole
+     *          team calls it there, on the same array; a thread back from it may read the
+     *          array, none may write it until the whole team has returned.
      * @see compress_int, which this forwards to.
      */
     void compress();

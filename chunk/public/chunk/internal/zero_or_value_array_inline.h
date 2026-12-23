@@ -31,6 +31,7 @@
 #include "chunk/internal/in_t.h"                        // InT<T>: the element snapshots
 #include "chunk/zero_or_value_array.h"                  // zero_or_value::Array, the class these bodies belong to
 #include "chunk/internal/type_name.h"                   // type_name<T>
+#include "chunk/internal/read_reclaim.h"                // read_reclaim::PassScope (heal_missed_chunks)
 #include "chunk/internal/singleton.h"                   // Singleton<TypeStateRegistry>::get_ref
 #include "chunk/internal/zero_or_value_proxy.h"         // zero_or_value::Proxy<T>
 #include "chunk/internal/chunk_stats.h"                 // inc_chunk_teardown_clear, add_chunk_released
@@ -751,6 +752,9 @@ std::vector<int> zero_or_value::Array<T, IntType>::heal_missed_chunks(const std:
                                                                       const std::vector<int>& chunks_at_second)
 {
     [[maybe_unused]] const int second_index = is_not_bool ? get_idx_second_value() : 0;
+    // In a region the other threads may read these chunks (compress() excludes writers
+    // only): the buffers are released after one grace period, as in every other pass.
+    const read_reclaim::PassScope pass_scope;
     // Reclaim the misses: materialised chunks fully first_value / second_value that
     // were never marked (e.g. all-V before V became second_value). The scan proved
     // them constant, so compress them directly.
