@@ -20,6 +20,39 @@ maybe_wipe_cache() {  # <build-dir>
     return 0
 }
 
+# ─── GCC's compilers on the node (CHUNK_TMP_COMPILER, set by --tmp) ──────────
+# Hundreds of compilers fill the memory next to the cores (GH200: 480 GB of the
+# node's 857, the rest being the GPUs', which counts as free): the kernel then
+# drops the pages it can, the compiler's own code, and reads them again from
+# Lustre, up to 47,000 faults in 10 s. The pages of a tmpfs stay. Copies cc1plus
+# and cc1 there and sets chunk_tmp_compiler_opt, the CMake option (one word) that
+# adds -B to the flags: g++ looks beside itself before COMPILER_PATH, but after -B.
+# CHUNK_TMP_COMPILER=off: no copy.
+chunk_tmp_compiler_opt=""
+chunk_tmp_compiler() {  # <g++>
+    case "${CHUNK_TMP_COMPILER:-off}" in off|"") return 0 ;; esac
+    [ "${DRYRUN:-false}" = true ] && return 0
+    local tool path dir
+    dir="$CHUNK_TMP_COMPILER/$("$1" -dumpmachine)-$("$1" -dumpfullversion)" || return 0
+    mkdir -p "$dir" || return 0
+    for tool in cc1plus cc1; do
+        path="$("$1" -print-prog-name=$tool)"
+        [ -x "$path" ] || continue
+        # Under its final name only once whole.
+        cp -pL "$path" "$dir/.$tool.$$" && mv -f "$dir/.$tool.$$" "$dir/$tool" || { rm -f "$dir/.$tool.$$"; return 0; }
+    done
+    [ -x "$dir/cc1plus" ] || return 0
+    cat > "$dir/flags.cmake" <<EOF
+foreach(_lang C CXX)
+    if(NOT "\${CMAKE_\${_lang}_FLAGS}" MATCHES "-B$dir")
+        set(CMAKE_\${_lang}_FLAGS "\${CMAKE_\${_lang}_FLAGS} -B$dir" CACHE STRING "" FORCE)
+    endif()
+endforeach()
+EOF
+    chunk_tmp_compiler_opt="-DCMAKE_PROJECT_INCLUDE_BEFORE=$dir/flags.cmake"
+    echo "[INFO] --tmp: cc1plus is $("$1" "-B$dir" -print-prog-name=cc1plus)"
+}
+
 # ─── 64-bit-index bench executables (SHRINK_BENCH_INT64) ─────────────────────
 # Added to the configure line of the release OpenMP (perf) configurations and of
 # the four stats ones (omp-gnu-stats, gnu-stats, omp-llvm-stats, llvm-stats: a

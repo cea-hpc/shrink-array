@@ -68,6 +68,21 @@ the tag's checksum to the recipe.
 
 ## Unreleased
 
+### Added
+
+- `shrink_gui`: a "Memory per core" field (`-M`), by default all of the node's memory as
+  `ccc_mpinfo` gives it, where the scheduler's own default can be half of it (`gh200-bxi`). In the
+  site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.
+
+### Fixed
+
+- `compile_all.sh --tmp` copies GCC's `cc1plus` to the node too. On GH200 the kernel, short of
+  memory next to the cores, dropped the compiler's pages and read them again from Lustre without end:
+  the OpenMP GCC builds take 641 s, and had not finished after 38 minutes with the compiler on Lustre
+  and as many compilers at once. `CHUNK_TMP_COMPILER=off` leaves it out.
+- `scripts/memory_gate.py` read too little memory on kernels with 64 KB pages (GH200: 234 GB for
+  compilers that held 395): it now counts the pages, and keeps the peaks of those machines apart.
+
 ## 0.5.0 -- 2026-12-23
 
 Breaking changes and a layout change of header types (see Changed and Removed): before 1.0, a

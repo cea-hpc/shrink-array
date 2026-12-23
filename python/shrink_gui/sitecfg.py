@@ -216,7 +216,7 @@ class Site:
     """A checked site file. Attributes: path, name, host, repo, runs_dir,
     build_root, partition (the default one), batch (dict), detached (dict
     or None), qos_fallback (str), partitions {key: {label, arch, directives,
-    launcher, detached}}, discovered (dict, or None: the templates of the
+    launcher, detached, mem_per_core}}, discovered (dict, or None: the templates of the
     partitions batch["partition_info"] lists, see partitions.py), defaults
     {(program, arch): {dest: value}}."""
 
@@ -246,7 +246,8 @@ class Site:
         }
         for k, default, fields in (("name", "", ("name",)), ("time", None, ("seconds", "minutes", "hms")),
                                    ("output", None, ("log",)), ("error", "", ("log",)),
-                                   ("qos", "", ("qos",)), ("slurm", "", ("options", "option"))):
+                                   ("qos", "", ("qos",)), ("memory", "", ("mb",)),
+                                   ("slurm", "", ("options", "option"))):
             self.batch[k] = chk.template(b, "batch", k, default, fields)
         if self.batch["slurm"] and "{options}" in self.batch["slurm"] and "{option}" in self.batch["slurm"]:
             chk.fail("batch.slurm", "{options} (toutes sur une ligne) ou {option} (une ligne chacune), pas les deux")
@@ -256,7 +257,8 @@ class Site:
             self.detached = {"label": chk.text(d, "detached", "label", "détaché"),
                              "command": chk.command(d, "detached", "command"),
                              "time": chk.template(d, "detached", "time", "", ("seconds", "minutes", "hms")),
-                             "qos": chk.template(d, "detached", "qos", "", ("qos",))}
+                             "qos": chk.template(d, "detached", "qos", "", ("qos",)),
+                             "memory": chk.template(d, "detached", "memory", "", ("mb",))}
         q = chk.table("qos", required=False) or {}
         self.qos_fallback = chk.text(q, "qos", "fallback", "")
         parts = chk.table("partitions")
@@ -275,8 +277,10 @@ class Site:
                 "directives": chk.text(p, where, "directives", ""),
                 "launcher": chk.text(p, where, "launcher", ""),
                 "detached": chk.text(p, where, "detached", ""),
+                # MB per core of the whole node, until the table of partition_info is read; 0: not known
+                "mem_per_core": chk.count(p, where, "mem_per_core", 0),
             }
-            chk.unknown(p, where, ("label", "arch", "directives", "launcher", "detached"))
+            chk.unknown(p, where, ("label", "arch", "directives", "launcher", "detached", "mem_per_core"))
         # The partitions the machine lists, beside these: the templates of their entries.
         disc = chk.table("discovered", required=False)
         self.discovered = None
@@ -319,9 +323,10 @@ class Site:
         chk.unknown(q, "qos", ("fallback",))
         chk.unknown(data, "", ("site", "batch", "detached", "qos", "partitions", "discovered", "defaults"))
 
-    def detached_options(self, options, seconds, qos):
+    def detached_options(self, options, seconds, qos, mem=0):
         """The detached command's options: the partition's @p options, then
-        the time and the QoS from the [detached] templates."""
+        the time, the QoS and the memory per core (@p mem MB, 0: the
+        machine's default) from the [detached] templates."""
         d = self.detached or {}
         out = " ".join(options.split())
         if d.get("time"):
@@ -329,6 +334,8 @@ class Site:
                                           hms=hms(seconds))
         if qos and d.get("qos"):
             out += " " + d["qos"].format(qos=qos)
+        if mem and d.get("memory"):
+            out += " " + d["memory"].format(mb=int(mem))
         return out.strip()
 
     def words(self):
@@ -369,6 +376,12 @@ class _Checker:
             self.fail("%s.%s" % (where, key), "clé manquante")
         if not isinstance(v, str):
             self.fail("%s.%s" % (where, key), "une chaîne attendue")
+        return v
+
+    def count(self, t, where, key, default):
+        v = t.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            self.fail("%s.%s" % (where, key), "un entier positif ou nul attendu")
         return v
 
     def command(self, t, where, key):
