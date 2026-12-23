@@ -121,7 +121,10 @@
  *             (MotifStats::refused_parallel).
  *          Y  a global array compressed to motifs from a static destructor, after the
  *             main thread's thread_local destructors: the pass's scratch containers
- *             are still usable (in a child: the old code wrote into a freed buffer)
+ *             are still usable (in a child: the old code wrote into a freed buffer).
+ *             Then, where the forced deferrals are compiled in, every element written
+ *             again down the deferred path: its op and its context come from per-thread
+ *             pools, destroyed too (the old code ended on a signal)
  *          W  (check builds) a raw store into a motif, which every chunk pointing at
  *             it would read, ends the process, in a child of this harness: a(i) = v
  *             without alloc_chunk() at operator()'s check, a store through the motif's
@@ -151,6 +154,7 @@
 #include "chunk/internal/const_slot.h"   // ConstSlot::motif (X)
 #include "chunk/phases.h"                // finalize_parallel_phase
 #include "chunk/internal/env_parse.h"    // arg_number (checked, not atoi)
+#include "chunk/internal/test_hooks.h"   // force_defer_every, forced_deferrals (Y)
 #include "chunk/print.h"                 // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
@@ -1213,6 +1217,9 @@ struct LatePass
             return;
         }
         const auto csz = static_cast<long>(late_array.chunk_size());
+        // The pass first, without a forced deferral (a CHUNK_FORCE_DEFER_EVERY build): a
+        // chunk with a deferred write is not compressed, and every chunk is counted below.
+        test_hooks::force_defer_every = 0;
         // Blocks of the size of the pass's scratch buffer (a chunk's elements), taken now: one
         // that this thread's thread_local destructors have just freed is handed out again here.
         constexpr int                 sentinel = 0x5A5A5A5A;
@@ -1235,6 +1242,24 @@ struct LatePass
         std::printf("late pass wrong: %ld, materialised: %ld\n", bad,
                     static_cast<long>(late_array.written_chunk_count()));
         std::fflush(stdout);
+        if constexpr (test_hooks::force_defer_compiled)
+        {
+            // Every write deferred: an op and a context each, from this thread's pools.
+            const auto before             = test_hooks::forced_deferrals.load();
+            test_hooks::force_defer_every = 1;
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = late_value(i, csz, 2);
+            }
+            test_hooks::force_defer_every = 0;
+            bad                           = test_hooks::forced_deferrals.load() == before ? 1 : 0;
+            for (long i = 0; i < elements; ++i)
+            {
+                bad += std::as_const(late_array)[i] == late_value(i, csz, 2) ? 0 : 1;
+            }
+            std::printf("late deferred writes wrong: %ld\n", bad);
+            std::fflush(stdout);
+        }
     }
 
     LatePass()                           = default;
@@ -1257,6 +1282,18 @@ static int late_pass_child()
         late_array[i] = late_value(i, csz, 0);
     }
     late_array.compress();
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        // This thread's op and context pools now exist too: LatePass finds them destroyed.
+        pattern::Array<int> warm(csz);
+        test_hooks::force_defer_every = 1;
+        for (long i = 0; i < csz; ++i)
+        {
+            warm[i] = late_value(i, csz, 3);
+        }
+        test_hooks::force_defer_every = 0;
+        warm.compress();
+    }
     late_pass.elements = elements;
     return 0;
 }
@@ -1266,15 +1303,16 @@ static void late_pass_survives(const char* self)
 {
     println("--- pattern::Array<int>  a pass from a static destructor");
     validation::ProcessOptions opt;
-    opt.no_core = true;
-    // The forced deferrals off (a CHUNK_FORCE_DEFER_EVERY build): a deferred write takes its
-    // context from a per-thread allocator, itself destroyed with the thread_local objects. A
-    // write is deferred only against another thread, which a static destructor does not have.
-    opt.env                               = {"CHUNK_TEST_FORCE_DEFER_EVERY=0"};
+    opt.no_core                           = true;
     const validation::ProcessResult child = validation::run_self(self, {"--late-pass"}, opt);
     expect_true("Y  the child ends normally", child.ok());
     expect_true("Y  the late pass: values right, every chunk a motif",
                 child.output.find("late pass wrong: 0, materialised: 0") != std::string::npos);
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        expect_true("Y  the late deferred writes: values right",
+                    child.output.find("late deferred writes wrong: 0") != std::string::npos);
+    }
 }
 
 /// @brief W (see the file comment).

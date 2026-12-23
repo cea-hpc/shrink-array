@@ -363,6 +363,13 @@ the tag's checksum to the recipe.
   reached through a pointer that outlives them (`internal::reusable_thread_local()`).
   `pattern_validation`, case Y, fails on the previous code.
 
+- Every variant: a write deferred from a static destructor (a global array written there while a
+  pass holds its chunk; any write of a `CHUNK_FORCE_DEFER_EVERY` build) took its op and its context
+  from the thread's pools, `thread_local` objects already destroyed: the process ended on a signal.
+  The pool descriptors, the byte allocators and the free lists are now reached through
+  `internal::reusable_thread_local()` too; the pools built after the thread's destructors are not
+  freed. `pattern_validation`, case Y, writes that way where the test hooks are compiled in, and
+  fails on the previous code.
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.

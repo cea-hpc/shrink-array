@@ -29,6 +29,7 @@
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 #include "chunk/config.h"                   // build_config::use_fast_alloc, build_config::deferred_pool_granularity
 #include "chunk/internal/env_parse.h"       // env_number (CHUNK_DEFERRED_POOL_KB)
+#include "chunk/internal/immortal.h"        // internal::reusable_thread_local (the per-thread pools)
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (the block probe)
 #include "chunk/internal/pool_ledger.h"     // pool_ledger::on_op_alloc / on_ctx_alloc and the frees
 #include "chunk/internal/ring_log_debug.h"  // ring_log_op, dump_ring_for_addr, EventCode::op_alloc / EventCode::op_free
@@ -373,8 +374,8 @@ class FastAllocatorConcrete : public FastAllocatorBase
     static std::vector<T*>& free_list()
     {
         // T-tagged storage against -fipa-icf folding: see DeferredFreeListSlot.
-        thread_local DeferredFreeListSlot<T> slot;
-        return slot.fl;
+        // Still usable from a static destructor: see internal::reusable_thread_local().
+        return internal::reusable_thread_local<DeferredFreeListSlot<T>, FastAllocatorConcrete>().fl;
     }
 
     // Do NOT discriminate on the address range: map_anonymous() uses
@@ -477,11 +478,32 @@ class AllocatorRegistry
         return gen;
     }
 
+    /// @brief This thread's pool descriptors; their destruction at the thread's
+    ///        exit invalidates the cached answers of get_or_create(), as reset() does.
+    struct Descriptors
+    {
+        Descriptors() = default;
+        // One per thread, named by get_or_create()'s caches.
+        Descriptors(const Descriptors&)            = delete;
+        Descriptors& operator=(const Descriptors&) = delete;
+        Descriptors(Descriptors&&)                 = delete;
+        Descriptors& operator=(Descriptors&&)      = delete;
+        ~Descriptors()
+        {
+            ++generation();
+        }
+
+        std::vector<std::unique_ptr<FastAllocatorBase>> list; ///< one per object size seen so far
+    };
+
     /// @brief This thread's allocators (one per object size seen so far).
+    /// @details The main thread's thread_local objects are destroyed before the static
+    ///          objects: a write deferred from a static destructor (a global array
+    ///          written in a region opened there) still takes its op and its context
+    ///          here, hence internal::reusable_thread_local().
     static std::vector<std::unique_ptr<FastAllocatorBase>>& allocs()
     {
-        thread_local std::vector<std::unique_ptr<FastAllocatorBase>> allocators;
-        return allocators;
+        return internal::reusable_thread_local<Descriptors, AllocatorRegistry>().list;
     }
 };
 

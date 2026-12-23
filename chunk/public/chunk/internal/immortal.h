@@ -132,20 +132,20 @@ class LazyImmortal
     std::mutex        mutex_;
 };
 
-/// @brief A per-thread scratch container that stays usable after its thread's
-///        thread_local destructors have run.
+/// @brief A per-thread object (a scratch container, a pool) that stays usable after
+///        its thread's thread_local destructors have run.
 /// @details The main thread's thread_local objects are destroyed BEFORE the static
-///          objects: a global array compressed from a static destructor would reach a
-///          destroyed container, whose buffer is freed and whose pointers still name it.
+///          objects: a global array compressed or written from a static destructor would
+///          reach a destroyed object, whose buffer is freed and whose pointers still name it.
 ///          Here the thread_local is a pointer, which has no destructor and so outlives
-///          them; a second thread_local frees the container at thread exit and clears the
+///          them; a second thread_local destroys the object at thread exit and clears the
 ///          pointer, so that a later call builds another (not freed: the process is
-///          exiting). Clearing the container in its own destructor would not do: the
+///          exiting). Clearing the object in its own destructor would not do: the
 ///          compiler may drop a store into an object whose lifetime ends (GCC's
 ///          -flifetime-dse).
-/// @tparam T   The container.
-/// @tparam Tag Tells apart two containers of the same type.
-/// @return This thread's container.
+/// @tparam T   The object's type, default-constructible.
+/// @tparam Tag Tells apart two objects of the same type.
+/// @return This thread's object.
 template <typename T, typename Tag>
 [[nodiscard]] T& reusable_thread_local()
 {
