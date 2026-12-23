@@ -360,6 +360,34 @@ the tag's checksum to the recipe.
 - std backend in a ThreadSanitizer build: a dynamic loop could hang when `CHUNK_PMP_SPIN_US=0`. The
   threads waiting for the loop's slot now pause between two reads, so that TSan lets the thread that
   prepares it write. The other builds are unchanged.
+
+- `pattern`: a global array compressed from a static destructor (its own `compress()`, or a pass that
+  its writes start) wrote into a freed buffer: the pass's two per-thread scratch containers were
+  `thread_local` objects, which the main thread destroys before the static objects. They are now
+  reached through a pointer that outlives them (`internal::reusable_thread_local()`).
+  `pattern_validation`, case Y, fails on the previous code.
+
+- Every variant: a write deferred from a static destructor (a global array written there while a
+  pass holds its chunk; any write of a `CHUNK_FORCE_DEFER_EVERY` build) took its op and its context
+  from the thread's pools, `thread_local` objects already destroyed: the process ended on a signal.
+  The pool descriptors, the byte allocators and the free lists are now reached through
+  `internal::reusable_thread_local()` too; the pools built after the thread's destructors are not
+  freed. `pattern_validation`, case Y, writes that way where the test hooks are compiled in, and
+  fails on the previous code.
+- Every variant: from a static destructor, `copy_range_mt()` / `transform_range_mt()` /
+  `transform_ranges_mt()` wrote the span's values into a freed buffer, and `compress()` or `resize()`
+  inside a parallel region appended the buffers it releases to a freed list: the thread's span
+  buffer (`range_ops.h`) and the batch of `read_reclaim::PassScope` were `thread_local` objects,
+  destroyed before the static objects. Both, and the two scratch buffers of the chunk-size analysis
+  of a `pattern` array, now go through `internal::reusable_thread_local()`. `pattern_validation`,
+  case Y, fails on the previous code for the first two; the third was not reproduced.
+- `zero_any`, `pattern`: `compress()` outside a region now replays the writes still deferred before
+  its pass (`replay_deferred_writes()`, the flush of `finalize_parallel_phase()` alone). The pass
+  scanned the buffers without them: a chunk of a known motif was taken off the candidate list and
+  stayed materialised until its next rewrite. Seen only with the forced deferrals of the test hooks,
+  from serial code; the values were right. `pattern_validation`, case Z, fails on the previous code.
+- `zero`, `CHUNK_STATS` with OpenMP or std threads: an assignment that was not deferred was counted
+  twice in `write` (1000 assignments: 2000 writes; `zero_any` and `zero_or_value` counted 1000).
 - Tests, std backend: `mdspan_tiles` and `mdspan_submdspan_validation` shared their loops with
   `omp for`, which does nothing without OpenMP: every thread ran the whole loop. They use
   `pmp::current_team().for_static()`. `multi_mat_md_balance` is skipped there: the example has

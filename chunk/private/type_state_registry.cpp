@@ -296,6 +296,23 @@ void finalize_parallel_phase()
     }
 }
 
+void replay_deferred_writes()
+{
+    if constexpr (build_config::threaded && chunk_config::is_shrink_enabled)
+    {
+        // As finalize_parallel_phase(): inside an active region the threads may still write.
+        if (pmp::active_level() > 0)
+        {
+            return;
+        }
+        auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
+        // Observation suspended: the drain regions are top-level (finalize_parallel_phase()).
+        chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
+        type_registry.flush_all_deferred(false);
+        chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
+    }
+}
+
 void compress_all()
 {
     finalize_parallel_phase();
