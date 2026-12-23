@@ -114,6 +114,10 @@ static void phase(long count, Fn&& body)
         shrink_array::finalize_parallel_phase_only_flush();
     }
     shrink_array::finalize_parallel_phase_after_flush();
+    if (chunk_config::aggressive_compression()) // no pass between the phases in that mode
+    {
+        shrink_array::compress_all();
+    }
 }
 
 /// @brief Materialise every chunk of @p arr, refill it with @p value by half-chunk
