@@ -407,7 +407,7 @@ restent en file.
 
 Une lecture (`ChunkBase::element_at`) charge `values`, puis lit l'élément. Une passe de
 compression lancée **dans** une région parallèle (par un rang dangereux, ou un `compress()`
-appelé dans une région) vole et rend des tampons pendant que d'autres threads lisent. Le
+ou un `Runtime::force_compression()` appelé dans une région) vole et rend des tampons pendant que d'autres threads lisent. Le
 protocole écrivain/compresseur n'attend que les écrivains : un lecteur entre son
 chargement et sa lecture pouvait lire un tampon déjà rendu et réutilisé.
 
