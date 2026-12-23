@@ -58,10 +58,20 @@ class Ref
 {
   public:
     CHUNK_HD Ref(const Writer<T, S, V>& w, std::int64_t i) noexcept : w_(w), i_(i) {}
+    Ref(const Ref&) noexcept = default;
 
     CHUNK_HD const Ref& operator=(T v) const noexcept
     {
         w_.assign(i_, v);
+        return *this;
+    }
+
+    /// @brief `w(i) = w(j)`: the element @p other reads, not the reference. Without it the
+    ///        copy assignment the class has (deleted: its reference member) was chosen over
+    ///        operator=(T), and the statement did not compile.
+    CHUNK_HD const Ref& operator=(const Ref& other) const noexcept
+    {
+        w_.assign(i_, other.w_.load(other.i_));
         return *this;
     }
 
@@ -641,7 +651,33 @@ class DynArrayCore
     void replace_with(const ArrayState<T>& state)
     {
         a_ = make(static_cast<unsigned int>(state.chunk_size),
-                  [this, &state](auto c) { return A<T, decltype(c)::value, V>(state, where_); });
+                  [this, &state](auto c)
+                  {
+                      // Array(state, where) is Array(size, where) then assign(state): the
+                      // settings go in between, as device::DynArray::assign() does.
+                      auto dst = std::make_unique<device::Array<T, decltype(c)::value, V>>(
+                          static_cast<std::int64_t>(state.size), where_);
+                      carry_settings(*dst);
+                      dst->assign(state);
+                      return A<T, decltype(c)::value, V>(std::move(dst));
+                  });
+    }
+
+    /// @brief A new array @p dst of another chunk size takes this one's settings: the second
+    ///        value (zero_or_value) and the CompressOnly list (zero_any), as a re-chunk does
+    ///        (rechunk_copy) and as device::DynArray::carry_settings(). Before any element
+    ///        goes in: the list decides what folds.
+    template <unsigned int S>
+    void carry_settings(device::Array<T, S, V>& dst) const
+    {
+        if constexpr (V == Variant::zero_or_value && !is_packed_bit_v<T>)
+        {
+            dst.set_second_value(second_value());
+        }
+        if constexpr (V == Variant::zero_any)
+        {
+            dst.set_compress_only(compress_only_values());
+        }
     }
 
     /// @brief device::rechunk_copy of the elements into a new array of chunk size @p s (one of
@@ -677,7 +713,13 @@ bool DynArrayCore<A, T, V, Sizes...>::set_chunk_size(unsigned int s)
     {
         return false;
     }
-    a_ = make(s, [this](auto c) { return A<T, decltype(c)::value, V>(0, where_); });
+    a_ = make(s,
+              [this](auto c)
+              {
+                  auto dst = std::make_unique<device::Array<T, decltype(c)::value, V>>(0, where_);
+                  carry_settings(*dst);
+                  return A<T, decltype(c)::value, V>(std::move(dst));
+              });
     return true;
 }
 

@@ -48,6 +48,13 @@
  *          - DynArray(n)'s promise across a re-chunk: compressed, re-chunked, then every element
  *            written by one assign() phase, larger than any before it: no write lost. The arena
  *            stays small until that phase; an Array(n, arena_buffers)'s copy keeps its append-buffer.
+ *          - analyze() after the second value changed: the chunks folded to the old one (which
+ *            keep reading it) count as materialised at the other sizes, as rechunk_copy makes
+ *            them, and adapt(0, 0) stays -- counted compressed, they sent it to the largest
+ *            size, every chunk materialised;
+ *          - RechunkDecider on a DynArray with a gap in its sizes (256 and 1024) under a
+ *            coarsening cap of 2: consider() moves to 1024, the array's nearest coarser size --
+ *            the capped step picked 512 and rechunk_to() threw.
  *          Built with -DCHUNK_DEVICE_CORE_CHECK=ON, CUDA or HIP.
  */
 
@@ -650,6 +657,61 @@ void run_full_arena()
            "Array(n, 4 buffers, 50000 appends): the append-buffer kept, the arena the caller's");
 }
 
+/// @brief analyze() and adapt() over chunks folded to a second value changed since, and the
+///        decider on a DynArray with a gap in its sizes (the file's details).
+void run_audit()
+{
+    std::printf("[a second value changed since the fold; a gap in the sizes]\n");
+    char line[200];
+    {
+        constexpr std::int64_t n = 64 * 2048;
+        using A                  = sa::zero_or_value::DeviceDynArray<double>;
+        A a(n, 1024);
+        a.set_second_value(5.0);
+        sd::fill_range(a, 0, n, 5.0);
+        a.compress();
+        a.set_second_value(7.0);
+        const sd::ChunkSizeReport rep     = a.analyze();
+        bool                      counted = a.materialised() == 0;
+        for (const sd::ChunkSizeEstimate& r : rep.table)
+        {
+            counted = counted && r.mat == (r.size == 1024 ? 0 : r.n_chunks);
+        }
+        const unsigned int got = a.adapt(0.0, 0.0);
+        std::snprintf(line, sizeof line,
+                      "chunks folded to the old second value: materialised at the other sizes, adapt() %u (1024), %llu "
+                      "materialised (0)",
+                      got, a.materialised());
+        expect(counted && got == 1024 && a.materialised() == 0, line);
+    }
+    {
+        constexpr std::int64_t                                 n = 64 * 4096;
+        sd::DynArray<double, sd::Variant::zero_any, 256, 1024> a(n, 256);
+        sd::fill_range(a, 0, n, 5.0);
+        a.compress();
+        sd::RechunkPolicy pol;
+        pol.max_coarsen_factor    = 2;
+        pol.min_gain_bytes        = 0;
+        pol.min_gain_frac         = 0;
+        pol.stability_ticks       = 0;
+        pol.coarsen_gain_multiple = 1;
+        sd::RechunkDecider d(pol);
+        std::string        error;
+        bool               moved = false;
+        try
+        {
+            moved = d.consider(a, 1, "gap");
+        }
+        catch (const std::exception& e)
+        {
+            error = e.what();
+        }
+        std::snprintf(line, sizeof line, "sizes 256 and 1024, a cap of 2: consider() moves to %u (1024)%s%s",
+                      a.chunk_size(), error.empty() ? "" : ", exception: ", error.c_str());
+        expect(error.empty() && moved && a.chunk_size() == 1024, line);
+    }
+}
+
 } // namespace
 
 int main()
@@ -671,6 +733,7 @@ int main()
         run_demand();
         run_full_arena();
         run_settings_kept();
+        run_audit();
     }
     catch (const std::exception& e)
     {

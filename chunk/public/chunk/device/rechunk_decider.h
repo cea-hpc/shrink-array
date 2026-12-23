@@ -54,6 +54,7 @@
 #include <cstddef>       // std::size_t
 #include <cstdint>       // std::uint64_t
 #include <cstdio>        // std::FILE, std::fprintf
+#include <limits>        // std::numeric_limits (a row the array cannot take)
 #include <string>        // std::string
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
@@ -235,9 +236,25 @@ inline RechunkDecider::Verdict RechunkDecider::observe(const void* key, int tick
     {
         cur = rep.table[i].size == h.assumed ? static_cast<int>(i) : cur;
     }
-    // The host decider's cap (capped_best_index), with no coarsening ban.
-    const int best = internal::capped_coarsening(rep.table, cur, rep.best, pol_.max_coarsen_factor, false,
-                                                 [](const ChunkSizeEstimate& e) { return e.bytes; });
+    // The host decider's cap (capped_best_index), with no coarsening ban. A row the array
+    // cannot take (restrict_best: a DynArray with a gap in its sizes) weighs infinity: the
+    // capped step picked it, and rechunk_to() threw out of consider().
+    int best = internal::capped_coarsening(rep.table, cur, rep.best, pol_.max_coarsen_factor, false,
+                                           [](const ChunkSizeEstimate& e)
+                                           { return e.allowed ? e.bytes : std::numeric_limits<double>::infinity(); });
+    // No size of the array within the cap: its nearest coarser size that holds less, or the
+    // array would stay where it is for good (sizes 256 and 1024 under a cap of 2).
+    for (std::size_t i = static_cast<std::size_t>(cur) + 1;
+         best == cur &&
+         rep.table[static_cast<std::size_t>(rep.best)].size > rep.table[static_cast<std::size_t>(cur)].size &&
+         i < rep.table.size();
+         ++i)
+    {
+        if (rep.table[i].allowed && rep.table[i].bytes < rep.table[static_cast<std::size_t>(cur)].bytes)
+        {
+            best = static_cast<int>(i);
+        }
+    }
     const ChunkSizeEstimate& cur_e    = rep.table[static_cast<std::size_t>(cur)];
     const ChunkSizeEstimate& best_e   = rep.table[static_cast<std::size_t>(best)];
     const unsigned           cur_size = cur_e.size;

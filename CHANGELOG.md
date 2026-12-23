@@ -1468,6 +1468,31 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
   access"). `assign()` and a `compress()` without a pass now empty the repeats.
   `device_pattern_validation`, "more repeated shapes than the table".
 
+- GPU, audit of the branch, the Kokkos and Arcane `DynArray`: `set_chunk_size()` and `assign()` at
+  another chunk size dropped the second value (`zero_or_value`) and the CompressOnly list
+  (`zero_any`): the new array was built without them, where `device::DynArray` carries them. A
+  whole array at the second value then stayed materialised, and unlisted values folded. Both
+  facades carry them now (`facade::DynArrayCore::carry_settings()`). `kokkos_validation` and
+  `arcane_validation`, "settings kept".
+
+- GPU, audit of the branch, `ChunkSizeAdvisor::analyze()`: a chunk folded to a value that folds no
+  more (the second value or the CompressOnly list changed since) counted as compressed at every
+  size. `adapt()` then moved to the largest size, where `rechunk_copy` materialised every such
+  chunk (64 chunks of 2048 doubles for 2 KiB of descriptors). They count as materialised at the
+  other sizes. `device_rechunk_validation`, "chunks folded to the old second value".
+
+- GPU, audit of the branch, `RechunkDecider` on a `DynArray` with a gap in its sizes (256 and 1024)
+  under a coarsening cap of 2 or 3: the capped step picked a size the array is not instantiated
+  for, and `rechunk_to()` threw `std::invalid_argument` out of `consider()`. The cap now looks at
+  the array's sizes only (`ChunkSizeEstimate::allowed`, set by `restrict_best()`), and with none
+  within the cap the array moves to its nearest coarser size. `device_rechunk_validation`, "sizes
+  256 and 1024".
+
+- GPU, audit of the branch, the facades' write access: `w(i) = v(j)` between two elements did not
+  compile (`facade::Ref` has a reference member: its deleted copy assignment was chosen over
+  `operator=(T)`). `Ref` has a copy assignment that reads the element. `kokkos_validation`,
+  "wa(i) = wb(i)".
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during

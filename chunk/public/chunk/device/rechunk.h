@@ -26,7 +26,9 @@
  *          - At a finer size S / 2^l (l <= finer_levels), a window stays materialised if it
  *            lies in a materialised chunk and does not read one value the variant folds to
  *            (folds_to: any value in zero_any and pattern, T{} in zero, T{} or the second value
- *            in zero_or_value); a compressed chunk's windows are its constant.
+ *            in zero_or_value); a compressed chunk's windows are its constant, if that
+ *            constant still folds -- a chunk folded to a second value or a CompressOnly value
+ *            changed since counts as materialised at the other sizes, as rechunk_copy makes it.
  *          - At a coarser size S * 2^k (k <= coarser_levels), a window is constant if every
  *            chunk of it reads one foldable value, the same.
  *          - At S, the chunks that a compress() would leave materialised: a materialised chunk
@@ -77,6 +79,9 @@ struct ChunkSizeEstimate
     std::int64_t mat      = 0;  ///< of them materialised (exact)
     std::int64_t constant = 0;  ///< of them compressed (motif chunks included at the current size)
     double       bytes    = 0.; ///< model memory: buffers, descriptors (and the motif table)
+    /// Whether the array can take this size: false in the rows restrict_best() refused (a
+    /// DynArray's report: the sizes it is not instantiated for). RechunkDecider moves to none.
+    bool allowed = true;
 };
 
 /// @brief ChunkSizeAdvisor::analyze()'s result: the candidates, ascending sizes.
@@ -130,14 +135,19 @@ __global__ void __launch_bounds__(BLOCK) advise_chunks(View<T, S, V>       v,
         {
             if (t == 0)
             {
-                bool motif = false;
+                // A chunk that would not fold again: a motif chunk, or a chunk folded to a value
+                // that folds no more (a second value or a CompressOnly list changed since: the
+                // chunk keeps reading it, but rechunk_copy materialises it). Counted compressed
+                // at every size, such chunks sent adapt() to the largest size, where every one
+                // of them took a buffer.
+                bool stays = !folds_to<V>(constant_of(d), second, only);
                 if constexpr (V == Variant::pattern)
                 {
-                    motif = d.motif != nullptr;
+                    stays = stays || d.motif != nullptr;
                 }
-                uni[c] = motif ? 0 : 1;
+                uni[c] = stays ? 0 : 1;
                 val[c] = constant_of(d);
-                for (int l = 1; motif && l <= finer; ++l)
+                for (int l = 1; stays && l <= finer; ++l)
                 {
                     const unsigned int w = S >> l;
                     s_count[l] += (valid + w - 1) / w; // a forecast: materialised at the other sizes
@@ -308,14 +318,16 @@ struct ChunkSizeAdvisor
 };
 
 /// @brief @p rep.best set again to the least memory among the rows whose size @p allowed
-///        accepts (a DynArray's instantiated sizes), the current size when none is less.
+///        accepts (a DynArray's instantiated sizes), the current size when none is less; each
+///        row's `allowed` says which.
 template <typename Allowed>
 void restrict_best(ChunkSizeReport& rep, Allowed&& allowed)
 {
     rep.best = rep.cur;
     for (std::size_t i = 0; i < rep.table.size(); ++i)
     {
-        if (allowed(rep.table[i].size) && rep.table[i].bytes < rep.table[static_cast<std::size_t>(rep.best)].bytes)
+        rep.table[i].allowed = allowed(rep.table[i].size);
+        if (rep.table[i].allowed && rep.table[i].bytes < rep.table[static_cast<std::size_t>(rep.best)].bytes)
         {
             rep.best = static_cast<int>(i);
         }

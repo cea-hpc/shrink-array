@@ -673,6 +673,91 @@ void run_compress_only()
            "KokkosDynArray(n, CompressOnly{3.0}, 256): the list kept by rechunk_to(1024)");
 }
 
+/// @brief set_chunk_size() and assign() at another chunk size build a new array: the second
+///        value (zero_or_value) and the CompressOnly list (zero_any) go with it, as in
+///        device::DynArray (device_rechunk_validation, "settings kept"). Each is checked by its
+///        value and by what a compression then folds: a whole array at 2.5 folds to a second
+///        value of 2.5; one at 7.0, outside the list {2.5}, stays materialised.
+void run_settings_kept()
+{
+    namespace sa = shrink_array;
+    std::printf("[settings kept: set_chunk_size, assign at another size]\n");
+    constexpr std::int64_t n = 8 * 2048;
+    char                   line[200];
+    sa::ArrayState<double> zeros;
+    zeros.size       = static_cast<std::size_t>(n);
+    zeros.chunk_size = 1024;
+    zeros.chunks.resize(static_cast<std::size_t>(n / 1024));
+    {
+        using D = sa::zero_or_value::KokkosDynArray<double>;
+        D e(0, 256);
+        e.set_second_value(2.5);
+        const bool moved = e.set_chunk_size(1024);
+        e.resize(n);
+        sk::fill_range(e, 0, n, 2.5);
+        (void)e.compress();
+        std::snprintf(line, sizeof line, "zero_or_value, set_chunk_size(): second value %g, %llu materialised (0)",
+                      e.second_value(), e.materialised());
+        expect(moved && e.chunk_size() == 1024 && e.second_value() == 2.5 && e.materialised() == 0, line);
+
+        D a(n, 256);
+        a.set_second_value(2.5);
+        a.assign(zeros);
+        sk::fill_range(a, 0, n, 2.5);
+        (void)a.compress();
+        std::snprintf(line, sizeof line,
+                      "zero_or_value, assign() at 1024 from 256: second value %g, %llu materialised (0)",
+                      a.second_value(), a.materialised());
+        expect(a.chunk_size() == 1024 && a.second_value() == 2.5 && a.materialised() == 0, line);
+    }
+    {
+        using D           = sa::zero_any::KokkosDynArray<double>;
+        const auto listed = [](const D& x)
+        { return x.compress_only_values().size() == 1 && x.compress_only_values()[0] == 2.5; };
+        constexpr unsigned long long chunks = n / 1024;
+        D                            e(0, sa::CompressOnly{2.5}, 256);
+        const bool                   moved = e.set_chunk_size(1024);
+        e.resize(n);
+        sk::fill_range(e, 0, n, 7.0);
+        (void)e.compress();
+        std::snprintf(line, sizeof line, "zero_any, set_chunk_size(): the list {2.5} kept, %llu materialised (%llu)",
+                      e.materialised(), chunks);
+        expect(moved && e.chunk_size() == 1024 && listed(e) && e.materialised() == chunks, line);
+
+        D a(n, sa::CompressOnly{2.5}, 256);
+        a.assign(zeros);
+        sk::fill_range(a, 0, n, 7.0);
+        (void)a.compress();
+        std::snprintf(line, sizeof line, "zero_any, assign() at 1024 from 256: the list kept, %llu materialised (%llu)",
+                      a.materialised(), chunks);
+        expect(a.chunk_size() == 1024 && listed(a) && a.materialised() == chunks, line);
+    }
+}
+
+/// @brief `w(i) = v(i)` between the accesses of two arrays in one phase: the element is read
+///        and assigned (facade::Ref's copy assignment; the statement did not compile).
+void run_ref_copy()
+{
+    namespace sa = shrink_array;
+    using A      = sa::zero_any::KokkosArray<double, 256>;
+    std::printf("[w(i) = v(i): an element assigned from another access]\n");
+    const std::int64_t n = 12 * 256 + 9;
+    A                  a(n);
+    A                  b(n);
+    {
+        const auto wb = b.write();
+        Kokkos::parallel_for("b", n, KOKKOS_LAMBDA(std::int64_t i) { wb(i) = static_cast<double>(1 + i % 11); });
+        b.end_write();
+    }
+    {
+        const auto wa = a.write();
+        const auto wb = b.write();
+        Kokkos::parallel_for("a = b", n, KOKKOS_LAMBDA(std::int64_t i) { wa(i) = wb(i); });
+        sk::end_write(a, b);
+    }
+    expect(a.to_host() == b.to_host() && a.to_host()[5] == 6.0, "wa(i) = wb(i): a reads b");
+}
+
 void run_resize()
 {
     namespace sa = shrink_array;
@@ -1059,6 +1144,8 @@ int main(int argc, char** argv)
         run_ranges();
         run_resize();
         run_compress_only();
+        run_settings_kept();
+        run_ref_copy();
         run_dyn();
         run_hybrid();
         run_bits();

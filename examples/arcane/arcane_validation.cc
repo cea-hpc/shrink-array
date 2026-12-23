@@ -662,6 +662,68 @@ struct WriteBlocks
     }
 };
 
+/// @brief set_chunk_size() and assign() at another chunk size build a new array: the second
+///        value (zero_or_value) and the CompressOnly list (zero_any) go with it, as in
+///        device::DynArray (device_rechunk_validation, "settings kept"). Each is checked by its
+///        value and by what a compression then folds: a whole array at 2.5 folds to a second
+///        value of 2.5; one at 7.0, outside the list {2.5}, stays materialised.
+template <typename Q>
+void run_settings_kept(Q queue)
+{
+    namespace sa = shrink_array;
+    std::printf("[settings kept: set_chunk_size, assign at another size]\n");
+    constexpr std::int64_t n = 8 * 2048;
+    char                   line[200];
+    sa::ArrayState<double> zeros;
+    zeros.size       = static_cast<std::size_t>(n);
+    zeros.chunk_size = 1024;
+    zeros.chunks.resize(static_cast<std::size_t>(n / 1024));
+    {
+        using D = sa::zero_or_value::ArcaneDynArray<double>;
+        D e(0, 256);
+        e.set_second_value(2.5);
+        const bool moved = e.set_chunk_size(1024);
+        e.resize(queue, n);
+        sc::fill_range(queue, e, 0, n, 2.5);
+        (void)e.compress(queue);
+        std::snprintf(line, sizeof line, "zero_or_value, set_chunk_size(): second value %g, %llu materialised (0)",
+                      e.second_value(), e.materialised());
+        expect(moved && e.chunk_size() == 1024 && e.second_value() == 2.5 && e.materialised() == 0, line);
+
+        D a(n, 256);
+        a.set_second_value(2.5);
+        a.assign(queue, zeros);
+        sc::fill_range(queue, a, 0, n, 2.5);
+        (void)a.compress(queue);
+        std::snprintf(line, sizeof line,
+                      "zero_or_value, assign() at 1024 from 256: second value %g, %llu materialised (0)",
+                      a.second_value(), a.materialised());
+        expect(a.chunk_size() == 1024 && a.second_value() == 2.5 && a.materialised() == 0, line);
+    }
+    {
+        using D           = sa::zero_any::ArcaneDynArray<double>;
+        const auto listed = [](const D& x)
+        { return x.compress_only_values().size() == 1 && x.compress_only_values()[0] == 2.5; };
+        constexpr unsigned long long chunks = n / 1024;
+        D                            e(0, sa::CompressOnly{2.5}, 256);
+        const bool                   moved = e.set_chunk_size(1024);
+        e.resize(queue, n);
+        sc::fill_range(queue, e, 0, n, 7.0);
+        (void)e.compress(queue);
+        std::snprintf(line, sizeof line, "zero_any, set_chunk_size(): the list {2.5} kept, %llu materialised (%llu)",
+                      e.materialised(), chunks);
+        expect(moved && e.chunk_size() == 1024 && listed(e) && e.materialised() == chunks, line);
+
+        D a(n, sa::CompressOnly{2.5}, 256);
+        a.assign(queue, zeros);
+        sc::fill_range(queue, a, 0, n, 7.0);
+        (void)a.compress(queue);
+        std::snprintf(line, sizeof line, "zero_any, assign() at 1024 from 256: the list kept, %llu materialised (%llu)",
+                      a.materialised(), chunks);
+        expect(a.chunk_size() == 1024 && listed(a) && a.materialised() == chunks, line);
+    }
+}
+
 /// @brief The dynamic chunk size of the facade (ArcaneDynArray): a write phase through visit(),
 ///        analyze(), rechunk_to() every size, adapt(), the range operations.
 template <typename Q>
@@ -897,6 +959,7 @@ void run_all()
     run_pattern(queue);
     run_ranges(queue);
     run_resize(queue);
+    run_settings_kept(queue);
     run_dyn(queue);
     run_hybrid(queue);
     run_bits(queue);
