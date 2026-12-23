@@ -146,7 +146,9 @@ Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an 
 **Errors.** `at()` past the end, `front()` and `back()` on an empty array throw
 `std::out_of_range`, a negative size `std::length_error`; the array is unchanged. **Running out of
 memory is fatal**: a write to a compressed chunk may need a buffer, and when the system refuses
-one the program stops with a message, whatever the thread, with no exception to catch.
+one the program stops with a message, whatever the thread, with no exception to catch. A
+compression that runs out of memory stops it too, except where `compress()` throws `std::bad_alloc`:
+the elements are then unchanged. `reclaim_second_values()` throws it, with nothing freed.
 `resize()`, `reserve()`, `push_back()` and the constructors throw `std::bad_alloc` when the array's
 own per-chunk tables cannot be allocated; the array then keeps its elements, its size and its
 capacity. Shrinking does not throw. `rechunk_to()` throws it too, the array keeping its elements,

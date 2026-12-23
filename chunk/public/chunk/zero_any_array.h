@@ -372,6 +372,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *         during a re-chunk rebuild, or with a degraded index (the mark could miss a
      *         value unfindable by value). A refusal is counted by cause in
      *         second_value_stats(), which tells it from a call with nothing to free.
+     * @throws std::bad_alloc nothing is freed then, and the call can be made again.
      *
      * @pre   A sequential point over the whole TYPE, not one array: no thread writes to or
      *        compresses any zero_any::Array<T> or pattern::Array<T> of the program from the
