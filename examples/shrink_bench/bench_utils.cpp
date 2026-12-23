@@ -176,10 +176,9 @@ void memory_consumption(const std::string& msg)
             const std::size_t parked =
                 shrink_array::Singleton<shrink_array::TypeStateRegistry>::get_ref().reuse_pool_bytes();
             std::cout << ", parked " << example_utils::bytes_to_mib(static_cast<double>(parked)) << " Mo";
-            // Preprocessor guard, not `if constexpr`: ChunkStatsThr and
-            // reduce_chunk_stats() only exist in a CHUNK_STATS build, and a
-            // discarded branch of a non-template function still looks its
-            // names up.
+            // Preprocessor guard, not `if constexpr`: reduce_chunk_stats() only
+            // exists in a CHUNK_STATS build, and a discarded branch of a
+            // non-template function still looks its names up.
 #if CHUNK_OPT_STATS
             {
                 long live_bytes  = 0;

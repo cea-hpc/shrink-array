@@ -120,8 +120,7 @@ inline constexpr bool have_zstd = false;
 //   1. an #include                     (BZIP2 -> <bzlib.h>)
 //   2. a type                          (rarely: std::conditional_t covers most, as bench_array.h's BenchBoolArray)
 //   3. a data member only some builds have (chunk_base.h's pending_ops_: threaded builds)
-//   4. the definition of an object whose type is itself conditional: chunk_std.cpp's
-//      g_chunk_stats, whose ChunkStatsThr exists only under CHUNK_STATS
+//   4. the definition of an object only some builds have: chunk_std.cpp's g_chunk_stats
 //   5. platform or compiler detection  (__GLIBC__, __GNUC__, __NVCOMPILER, aarch64)
 
 // CONSTEXPR is always empty: the bench mode is a runtime choice (--mode). It marks
